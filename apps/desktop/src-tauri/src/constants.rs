@@ -857,6 +857,9 @@ pub const PAIRING_FIND_WINDOW_SECS: u64 = 10;
 /// one of the `PAIRING_FIND_ANSWERS`. Shorter than the time between two
 /// rounds, so the next round still gets an answer when Wi-Fi lost one.
 pub const PAIRING_FIND_REPEAT_MS: u64 = 500;
+/// The most datagrams the PC reads at one port before it gets to its other
+/// work, so a flood never keeps it from taking a connection.
+pub const PAIRING_FIND_DATAGRAMS: usize = 64;
 
 // Appearance
 

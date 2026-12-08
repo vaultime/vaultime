@@ -1,18 +1,44 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What the host answers of the probes its paired guests send (`find`). A
-//! probe that passes its tag is answered only from home, once by its nonce,
-//! a pairing at one address once in `PAIRING_FIND_REPEAT_MS`, at most
-//! `PAIRING_FIND_ANSWERS` times in `PAIRING_FIND_WINDOW_SECS` and only from
-//! an address of the host's in a network at home, which its answer names.
+//! The host's side of finding: it hears its paired guests on the ports of
+//! their pairings (`find`) and answers each with where it takes the
+//! connection. A datagram that fails its tag costs one HMAC for each
+//! pairing heard on its port and nothing else: no read of the credential
+//! store, no answer and no line in the log. A probe that passes is answered
+//! only from home, once by its nonce, a pairing at one address once in
+//! `PAIRING_FIND_REPEAT_MS`, at most `PAIRING_FIND_ANSWERS` times in
+//! `PAIRING_FIND_WINDOW_SECS` and only from an address of the host's in a
+//! network at home, which its answer names.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::time::{Duration, Instant};
 
-use super::find::{Answered, FindKey, MESSAGE_BYTES, Message, Nonce};
-use crate::constants::{PAIRING_FIND_ANSWERS, PAIRING_FIND_REPEAT_MS, PAIRING_FIND_WINDOW_SECS};
+use log::{info, warn};
+use mio::net::UdpSocket;
+use mio::{Interest, Registry, Token};
+
+use super::find::{Answered, FindKey, MESSAGE_BYTES, Message, Nonce, around};
+use crate::constants::{
+    PAIRING_FIND_ANSWERS, PAIRING_FIND_DATAGRAMS, PAIRING_FIND_REPEAT_MS, PAIRING_FIND_WINDOW_SECS,
+};
+
+/// The most a UDP datagram holds, so no read of one fails for its length.
+pub(super) const DATAGRAM_BYTES: usize = 65_535;
+/// Windows' code for a datagram whose time to live ran out.
+const WSAENETRESET: i32 = 10_052;
+
+/// Whether a read failed for one datagram only. Windows reports at the next
+/// read an ICMP message about a datagram sent before: a closed port, or one
+/// whose time to live ran out.
+pub(super) fn passing(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::Interrupted | io::ErrorKind::ConnectionReset
+    ) || (cfg!(windows) && error.raw_os_error() == Some(WSAENETRESET))
+}
 
 /// Whether a device at `address` may be one at home: private, link-local
 /// or this one itself, never one on the internet.
@@ -23,6 +49,21 @@ pub(super) fn from_home(address: IpAddr) -> bool {
         }
         IpAddr::V6(_) => false,
     }
+}
+
+/// The pairings and epochs whose probes come to each port, for the pairings
+/// of `keys` around `epoch`. Pairings whose ports meet share one.
+pub(super) fn plan(keys: &[FindKey], epoch: u64) -> BTreeMap<u16, Vec<(FindKey, u64)>> {
+    let mut plan: BTreeMap<u16, Vec<(FindKey, u64)>> = BTreeMap::new();
+    for key in keys {
+        for epoch in around(epoch) {
+            let heard = plan.entry(key.port(epoch)).or_default();
+            if !heard.contains(&(*key, epoch)) {
+                heard.push((*key, epoch));
+            }
+        }
+    }
+    plan
 }
 
 /// What a probe that passed its tag gets.
@@ -118,14 +159,205 @@ impl Answers {
     }
 }
 
+/// A port the host hears on, and the pairings and epochs whose probes come
+/// there.
+struct Heard {
+    socket: UdpSocket,
+    pairs: Vec<(FindKey, u64)>,
+}
+
+/// Where the host hears the guests that look for it.
+pub struct Answerer {
+    /// All addresses in the app, as Linux hands a broadcast only to a socket
+    /// bound to all, loopback in a test.
+    bind_to: Ipv4Addr,
+    keys: Vec<FindKey>,
+    epoch: Option<u64>,
+    sockets: BTreeMap<u16, Heard>,
+    /// Ports it could not hear on in this epoch, tried again in the next.
+    skipped: BTreeSet<u16>,
+    answers: Answers,
+    buffer: Vec<u8>,
+}
+
+/// How hearing at a socket went.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Hearing {
+    /// What it told guests, by pairing.
+    pub answered: Vec<(FindKey, Answered)>,
+    /// Whether it held an answer back as no address of its is at home where
+    /// the answer would come from, so the addresses should be read again.
+    pub moved: bool,
+    /// Whether datagrams still wait there, which the next pass reads.
+    pub more: bool,
+}
+
+fn open(bind_to: Ipv4Addr, port: u16, registry: &Registry) -> io::Result<UdpSocket> {
+    let socket = std::net::UdpSocket::bind((bind_to, port))?;
+    socket.set_nonblocking(true)?;
+    let mut socket = UdpSocket::from_std(socket);
+    registry.register(&mut socket, Token(usize::from(port)), Interest::READABLE)?;
+    Ok(socket)
+}
+
+impl Answerer {
+    /// Hears on `bind_to`, nothing until the first refresh.
+    pub fn new(bind_to: Ipv4Addr) -> Self {
+        Self {
+            bind_to,
+            keys: Vec::new(),
+            epoch: None,
+            sockets: BTreeMap::new(),
+            skipped: BTreeSet::new(),
+            answers: Answers::default(),
+            buffer: vec![0; DATAGRAM_BYTES],
+        }
+    }
+
+    /// Hears on the ports of the pairings of `keys` around `epoch`, each
+    /// socket registered in `registry` with its port as its token. A port
+    /// another program holds is skipped until the epoch changes, with one
+    /// line in the log.
+    pub fn refresh(&mut self, registry: &Registry, keys: &[FindKey], epoch: u64) {
+        if self.epoch == Some(epoch) && self.keys == keys {
+            return;
+        }
+        if self.epoch != Some(epoch) {
+            self.skipped.clear();
+            let heard_from = epoch.saturating_sub(1);
+            self.answers.seen.retain(|_, seen| *seen >= heard_from);
+        }
+        self.epoch = Some(epoch);
+        self.keys = keys.to_vec();
+        let mut plan = plan(keys, epoch);
+        self.sockets.retain(|port, heard| {
+            if let Some(pairs) = plan.remove(port) {
+                heard.pairs = pairs;
+                return true;
+            }
+            let _ = registry.deregister(&mut heard.socket);
+            false
+        });
+        for (port, pairs) in plan {
+            if self.skipped.contains(&port) {
+                continue;
+            }
+            match open(self.bind_to, port, registry) {
+                Ok(socket) => {
+                    self.sockets.insert(port, Heard { socket, pairs });
+                }
+                Err(error) => {
+                    self.skipped.insert(port);
+                    warn!(
+                        "could not hear paired devices on port {port} until the ports change: {error}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Hears on no port.
+    pub fn close(&mut self, registry: &Registry) {
+        for heard in self.sockets.values_mut() {
+            let _ = registry.deregister(&mut heard.socket);
+        }
+        self.sockets.clear();
+        self.keys.clear();
+        self.epoch = None;
+    }
+
+    /// The ports it hears on.
+    pub fn ports(&self) -> Vec<u16> {
+        self.sockets.keys().copied().collect()
+    }
+
+    /// Answers up to `PAIRING_FIND_DATAGRAMS` of what waits at the socket of
+    /// `token`, so a flood never keeps the listener from its other work.
+    /// `here` gives the address of this host's at home an answer to a
+    /// device would come from, `listen_at` the port it takes connections on
+    /// there.
+    pub fn hear(
+        &mut self,
+        registry: &Registry,
+        token: Token,
+        here: impl Fn(SocketAddr) -> Option<Ipv4Addr>,
+        mut listen_at: impl FnMut(Ipv4Addr) -> Option<u16>,
+    ) -> Hearing {
+        let mut hearing = Hearing::default();
+        let Ok(heard_on) = u16::try_from(token.0) else {
+            return hearing;
+        };
+        let Some(heard) = self.sockets.get_mut(&heard_on) else {
+            return hearing;
+        };
+        let mut failed = false;
+        hearing.more = true;
+        for _ in 0..PAIRING_FIND_DATAGRAMS {
+            let (length, source) = match heard.socket.recv_from(&mut self.buffer) {
+                Ok(received) => received,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    hearing.more = false;
+                    break;
+                }
+                Err(error) if passing(&error) => continue,
+                Err(error) => {
+                    warn!(
+                        "stopped hearing paired devices on port {heard_on} until the ports change: {error}"
+                    );
+                    let _ = registry.deregister(&mut heard.socket);
+                    failed = true;
+                    hearing.more = false;
+                    break;
+                }
+            };
+            let reply = self.answers.reply(
+                &heard.pairs,
+                &self.buffer[..length],
+                source,
+                Instant::now(),
+                &here,
+                &mut listen_at,
+            );
+            match reply {
+                Some(Reply::Answer {
+                    key,
+                    answered,
+                    message,
+                }) => match heard.socket.send_to(&message, source) {
+                    Ok(_) => {
+                        info!("told a paired device where this PC is");
+                        hearing.answered.push((key, answered));
+                    }
+                    Err(error) => {
+                        warn!("could not tell a paired device where this PC is: {error}");
+                    }
+                },
+                Some(Reply::Moved) => hearing.moved = true,
+                None => {}
+            }
+        }
+        if failed {
+            self.sockets.remove(&heard_on);
+            self.skipped.insert(heard_on);
+        }
+        hearing
+    }
+}
+
 #[cfg(test)]
 pub(super) mod tests {
+    use std::thread;
+
+    use mio::{Events, Poll};
+
     use super::*;
     use crate::pairing::wire::KEY_BYTES;
 
     const EPOCH: u64 = 1_965_000;
     /// The port a test's host takes connections on.
     pub(in crate::pairing) const PORT: u16 = 51_234;
+    /// How long a test waits for an answer it should not get.
+    pub(in crate::pairing) const QUIET: Duration = Duration::from_millis(100);
 
     /// The find key of a test's guest. Tests run side by side on loopback,
     /// so each one takes keys of its own, whose ports differ.
@@ -135,6 +367,234 @@ pub(super) mod tests {
 
     fn at(address: &str) -> SocketAddr {
         address.parse().unwrap()
+    }
+
+    /// Whether the ports of `keys` around `epoch` are all free on loopback
+    /// now, so a test's host hears on each.
+    fn free(keys: &[FindKey], epoch: u64) -> bool {
+        plan(keys, epoch)
+            .keys()
+            .all(|port| std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, *port)).is_ok())
+    }
+
+    /// An epoch whose ports of `keys` are all free on loopback now.
+    pub(in crate::pairing) fn free_epoch(keys: &[FindKey]) -> u64 {
+        (EPOCH..EPOCH + 1_000)
+            .find(|&epoch| free(keys, epoch))
+            .expect("a free epoch")
+    }
+
+    /// A test's host on loopback, which answers when told to.
+    pub(in crate::pairing) struct Host {
+        pub poll: Poll,
+        pub answerer: Answerer,
+        /// The addresses it was asked to take connections at.
+        pub bound: Vec<Ipv4Addr>,
+    }
+
+    impl Host {
+        pub fn new(keys: &[FindKey], epoch: u64) -> Self {
+            let poll = Poll::new().unwrap();
+            let mut answerer = Answerer::new(Ipv4Addr::LOCALHOST);
+            answerer.refresh(poll.registry(), keys, epoch);
+            Self {
+                poll,
+                answerer,
+                bound: Vec::new(),
+            }
+        }
+
+        /// Answers what reached it, which a test sent before.
+        pub fn answer(&mut self) -> Hearing {
+            let mut events = Events::with_capacity(8);
+            self.poll.poll(&mut events, Some(QUIET)).unwrap();
+            let mut all = Hearing::default();
+            for event in &events {
+                let hearing = self.answerer.hear(
+                    self.poll.registry(),
+                    event.token(),
+                    |_| Some(Ipv4Addr::LOCALHOST),
+                    |address| {
+                        self.bound.push(address);
+                        Some(PORT)
+                    },
+                );
+                all.answered.extend(hearing.answered);
+                all.moved |= hearing.moved;
+                all.more |= hearing.more;
+            }
+            all
+        }
+    }
+
+    /// A device's socket on loopback, which sent `probes` to `ports`.
+    pub(in crate::pairing) fn send(probes: &[(u16, Message)]) -> std::net::UdpSocket {
+        let device = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        for (port, probe) in probes {
+            device.send_to(probe, (Ipv4Addr::LOCALHOST, *port)).unwrap();
+        }
+        device
+    }
+
+    /// What `device` hears within `wait`.
+    pub(in crate::pairing) fn heard(device: &std::net::UdpSocket, wait: Duration) -> Vec<Vec<u8>> {
+        let until = Instant::now() + wait;
+        let mut heard = Vec::new();
+        let mut buffer = [0; MESSAGE_BYTES + 1];
+        while let Some(left) = until
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+        {
+            device.set_read_timeout(Some(left)).unwrap();
+            match device.recv_from(&mut buffer) {
+                Ok((length, _)) => heard.push(buffer[..length].to_vec()),
+                // Windows reports each probe that went to a closed port.
+                Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
+                Err(_) => break,
+            }
+        }
+        heard
+    }
+
+    #[test]
+    fn a_host_answers_its_guests_probe_with_where_it_takes_connections() {
+        let key = guest(2);
+        let epoch = free_epoch(&[key]);
+        let mut host = Host::new(&[key], epoch);
+        let (nonce, probe) = key.probe(epoch).unwrap();
+        let device = send(&[(key.port(epoch), probe)]);
+        let hearing = host.answer();
+        let answers = heard(&device, QUIET);
+        assert_eq!(answers.len(), 1);
+        assert_eq!(answers[0].len(), MESSAGE_BYTES);
+        let read = key.read_answer(epoch, &nonce, Ipv4Addr::LOCALHOST, &answers[0]);
+        assert_eq!(
+            read.map(|answered| answered.at),
+            Some(SocketAddrV4::new(Ipv4Addr::LOCALHOST, PORT))
+        );
+        assert_eq!(hearing.answered, [(key, read.unwrap())]);
+        assert_eq!(host.bound, [Ipv4Addr::LOCALHOST]);
+    }
+
+    #[test]
+    fn a_stranger_gets_nothing_and_binds_nothing() {
+        let key = guest(3);
+        let epoch = free_epoch(&[key]);
+        let mut host = Host::new(&[key], epoch);
+        let mut noise = [0; MESSAGE_BYTES];
+        getrandom::fill(&mut noise).unwrap();
+        let device = send(&[
+            (key.port(epoch), guest(4).probe(epoch).unwrap().1),
+            (key.port(epoch), noise),
+            (key.port(epoch), [0; MESSAGE_BYTES]),
+        ]);
+        assert_eq!(host.answer(), Hearing::default());
+        assert!(heard(&device, QUIET).is_empty());
+        assert!(host.bound.is_empty());
+    }
+
+    #[test]
+    fn a_look_less_than_an_epoch_off_is_answered_and_one_further_is_not() {
+        let key = guest(20);
+        let epoch = free_epoch(&[key]);
+        for (off, answered) in [
+            (epoch - 2, 0),
+            (epoch - 1, 1),
+            (epoch, 1),
+            (epoch + 1, 1),
+            (epoch + 2, 0),
+        ] {
+            // A host of its own each time, as one answers a look from one
+            // address only once in a while.
+            let mut host = Host::new(&[key], epoch);
+            // A guest sends in its own epoch alone.
+            let device = send(&[(key.port(off), key.probe(off).unwrap().1)]);
+            host.answer();
+            assert_eq!(heard(&device, QUIET).len(), answered, "a guest in {off}");
+        }
+    }
+
+    #[test]
+    fn pairings_whose_ports_meet_share_one_socket_and_the_tag_tells_them_apart() {
+        let (first, second, epoch) = (EPOCH..EPOCH + 1_000)
+            .find_map(|epoch| {
+                let mut ports = HashMap::new();
+                (100..=u8::MAX).find_map(|byte| {
+                    let key = guest(byte);
+                    let met = *ports.entry(key.port(epoch)).or_insert(key);
+                    (met != key && free(&[met, key], epoch)).then_some((met, key, epoch))
+                })
+            })
+            .unwrap();
+        let mut host = Host::new(&[first, second], epoch);
+        assert_eq!(
+            host.answerer.ports().len(),
+            plan(&[first, second], epoch).len()
+        );
+        assert_eq!(host.answerer.sockets[&first.port(epoch)].pairs.len(), 2);
+        for (key, other) in [(first, second), (second, first)] {
+            let (nonce, probe) = key.probe(epoch).unwrap();
+            let device = send(&[(key.port(epoch), probe)]);
+            host.answer();
+            let answers = heard(&device, QUIET);
+            let from = Ipv4Addr::LOCALHOST;
+            assert!(key.read_answer(epoch, &nonce, from, &answers[0]).is_some());
+            assert!(
+                other
+                    .read_answer(epoch, &nonce, from, &answers[0])
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn a_guest_no_longer_paired_is_heard_no_more() {
+        let (kept, removed) = (guest(30), guest(31));
+        let epoch = free_epoch(&[kept, removed]);
+        let mut host = Host::new(&[kept, removed], epoch);
+        host.answerer.refresh(host.poll.registry(), &[kept], epoch);
+        assert_eq!(
+            host.answerer.ports(),
+            plan(&[kept], epoch).keys().copied().collect::<Vec<_>>()
+        );
+        let device = send(&[(removed.port(epoch), removed.probe(epoch).unwrap().1)]);
+        host.answer();
+        assert!(heard(&device, QUIET).is_empty());
+    }
+
+    #[test]
+    fn a_port_another_program_holds_is_skipped_until_the_epoch_changes() {
+        let (key, other) = (guest(40), guest(41));
+        let epoch = free_epoch(&[key, other]);
+        let taken = key.port(epoch);
+        let holder = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, taken)).unwrap();
+        let mut host = Host::new(&[key], epoch);
+        assert!(!host.answerer.ports().contains(&taken));
+        drop(holder);
+        // Not tried again in the same epoch, so it logs once.
+        host.answerer
+            .refresh(host.poll.registry(), &[key, other], epoch);
+        assert!(!host.answerer.ports().contains(&taken));
+        // The next epoch still hears there, as the epoch before it.
+        host.answerer
+            .refresh(host.poll.registry(), &[key, other], epoch + 1);
+        assert!(host.answerer.ports().contains(&taken));
+    }
+
+    #[test]
+    fn a_flood_is_read_in_parts_so_the_listener_gets_to_its_other_work() {
+        let key = guest(42);
+        let epoch = free_epoch(&[key]);
+        let mut host = Host::new(&[key], epoch);
+        let noise = vec![(key.port(epoch), [7; MESSAGE_BYTES]); PAIRING_FIND_DATAGRAMS * 2 - 1];
+        let _device = send(&noise);
+        thread::sleep(QUIET);
+        let token = Token(usize::from(key.port(epoch)));
+        let registry = host.poll.registry();
+        let first = host.answerer.hear(registry, token, |_| None, |_| None);
+        assert!(first.more);
+        let rest = host.answerer.hear(registry, token, |_| None, |_| None);
+        assert!(!rest.more);
     }
 
     /// Replies of `answers` to a probe of `key` from `source` at `now`.

@@ -6050,6 +6050,7 @@ dependencies = [
  "libc",
  "libloading",
  "log",
+ "mio",
  "ndk-context",
  "objc2",
  "objc2-app-kit",
