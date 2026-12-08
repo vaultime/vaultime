@@ -13,9 +13,13 @@
 //! every chunk to what the file is: a backup to its account, its PC and the
 //! newest ledger entry it holds, artwork to its account and id. A server that
 //! hands out a file as something else gets it refused.
+//!
+//! Version 4 is version 3 with the content padded: it starts with its length
+//! and ends in zeros up to the size `padding::padme` gives, so the size of a
+//! file tells the server only the top bits of what it holds.
 
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{self as stdio, BufReader, BufWriter, Cursor, Read, Write};
 use std::path::Path;
 
 use chacha20poly1305::aead::{Aead, Payload};
@@ -23,6 +27,7 @@ use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
+use super::padding::padme;
 use crate::constants::{
     BACKUP_KEY_BYTES, ENCRYPTION_CHUNK_BYTES, HASH_BUFFER_BYTES, KEY_CHECK_BYTES, SEALED_NAME_BYTES,
 };
@@ -30,13 +35,17 @@ use crate::error::{Result, VaultimeError};
 
 /// Name of the scheme of 0.7 in backup metadata.
 pub const SCHEME: &str = "xchacha20poly1305-chunked-v2";
-/// Name of the scheme of backups bound to what they are.
-pub const SCHEME_BOUND: &str = "xchacha20poly1305-chunked-v3";
+/// Name of the scheme of backups bound to what they are and padded.
+pub const SCHEME_PADDED: &str = "xchacha20poly1305-chunked-v4";
 
 const MAGIC_V2: &[u8; 8] = b"VTENC02\n";
 const MAGIC_V3: &[u8; 8] = b"VTENC03\n";
+const MAGIC_V4: &[u8; 8] = b"VTENC04\n";
 const AAD_V2: &[u8] = b"vaultime-cloud-backup-v2";
 const AAD_V3: &[u8] = b"vaultime-cloud-backup-v3\n";
+const AAD_V4: &[u8] = b"vaultime-cloud-backup-v4\n";
+/// The length in front of the content of a padded file.
+const LENGTH_BYTES: u64 = 8;
 pub(super) const TAG_BYTES: usize = 16;
 const CHUNK_INDEX_BYTES: usize = 8;
 pub(super) const V2_NONCE_BYTES: usize = 24;
@@ -48,24 +57,49 @@ const KEY_CHECK_LABEL: &[u8] = b"vaultime key check v1";
 const SEALED_TEXT_AAD: &[u8] = b"vaultime sealed text v1";
 
 /// Encrypts `input_path` into `output_path` with the scheme of 0.7.
+#[cfg(test)]
 pub fn encrypt_file(
     input_path: &Path,
     output_path: &Path,
     key: &[u8; BACKUP_KEY_BYTES],
 ) -> Result<()> {
-    encrypt(input_path, output_path, key, *MAGIC_V2, AAD_V2)
+    let mut input = BufReader::new(File::open(input_path).map_err(io)?);
+    encrypt(&mut input, output_path, key, *MAGIC_V2, AAD_V2)
 }
 
-/// Encrypts `input_path` into `output_path` bound to `context`, which names
-/// what the file is, see `backup_context` and `artwork_context`.
-pub fn encrypt_bound(
+/// Encrypts `input_path` into `output_path` padded and bound to `context`,
+/// which names what the file is, see `backup_context` and
+/// `artwork_context`.
+pub fn encrypt_padded(
     input_path: &Path,
     output_path: &Path,
     key: &[u8; BACKUP_KEY_BYTES],
     context: &str,
 ) -> Result<()> {
+    let file = File::open(input_path).map_err(io)?;
+    let len = file.metadata().map_err(io)?.len();
+    let padded = LENGTH_BYTES
+        .checked_add(len)
+        .and_then(padme)
+        .ok_or_else(|| VaultimeError::Backup("the file is too large to pad".into()))?;
+    let mut input = Cursor::new(len.to_be_bytes())
+        .chain(BufReader::new(file).take(len))
+        .chain(stdio::repeat(0).take(padded - LENGTH_BYTES - len));
+    let aad = [AAD_V4, context.as_bytes()].concat();
+    encrypt(&mut input, output_path, key, *MAGIC_V4, &aad)
+}
+
+/// The bound scheme without padding, which `open_file` still reads.
+#[cfg(test)]
+fn encrypt_bound(
+    input_path: &Path,
+    output_path: &Path,
+    key: &[u8; BACKUP_KEY_BYTES],
+    context: &str,
+) -> Result<()> {
+    let mut input = BufReader::new(File::open(input_path).map_err(io)?);
     let aad = [AAD_V3, context.as_bytes()].concat();
-    encrypt(input_path, output_path, key, *MAGIC_V3, &aad)
+    encrypt(&mut input, output_path, key, *MAGIC_V3, &aad)
 }
 
 /// What a backup file is bound to: its account, its PC and the newest entry
@@ -88,14 +122,13 @@ pub struct Opener<'a> {
 }
 
 fn encrypt(
-    input_path: &Path,
+    input: &mut impl Read,
     output_path: &Path,
     key: &[u8; BACKUP_KEY_BYTES],
     magic: [u8; 8],
     aad_prefix: &[u8],
 ) -> Result<()> {
     let cipher = XChaCha20Poly1305::new(key.into());
-    let mut input = BufReader::new(File::open(input_path).map_err(io)?);
     let mut output = BufWriter::new(File::create(output_path).map_err(io)?);
     let mut prefix = [0_u8; V2_NONCE_PREFIX_BYTES];
     getrandom::fill(&mut prefix)
@@ -105,14 +138,14 @@ fn encrypt(
 
     let mut current = vec![0_u8; ENCRYPTION_CHUNK_BYTES];
     let mut next = vec![0_u8; ENCRYPTION_CHUNK_BYTES];
-    let mut current_len = read_full(&mut input, &mut current)?;
+    let mut current_len = read_full(input, &mut current)?;
     let mut index = 0_u64;
     loop {
         // A short chunk is the end of the file, a full one may be followed by more.
         let next_len = if current_len < ENCRYPTION_CHUNK_BYTES {
             0
         } else {
-            read_full(&mut input, &mut next)?
+            read_full(input, &mut next)?
         };
         let flags = if next_len == 0 { LAST_CHUNK } else { 0 };
         let ciphertext = cipher
@@ -150,14 +183,20 @@ pub fn decrypt_file(
     open_file(input_path, output_path, &opener)
 }
 
-/// Decrypts a file of either scheme into `output_path`: one made before the
+/// Decrypts a file of any scheme into `output_path`: one made before the
 /// move to 0.8 with the key of 0.7, a bound one only as what `opener` says
-/// it is.
+/// it is, and a padded one only with the padding its scheme gives.
 pub fn open_file(input_path: &Path, output_path: &Path, opener: &Opener) -> Result<()> {
     let mut input = BufReader::new(File::open(input_path).map_err(io)?);
-    let mut output = BufWriter::new(File::create(output_path).map_err(io)?);
+    let output = BufWriter::new(File::create(output_path).map_err(io)?);
     let mut magic = [0_u8; MAGIC_V2.len()];
     input.read_exact(&mut magic).map_err(io)?;
+    if &magic == MAGIC_V4 {
+        let aad_prefix = [AAD_V4, opener.context.as_bytes()].concat();
+        let mut unpadded = Unpad::new(output);
+        open_chunks(&mut input, &mut unpadded, opener.key, &aad_prefix)?;
+        return unpadded.finish();
+    }
 
     let (key, aad_prefix) = if &magic == MAGIC_V2 {
         let legacy = opener.legacy.ok_or_else(|| {
@@ -173,18 +212,97 @@ pub fn open_file(input_path: &Path, output_path: &Path, opener: &Opener) -> Resu
             "the backup has an unknown encryption header".into(),
         ));
     };
+    let mut output = output;
+    open_chunks(&mut input, &mut output, key, &aad_prefix)
+}
+
+/// Decrypts the nonce prefix and chunks that follow a file's magic.
+fn open_chunks(
+    input: &mut impl Read,
+    output: &mut impl Write,
+    key: &[u8; BACKUP_KEY_BYTES],
+    aad_prefix: &[u8],
+) -> Result<()> {
     let cipher = XChaCha20Poly1305::new(key.into());
     let mut prefix = [0_u8; V2_NONCE_PREFIX_BYTES];
     input.read_exact(&mut prefix).map_err(io)?;
-    decrypt_chunks(&mut input, &mut output, |index, flags, ciphertext| {
+    decrypt_chunks(input, output, |index, flags, ciphertext| {
         cipher.decrypt(
             &XNonce::from(nonce::<V2_NONCE_BYTES>(&prefix, index)),
             Payload {
                 msg: ciphertext,
-                aad: &aad(&aad_prefix, flags),
+                aad: &aad(aad_prefix, flags),
             },
         )
     })
+}
+
+/// Writes the content of a padded file and checks what goes around it: the
+/// length in front, zeros after, and a size its scheme pads to.
+struct Unpad<W> {
+    inner: W,
+    head: [u8; 8],
+    head_len: usize,
+    len: Option<u64>,
+    written: u64,
+    total: u64,
+    stray: bool,
+}
+
+impl<W: Write> Unpad<W> {
+    fn new(inner: W) -> Self {
+        Self {
+            inner,
+            head: [0; 8],
+            head_len: 0,
+            len: None,
+            written: 0,
+            total: 0,
+            stray: false,
+        }
+    }
+
+    fn finish(mut self) -> Result<()> {
+        let fits = self.len.is_some_and(|len| {
+            self.written == len && LENGTH_BYTES.checked_add(len).and_then(padme) == Some(self.total)
+        });
+        if !fits || self.stray {
+            return Err(VaultimeError::Backup(
+                "the backup is padded in a way its scheme never pads".into(),
+            ));
+        }
+        self.inner.flush().map_err(io)
+    }
+}
+
+impl<W: Write> Write for Unpad<W> {
+    fn write(&mut self, buf: &[u8]) -> stdio::Result<usize> {
+        self.total = self
+            .total
+            .saturating_add(u64::try_from(buf.len()).unwrap_or(u64::MAX));
+        let mut rest = buf;
+        if self.len.is_none() {
+            let take = (self.head.len() - self.head_len).min(rest.len());
+            self.head[self.head_len..self.head_len + take].copy_from_slice(&rest[..take]);
+            self.head_len += take;
+            rest = &rest[take..];
+            if self.head_len == self.head.len() {
+                self.len = Some(u64::from_be_bytes(self.head));
+            }
+        }
+        if let Some(len) = self.len {
+            let left = usize::try_from(len - self.written).unwrap_or(usize::MAX);
+            let take = left.min(rest.len());
+            self.inner.write_all(&rest[..take])?;
+            self.written += u64::try_from(take).unwrap_or(u64::MAX);
+            self.stray |= rest[take..].iter().any(|byte| *byte != 0);
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> stdio::Result<()> {
+        self.inner.flush()
+    }
 }
 
 /// Names artwork by its content, keyed with the backup key. The same image
@@ -559,6 +677,56 @@ mod tests {
         }
         assert!(open(&context, &[8_u8; BACKUP_KEY_BYTES]).is_err());
         assert!(decrypt_file(&sealed, &opened, &KEY).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Opens `sealed` as bound to `context` with `KEY`, into `opened`.
+    fn open_as(sealed: &Path, opened: &Path, context: &str) -> Result<Vec<u8>> {
+        let by = Opener {
+            key: &KEY,
+            context,
+            legacy: None,
+        };
+        open_file(sealed, opened, &by)?;
+        Ok(fs::read(opened).unwrap())
+    }
+
+    #[test]
+    fn padding_hides_low_bits() {
+        let dir = scratch();
+        let (plain, sealed, opened) = (dir.join("plain"), dir.join("sealed"), dir.join("opened"));
+        let context = artwork_context("account-1", "cover");
+        let mut sizes = Vec::new();
+        for len in [0, 1, 1000, 1003, ENCRYPTION_CHUNK_BYTES * 2 + 17] {
+            let bytes: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            fs::write(&plain, &bytes).unwrap();
+            encrypt_padded(&plain, &sealed, &KEY, &context).unwrap();
+            assert_eq!(open_as(&sealed, &opened, &context).unwrap(), bytes, "{len}");
+            assert!(open_as(&sealed, &opened, "another").is_err());
+            sizes.push(fs::metadata(&sealed).unwrap().len());
+        }
+        assert_eq!(sizes[2], sizes[3], "close sizes seal alike");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn off_scheme_padding_refused() {
+        let dir = scratch();
+        let (sealed, opened) = (dir.join("sealed"), dir.join("opened"));
+        let context = artwork_context("account-1", "cover");
+        let aad = [AAD_V4, context.as_bytes()].concat();
+        // The length in front, the content and what follows it.
+        let seal = |len: u64, content: &[u8], after: &[u8]| {
+            let stream = [&len.to_be_bytes()[..], content, after].concat();
+            encrypt(&mut stream.as_slice(), &sealed, &KEY, *MAGIC_V4, &aad).unwrap();
+            open_as(&sealed, &opened, &context)
+        };
+        // Twelve bytes in all, as `padme` gives them for four of content.
+        assert_eq!(seal(4, b"cove", &[]).unwrap(), b"cove");
+        assert!(seal(4, b"cove", &[0]).is_err(), "a size it never pads to");
+        assert!(seal(3, b"cov", &[1]).is_err(), "padding that is not zeros");
+        assert!(seal(9, b"cove", &[]).is_err(), "a length past the end");
+        assert_eq!(seal(5, b"cover", &[0]).unwrap(), b"cover");
         fs::remove_dir_all(dir).unwrap();
     }
 

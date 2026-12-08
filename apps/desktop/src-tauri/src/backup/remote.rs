@@ -348,7 +348,7 @@ impl Keys {
         sealed: &Path,
         context: impl FnOnce(&str) -> String,
     ) -> Result<()> {
-        crypto::encrypt_bound(plain, sealed, &self.encrypt, &context(&self.account))
+        crypto::encrypt_padded(plain, sealed, &self.encrypt, &context(&self.account))
     }
 
     /// Opens what `seal` sealed, and files of 0.7, which are bound to
@@ -567,7 +567,7 @@ fn upload(
         let (archive_size_bytes, archive_checksum) = hash_file(&encrypted_path)?;
         let payload_summary = payload_summary_from_local(
             &local_summary,
-            (crypto::SCHEME_BOUND, archive_checksum),
+            (crypto::SCHEME_PADDED, archive_checksum),
             archive_size_bytes,
             artwork.iter().map(|file| file.bytes).sum(),
         );

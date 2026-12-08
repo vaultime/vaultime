@@ -96,6 +96,7 @@ pub(crate) fn holds_own_in(conn: &Connection) -> Result<bool> {
 mod checks;
 mod files;
 mod manifest;
+pub(crate) mod padding;
 mod previews;
 mod rescue;
 mod restore;

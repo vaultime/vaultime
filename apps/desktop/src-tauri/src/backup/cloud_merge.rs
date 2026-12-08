@@ -966,7 +966,7 @@ mod tests {
         .id;
         let first = laptop.play(&hades);
         let uploaded = laptop.upload(&cloud);
-        assert_eq!(uploaded.payload_summary.encryption, crypto::SCHEME_BOUND);
+        assert_eq!(uploaded.payload_summary.encryption, crypto::SCHEME_PADDED);
 
         // The server holds the laptop's key as the writer of its ledger.
         laptop.act();
