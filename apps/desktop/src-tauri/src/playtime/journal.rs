@@ -221,6 +221,7 @@ fn placed_between(
         let rows = stmt.query_map([], |row| row.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
+    let left = crate::integrity::ledger::left_by_takeover(conn, this_device)?;
     let mut last_event = conn.prepare_cached(
         "SELECT event_time_wall FROM session_events
              WHERE session_id = ?1 ORDER BY sequence DESC LIMIT 1",
@@ -231,7 +232,9 @@ fn placed_between(
         let Some(start_ms) = wall_ms(&session.started_at_wall) else {
             continue;
         };
-        let running_here = session.ended_at_wall.is_none() && session.device_id == this_device;
+        let running_here = session.ended_at_wall.is_none()
+            && session.device_id == this_device
+            && !left.contains(&session.id);
         let end_ms = match session.ended_at_wall.as_deref() {
             Some(end) => wall_ms(end).unwrap_or(start_ms),
             None if running_here => now_ms,

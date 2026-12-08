@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::checks::{ENTRY_COLUMNS, ledger_row, signed_by, signed_payloads};
+use super::checks::{ENTRY_COLUMNS, ledger_row, signed_by};
 use super::identity::{key_id, own_keys, restore_identity, switch_identity, this_device};
 use super::trust::{any_broken, claimed_keys};
 use super::{ENTRY_BEGAN, ENTRY_CARRIED, ENTRY_RESTORED, ENTRY_TOOK_OVER};
@@ -528,17 +528,58 @@ fn read_optional(path: &Path) -> Result<Option<String>> {
     }
 }
 
-/// The keys this PC took over, as its own ledgers note them.
+/// The keys this PC took over, as its own ledgers that pass their check
+/// note them.
 pub(crate) fn taken_over_keys(conn: &Connection) -> Result<HashSet<String>> {
     let mine = own_keys()?;
-    if any_broken(conn, &mine)? {
+    Ok(super::checks::ledger_state(conn)?
+        .took_over
+        .into_iter()
+        .filter(|(key, _)| mine.contains(key))
+        .flat_map(|(_, keys)| keys)
+        .collect())
+}
+
+/// The open sessions of `device`, this PC, that the PC it took over left
+/// running in the backup it restored: their pins all come from keys it took
+/// over, so no tracker here ever ran them. They count up to their last event,
+/// as sessions another PC left running do, until a merge brings the end they
+/// had there.
+pub(crate) fn left_by_takeover(conn: &Connection, device: &str) -> Result<HashSet<String>> {
+    let open: Vec<String> = {
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT id FROM sessions INDEXED BY idx_sessions_running
+                 WHERE ended_at_wall IS NULL AND device_id = ?1",
+            )
+            .map_err(ledger_error)?;
+        let rows = stmt
+            .query_map([device], |row| row.get(0))
+            .map_err(ledger_error)?;
+        rows.collect::<rusqlite::Result<_>>()
+            .map_err(ledger_error)?
+    };
+    if open.is_empty() {
         return Ok(HashSet::new());
     }
-    Ok(signed_payloads(conn, ENTRY_TOOK_OVER, &mine)?
-        .iter()
-        .filter_map(|payload| payload.get("key_ids")?.as_array())
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect())
+    let taken = taken_over_keys(conn)?;
+    if taken.is_empty() {
+        return Ok(HashSet::new());
+    }
+    // Only this PC's own pins say who ran it, as the ledgers of other
+    // devices that merges take in pin it too.
+    let own = own_keys()?;
+    let mut left = HashSet::new();
+    for id in open {
+        let pins = super::pins::session_pins(conn, &id)?;
+        let mut keys = pins
+            .iter()
+            .map(|(key, _, _)| key)
+            .filter(|key| own.contains(*key))
+            .peekable();
+        if keys.peek().is_some() && keys.all(|key| taken.contains(key)) {
+            left.insert(id);
+        }
+    }
+    Ok(left)
 }

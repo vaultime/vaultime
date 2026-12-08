@@ -325,7 +325,10 @@ fn check_free_for_play(
     let same_game = serde_json::to_string(&games::linked_set(conn, game_id)?)
         .map_err(|error| VaultimeError::Invalid(error.to_string()))?;
     // An open session of this PC runs up to now. One of another PC, left
-    // open in a backup, ends at its last event, as every page shows it.
+    // open in a backup, ends at its last event, as every page shows it, and
+    // so does one the PC this one took over left running.
+    let left = serde_json::to_string(&integrity::ledger::left_by_takeover(conn, device_id)?)
+        .map_err(|error| VaultimeError::Invalid(error.to_string()))?;
     let overlaps: bool = conn.query_row(
         "SELECT EXISTS(
                  SELECT 1 FROM sessions s
@@ -333,7 +336,8 @@ fn check_free_for_play(
                    AND s.started_at_wall < ?3
                    AND COALESCE(
                        s.ended_at_wall,
-                       CASE WHEN s.device_id = ?5 THEN ?4 ELSE (
+                       CASE WHEN s.device_id = ?5
+                                 AND s.id NOT IN (SELECT value FROM json_each(?6)) THEN ?4 ELSE (
                            SELECT e.event_time_wall FROM session_events e
                            WHERE e.session_id = s.id ORDER BY e.sequence DESC LIMIT 1)
                        END,
@@ -343,7 +347,8 @@ fn check_free_for_play(
             started_at_wall,
             ended_at_wall,
             integrity::now_timestamp(),
-            device_id
+            device_id,
+            left
         ],
         |row| row.get(0),
     )?;

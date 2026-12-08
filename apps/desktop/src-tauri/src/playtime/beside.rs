@@ -59,6 +59,7 @@ fn runs(db: &Database, this_device: &str, now_ms: i64) -> Result<Vec<Run>> {
             let rows = stmt.query_map([], |row| row.get(0))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
+        let left = crate::integrity::ledger::left_by_takeover(conn, this_device)?;
         let mut last_event = conn.prepare_cached(
             "SELECT event_time_wall FROM session_events
                  WHERE session_id = ?1 ORDER BY sequence DESC LIMIT 1",
@@ -85,7 +86,7 @@ fn runs(db: &Database, this_device: &str, now_ms: i64) -> Result<Vec<Run>> {
             };
             let end_ms = match end {
                 Some(end) => wall_ms(&end).unwrap_or(start_ms),
-                None if device_id == this_device => now_ms,
+                None if device_id == this_device && !left.contains(&id) => now_ms,
                 None => last_event
                     .query_row([&id], |row| row.get::<_, String>(0))
                     .optional()?

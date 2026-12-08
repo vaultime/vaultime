@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::{ENTRY_BEGAN, ENTRY_TRUSTED};
+use super::{ENTRY_BEGAN, ENTRY_TOOK_OVER, ENTRY_TRUSTED};
 use super::{entry_hash, ledger_error};
 use crate::constants::LEDGER_CHECKS_REMEMBERED;
 use crate::error::Result;
@@ -87,6 +87,8 @@ pub(super) struct LedgerState {
     /// The earlier key and its signature that handed over to each key whose
     /// sound ledger begins with a handover.
     pub(super) handovers: HashMap<String, (String, String)>,
+    /// The keys each sound ledger notes it took over, by its key.
+    pub(super) took_over: HashMap<String, Vec<String>>,
 }
 
 /// One key's ledger as checked up to its newest entry.
@@ -103,6 +105,8 @@ pub(super) struct KeyChain {
     pub(super) device: Option<String>,
     /// The earlier key and signature its first entry carries, if any.
     pub(super) handover: Option<(String, String)>,
+    /// The keys its `took_over` entries name.
+    pub(super) took_over: Vec<String>,
 }
 
 /// `chain` with one more entry, whose signature is checked once it is known
@@ -136,7 +140,23 @@ fn step(chain: Option<KeyChain>, entry: &LedgerRow) -> KeyChain {
         ))
     });
     let linked = follows && chain.as_ref().is_none_or(|chain| chain.linked);
+    let mut took_over = chain
+        .as_ref()
+        .map_or_else(Vec::new, |chain| chain.took_over.clone());
+    if entry.entry_type == ENTRY_TOOK_OVER {
+        let payload = serde_json::from_str::<Value>(&entry.payload_json).unwrap_or(Value::Null);
+        took_over.extend(
+            payload
+                .get("key_ids")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        );
+    }
     KeyChain {
+        took_over,
         sequence: entry.sequence,
         hash: entry.hash_self.clone(),
         linked,
@@ -267,10 +287,17 @@ pub(super) fn state_of(
 ) -> Result<LedgerState> {
     let mut state = LedgerState::default();
     for (key_id, chain) in chains {
-        if !(chain.linked && chain.signed) {
+        if chain.linked && chain.signed {
+            if let Some(handover) = &chain.handover {
+                state.handovers.insert(key_id.clone(), handover.clone());
+            }
+            if !chain.took_over.is_empty() {
+                state
+                    .took_over
+                    .insert(key_id.clone(), chain.took_over.clone());
+            }
+        } else {
             state.broken.insert(key_id.clone());
-        } else if let Some(handover) = &chain.handover {
-            state.handovers.insert(key_id.clone(), handover.clone());
         }
         if let Some(device) = &chain.device {
             state.devices.insert(key_id.clone(), device.clone());

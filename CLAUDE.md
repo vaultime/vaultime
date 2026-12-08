@@ -196,7 +196,10 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   it count as its own beside its new key (written to `device-id` and
   `device-keys`, noted in a signed `took_over` entry), and a merge takes in
   that PC's sessions it lacks only when the backup's PC trusted only keys
-  this PC counts as its own for it. A PC with history never takes over, and
+  this PC counts as its own for it. A session the backup left running, all
+  of whose pins come from taken over keys (`ledger::left_by_takeover`),
+  stays open, runs nowhere here and counts up to its last event, until a
+  merge brings the end it had there. A PC with history never takes over, and
   neither does a phone, which joins backups as a device of its own.
 - A device shares its backups by itself, to the cloud and the sync folder,
   only once it holds something of the player's own (`backup::holds_own`):

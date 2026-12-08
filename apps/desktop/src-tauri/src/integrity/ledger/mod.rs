@@ -87,6 +87,7 @@ pub(crate) use lifecycle::fresh_install;
 pub(crate) use lifecycle::held_entries;
 pub(crate) use lifecycle::holds;
 pub(crate) use lifecycle::is_phone;
+pub(crate) use lifecycle::left_by_takeover;
 pub(crate) use lifecycle::may_take_over;
 pub(crate) use lifecycle::newest_entries;
 pub(crate) use lifecycle::plan_takeover;

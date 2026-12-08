@@ -3375,6 +3375,106 @@ fn a_fresh_install_restoring_a_pcs_backup_continues_as_that_pc() {
 }
 
 #[test]
+fn takeover_keeps_running_end() {
+    let laptop = Pc::new("laptop");
+    let desktop = Pc::new("desktop");
+    let game = desktop.game("Hades", None);
+    desktop.play(&game, 20);
+    desktop.act();
+    let running = sessions::create_session(&desktop.db, &game, "desktop").unwrap();
+    let checkpoint = Checkpoint {
+        runtime_ms: 10 * MINUTE,
+        active_ms: 10 * MINUTE,
+        wall_elapsed_ms: 10 * MINUTE,
+        ..Checkpoint::default()
+    };
+    sessions::record_checkpoint(
+        &desktop.db,
+        &running.id,
+        &checkpoint,
+        STATUS_LOCAL,
+        Utc::now(),
+    )
+    .unwrap();
+    let during_play = desktop.back_up();
+    // The game ran on for another 50 minutes there, and the laptop took in
+    // that end before the desktop went away.
+    desktop.act();
+    sessions::end_session(
+        &desktop.db,
+        &running.id,
+        60 * MINUTE,
+        60 * MINUTE,
+        0,
+        STATUS_LOCAL,
+    )
+    .unwrap();
+    laptop.merge(&desktop.back_up(), &[]);
+
+    let fresh = Pc::new("reinstalled");
+    fresh.act();
+    import_local_backup(&fresh.db, &fresh.assets, &fresh.context, &during_play, true).unwrap();
+    fresh.act();
+    let stored = |id: &str| {
+        fresh
+            .db
+            .with_conn(|conn| sessions::stored_session(conn, id).map_err(map_db))
+            .unwrap()
+    };
+    // It stays open, runs nowhere here, so the tracker starting here leaves
+    // it alone too, and counts up to its last event.
+    assert!(
+        sessions::get_active_sessions(&fresh.db, "desktop")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        sessions::running_on(&fresh.db, "desktop")
+            .unwrap()
+            .is_empty()
+    );
+    let open = stored(&running.id);
+    assert_eq!(
+        (open.ended_at_wall.as_deref(), open.runtime_ms),
+        (None, 10 * MINUTE)
+    );
+    let mut shown = vec![open];
+    sessions::show_running_elsewhere(&fresh.db, "desktop", &mut shown).unwrap();
+    assert!(shown[0].still_running_on.is_some());
+    // Pins of other devices, as their ledgers come along with merges, leave
+    // it as it is.
+    let first_hash = fresh.events(&running.id)[0].3.clone().unwrap();
+    ledger::act_as(Some(&ledger::test_pc("phone")));
+    fresh
+        .db
+        .with_transaction(|conn| {
+            ledger::adopt(
+                conn,
+                &running.id,
+                1,
+                &first_hash,
+                "desktop",
+                "merge",
+                "backup",
+            )
+        })
+        .unwrap();
+    fresh.act();
+    assert!(
+        sessions::get_active_sessions(&fresh.db, "desktop")
+            .unwrap()
+            .is_empty()
+    );
+
+    // The laptop's copy brings the end it had.
+    fresh.merge(&laptop.back_up(), &[]);
+    let ended = stored(&running.id);
+    assert!(ended.ended_at_wall.is_some());
+    assert_eq!(ended.runtime_ms, 60 * MINUTE);
+    assert_eq!(fresh.status(&running.id), STATUS_LOCAL);
+}
+
+#[test]
 fn a_fresh_install_that_declines_the_takeover_stays_the_pc_it_is() {
     let desktop = Pc::new("desktop");
     let game = desktop.game("Hades", None);

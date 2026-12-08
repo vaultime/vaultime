@@ -438,8 +438,15 @@ pub fn get_active_sessions(db: &Database, device_id: &str) -> Result<Vec<Session
 
         let rows = stmt.query_map([device_id], row_to_session)?;
         let sessions = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        // Those the PC this one took over left running run nowhere here.
+        let left = if sessions.is_empty() {
+            std::collections::HashSet::new()
+        } else {
+            integrity::ledger::left_by_takeover(conn, device_id)?
+        };
         sessions
             .into_iter()
+            .filter(|session| !left.contains(&session.id))
             .map(|session| attach_validated_status(conn, session))
             .collect()
     })
@@ -447,7 +454,8 @@ pub fn get_active_sessions(db: &Database, device_id: &str) -> Result<Vec<Session
 
 /// Shows an open session of another PC than `this_device` as it was when
 /// the backup it came with was made: up to its last event, with the PC it
-/// was still running on. Only what is shown changes, the session stays open.
+/// was still running on, and so one the PC this one took over left running.
+/// Only what is shown changes, the session stays open.
 pub fn show_running_elsewhere(
     db: &Database,
     this_device: &str,
@@ -455,21 +463,22 @@ pub fn show_running_elsewhere(
 ) -> Result<()> {
     if !sessions
         .iter()
-        .any(|session| session.ended_at_wall.is_none() && session.device_id != this_device)
+        .any(|session| session.ended_at_wall.is_none())
     {
         return Ok(());
     }
     db.with_conn(|conn| {
+        let left = integrity::ledger::left_by_takeover(conn, this_device)?;
         let mut last_event = conn.prepare_cached(
             "SELECT event_time_wall FROM session_events
                  WHERE session_id = ?1 ORDER BY sequence DESC LIMIT 1",
         )?;
         let mut pc_name =
             conn.prepare_cached("SELECT COALESCE(name, id) FROM devices WHERE id = ?1")?;
-        for session in sessions
-            .iter_mut()
-            .filter(|session| session.ended_at_wall.is_none() && session.device_id != this_device)
-        {
+        for session in sessions.iter_mut().filter(|session| {
+            session.ended_at_wall.is_none()
+                && (session.device_id != this_device || left.contains(&session.id))
+        }) {
             let last: Option<String> = last_event
                 .query_row([&session.id], |row| row.get(0))
                 .optional()?;
@@ -512,7 +521,12 @@ pub fn running_on(db: &Database, device_id: &str) -> Result<Vec<RunningSession>>
                 runtime_ms: row.get(2)?,
             })
         })?;
-        rows.collect::<rusqlite::Result<_>>().map_err(map_db)
+        let mut running = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        if !running.is_empty() {
+            let left = integrity::ledger::left_by_takeover(conn, device_id)?;
+            running.retain(|session| !left.contains(&session.session_id));
+        }
+        Ok(running)
     })
 }
 

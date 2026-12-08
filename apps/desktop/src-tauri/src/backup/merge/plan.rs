@@ -192,10 +192,13 @@ fn sort_candidates(
     let mut staying = Vec::new();
     let this = ledger::this_device()?;
     db.with_conn(|conn| {
+        let left = ledger::left_by_takeover(conn, &this)?;
         for (session, theirs) in candidates {
             let ours = event_hashes(conn, &session.id)?;
-            // This PC's own copy of its session always stays as it is.
-            if session.device_id == this && !ours.is_empty() {
+            // This PC's own copy of its session always stays as it is, but
+            // for one the PC it took over left running, which takes the end
+            // it had there.
+            if session.device_id == this && !ours.is_empty() && !left.contains(&session.id) {
                 continue;
             }
             if session.ended_at_wall.is_none() {

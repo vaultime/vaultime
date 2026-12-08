@@ -776,6 +776,10 @@ fn recorded_elsewhere(
             .map_or_else(String::new, integrity::format_timestamp)
     };
     let this = integrity::ledger::this_device().ok();
+    let left = match &this {
+        Some(this) => integrity::ledger::left_by_takeover(conn, this)?,
+        None => std::collections::HashSet::new(),
+    };
     let mut stmt = conn.prepare_cached(&format!(
         "SELECT sessions.id, sessions.device_id, sessions.started_at_wall,
                 sessions.ended_at_wall
@@ -829,7 +833,7 @@ fn recorded_elsewhere(
         let Some(other_start) = wall_ms(&other_start) else {
             continue;
         };
-        let other_end = if this.as_deref() == Some(device.as_str()) {
+        let other_end = if this.as_deref() == Some(device.as_str()) && !left.contains(&id) {
             now_ms
         } else {
             conn.query_row(
@@ -863,10 +867,16 @@ fn beside_on_its_device(
     let Some(start) = wall_ms(&session.started_at_wall) else {
         return Ok(Vec::new());
     };
-    // Sessions another PC left running end at their last event here.
+    // Sessions another PC left running end at their last event here, and
+    // so do those the PC this one took over left running.
     let elsewhere = integrity::ledger::this_device().is_ok_and(|me| me != session.device_id);
+    let left = if elsewhere {
+        std::collections::HashSet::new()
+    } else {
+        integrity::ledger::left_by_takeover(conn, &session.device_id)?
+    };
     let open_end = |id: &str| -> Result<i64> {
-        if !elsewhere {
+        if !elsewhere && !left.contains(id) {
             return Ok(now_ms);
         }
         let last: Option<String> = conn
