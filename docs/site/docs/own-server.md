@@ -7,7 +7,7 @@ Cloud backup runs on a Vaultime server that you set up, for yourself or for you 
 
 ## What you need
 
-- A machine that runs Docker with Docker Compose 2.24 or later, such as a small rented Linux server or a NAS. `docker compose version` shows the version, and an older one refuses the optional `.env` that `compose.yaml` names.
+- A machine that runs Docker with Docker Compose 2, such as a small rented Linux server or a NAS. `docker compose version` shows the version. `compose.yaml` reads its settings from `.env` in its folder, so a container app that keeps settings elsewhere needs that file there too.
 - An address that reaches it over https, such as `vaultime.example.com`, or a machine at home that answers with [its own certificate](#at-home-without-an-address-of-its-own). Vaultime talks to servers over https only, and over plain http only to a server on the same PC.
 
 ## Set it up

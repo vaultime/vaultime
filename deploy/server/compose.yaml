@@ -18,9 +18,7 @@ services:
       db:
         condition: service_healthy
     # Limits set in .env reach the server too.
-    env_file:
-      - path: .env
-        required: false
+    env_file: .env
     environment:
       VAULTIME_DATABASE_URL: postgres://vaultime:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/vaultime
       VAULTIME_ACCESS_TOKEN_SECRET: ${VAULTIME_ACCESS_TOKEN_SECRET:?set VAULTIME_ACCESS_TOKEN_SECRET in .env}
