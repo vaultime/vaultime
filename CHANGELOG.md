@@ -209,6 +209,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Program paths wrap at their folders.** A long program path on a game's page, under Ignored programs and in Discover broke anywhere, which could leave a letter or two of the program's name alone on the last line. It now wraps after a folder and inside a name only where one is wider than the line.
 - **Home names the game of your longest session first.** On a phone with larger text, the note under Longest lost the game's name to its two lines. It now reads the game first and the time of day after it.
 - **Covers stay whole on a touch screen.** The options button of each game in the library sat over the top corner of its cover, where it hid part of the title art. On a touch screen it now sits beside the game's name under the cover.
+- **The zoom of Frame the cover shows on a phone.** On a phone the slider sat below the fold, so the dialog looked as if it ended under the picture. It now follows the picture right away.
 
 ## [0.7.1] - 2026-11-18
 

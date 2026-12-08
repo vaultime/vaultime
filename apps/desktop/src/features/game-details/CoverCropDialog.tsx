@@ -242,7 +242,8 @@ function CropEditor({
             )}
           </section>
 
-          <section>
+          {/* Under the frame on a phone, so the slider shows without scrolling. */}
+          <section className="max-sm:order-first">
             <h3 className="label-small">Zoom</h3>
             <ZoomSlider view={view} size={size} onChange={setView} />
             <div className="mt-3 flex flex-wrap gap-2">
