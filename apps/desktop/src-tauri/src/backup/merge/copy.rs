@@ -14,7 +14,7 @@ use crate::integrity::{self, ledger};
 use crate::paths::file_name;
 use crate::playtime::slices;
 use log::warn;
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
@@ -278,15 +278,40 @@ fn copy_games(
     // A game here that counts as another one from now on takes the games
     // that counted as it along, and that one counts as no other, so the map
     // stays flat.
+    // A link the game follows from the backup keeps the time it was made
+    // there, so a removal made later anywhere still wins over it, while one
+    // chosen now or by an app is made now.
+    let follows_backup: HashSet<&str> = plan
+        .preview
+        .games
+        .iter()
+        .filter(|game| game.counts_as.is_some() && !game.same_app)
+        .map(|game| game.game_id.as_str())
+        .collect();
     for (game, local) in links {
+        let made_there: Option<i64> = if follows_backup.contains(game.as_str()) {
+            conn.query_row(
+                &format!("SELECT clock FROM {SOURCE}.game_links WHERE game_id = ?1"),
+                [game],
+                |row| row.get(0),
+            )
+            .optional()?
+        } else {
+            None
+        };
+        let clock = match made_there {
+            Some(clock) => clock,
+            None => crate::db::repo::clock::next(conn)?,
+        };
         conn.execute("DELETE FROM main.game_links WHERE game_id = ?1", [local])?;
         conn.execute(
-            "UPDATE main.game_links SET linked_game_id = ?2 WHERE linked_game_id = ?1",
-            params![game, local],
+            "UPDATE main.game_links SET linked_game_id = ?2, clock = MAX(clock, ?3)
+             WHERE linked_game_id = ?1",
+            params![game, local, clock],
         )?;
         conn.execute(
-            "INSERT INTO main.game_links (game_id, linked_game_id) VALUES (?1, ?2)",
-            params![game, local],
+            "INSERT INTO main.game_links (game_id, linked_game_id, clock) VALUES (?1, ?2, ?3)",
+            params![game, local, clock],
         )?;
     }
     Ok(())

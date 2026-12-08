@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::{GameChoice, MergeGame, Plan, Planned};
+use super::{GameChoice, MergeGame, Plan, Planned, SOURCE};
 use crate::constants::ANDROID_SOURCE;
 use crate::db::connection::Database;
 use crate::db::models::Game;
 use crate::db::repo::games;
 use crate::error::{Result, VaultimeError};
 use crate::integrity::ledger;
+use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// The games of the incoming sessions that are not here yet, each with the
@@ -245,6 +246,157 @@ fn of_app<'a>(games: impl Iterator<Item = &'a Game>, app: &str) -> Vec<&'a Game>
 /// its id for two added at once.
 fn added(game: &Game) -> (&str, &str) {
     (&game.created_at, &game.id)
+}
+
+/// Takes the links the backup's library holds between games of PCs, and the
+/// removals of links it records, inside the transaction of the merge, so
+/// every device shows such games as one game whatever the order their
+/// backups came in, unless the player removed that link somewhere later by
+/// the logical clock, see `db::repo::clock`. A removal voids every link of
+/// its two games made before it, here too, and a link made again after it
+/// counts. Of two links of one game, the one made last counts. A game of
+/// this device stays the game the other counts as, the way the player links
+/// here, and links never chain. Phone games link by their app alone. Returns
+/// the games shown for games whose link changed, whose play is worked out
+/// again after the merge.
+pub(super) fn take_links(conn: &Connection) -> Result<Vec<String>> {
+    let mut changed = take_removals(conn)?;
+    changed.extend(take_made(conn)?);
+    changed.sort();
+    changed.dedup();
+    Ok(changed)
+}
+
+/// Whether `id` is a phone game here, which links by its app alone.
+fn is_phone_game(conn: &Connection, id: &str) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT launcher_source IS ?2 FROM main.games WHERE id = ?1",
+            params![id, ANDROID_SOURCE],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// Whether the player removed the link of `one` and `other` on any device
+/// at `clock` or after it.
+fn removed_since(conn: &Connection, one: &str, other: &str, clock: i64) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT clock >= ?3 FROM main.game_unlinks
+             WHERE game_id = min(?1, ?2) AND other_game_id = max(?1, ?2)",
+            params![one, other, clock],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// Takes the removals of the backup and drops the links here they void.
+/// Returns the games of those links.
+fn take_removals(conn: &Connection) -> Result<Vec<String>> {
+    conn.execute(
+        &format!(
+            "INSERT INTO main.game_unlinks (game_id, other_game_id, clock, device_id)
+             SELECT game_id, other_game_id, clock, device_id FROM {SOURCE}.game_unlinks
+             WHERE game_id < other_game_id
+             ON CONFLICT(game_id, other_game_id) DO UPDATE
+                 SET clock = excluded.clock, device_id = excluded.device_id
+                 WHERE excluded.clock > main.game_unlinks.clock"
+        ),
+        [],
+    )?;
+    let here: Vec<(String, String, i64)> = {
+        let mut stmt =
+            conn.prepare("SELECT game_id, linked_game_id, clock FROM main.game_links")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut changed = Vec::new();
+    for (game, target, clock) in here {
+        if !is_phone_game(conn, &game)?
+            && !is_phone_game(conn, &target)?
+            && removed_since(conn, &game, &target, clock)?
+        {
+            conn.execute("DELETE FROM main.game_links WHERE game_id = ?1", [&game])?;
+            changed.extend([target, game]);
+        }
+    }
+    Ok(changed)
+}
+
+/// Takes the links of the backup that no removal voids and that are newer
+/// than the link of their game here. Returns the games now shown for them.
+fn take_made(conn: &Connection) -> Result<Vec<String>> {
+    let this = ledger::this_device().ok();
+    let origin = |id: &str| -> Result<Option<Option<String>>> {
+        conn.query_row(
+            "SELECT origin_device_id FROM main.games WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    };
+    let theirs: Vec<(String, String, i64)> = {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT game_id, linked_game_id, clock FROM {SOURCE}.game_links
+             ORDER BY clock, game_id"
+        ))?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    // Only a link of a flat map counts, as Vaultime writes no other, so a
+    // backup cannot bring a chain or a loop.
+    let linked_there: HashSet<String> = theirs.iter().map(|(game, ..)| game.clone()).collect();
+    let mut changed = Vec::new();
+    for (game, target, clock) in theirs {
+        let (Some(game_origin), Some(target_origin)) = (origin(&game)?, origin(&target)?) else {
+            continue;
+        };
+        if game == target
+            || linked_there.contains(&target)
+            || is_phone_game(conn, &game)?
+            || is_phone_game(conn, &target)?
+            || removed_since(conn, &game, &target, clock)?
+        {
+            continue;
+        }
+        let ours = |origin: &Option<String>| origin.is_none() || *origin == this;
+        let (from, to) = if ours(&game_origin) && !ours(&target_origin) {
+            (target, game)
+        } else {
+            (game, target)
+        };
+        let shown = games::shown_id(conn, &to)?;
+        if games::shown_id(conn, &from)? == shown {
+            continue;
+        }
+        let made_here: Option<i64> = conn
+            .query_row(
+                "SELECT clock FROM main.game_links WHERE game_id = ?1",
+                [&from],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if made_here.is_some_and(|made| made >= clock) {
+            continue;
+        }
+        conn.execute("DELETE FROM main.game_links WHERE game_id = ?1", [&from])?;
+        // Links that move along count as made with this one.
+        conn.execute(
+            "UPDATE main.game_links SET linked_game_id = ?2, clock = MAX(clock, ?3)
+             WHERE linked_game_id = ?1",
+            params![from, shown, clock],
+        )?;
+        conn.execute(
+            "INSERT INTO main.game_links (game_id, linked_game_id, clock) VALUES (?1, ?2, ?3)",
+            params![from, shown, clock],
+        )?;
+        changed.push(shown);
+    }
+    Ok(changed)
 }
 
 /// A title as compared: lowercase, letters and digits only.

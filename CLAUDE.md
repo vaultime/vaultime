@@ -228,6 +228,14 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   once (`merge/linking.rs`). A game shown as the package that is not the
   first follows it with its links, and the first takes its title, cover,
   favorite and hidden state.
+- Links between games of PCs travel: a merge takes the links of the
+  backup's flat map (`take_links`) and the links the player removed
+  (`game_unlinks`, a pair noted with every game the unlinked game counted
+  with), both ordered by the logical clock of `db/repo/clock.rs`, which also
+  orders statuses and notes. A removal voids the links of its pair made
+  before it, a link made again after it counts, of two links of a game the
+  later counts, and a game of this device stays the one the other counts as.
+  So every device shows a linked game once, whatever order backups come in.
 
 ### Schema and settings
 

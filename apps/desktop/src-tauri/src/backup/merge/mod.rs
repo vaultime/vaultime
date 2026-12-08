@@ -76,7 +76,7 @@ use copy::copy_annotations;
 use copy::copy_artwork;
 use copy::copy_from;
 use copy::copy_in;
-use linking::chosen_links;
+use linking::{chosen_links, take_links};
 #[cfg(test)]
 use merged::merged_heads;
 pub(crate) use merged::{BeforeRestore, Restored, after_restore, merged};
@@ -703,8 +703,9 @@ fn apply_planned<'db>(
         // merge, count with nothing to take in, so the PC's next backups come
         // in by themselves.
         let trusts = plan.trust.vouches_new_keys() || (by_player && plan.trust.adds_keys());
-        copy_from(db, &staged.db_path, |conn| {
+        let relinked = copy_from(db, &staged.db_path, |conn| {
             copy_annotations(conn)?;
+            let relinked = take_links(conn)?;
             if trusts {
                 plan.trust.record(conn, false)?;
             }
@@ -715,11 +716,12 @@ fn apply_planned<'db>(
             if trusts || !plan.trust.first_merge() {
                 merged::remember(conn, plan, &via, &staged.manifest)?;
             }
-            Ok(())
+            Ok(relinked)
         })?;
         if trusts {
             summary.trusted_new_keys = Some(true);
         }
+        rebuild_relinked(db, &relinked);
         return Ok(summary);
     }
     summary.safety_backup_path =
@@ -735,7 +737,7 @@ fn apply_planned<'db>(
     let before = slices::closed_spans_beside(db, &grown)?;
 
     staged.close();
-    let copied_assets = copy_from(db, &staged.db_path, |conn| {
+    let (copied_assets, relinked) = copy_from(db, &staged.db_path, |conn| {
         let copied = copy_in(
             conn,
             plan,
@@ -744,12 +746,13 @@ fn apply_planned<'db>(
             &staged.manifest.backup_id,
             asset_manager,
         )?;
+        let relinked = take_links(conn)?;
         // A link the player picked is theirs.
         if by_player && player_linked {
             settings::note_player_change(conn)?;
         }
         merged::remember(conn, plan, &via, &staged.manifest)?;
-        Ok(copied)
+        Ok((copied, relinked))
     })?;
     // Checks remembered for the sessions that grew or were vouched for go by
     // themselves, as these gained events or ledger entries.
@@ -776,6 +779,7 @@ fn apply_planned<'db>(
     {
         warn!("play slices not rebuilt after the merge: {error}");
     }
+    rebuild_relinked(db, &relinked);
     // The images download without the lock. Should a restore come
     // meanwhile, those of games it took away go at the next start.
     let _ledger = match via.cloud() {
@@ -796,6 +800,17 @@ fn apply_planned<'db>(
         }
     }
     Ok(summary)
+}
+
+/// Works out again where the play of `shown` games fell, whose links a
+/// merge took from another device. Should that fail, the next start builds
+/// every slice.
+fn rebuild_relinked(db: &Database, shown: &[String]) {
+    for game in shown {
+        if let Err(error) = crate::library::rebuild_linked(db, game) {
+            warn!("play slices of a linked game not rebuilt after the merge: {error}");
+        }
+    }
 }
 
 /// Fetches the artwork files of `copied` that `staged` lists but does not

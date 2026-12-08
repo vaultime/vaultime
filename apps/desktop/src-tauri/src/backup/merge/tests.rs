@@ -4122,3 +4122,98 @@ fn games_of_pcs_link_only_as_before() {
     assert_eq!(desktop.links(), HashMap::from([(laptop_celeste, celeste)]));
     assert_eq!(desktop.shown().len(), 3);
 }
+
+/// A desktop with Hades played, and a laptop that merged it and linked the
+/// desktop's Hades to its own, which it played too: the desktop's game, the
+/// laptop's game.
+fn linked_on_the_laptop() -> (Pc, Pc, String, String) {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let theirs = desktop.game("Hades", None);
+    desktop.play(&theirs, 30);
+    let ours = laptop.game("Hades", None);
+    laptop.play(&ours, 20);
+    laptop.merge(&desktop.back_up(), &[]);
+    laptop.act();
+    games::link_game(&laptop.db, &theirs, Some(&ours)).unwrap();
+    (desktop, laptop, theirs, ours)
+}
+
+/// Whether `pc` shows `one` and `other` as one game.
+fn one_game(pc: &Pc, one: &str, other: &str) -> bool {
+    let links = pc.links();
+    let shown = |id: &str| links.get(id).cloned().unwrap_or_else(|| id.to_owned());
+    shown(one) == shown(other)
+}
+
+#[test]
+fn link_reaches_third_pc_any_order() {
+    let (desktop, laptop, theirs, ours) = linked_on_the_laptop();
+    let (desktop_backup, laptop_backup) = (desktop.back_up(), laptop.back_up());
+    let first = Pc::new("tablet");
+    first.merge(&desktop_backup, &[]);
+    first.merge(&laptop_backup, &[]);
+    assert!(one_game(&first, &theirs, &ours));
+    let other_way = Pc::new("tower");
+    other_way.merge(&laptop_backup, &[]);
+    other_way.merge(&desktop_backup, &[]);
+    assert!(one_game(&other_way, &theirs, &ours));
+    assert_eq!(first.links(), other_way.links());
+}
+
+#[test]
+fn removed_link_stays_removed() {
+    let (desktop, laptop, theirs, ours) = linked_on_the_laptop();
+    let tablet = Pc::new("tablet");
+    tablet.merge(&desktop.back_up(), &[]);
+    tablet.merge(&laptop.back_up(), &[]);
+    tablet.act();
+    games::link_game(&tablet.db, &theirs, None).unwrap();
+    laptop.play(&ours, 10);
+    tablet.merge(&laptop.back_up(), &[]);
+    assert!(!one_game(&tablet, &theirs, &ours));
+}
+
+#[test]
+fn link_removal_travels_and_relinks() {
+    let (desktop, laptop, theirs, ours) = linked_on_the_laptop();
+    let tablet = Pc::new("tablet");
+    tablet.merge(&desktop.back_up(), &[]);
+    tablet.merge(&laptop.back_up(), &[]);
+    assert!(one_game(&tablet, &theirs, &ours));
+
+    laptop.act();
+    games::link_game(&laptop.db, &theirs, None).unwrap();
+    tablet.merge(&laptop.back_up(), &[]);
+    assert!(!one_game(&tablet, &theirs, &ours));
+    // A PC that gets the laptop's earlier backup only now keeps them apart.
+    let tower = Pc::new("tower");
+    tower.merge(&desktop.back_up(), &[]);
+    tower.merge(&tablet.back_up(), &[]);
+    assert!(!one_game(&tower, &theirs, &ours));
+
+    laptop.act();
+    games::link_game(&laptop.db, &theirs, Some(&ours)).unwrap();
+    tablet.merge(&laptop.back_up(), &[]);
+    assert!(one_game(&tablet, &theirs, &ours));
+}
+
+#[test]
+fn foreign_link_points_at_this_pc() {
+    let (desktop, laptop, theirs, ours) = linked_on_the_laptop();
+    desktop.merge(&laptop.back_up(), &[]);
+    // The laptop's game counts as the desktop's own here.
+    assert_eq!(
+        desktop.links(),
+        HashMap::from([(ours.clone(), theirs.clone())])
+    );
+    // Removed here, it stays removed though the laptop still links them.
+    desktop.act();
+    games::link_game(&desktop.db, &ours, None).unwrap();
+    laptop.play(&ours, 5);
+    desktop.merge(&laptop.back_up(), &[]);
+    assert!(desktop.links().is_empty());
+    // And the removal reaches the laptop.
+    laptop.merge(&desktop.back_up(), &[]);
+    assert!(!one_game(&laptop, &theirs, &ours));
+}

@@ -9,7 +9,7 @@ use rusqlite::{OptionalExtension, Row, params};
 
 use crate::db::connection::Database;
 use crate::db::models::{CreateGame, Game, GameMetadata, UpdateGame};
-use crate::db::repo::{map_db, settings};
+use crate::db::repo::{clock, map_db, settings};
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
 use crate::paths::path_key;
@@ -161,6 +161,7 @@ pub(crate) fn link_in(
         ));
     }
     let Some(linked) = linked_game_id else {
+        note_unlinked(conn, game_id)?;
         conn.execute("DELETE FROM game_links WHERE game_id = ?1", [game_id])?;
         return Ok(());
     };
@@ -184,15 +185,55 @@ pub(crate) fn link_in(
             "{title} counts as another game already. Pick that game instead."
         )));
     }
+    if shown_id(conn, game_id)? == linked {
+        return Ok(());
+    }
+    // Moving to another game removes the link to the one it counted as.
+    note_unlinked(conn, game_id)?;
     conn.execute("DELETE FROM game_links WHERE game_id = ?1", [game_id])?;
+    // The links that move along count as made now, so no removal from
+    // before this link takes them away.
+    let clock = clock::next(conn)?;
     conn.execute(
-        "UPDATE game_links SET linked_game_id = ?2 WHERE linked_game_id = ?1",
-        params![game_id, linked],
+        "UPDATE game_links SET linked_game_id = ?2, clock = MAX(clock, ?3)
+         WHERE linked_game_id = ?1",
+        params![game_id, linked, clock],
     )?;
     conn.execute(
-        "INSERT INTO game_links (game_id, linked_game_id) VALUES (?1, ?2)",
-        params![game_id, linked],
+        "INSERT INTO game_links (game_id, linked_game_id, clock) VALUES (?1, ?2, ?3)",
+        params![game_id, linked, clock],
     )?;
+    Ok(())
+}
+
+/// Records that `game_id` leaves the game it counts as, as a removal of its
+/// link with every game counted as that one, so no merge brings any of them
+/// back from a device that still has it and the removal travels, see
+/// `merge::linking::take_links`. Nothing for a game that counts as none.
+fn note_unlinked(conn: &rusqlite::Connection, game_id: &str) -> Result<()> {
+    if shown_id(conn, game_id)? == game_id {
+        return Ok(());
+    }
+    let device = integrity::ledger::this_device()?;
+    let clock = clock::next(conn)?;
+    for other in linked_set(conn, game_id)? {
+        if other == game_id {
+            continue;
+        }
+        let (first, second) = if game_id < other.as_str() {
+            (game_id, other.as_str())
+        } else {
+            (other.as_str(), game_id)
+        };
+        conn.execute(
+            "INSERT INTO game_unlinks (game_id, other_game_id, clock, device_id)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(game_id, other_game_id) DO UPDATE
+                 SET clock = excluded.clock, device_id = excluded.device_id
+                 WHERE excluded.clock > game_unlinks.clock",
+            params![first, second, clock, device],
+        )?;
+    }
     Ok(())
 }
 
@@ -707,6 +748,16 @@ mod tests {
         assert_eq!(map.len(), 3);
         assert!(map.values().all(|target| *target == xbox));
         assert_eq!(shown(&db), std::slice::from_ref(&xbox));
+        // The links that moved along count as made with the new one, so no
+        // removal from before it takes them away.
+        let clocks: Vec<i64> = db
+            .with_conn(|conn| {
+                let mut stmt = conn.prepare("SELECT clock FROM game_links")?;
+                let rows = stmt.query_map([], |row| row.get(0))?;
+                rows.collect::<rusqlite::Result<_>>().map_err(map_db)
+            })
+            .unwrap();
+        assert!(clocks.iter().all(|clock| *clock == clocks[0]), "{clocks:?}");
     }
 
     #[test]
