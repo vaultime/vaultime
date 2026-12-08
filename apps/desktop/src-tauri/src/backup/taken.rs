@@ -14,7 +14,8 @@ use walkdir::WalkDir;
 
 use super::{
     Described, LocalBackupManifest, LocalBackupSummary, copy_artwork, copy_hashed, create_dir,
-    export_database_snapshot, put_manifest_in_place, summary_from_manifest, write_passing_manifest,
+    export_database_snapshot, put_manifest_in_place, remove_backup_dir, summary_from_manifest,
+    write_passing_manifest,
 };
 use crate::AppContext;
 use crate::assets::AssetManager;
@@ -79,27 +80,32 @@ impl Taken {
     /// Writes the backup into `destination_dir` as `<prefix>-<timestamp>`,
     /// by when it was taken, and links artwork that `previous_backup` holds
     /// unchanged from there, all but putting its manifest in place, which
-    /// `Written::finish` does. Once, as the database moves into it.
+    /// `Written::finish` does. Once, as the database moves into it. A backup
+    /// that could not be written goes again.
     pub(crate) fn write(
         &self,
         destination_dir: &Path,
         prefix: &str,
         previous_backup: Option<&Path>,
     ) -> Result<Written> {
-        let backup_dir = self.described.make_dir(destination_dir, prefix)?;
-        let staged = self.folder.join(DATABASE_FILE);
-        let database = backup_dir.join(DATABASE_FILE);
-        // A folder on another volume, like one the player picked, gets a copy.
-        if fs::rename(&staged, &database).is_err() {
-            copy_hashed(&staged, &database)?;
-        }
-        let artwork = copy_artwork(
-            &self.folder.join(ASSET_CACHE_DIR),
-            &backup_dir,
-            previous_backup,
-        )?;
-        let manifest = self.described.manifest(&backup_dir, artwork)?;
-        write_passing_manifest(&backup_dir, &manifest)?;
+        let (backup_dir, manifest) =
+            self.described
+                .write_dir(destination_dir, prefix, |backup_dir| {
+                    let staged = self.folder.join(DATABASE_FILE);
+                    let database = backup_dir.join(DATABASE_FILE);
+                    // A folder on another volume, like one the player picked, gets a copy.
+                    if fs::rename(&staged, &database).is_err() {
+                        copy_hashed(&staged, &database)?;
+                    }
+                    let artwork = copy_artwork(
+                        &self.folder.join(ASSET_CACHE_DIR),
+                        backup_dir,
+                        previous_backup,
+                    )?;
+                    let manifest = self.described.manifest(backup_dir, artwork)?;
+                    write_passing_manifest(backup_dir, &manifest)?;
+                    Ok(manifest)
+                })?;
         Ok(Written {
             backup_dir,
             manifest,
@@ -125,20 +131,19 @@ pub(crate) struct Written {
 }
 
 impl Written {
-    /// Puts the manifest in place, which makes the backup whole.
+    /// Puts the manifest in place, which makes the backup whole, or deletes
+    /// the backup when that fails.
     pub(crate) fn finish(self) -> Result<LocalBackupSummary> {
-        put_manifest_in_place(&self.backup_dir)?;
+        if let Err(error) = put_manifest_in_place(&self.backup_dir) {
+            self.discard();
+            return Err(error);
+        }
         Ok(summary_from_manifest(&self.manifest, &self.backup_dir))
     }
 
     /// Deletes the backup, which no longer counts.
     pub(crate) fn discard(self) {
-        if let Err(error) = fs::remove_dir_all(&self.backup_dir) {
-            warn!(
-                "could not delete the backup {}: {error}",
-                self.backup_dir.display()
-            );
-        }
+        remove_backup_dir(&self.backup_dir);
     }
 }
 
@@ -288,5 +293,68 @@ mod tests {
         crate::backup::import_local_backup(&pc.db, &pc.assets, &pc.context, &backup, false)
             .unwrap();
         assert_eq!(fs::read(art.join("cover.jpg")).unwrap(), b"cover");
+    }
+
+    fn take(pc: &Pc) -> Taken {
+        let _ledger = crate::backup::ledger_moves(&pc.db);
+        let fingerprint =
+            crate::backup::fingerprint::of_backup(&pc.db, pc.assets.cache_dir()).unwrap();
+        Taken::take(&pc.db, &pc.assets, &pc.context, fingerprint).unwrap()
+    }
+
+    fn names_in(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_backup_that_could_not_be_written_or_finished_leaves_nothing_behind() {
+        let pc = Pc::new("desktop");
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let folder = pc.context.app_dir.join("nas");
+        fs::create_dir_all(&folder).unwrap();
+
+        let lost_its_database = take(&pc);
+        fs::remove_file(lost_its_database.folder.join(DATABASE_FILE)).unwrap();
+        assert!(
+            lost_its_database
+                .write(&folder, "vaultime-auto", None)
+                .is_err()
+        );
+        assert!(names_in(&folder).is_empty());
+
+        let written = take(&pc).write(&folder, "vaultime-auto", None).unwrap();
+        let mut passing = written.backup_dir.join(crate::backup::BACKUP_MANIFEST_FILE);
+        passing.as_mut_os_string().push(crate::backup::PARTIAL);
+        fs::remove_file(passing).unwrap();
+        assert!(written.finish().is_err());
+        assert!(names_in(&folder).is_empty());
+    }
+
+    #[test]
+    fn a_backup_never_writes_into_a_folder_of_its_name_that_is_there() {
+        let pc = Pc::new("desktop");
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let folder = pc.context.app_dir.join("nas");
+        let taken = take(&pc);
+        let name = format!(
+            "vaultime-auto-{}",
+            crate::backup::compact_timestamp(&taken.described.created_at)
+        );
+        // Another PC that shares the folder started its own at that moment.
+        let theirs = folder.join(&name);
+        fs::create_dir_all(&theirs).unwrap();
+        fs::write(theirs.join(DATABASE_FILE), b"theirs").unwrap();
+
+        assert!(taken.write(&folder, "vaultime-auto", None).is_err());
+        assert_eq!(names_in(&folder), [name]);
+        assert_eq!(names_in(&theirs), [DATABASE_FILE]);
+        assert_eq!(fs::read(theirs.join(DATABASE_FILE)).unwrap(), b"theirs");
     }
 }

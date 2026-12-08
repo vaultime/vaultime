@@ -228,12 +228,27 @@ pub(crate) fn export_backup_to(
 ) -> Result<LocalBackupSummary> {
     let fingerprint = fingerprint::of_backup(db, asset_manager.cache_dir())?;
     let described = Described::of(db, app_context, fingerprint)?;
-    let backup_dir = described.make_dir(destination_dir, prefix)?;
-    export_database_snapshot(db, &backup_dir.join(DATABASE_FILE))?;
-    let artwork = copy_artwork(asset_manager.cache_dir(), &backup_dir, previous_backup)?;
-    let manifest = described.manifest(&backup_dir, artwork)?;
-    write_manifest(&backup_dir, &manifest)?;
+    let (backup_dir, manifest) = described.write_dir(destination_dir, prefix, |backup_dir| {
+        export_database_snapshot(db, &backup_dir.join(DATABASE_FILE))?;
+        let artwork = copy_artwork(asset_manager.cache_dir(), backup_dir, previous_backup)?;
+        let manifest = described.manifest(backup_dir, artwork)?;
+        write_manifest(backup_dir, &manifest)?;
+        Ok(manifest)
+    })?;
     Ok(summary_from_manifest(&manifest, &backup_dir))
+}
+
+/// Deletes the folder of a backup that does not count, as one that could
+/// not be written whole.
+fn remove_backup_dir(backup_dir: &Path) {
+    if let Err(error) = fs::remove_dir_all(backup_dir)
+        && error.kind() != ErrorKind::NotFound
+    {
+        warn!(
+            "could not delete the backup {}: {error}",
+            backup_dir.display()
+        );
+    }
 }
 
 /// What the manifest of a backup says beyond its files, read with what the
@@ -263,8 +278,16 @@ impl Described {
     }
 
     /// Makes the folder of the backup in `destination_dir`, named
-    /// `<prefix>-<timestamp>` by when it was read.
-    fn make_dir(&self, destination_dir: &Path, prefix: &str) -> Result<PathBuf> {
+    /// `<prefix>-<timestamp>` by when it was read, and has `fill` write it.
+    /// A folder of that name that is there already, like one of another PC
+    /// that shares the folder, is never written into, and one that `fill`
+    /// could not finish goes again, so a failed backup leaves nothing behind.
+    fn write_dir<T>(
+        &self,
+        destination_dir: &Path,
+        prefix: &str,
+        fill: impl FnOnce(&Path) -> Result<T>,
+    ) -> Result<(PathBuf, T)> {
         if !destination_dir.is_dir() {
             return Err(VaultimeError::Backup(
                 "backup destination must be an existing directory".into(),
@@ -272,13 +295,19 @@ impl Described {
         }
         let backup_dir =
             destination_dir.join(format!("{prefix}-{}", compact_timestamp(&self.created_at)));
-        fs::create_dir_all(&backup_dir).map_err(|error| {
+        fs::create_dir(&backup_dir).map_err(|error| {
             VaultimeError::Backup(format!(
                 "failed to create backup directory {}: {error}",
                 backup_dir.display()
             ))
         })?;
-        Ok(backup_dir)
+        match fill(&backup_dir) {
+            Ok(filled) => Ok((backup_dir, filled)),
+            Err(error) => {
+                remove_backup_dir(&backup_dir);
+                Err(error)
+            }
+        }
     }
 
     /// The manifest of the backup at `backup_dir`, which holds its database
