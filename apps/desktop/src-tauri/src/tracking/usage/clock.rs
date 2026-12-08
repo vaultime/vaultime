@@ -154,6 +154,9 @@ pub struct ClockLog {
 }
 
 impl ClockLog {
+    /// A log without lines, as on a phone that keeps none.
+    pub const EMPTY: Self = Self { lines: Vec::new() };
+
     /// The log `text` holds, its lines split at each line feed as
     /// `ClockLog.kt` splits them, empty ones left out.
     pub fn parse(text: &str) -> Self {
@@ -205,6 +208,14 @@ impl ClockLog {
                 .iter()
                 .any(|line| notes(line.clock.started_ms))
                 && !started.earlier.iter().any(|&started_ms| notes(started_ms))
+    }
+
+    /// Whether its newest line of `clock`'s start notes `clock`, give or
+    /// take a change Android leaves alone.
+    pub fn holds(&self, clock: PhoneClock) -> bool {
+        self.newest_in(clock.boot).is_some_and(|noted| {
+            noted.started_ms.abs_diff(clock.started_ms) <= USAGE_CLOCK_SET_MS.unsigned_abs()
+        })
     }
 
     /// The newest clock it notes in the phone's start `boot`.
@@ -582,6 +593,12 @@ mod tests {
             ClockLog::parse(&line("seen", 7, START)).newest_in(7),
             Some(clock(7, START))
         );
+        assert!(read.holds(clock(8, RESTART + USAGE_CLOCK_SET_MS)));
+        assert!(
+            !read.holds(clock(8, RESTART + HOUR)),
+            "a set it has no line of yet"
+        );
+        assert!(!read.holds(clock(9, RESTART)), "a start it has no line of");
         let dir = crate::test_support::scratch("clock-log");
         assert_eq!(ClockLog::read(&dir.join("missing")), ClockLog::default());
         // A garbled byte breaks its line and drops the lines before it, as

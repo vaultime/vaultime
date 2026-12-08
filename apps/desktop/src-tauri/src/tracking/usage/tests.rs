@@ -16,6 +16,7 @@ use crate::db::repo::{corrections, devices, games, session_events, sessions, set
 use crate::integrity;
 
 mod clock_set;
+mod restart;
 
 const PHONE: &str = "phone";
 const GAME: &str = "com.example.game";
@@ -26,6 +27,8 @@ const MINUTE: i64 = 60_000;
 const EVENING: i64 = 1_796_068_800_000;
 /// The id every install of Vaultime on this phone notes.
 const PIXEL_ID: &str = "0123456789abcdef0123456789abcdef";
+/// The clock log of a phone that keeps none, or of reads within one start.
+const NO_LOG: ClockLog = ClockLog::EMPTY;
 
 /// A phone with `packages` as its games. Returns the database and the game
 /// ids in the same order.
@@ -126,7 +129,7 @@ fn read_at(db: &Database, events: &[RawUsageEvent], minutes: i64) -> UsageRead {
 
 /// A read of `events` as `device` would, of a phone that tells no clock.
 fn read_as(db: &Database, device: &str, events: &[RawUsageEvent], minutes: i64) -> UsageRead {
-    let start = read_start(db, None, at(minutes)).unwrap();
+    let start = read_start(db, None, &NO_LOG, at(minutes)).unwrap();
     read(db, device, start, None, events, at(minutes)).unwrap()
 }
 
@@ -822,7 +825,7 @@ fn later_pick_reads_kept_history() {
     // history, the game from where the last read stopped.
     let id = add_game(&db, PUZZLE);
     let later = 24 * 60 + 60 + margin;
-    let start = read_start(&db, None, at(later)).unwrap();
+    let start = read_start(&db, None, &NO_LOG, at(later)).unwrap();
     assert_eq!(start.from_ms, at(60));
     assert_eq!(start.fetch_from_ms(), at(later) - USAGE_FIRST_READ_MS);
     let mut history = earlier.to_vec();
@@ -849,7 +852,7 @@ fn later_pick_reads_kept_history() {
 
     // Read since, it starts from the place like every game.
     assert_eq!(
-        read_start(&db, None, at(later + 60))
+        read_start(&db, None, &NO_LOG, at(later + 60))
             .unwrap()
             .fetch_from_ms(),
         at(later) - USAGE_REREAD_MARGIN_MS
@@ -860,7 +863,7 @@ fn later_pick_reads_kept_history() {
 fn pick_during_fetch_read_next() {
     let (db, _) = phone_with(&[GAME]);
     read_at(&db, &[], 60);
-    let fetched = read_start(&db, None, at(120)).unwrap();
+    let fetched = read_start(&db, None, &NO_LOG, at(120)).unwrap();
     add_game(&db, PUZZLE);
     let history = [resumed(at(0), PUZZLE), paused(at(20), PUZZLE)];
     // The history fetched lacks the puzzle, so the read writes nothing.
@@ -984,7 +987,7 @@ fn a_read_whose_place_moved_since_its_events_were_fetched_writes_nothing() {
     let (db, ids) = phone_with(&[GAME]);
     read_at(&db, &[], -60);
     assert_eq!(read_until(&db).unwrap(), Some(at(-60)));
-    let fetched = read_start(&db, None, at(0)).unwrap();
+    let fetched = read_start(&db, None, &NO_LOG, at(0)).unwrap();
     let history = [resumed(at(-90), GAME), paused(at(-70), GAME)];
 
     // A restore dropped the place while the events were on their way, so

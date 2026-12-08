@@ -94,6 +94,8 @@ pub struct ReadStart {
     moved_ms: i64,
     /// The phone's clock the read counts in.
     clock: Option<PhoneClock>,
+    /// The phone's clock log, which follows the clock across restarts.
+    log: ClockLog,
     /// Where the history of the games read before is fetched from.
     pub from_ms: i64,
     /// The packages of this device's games, each once, in order.
@@ -120,30 +122,55 @@ impl ReadStart {
             self.from_ms.min(self.first_from_ms)
         }
     }
+
+    /// How far Android moved what this device recorded in the clock
+    /// `read_in`: every change since, also across restarts the clock log
+    /// follows, else `moved_ms`, the change since the last read.
+    fn moved_since(&self, read_in: Option<PhoneClock>) -> i64 {
+        self.clock
+            .zip(read_in)
+            .and_then(|(clock, read_in)| clock.moved_since(read_in, &self.log))
+            .unwrap_or(self.moved_ms)
+    }
 }
 
-/// Where a read at `now_ms` starts, with the phone's clock at `clock`. Within
-/// one start of the phone the place the last read stopped moves as far as
-/// the clock was set since, as Android moved its history, and the read
-/// starts `USAGE_REREAD_FOLLOWED_MS` before it. Otherwise it starts
-/// `reread_from` the place. A place past `now_ms`, left by a clock that ran
-/// ahead, counts as none, so the play after the clock came back is read.
-/// While the clock lies no more than `USAGE_CLOCK_SET_MS` from the one kept
-/// with the place, the read counts in that one, as Android moves nothing
-/// until the difference grows past it. A game picked since the last read
-/// is read back as far as Android keeps the history, `USAGE_FIRST_READ_MS`,
+/// Where a read at `now_ms` starts, with the phone's clock at `clock` and its
+/// clock log `log`. The place the last read stopped moves as far as the
+/// clock was set since, as Android moved its history, within one start of
+/// the phone and across the restarts the log follows, and the read starts
+/// `USAGE_REREAD_FOLLOWED_MS` before it. Otherwise it starts `reread_from`
+/// the place. A place past `now_ms`, left by a clock that ran ahead, counts
+/// as none, so the play after the clock came back is read. While the clock
+/// lies no more than `USAGE_CLOCK_SET_MS` from the one kept with the place
+/// in the same start, the read counts in that one, as Android moves nothing
+/// until the difference grows past it. A game picked since the last read is
+/// read back as far as Android keeps the history, `USAGE_FIRST_READ_MS`,
 /// like every game at the first read.
-pub fn read_start(db: &Database, clock: Option<PhoneClock>, now_ms: i64) -> Result<ReadStart> {
-    db.with_conn(|conn| read_start_in(conn, clock, now_ms))
+pub fn read_start(
+    db: &Database,
+    clock: Option<PhoneClock>,
+    log: &ClockLog,
+    now_ms: i64,
+) -> Result<ReadStart> {
+    db.with_conn(|conn| read_start_in(conn, clock, log, now_ms))
 }
 
-fn read_start_in(conn: &Connection, clock: Option<PhoneClock>, now_ms: i64) -> Result<ReadStart> {
+fn read_start_in(
+    conn: &Connection,
+    clock: Option<PhoneClock>,
+    log: &ClockLog,
+    now_ms: i64,
+) -> Result<ReadStart> {
     let kept = clock::stored_in(conn)?;
     let followed = match (clock, kept) {
-        (Some(clock), Some(earlier)) => clock.set_since(earlier, &ClockLog::default()),
+        (Some(clock), Some(earlier)) => clock.set_since(earlier, log),
         _ => None,
     };
-    let clock = if followed == Some(0) { kept } else { clock };
+    // A new start of the phone counts in its own clock, as Android does.
+    let clock = match (clock, kept) {
+        (Some(clock), Some(kept)) if followed == Some(0) && kept.boot == clock.boot => Some(kept),
+        _ => clock,
+    };
     let moved_ms = followed.unwrap_or(0);
     let since = read_until_in(conn)?
         .map(|place| place.saturating_add(moved_ms))
@@ -173,6 +200,7 @@ fn read_start_in(conn: &Connection, clock: Option<PhoneClock>, now_ms: i64) -> R
         since,
         moved_ms,
         clock,
+        log: log.clone(),
         from_ms,
         packages,
         first_reads,
@@ -223,7 +251,7 @@ pub fn read(
     // and gives up again when it fails.
     let _ledger = crate::backup::ledger_moves(db);
     let read = db.with_transaction(|conn| {
-        let current = read_start_in(conn, clock, now_ms)?;
+        let current = read_start_in(conn, clock, &start.log, now_ms)?;
         let since = current.since;
         if current != start {
             return Ok(UsageRead {
@@ -265,14 +293,7 @@ pub fn read(
             }
             let span = (session.start_ms(), session.end_ms());
             let rest;
-            let session = match covered(
-                conn,
-                &session.package,
-                &reader,
-                span,
-                current.clock,
-                current.moved_ms,
-            )? {
+            let session = match covered(conn, &session.package, &reader, span, &current)? {
                 Cover::Whole => continue,
                 Cover::None => session,
                 Cover::Until(until) => match session.after(until) {
@@ -387,7 +408,7 @@ fn go_on_with(
     now_ms: i64,
 ) -> Result<()> {
     for held in held_in(conn, device_id)? {
-        let moved = moved_since(current.clock, held.read_in, current.moved_ms);
+        let moved = current.moved_since(held.read_in);
         let follows = found.iter().position(|session| {
             session.package == held.package
                 && session.end_ms() >= held.start_ms.saturating_add(moved)
@@ -416,16 +437,6 @@ fn go_on_with(
         }
     }
     Ok(())
-}
-
-/// How far Android moved what this device recorded in the clock `read_in`,
-/// with the phone's clock now at `clock`: every change since, within one
-/// start of the phone, else `moved_ms`, the change since the last read.
-fn moved_since(clock: Option<PhoneClock>, read_in: Option<PhoneClock>, moved_ms: i64) -> i64 {
-    clock
-        .zip(read_in)
-        .and_then(|(clock, read_in)| clock.moved_since(read_in, &ClockLog::default()))
-        .unwrap_or(moved_ms)
 }
 
 fn read_until_in(conn: &Connection) -> Result<Option<i64>> {
@@ -691,16 +702,14 @@ enum Cover {
 /// start to its first end, or to its newest event while a read holds it
 /// open, so a correction that shortened it brings none of its time back,
 /// and a session the player added or timed keeps no read play out. The span
-/// moves as far as Android moved its history since that session was read:
-/// by how far `clock` lies from the clock it was read in, within one start
-/// of the phone, else by `moved_ms`, the change since the last read.
+/// moves as far as Android moved its history since that session was read,
+/// see `ReadStart::moved_since`.
 fn covered(
     conn: &Connection,
     package: &str,
     reader: &Reader,
     (start_ms, end_ms): (i64, i64),
-    clock: Option<PhoneClock>,
-    moved_ms: i64,
+    current: &ReadStart,
 ) -> Result<Cover> {
     let mut stmt = conn.prepare(&format!(
         "SELECT started.event_time_wall,
@@ -750,7 +759,7 @@ fn covered(
             continue;
         };
         let to = ended.as_deref().and_then(slices::wall_ms).unwrap_or(from);
-        let moved = moved_since(clock, *read_in, moved_ms);
+        let moved = current.moved_since(*read_in);
         let (from, to) = (from.saturating_add(moved), to.saturating_add(moved));
         if from < end_ms && to > start_ms {
             if !left_open {

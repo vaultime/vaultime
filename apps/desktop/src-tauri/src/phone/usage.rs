@@ -5,7 +5,9 @@
 //! access, the usage history, the apps and their icons, and the commands
 //! that read play from it.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -17,13 +19,18 @@ use tauri::{Manager, State, Wry};
 
 use crate::AppContext;
 use crate::assets::AssetManager;
-use crate::constants::{APP_ICON_DRAW_PX, APP_ICONS_DIR, USAGE_JOURNAL_DIR};
+use crate::constants::{
+    APP_ICON_DRAW_PX, APP_ICONS_DIR, USAGE_CLOCK_LOG_FILE, USAGE_CLOCK_LOG_POLL_MS,
+    USAGE_CLOCK_LOG_WAIT_MS, USAGE_JOURNAL_DIR,
+};
 use crate::db::connection::Database;
 use crate::db::models::Game;
 use crate::db::repo::devices;
 use crate::error::{Result, VaultimeError};
 use crate::tracking::usage::games::PhoneApp;
-use crate::tracking::usage::{self, PhoneClock, RawUsageEvent, UsageRead, games, journal};
+use crate::tracking::usage::{
+    self, ClockLog, PhoneClock, RawUsageEvent, UsageRead, games, journal,
+};
 
 /// The Kotlin side of the plugin.
 pub(crate) struct Usage(PluginHandle<Wry>);
@@ -86,6 +93,12 @@ impl Usage {
             .map(|boot| PhoneClock::new(boot, clocks.wall_ms, clocks.since_boot_ms)))
     }
 
+    /// Has the phone note its clock in the clock log, where the log lacks it.
+    fn note_clock(&self) -> Result<()> {
+        self.run::<IgnoredAny>("noteClock", json!({}))?;
+        Ok(())
+    }
+
     fn events(&self, from_ms: i64, to_ms: i64, packages: &[String]) -> Result<Vec<RawUsageEvent>> {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
@@ -128,6 +141,31 @@ impl Usage {
     }
 }
 
+/// The phone's clock log at `path` once it holds `clock`, the phone's clock
+/// now. A set of the clock reaches the log a moment after Android told the
+/// phone, so a read right after it waits up to `USAGE_CLOCK_LOG_WAIT_MS`,
+/// then has the phone note the clock itself, at a moment the log cannot
+/// tell, so that a later restart still finds where the clock stood.
+fn clock_log(usage: &Usage, path: &Path, clock: Option<PhoneClock>) -> ClockLog {
+    let mut log = ClockLog::read(path);
+    let Some(clock) = clock else {
+        return log;
+    };
+    let waited = Instant::now();
+    while !log.holds(clock) {
+        if waited.elapsed() >= Duration::from_millis(USAGE_CLOCK_LOG_WAIT_MS) {
+            log::warn!("the clock log lacks the phone's clock, which the phone notes now");
+            if let Err(error) = usage.note_clock() {
+                log::warn!("{error}");
+            }
+            return ClockLog::read(path);
+        }
+        std::thread::sleep(Duration::from_millis(USAGE_CLOCK_LOG_POLL_MS));
+        log = ClockLog::read(path);
+    }
+    log
+}
+
 /// Held through a read, so one that starts while another runs, like the
 /// read at start and the page's first, reads after it from where it
 /// stopped, instead of finding its start gone and reporting nothing held.
@@ -163,7 +201,8 @@ pub(crate) fn read_now(usage: &Usage, db: &Database, context: &AppContext) -> Re
         .inspect_err(|error| log::warn!("{error}"))
         .ok()
         .flatten();
-    let start = usage::read_start(db, clock, now_ms)?;
+    let log = clock_log(usage, &context.app_dir.join(USAGE_CLOCK_LOG_FILE), clock);
+    let start = usage::read_start(db, clock, &log, now_ms)?;
     let from_ms = start.fetch_from_ms();
     let live = usage.events(from_ms, now_ms, start.packages())?;
     let events = journal::read_before(&journal_dir, from_ms, live);

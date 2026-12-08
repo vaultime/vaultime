@@ -129,6 +129,13 @@ class UsagePlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve(clocks)
   }
 
+  /** Notes the phone's clock in the clock log, where the core found it missing. */
+  @Command
+  fun noteClock(invoke: Invoke) {
+    ClockNotes.note(activity.applicationContext, ClockLog.Heard.LOOK)
+    invoke.resolve()
+  }
+
   /**
    * Whether Android pauses Vaultime once it stays unopened for a few months,
    * which stops the daily copy of the usage history. An answer that does not

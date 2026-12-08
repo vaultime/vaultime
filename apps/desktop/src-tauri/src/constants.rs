@@ -380,6 +380,12 @@ pub const USAGE_CLOCK_LOG_LINE_END: &str = ".";
 /// them leaves the times a date holds and an absurd line cannot stop every
 /// read. Same as `CLOCK_LIMIT_MS` in `ClockLog.kt`, which a test checks.
 pub const USAGE_CLOCK_LIMIT_MS: i64 = 32_503_680_000_000;
+/// Longest a read waits for the phone's clock log to note a set of the
+/// clock that Android told the phone of a moment before, in milliseconds.
+pub const USAGE_CLOCK_LOG_WAIT_MS: u64 = 2_000;
+/// How often a read that waits for the clock log reads it again, in
+/// milliseconds.
+pub const USAGE_CLOCK_LOG_POLL_MS: u64 = 100;
 /// How far before the place the last read stopped a read of the usage
 /// history starts again when it cannot tell how far the phone's clock was
 /// set since, as after a restart. Android moves its stored history by the

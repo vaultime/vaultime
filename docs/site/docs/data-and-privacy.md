@@ -32,7 +32,7 @@ Inside the data folder:
 : On a phone, a file for each daily copy of Android's usage history of your games, `packages`, the games you picked by their package names, which the copy reads, and `copied-until`, when the last copy ended, with Android's count of the phone's starts and when the phone started by its clock, so the next copy can follow a clock you set. [What Vaultime reads](#what-vaultime-reads-on-your-devices) says which copies stay.
 
 `clock-log`
-: On a phone, a line each time the phone started, its clock was set, or Vaultime opened and found no line of the current start yet, the clock changed or that it had been force stopped, which shows when it was opened then, with Android's count of the phone's starts, when the phone started by its clock and how long after that start, so Vaultime can follow a clock you set also across a restart. Once it grows past 2000 lines, the lines of the oldest starts go. It holds nothing about play and stays on the phone.
+: On a phone, a line each time the phone started, its clock was set, or Vaultime opened and found no line of the current start yet, the clock changed or that it had been force stopped, which shows when it was opened then, or a read of the usage history found the clock missing from it, with Android's count of the phone's starts, when the phone started by its clock and how long after that start, so Vaultime can follow a clock you set also across a restart. Once it grows past 2000 lines, the lines of the oldest starts go. It holds nothing about play and stays on the phone.
 
 `app-icons`
 : On a phone, the covers made from the icons of your games.

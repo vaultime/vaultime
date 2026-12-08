@@ -107,7 +107,7 @@ impl Pc {
     ) -> crate::tracking::usage::UsageRead {
         use crate::tracking::usage;
         self.act();
-        let start = usage::read_start(&self.db, None, now_ms).unwrap();
+        let start = usage::read_start(&self.db, None, &usage::ClockLog::EMPTY, now_ms).unwrap();
         usage::read(
             &self.db,
             &self.context.device_id,

@@ -226,7 +226,7 @@ mod tests {
     fn copies_of_one_play_count_once() {
         use crate::db::repo::{devices, games};
         use crate::tracking::usage::testing::{paused, resumed};
-        use crate::tracking::usage::{read, read_start};
+        use crate::tracking::usage::{ClockLog, read, read_start};
         const PACKAGE: &str = "com.example.game";
         // 2026-11-30 20:00 UTC.
         const EVENING: i64 = 1_796_068_800_000;
@@ -250,7 +250,7 @@ mod tests {
         .id;
         games::set_launcher_id(&db, &game, PACKAGE).unwrap();
         let read_as = |device: &str, events: &[_], minutes: i64| {
-            let start = read_start(&db, None, at(minutes)).unwrap();
+            let start = read_start(&db, None, &ClockLog::EMPTY, at(minutes)).unwrap();
             read(&db, device, start, None, events, at(minutes)).unwrap();
         };
         // The earlier install's copy reaches 20:45, and the later one of the
