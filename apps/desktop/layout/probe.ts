@@ -854,6 +854,8 @@ export function probe(options: ProbeOptions): ProbeResult {
       if (r.width < ICON_MIN_PX || r.width > ICON_MAX_PX || r.height > ICON_MAX_PX) continue;
       if (area(r) - area(cut(r, windowOf(icon)) ?? { ...r, width: 0, height: 0 }) >= 1) continue;
       const middle = (r.top + r.bottom) / 2;
+      // An icon scrolled under a bar over the page sits beside nothing of its own, as covered text does.
+      if (!onTopAt(r.left + r.width / 2, middle, icon)) continue;
       let label: { run: Run; rect: Rect; gap: number } | null = null;
       for (const run of onTop) {
         const rect = run.shown[0];
