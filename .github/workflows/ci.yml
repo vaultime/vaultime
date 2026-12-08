@@ -150,11 +150,15 @@ jobs:
           # Saved from main only, which every branch restores, so the caches of
           # branches and tags never push those of main out of GitHub's 10 GB.
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # A mirror that stalls fails the step within minutes instead of holding
+      # the job for hours: apt gives up on a silent connection and tries again.
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
+        timeout-minutes: 10
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+          apt_opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          sudo apt-get "${apt_opts[@]}" update
+          sudo apt-get "${apt_opts[@]}" install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
             libayatana-appindicator3-dev librsvg2-dev
       # The Tauri build script needs the frontend folder to exist.
       - run: mkdir -p ../dist

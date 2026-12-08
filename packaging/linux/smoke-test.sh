@@ -20,9 +20,11 @@ echo "== $PRETTY_NAME, $(basename "$package")"
 case "$ID" in
   debian|ubuntu)
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq
-    apt-get install -y -qq xvfb xauth >/dev/null
-    [[ "$package" == *.deb ]] && apt-get install -y -qq "$package" >/dev/null
+    # A mirror that stalls fails the check instead of holding it for hours.
+    apt_opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+    apt-get "${apt_opts[@]}" update -qq
+    apt-get "${apt_opts[@]}" install -y -qq xvfb xauth >/dev/null
+    [[ "$package" == *.deb ]] && apt-get "${apt_opts[@]}" install -y -qq "$package" >/dev/null
     ;;
   fedora)
     dnf install -y -q xorg-x11-server-Xvfb xorg-x11-xauth xvfb-run >/dev/null
