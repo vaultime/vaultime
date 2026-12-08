@@ -941,6 +941,10 @@ pub const KEY_ID_BYTES: usize = 16;
 /// characters: an HMAC-SHA256. Same as `DEVICE_TAG_HEX_CHARS` in the API's
 /// `constants.rs`.
 pub const DEVICE_TAG_HEX_CHARS: usize = 64;
+/// Ledger keys a PC registers with a cloud server at most, the one it signs
+/// with included. Same as `MAX_LEDGER_KEYS_PER_PC` in the API's
+/// `constants.rs`.
+pub const MAX_LEDGER_KEYS_PER_PC: usize = 64;
 /// Random bytes of a recovery key.
 pub const RECOVERY_KEY_BYTES: usize = 16;
 /// Characters of a recovery key between two dashes, as it is shown.

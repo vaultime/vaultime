@@ -188,7 +188,8 @@ pub const MAX_BACKUP_METADATA_BYTES: usize = 64 * 1024;
 pub const MAX_SEALED_NAME_CHARS: usize = 512;
 /// Ledger keys one PC may register. A PC gets a new key when it is set up
 /// again, so a handful is normal. A new key past it makes the account forget
-/// the PC's oldest key but its writer.
+/// the PC's oldest key but its writer. Same as the app's
+/// `MAX_LEDGER_KEYS_PER_PC`.
 pub const MAX_LEDGER_KEYS_PER_PC: i64 = 64;
 /// Sync folders whose key an account keeps. A player has one, and a new
 /// folder comes only when they pick another place.

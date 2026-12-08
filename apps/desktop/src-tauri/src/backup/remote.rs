@@ -46,7 +46,7 @@ use crate::cloud::tags::{self, Known, Tags};
 use crate::constants::{
     ASSET_CACHE_DIR, BACKUP_KEY_BYTES, CLOUD_AUTO_BACKUP_INTERVAL_SECS, CLOUD_AUTO_BACKUP_SETTING,
     CLOUD_PACE_MAX_SECS, CLOUD_TRANSFER_TIMEOUT, CLOUD_UPLOADED_SETTING, DATABASE_FILE,
-    PHONE_CLOUD_BACKUP_INTERVAL_SECS,
+    MAX_LEDGER_KEYS_PER_PC, PHONE_CLOUD_BACKUP_INTERVAL_SECS,
 };
 use crate::db::connection::Database;
 use crate::db::repo::{devices, settings};
@@ -549,7 +549,8 @@ fn upload(
         let ledger = &prepared.ledger;
         if prepared.registers {
             let head = (ledger.head_sequence, ledger.head_hash.as_str());
-            register_writer(online, &ledger.ledger_device_id, &ledger.writer_key, head)?;
+            let key = (ledger.writer_key.as_str(), prepared.other_keys.as_slice());
+            register_writer(online, &ledger.ledger_device_id, key, head)?;
         }
         let request = UploadRequest {
             pc_tag: &ledger.ledger_device_id,
@@ -605,6 +606,8 @@ struct Prepared {
     ledger: LedgerMove,
     /// Whether the account registers the PC's key before the backup.
     registers: bool,
+    /// The PC's other keys that come along, read with the ledger.
+    other_keys: Vec<String>,
     pc_name: Option<String>,
     summary: String,
 }
@@ -666,6 +669,7 @@ fn prepare(
         .map(|name| crypto::seal_pc_name(&name, &keys.names))
         .transpose()?;
     let summary = seal_summary(&payload_summary, label, &keys.names)?;
+    let other_keys = other_keys(&ledger.writer_key)?;
     Ok(Prepared {
         backup_dir,
         artwork,
@@ -673,6 +677,7 @@ fn prepare(
         payload_summary,
         ledger,
         registers,
+        other_keys,
         pc_name,
         summary,
     })
@@ -808,18 +813,39 @@ fn move_to_tags(
 
 /// Lets `key` write the ledger of the PC `tag` names from `head` on, signed
 /// by the account key, for the first backup of a PC or a PC this one took
-/// over.
-fn register_writer(online: &Online, tag: &str, key: &str, head: (i64, &str)) -> Result<()> {
+/// over. The PC's other keys, `others` from `other_keys`, come along, so a
+/// first merge of play they signed asks nothing.
+fn register_writer(
+    online: &Online,
+    tag: &str,
+    (key, others): (&str, &[String]),
+    head: (i64, &str),
+) -> Result<()> {
     let body = json!({
         "ledger_device_id": tag,
         "writer_key": key,
         "head_sequence": head.0,
         "head_hash": head.1,
+        "other_keys": others,
     });
     online
         .change::<Value>(Method::POST, "/v2/writers", Some(&body))?
         .map(drop)
         .map_err(Refusal::into_error)
+}
+
+/// This PC's keys but `key`, the ones it signed with before and the ones it
+/// took over, as many as the server keeps beside `key`, in a fixed order.
+/// Read under the ledger lock, so a restore that takes another PC over
+/// never brings its keys in between.
+fn other_keys(key: &str) -> Result<Vec<String>> {
+    let mut others: Vec<String> = ledger::own_keys()?
+        .into_iter()
+        .filter(|own| !own.eq_ignore_ascii_case(key))
+        .collect();
+    others.sort();
+    others.truncate(MAX_LEDGER_KEYS_PER_PC - 1);
+    Ok(others)
 }
 
 /// Takes this PC's place back from another install that now backs up as it,
@@ -830,22 +856,23 @@ pub fn reclaim_pc(db: &Database, online: &Online) -> Result<()> {
     let _uploading = uploads();
     // The key and the entry it registers are read together, never across
     // the network.
-    let (key, head) = {
+    let (pc, others, key, head) = {
         let _ledger = super::ledger_moves(db);
         let (begun, head) = db.with_transaction(|conn| {
             let begun = ledger::begin_this_key(conn)?;
             Ok((begun, ledger::this_tail(conn)?))
         })?;
         begun.keep()?;
-        (ledger::key_id()?, head)
+        let key = ledger::key_id()?;
+        (ledger::this_device()?, other_keys(&key)?, key, head)
     };
     let head = head.ok_or_else(|| {
         VaultimeError::Integrity(concat!("the ledger of this ", device!(), " is empty").into())
     })?;
     register_writer(
         online,
-        &Tags::of(&online.key).tag(&ledger::this_device()?),
-        &key,
+        &Tags::of(&online.key).tag(&pc),
+        (&key, &others),
         (head.0, &head.1),
     )
 }
@@ -1837,6 +1864,7 @@ mod tests {
                 "writer_key": ledger::key_id().unwrap(),
                 "head_sequence": tail.0,
                 "head_hash": tail.1,
+                "other_keys": [],
             })
         );
         ledger::act_as(None);
@@ -1920,6 +1948,30 @@ mod tests {
                 { "device_id": "laptop", "tag": tags.tag("laptop") },
             ] })
         );
+        ledger::act_as(None);
+    }
+
+    #[test]
+    fn registration_brings_own_keys() {
+        use crate::cloud::fake::serve;
+
+        let (_root, _context, db, _assets) = pc("every-key");
+        ledger::act_as(Some(&ledger::test_pc("restored")));
+        db.with_transaction(|conn| ledger::begin_if_empty(conn, "first_start"))
+            .unwrap();
+        let first = ledger::key_id().unwrap();
+        ledger::NewKey::begin().unwrap().keep();
+        let (address, served) = serve(vec![
+            ("200 OK", r#"{"challenge":"c1"}"#.into()),
+            ("204 No Content", String::new()),
+        ]);
+        let online = signed_in(address, "account-1");
+
+        reclaim_pc(&db, &online).unwrap();
+        let requests = served.join().unwrap();
+        let registered = sent(&requests, "POST /v2/writers ").json();
+        assert_eq!(registered["writer_key"], json!(ledger::key_id().unwrap()));
+        assert_eq!(registered["other_keys"], json!([first]));
         ledger::act_as(None);
     }
 
