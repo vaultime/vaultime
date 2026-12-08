@@ -9,9 +9,10 @@
 //! gets those, or says why it turns the backup away, and the sync goes on.
 //! Each half gets its own time, so a long first half leaves the second its
 //! own. Each merges what it took once the connection is closed. A side that
-//! cannot go on says why before it closes. A host whose pairing ended says
-//! farewell in place of its first offer, only once the guest's first frame
-//! proved it, and the guest confirms it once it let go of the pairing too.
+//! cannot go on says why before it closes. A side whose pairing ended says
+//! farewell in place of its first offer or frame, the host only once the
+//! guest's first frame proved it, and the other side confirms it once it
+//! let go of the pairing too.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -274,16 +275,38 @@ fn receive_bytes<S: Read + Write>(channel: &mut Channel<S>, kind: u8, cap: u64) 
     bytes_after(channel, &first, cap)
 }
 
+/// What a guest says first, which proves it, as only the guest that
+/// finished the handshake can seal it.
+enum First {
+    /// The backup of the host it holds.
+    Since(Since),
+    /// It ended the pairing.
+    Farewell,
+}
+
+fn first_of_guest<S: Read + Write>(channel: &mut Channel<S>) -> Result<First> {
+    let (kind, data) = receive(channel)?;
+    match kind {
+        SINCE => {
+            serde_json::from_slice(&bytes_after(channel, &data, PAIRING_MESSAGE_BYTES as u64)?)
+                .map(First::Since)
+                .map_err(|_| unexpected())
+        }
+        FAREWELL => Ok(First::Farewell),
+        _ => Err(unexpected()),
+    }
+}
+
 /// Hands over the backup `outgoing` gives unless the other side holds or
-/// merged that one, which it says first. `outgoing` runs only once that
-/// first frame came in sealed, which proves the other side. The inner
-/// error is why the other side turned the backup away, after which the
-/// sync goes on.
-pub fn hand_over<S: Read + Write>(
+/// merged that one, which it said first, as `since`. `outgoing` runs only
+/// once that first frame came in sealed, which proves the other side. The
+/// inner error is why the other side turned the backup away, after which
+/// the sync goes on.
+fn hand_over<S: Read + Write>(
     channel: &mut Channel<S>,
+    since: &Since,
     outgoing: impl FnOnce() -> Result<Option<Outgoing>>,
 ) -> Result<Result<()>> {
-    let since: Since = receive_json(channel, SINCE)?;
     let outgoing = outgoing()?;
     let newer = outgoing
         .as_ref()
@@ -462,6 +485,15 @@ impl Exchange {
     }
 }
 
+/// How a sync went on the host's side.
+#[derive(Debug)]
+pub enum Served {
+    Exchanged(Exchange),
+    /// The guest ended the pairing, which it said in place of its first
+    /// frame, and waits for this side to confirm it.
+    Farewell,
+}
+
 /// The host's side once a pinned guest finished the handshake: greets it,
 /// hands over and takes in. `outgoing` runs once the guest's first frame
 /// came in, and `since`, which names the newest backup of the guest merged
@@ -477,19 +509,24 @@ pub fn serve<S: Read + Write>(
     guest_id: &str,
     since: impl FnOnce() -> Option<String>,
     next_half: impl FnOnce(),
-) -> Result<Exchange> {
+) -> Result<Served> {
     send_json(channel, HELLO, hello)?;
-    let handed = hand_over(channel, outgoing);
+    let handed = first_of_guest(channel).and_then(|first| match first {
+        First::Since(since) => hand_over(channel, &since, outgoing).map(Some),
+        First::Farewell => Ok(None),
+    });
     refuse(channel, &handed);
-    let handed = handed?;
+    let Some(handed) = handed? else {
+        return Ok(Served::Farewell);
+    };
     next_half();
     let took =
         ask_since(channel, since()).and_then(|offer| take_in(channel, app_dir, guest_id, offer));
     refuse(channel, &took);
-    Ok(Exchange {
+    Ok(Served::Exchanged(Exchange {
         took: took.flatten(),
         handed,
-    })
+    }))
 }
 
 /// How a sync went on the guest's side.
@@ -525,7 +562,8 @@ pub fn ask<S: Read + Write>(
         return Ok(Asked::Farewell);
     };
     next_half();
-    let handed = hand_over(channel, outgoing);
+    let handed =
+        receive_json(channel, SINCE).and_then(|since: Since| hand_over(channel, &since, outgoing));
     refuse(channel, &handed);
     Ok(Asked::Exchanged(
         hello,
@@ -536,9 +574,10 @@ pub fn ask<S: Read + Write>(
     ))
 }
 
-/// The host's side with a guest whose pairing ended: greets it, hears its
-/// first frame, which proves it, as `proven` notes, says farewell and
-/// hears the guest confirm it.
+/// The host's side with a guest whose pairing ended on either side:
+/// greets it, hears its first frame, which proves it, as `proven` notes,
+/// and says farewell. Done once the guest heard it, as it said farewell
+/// first or confirmed this one.
 pub fn part<S: Read + Write>(
     channel: &mut Channel<S>,
     proven: impl FnOnce() -> Result<()>,
@@ -551,14 +590,40 @@ pub fn part<S: Read + Write>(
             addresses: Vec::new(),
         },
     )?;
-    let first = receive_json(channel, SINCE).and_then(|_: Since| proven());
+    let first = first_of_guest(channel).and_then(|first| proven().map(|()| first));
     refuse(channel, &first);
-    first?;
+    let first = first?;
+    channel.send(FAREWELL, &[])?;
+    if let First::Since(_) = first {
+        expect(channel, FAREWELL)?;
+    }
+    Ok(())
+}
+
+/// The guest's side once the player removed its host here: hears the
+/// greeting, says farewell in place of its first frame and hears the host
+/// confirm it. A host that no longer pins this guest has nothing left to
+/// end, which counts as heard.
+pub fn leave<S: Read + Write>(channel: &mut Channel<S>) -> Result<()> {
+    let (kind, data) = channel.receive()?;
+    if kind == REFUSED {
+        let refusal: Refusal = serde_json::from_slice(&data).map_err(|_| unexpected())?;
+        if refusal == Refusal::Unpaired {
+            return Ok(());
+        }
+        return Err(refusal.heard(channel.dialed()));
+    }
+    if kind != HELLO {
+        return Err(unexpected());
+    }
+    // Where it listens no longer matters.
+    bytes_after(channel, &data, PAIRING_MESSAGE_BYTES as u64)?;
     channel.send(FAREWELL, &[])?;
     expect(channel, FAREWELL).map(drop)
 }
 
-/// Confirms the host's farewell once this side let go of the pairing too.
+/// Confirms the other side's farewell once this side let go of the
+/// pairing too, or answers a guest's.
 pub fn farewell<S: Read + Write>(channel: &mut Channel<S>) -> Result<()> {
     channel.send(FAREWELL, &[])
 }
@@ -576,6 +641,15 @@ mod tests {
     use crate::pairing::wire::{self, Channel, Opening};
 
     const SOON: Duration = Duration::from_secs(10);
+
+    impl Served {
+        fn exchanged(self) -> Exchange {
+            match self {
+                Self::Exchanged(exchange) => exchange,
+                Self::Farewell => panic!("a farewell in place of a sync"),
+            }
+        }
+    }
 
     impl Asked {
         fn exchanged(self) -> (Hello, Exchange) {
@@ -637,7 +711,8 @@ mod tests {
                     },
                     || {},
                 )
-                .unwrap();
+                .unwrap()
+                .exchanged();
                 served.handed.unwrap();
                 served.took.unwrap()
             });
@@ -825,7 +900,7 @@ mod tests {
             )
             .unwrap()
             .exchanged();
-            (served.join().unwrap().unwrap(), asked)
+            (served.join().unwrap().unwrap().exchanged(), asked)
         });
         assert_eq!(asked.took.unwrap_err().user_message(), NEWER);
         asked.handed.unwrap();
@@ -896,7 +971,7 @@ mod tests {
             .unwrap()
             .exchanged();
             asked.handed.unwrap();
-            let served = served.join().unwrap().unwrap();
+            let served = served.join().unwrap().unwrap().exchanged();
             served.handed.unwrap();
             assert_eq!(served.took.unwrap(), None);
         });
@@ -1014,6 +1089,67 @@ mod tests {
         );
         assert!(parted.is_err());
         assert!(matches!(asked, Err(VaultimeError::Busy(_))));
+    }
+
+    #[test]
+    fn leaving_guest_ends_once_heard() {
+        let unused = std::path::Path::new("unused");
+        let hello = Hello {
+            addresses: vec!["10.0.0.2".into()],
+        };
+        // The host hands over and reads nothing, and confirms.
+        let (served, left) = both(
+            |channel| {
+                let served = serve(
+                    channel,
+                    &hello,
+                    || panic!("nothing to hand over"),
+                    unused,
+                    "guest",
+                    || panic!("nothing to read"),
+                    || {},
+                )
+                .unwrap();
+                farewell(channel).unwrap();
+                served
+            },
+            leave,
+        );
+        assert!(matches!(served, Served::Farewell));
+        left.unwrap();
+
+        // Each removed the other, and each hears it.
+        let (parted, left) = both(|channel| part(channel, || Ok(())), leave);
+        parted.unwrap();
+        left.unwrap();
+
+        // A host that no longer pins the guest has nothing left to end.
+        let unpaired = VaultimeError::Invalid(UNPAIRED.into());
+        let ((), left) = both(|channel| turn_away(channel, &unpaired), leave);
+        left.unwrap();
+
+        // A host that never confirms leaves the guest as it was, and a busy
+        // one says so.
+        let (served, left) = both(
+            |channel| {
+                serve(
+                    channel,
+                    &hello,
+                    || Ok(None),
+                    unused,
+                    "guest",
+                    || None,
+                    || {},
+                )
+            },
+            leave,
+        );
+        assert!(matches!(served, Ok(Served::Farewell)));
+        assert!(left.is_err());
+        let busy = || Err(VaultimeError::Busy("Too many devices sync at once.".into()));
+        let (parted, left) = both(|channel| part(channel, busy), leave);
+        assert!(parted.is_err());
+        assert!(matches!(left, Err(VaultimeError::Busy(_))));
     }
 
     #[test]

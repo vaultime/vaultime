@@ -351,8 +351,14 @@ fn serve_sync(
         // once the guest proved itself and has the time of a sync.
         || paired::since(&local.db, &local.app.app_dir, &device_id),
         || limits.renew(Duration::from_secs(PAIRING_CONNECTION_SECS)),
-    )
-    .map(sync::Exchange::split);
+    );
+    let served = match served {
+        Ok(sync::Served::Exchanged(exchange)) => Ok(exchange.split()),
+        Ok(sync::Served::Farewell) => {
+            return removed_there(channel, local, proving, &device_id);
+        }
+        Err(error) => Err(error),
+    };
     drop(channel);
     // Nothing of a connection that never proved itself reaches the pin.
     if !proven.get() {
@@ -432,6 +438,40 @@ fn part(
     }
     drop(syncing);
     Ok(())
+}
+
+/// Keeps on the pin of the guest `device_id` that it removed this
+/// computer, as it said in place of its first frame, which proves it,
+/// confirms it once the pin keeps it and lets go of what it handed over.
+fn removed_there(
+    mut channel: wire::Channel<Timed>,
+    local: &Local,
+    proving: &mut Proving,
+    device_id: &str,
+) -> Result<()> {
+    let key = *channel.remote();
+    let mut syncing = None;
+    let kept = proving.proven().and_then(|()| {
+        syncing = Some(turn_of(key)?);
+        pins::update(&local.app.app_dir, |pins| {
+            if let Some(kept) = pins.guest_with_mut(&key) {
+                kept.note_removed(Removed::There);
+            }
+            pins.holds(device_id)
+        })
+    });
+    if let Err(error) = &kept {
+        sync::turn_away(&mut channel, error);
+    }
+    let holds = kept?;
+    info!("the paired {} removed this computer", log_name(device_id));
+    (local.noted)();
+    // Before letting go, which may wait for a merge, as the guest waits
+    // only so long.
+    let confirmed = sync::farewell(&mut channel);
+    device::let_go_unless(&local.app, holds, device_id);
+    drop(syncing);
+    confirmed
 }
 
 #[cfg(test)]
