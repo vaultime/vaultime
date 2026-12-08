@@ -31,7 +31,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use walkdir::WalkDir;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use super::crypto::{self, ArtworkNamer, Opener};
 use super::files::{create_archive, extract_archive, relative_path};
@@ -323,19 +323,11 @@ impl<'a> Api<'a> {
 
 /// The keys of the account's backups and the account they are bound to.
 struct Keys {
-    encrypt: [u8; BACKUP_KEY_BYTES],
-    names: [u8; BACKUP_KEY_BYTES],
+    encrypt: Zeroizing<[u8; BACKUP_KEY_BYTES]>,
+    names: Zeroizing<[u8; BACKUP_KEY_BYTES]>,
     namer: ArtworkNamer,
-    legacy: Option<[u8; BACKUP_KEY_BYTES]>,
+    legacy: Option<Zeroizing<[u8; BACKUP_KEY_BYTES]>>,
     account: String,
-}
-
-impl Drop for Keys {
-    fn drop(&mut self) {
-        self.encrypt.zeroize();
-        self.names.zeroize();
-        self.legacy.zeroize();
-    }
 }
 
 impl Keys {
@@ -348,10 +340,10 @@ impl Keys {
             None => ArtworkNamer::with_key(&online.key.artwork_key())?,
         };
         Ok(Self {
-            encrypt: *online.key.backup_key(),
-            names: *online.key.names_key(),
+            encrypt: online.key.backup_key(),
+            names: online.key.names_key(),
             namer,
-            legacy: online.key.legacy().copied(),
+            legacy: online.key.legacy().copied().map(Zeroizing::new),
             account: online.account_id.clone(),
         })
     }
@@ -379,7 +371,7 @@ impl Keys {
         let opener = Opener {
             key: &self.encrypt,
             context: &context,
-            legacy: self.legacy.as_ref(),
+            legacy: self.legacy.as_deref(),
         };
         crypto::open_file(sealed, plain, &opener)
     }
@@ -387,14 +379,15 @@ impl Keys {
 
 /// The keys that open the PC names of the account's backups. An account
 /// that moved from 0.7 has backups whose names its 0.7 key sealed.
-pub(crate) fn names_keys(cloud: &Cloud) -> Zeroizing<Vec<[u8; BACKUP_KEY_BYTES]>> {
+pub(crate) fn names_keys(cloud: &Cloud) -> Vec<Zeroizing<[u8; BACKUP_KEY_BYTES]>> {
     let key = &cloud.0.key;
-    Zeroizing::new(
-        [Some(*key.names_key()), key.legacy().copied()]
-            .into_iter()
-            .flatten()
-            .collect(),
-    )
+    [
+        Some(key.names_key()),
+        key.legacy().copied().map(Zeroizing::new),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 pub fn upload_remote_backup(
@@ -1999,8 +1992,8 @@ mod tests {
         session::keep(&stored, &key).unwrap();
         let online = Online::open().unwrap();
         assert_eq!(
-            *names_keys(&Cloud(&online)),
-            [*key.names_key(), [4; BACKUP_KEY_BYTES]]
+            names_keys(&Cloud(&online)),
+            [key.names_key(), Zeroizing::new([4; BACKUP_KEY_BYTES])]
         );
     }
 

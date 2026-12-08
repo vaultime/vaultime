@@ -19,6 +19,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use log::{info, warn};
 use serde::Serialize;
+use zeroize::Zeroizing;
 
 use super::merge::{
     self, FromCloud, GameChoice, MergePreview, MergeSummary, Retry, Standing, instant,
@@ -110,7 +111,7 @@ pub fn list_cloud_pcs(db: &Database, cloud: &Cloud) -> Result<Vec<CloudPc>> {
 fn cloud_pcs(
     db: &Database,
     backups: &[RemoteBackupRecord],
-    keys: &[[u8; BACKUP_KEY_BYTES]],
+    keys: &[Zeroizing<[u8; BACKUP_KEY_BYTES]>],
     names: &Known,
 ) -> Result<Vec<CloudPc>> {
     let this = ledger::this_device()?;
@@ -559,7 +560,7 @@ mod tests {
     fn lists_the_newest_backup_of_every_other_pc() {
         let db = database();
         ledger::act_as(Some(&ledger::test_pc("device")));
-        let pcs = cloud_pcs(&db, &backups(), &[KEY], &names()).unwrap();
+        let pcs = cloud_pcs(&db, &backups(), &[Zeroizing::new(KEY)], &names()).unwrap();
         let listed: Vec<(&str, Option<&str>, &str, bool, bool)> = pcs
             .iter()
             .map(|pc| {
@@ -591,7 +592,7 @@ mod tests {
             .map_err(crate::db::repo::map_db)
         })
         .unwrap();
-        let deck = cloud_pcs(&db, &backups(), &[KEY], &names())
+        let deck = cloud_pcs(&db, &backups(), &[Zeroizing::new(KEY)], &names())
             .unwrap()
             .remove(1);
         assert_eq!(deck.device_id, "deck");
@@ -601,7 +602,7 @@ mod tests {
         let keys = HashSet::from(["deck key".to_owned()]);
         db.with_conn(|conn| ledger::trust_keys(conn, "deck", &keys))
             .unwrap();
-        let deck = cloud_pcs(&db, &backups(), &[KEY], &names())
+        let deck = cloud_pcs(&db, &backups(), &[Zeroizing::new(KEY)], &names())
             .unwrap()
             .remove(1);
         assert!(deck.merged_before && deck.newer);
@@ -614,7 +615,7 @@ mod tests {
             backups[1].writer_key = sequence.map(|_| "key".to_owned());
             backups[1].head_sequence = sequence;
             backups[1].head_hash = sequence.map(|_| "hash".to_owned());
-            cloud_pcs(&db, &backups, &[KEY], &names())
+            cloud_pcs(&db, &backups, &[Zeroizing::new(KEY)], &names())
                 .unwrap()
                 .remove(0)
                 .newer
@@ -639,7 +640,13 @@ mod tests {
         let db = database();
         ledger::act_as(Some(&ledger::test_pc("device")));
         devices::rename_device(&db, "laptop", "Old laptop").unwrap();
-        let pcs = cloud_pcs(&db, &backups(), &[[6; BACKUP_KEY_BYTES]], &names()).unwrap();
+        let pcs = cloud_pcs(
+            &db,
+            &backups(),
+            &[Zeroizing::new([6; BACKUP_KEY_BYTES])],
+            &names(),
+        )
+        .unwrap();
         let laptop = pcs.iter().find(|pc| pc.device_id == "laptop").unwrap();
         assert_eq!(laptop.name.as_deref(), Some("Old laptop"));
         ledger::act_as(None);
@@ -649,7 +656,13 @@ mod tests {
     fn a_name_sealed_with_the_key_of_0_7_opens_with_it_after_the_move() {
         let db = database();
         ledger::act_as(Some(&ledger::test_pc("device")));
-        let pcs = cloud_pcs(&db, &backups(), &[[6; BACKUP_KEY_BYTES], KEY], &names()).unwrap();
+        let pcs = cloud_pcs(
+            &db,
+            &backups(),
+            &[Zeroizing::new([6; BACKUP_KEY_BYTES]), Zeroizing::new(KEY)],
+            &names(),
+        )
+        .unwrap();
         assert_eq!(pcs[0].name.as_deref(), Some("Laptop"));
         ledger::act_as(None);
     }

@@ -653,7 +653,7 @@ pub fn approve(online: &Online, own: &OwnLedger) -> Result<()> {
             "platform": request.platform,
             "app_version": request.app_version,
             "sealed_name": (!request.name.is_empty())
-                .then(|| seal_pc_name(&request.name, &Zeroizing::new(online.key.names_key())))
+                .then(|| seal_pc_name(&request.name, &online.key.names_key()))
                 .transpose()?,
         },
         "claim_hash": request.claim_hash,
