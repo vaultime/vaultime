@@ -192,8 +192,14 @@ pub fn decrypt_file(
 /// move to 0.8 with the key of 0.7, a bound one only as what `opener` says
 /// it is, and a padded one only with the padding its scheme gives.
 pub fn open_file(input_path: &Path, output_path: &Path, opener: &Opener) -> Result<()> {
-    let mut input = BufReader::new(File::open(input_path).map_err(io)?);
+    let input = File::open(input_path).map_err(io)?;
     let output = BufWriter::new(File::create(output_path).map_err(io)?);
+    open_into(input, output, opener)
+}
+
+/// `open_file` from `input` into `output`.
+pub fn open_into(input: impl Read, output: impl Write, opener: &Opener) -> Result<()> {
+    let mut input = BufReader::new(input);
     let mut magic = [0_u8; MAGIC_V2.len()];
     input.read_exact(&mut magic).map_err(io)?;
     if &magic == MAGIC_V4 {

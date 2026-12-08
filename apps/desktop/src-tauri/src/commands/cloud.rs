@@ -237,13 +237,10 @@ fn merge(
 
 fn merge_due(app: &AppHandle, cloud: &Cloud) -> Result<Vec<AutoMerge>, VaultimeError> {
     let (db, assets) = (app.state::<Arc<Database>>(), app.state::<AssetManager>());
-    let filled = backup::remote::fill_in_artwork(&db, &assets, cloud);
-    let done = backup::cloud_merge::merge_due_cloud_backups(
-        &db,
-        &assets,
-        &app.state::<AppContext>(),
-        cloud,
-    )?;
+    let context = app.state::<AppContext>();
+    let done = backup::cloud_merge::merge_due_cloud_backups(&db, &assets, &context, cloud)?;
+    // After the merges, so images that fail again never hold them up.
+    let filled = backup::remote::fill_in_artwork(&db, &assets, &context.app_dir, cloud);
     if filled > 0
         || done
             .iter()

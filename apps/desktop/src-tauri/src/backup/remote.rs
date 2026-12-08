@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -299,17 +299,32 @@ impl<'a> Api<'a> {
 
     /// Streams the answer to `route` into `destination`.
     fn download(&self, route: &str, destination: &Path) -> Result<()> {
-        let mut response = self
-            .exchange(&Method::GET, route, |request| {
-                Ok(request.timeout(CLOUD_TRANSFER_TIMEOUT))
-            })?
-            .map_err(Refusal::into_error)?;
+        if self.download_unless_gone(route, destination)? {
+            Ok(())
+        } else {
+            Err(VaultimeError::Cloud(
+                "the cloud server no longer holds the file".into(),
+            ))
+        }
+    }
+
+    /// `download`, which tells a file the server no longer holds by false.
+    fn download_unless_gone(&self, route: &str, destination: &Path) -> Result<bool> {
+        let answer = self.exchange(&Method::GET, route, |request| {
+            Ok(request.timeout(CLOUD_TRANSFER_TIMEOUT))
+        })?;
+        let mut response = match answer {
+            Ok(response) => response,
+            Err(refusal) if refusal.status == reqwest::StatusCode::NOT_FOUND => return Ok(false),
+            Err(refusal) => return Err(refusal.into_error()),
+        };
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent).map_err(map_backup_io)?;
         }
         let mut file = File::create(destination).map_err(map_backup_io)?;
         std::io::copy(&mut response, &mut file).map_err(map_backup_io)?;
-        file.flush().map_err(map_backup_io)
+        file.flush().map_err(map_backup_io)?;
+        Ok(true)
     }
 
     /// Uploads the file at `source` to `route`.
@@ -382,6 +397,43 @@ impl Keys {
         crypto::open_file(sealed, plain, &opener)
     }
 
+    /// `open`, telling a failure of this device from what `sealed` holds:
+    /// false where it does not open, an error where a read or a write
+    /// failed here.
+    fn opens(
+        &self,
+        sealed: &Path,
+        plain: &Path,
+        context: impl FnOnce(&str) -> String,
+    ) -> Result<bool> {
+        let input = File::open(sealed).map_err(map_backup_io)?;
+        let output = std::io::BufWriter::new(File::create(plain).map_err(map_backup_io)?);
+        self.opens_into(input, output, context)
+    }
+
+    /// `opens` from `input` into `output`.
+    fn opens_into(
+        &self,
+        input: impl Read,
+        output: impl Write,
+        context: impl FnOnce(&str) -> String,
+    ) -> Result<bool> {
+        let context = context(&self.account);
+        let opener = Opener {
+            key: &self.encrypt,
+            context: &context,
+            before_tags: None,
+            legacy: self.legacy.as_deref(),
+        };
+        let (mut input, mut output) = (Noting::new(input), Noting::new(output));
+        let result = crypto::open_into(&mut input, &mut output, &opener);
+        let failed = input.failed.take();
+        match failed.or_else(|| output.failed.take()) {
+            Some(error) => Err(map_backup_io(error)),
+            None => Ok(result.is_ok()),
+        }
+    }
+
     /// Opens the archive of `backup`, also one sealed before devices went by
     /// tags, which is bound to its PC's id, as far as `known` names it.
     fn open_backup(
@@ -400,6 +452,51 @@ impl Keys {
             legacy: self.legacy.as_deref(),
         };
         crypto::open_file(sealed, plain, &opener)
+    }
+}
+
+/// Passes reads and writes on and keeps the first error, so a failure of
+/// this device is told apart from what a file holds.
+struct Noting<T> {
+    inner: T,
+    failed: Option<std::io::Error>,
+}
+
+impl<T> Noting<T> {
+    fn new(inner: T) -> Self {
+        Self {
+            inner,
+            failed: None,
+        }
+    }
+
+    fn note<V>(&mut self, result: std::io::Result<V>) -> std::io::Result<V> {
+        if let Err(error) = &result
+            && error.kind() != std::io::ErrorKind::Interrupted
+            && self.failed.is_none()
+        {
+            self.failed = Some(std::io::Error::new(error.kind(), error.to_string()));
+        }
+        result
+    }
+}
+
+impl<R: Read> Read for Noting<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let result = self.inner.read(buf);
+        self.note(result)
+    }
+}
+
+impl<W: Write> Write for Noting<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let result = self.inner.write(buf);
+        self.note(result)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let result = self.inner.flush();
+        self.note(result)
     }
 }
 
@@ -1138,10 +1235,18 @@ fn note_missed(db: &Database, missed: &[MissedImage]) -> Result<()> {
 }
 
 /// Fetches the images that cloud merges took in without their files again,
-/// each as its backup's manifest listed it, and puts those that come in
-/// place. An image whose game or picture is gone here is let go, one that
-/// fails again waits for the next check. Returns how many came.
-pub(crate) fn fill_in_artwork(db: &Database, asset_manager: &AssetManager, cloud: &Cloud) -> usize {
+/// each as its backup's manifest listed it, through a staging folder in
+/// `app_dir`, and puts those that come in place. An image is let go once
+/// its game or picture is gone here, the server no longer holds it, or what
+/// it holds is not the image the backup listed, as none of these changes.
+/// One that could not be fetched waits for the next check. Returns how many
+/// came.
+pub(crate) fn fill_in_artwork(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_dir: &Path,
+    cloud: &Cloud,
+) -> usize {
     let missed = match db.with_conn(missed_images) {
         Ok(missed) if !missed.is_empty() => missed,
         Ok(_) => return 0,
@@ -1158,38 +1263,55 @@ pub(crate) fn fill_in_artwork(db: &Database, asset_manager: &AssetManager, cloud
             return 0;
         }
     };
-    let mut done = Vec::new();
+    let staging_dir = match create_staging_dir(app_dir, "artwork") {
+        Ok(staging_dir) => staging_dir,
+        Err(error) => {
+            warn!("could not fetch images again: {error}");
+            return 0;
+        }
+    };
     let mut came = 0;
     for image in missed {
-        match fill_in(db, asset_manager, (&api, &keys), &image) {
+        match fill_in(db, asset_manager, (&api, &keys, &staging_dir), &image) {
             Ok(filled) => {
-                came += usize::from(filled);
-                done.push(image);
+                came += usize::from(filled == Filled::Came);
+                if filled == Filled::Lost {
+                    warn!("the image {} can no longer come", image.path);
+                }
             }
             Err(error) => warn!("the image {} did not come again: {error}", image.path),
         }
     }
-    if let Err(error) = change_missed(db, |noted| noted.retain(|image| !done.contains(image))) {
-        warn!("could not note the images that came: {error}");
-    }
+    cleanup_staging_dir(&staging_dir);
     came
 }
 
-/// Puts `image` in place unless it is there or its game no longer has it.
-/// Returns whether it came.
+/// How fetching a noted image again went, when it need not be tried again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Filled {
+    Came,
+    /// It is in place already, or its game no longer has it.
+    NotWanted,
+    /// The server no longer holds it, or holds another image under its id.
+    Lost,
+}
+
+/// Puts `image` in place unless it is there or its game no longer has it,
+/// fetched and opened in `staging_dir`, and forgets it once it need not be
+/// tried again.
 fn fill_in(
     db: &Database,
     asset_manager: &AssetManager,
-    (api, keys): (&Api, &Keys),
+    (api, keys, staging_dir): (&Api, &Keys, &Path),
     image: &MissedImage,
-) -> Result<bool> {
+) -> Result<Filled> {
     // A merge copies the files of a game's folder, which name its rows.
     let parts: Vec<&str> = image.path.split('/').collect();
     let [ASSET_CACHE_DIR, game, name] = parts[..] else {
-        return Ok(false);
+        return settled(db, image, Filled::Lost);
     };
     if artwork_target(Path::new(""), &image.path).is_err() || !is_blob_id(&image.blob_id) {
-        return Ok(false);
+        return settled(db, image, Filled::Lost);
     }
     let target = asset_manager.cache_dir().join(game).join(name);
     let file = BackupFileEntry {
@@ -1197,40 +1319,74 @@ fn fill_in(
         bytes: image.bytes,
         sha256: image.sha256.clone(),
     };
-    let listed = db.with_conn(|conn| {
-        Ok(conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM game_assets WHERE cache_path = ?1)",
-            [target.to_string_lossy()],
-            |row| row.get::<_, bool>(0),
-        )?)
-    })?;
-    if !listed || is_intact(&target, &file) {
-        return Ok(false);
+    let wanted = || -> Result<bool> {
+        let listed = db.with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM game_assets WHERE cache_path = ?1)",
+                [target.to_string_lossy()],
+                |row| row.get::<_, bool>(0),
+            )?)
+        })?;
+        Ok(listed && !is_intact(&target, &file))
+    };
+    if !wanted()? {
+        return settled(db, image, Filled::NotWanted);
     }
-    let parent = target.parent().unwrap_or(&target);
-    fs::create_dir_all(parent).map_err(map_backup_io)?;
-    // A cover read meanwhile never finds half the image.
-    let passing = target.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let sealed = passing.with_extension("enc");
-    let came = api
-        .download(&format!("/blobs/{}", image.blob_id), &sealed)
-        .and_then(|()| {
-            keys.open(&sealed, &passing, |account| {
-                crypto::artwork_context(account, &image.blob_id)
-            })
-        })
-        .and_then(|()| {
-            if is_intact(&passing, &file) {
-                fs::rename(&passing, &target).map_err(map_backup_io)
-            } else {
-                Err(VaultimeError::Backup(
-                    "the image is not the one its backup lists".into(),
-                ))
+    let (sealed, plain) = (staging_dir.join("image.enc"), staging_dir.join("image"));
+    if !api.download_unless_gone(&format!("/blobs/{}", image.blob_id), &sealed)? {
+        return settled(db, image, Filled::Lost);
+    }
+    // Only what the server sent lets an image go, never a read or a write
+    // that failed here, as on a full disk.
+    let opened = keys.opens(&sealed, &plain, |account| {
+        crypto::artwork_context(account, &image.blob_id)
+    })?;
+    if !opened || !is_image(&plain, &file)? {
+        return settled(db, image, Filled::Lost);
+    }
+    // A restore swaps the artwork, which must never hold a file still open
+    // then, and a cover read meanwhile never finds half an image. So the
+    // image comes together beside the artwork and moves in under the ledger
+    // lock, once its row still wants it, as `fill_missing_artwork_from` does.
+    let passing = crate::assets::passing_file(asset_manager.cache_dir()).map_err(map_backup_io)?;
+    let placed = fs::copy(&plain, &passing)
+        .map_err(map_backup_io)
+        .and_then(|_| {
+            let _ledger = super::ledger_moves(db);
+            if !wanted()? {
+                return settled_held(db, image, Filled::NotWanted);
             }
+            target
+                .parent()
+                .map_or(Ok(()), fs::create_dir_all)
+                .and_then(|()| fs::rename(&passing, &target))
+                .map_err(map_backup_io)?;
+            settled_held(db, image, Filled::Came)
         });
-    let _ = fs::remove_file(&sealed);
-    let _ = fs::remove_file(&passing);
-    came.map(|()| true)
+    if passing.exists() {
+        let _ = fs::remove_file(&passing);
+    }
+    placed
+}
+
+/// Whether the opened image at `plain` is `file`. An error where reading
+/// it failed here, which lets no image go.
+fn is_image(plain: &Path, file: &BackupFileEntry) -> Result<bool> {
+    let (bytes, sha256) = super::files::hash_file(plain)?;
+    Ok(bytes == file.bytes && sha256 == file.sha256)
+}
+
+/// Forgets `image` as `filled` settled it, under the ledger lock, so a
+/// restore that notes images of its own never meets it halfway.
+fn settled(db: &Database, image: &MissedImage, filled: Filled) -> Result<Filled> {
+    let _ledger = super::ledger_moves(db);
+    settled_held(db, image, filled)
+}
+
+/// `settled` for a caller that holds the ledger lock.
+fn settled_held(db: &Database, image: &MissedImage, filled: Filled) -> Result<Filled> {
+    change_missed(db, |noted| noted.retain(|noted| noted != image))?;
+    Ok(filled)
 }
 
 /// Whether `id` is a blob id as the server takes it.
@@ -1906,7 +2062,7 @@ mod tests {
         )
         .unwrap();
         let target = |name: &str| assets.cache_dir().join(&game.id).join(name);
-        for name in ["cover.jpg", "banner.jpg"] {
+        for name in ["cover.jpg", "banner.jpg", "gone.jpg", "other.jpg"] {
             let cache_path = target(name).to_string_lossy().into_owned();
             game_assets::create_asset(
                 &db,
@@ -1925,32 +2081,39 @@ mod tests {
             bytes: content.len() as u64,
             sha256: crate::hex::encode(&Sha256::digest(content)),
         };
-        // The cover comes, the banner fails again, and the game lost the icon.
+        // The cover comes and the banner fails again. The server no longer
+        // holds one, holds another image under the id of the next, and the
+        // game lost its icon.
         let missed = [
             image("cover.jpg", 'a', b"cover"),
             image("banner.jpg", 'b', b"banner"),
-            image("icon.png", 'c', b"icon"),
+            image("gone.jpg", 'c', b"gone"),
+            image("other.jpg", 'd', b"other"),
+            image("icon.png", 'e', b"icon"),
         ];
         note_missed(&db, &missed).unwrap();
         let key = AccountKey::new().unwrap();
-        let plain = root.join("cover-plain");
-        fs::write(&plain, b"cover").unwrap();
-        let sealed = root.join("cover-sealed");
         let online = crate::cloud::fake::signed_in("http://127.0.0.1:9", "account", &key);
-        Keys::of(&Cloud(&online))
-            .unwrap()
-            .seal(&plain, &sealed, |account| {
-                crypto::artwork_context(account, &missed[0].blob_id)
+        let keys = Keys::of(&Cloud(&online)).unwrap();
+        let sealed = |content: &[u8], blob_id: &str| {
+            let (plain, sealed) = (root.join("plain"), root.join("sealed"));
+            fs::write(&plain, content).unwrap();
+            keys.seal(&plain, &sealed, |account| {
+                crypto::artwork_context(account, blob_id)
             })
             .unwrap();
+            fs::read(&sealed).unwrap()
+        };
         let (address, served) = serve_bytes(vec![
-            ("200 OK", fs::read(&sealed).unwrap()),
+            ("200 OK", sealed(b"cover", &missed[0].blob_id)),
             ("500 Internal Server Error", b"{}".to_vec()),
+            ("404 Not Found", b"{}".to_vec()),
+            ("200 OK", sealed(b"not this one", &missed[3].blob_id)),
         ]);
         let online = crate::cloud::fake::signed_in(&address, "account", &key);
 
-        assert_eq!(fill_in_artwork(&db, &assets, &Cloud(&online)), 1);
-        assert_eq!(served.join().unwrap().len(), 2);
+        assert_eq!(fill_in_artwork(&db, &assets, &root, &Cloud(&online)), 1);
+        assert_eq!(served.join().unwrap().len(), 4);
         assert_eq!(fs::read(target("cover.jpg")).unwrap(), b"cover");
         assert!(!target("banner.jpg").exists());
         assert_eq!(db.with_conn(missed_images).unwrap(), [missed[1].clone()]);
@@ -1959,6 +2122,206 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(left, ["cover.jpg"]);
+        assert!(
+            !root
+                .join(CLOUD_STAGING_DIR)
+                .read_dir()
+                .unwrap()
+                .any(|_| true)
+        );
+    }
+
+    /// A cover of a new game noted to come again, sealed as the server
+    /// holds it.
+    struct MissedCover {
+        image: MissedImage,
+        target: PathBuf,
+        sealed: Vec<u8>,
+        key: crate::cloud::keys::AccountKey,
+    }
+
+    fn missed_cover(
+        name: &str,
+    ) -> (
+        crate::test_support::Scratch,
+        Database,
+        AssetManager,
+        MissedCover,
+    ) {
+        use crate::cloud::keys::AccountKey;
+        use crate::db::repo::{game_assets, games};
+        use sha2::{Digest, Sha256};
+
+        let (root, _context, db, assets) = pc(name);
+        let game = games::create_game(
+            &db,
+            &crate::db::models::CreateGame {
+                title: "Hades".into(),
+                executable_path: None,
+                install_folder: None,
+                launcher_source: None,
+            },
+        )
+        .unwrap();
+        let target = assets.cache_dir().join(&game.id).join("cover.jpg");
+        let cache_path = target.to_string_lossy().into_owned();
+        game_assets::create_asset(
+            &db,
+            &game.id,
+            "cover",
+            "cloud",
+            "cover.jpg",
+            Some(&cache_path),
+            None,
+        )
+        .unwrap();
+        let image = MissedImage {
+            path: format!("{ASSET_CACHE_DIR}/{}/cover.jpg", game.id),
+            blob_id: "a".repeat(64),
+            bytes: 5,
+            sha256: crate::hex::encode(&Sha256::digest(b"cover")),
+        };
+        note_missed(&db, std::slice::from_ref(&image)).unwrap();
+        let key = AccountKey::new().unwrap();
+        let online = crate::cloud::fake::signed_in("http://127.0.0.1:9", "account", &key);
+        let (plain, sealed) = (root.join("plain"), root.join("sealed"));
+        fs::write(&plain, b"cover").unwrap();
+        Keys::of(&Cloud(&online))
+            .unwrap()
+            .seal(&plain, &sealed, |account| {
+                crypto::artwork_context(account, &image.blob_id)
+            })
+            .unwrap();
+        let sealed = fs::read(&sealed).unwrap();
+        let cover = MissedCover {
+            image,
+            target,
+            sealed,
+            key,
+        };
+        (root, db, assets, cover)
+    }
+
+    #[test]
+    fn filled_image_waits_for_ledger() {
+        use crate::cloud::fake::serve_bytes;
+
+        let (root, db, assets, cover) = missed_cover("fill-in-lock");
+        let target = &cover.target;
+        let (address, served) = serve_bytes(vec![("200 OK", cover.sealed.clone())]);
+        let online = crate::cloud::fake::signed_in(&address, "account", &cover.key);
+
+        // A restore that swaps the artwork holds the ledger meanwhile.
+        let held = super::super::ledger_moves(&db);
+        let (waits, waited) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let filling = scope.spawn(|| {
+                super::super::WAITS_FOR_LEDGER.with(|slot| *slot.borrow_mut() = Some(waits));
+                fill_in_artwork(&db, &assets, &root, &Cloud(&online))
+            });
+            waited.recv().unwrap();
+            assert!(
+                !target.exists(),
+                "nothing moved in while the ledger was held"
+            );
+            drop(held);
+            assert_eq!(filling.join().unwrap(), 1);
+        });
+        assert_eq!(fs::read(target).unwrap(), b"cover");
+        assert!(db.with_conn(missed_images).unwrap().is_empty());
+        served.join().unwrap();
+    }
+
+    /// Takes `room` bytes, then fails as a full disk does, or fails to
+    /// flush once it took them all.
+    struct Full {
+        room: usize,
+        flushes: bool,
+    }
+
+    impl Write for Full {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.room == 0 {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            let taken = buf.len().min(self.room);
+            self.room -= taken;
+            Ok(taken)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            if self.flushes {
+                Ok(())
+            } else {
+                Err(std::io::ErrorKind::StorageFull.into())
+            }
+        }
+    }
+
+    #[test]
+    fn full_disk_keeps_image() {
+        let key = crate::cloud::keys::AccountKey::new().unwrap();
+        let online = crate::cloud::fake::signed_in("http://127.0.0.1:9", "account", &key);
+        let keys = Keys::of(&Cloud(&online)).unwrap();
+        let root = crate::test_support::scratch("full-disk");
+        fs::create_dir_all(&root).unwrap();
+        let (plain, sealed) = (root.join("plain"), root.join("sealed"));
+        fs::write(&plain, vec![7; 100_000]).unwrap();
+        let context = |account: &str| crypto::artwork_context(account, "blob");
+        keys.seal(&plain, &sealed, context).unwrap();
+        let sealed = fs::read(&sealed).unwrap();
+        let full = |room, flushes| Full { room, flushes };
+        assert!(
+            keys.opens_into(&sealed[..], full(10, true), context)
+                .is_err()
+        );
+        assert!(
+            keys.opens_into(&sealed[..], full(usize::MAX, false), context)
+                .is_err()
+        );
+        // Only what the server sent lets an image go.
+        let mut changed = sealed.clone();
+        let last = changed.len() - 1;
+        changed[last] ^= 1;
+        assert!(!keys.opens_into(&changed[..], Vec::new(), context).unwrap());
+        assert!(keys.opens_into(&sealed[..], Vec::new(), context).unwrap());
+    }
+
+    #[test]
+    fn unread_image_waits() {
+        use sha2::{Digest, Sha256};
+
+        let root = crate::test_support::scratch("unread-image");
+        fs::create_dir_all(&root).unwrap();
+        let file = BackupFileEntry {
+            path: "cover.jpg".into(),
+            bytes: 5,
+            sha256: crate::hex::encode(&Sha256::digest(b"cover")),
+        };
+        fs::write(root.join("other"), b"other").unwrap();
+        assert!(!is_image(&root.join("other"), &file).unwrap());
+        // Reading failed here, so the image is not let go.
+        assert!(is_image(&root.join("missing"), &file).is_err());
+    }
+
+    #[test]
+    fn failed_write_keeps_image() {
+        use crate::cloud::fake::serve_bytes;
+
+        let (root, db, assets, cover) = missed_cover("fill-in-write");
+        let (address, served) = serve_bytes(vec![("200 OK", cover.sealed.clone())]);
+        let online = crate::cloud::fake::signed_in(&address, "account", &cover.key);
+        let staging = root.join("staging");
+        // Where the opened image goes is taken, as by a full disk.
+        fs::create_dir_all(staging.join("image")).unwrap();
+        let (api, keys) = (
+            Api::new(&Cloud(&online)).unwrap(),
+            Keys::of(&Cloud(&online)).unwrap(),
+        );
+
+        assert!(fill_in(&db, &assets, (&api, &keys, &staging), &cover.image).is_err());
+        assert_eq!(db.with_conn(missed_images).unwrap(), [cover.image]);
+        served.join().unwrap();
     }
 
     /// A complete backup the server took at `uploaded_at`.
