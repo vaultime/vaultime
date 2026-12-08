@@ -505,6 +505,9 @@ export async function checkPopup(
   for (const size of sizes) {
     if (size !== first) await page.setViewportSize({ width: size.width, height: size.height });
     await tellEnvironment(page, size);
+    // A page may lay out anew for this size, like the year's calendar, so
+    // what opens the popup is found once that is done.
+    if (size !== first || size.textScale) await settle(page);
     // A dialog opens once and keeps to the middle of the window. A menu
     // closes and a card leaves with the pointer, and each opens again where
     // this size puts what opened it.
