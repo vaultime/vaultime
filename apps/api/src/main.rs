@@ -59,6 +59,7 @@ async fn main() -> Result<(), AppError> {
     };
     limits::spawn_pruning(Arc::clone(&state.limits));
     routes::spawn_maintenance(state.clone());
+    routes::spawn_sweep(state.clone());
 
     let code_set = state.config.signup_code_digest.is_some();
     info!(
@@ -272,6 +273,10 @@ mod tests {
         (
             24,
             "6557e1ce3f31705a543f378753f6b16b968417b201a0377145da13d182bfa1250417305df7bca9ebec281ad70a58eeb0",
+        ),
+        (
+            25,
+            "d99d88ab1047fc930b39a29c6703272bf4088503c0a204b162edfc5468d7289b3a79bab8ad650e1dcc109c9a4c11a5ff",
         ),
     ];
 

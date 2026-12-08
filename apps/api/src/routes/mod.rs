@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+mod account_deletion;
 mod accounts;
 mod auth;
 mod backups;
@@ -13,6 +14,7 @@ mod maintenance;
 mod recovery;
 mod writers;
 
+pub use account_deletion::spawn_sweep;
 pub use maintenance::spawn_maintenance;
 
 use std::net::SocketAddr;
