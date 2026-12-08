@@ -173,6 +173,63 @@ fn games_are_matched_as_one_by_one() {
 }
 
 #[test]
+fn empty_process_list_ends_nothing() {
+    let db = Database::open_in_memory().unwrap();
+    devices::ensure_device(&db, "device", "test", "0.1.0").unwrap();
+    // This test's own program stands in for a game.
+    let exe = std::env::current_exe()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    games::create_game(
+        &db,
+        &CreateGame {
+            title: "This test".into(),
+            executable_path: Some(exe),
+            install_folder: None,
+            launcher_source: None,
+        },
+    )
+    .unwrap();
+    let live = LiveSessions::default();
+    let (mut kept, mut seen, mut active) =
+        (Kept::default(), SeenPrograms::default(), HashMap::new());
+    let mut tick = |kept: &mut Kept| {
+        poll_tick(
+            &db,
+            "device",
+            &HashSet::new(),
+            &live,
+            kept,
+            &mut seen,
+            &mut active,
+        )
+    };
+    tick(&mut kept).unwrap();
+    let running = || {
+        crate::db::repo::sessions::running_on(&db, "device")
+            .unwrap()
+            .into_iter()
+            .map(|session| session.session_id)
+            .collect::<Vec<_>>()
+    };
+    let before = running();
+    assert_eq!(before.len(), 1);
+
+    // More failed lists in a row than end a game that is gone.
+    kept.processes.failing = true;
+    for _ in 0..=MISSED_TICKS_BEFORE_END {
+        assert!(tick(&mut kept).is_err());
+    }
+    kept.processes.failing = false;
+    tick(&mut kept).unwrap();
+    drop(tick);
+    // The game ran on through the failed lists, so its session did too.
+    assert_eq!(active.len(), 1);
+    assert_eq!(running(), before);
+}
+
+#[test]
 fn a_game_added_while_tracking_counts_from_the_next_tick() {
     let db = Database::open_in_memory().unwrap();
     devices::ensure_device(&db, "device", "test", "0.1.0").unwrap();

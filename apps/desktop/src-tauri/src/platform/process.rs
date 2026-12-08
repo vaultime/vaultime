@@ -70,6 +70,9 @@ pub struct ProcessList {
     /// What each process ran at the last tick.
     #[cfg(not(windows))]
     programs: HashMap<u32, Program>,
+    /// Lets a test have the list fail to load, as the system may.
+    #[cfg(test)]
+    pub(crate) failing: bool,
 }
 
 /// What a process runs, as a tick saw it.
@@ -123,6 +126,8 @@ impl Default for ProcessList {
             buffer: Vec::new(),
             #[cfg(not(windows))]
             programs: HashMap::new(),
+            #[cfg(test)]
+            failing: false,
         }
     }
 }
@@ -131,6 +136,10 @@ impl ProcessList {
     /// The processes running now. Empty only when the list failed to load.
     #[cfg(windows)]
     pub fn refresh(&mut self) -> Vec<RunningProcess> {
+        #[cfg(test)]
+        if self.failing {
+            return Vec::new();
+        }
         let Some(ids) = windows_list::process_ids() else {
             return Vec::new();
         };
@@ -150,6 +159,10 @@ impl ProcessList {
     /// The processes running now. Empty only when the list failed to load.
     #[cfg(not(windows))]
     pub fn refresh(&mut self) -> Vec<RunningProcess> {
+        #[cfg(test)]
+        if self.failing {
+            return Vec::new();
+        }
         // A launcher script that ends in `exec` hands its id and start time
         // to the game, which sysinfo takes for the same process, so the path
         // is read at every tick. sysinfo reads the name and command line only
