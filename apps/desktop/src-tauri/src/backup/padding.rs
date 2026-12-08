@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Sizes that files padded with zeros up to them tell little about what
-//! they hold, for the cloud and the sync folder alike.
+//! they hold, for cloud uploads.
 
 /// `len` rounded up so that only the top bits of its length show, at most
 /// about 12 % above it and less the longer it is: under 3.2 % from 64 KiB.
