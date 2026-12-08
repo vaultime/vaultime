@@ -843,6 +843,103 @@ fn guest_hears_its_removal() {
     assert!(pins::load(guest_dir).unwrap().devices.is_empty());
 }
 
+/// Notes on the pins in `app_dir` that the player removed them here.
+fn remove_here(app_dir: &std::path::Path) {
+    pins::update(app_dir, |pins| {
+        for pin in &mut pins.devices {
+            pin.note_removed(Removed::Here);
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn computer_hears_removal_when_back() {
+    let (host, guest, listener) = paired([31; 32]);
+    let address = listener.local_addr().unwrap();
+    let (host_dir, guest_dir) = (&host.local.app.app_dir, &guest.local.app.app_dir);
+    guest.act();
+    let other = guest.pc.game("Lantern Rows", None);
+    guest.pc.play(&other, 20);
+    sync(&host, &guest, &listener);
+    assert!(paired::held(host_dir, "guest").is_some());
+    // Away at first, so the guest keeps the removal and says why.
+    drop(listener);
+    remove_here(guest_dir);
+    guest.act();
+    assert!(device::leave(&guest.local, "host", Reading::Background).is_err());
+    let waits = pins::load(guest_dir).unwrap().devices[0].clone();
+    assert_eq!(waits.removed(), Some(Removed::Here));
+    assert!(waits.last_error.is_some());
+
+    let listener = TcpListener::bind(address).unwrap();
+    let synced = served_while(&host, &guest, &listener, || {
+        device::sync_all(&guest.local).unwrap()
+    });
+    assert!(synced.is_empty());
+    assert!(pins::load(guest_dir).unwrap().devices.is_empty());
+    // The computer keeps that the guest removed it, and nothing it handed
+    // over.
+    assert_eq!(paired::held(host_dir, "guest"), None);
+    let kept = pins::load(host_dir).unwrap();
+    assert_eq!(kept.devices[0].removed(), Some(Removed::There));
+
+    // As when the computer's confirmation got lost: the guest says
+    // farewell again and hears it again.
+    pins::update(guest_dir, |pins| pins.pin(waits)).unwrap();
+    served_while(&host, &guest, &listener, || {
+        device::leave(&guest.local, "host", Reading::Background).unwrap();
+    });
+    assert!(pins::load(guest_dir).unwrap().devices.is_empty());
+    assert_eq!(pins::load(host_dir).unwrap(), kept);
+}
+
+#[test]
+fn mutual_removal_lets_go() {
+    let (host, guest, listener) = paired([32; 32]);
+    remove_here(&host.local.app.app_dir);
+    remove_here(&guest.local.app.app_dir);
+    served_while(&host, &guest, &listener, || {
+        device::leave(&guest.local, "host", Reading::Background).unwrap();
+    });
+    assert!(
+        pins::load(&host.local.app.app_dir)
+            .unwrap()
+            .devices
+            .is_empty()
+    );
+    assert!(
+        pins::load(&guest.local.app.app_dir)
+            .unwrap()
+            .devices
+            .is_empty()
+    );
+}
+
+#[test]
+fn unpinned_computer_lets_go() {
+    let (host, guest, listener) = paired([33; 32]);
+    pins::update(&host.local.app.app_dir, |pins| pins.devices.clear()).unwrap();
+    remove_here(&guest.local.app.app_dir);
+    thread::scope(|scope| {
+        let served = scope.spawn(|| {
+            host.act();
+            let (stream, _) = listener.accept().unwrap();
+            host::serve_one(stream, &host.local, &guest.public())
+        });
+        guest.act();
+        device::leave(&guest.local, "host", Reading::Background).unwrap();
+        // It turned the guest away as one it no longer pins.
+        assert!(served.join().unwrap().is_err());
+    });
+    assert!(
+        pins::load(&guest.local.app.app_dir)
+            .unwrap()
+            .devices
+            .is_empty()
+    );
+}
+
 #[test]
 fn a_host_whose_store_stays_locked_says_so_on_the_pin_of_the_guest_it_answered() {
     let (host, guest, listener) = paired([18; 32]);

@@ -505,25 +505,82 @@ pub fn sync_with(local: &Local, device_id: &str, reading: Reading) -> Result<Syn
 }
 
 /// Syncs with every host this device paired with as a guest, one after
-/// another, but those that removed it. A host that does not answer is
-/// noted on its pin.
+/// another, and tells those the player removed here. A host that does not
+/// answer is noted on its pin.
 pub fn sync_all(local: &Local) -> Result<Vec<Synced>> {
-    let hosts: Vec<String> = pins::load(&local.app.app_dir)?
+    let hosts: Vec<(String, Option<Removed>)> = pins::load(&local.app.app_dir)?
         .hosts()
-        .filter(|pin| pin.removal.is_none())
-        .map(|pin| pin.device_id.clone())
+        .map(|pin| (pin.device_id.clone(), pin.removed()))
         .collect();
     let mut synced = Vec::new();
-    for host in hosts {
-        match sync_with(local, &host, Reading::Background) {
-            Ok(done) => synced.push(done),
-            Err(error) => warn!(
-                "could not sync with the paired {}: {error}",
-                super::log_name(&host)
-            ),
+    for (host, removed) in hosts {
+        let named = super::log_name(&host);
+        match removed {
+            None => match sync_with(local, &host, Reading::Background) {
+                Ok(done) => synced.push(done),
+                Err(error) => warn!("could not sync with the paired {named}: {error}"),
+            },
+            Some(Removed::Here) => {
+                if let Err(error) = leave(local, &host, Reading::Background) {
+                    warn!("could not tell the paired {named} that this device removed it: {error}");
+                }
+            }
+            // It removed this device and has nothing more to hear.
+            Some(Removed::There) => {}
         }
     }
     Ok(synced)
+}
+
+/// Tells the host `device_id`, which the player removed here, that the
+/// pairing ended, reading the pairing key by `reading`, and lets go of its
+/// pin once the host heard it. Until then the pin says why it did not.
+pub fn leave(local: &Local, device_id: &str, reading: Reading) -> Result<()> {
+    let _turn = SYNCING
+        .take(
+            device_id.to_owned(),
+            Duration::from_secs(PAIRING_CONNECTION_SECS),
+        )
+        .ok_or_else(|| VaultimeError::Busy("A sync with that computer still runs.".into()))?;
+    let pin = pins::load(&local.app.app_dir)?
+        .hosts()
+        .find(|pin| pin.device_id == device_id && pin.removed() == Some(Removed::Here))
+        .cloned()
+        .ok_or_else(|| VaultimeError::NotFound("That device is not being removed.".into()))?;
+    let own = super::own_key(reading);
+    let locked = matches!(own, Err(KeyTrouble::Locked));
+    let result = own.map_err(VaultimeError::from).and_then(|own| {
+        while_busy(|| {
+            let (mut channel, _, _) = reach(local, &pin, &own)?;
+            sync::leave(&mut channel)
+        })
+    });
+    let same = |kept: &Pin| {
+        kept.role == Role::Host && kept.key == pin.key && kept.removed() == Some(Removed::Here)
+    };
+    match &result {
+        Ok(()) => {
+            forget(&local.app, Role::Host, device_id, same)?;
+            info!(
+                "the paired {} heard that this device removed it",
+                super::log_name(device_id)
+            );
+        }
+        Err(error) => pins::update(&local.app.app_dir, |pins| {
+            if let Some(kept) = pins
+                .devices
+                .iter_mut()
+                .find(|kept| kept.device_id == device_id && same(kept))
+            {
+                kept.locked = locked;
+                if !matches!(error, VaultimeError::Busy(_)) {
+                    kept.last_error = Some(error.user_message());
+                }
+            }
+        })?,
+    }
+    (local.noted)();
+    result
 }
 
 /// Syncs a PC with the hosts it paired with as a guest at start and every
@@ -561,6 +618,40 @@ struct Done {
     went: Result<()>,
 }
 
+/// A channel to the host `pin` names, as this device with the key `own`,
+/// how it was found and the limits of the connection.
+fn reach(
+    local: &Local,
+    pin: &Pin,
+    own: &wire::Key,
+) -> Result<(wire::Channel<Timed>, Found, Limits)> {
+    let host_key = pin
+        .key()
+        .ok_or_else(|| VaultimeError::Invalid("The pin of that device is damaged.".into()))?;
+    // Android lets a dial without it only time out, which reads like a
+    // computer that is away.
+    match (local.home)() {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(VaultimeError::Offline(
+                "Android keeps Vaultime from your computer at home. Allow Nearby devices for Vaultime in its settings.".into(),
+            ));
+        }
+        Err(error) => {
+            return Err(VaultimeError::Offline(format!(
+                "Android did not say whether Vaultime may reach your computer at home, so it does not look for it. Sync again in a moment. ({})",
+                error.user_message()
+            )));
+        }
+    }
+    let key = FindKey::new(&host_key, &wire::public_of(own));
+    let (stream, found) = dial_host(local, pin, &key)?;
+    let opening = Opening::sync(key.gate(&found.answered));
+    let limits = stream.limits();
+    let channel = wire::dial(stream, &opening, own, Some(&host_key), None)?;
+    Ok((channel, found, limits))
+}
+
 /// Keeps on the pin that its host removed this device, then confirms it,
 /// so the host lets go only of a pairing that ended here too.
 fn heard_removed(local: &Local, pin: &Pin, channel: &mut wire::Channel<Timed>) -> Result<()> {
@@ -586,33 +677,10 @@ fn heard_removed(local: &Local, pin: &Pin, channel: &mut wire::Channel<Timed>) -
 
 /// One sync with the host `pin` names, as this device with the key `own`.
 fn sync_once(local: &Local, pin: &Pin, own: &wire::Key) -> Result<Once> {
-    let host_key = pin
-        .key()
-        .ok_or_else(|| VaultimeError::Invalid("The pin of that device is damaged.".into()))?;
-    // Before the dial too, as the database may make this device wait.
+    // Before the dial, as the database may make this device wait.
     let since = paired::since(&local.db, &local.app.app_dir, &pin.device_id);
-    // Android lets a dial without it only time out, which reads like a
-    // computer that is away.
-    match (local.home)() {
-        Ok(true) => {}
-        Ok(false) => {
-            return Err(VaultimeError::Offline(
-                "Android keeps Vaultime from your computer at home. Allow Nearby devices for Vaultime in its settings.".into(),
-            ));
-        }
-        Err(error) => {
-            return Err(VaultimeError::Offline(format!(
-                "Android did not say whether Vaultime may reach your computer at home, so it does not look for it. Sync again in a moment. ({})",
-                error.user_message()
-            )));
-        }
-    }
-    let key = FindKey::new(&host_key, &wire::public_of(own));
-    let (stream, found) = dial_host(local, pin, &key)?;
+    let (mut channel, found, limits) = reach(local, pin, own)?;
     let dialed = found.answered.at;
-    let opening = Opening::sync(key.gate(&found.answered));
-    let limits = stream.limits();
-    let mut channel = wire::dial(stream, &opening, own, Some(&host_key), None)?;
     let asked = sync::ask(
         &mut channel,
         // The guest syncs when it wants its play to go, so it always hands
