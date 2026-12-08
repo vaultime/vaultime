@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::backup::remote::{USER_AGENT, checked_base_url};
-use crate::cloud::certificate::{self, Refused};
+use crate::cloud::certificate::{self, Refused, Seen};
 use crate::constants::{CLOUD_IDLE_CONNECTION_TIMEOUT, CLOUD_REQUEST_TIMEOUT};
 use crate::error::{PinnedBy, Result, VaultimeError};
 use crate::hex;
@@ -167,6 +167,11 @@ impl Server {
         drop(last);
         drop(before);
         Ok(server)
+    }
+
+    /// The certificate the checks for this server let through last.
+    pub fn seen(&self) -> Option<Seen> {
+        self.refused.seen()
     }
 
     fn with_tls(address: String, tls: rustls::ClientConfig, refused: Refused) -> Result<Self> {

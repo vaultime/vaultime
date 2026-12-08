@@ -5,7 +5,10 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::Arc;
 use std::thread;
+
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
 /// One request as the fake server got it.
 pub struct Request {
@@ -61,14 +64,6 @@ fn bodies(answers: Vec<(&'static str, String)>) -> Vec<(&'static str, Vec<u8>)> 
         .collect()
 }
 
-/// Like `serve`, with the answers `answers` makes of the server's address,
-/// as for one sealed to a code that names it.
-pub fn serve_for(
-    answers: impl FnOnce(&str) -> Vec<(&'static str, String)>,
-) -> (String, thread::JoinHandle<Vec<Request>>) {
-    answer(|address| bodies(answers(address)), |_| {})
-}
-
 fn answer(
     answers: impl FnOnce(&str) -> Vec<(&'static str, Vec<u8>)>,
     mut meanwhile: impl FnMut(usize) + Send + 'static,
@@ -100,33 +95,79 @@ fn answer(
     (address, served)
 }
 
+/// A certificate a test server shows, with its key.
+pub struct TestCertificate {
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+    /// As `certificate::fingerprint` writes it.
+    pub fingerprint: String,
+}
+
+impl TestCertificate {
+    fn of(cert: &rcgen::Certificate, key: &rcgen::KeyPair) -> Self {
+        let cert = cert.der().clone();
+        Self {
+            fingerprint: super::certificate::fingerprint(&cert),
+            chain: vec![cert],
+            key: PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
+        }
+    }
+
+    /// A certificate of the server's own, as a server at home makes.
+    pub fn own() -> Self {
+        let made = rcgen::generate_simple_self_signed(vec!["vaultime".to_owned()]).unwrap();
+        Self::of(&made.cert, &made.signing_key)
+    }
+
+    /// A certificate for this PC's address that an authority signed, which
+    /// comes back too.
+    pub fn signed() -> (Self, CertificateDer<'static>) {
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let authority =
+            rcgen::CertifiedIssuer::self_signed(params, rcgen::KeyPair::generate().unwrap())
+                .unwrap();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()])
+            .unwrap()
+            .signed_by(&key, &authority)
+            .unwrap();
+        (Self::of(&cert, &key), authority.der().clone())
+    }
+}
+
 /// Like `serve`, over https with a self-signed certificate made for the
 /// test, whose fingerprint comes back too. A connection whose handshake
 /// fails, as when the client refuses the certificate, answers nothing.
 pub fn serve_tls(
     answers: Vec<(&'static str, String)>,
 ) -> (String, String, thread::JoinHandle<Vec<Request>>) {
-    use std::sync::Arc;
+    let certificate = TestCertificate::own();
+    let fingerprint = certificate.fingerprint.clone();
+    let (address, served) = serve_tls_for(certificate, |_| answers);
+    (address, fingerprint, served)
+}
 
-    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-
-    let made = rcgen::generate_simple_self_signed(vec!["vaultime".to_owned()]).unwrap();
-    let cert = CertificateDer::from(made.cert.der().to_vec());
-    let fingerprint = super::certificate::fingerprint(&cert);
-    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(made.signing_key.serialize_der()));
+/// Like `serve_tls`, showing `certificate`, with the answers `answers`
+/// makes of the server's address.
+pub fn serve_tls_for(
+    certificate: TestCertificate,
+    answers: impl FnOnce(&str) -> Vec<(&'static str, String)>,
+) -> (String, thread::JoinHandle<Vec<Request>>) {
     let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .unwrap()
     .with_no_client_auth()
-    .with_single_cert(vec![cert], key)
+    .with_single_cert(certificate.chain, certificate.key)
     .unwrap();
     // As the server's own, which speaks HTTP/1.1 only.
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     let config = Arc::new(config);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("https://{}", listener.local_addr().unwrap());
+    let answers = answers(&address);
     let served = thread::spawn(move || {
         let mut answers = answers.into_iter();
         let mut requests = Vec::new();
@@ -151,7 +192,7 @@ pub fn serve_tls(
         }
         requests
     });
-    (address, fingerprint, served)
+    (address, served)
 }
 
 /// The request, or none when the connection ends before one came.

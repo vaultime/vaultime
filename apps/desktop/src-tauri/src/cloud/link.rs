@@ -25,7 +25,7 @@ use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::account::{SessionReply, keep_session, plain_label_for};
-use super::client::{Refusal, Server, read as read_json};
+use super::client::{Answer, Refusal, Server, read as read_json};
 use super::keys::AccountKey;
 use super::session::{self, Online};
 use crate::assets::is_plain_name;
@@ -56,7 +56,8 @@ pub struct LinkCode {
     /// The one-time secret only the camera carries.
     pub secret: [u8; KEY_BYTES],
     /// The fingerprint of the server's own certificate the PC trusts, in
-    /// the form `certificate::fingerprint` writes.
+    /// the form `certificate::fingerprint` writes, the only one the phone
+    /// takes while it joins.
     pub pin: Option<String>,
 }
 
@@ -869,19 +870,31 @@ pub fn claim(me: &OwnLedger, known: Known<'_>, trust: Trust<'_>) -> Result<Claim
     let (key, grant, stands) = match take_grant(joining, &claimed, me, known)? {
         Ok(taken) => taken,
         Err(refused) => {
-            // The server opened a session for this device that nothing keeps.
-            session::end_on_server(
-                server.address(),
-                "/v2/auth/logout",
-                &claimed.session.tokens.refresh_token,
-                claimed.session.tokens.refresh_expires_at,
+            // The server opened a session for this device that nothing
+            // keeps, ended through the checks of the code, which this
+            // device trusts nowhere else yet.
+            let tokens = &claimed.session.tokens;
+            let ended: Result<Answer<Value>> = server.send(
+                server
+                    .request(Method::POST, "/v2/auth/logout", None)
+                    .json(&json!({ "refresh_token": tokens.refresh_token })),
             );
+            if !matches!(ended, Ok(Ok(_))) {
+                session::end_on_server(
+                    server.address(),
+                    "/v2/auth/logout",
+                    &tokens.refresh_token,
+                    tokens.refresh_expires_at,
+                );
+            }
             *guard = None;
             return Err(refused);
         }
     };
-    if let Some(pin) = &joining.code.pin {
-        secure_storage::store_server_certificate(&joining.code.server, pin)?;
+    // Only a certificate this device's own checks refuse as no authority
+    // vouches for it, as a server's own, needs keeping.
+    if let Some(seen) = server.seen().filter(|seen| seen.own) {
+        secure_storage::store_server_certificate(&joining.code.server, &seen.fingerprint)?;
     }
     // The keys of a computer that only says it is one known here count once
     // the player confirms them, as for a backup that brings them.
@@ -967,8 +980,10 @@ fn refused_link(refusal: Refusal) -> VaultimeError {
 mod tests {
     use chrono::TimeDelta;
 
-    use super::super::fake::{serve, serve_for};
+    use super::super::certificate;
+    use super::super::fake::{TestCertificate, serve, serve_tls_for};
     use super::*;
+    use crate::error::PinnedBy;
 
     /// The link a PC opened and the code a phone read are one each for the
     /// whole app, so the tests that use them take turns.
@@ -1141,6 +1156,11 @@ mod tests {
             device_id: device_id.into(),
             keys: HashSet::from([key.repeat(64)]),
         }
+    }
+
+    /// The fingerprint of a certificate no test server shows.
+    fn any_pin() -> String {
+        pin_text(&[7; KEY_BYTES])
     }
 
     /// A link a PC opened for the account of `key` at `server`, which trusts
@@ -1415,10 +1435,12 @@ mod tests {
 
     /// How the claim of a phone that joined the account of a PC goes, when
     /// `answer` makes the server's answer of the grant the PC sealed and the
-    /// session the server hands out. A phone that `refuses` the grant ends
-    /// that session on the server and forgets the code. Hands back the
-    /// server's address, how the claim went and the keys the phone trusted.
+    /// session the server hands out, at a server that shows `certificate`.
+    /// A phone that `refuses` the grant ends that session on the server and
+    /// forgets the code. Hands back the server's address, how the claim went
+    /// and the keys the phone trusted.
     fn claimed(
+        certificate: TestCertificate,
         known: Known<'_>,
         refuses: bool,
         answer: impl FnOnce(&Agreement, Grant, Value) -> String,
@@ -1426,8 +1448,9 @@ mod tests {
         let phone = device("phone-1", "b");
         let pc = device("pc-1", "a");
         let key = AccountKey::new().unwrap();
-        let (address, served) = serve_for(|address| {
-            let link = opened_link(address, &key, Some(pin_text(&[7; KEY_BYTES])));
+        let pin = certificate.fingerprint.clone();
+        let (address, served) = serve_tls_for(certificate, |address| {
+            let link = opened_link(address, &key, Some(pin.clone()));
             let (started, request) = joined_by(&link, &phone);
             let (_, agreement, _) = read_request(&link, Some(&request), &pc, &nobody)
                 .unwrap()
@@ -1482,9 +1505,12 @@ mod tests {
         let _turn = turn();
         // The PC signed with a key this phone trusts for it.
         let signer = |_: &str| Ok(Some(HashSet::from([ledger::key_id().unwrap()])));
-        let (address, claimed, trusted) = claimed(&signer, false, |agreement, grant, session| {
-            claim_answer(agreement, &grant, &session)
-        });
+        let certificate = TestCertificate::own();
+        let pin = certificate.fingerprint.clone();
+        let (address, claimed, trusted) =
+            claimed(certificate, &signer, false, |agreement, grant, session| {
+                claim_answer(agreement, &grant, &session)
+            });
         assert_eq!(claimed.unwrap(), ClaimStatus::Joined);
         assert_eq!(
             trusted,
@@ -1497,8 +1523,56 @@ mod tests {
         );
         assert_eq!(
             secure_storage::load_server_certificate(&address).unwrap(),
-            Some(pin_text(&[7; KEY_BYTES]))
+            Some(pin)
         );
+    }
+
+    #[test]
+    fn phone_keeps_only_own_certificate() {
+        let _turn = turn();
+        let (certificate, authority) = TestCertificate::signed();
+        // The phone's system trusts the authority, as the PC's did.
+        certificate::trust_authority(Some(authority));
+        let (address, claimed, _) =
+            claimed(certificate, &nobody, false, |agreement, grant, session| {
+                claim_answer(agreement, &grant, &session)
+            });
+        certificate::trust_authority(None);
+        assert_eq!(claimed.unwrap(), ClaimStatus::Joined);
+        assert_eq!(
+            secure_storage::load_server_certificate(&address).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn phone_takes_code_certificate() {
+        let _turn = turn();
+        let (certificate, authority) = TestCertificate::signed();
+        certificate::trust_authority(Some(authority));
+        let (address, served) = serve_tls_for(certificate, |_| vec![("200 OK", "{}".into())]);
+        // A code of a PC that saw another certificate there.
+        let link = opened_link(&address, &AccountKey::new().unwrap(), Some(any_pin()));
+        read(&link.text).unwrap();
+        let refused = join(&device("phone-1", "b"), "Pixel").unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                VaultimeError::UntrustedCertificate {
+                    pinned: Some(PinnedBy::Code),
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+        // The server is one the system trusts, and answers it.
+        let api = Server::new(&address).unwrap();
+        api.send::<Value>(api.request(Method::GET, "/healthz", None))
+            .unwrap()
+            .unwrap();
+        certificate::trust_authority(None);
+        *joining() = None;
+        assert_eq!(served.join().unwrap().len(), 1);
     }
 
     #[test]
@@ -1528,7 +1602,8 @@ mod tests {
             Box::new(changed(|grant, _| grant.device_id = "phone-1".into())),
         ];
         for answer in answers {
-            let (address, claimed, trusted) = claimed(&nobody, true, answer);
+            let (address, claimed, trusted) =
+                claimed(TestCertificate::own(), &nobody, true, answer);
             let error = claimed.unwrap_err();
             assert!(error.to_string().contains("another account"), "{error}");
             assert!(trusted.is_empty());
@@ -1551,9 +1626,12 @@ mod tests {
         // Seen without keys, the player vouches for it, as in a pairing.
         let unvouched = |_: &str| Ok(None);
         for (known, trusts) in [(&other as Known<'_>, false), (&unvouched, true)] {
-            let (_, claimed, trusted) = claimed(known, false, |agreement, grant, session| {
-                claim_answer(agreement, &grant, &session)
-            });
+            let (_, claimed, trusted) = claimed(
+                TestCertificate::own(),
+                known,
+                false,
+                |agreement, grant, session| claim_answer(agreement, &grant, &session),
+            );
             assert_eq!(claimed.unwrap(), ClaimStatus::Joined);
             let expected: Trusted = if trusts {
                 vec![("pc-1".to_owned(), pc_keys.clone())]

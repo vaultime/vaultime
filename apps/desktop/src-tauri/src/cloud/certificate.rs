@@ -4,7 +4,8 @@
 //! The checks of a cloud server's certificate: the system's own, and for a
 //! server at home with a certificate of its own, the one certificate the
 //! player trusted by its fingerprint. A refused certificate of an unknown
-//! issuer is kept, so the page can show its fingerprint and ask.
+//! issuer is kept, so the page can show its fingerprint and ask, and so is
+//! the certificate the checks let through, which a QR code passes on.
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -24,16 +25,45 @@ use crate::error::{PinnedBy, Result, VaultimeError};
 use crate::secure_storage;
 
 /// The certificate the checks of one client refused, for the error of the
-/// request that failed.
+/// request that failed, and the one they let through last.
 #[derive(Clone, Debug, Default)]
 pub struct Refused {
     fingerprint: Arc<Mutex<Option<String>>>,
+    seen: Arc<Mutex<Option<Seen>>>,
     /// Where the certificate came from that the checks trusted by its
     /// fingerprint, if any.
     pinned: Option<PinnedBy>,
 }
 
+/// A certificate the checks let through.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seen {
+    pub fingerprint: String,
+    /// Whether it counts by its fingerprint alone, as no authority the
+    /// system knows vouches for it, as for a server's own certificate.
+    pub own: bool,
+}
+
 impl Refused {
+    /// The certificate the checks let through last, if any.
+    pub fn seen(&self) -> Option<Seen> {
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn saw(&self, fingerprint: String, own: bool) {
+        *self.seen.lock().unwrap_or_else(PoisonError::into_inner) = Some(Seen { fingerprint, own });
+    }
+
+    fn refuse(&self, fingerprint: String) {
+        *self
+            .fingerprint
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(fingerprint);
+    }
+
     /// The error for a request that failed: the certificate it refused, when
     /// it was one of an unknown issuer, else `otherwise`.
     pub fn explain(&self, otherwise: VaultimeError) -> VaultimeError {
@@ -74,12 +104,39 @@ pub fn pin_for(address: &str, pin: Option<String>) -> Result<Option<(String, Pin
 }
 
 /// The system's checks and the cryptography they use.
-type System = (Arc<CryptoProvider>, Arc<rustls_platform_verifier::Verifier>);
+type System = (Arc<CryptoProvider>, Arc<dyn ServerCertVerifier>);
+
+#[cfg(test)]
+thread_local! {
+    /// An authority the system's checks of this test thread trust, as a
+    /// home authority a player put in the system's store.
+    static AUTHORITY: std::cell::RefCell<Option<CertificateDer<'static>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Makes the system's checks of this test thread trust `authority` too.
+#[cfg(test)]
+pub fn trust_authority(authority: Option<CertificateDer<'static>>) {
+    AUTHORITY.set(authority);
+}
 
 /// The system's checks, made once, as on Linux they read and parse every
 /// root certificate of the system.
 fn system() -> Result<System> {
     static SYSTEM: OnceLock<System> = OnceLock::new();
+    #[cfg(test)]
+    if let Some(authority) = AUTHORITY.with_borrow(Clone::clone) {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut roots = RootCertStore::empty();
+        roots.add(authority).map_err(|error| failed(&error))?;
+        let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots),
+            Arc::clone(&provider),
+        )
+        .build()
+        .map_err(|error| VaultimeError::Cloud(error.to_string()))?;
+        return Ok((provider, verifier));
+    }
     if let Some(system) = SYSTEM.get() {
         return Ok(system.clone());
     }
@@ -87,7 +144,7 @@ fn system() -> Result<System> {
     let verifier = rustls_platform_verifier::Verifier::new(Arc::clone(&provider))
         .map_err(|error| failed(&error))?;
     Ok(SYSTEM
-        .get_or_init(|| (provider, Arc::new(verifier)))
+        .get_or_init(|| (provider, Arc::new(verifier) as Arc<dyn ServerCertVerifier>))
         .clone())
 }
 
@@ -139,7 +196,7 @@ pub fn fingerprint(cert: &CertificateDer<'_>) -> String {
 
 #[derive(Debug)]
 struct Pinned {
-    system: Arc<rustls_platform_verifier::Verifier>,
+    system: Arc<dyn ServerCertVerifier>,
     provider: Arc<CryptoProvider>,
     pin: Option<String>,
     refused: Refused,
@@ -164,6 +221,24 @@ impl Pinned {
             )
             .is_ok()
     }
+
+    /// Whether the system's checks `checked` refused `cert` only as no
+    /// authority vouches for it, as for a server's own certificate. macOS
+    /// says so only by a code of its own, which arrives as another refusal.
+    fn unknown_issuer(
+        &self,
+        checked: &std::result::Result<ServerCertVerified, rustls::Error>,
+        cert: &CertificateDer<'_>,
+        now: UnixTime,
+    ) -> bool {
+        match checked {
+            Err(rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer)) => true,
+            Err(rustls::Error::InvalidCertificate(CertificateError::Other(_))) => {
+                self.vouches_for_itself(cert, now)
+            }
+            _ => false,
+        }
+    }
 }
 
 impl ServerCertVerifier for Pinned {
@@ -176,35 +251,40 @@ impl ServerCertVerifier for Pinned {
         now: UnixTime,
     ) -> std::result::Result<ServerCertVerified, rustls::Error> {
         let print = fingerprint(end_entity);
-        // The very certificate the player compared, so no name or issuer
-        // needs to vouch for it. The handshake still proves its key.
+        let system = || {
+            self.system.verify_server_cert(
+                end_entity,
+                intermediates,
+                server_name,
+                ocsp_response,
+                now,
+            )
+        };
+        let from_code = self.refused.pinned == Some(PinnedBy::Code);
+        // The very certificate the player compared, or the PC that shows
+        // the code saw, so no name or issuer needs to vouch for it. The
+        // handshake still proves its key.
         if self.pin.as_deref() == Some(print.as_str()) {
+            // A phone keeps a code's certificate only where it needs it.
+            let own = !from_code || self.unknown_issuer(&system(), end_entity, now);
+            self.refused.saw(print, own);
             return Ok(ServerCertVerified::assertion());
         }
-        let checked = self.system.verify_server_cert(
-            end_entity,
-            intermediates,
-            server_name,
-            ocsp_response,
-            now,
-        );
+        // While a phone joins, the server it reaches is the one its PC saw.
+        if from_code {
+            self.refused.refuse(print);
+            return Err(rustls::Error::InvalidCertificate(
+                CertificateError::ApplicationVerificationFailure,
+            ));
+        }
+        let checked = system();
         // Only a certificate no authority vouches for, as a server's own
         // is, may be trusted by its fingerprint. An expired or misnamed one
-        // of a public server stays refused. macOS says no authority vouches
-        // only by a code of its own, which arrives as another refusal.
-        let unknown_issuer = match &checked {
-            Err(rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer)) => true,
-            Err(rustls::Error::InvalidCertificate(CertificateError::Other(_))) => {
-                self.vouches_for_itself(end_entity, now)
-            }
-            _ => false,
-        };
-        if unknown_issuer {
-            *self
-                .refused
-                .fingerprint
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(print);
+        // of a public server stays refused.
+        if checked.is_ok() {
+            self.refused.saw(print, false);
+        } else if self.unknown_issuer(&checked, end_entity, now) {
+            self.refused.refuse(print);
         }
         checked
     }
