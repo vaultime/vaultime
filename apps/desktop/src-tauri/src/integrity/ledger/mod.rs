@@ -124,6 +124,7 @@ pub(crate) use trust::head_sound;
 pub(crate) use trust::keep_seen;
 pub(crate) use trust::known_keys;
 pub(crate) use trust::own_pins;
+pub(crate) use trust::relayed_keys;
 pub(crate) use trust::seen_pcs;
 pub(crate) use trust::session_problem;
 pub(crate) use trust::trust_keys;

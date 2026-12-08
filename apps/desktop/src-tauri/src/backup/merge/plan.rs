@@ -50,15 +50,16 @@ pub(super) fn plan(
 ) -> Result<Plan> {
     let source = staged.manifest.source_device_id.clone();
     let staged_db = staged.db()?;
-    let head = staged_db.with_conn(ledger::backup_head)?;
+    let head = staged_db.with_conn(|conn| ledger::backup_head(conn, &source))?;
     // A backup of a device merged before has to go on from the newest entry
     // of each of its keys merged here, whichever way that came, as an older
     // copy could bring back play removed there since. From the cloud, also
     // from the ones the cloud gave, so the server cannot hand out an older
     // one. A backup that keeps no ledger is refused below as such.
     if head.is_some() {
-        let comes_after =
-            |seen: &[ledger::Head]| staged_db.with_conn(|conn| ledger::comes_after(conn, seen));
+        let comes_after = |seen: &[ledger::Head]| {
+            staged_db.with_conn(|conn| ledger::comes_after(conn, &source, seen))
+        };
         let from_cloud = db.with_conn(|conn| merged_heads_of(conn, &source))?;
         if registered.is_some() && !comes_after(&from_cloud)? {
             return Err(VaultimeError::Refused(OLDER_IN_CLOUD.into()));
@@ -133,6 +134,7 @@ pub(super) fn plan(
     } = games_coming(db, staged_db, &sessions)?;
     preview.games = games;
     preview.overlapping_manual = overlapping_manual(db, &sessions)?;
+    let relayed_keys = staged_db.with_conn(|conn| ledger::relayed_keys(conn, &this, &trust))?;
     Ok(Plan {
         preview,
         sessions,
@@ -142,6 +144,7 @@ pub(super) fn plan(
         key_entries,
         left_out,
         moved,
+        relayed_keys,
     })
 }
 
@@ -555,7 +558,7 @@ fn refuse_unmergeable(staged: &Connection, source: &str, this: &str) -> Result<(
             .into(),
         ));
     }
-    if !ledger::head_sound(staged, &claimed)? {
+    if !ledger::head_sound(staged, source)? {
         return Err(VaultimeError::Refused(
             concat!(
                 "The ledger in this backup was changed outside Vaultime, so nothing can be merged from it. Start Vaultime on that ",

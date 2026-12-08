@@ -282,7 +282,9 @@ pub(super) fn ledger_heads_of(database_path: &Path) -> Option<Vec<integrity::led
     let conn =
         Connection::open_with_flags(database_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .ok()?;
-    match integrity::ledger::newest_entries(&conn) {
+    match integrity::ledger::this_device()
+        .and_then(|this| integrity::ledger::newest_entries(&conn, &this))
+    {
         Ok(heads) => Some(heads),
         Err(error) => {
             warn!("the manifest names no ledger entries: {error}");

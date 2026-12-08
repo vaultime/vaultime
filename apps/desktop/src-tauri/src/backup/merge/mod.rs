@@ -76,6 +76,7 @@ use copy::copy_annotations;
 use copy::copy_artwork;
 use copy::copy_from;
 use copy::copy_in;
+use copy::copy_relayed_ledgers;
 use linking::{chosen_links, take_links};
 #[cfg(test)]
 use merged::merged_heads;
@@ -375,6 +376,9 @@ struct Plan {
     /// Games here that count as a phone game that comes in from now on,
     /// each with it, see `linking::app_targets`.
     moved: Vec<(String, String)>,
+    /// The ledgers of other devices the backup holds, taken in with their
+    /// play, see `ledger::relayed_keys`.
+    relayed_keys: HashSet<String>,
 }
 
 /// A backup copied into a folder of this app and opened there, migrated to
@@ -661,6 +665,14 @@ pub(crate) fn apply_by_itself_via(
     .map(Ok)
 }
 
+/// Takes in what every merge brings besides sessions: the ledgers of other
+/// devices, see `copy_relayed_ledgers`, and the links, see `take_links`.
+/// Returns the games whose links changed.
+fn take_ledgers_and_links(conn: &rusqlite::Connection, plan: &Plan) -> Result<Vec<String>> {
+    copy_relayed_ledgers(conn, &plan.relayed_keys)?;
+    take_links(conn)
+}
+
 /// Merges what `plan` takes in from `staged`, with `choices` for the games
 /// that come along, as it came `via`, which fetches the artwork a backup from
 /// the cloud only lists. `ledger` is the lock of `ledger_moves`, which the
@@ -705,7 +717,7 @@ fn apply_planned<'db>(
         let trusts = plan.trust.vouches_new_keys() || (by_player && plan.trust.adds_keys());
         let relinked = copy_from(db, &staged.db_path, |conn| {
             copy_annotations(conn)?;
-            let relinked = take_links(conn)?;
+            let relinked = take_ledgers_and_links(conn, plan)?;
             if trusts {
                 plan.trust.record(conn, false)?;
             }
@@ -746,7 +758,7 @@ fn apply_planned<'db>(
             &staged.manifest.backup_id,
             asset_manager,
         )?;
-        let relinked = take_links(conn)?;
+        let relinked = take_ledgers_and_links(conn, plan)?;
         // A link the player picked is theirs.
         if by_player && player_linked {
             settings::note_player_change(conn)?;

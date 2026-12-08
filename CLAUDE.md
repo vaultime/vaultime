@@ -192,8 +192,13 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   trusts, from a merge, a pairing or a phone's join code, come in by
   themselves only when they need no confirmation and no session fails. One
   that waits is tried again only once that may let it in (`merge::Retry`).
-  Play relayed from a trusted PC counts only with that PC's own pins, so an
-  automatic merge leaves it out for up to `RELAYED_SESSION_WAIT_SECS`. Two
+  Play relayed from a trusted PC counts only with that PC's own pins, which
+  come with it: a merge takes in byte for byte the sound ledgers a backup
+  holds of keys that count here (`ledger::relayed_keys`), and those keys count for
+  their device as trusted here or handed over to in the backup. Only play
+  relayed without them, as by an older version, waits in an automatic merge
+  for up to `RELAYED_SESSION_WAIT_SECS`. A backup's heads are those of the
+  ledgers that name its PC (`ledger::backup_head`). Two
   overlapping sessions of one device and game that are the same play
   written twice come in once.
 - A backup has to come after the newest entry of each of its PC's keys

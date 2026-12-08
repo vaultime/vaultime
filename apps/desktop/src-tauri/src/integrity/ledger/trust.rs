@@ -69,8 +69,8 @@ pub(super) fn handover_signed(old: &str, device: &str, new: &str, signature: &st
 /// with no entry merged yet comes after, like the one a PC gets when it is
 /// set up again, which goes on from an older entry of its old key, and
 /// whether its sessions count is up to the trust a merge checks.
-pub(crate) fn comes_after(staged: &Connection, seen: &[Head]) -> Result<bool> {
-    let Some(head) = backup_head(staged)? else {
+pub(crate) fn comes_after(staged: &Connection, device: &str, seen: &[Head]) -> Result<bool> {
+    let Some(head) = backup_head(staged, device)? else {
         return Ok(false);
     };
     let Some(index) = seen.iter().position(|seen| seen.key == head.key) else {
@@ -98,15 +98,45 @@ pub(crate) fn any_broken(conn: &Connection, keys: &HashSet<String>) -> Result<bo
     Ok(!ledger_state(conn)?.broken.is_disjoint(keys))
 }
 
-/// Whether the newest entry of the backup in `staged`, the one its PC
-/// wrote last, is of one of `keys` and its ledger passes its check. Older
-/// keys of that PC whose ledgers fail theirs fail only the sessions they
-/// vouch for, as after that PC went on under a new key.
-pub(crate) fn head_sound(staged: &Connection, keys: &HashSet<String>) -> Result<bool> {
-    let Some(head) = backup_head(staged)? else {
+/// Whether the newest entry of the backup of `device` in `staged`, the one
+/// that PC wrote last, has a ledger that passes its check. Older keys of
+/// that PC whose ledgers fail theirs fail only the sessions they vouch for,
+/// as after that PC went on under a new key.
+pub(crate) fn head_sound(staged: &Connection, device: &str) -> Result<bool> {
+    let Some(head) = backup_head(staged, device)? else {
         return Ok(false);
     };
-    Ok(keys.contains(&head.key) && !ledger_state(staged)?.broken.contains(&head.key))
+    Ok(!ledger_state(staged)?.broken.contains(&head.key))
+}
+
+/// The keys of the ledgers in `staged` that pass their check, name a
+/// device other than `this` and count here by `trust`, none of this PC's
+/// own: the ledgers a merge takes in byte for byte, so the backups of this
+/// PC relay the play of those devices with their own pins. Ledgers of keys
+/// nobody here trusts stay out, so a backup cannot fill every device's
+/// backups with ledgers that vouch for nothing.
+pub(crate) fn relayed_keys(
+    staged: &Connection,
+    this: &str,
+    trust: &Trust,
+) -> Result<HashSet<String>> {
+    let state = ledger_state(staged)?;
+    let own = own_keys()?;
+    Ok(state
+        .devices
+        .into_iter()
+        .filter(|(key, device)| {
+            device != this
+                && !own.contains(key)
+                && !state.broken.contains(key)
+                && (trust.source_keys.contains(key)
+                    || trust
+                        .known
+                        .get(device)
+                        .is_some_and(|keys| keys.contains(key)))
+        })
+        .map(|(key, _)| key)
+        .collect())
 }
 
 /// This PC's own keys whose ledgers pass their check, the only ones whose
@@ -277,8 +307,16 @@ impl Trust {
     ) -> Result<(Self, bool)> {
         let this = this_device()?;
         let own = own_keys()?;
-        let known = all_trusted(local)?;
+        let mut known = all_trusted(local)?;
         let seen = seen_devices(local)?;
+        // Play of another device a backup relays counts with that device's
+        // own pins, under the keys this PC trusts for it and those they
+        // handed over to in the backup's copy of its ledgers.
+        for (device, keys) in &mut known {
+            if *device != source {
+                *keys = handed_over(staged, device, keys)?;
+            }
+        }
         // Only the backup's own PC brings its ledgers along.
         let trusted = match known.get(source) {
             Some(trusted) => handed_over(staged, source, trusted)?,

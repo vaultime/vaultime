@@ -384,6 +384,107 @@ fn a_session_rewritten_in_the_backup_comes_in_suspicious() {
 }
 
 #[test]
+fn relayed_play_with_pins_comes_in() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let phone = Pc::new("phone");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    let laptop_backup = laptop.back_up();
+    phone.merge(&laptop_backup, &[]);
+    desktop.merge(&laptop_backup, &[]);
+    desktop.merge(&phone.back_up(), &[]);
+    let by_itself = |backup: &Path| {
+        desktop.act();
+        apply_by_itself(&desktop.db, &desktop.assets, &desktop.context, backup, None).unwrap()
+    };
+
+    // The phone takes in new play of the laptop before the desktop does,
+    // with the laptop's ledger as the laptop wrote it.
+    let relayed = laptop.play(&game, 30);
+    phone.merge(&laptop.back_up(), &[]);
+    assert_eq!(phone.ledgers_of("laptop"), laptop.ledgers_of("laptop"));
+    // A ledger of a device nobody here trusts, which the phone's backup
+    // brings too, stays out.
+    ledger::act_as(Some(&ledger::test_pc("stranger")));
+    phone
+        .db
+        .with_transaction(|conn| {
+            ledger::trust_keys(
+                conn,
+                "nobody",
+                &std::collections::HashSet::from(["00".repeat(32)]),
+            )
+        })
+        .unwrap();
+    assert!(!phone.ledgers_of("stranger").is_empty());
+    // Its own backup still ends with the newest entry of its own ledger.
+    let (head, _) = head_and_id(&phone.back_up());
+    phone.act();
+    assert_eq!(head.key, ledger::key_id().unwrap());
+    let own = phone.play(&phone.game("Celeste", None), 10);
+    let backup = phone.back_up();
+    assert_eq!(desktop.preview(&backup).unwrap().failing, 0);
+    assert_eq!(by_itself(&backup).unwrap().sessions_added, 2);
+    assert_eq!(desktop.status(&relayed), STATUS_LOCAL);
+    assert_eq!(desktop.status(&own), STATUS_LOCAL);
+    assert!(merged(&desktop.db).unwrap()["phone"].waiting.is_empty());
+    assert_eq!(desktop.ledgers_of("laptop"), laptop.ledgers_of("laptop"));
+    assert!(desktop.ledgers_of("stranger").is_empty());
+
+    // After a restore the laptop signs with a new key, which counts through
+    // the old key's handover in the phone's copy of its ledgers.
+    restore_own(&laptop, &laptop.back_up());
+    let after_restore = laptop.play(&game, 15);
+    phone.merge(&laptop.back_up(), &[]);
+    assert_eq!(by_itself(&phone.back_up()).unwrap().sessions_added, 1);
+    assert_eq!(desktop.status(&after_restore), STATUS_LOCAL);
+}
+
+#[test]
+fn relayed_play_failing_check_waits() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let phone = Pc::new("phone");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    let laptop_backup = laptop.back_up();
+    phone.merge(&laptop_backup, &[]);
+    desktop.merge(&laptop_backup, &[]);
+    desktop.merge(&phone.back_up(), &[]);
+
+    let relayed = laptop.play(&game, 30);
+    phone.merge(&laptop.back_up(), &[]);
+    let own = phone.play(&phone.game("Celeste", None), 10);
+    let backup = phone.back_up();
+    // The phone's copy of the laptop's ledger was changed.
+    rewrite(&backup, |conn| {
+        conn.execute(
+            "UPDATE ledger_entries SET payload_json = '{}'
+             WHERE sequence = 2 AND key_id IN (
+                 SELECT key_id FROM ledger_entries
+                 WHERE sequence = 1 AND json_extract(payload_json, '$.device_id') = 'laptop')",
+            [],
+        )
+        .unwrap();
+    });
+    assert_eq!(desktop.preview(&backup).unwrap().failing, 1);
+    desktop.act();
+    let waits = apply_by_itself(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        None,
+    )
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(waits, FAILING);
+    assert_eq!(desktop.status(&relayed), "missing");
+    assert_eq!(desktop.status(&own), "missing");
+}
+
+#[test]
 fn a_session_relayed_from_a_trusted_pc_waits_for_its_own_backup_without_holding_up_the_rest() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
@@ -400,9 +501,10 @@ fn a_session_relayed_from_a_trusted_pc_waits_for_its_own_backup_without_holding_
     };
 
     // The phone takes in new play of the laptop before the desktop does,
-    // and plays itself.
+    // and plays itself, as a version that took in no ledgers of others.
     let relayed = laptop.play(&game, 30);
     phone.merge(&laptop.back_up(), &[]);
+    phone.drop_ledgers_of("laptop");
     let its_game = phone.game("Celeste", None);
     let own = phone.play(&its_game, 10);
     let phone_backup = phone.back_up();
@@ -420,6 +522,7 @@ fn a_session_relayed_from_a_trusted_pc_waits_for_its_own_backup_without_holding_
     // merge waits for the player.
     let long_ago = laptop.play_at(&game, "2026-01-05T18:00:00Z", 40);
     phone.merge(&laptop.back_up(), &[]);
+    phone.drop_ledgers_of("laptop");
     phone.play(&its_game, 5);
     assert_eq!(by_itself(&phone.back_up()).unwrap_err(), "failing");
     assert_eq!(desktop.status(&long_ago), "missing");
@@ -451,9 +554,11 @@ fn a_relayed_session_waits_on_this_pcs_clock_and_its_backup_is_looked_at_again()
         (merged, retry)
     };
 
-    // The laptop's clock runs a year ahead, and the phone relays its play.
+    // The laptop's clock runs a year ahead, and the phone relays its play
+    // without its ledger, as a version that took in none.
     let ahead = laptop.play_at(&game, "2027-12-01T18:00:00Z", 30);
     phone.merge(&laptop.back_up(), &[]);
+    phone.drop_ledgers_of("laptop");
     let own = phone.play(&phone.game("Celeste", None), 10);
     let backup = phone.back_up();
     let (merged_now, retry) = from_folder(&backup);
@@ -1960,11 +2065,11 @@ fn a_key_merged_without_vouching_never_makes_the_pcs_own_backups_older() {
 /// The newest entry of the ledger in `backup` and the backup's id.
 fn head_and_id(backup: &Path) -> (ledger::Head, String) {
     let conn = Connection::open(backup.join(DATABASE_FILE)).unwrap();
-    let head = ledger::backup_head(&conn).unwrap().unwrap();
-    (
-        head,
-        crate::backup::read_manifest(backup).unwrap().backup_id,
-    )
+    let manifest = crate::backup::read_manifest(backup).unwrap();
+    let head = ledger::backup_head(&conn, &manifest.source_device_id)
+        .unwrap()
+        .unwrap();
+    (head, manifest.backup_id)
 }
 
 #[test]

@@ -227,7 +227,7 @@ fn held_head(app_dir: &Path, device_id: &str) -> Option<ledger::Head> {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .ok()?;
-    ledger::backup_head(&conn).ok()?
+    ledger::backup_head(&conn, device_id).ok()?
 }
 
 /// The id of the backup of `device_id` that this device holds while it

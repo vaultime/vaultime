@@ -237,6 +237,54 @@ impl Pc {
             .unwrap()
     }
 
+    /// Drops the ledgers of `device` this PC took in with its play, as a PC
+    /// of a version that took in none.
+    pub(crate) fn drop_ledgers_of(&self, device: &str) {
+        self.db
+            .with_conn(|conn| {
+                conn.execute(
+                    "DELETE FROM ledger_entries WHERE key_id IN (
+                         SELECT key_id FROM ledger_entries
+                         WHERE sequence = 1 AND json_extract(payload_json, '$.device_id') = ?1)",
+                    [device],
+                )
+                .map_err(map_db)
+            })
+            .unwrap();
+        integrity::forget_checks();
+    }
+
+    /// Every entry of the ledgers this PC holds that name `device`, all
+    /// their columns, in order.
+    pub(crate) fn ledgers_of(&self, device: &str) -> Vec<Vec<String>> {
+        self.db
+            .with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT key_id, sequence, entry_type, COALESCE(session_id, ''), recorded_at,
+                            payload_json, COALESCE(hash_prev, ''), hash_self, signature
+                     FROM ledger_entries WHERE key_id IN (
+                         SELECT key_id FROM ledger_entries
+                         WHERE sequence = 1 AND json_extract(payload_json, '$.device_id') = ?1)
+                     ORDER BY key_id, sequence",
+                )?;
+                let rows = stmt.query_map([device], |row| {
+                    (0..9)
+                        .map(|column| {
+                            row.get_ref(column).map(|value| match value {
+                                rusqlite::types::ValueRef::Integer(number) => number.to_string(),
+                                other => {
+                                    String::from_utf8_lossy(other.as_bytes().unwrap_or_default())
+                                        .into_owned()
+                                }
+                            })
+                        })
+                        .collect::<rusqlite::Result<Vec<String>>>()
+                })?;
+                rows.collect::<rusqlite::Result<_>>().map_err(map_db)
+            })
+            .unwrap()
+    }
+
     pub(crate) fn adopted(&self, session_id: &str) -> bool {
         self.db
             .with_conn(|conn| {

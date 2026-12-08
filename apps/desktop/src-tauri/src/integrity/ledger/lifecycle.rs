@@ -210,11 +210,8 @@ pub fn this_tail(conn: &Connection) -> Result<Option<(i64, String)>> {
 /// of them, and it goes on under a new key that the old one hands over to,
 /// as other PCs and the cloud may hold the old key's entries.
 pub(crate) fn begin_this_key(conn: &Connection) -> Result<Begun> {
-    let empty: Option<i64> = conn
-        .query_row("SELECT 1 FROM ledger_entries LIMIT 1", [], |row| row.get(0))
-        .optional()
-        .map_err(ledger_error)?;
-    if empty.is_none() && key_before()? {
+    // The ledgers of other devices taken in with their play may stay.
+    if newest_of(conn, &own_keys()?)?.is_none() && key_before()? {
         warn!("this PC's ledger was emptied, so it goes on under a new key and carries no session");
         let mut key = NewKey::begin()?;
         if let Some(app_dir) = app_dir()? {
@@ -329,14 +326,24 @@ pub(crate) struct Head {
     pub(crate) hash: String,
 }
 
-/// The entry the PC of a backup wrote last, the newest of its ledger, as a
-/// PC only ever adds to the ledger of the key it signs with.
-pub(crate) fn backup_head(conn: &Connection) -> Result<Option<Head>> {
+/// The entry `device`, the PC of a backup, wrote last, the newest of the
+/// ledgers that name it, as a PC only ever adds to the ledger of the key it
+/// signs with. The ledgers of other devices it took in with their play are
+/// not its own.
+pub(crate) fn backup_head(conn: &Connection, device: &str) -> Result<Option<Head>> {
+    newest_of(conn, &claimed_keys(conn, device)?)
+}
+
+/// The entry written last of the ledgers of `keys`.
+pub(super) fn newest_of(conn: &Connection, keys: &HashSet<String>) -> Result<Option<Head>> {
+    let keys = serde_json::to_string(keys)
+        .map_err(|error| VaultimeError::Integrity(format!("ledger keys: {error}")))?;
     conn.prepare_cached(
-        "SELECT key_id, sequence, hash_self FROM ledger_entries ORDER BY rowid DESC LIMIT 1",
+        "SELECT key_id, sequence, hash_self FROM ledger_entries
+         WHERE key_id IN (SELECT value FROM json_each(?1)) ORDER BY rowid DESC LIMIT 1",
     )
     .and_then(|mut stmt| {
-        stmt.query_row([], |row| {
+        stmt.query_row([keys], |row| {
             Ok(Head {
                 key: row.get(0)?,
                 sequence: row.get(1)?,
@@ -348,18 +355,21 @@ pub(crate) fn backup_head(conn: &Connection) -> Result<Option<Head>> {
     .map_err(ledger_error)
 }
 
-/// The newest entry of each key's ledger in `conn`, the one written last at
-/// the end.
-pub(crate) fn newest_entries(conn: &Connection) -> Result<Vec<Head>> {
+/// The newest entry of each ledger in `conn` that names `device`, the one
+/// written last at the end.
+pub(crate) fn newest_entries(conn: &Connection, device: &str) -> Result<Vec<Head>> {
+    let keys = serde_json::to_string(&claimed_keys(conn, device)?)
+        .map_err(|error| VaultimeError::Integrity(format!("ledger keys: {error}")))?;
     // With one MAX, SQLite takes the other columns from the row it picked.
     let mut stmt = conn
         .prepare(
             "SELECT key_id, MAX(sequence), hash_self, rowid FROM ledger_entries
+                 WHERE key_id IN (SELECT value FROM json_each(?1))
                  GROUP BY key_id ORDER BY rowid",
         )
         .map_err(ledger_error)?;
     let rows = stmt
-        .query_map([], |row| {
+        .query_map([keys], |row| {
             Ok(Head {
                 key: row.get(0)?,
                 sequence: row.get(1)?,
@@ -482,10 +492,10 @@ pub(crate) fn plan_takeover(
     if source == this_device()? || !may_take_over(local)? || is_phone(staged, source)? {
         return Ok(None);
     }
-    let keys = claimed_keys(staged, source)?;
-    if !super::trust::head_sound(staged, &keys)? {
+    if !super::trust::head_sound(staged, source)? {
         return Ok(None);
     }
+    let keys = claimed_keys(staged, source)?;
     Ok(Some(Takeover {
         device_id: source.to_owned(),
         name: crate::db::repo::devices::clean_name_of(staged, source)?,

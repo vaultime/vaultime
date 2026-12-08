@@ -84,6 +84,61 @@ fn expect_rows(written: usize, expected: usize) -> Result<()> {
     }
 }
 
+/// Takes into this PC's ledger, byte for byte and never signed again, the
+/// entries the backup holds of each ledger of `keys` beyond this PC's copy
+/// of it, so its own backups relay the play of other devices with their
+/// own pins. A ledger whose copy here went another way stays as it is here.
+/// The plan found each of them sound in the backup, so one that fails its
+/// check here once copied stops the merge.
+pub(super) fn copy_relayed_ledgers(conn: &Connection, keys: &HashSet<String>) -> Result<()> {
+    let mut sorted: Vec<&String> = keys.iter().collect();
+    sorted.sort();
+    let copy = copy_statement(conn, "ledger_entries", "", "key_id = ?1 AND sequence > ?2")?;
+    let mut copied = HashSet::new();
+    for key in sorted {
+        let ours: Option<(i64, String)> = conn
+            .query_row(
+                "SELECT sequence, hash_self FROM main.ledger_entries
+                 WHERE key_id = ?1 ORDER BY sequence DESC LIMIT 1",
+                [key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((sequence, hash)) = &ours {
+            let theirs: Option<String> = conn
+                .query_row(
+                    &format!(
+                        "SELECT hash_self FROM {SOURCE}.ledger_entries
+                         WHERE key_id = ?1 AND sequence = ?2"
+                    ),
+                    params![key, sequence],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match theirs {
+                Some(theirs) if theirs == *hash => {}
+                Some(_) => {
+                    warn!(
+                        "the ledger of key {key} went another way in this backup, so it stays as it is here"
+                    );
+                    continue;
+                }
+                None => continue,
+            }
+        }
+        let sound_here =
+            ours.is_none() || !ledger::any_broken(conn, &HashSet::from([key.clone()]))?;
+        let from = ours.map_or(0, |(sequence, _)| sequence);
+        if conn.execute(&copy, params![key, from])? > 0 && sound_here {
+            copied.insert(key.clone());
+        }
+    }
+    if ledger::any_broken(conn, &copied)? {
+        return Err(VaultimeError::Backup(READ_DIFFERENTLY.into()));
+    }
+    Ok(())
+}
+
 /// Copies everything the plan takes in, inside the open transaction, and
 /// vouches for the sessions that passed. Returns the artwork rows it copied,
 /// as game id and file name.

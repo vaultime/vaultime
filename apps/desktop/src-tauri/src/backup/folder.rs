@@ -721,7 +721,7 @@ fn ledger_of(backup: &Path, manifest: &LocalBackupManifest) -> Vec<ledger::Head>
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .ok()
-    .and_then(|conn| ledger::newest_entries(&conn).ok())
+    .and_then(|conn| ledger::newest_entries(&conn, &manifest.source_device_id).ok())
     .unwrap_or_default()
 }
 
@@ -1909,9 +1909,10 @@ mod tests {
         phone.play(&celeste, 10);
         desktop.merge(&back_up(&phone), &[]);
         // The phone takes in new play of the laptop before the desktop does,
-        // and plays itself.
+        // and plays itself, as a version that took in no ledgers of others.
         let relayed = laptop.play(&game, 30);
         phone.merge(&back_up(&laptop), &[]);
+        phone.drop_ledgers_of("laptop");
         phone.play(&celeste, 5);
         publish(&phone.db, &back_up(&phone)).unwrap();
 
@@ -1992,8 +1993,11 @@ mod tests {
         // Each manifest names the newest entry of each key's ledger, the one
         // written last at the end.
         let held = rusqlite::Connection::open(later.join(DATABASE_FILE)).unwrap();
-        let heads = ledger::newest_entries(&held).unwrap();
-        assert_eq!(heads.last(), ledger::backup_head(&held).unwrap().as_ref());
+        let heads = ledger::newest_entries(&held, "laptop").unwrap();
+        assert_eq!(
+            heads.last(),
+            ledger::backup_head(&held, "laptop").unwrap().as_ref()
+        );
         drop(held);
         assert_eq!(read_manifest(&later).unwrap().ledger_heads, Some(heads));
         // One of an older version names none and is read from its database.
