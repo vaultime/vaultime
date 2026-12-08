@@ -24,8 +24,6 @@ use crate::AppState;
 use crate::config::Config;
 use crate::limits::Limits;
 
-pub const PASSWORD: &str = "correct horse battery";
-
 /// No test answer comes near this.
 const MAX_ANSWER_BYTES: usize = 64 * 1024 * 1024;
 
@@ -393,17 +391,33 @@ impl Server {
         (status, bytes.to_vec())
     }
 
-    pub async fn sign_up(&self, email: &str) -> Session {
-        let (status, answer) = self
-            .send(
-                Method::POST,
-                "/v1/auth/signup",
-                None,
-                Some(json!({ "email": email, "password": PASSWORD })),
-            )
-            .await;
-        assert_eq!(status, StatusCode::CREATED, "{answer}");
-        Session::of(&answer)
+    /// An account of 0.7 named by `email` and the session of its app, as a
+    /// server of 0.7 left them. No route makes one any more.
+    pub async fn old_account(&self, email: &str) -> Session {
+        let account_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO cloud_accounts (username, last_login_at) VALUES ($1, NOW()) RETURNING id",
+        )
+        .bind(email)
+        .fetch_one(&self.db)
+        .await
+        .unwrap();
+        let config = &self.state.config;
+        let refresh = crate::auth::generate_refresh_token().unwrap();
+        sqlx::query(
+            "INSERT INTO cloud_refresh_tokens (account_id, family_id, token_hash, expires_at)
+             VALUES ($1, $2, $3, NOW() + INTERVAL '30 days')",
+        )
+        .bind(account_id)
+        .bind(Uuid::new_v4())
+        .bind(crate::auth::hash_refresh_token(
+            &refresh,
+            &config.refresh_token_pepper,
+        ))
+        .execute(&self.db)
+        .await
+        .unwrap();
+        let (access, _) = crate::auth::create_access_token(config, account_id, email).unwrap();
+        Session { access, refresh }
     }
 
     /// Signs up an account of 0.8 with `signature` in its header.

@@ -5,21 +5,20 @@ use std::net::SocketAddr;
 
 use axum::Json;
 use axum::extract::{ConnectInfo, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, header};
 use chrono::{DateTime, Duration, Utc};
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::{
-    check_password_length, check_signup_code, create_access_token, generate_refresh_token,
-    hash_refresh_token, normalize_email, refresh_token_expiry,
+    create_access_token, generate_refresh_token, hash_refresh_token, refresh_token_expiry,
 };
 use crate::error::{AppError, AppResult};
 use crate::limits::client_key;
 use crate::models::{
     AuthResponse, AuthUserResponse, LogoutRequest, LogoutResponse, RefreshRequest,
-    RefreshTokenAccountRow, SignUpRequest,
+    RefreshTokenAccountRow,
 };
 
 /// Why a sign-up is turned away while the server takes no new accounts.
@@ -46,62 +45,6 @@ pub(super) async fn below_account_cap<'e>(
         .fetch_one(executor)
         .await?;
     Ok(accounts < cap)
-}
-
-pub async fn sign_up(
-    State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    Json(payload): Json<SignUpRequest>,
-) -> AppResult<(StatusCode, Json<AuthResponse>)> {
-    let client = client_key(&state.config, peer, &headers);
-    if !state.limits.auth_by_client.allow(&client) {
-        return Err(AppError::too_many_requests());
-    }
-    // Before any lookup, so a closed server tells nothing about its accounts
-    // and spends no work.
-    if !state.config.open_signups {
-        return Err(AppError::forbidden(NO_NEW_ACCOUNTS));
-    }
-    if let Some(digest) = &state.config.signup_code_digest {
-        check_signup_code(digest, payload.signup_code.as_deref())?;
-    }
-    let email = normalize_email(&payload.email)?;
-    check_password_length(&payload.password)?;
-    if !below_account_cap(&state.db, state.config.max_accounts).await? {
-        return Err(AppError::forbidden(NO_NEW_ACCOUNTS));
-    }
-
-    let email_taken = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM cloud_accounts WHERE username = $1)",
-    )
-    .bind(&email)
-    .fetch_one(&state.db)
-    .await?;
-    if email_taken {
-        return Err(AppError::conflict(
-            "an account with that email already exists",
-        ));
-    }
-
-    // The password is checked as 0.7 asked for it but kept nowhere, as no
-    // route signs in with it any more.
-    let mut tx = state.db.begin().await?;
-    lock_sign_ups(&mut tx).await?;
-    if !below_account_cap(&mut *tx, state.config.max_accounts).await? {
-        return Err(AppError::forbidden(NO_NEW_ACCOUNTS));
-    }
-    let account_id = sqlx::query_scalar::<_, Uuid>(
-        "INSERT INTO cloud_accounts (username, last_login_at) VALUES ($1, NOW()) RETURNING id",
-    )
-    .bind(&email)
-    .fetch_one(&mut *tx)
-    .await?;
-    tx.commit().await?;
-
-    let session = issue_session(&state, account_id, &email, user_agent(&headers)).await?;
-
-    Ok((StatusCode::CREATED, Json(session)))
 }
 
 pub async fn refresh(
@@ -312,29 +255,6 @@ pub async fn logout(
     Ok(Json(LogoutResponse { success: true }))
 }
 
-async fn issue_session(
-    state: &AppState,
-    account_id: Uuid,
-    email: &str,
-    user_agent: Option<&str>,
-) -> AppResult<AuthResponse> {
-    let refresh_token = generate_refresh_token()?;
-    let refresh_expires_at = refresh_token_expiry();
-
-    insert_refresh_token(
-        &state.db,
-        account_id,
-        Uuid::new_v4(),
-        &hash_refresh_token(&refresh_token, &state.config.refresh_token_pepper),
-        user_agent,
-        refresh_expires_at,
-        None,
-    )
-    .await?;
-
-    auth_response(state, account_id, email, refresh_token, refresh_expires_at)
-}
-
 /// Pairs a stored refresh token with a new access token.
 fn auth_response(
     state: &AppState,
@@ -397,46 +317,33 @@ mod tests {
     use serde_json::json;
     use sqlx::PgPool;
 
-    use crate::testing::{NewAccount, PASSWORD, Server, Session, error_of};
-
-    #[sqlx::test]
-    async fn an_email_signs_up_once_on_the_route_of_0_7(db: PgPool) {
-        let server = Server::new(db);
-        server.sign_up("player@example.com").await;
-
-        let again = json!({ "email": " Player@Example.com ", "password": PASSWORD });
-        let (status, answer) = server
-            .send(Method::POST, "/v1/auth/signup", None, Some(again))
-            .await;
-        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
-        assert_eq!(
-            error_of(&answer).1,
-            "an account with that email already exists"
-        );
-    }
+    use crate::testing::{NewAccount, Server, Session, error_of};
 
     #[sqlx::test]
     async fn the_account_cap_closes_sign_ups_once_reached(db: PgPool) {
         let server = Server::with(db, |config| config.max_accounts = Some(2));
         let (_, health) = server.send(Method::GET, "/healthz", None, None).await;
         assert_eq!(health["signups_open"], true);
-        server.sign_up("first@example.com").await;
-        let second = server.sign_up("second@example.com").await;
+        server.old_account("first@example.com").await;
+        let second = server.sign_up_device(&NewAccount::new("second")).await;
 
+        let third = NewAccount::new("third");
         let (status, answer) = server
-            .send(
-                Method::POST,
-                "/v1/auth/signup",
-                None,
-                Some(json!({ "email": "third@example.com", "password": PASSWORD })),
-            )
+            .sign_up_with_keys(&third, third.signature_of_body())
             .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
         assert_eq!(error_of(&answer).1, "this server takes no new accounts");
         let (_, health) = server.send(Method::GET, "/healthz", None, None).await;
         assert_eq!(health["signups_open"], false);
 
-        let (status, answer) = server.refresh(&second.refresh).await;
+        let (status, answer) = server
+            .send(
+                Method::POST,
+                "/v2/auth/refresh",
+                None,
+                Some(json!({ "refresh_token": second.refresh })),
+            )
+            .await;
         assert_eq!(
             status,
             StatusCode::OK,
@@ -492,7 +399,7 @@ mod tests {
     #[sqlx::test]
     async fn a_replaced_refresh_token_that_comes_back_ends_the_session(db: PgPool) {
         let server = Server::new(db);
-        let first = server.sign_up("player@example.com").await;
+        let first = server.old_account("player@example.com").await;
 
         let (status, answer) = server.refresh(&first.refresh).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
@@ -508,7 +415,7 @@ mod tests {
     #[sqlx::test]
     async fn a_refresh_retried_within_the_grace_renews_once(db: PgPool) {
         let server = Server::with(db, |config| config.refresh_reuse_grace_secs = 60);
-        let first = server.sign_up("player@example.com").await;
+        let first = server.old_account("player@example.com").await;
         let (status, _) = server.refresh(&first.refresh).await;
         assert_eq!(status, StatusCode::OK);
 
@@ -558,7 +465,7 @@ mod tests {
         let anna = NewAccount::new("anna");
         let pc = server.sign_up_device(&anna).await;
         let phone = server.add_device(&anna, "phone-anna").await;
-        let old = server.sign_up("player@example.com").await;
+        let old = server.old_account("player@example.com").await;
         let refresh = |path: &'static str, token: String| {
             let server = &server;
             async move {
@@ -594,7 +501,7 @@ mod tests {
         let server = Server::new(db);
         let anna = NewAccount::new("anna");
         let pc = server.sign_up_device(&anna).await;
-        let old = server.sign_up("player@example.com").await;
+        let old = server.old_account("player@example.com").await;
         sqlx::query("UPDATE cloud_accounts SET access_state = 'locked'")
             .execute(&server.db)
             .await

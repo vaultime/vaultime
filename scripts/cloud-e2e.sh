@@ -70,6 +70,38 @@ until docker exec "$db" pg_isready -h 127.0.0.1 -U vaultime -q; do sleep 1; done
 
 secret() { "$python" -c "import secrets; print(secrets.token_hex($secret_bytes))"; }
 field() { "$python" -c "import json, sys; print(json.load(sys.stdin)['$1'])"; }
+# Every API shares the database and this pepper, so an account of 0.7 made
+# below renews its sign-in at each of them.
+pepper=$(secret)
+
+# Makes an account of 0.7 named $1 with a sign-in, as a server of 0.7 left
+# it, since a server of today makes none. Prints its id and refresh token.
+old_account() {
+  local refresh hash id
+  refresh=$(secret)
+  hash=$(printf '%s%s' "$pepper" "$refresh" | sha256sum | cut -d' ' -f1)
+  id=$(docker exec "$db" psql -U vaultime -d vaultime -tAq -v ON_ERROR_STOP=1 -c "
+    WITH account AS (
+      INSERT INTO cloud_accounts (username, last_login_at) VALUES ('$1', NOW()) RETURNING id
+    ), token AS (
+      INSERT INTO cloud_refresh_tokens (account_id, family_id, token_hash, expires_at)
+      SELECT id, gen_random_uuid(), '$hash', NOW() + INTERVAL '30 days' FROM account
+    )
+    SELECT id FROM account")
+  printf '%s %s\n' "$id" "$refresh"
+}
+
+# A sign-up whose keys are placeholders, so it shows how far the server let
+# it come: 403 for a missing or wrong code, 400 for the keys past the code.
+# Further arguments add JSON fields.
+sign_up_with() {
+  curl -s -o /dev/null -w '%{http_code}' -X POST "$1/v2/auth/signup" -H "content-type: application/json" \
+    -d "{\"username\":\"e2e\",\"kdf\":{\"salt\":\"00\",\"memory_kib\":1,\"passes\":1,\"lanes\":1},
+      \"login_key\":\"00\",\"recovery_login_key\":\"00\",\"password_wrap\":\"00\",
+      \"recovery_wrap\":\"00\",\"key_id\":\"00\",\"signing_key\":\"00\",
+      \"device\":{\"client_device_id\":\"pc\",\"device_name\":\"PC\",\"platform\":\"linux\",
+      \"app_version\":\"0.8.0\"}${2:-}}"
+}
 
 # Starts an API container on a host port and waits for its health check.
 # Further arguments go to docker run. Every API takes backups without a pause
@@ -86,7 +118,7 @@ start_api() {
     -p "127.0.0.1:$host_port:$api_port" \
     -e VAULTIME_DATABASE_URL="postgres://vaultime:e2e@$db:5432/vaultime" \
     -e VAULTIME_ACCESS_TOKEN_SECRET="$(secret)" \
-    -e VAULTIME_REFRESH_TOKEN_PEPPER="$(secret)" \
+    -e VAULTIME_REFRESH_TOKEN_PEPPER="$pepper" \
     -e VAULTIME_MIN_BACKUP_INTERVAL_SECONDS=0 \
     -e VAULTIME_STALE_PENDING_BACKUP_SECONDS=0 \
     "$@" "$image" >/dev/null
@@ -125,8 +157,7 @@ no_errors() {
 echo "== sign-ups closed by default"
 start_api "$closed_api" "$closed_port"
 closed_url="http://127.0.0.1:$closed_port"
-[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$closed_url/v1/auth/signup" -H "content-type: application/json" \
-  -d '{"email":"closed@example.com","password":"e2e-password-1234"}')" = 403 ] \
+[ "$(sign_up_with "$closed_url")" = 403 ] \
   || { echo "an API with sign-ups closed took a new account"; exit 1; }
 [ "$(curl -fsS "$closed_url/healthz" | field signups_open)" = False ] \
   || { echo "the health check of a closed API said sign-ups were open"; exit 1; }
@@ -137,14 +168,10 @@ echo "== sign-ups with a code"
 start_api "$closed_api" "$closed_port" -e VAULTIME_OPEN_SIGNUPS=true -e VAULTIME_SIGNUP_CODE="$signup_code"
 [ "$(curl -fsS "$closed_url/healthz" | field signup_code_required)" = True ] \
   || { echo "the health check of an API with a code did not ask for it"; exit 1; }
-sign_up_with() {
-  curl -s -o /dev/null -w '%{http_code}' -X POST "$closed_url/v1/auth/signup" -H "content-type: application/json" \
-    -d "{\"email\":\"$1@example.com\",\"password\":\"e2e-password-1234\"$2}"
-}
-[ "$(sign_up_with nocode "")" = 403 ] || { echo "an API with a code took an account without one"; exit 1; }
-[ "$(sign_up_with wrong ',"signup_code":"wrong-code-1234"')" = 403 ] \
+[ "$(sign_up_with "$closed_url")" = 403 ] || { echo "an API with a code took an account without one"; exit 1; }
+[ "$(sign_up_with "$closed_url" ',"signup_code":"wrong-code-1234"')" = 403 ] \
   || { echo "an API with a code took a wrong one"; exit 1; }
-[ "$(sign_up_with coded ",\"signup_code\":\"$signup_code\"")" = 201 ] \
+[ "$(sign_up_with "$closed_url" ",\"signup_code\":\"$signup_code\"")" = 400 ] \
   || { echo "an API with a code refused the right one"; exit 1; }
 no_errors "$closed_api"
 docker rm -f -v "$closed_api" >/dev/null
@@ -154,14 +181,11 @@ docker rm -f -v "$closed_api" >/dev/null
 start_api "$api" "$port" -e VAULTIME_OPEN_SIGNUPS=true \
   -e VAULTIME_MAX_COMPLETE_BACKUPS_PER_ACCOUNT=2 -e VAULTIME_REFRESH_REUSE_GRACE_SECONDS=0
 
-echo "== creating a test account"
-session=$(curl -fsS -X POST "$url/v1/auth/signup" -H "content-type: application/json" \
-  -d '{"email":"e2e@example.com","password":"e2e-password-1234"}')
-
 echo "== refresh token reuse"
 refresh() { curl -s -o /dev/null -w '%{http_code}' -X POST "$url/v1/auth/refresh" \
   -H "content-type: application/json" -d "{\"refresh_token\":\"$1\"}"; }
-first=$(field refresh_token <<<"$session")
+old=$(old_account reuse@example.com)
+read -r _ first <<<"$old"
 second=$(curl -fsS -X POST "$url/v1/auth/refresh" -H "content-type: application/json" \
   -d "{\"refresh_token\":\"$first\"}" | field refresh_token)
 [ "$(refresh "$first")" = 401 ] || { echo "a used refresh token was taken again"; exit 1; }
@@ -195,7 +219,10 @@ if ! VAULTIME_E2E_API="$url" \
   exit 1
 fi
 echo "== an old account moves"
-if ! VAULTIME_E2E_API="$url" \
+old=$(old_account old@example.com)
+read -r old_id old_refresh <<<"$old"
+old_session="{\"refresh_token\":\"$old_refresh\",\"user\":{\"id\":\"$old_id\",\"email\":\"old@example.com\"}}"
+if ! VAULTIME_E2E_API="$url" VAULTIME_E2E_OLD_SESSION="$old_session" \
   cargo test --lib old_account_keeps_backup_key -- --ignored --nocapture; then
   echo "== API log"
   docker logs "$api" 2>&1 | tail -"$log_tail_lines"
@@ -229,14 +256,14 @@ docker restart "$tls_api" >/dev/null
 await_api "$tls_api" curl -fsSk "https://127.0.0.1:$tls_port/healthz"
 [ "$(docker logs "$tls_api" 2>&1 | grep -oE "([0-9A-F]{2}:){31}[0-9A-F]{2}" | sort -u)" = "$fingerprint" ] \
   || { echo "the API made a new certificate when it started again"; exit 1; }
+
 echo "== a refresh retried right after it renewed"
 grace_url="http://127.0.0.1:$grace_port"
 start_api "$grace_api" "$grace_port" -e VAULTIME_REFRESH_REUSE_GRACE_SECONDS="$grace_secs"
-session=$(curl -fsS -X POST "$grace_url/v1/auth/signup" -H "content-type: application/json" \
-  -d '{"email":"retry@example.com","password":"e2e-password-1234"}')
 renew() { curl -s -w '\n%{http_code}' -X POST "$grace_url/v1/auth/refresh" \
   -H "content-type: application/json" -d "{\"refresh_token\":\"$1\"}"; }
-first=$(field refresh_token <<<"$session")
+old=$(old_account retry@example.com)
+read -r _ first <<<"$old"
 lost=$(renew "$first" | head -1 | field refresh_token)
 retry=$(renew "$first")
 [ "$(tail -1 <<<"$retry")" = 200 ] || { echo "a quick retry of a refresh was refused"; exit 1; }

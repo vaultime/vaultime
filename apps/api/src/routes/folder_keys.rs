@@ -395,7 +395,7 @@ mod db_tests {
             .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         // A 0.7 sign-in holds no device session.
-        let old = server.sign_up("old@example.com").await;
+        let old = server.old_account("old@example.com").await;
         let (status, _) = server
             .send(Method::GET, &path(1), Some(&old.access), None)
             .await;

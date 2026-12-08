@@ -855,9 +855,10 @@ mod tests {
 
     /// An account of 0.7 moves to the keys of 0.8 from the install still
     /// signed in to it, taking the key of its 0.7 passphrase along for its
-    /// backups of 0.7, and its old sign-in stops working.
+    /// backups of 0.7, and its old sign-in stops working. A server of today
+    /// makes no such account, so `scripts/cloud-e2e.sh` writes its rows.
     #[test]
-    #[ignore = "needs a running API with open sign-ups, set VAULTIME_E2E_API"]
+    #[ignore = "needs a running API and a sign-in of 0.7, set VAULTIME_E2E_API and VAULTIME_E2E_OLD_SESSION"]
     fn old_account_keeps_backup_key() {
         use crate::cloud::account::{self, ThisDevice};
         use crate::cloud::session::Online;
@@ -865,16 +866,8 @@ mod tests {
 
         let api = std::env::var("VAULTIME_E2E_API").unwrap();
         let http = reqwest::blocking::Client::new();
-        let email = format!("old-{}@example.com", uuid::Uuid::new_v4().simple());
-        let old: serde_json::Value = http
-            .post(format!("{api}/v1/auth/signup"))
-            .json(&json!({ "email": email, "password": "an old password 1" }))
-            .send()
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .unwrap();
+        let old: serde_json::Value =
+            serde_json::from_str(&std::env::var("VAULTIME_E2E_OLD_SESSION").unwrap()).unwrap();
         let account_id = old["user"]["id"].as_str().unwrap().to_owned();
         let mut kept = old.clone();
         kept["server"] = json!(api);

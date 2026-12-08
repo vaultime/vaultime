@@ -14,10 +14,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::config::Config;
-use crate::constants::{
-    ACCESS_TOKEN_TTL_MINUTES, EMAIL_MAX_CHARS, MIN_PASSWORD_CHARS, REFRESH_TOKEN_BYTES,
-    REFRESH_TOKEN_TTL_DAYS,
-};
+use crate::constants::{ACCESS_TOKEN_TTL_MINUTES, REFRESH_TOKEN_BYTES, REFRESH_TOKEN_TTL_DAYS};
 use crate::error::{AppError, AppResult};
 
 #[derive(Debug, Clone)]
@@ -64,24 +61,6 @@ struct AccessClaims {
     sid: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     did: Option<Uuid>,
-}
-
-pub fn normalize_email(raw: &str) -> AppResult<String> {
-    let email = raw.trim().to_ascii_lowercase();
-    if email.is_empty() || !email.contains('@') || email.chars().count() > EMAIL_MAX_CHARS {
-        return Err(AppError::bad_request("a valid email address is required"));
-    }
-
-    Ok(email)
-}
-
-pub fn check_password_length(password: &str) -> AppResult<()> {
-    if password.chars().count() < MIN_PASSWORD_CHARS {
-        return Err(AppError::bad_request(format!(
-            "password must be at least {MIN_PASSWORD_CHARS} characters long"
-        )));
-    }
-    Ok(())
 }
 
 /// Surrounding spaces from `.env` or a pasted message do not count.
@@ -314,15 +293,6 @@ mod tests {
             hash_refresh_token("test-refresh-token", "test-pepper"),
             REFRESH_HASH
         );
-    }
-
-    #[test]
-    fn rejects_short_passwords() {
-        assert!(matches!(
-            check_password_length("too-short"),
-            Err(AppError::BadRequest(_))
-        ));
-        assert!(check_password_length("correct horse battery").is_ok());
     }
 
     #[test]

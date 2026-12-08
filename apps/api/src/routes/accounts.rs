@@ -679,7 +679,7 @@ mod tests {
     #[sqlx::test]
     async fn a_signed_in_app_of_0_7_moves_its_account_once(db: PgPool) {
         let server = Server::new(db);
-        let desk = server.sign_up("anna@example.com").await;
+        let desk = server.old_account("anna@example.com").await;
         // The password hash a server of 0.7 kept, which the move removes.
         sqlx::query(
             "INSERT INTO cloud_account_passwords (account_id, password_hash)
@@ -764,7 +764,7 @@ mod tests {
         server
             .sign_up_with_keys(&anna, anna.signature_of_body())
             .await;
-        server.sign_up("player@example.com").await;
+        server.old_account("player@example.com").await;
         // A malformed key is refused before it counts.
         let (status, _) = server.log_in("carol", "x").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -824,7 +824,7 @@ mod tests {
         assert!(!has_password);
 
         // A session of 0.7 is no session of a device, and the other way round.
-        let old = server.sign_up("player@example.com").await;
+        let old = server.old_account("player@example.com").await;
         let (status, _) = server
             .send(Method::GET, "/v2/devices", Some(&old.access), None)
             .await;
@@ -911,7 +911,7 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::OK);
 
-        let old = server.sign_up("player@example.com").await;
+        let old = server.old_account("player@example.com").await;
         let (status, _) = server
             .send(
                 Method::POST,
@@ -941,7 +941,7 @@ mod tests {
         );
 
         // An account from 0.7 has no keys and looks like no account at all.
-        server.sign_up("player@example.com").await;
+        server.old_account("player@example.com").await;
         let (_, old) = server
             .send(
                 Method::POST,

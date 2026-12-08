@@ -76,7 +76,7 @@ mod db_tests {
     /// An upload of a new account that began two hours ago and never
     /// finished, with the part file it left.
     async fn stale_upload(server: &Server, email: &str) -> (Uuid, PathBuf) {
-        server.sign_up(email).await;
+        server.old_account(email).await;
         let (account, backup) = sqlx::query_as::<_, (Uuid, Uuid)>(
             "INSERT INTO cloud_backups (account_id, storage_key, checksum, size_bytes,
                  backup_created_at, uploaded_at, status)

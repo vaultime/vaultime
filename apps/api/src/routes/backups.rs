@@ -1596,7 +1596,7 @@ mod db_tests {
         assert_eq!(listed(&server, &pc.access).await, json!([]));
 
         // Sessions of 0.7 and of 0.8 each keep to their own routes.
-        let old = server.sign_up("old@example.com").await;
+        let old = server.old_account("old@example.com").await;
         let (status, _) = server
             .send(Method::GET, "/v2/backups", Some(&old.access), None)
             .await;

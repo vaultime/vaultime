@@ -66,7 +66,7 @@ A new backup comes in before older ones make room for it, so an account can brie
 
 ## Updates
 
-`docker compose pull` and then `docker compose up -d` bring the newest server. It updates its database by itself when it starts. Update the server before the apps, as Vaultime 0.8 and later turn away a server older than 0.8. A server of 0.8 keeps the backups of Vaultime 0.7, but an app of 0.7 no longer backs up to it or restores from it, so update the apps soon after. To stay on one version, set `VAULTIME_VERSION` in `.env`. A server that ran 0.8 does not go back to 0.7, as its database names accounts by username from then on.
+`docker compose pull` and then `docker compose up -d` bring the newest server. It updates its database by itself when it starts. Update the server before the apps, as Vaultime 0.8 and later turn away a server older than 0.8. A server of 0.8 keeps the backups of Vaultime 0.7, but an app of 0.7 no longer makes an account there, backs up to it or restores from it, so update the apps soon after. To stay on one version, set `VAULTIME_VERSION` in `.env`. A server that ran 0.8 does not go back to 0.7, as its database names accounts by username from then on.
 
 ## Backups of the server
 

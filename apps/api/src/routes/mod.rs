@@ -39,7 +39,7 @@ pub fn service(state: AppState) -> IntoMakeServiceWithConnectInfo<Router, Socket
 pub(crate) fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(health))
-        .route("/v1/auth/signup", post(auth::sign_up))
+        // What an app of 0.8 reads of an account of 0.7 before it moves it.
         .route("/v1/auth/refresh", post(auth::refresh))
         .route("/v1/auth/logout", post(auth::logout))
         .route("/v2/auth/params", post(accounts::kdf_settings))
@@ -205,8 +205,7 @@ mod tests {
             ),
             "{health}"
         );
-        let body = r#"{"email":"player@example.com","password":"correct horse battery"}"#;
-        let sign_up = send(address, "POST /v1/auth/signup", body).await;
+        let sign_up = send(address, "POST /v2/auth/signup", &sign_up_body(None)).await;
         assert!(sign_up.starts_with("HTTP/1.1 403 "), "{sign_up}");
         assert!(
             sign_up.ends_with(
@@ -214,6 +213,24 @@ mod tests {
             ),
             "{sign_up}"
         );
+    }
+
+    /// A sign-up of 0.8 whose keys are only placeholders, which the server
+    /// checks after the sign-up code.
+    fn sign_up_body(code: Option<&str>) -> String {
+        serde_json::json!({
+            "username": "anna",
+            "signup_code": code,
+            "kdf": { "salt": "00", "memory_kib": 1, "passes": 1, "lanes": 1 },
+            "login_key": "00", "recovery_login_key": "00",
+            "password_wrap": "00", "recovery_wrap": "00",
+            "key_id": "00", "signing_key": "00",
+            "device": {
+                "client_device_id": "pc", "device_name": "PC",
+                "platform": "windows", "app_version": "0.8.0",
+            },
+        })
+        .to_string()
     }
 
     #[tokio::test]
@@ -233,17 +250,14 @@ mod tests {
             health.contains(r#""signups_open":true,"signup_code_required":true,"sign_in":2,"#),
             "{health}"
         );
-        for (body, message) in [
+        for (code, message) in [
             (
-                r#"{"email":"player@example.com","password":"correct horse battery"}"#,
+                None,
                 "this server needs a sign-up code, which Vaultime asks for from version 0.7.1 on",
             ),
-            (
-                r#"{"email":"player@example.com","password":"correct horse battery","signup_code":"guess-1234"}"#,
-                "the sign-up code is not right",
-            ),
+            (Some("guess-1234"), "the sign-up code is not right"),
         ] {
-            let sign_up = send(address, "POST /v1/auth/signup", body).await;
+            let sign_up = send(address, "POST /v2/auth/signup", &sign_up_body(code)).await;
             assert!(sign_up.starts_with("HTTP/1.1 403 "), "{sign_up}");
             assert!(
                 sign_up.ends_with(&format!(
@@ -252,14 +266,11 @@ mod tests {
                 "{sign_up}"
             );
         }
-        // The right code gets on to the email, still before the database.
-        let body = r#"{"email":"no address","password":"correct horse battery","signup_code":" river-lantern-42 "}"#;
-        let sign_up = send(address, "POST /v1/auth/signup", body).await;
+        // The right code gets on to the keys, still before the database.
+        let body = sign_up_body(Some(" river-lantern-42 "));
+        let sign_up = send(address, "POST /v2/auth/signup", &body).await;
         assert!(sign_up.starts_with("HTTP/1.1 400 "), "{sign_up}");
-        assert!(
-            sign_up.contains("a valid email address is required"),
-            "{sign_up}"
-        );
+        assert!(sign_up.contains("kdf salt must be 16 bytes"), "{sign_up}");
     }
 
     #[tokio::test]
@@ -274,8 +285,8 @@ mod tests {
         let app = service(AppState::for_tests(config));
         tokio::spawn(async move { axum::serve(listener, app).await });
 
-        let body = r#"{"email":"player@example.com","password":"correct horse battery","signup_code":"river-lantern-42"}"#;
-        let sign_up = send(address, "POST /v1/auth/signup", body).await;
+        let body = sign_up_body(Some("river-lantern-42"));
+        let sign_up = send(address, "POST /v2/auth/signup", &body).await;
         assert!(sign_up.starts_with("HTTP/1.1 403 "), "{sign_up}");
         assert!(
             sign_up.contains("this server takes no new accounts"),

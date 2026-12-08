@@ -10,14 +10,6 @@ use uuid::Uuid;
 use crate::keys::KdfSettings;
 
 #[derive(Debug, Deserialize)]
-pub struct SignUpRequest {
-    pub email: String,
-    pub password: String,
-    /// Apps before 0.7.1 send none.
-    pub signup_code: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
 pub struct KdfSettingsRequest {
     pub username: String,
 }
