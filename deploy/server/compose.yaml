@@ -27,8 +27,12 @@ services:
       VAULTIME_REFRESH_TOKEN_PEPPER: ${VAULTIME_REFRESH_TOKEN_PEPPER:?set VAULTIME_REFRESH_TOKEN_PEPPER in .env}
       VAULTIME_HASH_SECRET: ${VAULTIME_HASH_SECRET:?set VAULTIME_HASH_SECRET in .env to a new value from openssl rand -hex 32}
       VAULTIME_OPEN_SIGNUPS: ${VAULTIME_OPEN_SIGNUPS:-false}
+      # Caddy below names each player in X-Forwarded-For, which the server
+      # takes from no other address.
+      VAULTIME_TRUSTED_PROXIES: ${VAULTIME_TRUSTED_PROXIES:-172.16.231.2}
     volumes:
       - backups:/data
+    networks: [backend]
     # Only this machine reaches it directly, everyone else through https,
     # unless it answers over https itself.
     ports:
@@ -43,6 +47,7 @@ services:
       POSTGRES_DB: vaultime
     volumes:
       - db:/var/lib/postgresql/data
+    networks: [backend]
     healthcheck:
       test: [CMD-SHELL, pg_isready -U vaultime -d vaultime]
       interval: 5s
@@ -56,6 +61,7 @@ services:
     profiles: [caddy]
     environment:
       VAULTIME_DOMAIN: ${VAULTIME_DOMAIN:-}
+    network_mode: none
     entrypoint: [/bin/sh, -c]
     command:
       - >-
@@ -76,6 +82,21 @@ services:
       - 443:443/udp
     volumes:
       - caddy:/data
+    networks:
+      backend:
+        ipv4_address: 172.16.231.2
+
+# A range of its own, so Caddy keeps the one address the server trusts.
+# Other containers take theirs from the upper half, never Caddy's. If
+# your network at home uses this range, pick another here and change
+# Caddy's address and VAULTIME_TRUSTED_PROXIES with it.
+networks:
+  backend:
+    ipam:
+      config:
+        - subnet: 172.16.231.0/24
+          ip_range: 172.16.231.128/25
+          gateway: 172.16.231.1
 
 volumes:
   backups:

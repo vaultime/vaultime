@@ -158,15 +158,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_server_with_its_own_certificate_counts_requests_by_their_peer() {
-        for own_certificate in [false, true] {
+    async fn listed_proxy_names_client() {
+        let unlisted = Config {
+            trusted_proxies: Vec::new(),
+            ..Config::for_tests()
+        };
+        let own_certificate = Config {
+            own_certificate: true,
+            ..Config::for_tests()
+        };
+        // The tests' configuration lists this machine as a proxy.
+        for (config, expected) in [
+            (Config::for_tests(), "403"),
+            (unlisted, "429"),
+            (own_certificate, "429"),
+        ] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
-            let config = Config {
-                open_signups: false,
-                own_certificate,
-                ..Config::for_tests()
-            };
             let app = service(AppState::for_tests(config));
             tokio::spawn(async move { axum::serve(listener, app).await });
 
@@ -176,10 +184,9 @@ mod tests {
                 let forwarded = format!("x-forwarded-for: 2001:db8:{client:x}::1\r\n");
                 last = send_with(address, "POST /v2/auth/signup", &forwarded, "{}").await;
             }
-            let expected = if own_certificate { "429" } else { "403" };
             assert!(
                 last.starts_with(&format!("HTTP/1.1 {expected} ")),
-                "{own_certificate}: {last}"
+                "{expected}: {last}"
             );
         }
     }

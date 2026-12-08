@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
@@ -243,20 +243,28 @@ impl AccountLocks {
     }
 }
 
-/// The client address a request counts against. A reverse proxy on this
-/// machine or in a private network puts the client's address last in
-/// `X-Forwarded-For`. Anyone else could make that header up, so their own
-/// address counts, and so does every address when the server answers over
-/// https itself, as then no proxy sits in front. IPv6 clients count per /56,
-/// the block a home connection usually gets.
+/// The client address a request counts against. A reverse proxy that the
+/// operator listed in `VAULTIME_TRUSTED_PROXIES` puts the client's address
+/// last in `X-Forwarded-For`. Anyone else could make that header up, so
+/// their own address counts, and so does every address when the server
+/// answers over https itself, as then no proxy sits in front. IPv6 clients
+/// count per /56, the block a home connection usually gets.
 pub fn client_key(config: &Config, peer: SocketAddr, headers: &HeaderMap) -> String {
+    let from_proxy = !config.own_certificate
+        && config
+            .trusted_proxies
+            .iter()
+            .any(|proxy| proxy.contains(peer.ip()));
+    if !from_proxy && !config.own_certificate && headers.contains_key("x-forwarded-for") {
+        unlisted_proxy();
+    }
     // A proxy that adds a line of its own instead of extending the one it got
     // leaves a made up line first, so the last line counts.
     let address = headers
         .get_all("x-forwarded-for")
         .iter()
         .next_back()
-        .filter(|_| !config.own_certificate && is_local(peer.ip()))
+        .filter(|_| from_proxy)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.rsplit(',').next())
         .and_then(|value| value.trim().parse::<IpAddr>().ok())
@@ -271,11 +279,95 @@ pub fn client_key(config: &Config, peer: SocketAddr, headers: &HeaderMap) -> Str
     }
 }
 
-/// Loopback or a private network, where a proxy in front of the server sits.
-fn is_local(address: IpAddr) -> bool {
-    match address.to_canonical() {
-        IpAddr::V4(address) => address.is_loopback() || address.is_private(),
-        IpAddr::V6(address) => address.is_loopback() || address.is_unique_local(),
+/// Warns once of a request that names a forwarded address but came from no
+/// listed proxy, most likely through a proxy the operator has not listed
+/// yet, which puts every player on the proxy's one address.
+fn unlisted_proxy() {
+    static WARNED: Once = Once::new();
+    WARNED.call_once(|| {
+        tracing::warn!(
+            "a request named a forwarded address but came from no proxy listed in \
+             VAULTIME_TRUSTED_PROXIES, so every player behind that proxy counts as its one \
+             address. List the proxy there"
+        );
+    });
+}
+
+/// One address or a range of them, like `172.16.231.2` or `10.0.0.0/8`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AddressRange {
+    network: IpAddr,
+    prefix: u8,
+}
+
+impl AddressRange {
+    pub fn contains(&self, address: IpAddr) -> bool {
+        match (self.network, address.to_canonical()) {
+            (IpAddr::V4(network), IpAddr::V4(address)) => {
+                masked(u128::from(address.to_bits()), self.prefix, 32)
+                    == u128::from(network.to_bits())
+            }
+            (IpAddr::V6(network), IpAddr::V6(address)) => {
+                masked(address.to_bits(), self.prefix, 128) == network.to_bits()
+            }
+            _ => false,
+        }
+    }
+}
+
+/// `bits` of an address `width` bits long with all but the first `prefix`
+/// cleared.
+fn masked(bits: u128, prefix: u8, width: u8) -> u128 {
+    let cleared = u32::from(width - prefix);
+    if cleared >= 128 {
+        0
+    } else {
+        bits >> cleared << cleared
+    }
+}
+
+impl std::str::FromStr for AddressRange {
+    type Err = String;
+
+    /// Refuses a range whose address has bits set past its prefix, as it is
+    /// unclear whether the one address or the whole range was meant.
+    fn from_str(text: &str) -> Result<Self, String> {
+        let not_a_range = || format!("{text} is not an address or a range like 10.0.0.0/8");
+        let (address, prefix) = match text.split_once('/') {
+            Some((address, prefix)) => (address, Some(prefix)),
+            None => (text, None),
+        };
+        let network = address
+            .parse::<IpAddr>()
+            .map_err(|_| not_a_range())?
+            .to_canonical();
+        let width = if network.is_ipv4() { 32 } else { 128 };
+        let prefix = match prefix {
+            Some(prefix) => prefix
+                .parse::<u8>()
+                .ok()
+                .filter(|prefix| *prefix <= width)
+                .ok_or_else(not_a_range)?,
+            None => width,
+        };
+        let range = Self { network, prefix };
+        if !range.contains(network) {
+            return Err(format!(
+                "{text} has bits set past its prefix, name the range by its first address or the one address alone"
+            ));
+        }
+        Ok(range)
+    }
+}
+
+impl std::fmt::Display for AddressRange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let width = if self.network.is_ipv4() { 32 } else { 128 };
+        if self.prefix == width {
+            write!(f, "{}", self.network)
+        } else {
+            write!(f, "{}/{}", self.network, self.prefix)
+        }
     }
 }
 
@@ -393,37 +485,53 @@ mod tests {
         assert!(limiter.entries.lock().unwrap().is_empty());
     }
 
+    fn range(text: &str) -> AddressRange {
+        text.parse().unwrap()
+    }
+
     #[test]
-    fn trusts_the_forwarded_address_only_from_a_local_proxy() {
-        let config = Config::for_tests();
-        let key = |peer: SocketAddr, headers: &HeaderMap| client_key(&config, peer, headers);
-        let public: SocketAddr = "198.51.100.7:4000".parse().unwrap();
-        let proxy: SocketAddr = "172.18.0.5:4000".parse().unwrap();
+    fn forwarded_only_from_listed_proxy() {
+        let config = Config {
+            trusted_proxies: vec![range("172.18.0.5"), range("fd00:1::/32")],
+            ..Config::for_tests()
+        };
+        let key = |peer: &str, headers: &HeaderMap| {
+            client_key(
+                &config,
+                SocketAddr::new(peer.parse().unwrap(), 4000),
+                headers,
+            )
+        };
         let mut headers = HeaderMap::new();
-        assert_eq!(key(proxy, &headers), "172.18.0.5");
+        assert_eq!(key("172.18.0.5", &headers), "172.18.0.5");
         headers.insert(
             "x-forwarded-for",
             HeaderValue::from_static("6.6.6.6, 203.0.113.9"),
         );
-        assert_eq!(key(public, &headers), "198.51.100.7");
-        assert_eq!(key(proxy, &headers), "203.0.113.9");
+        assert_eq!(key("198.51.100.7", &headers), "198.51.100.7");
+        // A private address is no proxy unless the operator listed it.
+        assert_eq!(key("172.18.0.6", &headers), "172.18.0.6");
+        assert_eq!(key("127.0.0.1", &headers), "127.0.0.1");
+        assert_eq!(key("172.18.0.5", &headers), "203.0.113.9");
+        assert_eq!(key("::ffff:172.18.0.5", &headers), "203.0.113.9");
+        assert_eq!(key("fd00:1:2::7", &headers), "203.0.113.9");
         headers.insert(
             "x-forwarded-for",
             HeaderValue::from_static("2001:db8:1:2ab:3:4:5:6"),
         );
-        let mapped_loopback: SocketAddr = "[::ffff:127.0.0.1]:4000".parse().unwrap();
-        assert_eq!(key(mapped_loopback, &headers), "2001:db8:1:200::/56");
+        assert_eq!(key("172.18.0.5", &headers), "2001:db8:1:200::/56");
 
         let mut lines = HeaderMap::new();
         lines.append("x-forwarded-for", HeaderValue::from_static("6.6.6.6"));
         lines.append("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
-        assert_eq!(key(proxy, &lines), "203.0.113.9");
+        assert_eq!(key("172.18.0.5", &lines), "203.0.113.9");
     }
 
     #[test]
     fn a_server_with_its_own_certificate_trusts_no_forwarded_address() {
         let config = Config {
             own_certificate: true,
+            trusted_proxies: vec![range("192.168.1.0/24")],
             ..Config::for_tests()
         };
         let home: SocketAddr = "192.168.1.20:4000".parse().unwrap();
@@ -433,28 +541,32 @@ mod tests {
     }
 
     #[test]
-    fn knows_the_addresses_a_proxy_sits_at() {
-        let local = [
-            "127.0.0.1",
-            "10.0.0.1",
-            "172.16.0.1",
-            "172.31.255.255",
-            "192.168.1.2",
-            "::1",
-            "fd00::1",
-            "::ffff:10.0.0.1",
-        ];
-        for address in local {
-            assert!(is_local(address.parse().unwrap()), "{address}");
-        }
-        let public = [
-            "172.32.0.1",
-            "100.64.0.1",
-            "2001:db8::1",
-            "::ffff:203.0.113.9",
-        ];
-        for address in public {
-            assert!(!is_local(address.parse().unwrap()), "{address}");
+    fn ranges_hold_their_addresses() {
+        let private = range("10.0.0.0/8");
+        assert!(private.contains("10.255.0.1".parse().unwrap()));
+        assert!(private.contains("::ffff:10.0.0.1".parse().unwrap()));
+        assert!(!private.contains("11.0.0.1".parse().unwrap()));
+        assert!(!private.contains("::a00:1".parse().unwrap()));
+        assert!(range("0.0.0.0/0").contains("203.0.113.9".parse().unwrap()));
+        assert!(range("::/0").contains("2001:db8::1".parse().unwrap()));
+        assert!(range("fd00::1").contains("fd00::1".parse().unwrap()));
+        assert!(!range("fd00::1").contains("fd00::2".parse().unwrap()));
+        assert_eq!(range("::ffff:10.0.0.1"), range("10.0.0.1"));
+        assert_eq!(range("10.0.0.0/8").to_string(), "10.0.0.0/8");
+        assert_eq!(range("172.16.231.2/32").to_string(), "172.16.231.2");
+    }
+
+    #[test]
+    fn unclear_ranges_are_refused() {
+        for refused in [
+            "",
+            "proxy",
+            "10.0.0.0/33",
+            "fd00::/129",
+            "10.0.0.0/x",
+            "10.0.0.1/8",
+        ] {
+            assert!(refused.parse::<AddressRange>().is_err(), "{refused:?}");
         }
     }
 

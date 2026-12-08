@@ -13,6 +13,7 @@ use crate::constants::{
     DEFAULT_STALE_PENDING_BACKUP_SECS, MIN_SECRET_CHARS, MIN_SIGNUP_CODE_CHARS,
 };
 use crate::error::AppError;
+use crate::limits::AddressRange;
 
 /// Backup limits apply to every account alike. They only exist to stop abuse.
 #[derive(Debug, Clone)]
@@ -28,6 +29,10 @@ pub struct Config {
     pub hash_secret: String,
     /// Whether the server answers over https with a certificate of its own.
     pub own_certificate: bool,
+    /// The reverse proxies whose `X-Forwarded-For` names the client, by
+    /// their address as the server sees it. None unless the operator
+    /// lists them, as any other could make that header up.
+    pub trusted_proxies: Vec<AddressRange>,
     /// Whether the server takes new accounts at all.
     pub open_signups: bool,
     /// The digest of the code new accounts need, when the operator set one.
@@ -75,6 +80,7 @@ impl Config {
             refresh_token_pepper,
             hash_secret,
             own_certificate: vars.boolean("VAULTIME_OWN_CERTIFICATE", DEFAULT_OWN_CERTIFICATE)?,
+            trusted_proxies: vars.address_ranges("VAULTIME_TRUSTED_PROXIES")?,
             open_signups: vars.boolean("VAULTIME_OPEN_SIGNUPS", DEFAULT_OPEN_SIGNUPS)?,
             signup_code_digest: vars.signup_code("VAULTIME_SIGNUP_CODE")?,
             max_accounts: parse_max_accounts(
@@ -175,6 +181,27 @@ impl Vars<'_> {
     fn boolean(&self, name: &str, default: bool) -> Result<bool, AppError> {
         parse_bool(name, self.get(name), default)
     }
+
+    /// Addresses and ranges apart by commas or spaces. Unset or empty
+    /// means none.
+    fn address_ranges(&self, name: &str) -> Result<Vec<AddressRange>, AppError> {
+        let value = match self.get(name) {
+            Ok(value) => value,
+            Err(env::VarError::NotPresent) => return Ok(Vec::new()),
+            Err(env::VarError::NotUnicode(_)) => {
+                return Err(AppError::configuration(format!("invalid env var {name}")));
+            }
+        };
+        value
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| {
+                entry
+                    .parse()
+                    .map_err(|error| AppError::configuration(format!("{name}: {error}")))
+            })
+            .collect()
+    }
 }
 
 /// A short secret would sign tokens someone could guess.
@@ -254,6 +281,8 @@ impl Config {
             refresh_token_pepper: "test-pepper".into(),
             hash_secret: "test-hash-secret".into(),
             own_certificate: false,
+            // The tests send as a proxy on this machine.
+            trusted_proxies: vec!["127.0.0.1".parse().expect("an address")],
             open_signups: false,
             signup_code_digest: None,
             max_accounts: None,
@@ -352,6 +381,29 @@ mod tests {
                 "{other}"
             );
         }
+    }
+
+    #[test]
+    fn only_listed_proxies_trusted() {
+        assert!(read(&required()).unwrap().trusted_proxies.is_empty());
+        let mut set = required();
+        set.push((
+            "VAULTIME_TRUSTED_PROXIES",
+            " 172.16.231.2, fd00::/8 10.0.0.0/8,".into(),
+        ));
+        let listed: Vec<String> = read(&set)
+            .unwrap()
+            .trusted_proxies
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(listed, ["172.16.231.2", "fd00::/8", "10.0.0.0/8"]);
+        set.pop();
+        set.push(("VAULTIME_TRUSTED_PROXIES", "caddy".into()));
+        assert!(matches!(
+            read(&set),
+            Err(AppError::Configuration(message)) if message.starts_with("VAULTIME_TRUSTED_PROXIES: caddy")
+        ));
     }
 
     #[test]

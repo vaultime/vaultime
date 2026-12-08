@@ -72,6 +72,14 @@ async fn main() -> Result<(), AppError> {
     if let (true, Some(max)) = (state.config.open_signups, state.config.max_accounts) {
         info!("the server takes up to {max} accounts");
     }
+    let proxies = &state.config.trusted_proxies;
+    if !state.config.own_certificate && !proxies.is_empty() {
+        let listed: Vec<String> = proxies.iter().map(ToString::to_string).collect();
+        info!(
+            "the address of each player comes from X-Forwarded-For of {}",
+            listed.join(", ")
+        );
+    }
     if state.config.open_signups && !code_set {
         warn!(
             "anyone who reaches this server can create an account, set VAULTIME_SIGNUP_CODE to let in only people who know it"
