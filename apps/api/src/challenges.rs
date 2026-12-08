@@ -65,6 +65,7 @@ impl Purpose {
 pub enum Lock {
     Share,
     NoKeyUpdate,
+    Update,
 }
 
 /// The generation of the account's keys under a shared lock of the account,
@@ -85,6 +86,7 @@ async fn locked_generation(
     let lock_account = match lock {
         Lock::Share => "SELECT 1 FROM cloud_accounts WHERE id = $1 FOR SHARE",
         Lock::NoKeyUpdate => "SELECT 1 FROM cloud_accounts WHERE id = $1 FOR NO KEY UPDATE",
+        Lock::Update => "SELECT 1 FROM cloud_accounts WHERE id = $1 FOR UPDATE",
     };
     sqlx::query(lock_account)
         .bind(account_id)

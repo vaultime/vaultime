@@ -141,7 +141,7 @@ Pick **Forgot your password?** under Sign in on the Cloud page and set a new one
 
 ### The password or the recovery key changed meanwhile
 
-Another device changed the account's password or recovery key while this one signed in. The server refuses what was begun before such a change. Try again, with the new password if there is one.
+Another device changed the account's password or recovery key while this one signed in, set a new password or made a new recovery key. The server refuses what was begun before such a change. Try again, with the new password if there is one.
 
 ### The email of an account of 0.7 does not sign in
 
