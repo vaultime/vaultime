@@ -28,7 +28,6 @@ use crate::db::repo::map_db;
 use crate::db::repo::sessions::row_to_session;
 use crate::error::{Result, VaultimeError};
 use crate::integrity::{self, ledger};
-use crate::playtime::slices;
 
 /// The schema name the copy of the database set aside is attached under.
 const DAMAGED: &str = "damaged";
@@ -284,11 +283,6 @@ fn copy_checked(
             Err(problem) => warn!("session {id} stays as the backup has it: {problem}"),
         }
     }
-    // Until the sessions that came in have their quarter hours, the next
-    // start builds every slice again.
-    if rescued.taken + rescued.removed > 0 {
-        slices::mark_stale(&transaction)?;
-    }
     transaction.commit()?;
     Ok(())
 }
@@ -516,6 +510,20 @@ mod tests {
         // One still running there closes as after a crash.
         assert_eq!(session(&running).integrity_status, STATUS_RECOVERED);
         assert_eq!(games::get_game(&fresh, &later).unwrap().title, "Celeste");
+        // Their slices saved with the restore.
+        let counted = |id: &str| -> i64 {
+            fresh
+                .with_conn(|conn| {
+                    Ok(conn.query_row(
+                        "SELECT COALESCE(SUM(runtime_ms), 0) FROM play_slices WHERE session_id = ?1",
+                        [id],
+                        |row| row.get(0),
+                    )?)
+                })
+                .unwrap()
+        };
+        assert_eq!(counted(&grown), 40 * MINUTE);
+        assert_eq!(counted(&new), 20 * MINUTE);
     }
 
     #[test]

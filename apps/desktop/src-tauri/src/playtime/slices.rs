@@ -1050,12 +1050,6 @@ pub fn rebuild_session_and_around(conn: &Connection, session_id: &str) -> Result
     rebuild_aside_around_spans_in(conn, &spans_beside_sessions(conn, &[session_id], now_ms)?)
 }
 
-/// Marks the slices as stale inside the caller's transaction, so the next
-/// start builds every slice again.
-pub(crate) fn mark_stale(conn: &Connection) -> Result<()> {
-    crate::db::repo::settings::put_setting(conn, PLAY_SLICES_VERSION_SETTING, "0")
-}
-
 /// Works out, in a merge's transaction, the slices of the sessions `ids` it
 /// took in and of the sessions that step aside around them on the same PC,
 /// around open ones up to where they end for them, and around `before`, the
