@@ -55,6 +55,21 @@ describe("pairing a phone with a computer", () => {
     expect(screen.getByRole("button", { name: "Type the code" })).toBeTruthy();
   });
 
+  it("pairs by a scanned code", async () => {
+    const text = "vaultime-pair:1?a=192.168.1.20%3A45123&k=key&x=secret";
+    const desktop = { device_id: "desktop", name: "Desktop", role: "host" } as PairedDevice;
+    core.pairingScanCode.mockResolvedValueOnce(text);
+    core.pairingJoinScanned.mockResolvedValueOnce(desktop);
+    core.allowServer.mockResolvedValueOnce(true);
+    camera.state = "on";
+    const onPaired = vi.fn();
+    render(<PairWithDialog open onOpenChange={vi.fn()} onPaired={onPaired} />);
+    expect(await act(() => camera.frame!(new Uint8Array(4), 2))).toBe(true);
+    await waitFor(() => expect(onPaired).toHaveBeenCalledWith(desktop, false));
+    expect(core.allowServer).toHaveBeenCalledWith("http://192.168.1.20:45123");
+    expect(core.pairingJoinScanned).toHaveBeenCalledWith(text);
+  });
+
   it("says a failed question", async () => {
     core.allowServer.mockRejectedValueOnce(new Error("The address is no address at home"));
     render(<PairWithDialog open onOpenChange={vi.fn()} onPaired={vi.fn()} />);
