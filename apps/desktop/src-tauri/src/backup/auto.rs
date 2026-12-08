@@ -905,12 +905,17 @@ fn note(db: &Database, summary: &LocalBackupSummary, kind: &Kind) {
 }
 
 /// Whether the backup history noted a daily backup of `device` less than
-/// `min_age` ago.
+/// `min_age` ago and after the newest restore here, which brought the
+/// history of its backup, maybe of a PC this one took over.
 fn noted_within(db: &Database, device: &str, min_age: Duration) -> bool {
+    let Ok(restored) = db.with_conn(integrity::ledger::restored_at) else {
+        return false;
+    };
     backup_snapshots::newest_noted(db, device, DAILY.label)
         .ok()
         .flatten()
         .and_then(|at| NaiveDateTime::parse_from_str(&at, HISTORY_TIME_FORMAT).ok())
+        .filter(|at| restored.is_none_or(|restored| *at > restored.naive_utc()))
         .and_then(|at| (Utc::now().naive_utc() - at).to_std().ok())
         .is_some_and(|age| age < min_age)
 }
@@ -1895,6 +1900,56 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn quitting_counts_no_daily_backup_from_before_a_restore_that_took_over_a_pc() {
+        use crate::backup::testing::MINUTE;
+        use crate::db::repo::sessions;
+        use crate::integrity::STATUS_LOCAL;
+
+        let desktop = crate::backup::testing::Pc::new("desktop");
+        let game = desktop.game("Hades", None);
+        desktop.play(&game, 30);
+        back_up_now(&desktop.db, &desktop.assets, &desktop.context).unwrap();
+        // Its history notes that daily backup, made on the old machine.
+        let backup = desktop.back_up();
+
+        // The desktop set up again continues as the desktop, of which this
+        // machine holds no backup yet.
+        let fresh = crate::backup::testing::Pc::new("reinstalled");
+        fresh.act();
+        crate::backup::import_local_backup(&fresh.db, &fresh.assets, &fresh.context, &backup, true)
+            .unwrap();
+        fresh.act();
+        assert_eq!(integrity::ledger::this_device().unwrap(), "desktop");
+        let quit = || back_up_on_quit(&fresh.db, &fresh.assets, &fresh.context).unwrap();
+        picked_folder(&fresh);
+        assert!(quit().is_some());
+
+        // A daily backup in the picked folder since that restore, an hour
+        // ago, counts.
+        let hour_ago = integrity::format_timestamp(Utc::now() - chrono::TimeDelta::hours(1));
+        fresh
+            .db
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE ledger_entries SET recorded_at = ?1 WHERE entry_type = 'restored'",
+                    [&hour_ago],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let play = || {
+            let session = sessions::create_session(&fresh.db, &game, "desktop").unwrap();
+            sessions::end_session(&fresh.db, &session.id, MINUTE, MINUTE, 0, STATUS_LOCAL).unwrap();
+        };
+        play();
+        back_up_if_due(&fresh.db, &fresh.assets, &fresh.context, Duration::ZERO)
+            .unwrap()
+            .unwrap();
+        play();
+        assert!(quit().is_none());
     }
 
     #[test]

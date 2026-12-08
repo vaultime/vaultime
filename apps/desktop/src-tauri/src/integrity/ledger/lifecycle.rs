@@ -8,6 +8,7 @@ use super::{ENTRY_BEGAN, ENTRY_CARRIED, ENTRY_RESTORED, ENTRY_TOOK_OVER};
 use super::{append, entry_hash, ledger_error, tail};
 use crate::constants::DEVICE_KEYS_FILE;
 use crate::error::{Result, VaultimeError};
+use chrono::{DateTime, Utc};
 use log::warn;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -98,6 +99,28 @@ pub fn record_restored(
         None,
         &json!({ "backup_id": backup_id, "previous": previous }),
     )
+}
+
+/// When the newest restore on this PC went through, as its ledgers note
+/// it. What a restore brought, like the backup history, comes from before.
+pub(crate) fn restored_at(conn: &Connection) -> Result<Option<DateTime<Utc>>> {
+    let mine = own_keys()?;
+    let mut stmt = conn
+        .prepare_cached("SELECT key_id, recorded_at FROM ledger_entries WHERE entry_type = ?1")
+        .map_err(ledger_error)?;
+    let restores = stmt
+        .query_map([ENTRY_RESTORED], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(ledger_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(ledger_error)?;
+    Ok(restores
+        .into_iter()
+        .filter(|(signer, _)| mine.contains(signer))
+        .filter_map(|(_, at)| DateTime::parse_from_rfc3339(&at).ok())
+        .map(|at| at.with_timezone(&Utc))
+        .max())
 }
 
 /// Where this PC's ledger stands, for a restore to note.

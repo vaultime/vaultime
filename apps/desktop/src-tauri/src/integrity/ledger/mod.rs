@@ -92,6 +92,7 @@ pub(crate) use lifecycle::newest_entries;
 pub(crate) use lifecycle::plan_takeover;
 pub use lifecycle::record_restored;
 pub(crate) use lifecycle::replace_file;
+pub(crate) use lifecycle::restored_at;
 pub(crate) use lifecycle::taken_over_keys;
 pub use lifecycle::this_tail;
 pub(crate) use lifecycle::{last_named_device, named_device};
