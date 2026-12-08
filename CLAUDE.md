@@ -156,9 +156,9 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   the old one hands over to.
 - Every restore gives the PC a new key, whose ledger begins with the old
   key's signed handover, and keeps the old one in `device-key-previous`.
-  The first entry of a key carries the handover of the key kept last while
-  no ledger holds that one's (`ledger::first_entry`), so a crash between
-  the key files and the swap loses none.
+  The first entry of a key carries the handover of the newest kept key
+  with a ledger while no ledger holds that one's (`ledger::first_entry`),
+  so a crash between the key files and the swap loses none, also twice.
 
 ### Merges and trust
 

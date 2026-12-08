@@ -252,16 +252,23 @@ pub(super) fn first_entry(conn: &Connection, device: &str) -> Result<Value> {
         .into_values()
         .map(|(old, _)| old)
         .collect();
-    Ok(match pending_handover(device, &handed_over)? {
-        Some((old_key, handover)) => json!({
-            "device_id": device,
-            "reason": if tail(conn, &old_key)?.is_some() { "new_key" } else { "ledger_gone" },
-            "sessions": 0,
-            "handed_over_by": old_key,
-            "handover": handover,
-        }),
-        None => json!({ "device_id": device, "reason": "first_entry" }),
-    })
+    let mut gone = true;
+    for key in own_keys()? {
+        gone &= tail(conn, &key)?.is_none();
+    }
+    let has_ledger = |key: &str| Ok(tail(conn, key)?.is_some());
+    Ok(
+        match pending_handover(device, &handed_over, has_ledger, gone)? {
+            Some((old_key, handover)) => json!({
+                "device_id": device,
+                "reason": if tail(conn, &old_key)?.is_some() { "new_key" } else { "ledger_gone" },
+                "sessions": 0,
+                "handed_over_by": old_key,
+                "handover": handover,
+            }),
+            None => json!({ "device_id": device, "reason": "first_entry" }),
+        },
+    )
 }
 
 /// One entry of one key's ledger.

@@ -382,24 +382,45 @@ pub(super) fn kept_keys() -> Result<HashSet<String>> {
 
 /// The key this PC kept last for a handover, with its signature that hands
 /// `device`'s ledger over to the current key, unless `handed_over` names it.
+///
+/// Of the kept keys no ledger holds the handover of, it is the newest one
+/// whose ledger `has_ledger` finds, the key that signed last, as when the
+/// step that made a new key went down more than once. When this PC's own
+/// ledgers are all `gone`, it is the oldest, whose ledger went and the keys
+/// after which never began.
 pub(super) fn pending_handover(
     device: &str,
     handed_over: &HashSet<String>,
+    has_ledger: impl Fn(&str) -> Result<bool>,
+    gone: bool,
 ) -> Result<Option<(String, String)>> {
     use ed25519_dalek::Signer;
     with_identity(|identity| {
-        let old = identity.previous.last()?;
-        let old_key = hex::encode(old.verifying_key().as_bytes());
-        if handed_over.contains(&old_key) || old.verifying_key() == identity.key.verifying_key() {
-            return None;
+        let current = identity.key.verifying_key();
+        let waiting: Vec<(&SigningKey, String)> = identity
+            .previous
+            .iter()
+            .filter(|key| key.verifying_key() != current)
+            .map(|key| (key, hex::encode(key.verifying_key().as_bytes())))
+            .filter(|(_, key)| !handed_over.contains(key))
+            .collect();
+        let mut chosen = None;
+        for (key, id) in waiting.iter().rev() {
+            if has_ledger(id)? {
+                chosen = Some((*key, id));
+                break;
+            }
         }
-        let new_key = hex::encode(identity.key.verifying_key().as_bytes());
-        let message = handover_message(device, &new_key);
-        Some((
-            old_key,
+        let oldest = waiting.first().filter(|_| gone).map(|(key, id)| (*key, id));
+        let Some((old, old_key)) = chosen.or(oldest) else {
+            return Ok(None);
+        };
+        let message = handover_message(device, &hex::encode(current.as_bytes()));
+        Ok(Some((
+            old_key.clone(),
             hex::encode(&old.sign(message.as_bytes()).to_bytes()),
-        ))
-    })
+        )))
+    })?
 }
 
 /// What an earlier key signs to hand `device`'s ledger over to `new_key`.

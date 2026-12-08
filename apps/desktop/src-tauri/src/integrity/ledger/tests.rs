@@ -629,6 +629,18 @@ fn cut_restore_keeps_handover() {
     assert_eq!(handed_over_to(&db, &new), Some(old.clone()));
     assert_eq!(problem(&db, &later), None);
 
+    // Two restores that went down before the swap leave the key that
+    // signed last to hand over to the one signing now.
+    for _ in 0..2 {
+        let mut key = NewKey::begin().unwrap();
+        key.write_files(&dir).unwrap();
+        key.keep();
+    }
+    load_key(&dir, DEVICE).unwrap();
+    let after_two = key_id().unwrap();
+    played(&db, &game);
+    assert_eq!(handed_over_to(&db, &after_two), Some(new.clone()));
+
     // A key after a damaged key file gets no second handover of that key.
     fs::write(dir.join(DEVICE_KEY_FILE), "not a key").unwrap();
     load_key(&dir, DEVICE).unwrap();
