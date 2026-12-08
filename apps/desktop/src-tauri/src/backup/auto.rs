@@ -116,6 +116,11 @@ thread_local! {
     /// manifest, outside the ledger lock, for tests of what goes on meanwhile.
     static WRITING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    /// Runs on this thread once a daily backup put its manifest in place,
+    /// before it looks again under the ledger lock that no restore came, for
+    /// tests of what goes on meanwhile.
+    static PLACED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// When the last daily check failed and why, by the data folder of the
@@ -344,11 +349,14 @@ fn take_if_due(
     Taken::take(db, asset_manager, app_context, fingerprint).map(Due::Taken)
 }
 
-/// Writes the daily backup `taken` holds into `folder` outside the ledger
-/// lock, as a folder the player picked may be slow or away, and under it
-/// puts its manifest in place and notes it, unless a restore came between,
-/// whose new key or takeover makes it the backup of a PC this one no longer
-/// is. Play since it was taken goes into the next one. The lock of the
+/// Writes the daily backup `taken` holds into `folder` and puts its
+/// manifest in place outside the ledger lock, as a folder the player picked
+/// may be slow or away, and notes it under the lock, unless a restore came
+/// between, whose new key or takeover makes it the backup of a PC this one
+/// no longer is. The lock is taken only to look, before the manifest goes
+/// in place and after, and such a backup is deleted once it is let go. A
+/// crash between leaves a true backup of what this PC held before the
+/// restore. Play since it was taken goes into the next one. The lock of the
 /// folder, see `running_in`, is held. On quit it is a backup on quit.
 fn write_daily(
     db: &Database,
@@ -364,24 +372,42 @@ fn write_daily(
     if let Some(meanwhile) = WRITING.with(std::cell::RefCell::take) {
         meanwhile();
     }
-    let summary = {
-        let Some(_ledger) = ledger_for(db, quitting) else {
-            info!("a merge or an upload came, so the backup waits for the next start");
-            written.discard();
-            return Ok(None);
-        };
-        if !taken.still_this_pc() {
-            info!("a restore came while the backup was written, so it is left out");
-            written.discard();
-            return Ok(None);
+    let still_this_pc = || ledger_for(db, quitting).map(|_ledger| taken.still_this_pc());
+    if let Some(why) = left_out(still_this_pc()) {
+        info!("{why}");
+        written.discard();
+        return Ok(None);
+    }
+    let summary = written.finish()?;
+    #[cfg(test)]
+    if let Some(meanwhile) = PLACED.with(std::cell::RefCell::take) {
+        meanwhile();
+    }
+    let noted = ledger_for(db, quitting).map(|_ledger| {
+        let same = taken.still_this_pc();
+        if same {
+            note(db, &summary, kind);
         }
-        let summary = written.finish()?;
-        note(db, &summary, kind);
-        summary
-    };
+        same
+    });
+    if let Some(why) = left_out(noted) {
+        info!("{why}");
+        super::remove_backup_dir(Path::new(&summary.backup_path));
+        return Ok(None);
+    }
     prune(folder, kind, device);
     info!("automatic backup written to {}", summary.backup_path);
     Ok(Some(summary))
+}
+
+/// Why a daily backup is left out, from whether this PC is still the PC it
+/// was taken as, none when quitting found the ledger lock busy.
+fn left_out(still_this_pc: Option<bool>) -> Option<&'static str> {
+    match still_this_pc {
+        Some(true) => None,
+        Some(false) => Some("a restore came while the backup was written, so it is left out"),
+        None => Some("a merge or an upload came, so the backup waits for the next start"),
+    }
 }
 
 /// Carries the newest backup on quit of `device`, which waits in the data
@@ -619,7 +645,9 @@ pub(crate) fn note_before_restore(
 /// for paired devices or the newest daily one there while it holds what
 /// the database holds, else a new one for paired devices, also while
 /// automatic backups are off. That is made again at most every `min_age`,
-/// and until then the newest one is handed over.
+/// and until then the newest one is handed over. A daily one counts once
+/// the history notes it, which it does only after it looked that no
+/// restore came while its manifest went in place.
 pub fn for_paired(
     db: &Database,
     asset_manager: &AssetManager,
@@ -631,7 +659,8 @@ pub fn for_paired(
     let folder = made_data_folder(app_context)?;
     let device = this_pc()?;
     let paired = newest_of(&folder, &device, &PAIRED);
-    let daily = newest_of(&folder, &device, &DAILY);
+    let daily = newest_of(&folder, &device, &DAILY)
+        .filter(|daily| backup_snapshots::notes(db, &daily.to_string_lossy()).unwrap_or(false));
     let fingerprint = super::fingerprint::of_backup(db, asset_manager.cache_dir())?;
     if let Some(same) = [&paired, &daily]
         .into_iter()
@@ -1242,6 +1271,9 @@ mod tests {
         picked
     }
 
+    /// A place in `write_daily` where tests stall a backup.
+    type Stop = std::thread::LocalKey<std::cell::RefCell<Option<Box<dyn FnOnce()>>>>;
+
     /// Makes the next daily backup on this thread stall once it is written
     /// but for its manifest: it says so on the first channel and goes on once
     /// the second sends the PC to act as from then on, or drops.
@@ -1250,10 +1282,21 @@ mod tests {
         mpsc::Sender<(ed25519_dalek::SigningKey, String)>,
         impl FnOnce(),
     ) {
+        stall_daily_backup_at(&WRITING)
+    }
+
+    /// `stall_daily_backup` at `stop`.
+    fn stall_daily_backup_at(
+        stop: &'static Stop,
+    ) -> (
+        mpsc::Receiver<()>,
+        mpsc::Sender<(ed25519_dalek::SigningKey, String)>,
+        impl FnOnce(),
+    ) {
         let (stalled, stall) = mpsc::channel();
         let (release, released) = mpsc::channel();
         let arm = move || {
-            WRITING.with(|hook| {
+            stop.with(|hook| {
                 *hook.borrow_mut() = Some(Box::new(move || {
                     let _ = stalled.send(());
                     if let Ok(pc) = released.recv() {
@@ -1306,14 +1349,79 @@ mod tests {
 
     #[test]
     fn a_daily_backup_a_restore_came_between_is_left_out() {
+        // Before the backup looks under the ledger lock, and after, while its
+        // manifest goes in place.
+        for stop in [&WRITING, &PLACED] {
+            let pc = crate::backup::testing::Pc::new("desktop");
+            let picked = picked_folder(&pc);
+            let game = pc.game("Hades", None);
+            pc.play(&game, 30);
+            let restored = pc.back_up();
+            pc.play(&game, 10);
+            let (stall, release, arm) = stall_daily_backup_at(stop);
+            std::thread::scope(|scope| {
+                let pc = &pc;
+                let daily = scope.spawn(move || {
+                    pc.act();
+                    arm();
+                    back_up_if_due(&pc.db, &pc.assets, &pc.context, Duration::ZERO)
+                });
+                stall.recv().unwrap();
+                assert!(
+                    pc.db.ledger_lock().try_lock().is_some(),
+                    "the backup holds the ledger lock while it writes"
+                );
+                // The restore swaps the artwork and starts a new key meanwhile.
+                super::super::import_local_backup(
+                    &pc.db,
+                    &pc.assets,
+                    &pc.context,
+                    &restored,
+                    false,
+                )
+                .unwrap();
+                release.send(integrity::ledger::acting_as()).unwrap();
+                assert!(daily.join().unwrap().unwrap().is_none());
+            });
+            assert!(fs::read_dir(&picked).unwrap().next().is_none());
+        }
+    }
+
+    #[test]
+    fn a_daily_backup_puts_its_manifest_in_place_outside_the_ledger_lock() {
         let pc = crate::backup::testing::Pc::new("desktop");
-        let picked = picked_folder(&pc);
+        picked_folder(&pc);
         let game = pc.game("Hades", None);
         pc.play(&game, 30);
-        let restored = pc.back_up();
-        pc.play(&game, 10);
-        let (stall, release, arm) = stall_daily_backup();
+        let (finishing, finish) = mpsc::channel::<()>();
+        let (looked, go_on) = mpsc::channel::<()>();
         std::thread::scope(|scope| {
+            let pc = &pc;
+            let daily = scope.spawn(move || {
+                pc.act();
+                super::super::taken::FINISHING.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || {
+                        finishing.send(()).unwrap();
+                        let _ = go_on.recv();
+                    }));
+                });
+                back_up_if_due(&pc.db, &pc.assets, &pc.context, Duration::ZERO)
+            });
+            finish.recv().unwrap();
+            let free = pc.db.ledger_lock().try_lock().is_some();
+            drop(looked);
+            assert!(free, "the manifest goes in place under the ledger lock");
+            assert!(daily.join().unwrap().unwrap().is_some());
+        });
+    }
+
+    #[test]
+    fn a_paired_device_gets_a_daily_backup_only_once_it_is_noted() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let (stall, release, arm) = stall_daily_backup_at(&PLACED);
+        let (handed, daily) = std::thread::scope(|scope| {
             let pc = &pc;
             let daily = scope.spawn(move || {
                 pc.act();
@@ -1321,13 +1429,43 @@ mod tests {
                 back_up_if_due(&pc.db, &pc.assets, &pc.context, Duration::ZERO)
             });
             stall.recv().unwrap();
-            // The restore swaps the artwork and starts a new key meanwhile.
-            super::super::import_local_backup(&pc.db, &pc.assets, &pc.context, &restored, false)
-                .unwrap();
-            release.send(integrity::ledger::acting_as()).unwrap();
-            assert!(daily.join().unwrap().unwrap().is_none());
+            // The daily one is in place but not yet looked at again.
+            let handed = for_paired(&pc.db, &pc.assets, &pc.context, Duration::ZERO).unwrap();
+            drop(release);
+            (handed, daily.join().unwrap().unwrap().unwrap())
         });
-        assert!(backups_of(&picked, &DAILY).is_empty());
+        assert_ne!(handed, PathBuf::from(&daily.backup_path));
+    }
+
+    #[test]
+    fn quitting_leaves_its_backup_out_when_a_merge_takes_the_ledger_meanwhile() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let (go, gone) = mpsc::channel::<()>();
+        let (busy, taken) = mpsc::channel::<()>();
+        let (release, released) = mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let db = &pc.db;
+            scope.spawn(move || {
+                gone.recv().unwrap();
+                let _merging = super::super::ledger_moves(db);
+                busy.send(()).unwrap();
+                let _ = released.recv();
+            });
+            // The merge comes once the manifest is in place.
+            PLACED.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    go.send(()).unwrap();
+                    taken.recv().unwrap();
+                }));
+            });
+            let quit = back_up_on_quit(&pc.db, &pc.assets, &pc.context).unwrap();
+            drop(release);
+            assert!(quit.is_none());
+        });
+        let data = pc.context.app_dir.join(AUTO_BACKUP_DIR);
+        assert!(backups_of(&data, &QUIT).is_empty());
     }
 
     #[test]

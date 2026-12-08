@@ -47,6 +47,18 @@ pub fn create_snapshot(
     })
 }
 
+/// Whether the history notes the backup at `location_path`.
+pub fn notes(db: &Database, location_path: &str) -> Result<bool> {
+    db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM backup_snapshots WHERE remote_path = ?1)",
+            [location_path],
+            |row| row.get(0),
+        )
+        .map_err(map_db)
+    })
+}
+
 /// When the newest backup of `source_device_id` with `label` was noted,
 /// as SQLite's `datetime` writes it.
 pub fn newest_noted(db: &Database, source_device_id: &str, label: &str) -> Result<Option<String>> {

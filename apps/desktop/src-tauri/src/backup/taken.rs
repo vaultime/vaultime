@@ -130,10 +130,22 @@ pub(crate) struct Written {
     manifest: LocalBackupManifest,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Runs on this thread as a backup is about to put its manifest in
+    /// place, for tests of the locks it holds.
+    pub(crate) static FINISHING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 impl Written {
     /// Puts the manifest in place, which makes the backup whole, or deletes
     /// the backup when that fails.
     pub(crate) fn finish(self) -> Result<LocalBackupSummary> {
+        #[cfg(test)]
+        if let Some(meanwhile) = FINISHING.with(std::cell::RefCell::take) {
+            meanwhile();
+        }
         if let Err(error) = put_manifest_in_place(&self.backup_dir) {
             self.discard();
             return Err(error);
