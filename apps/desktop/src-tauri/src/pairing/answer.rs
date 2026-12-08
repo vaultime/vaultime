@@ -532,9 +532,14 @@ pub(super) mod tests {
         }
     }
 
-    /// A device's socket on loopback, which sent `probes` to `ports`.
+    /// A device's socket on loopback, which sent `probes` to `ports`. It
+    /// takes a port below those pairing uses, as one the system picks may lie
+    /// among them, where another test's probe would reach it.
     pub(in crate::pairing) fn send(probes: &[(u16, Message)]) -> std::net::UdpSocket {
-        let device = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let device = (1..crate::constants::PAIRING_DYNAMIC_PORT_LOWEST)
+            .rev()
+            .find_map(|port| std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).ok())
+            .expect("a free port below the pairing ports");
         for (port, probe) in probes {
             device.send_to(probe, (Ipv4Addr::LOCALHOST, *port)).unwrap();
         }
