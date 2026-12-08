@@ -19,13 +19,15 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use sha2::{Digest, Sha256};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
+use tokio::time::Interval;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
-use tracing::{debug, warn};
+use tracing::Level;
 
+use crate::connections::{Tally, Watched, accept, flush_every, unanswered_ends};
 use crate::constants::{
-    ACCEPT_RETRY_MS, CERTIFICATE_DIR, CERTIFICATE_FILE, CERTIFICATE_KEY_FILE, CERTIFICATE_NAME,
-    TLS_HANDSHAKE_TIMEOUT_SECS,
+    CERTIFICATE_DIR, CERTIFICATE_FILE, CERTIFICATE_KEY_FILE, CERTIFICATE_NAME,
+    LOG_REPEAT_INTERVAL_SECS, TLS_HANDSHAKE_TIMEOUT_SECS,
 };
 use crate::error::AppError;
 
@@ -111,11 +113,37 @@ pub fn fingerprint(cert: &CertificateDer<'_>) -> String {
 
 /// Takes connections and hands on those that finished their handshake.
 /// Handshakes run side by side, so a client that never finishes one holds
-/// up nobody, and each gets a limited time.
+/// up nobody, and each gets a limited time. One that fails is logged
+/// without the client's address, as is a connection that ends later with
+/// a request unanswered, each kind only so often.
 pub struct TlsListener {
     tcp: TcpListener,
     acceptor: TlsAcceptor,
     handshakes: JoinSet<Option<(TlsStream<TcpStream>, SocketAddr)>>,
+    noted: Arc<Noted>,
+    /// See `Watched::ends`.
+    ends: Arc<Tally>,
+    /// When to say the counts of the tallies.
+    flush: Interval,
+}
+
+/// The handshakes the log names, each kind only so often, as clients can
+/// make them fail at will.
+struct Noted {
+    failed: Tally,
+    too_long: Tally,
+}
+
+impl Default for Noted {
+    fn default() -> Self {
+        Self {
+            failed: Tally::new(Level::WARN, "a TLS handshake failed"),
+            too_long: Tally::new(
+                Level::WARN,
+                "a TLS handshake took too long, so the server closed it",
+            ),
+        }
+    }
 }
 
 impl TlsListener {
@@ -124,46 +152,53 @@ impl TlsListener {
             tcp,
             acceptor: TlsAcceptor::from(config),
             handshakes: JoinSet::new(),
+            noted: Arc::default(),
+            ends: unanswered_ends(),
+            flush: flush_every(Duration::from_secs(LOG_REPEAT_INTERVAL_SECS)),
+        }
+    }
+
+    /// Says how many came of each kind of line the listener counts since the
+    /// log last said it.
+    fn flush_tallies(&self) {
+        let noted = &self.noted;
+        for tally in [&noted.failed, &noted.too_long, &*self.ends] {
+            tally.flush();
         }
     }
 }
 
 impl Listener for TlsListener {
-    type Io = TlsStream<TcpStream>;
+    type Io = Watched<TlsStream<TcpStream>>;
     type Addr = SocketAddr;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         loop {
             tokio::select! {
-                accepted = self.tcp.accept() => match accepted {
-                    Ok((stream, peer)) => {
-                        let acceptor = self.acceptor.clone();
-                        self.handshakes.spawn(async move {
-                            let timeout = Duration::from_secs(TLS_HANDSHAKE_TIMEOUT_SECS);
-                            match tokio::time::timeout(timeout, acceptor.accept(stream)).await {
-                                Ok(Ok(stream)) => Some((stream, peer)),
-                                Ok(Err(error)) => {
-                                    debug!("handshake with {peer} failed: {error}");
-                                    None
-                                }
-                                Err(_) => {
-                                    debug!("handshake with {peer} took too long");
-                                    None
-                                }
+                (stream, peer) = accept(&self.tcp) => {
+                    let acceptor = self.acceptor.clone();
+                    let noted = Arc::clone(&self.noted);
+                    self.handshakes.spawn(async move {
+                        let timeout = Duration::from_secs(TLS_HANDSHAKE_TIMEOUT_SECS);
+                        match tokio::time::timeout(timeout, acceptor.accept(stream)).await {
+                            Ok(Ok(stream)) => Some((stream, peer)),
+                            Ok(Err(error)) => {
+                                noted.failed.note(Some(&error));
+                                None
                             }
-                        });
-                    }
-                    // Like running out of file descriptors, which waiting may ease.
-                    Err(error) => {
-                        warn!("could not take a connection: {error}");
-                        tokio::time::sleep(Duration::from_millis(ACCEPT_RETRY_MS)).await;
-                    }
-                },
+                            Err(_) => {
+                                noted.too_long.note(None);
+                                None
+                            }
+                        }
+                    });
+                }
                 Some(done) = self.handshakes.join_next(), if !self.handshakes.is_empty() => {
-                    if let Ok(Some(ready)) = done {
-                        return ready;
+                    if let Ok(Some((stream, peer))) = done {
+                        return (Watched::new(stream, Arc::clone(&self.ends)), peer);
                     }
                 }
+                _ = self.flush.tick() => self.flush_tallies(),
             }
         }
     }
@@ -187,6 +222,23 @@ mod tests {
     use tokio_rustls::TlsConnector;
 
     use super::*;
+    use crate::connections::tests::{capture_logs, text, until_logged};
+
+    /// Serves `app` over https with the certificate kept in `dir`.
+    async fn serve(dir: &Path, app: Router) -> SocketAddr {
+        let own = own_certificate(dir).unwrap();
+        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = tcp.local_addr().unwrap();
+        tokio::spawn(async move {
+            let listener = TlsListener::new(tcp, own.config).tap_io(|_| {});
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+        });
+        address
+    }
 
     fn data_dir(name: &str) -> std::path::PathBuf {
         let nanos = SystemTime::now()
@@ -268,6 +320,42 @@ mod tests {
         tls.read_to_string(&mut answer).await.unwrap();
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
         assert!(answer.ends_with("127.0.0.1"), "{answer}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn failed_handshake_hides_address() {
+        let (logged, _guard) = capture_logs();
+        let dir = data_dir("failed");
+        let address = serve(&dir, Router::new().route("/", get(|| async { "ok" }))).await;
+        // Plain http where a handshake belongs.
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        stream.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+        until_logged(&logged, "a TLS handshake failed").await;
+        assert!(!text(&logged).contains("127.0.0.1"), "{}", text(&logged));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn repeated_failures_logged_once() {
+        let (logged, _guard) = capture_logs();
+        let dir = data_dir("repeated");
+        let address = serve(&dir, Router::new()).await;
+        for _ in 0..2 {
+            // Plain http where a handshake belongs.
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            stream.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+            // The server logs a handshake's end before it drops the
+            // connection, and the test runs on the server's thread.
+            let mut rest = Vec::new();
+            let _ = stream.read_to_end(&mut rest).await;
+        }
+        let logged = text(&logged);
+        assert_eq!(
+            logged.matches("a TLS handshake failed").count(),
+            1,
+            "{logged}"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

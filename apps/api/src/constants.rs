@@ -262,3 +262,8 @@ pub const CERTIFICATE_NAME: &str = "vaultime";
 pub const TLS_HANDSHAKE_TIMEOUT_SECS: u64 = 10;
 /// Wait before taking connections again after the system refused one.
 pub const ACCEPT_RETRY_MS: u64 = 1000;
+/// How often the log says again a kind of line that clients can cause at
+/// will, like one of a connection that ends early, in seconds. Each such
+/// interval the listener says how many came since, so no device fills the
+/// disk and no count waits for one more.
+pub const LOG_REPEAT_INTERVAL_SECS: u64 = 60;

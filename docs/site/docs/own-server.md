@@ -81,3 +81,5 @@ The server does not run as root. The volumes in `compose.yaml` need nothing, but
 ## What the server sees
 
 The server and whoever runs it see what [Backups](backups.md#what-the-server-sees) lists: usernames, the PCs of each account and the size and counts of each backup, never games, sessions or artwork.
+
+Its log, which `docker compose logs server` shows, names no address of a device. A connection that ends while a request comes in or waits for its answer leaves a warning there, as does one whose answer came before the rest of its request, and so does a failed handshake with the server's own certificate, so a request that got lost on the way shows whether it reached the server. As devices can cause these lines at will, each kind comes once as it happens and then at most once a minute, as a line that says how many came in the past minute.

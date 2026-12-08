@@ -4,6 +4,7 @@
 mod auth;
 mod challenges;
 mod config;
+mod connections;
 mod constants;
 mod error;
 mod failures;
@@ -99,6 +100,7 @@ async fn main() -> Result<(), AppError> {
             .with_graceful_shutdown(shutdown)
             .await?;
     } else {
+        let listener = connections::PlainListener::new(listener).tap_io(|_| {});
         axum::serve(listener, service)
             .with_graceful_shutdown(shutdown)
             .await?;
