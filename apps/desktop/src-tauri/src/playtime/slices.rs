@@ -455,8 +455,15 @@ pub fn spans_of(
             .unwrap_or(start),
     };
 
+    // A correction that moved the end earlier cuts the record there. A clock
+    // set back within the session leaves points later on the clock than its
+    // end, which stay while a point after them lies within it.
     let mut points = points(events);
-    points.retain(|point| point.wall_ms <= end);
+    let within = points
+        .iter()
+        .rposition(|point| point.wall_ms <= end)
+        .map_or(0, |last| last + 1);
+    points.truncate(within);
     if let Some((wall_ms, counters)) = live {
         points.push(Point { wall_ms, counters });
     } else if !points.iter().any(|point| point.wall_ms == end) {
@@ -1658,6 +1665,47 @@ mod tests {
     }
 
     #[test]
+    fn clock_set_back_keeps_earlier_play() {
+        // Played 20:00 to 20:30, the clock set an hour back in a pause, then
+        // played from 19:32 to 19:50 on it.
+        let events = [
+            event(1, "started", &at(20, 0, 0), &serde_json::json!({})),
+            event(
+                2,
+                "heartbeat",
+                &at(20, 30, 0),
+                &counters(30 * MINUTE, 30 * MINUTE, 0),
+            ),
+            event(
+                3,
+                "tracking_gap",
+                &at(19, 32, 0),
+                &serde_json::json!({ "wall_gap_ms": 2 * MINUTE }),
+            ),
+            event(
+                4,
+                "ended",
+                &at(19, 50, 0),
+                &counters(48 * MINUTE, 48 * MINUTE, 0),
+            ),
+        ];
+        let totals = [48 * MINUTE, 48 * MINUTE, 0];
+        let session = session(&at(20, 0, 0), Some(&at(19, 50, 0)), totals);
+        let spans = spans_of(&session, &events, None, &[]);
+        let placed: Vec<(i64, i64, i64)> = spans
+            .iter()
+            .map(|span| (span.start_ms, span.end_ms, span.runtime_ms))
+            .collect();
+        assert_eq!(
+            placed,
+            [
+                (ms(&at(20, 0, 0)), ms(&at(20, 30, 0)), 30 * MINUTE),
+                (ms(&at(19, 32, 0)), ms(&at(19, 50, 0)), 18 * MINUTE),
+            ]
+        );
+    }
+
+    #[test]
     fn a_corrected_session_ends_where_the_correction_says() {
         // Ran 18:00 to 20:00, corrected to end at 19:00 with an hour.
         let events = [
@@ -1905,6 +1953,20 @@ mod tests {
         assert_eq!(stored_spans(&db), 90_000);
         // Current now, so the next start does nothing.
         assert_eq!(ensure_current(&db).unwrap(), 0);
+    }
+
+    #[test]
+    fn slices_of_version_3_build_again() {
+        use crate::db::repo::settings;
+        use crate::playtime::testing::{database, game, played};
+
+        let db = database();
+        let one = game(&db, "One");
+        played(&db, &one, "2026-10-01T18:00:00Z", 30);
+        ensure_current(&db).unwrap();
+        // Version 3 dropped play from before a clock set back.
+        settings::set_setting(&db, PLAY_SLICES_VERSION_SETTING, "3").unwrap();
+        assert_eq!(ensure_current(&db).unwrap(), 1);
     }
 
     #[test]
