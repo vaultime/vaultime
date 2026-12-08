@@ -539,6 +539,13 @@ fn upload(
         let api = Api::new(cloud)?;
         let keys = Keys::of(cloud)?;
         let writers = move_to_tags(db, online, listed)?;
+        // A PC another install backs up as learns it before the export.
+        let tag = Tags::of(&online.key).tag(&ledger::this_device()?);
+        let writer = writers.iter().find(|writer| writer.ledger_device_id == tag);
+        let (step, _) = db.with_conn(|conn| step_of(conn, online, (writer, &tag)))?;
+        if step == Step::Moved {
+            return Err(VaultimeError::WriterMoved(MOVED.into()));
+        }
         // Reads, merges and restores wait only for the work on this PC,
         // never for the server.
         let prepared = {
@@ -719,28 +726,8 @@ fn move_ledger(
     checksum: &str,
 ) -> Result<(LedgerMove, bool)> {
     let conn = open_backup_db(backup_dir)?;
-    let current = ledger::key_id()?;
-    let taken_over = ledger::taken_over_keys(&conn)?;
-    let own = OwnKeys {
-        current: &current,
-        taken_over: &taken_over,
-    };
     let account = &online.account_id;
-    // An earlier key of this PC, which a restore replaced, hands over to the
-    // current one, from the newest entry the server holds.
-    let handover = match writer {
-        Some(writer) => {
-            let message = writer::handover_message(account, tag, writer.head(), &current);
-            ledger::sign_as(&writer.key, message.as_bytes())?
-        }
-        None => None,
-    };
-    let step = writer::step(
-        writer,
-        &own,
-        |key, (sequence, hash)| ledger::holds(&conn, key, sequence, hash),
-        |_| handover.is_some(),
-    )?;
+    let (step, handover) = step_of(&conn, online, (writer, tag))?;
     let base: (i64, String) = match (step, writer) {
         (Step::Continue | Step::HandOver, Some(writer)) => {
             (writer.head_sequence, writer.head_hash.clone())
@@ -762,6 +749,39 @@ fn move_ledger(
         handover_signature: handover.filter(|_| step == Step::HandOver),
     };
     Ok((ledger, registers))
+}
+
+/// How this PC's next backup continues from `writer`, the server's writer
+/// of the PC `tag` names, by the ledger in `conn`, and the handover an
+/// earlier key of this PC signs for it.
+fn step_of(
+    conn: &Connection,
+    online: &Online,
+    (writer, tag): (Option<&Writer>, &str),
+) -> Result<(Step, Option<String>)> {
+    let current = ledger::key_id()?;
+    let taken_over = ledger::taken_over_keys(conn)?;
+    let own = OwnKeys {
+        current: &current,
+        taken_over: &taken_over,
+    };
+    // An earlier key of this PC, which a restore replaced, hands over to the
+    // current one, from the newest entry the server holds.
+    let handover = match writer {
+        Some(writer) => {
+            let message =
+                writer::handover_message(&online.account_id, tag, writer.head(), &current);
+            ledger::sign_as(&writer.key, message.as_bytes())?
+        }
+        None => None,
+    };
+    let step = writer::step(
+        writer,
+        &own,
+        |key, (sequence, hash)| ledger::holds(conn, key, sequence, hash),
+        |_| handover.is_some(),
+    )?;
+    Ok((step, handover))
 }
 
 /// A device of the account as the server lists it.
@@ -1972,6 +1992,48 @@ mod tests {
         let registered = sent(&requests, "POST /v2/writers ").json();
         assert_eq!(registered["writer_key"], json!(ledger::key_id().unwrap()));
         assert_eq!(registered["other_keys"], json!([first]));
+        ledger::act_as(None);
+    }
+
+    #[test]
+    fn moved_pc_stops_before_export() {
+        use crate::cloud::fake::serve;
+        use crate::cloud::keys::AccountKey;
+        use std::sync::{Arc, mpsc};
+        use std::time::Duration;
+
+        let (_root, context, db, assets) = pc("moved-early");
+        let db = Arc::new(db);
+        ledger::act_as(Some(&ledger::test_pc("moved")));
+        db.with_transaction(|conn| ledger::begin_if_empty(conn, "first_start"))
+            .unwrap();
+        let key = AccountKey::new().unwrap();
+        // Another install writes as this PC, from an entry this one lacks.
+        let writers = json!([{
+            "ledger_device_id": Tags::of(&key).tag("moved"),
+            "writer_key": "ab".repeat(32),
+            "head_sequence": 5,
+            "head_hash": "cd".repeat(32),
+        }]);
+        let mut answers = account_lists("[]");
+        answers[1].1 = writers.to_string();
+        let (address, served) = serve(answers);
+        let online = crate::cloud::fake::signed_in(&address, "account-1", &key);
+
+        // The export would wait for the ledger lock, which a merge holds.
+        let merging = super::super::ledger_moves(&db);
+        let (done, refused) = mpsc::channel();
+        let (pc, uploading) = (ledger::acting_as(), Arc::clone(&db));
+        std::thread::spawn(move || {
+            ledger::act_as(Some(&pc));
+            let cloud = Cloud(&online);
+            let result = upload_remote_backup(&uploading, &assets, &context, &cloud, None);
+            done.send(result.map(drop)).unwrap();
+        });
+        let refused = refused.recv_timeout(Duration::from_secs(30));
+        drop(merging);
+        assert_eq!(refused.unwrap().unwrap_err().kind(), "writer_moved");
+        assert_eq!(served.join().unwrap().len(), 4);
         ledger::act_as(None);
     }
 
