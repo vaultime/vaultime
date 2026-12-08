@@ -532,6 +532,33 @@ fn held_play_written_continued_ended() {
 }
 
 #[test]
+fn a_phone_restoring_its_own_backup_keeps_held_play_open_for_its_next_read() {
+    let phone = crate::backup::testing::Pc::phone(PHONE);
+    phone.pick(GAME);
+    let history = [resumed(at(0), GAME), paused(at(30), GAME)];
+    let read_now = |minutes| {
+        phone.act();
+        let start = read_start(&phone.db, None, at(minutes)).unwrap();
+        read(&phone.db, PHONE, start, None, &history, at(minutes)).unwrap()
+    };
+    assert_eq!(read_now(35).sessions, 1);
+    let backup = phone.back_up();
+    crate::backup::import_local_backup(&phone.db, &phone.assets, &phone.context, &backup, false)
+        .unwrap();
+    let [held] = all_sessions(&phone.db).try_into().unwrap();
+    assert_eq!(held.ended_at_wall, None, "never closed as Recovered");
+    assert_eq!(phone.status(&held.id), integrity::STATUS_LOCAL);
+
+    // The restore dropped the place, so the next read starts over and ends
+    // the session it holds.
+    assert_eq!(read_now(50).sessions, 1);
+    let [ended] = all_sessions(&phone.db).try_into().unwrap();
+    assert_eq!(ended.id, held.id);
+    assert_eq!(ended.ended_at_wall.as_deref(), Some(wall(30).as_str()));
+    assert_eq!(phone.status(&ended.id), integrity::STATUS_LOCAL);
+}
+
+#[test]
 fn held_play_without_history_ends() {
     let (db, ids) = phone_with(&[GAME]);
     assert_eq!(read_at(&db, &[resumed(at(0), GAME)], 20).sessions, 1);
