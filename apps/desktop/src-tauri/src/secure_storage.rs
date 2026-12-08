@@ -1,7 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The cloud sign-in and keys, kept in the system's credential store.
+//! The cloud sign-in and keys, kept in the system's credential store. Work
+//! in the background calls it only `quietly`, which never lets the store ask
+//! the player to unlock it, and finds what this run read or wrote while the
+//! store stays locked.
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use argon2::Argon2;
 use base64::Engine;
@@ -32,60 +39,197 @@ const PAIRING_KEY_ACCOUNT: &str = "pairing-key";
 /// Written and deleted again to see that the store takes writes.
 const WRITE_CHECK_ACCOUNT: &str = "write-check";
 
+/// What a call says that the store would have answered only by asking.
+const LOCKED: &str = concat!(
+    "the credential store of this ",
+    device!(),
+    " is locked, and Vaultime asks to unlock it only while you use it."
+);
+
 #[cfg(not(test))]
 use keyring_store as store;
 #[cfg(test)]
 use memory_store as store;
 
+thread_local! {
+    /// Whether calls of this thread keep the store from asking the player.
+    static QUIET: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `work` with every call of this thread on the store kept from asking
+/// the player to unlock it, as work in the background does. A read the
+/// store could answer only by asking finds what this run read or wrote
+/// last, else fails as locked, and such a write fails as locked.
+pub fn quietly<T>(work: impl FnOnce() -> T) -> T {
+    struct Back(bool);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            QUIET.set(self.0);
+        }
+    }
+    let _back = Back(QUIET.replace(true));
+    work()
+}
+
+/// Whether calls of this thread keep the store from asking.
+pub fn is_quiet() -> bool {
+    QUIET.get()
+}
+
+/// What this run read from the store or wrote to it last, by entry, with
+/// the turn of that call, so a slower call never takes a newer one's place.
+type Held = BTreeMap<String, (u64, Option<String>)>;
+
+/// Hands out the turns of the calls on the store.
+static TURNS: AtomicU64 = AtomicU64::new(1);
+
+fn next_turn() -> u64 {
+    TURNS.fetch_add(1, Ordering::Relaxed)
+}
+
+#[cfg(not(test))]
+static HELD: std::sync::Mutex<Held> = std::sync::Mutex::new(BTreeMap::new());
+
+#[cfg(test)]
+thread_local! {
+    /// The entries a test thread holds, as each keeps a store of its own.
+    static HELD: std::cell::RefCell<Held> = const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+/// Runs `call` on the held entries. The store is called outside, so a read
+/// that never asks never waits on one that asks the player.
+fn holding<T>(call: impl FnOnce(&mut Held) -> T) -> T {
+    #[cfg(not(test))]
+    return call(
+        &mut HELD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    #[cfg(test)]
+    HELD.with_borrow_mut(call)
+}
+
+/// Lets go of what the test thread held, as a new run of the app would.
+#[cfg(test)]
+pub fn forget_held() {
+    HELD.with_borrow_mut(BTreeMap::clear);
+}
+
+/// The error of a call the store would have answered only by asking.
+pub fn locked() -> VaultimeError {
+    VaultimeError::Locked(LOCKED.into())
+}
+
+/// Whether the store answers for the sign-in without asking, so it would
+/// take a renewed one too.
+pub fn account_session_open() -> Result<bool> {
+    Ok(store::get_quietly(ACCOUNT_SESSION_ACCOUNT)? != Quiet::Locked)
+}
+
+/// Holds `value` for `account` as the call of `turn` found it, unless a
+/// newer call left its answer.
+fn hold(account: &str, turn: u64, value: Option<String>) {
+    holding(|held| {
+        if held.get(account).is_none_or(|(noted, _)| *noted < turn) {
+            held.insert(account.to_owned(), (turn, value));
+        }
+    });
+}
+
+fn read(account: &str) -> Result<Option<String>> {
+    // A read counts from its start, as a write that ended meanwhile may be
+    // in its answer or not.
+    let turn = next_turn();
+    let value = if is_quiet() {
+        match store::get_quietly(account)? {
+            Quiet::Found(value) => Some(value),
+            Quiet::Missing => None,
+            Quiet::Locked => {
+                return holding(|held| held.get(account).map(|(_, value)| value.clone()))
+                    .ok_or_else(locked);
+            }
+        }
+    } else {
+        store::get(account)?
+    };
+    hold(account, turn, value.clone());
+    Ok(value)
+}
+
+fn write(account: &str, value: &str) -> Result<()> {
+    if is_quiet() {
+        if !store::set_quietly(account, value)? {
+            return Err(locked());
+        }
+    } else {
+        store::set(account, value)?;
+    }
+    // A write counts from its end, as every read that starts after sees it.
+    hold(account, next_turn(), Some(value.to_owned()));
+    Ok(())
+}
+
+fn remove(account: &str) -> Result<()> {
+    if is_quiet() {
+        if !store::delete_quietly(account)? {
+            return Err(locked());
+        }
+    } else {
+        store::delete(account)?;
+    }
+    hold(account, next_turn(), None);
+    Ok(())
+}
+
 pub fn store_cloud_session(session_json: &str) -> Result<()> {
-    store::set(CLOUD_SESSION_ACCOUNT, session_json)
+    write(CLOUD_SESSION_ACCOUNT, session_json)
 }
 
 pub fn load_cloud_session() -> Result<Option<String>> {
-    store::get(CLOUD_SESSION_ACCOUNT)
+    read(CLOUD_SESSION_ACCOUNT)
 }
 
 pub fn clear_cloud_session() -> Result<()> {
-    store::delete(CLOUD_SESSION_ACCOUNT)
+    remove(CLOUD_SESSION_ACCOUNT)
 }
 
 pub fn store_account_session(json: &str) -> Result<()> {
-    store::set(ACCOUNT_SESSION_ACCOUNT, json)
+    write(ACCOUNT_SESSION_ACCOUNT, json)
 }
 
 pub fn load_account_session() -> Result<Option<String>> {
-    store::get(ACCOUNT_SESSION_ACCOUNT)
+    read(ACCOUNT_SESSION_ACCOUNT)
 }
 
 pub fn clear_account_session() -> Result<()> {
-    store::delete(ACCOUNT_SESSION_ACCOUNT)
+    remove(ACCOUNT_SESSION_ACCOUNT)
 }
 
 pub fn store_account_key(account_id: &str, stored: &str) -> Result<()> {
-    store::set(&format!("{ACCOUNT_KEY_ACCOUNT_PREFIX}{account_id}"), stored)
+    write(&format!("{ACCOUNT_KEY_ACCOUNT_PREFIX}{account_id}"), stored)
 }
 
 pub fn load_account_key(account_id: &str) -> Result<Option<String>> {
-    store::get(&format!("{ACCOUNT_KEY_ACCOUNT_PREFIX}{account_id}"))
+    read(&format!("{ACCOUNT_KEY_ACCOUNT_PREFIX}{account_id}"))
 }
 
 pub fn store_server_certificate(address: &str, fingerprint: &str) -> Result<()> {
-    store::set(
+    write(
         &format!("{SERVER_CERTIFICATE_ACCOUNT_PREFIX}{address}"),
         fingerprint,
     )
 }
 
 pub fn load_server_certificate(address: &str) -> Result<Option<String>> {
-    store::get(&format!("{SERVER_CERTIFICATE_ACCOUNT_PREFIX}{address}"))
+    read(&format!("{SERVER_CERTIFICATE_ACCOUNT_PREFIX}{address}"))
 }
 
 pub fn store_pairing_key(stored: &str) -> Result<()> {
-    store::set(PAIRING_KEY_ACCOUNT, stored)
+    write(PAIRING_KEY_ACCOUNT, stored)
 }
 
 pub fn load_pairing_key() -> Result<Option<String>> {
-    store::get(PAIRING_KEY_ACCOUNT)
+    read(PAIRING_KEY_ACCOUNT)
 }
 
 /// What a read of a secret that never asks the player found.
@@ -104,14 +248,14 @@ pub fn load_pairing_key_quietly() -> Result<Quiet> {
 }
 
 pub fn clear_account_key(account_id: &str) -> Result<()> {
-    store::delete(&format!("{ACCOUNT_KEY_ACCOUNT_PREFIX}{account_id}"))
+    remove(&format!("{ACCOUNT_KEY_ACCOUNT_PREFIX}{account_id}"))
 }
 
 /// Fails while the store takes no writes. A locked Secret Service answers a
 /// read of a missing entry without asking to be unlocked, while a write asks.
 pub fn check_writes() -> Result<()> {
-    store::set(WRITE_CHECK_ACCOUNT, "1")?;
-    store::delete(WRITE_CHECK_ACCOUNT)
+    write(WRITE_CHECK_ACCOUNT, "1")?;
+    remove(WRITE_CHECK_ACCOUNT)
 }
 
 /// Stores the key a passphrase gives. With `expected_key_check`, the key check
@@ -130,8 +274,7 @@ pub fn store_cloud_backup_key(
         ));
     }
     let encoded = STANDARD.encode(key);
-    store::set(&backup_key_account(account_id), &encoded)?;
-    Ok(())
+    write(&backup_key_account(account_id), &encoded)
 }
 
 /// The account's backup key, None while no passphrase is set on this PC.
@@ -151,8 +294,7 @@ pub fn find_cloud_backup_key(account_id: &str) -> Result<Option<[u8; BACKUP_KEY_
 }
 
 pub fn clear_cloud_backup_key(account_id: &str) -> Result<()> {
-    store::delete(&backup_key_account(account_id))?;
-    Ok(())
+    remove(&backup_key_account(account_id))
 }
 
 fn derive_cloud_backup_key(account_id: &str, passphrase: &str) -> Result<[u8; BACKUP_KEY_BYTES]> {
@@ -169,7 +311,7 @@ fn backup_key_account(account_id: &str) -> String {
 }
 
 fn load_cloud_backup_key_encoded(account_id: &str) -> Result<Option<String>> {
-    store::get(&backup_key_account(account_id))
+    read(&backup_key_account(account_id))
 }
 
 /// The system's credential store: the Windows Credential Manager, the
@@ -230,31 +372,29 @@ mod keyring_store {
         }
     }
 
-    /// Windows' and Android's stores never ask for a read.
+    /// Windows' and Android's stores never ask.
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub(super) fn get_quietly(account: &str) -> Result<super::Quiet> {
         Ok(get(account)?.map_or(super::Quiet::Missing, super::Quiet::Found))
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    pub(super) fn set_quietly(account: &str, value: &str) -> Result<bool> {
+        set(account, value).map(|()| true)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    pub(super) fn delete_quietly(account: &str) -> Result<bool> {
+        delete(account).map(|()| true)
     }
 
     /// The Secret Service unlocks an item it reads, which asks the player,
     /// so only an item it holds unlocked is read.
     #[cfg(target_os = "linux")]
     pub(super) fn get_quietly(account: &str) -> Result<super::Quiet> {
-        use secret_service::EncryptionType;
-        use secret_service::blocking::SecretService;
-        let failed = |error: secret_service::Error| {
-            VaultimeError::Cloud(format!("secure storage error: {error}"))
-        };
-        let secrets = SecretService::connect(EncryptionType::Dh).map_err(failed)?;
-        let found = secrets
-            .search_items(std::collections::HashMap::from([
-                ("service", SERVICE),
-                ("username", account),
-            ]))
-            .map_err(failed)?;
-        match (found.unlocked.as_slice(), found.locked.is_empty()) {
-            ([item], _) => {
-                let secret = item.get_secret().map_err(failed)?;
+        secrets::with_item(account, |item| match item {
+            secrets::Item::Unlocked(item) => {
+                let secret = item.get_secret().map_err(secrets::failed)?;
                 String::from_utf8(secret)
                     .map(super::Quiet::Found)
                     .map_err(|_| {
@@ -263,11 +403,74 @@ mod keyring_store {
                         )
                     })
             }
-            ([], true) => Ok(super::Quiet::Missing),
-            ([], false) => Ok(super::Quiet::Locked),
-            _ => Err(VaultimeError::Cloud(
-                "secure storage error: more than one entry of that name".into(),
-            )),
+            secrets::Item::Missing => Ok(super::Quiet::Missing),
+            secrets::Item::Locked => Ok(super::Quiet::Locked),
+        })
+    }
+
+    /// Only an item the Secret Service holds unlocked takes a new secret
+    /// without asking. A new item waits for the player, as only they sign in.
+    #[cfg(target_os = "linux")]
+    pub(super) fn set_quietly(account: &str, value: &str) -> Result<bool> {
+        secrets::with_item(account, |item| match item {
+            secrets::Item::Unlocked(item) => item
+                .set_secret(value.as_bytes(), secrets::CONTENT_TYPE)
+                .map(|()| true)
+                .map_err(secrets::failed),
+            secrets::Item::Missing | secrets::Item::Locked => Ok(false),
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn delete_quietly(account: &str) -> Result<bool> {
+        secrets::with_item(account, |item| match item {
+            secrets::Item::Unlocked(item) => item.delete().map(|()| true).map_err(secrets::failed),
+            secrets::Item::Missing => Ok(true),
+            secrets::Item::Locked => Ok(false),
+        })
+    }
+
+    /// The Secret Service as the keyring's store keeps its items, called
+    /// without unlocking anything.
+    #[cfg(target_os = "linux")]
+    mod secrets {
+        use secret_service::EncryptionType;
+        use secret_service::blocking::SecretService;
+
+        use crate::error::{Result, VaultimeError};
+
+        /// What the keyring's store marks its secrets as.
+        pub const CONTENT_TYPE: &str = "application/octet-stream";
+
+        /// The one item of an entry, found without unlocking it.
+        pub enum Item<'a> {
+            Unlocked(&'a secret_service::blocking::Item<'a>),
+            Locked,
+            Missing,
+        }
+
+        pub fn failed(error: secret_service::Error) -> VaultimeError {
+            VaultimeError::Cloud(format!("secure storage error: {error}"))
+        }
+
+        /// Runs `call` on the item of `account`. One locked among more
+        /// counts as locked, as the keyring's store would unlock it.
+        pub fn with_item<T>(account: &str, call: impl FnOnce(Item) -> Result<T>) -> Result<T> {
+            let secrets = SecretService::connect(EncryptionType::Dh).map_err(failed)?;
+            let found = secrets
+                .search_items(std::collections::HashMap::from([
+                    ("service", super::SERVICE),
+                    ("username", account),
+                ]))
+                .map_err(failed)?;
+            match (found.unlocked.as_slice(), found.locked.is_empty()) {
+                ([item], true) => call(Item::Unlocked(item)),
+                ([], true) => call(Item::Missing),
+                ([] | [_], false) => call(Item::Locked),
+                _ => Err(VaultimeError::Cloud(
+                    "secure storage error: more than one entry of that name".into(),
+                )),
+            }
         }
     }
 
@@ -275,24 +478,54 @@ mod keyring_store {
     /// changed since it wrote the entry, so prompts are off for the read.
     #[cfg(target_os = "macos")]
     pub(super) fn get_quietly(account: &str) -> Result<super::Quiet> {
-        use security_framework::os::macos::keychain::SecKeychain;
-        /// The keychain's answer to a read that would have to ask.
-        const INTERACTION_NOT_ALLOWED: i32 = -25_308;
         let _calling = calling();
-        let _quiet = SecKeychain::disable_user_interaction()
-            .map_err(|error| VaultimeError::Cloud(format!("secure storage error: {error}")))?;
+        let _quiet = keychain_quiet()?;
         match entry(account)?.get_password() {
             Ok(value) => Ok(super::Quiet::Found(value)),
             Err(Error::NoEntry) => Ok(super::Quiet::Missing),
-            Err(Error::PlatformFailure(inner))
-                if inner
-                    .downcast_ref::<security_framework::base::Error>()
-                    .is_some_and(|error| error.code() == INTERACTION_NOT_ALLOWED) =>
-            {
-                Ok(super::Quiet::Locked)
-            }
+            Err(error) if would_ask(&error) => Ok(super::Quiet::Locked),
             Err(error) => Err(failed(error)),
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn set_quietly(account: &str, value: &str) -> Result<bool> {
+        let _calling = calling();
+        let _quiet = keychain_quiet()?;
+        match entry(account)?.set_password(value) {
+            Ok(()) => Ok(true),
+            Err(error) if would_ask(&error) => Ok(false),
+            Err(error) => Err(failed(error)),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn delete_quietly(account: &str) -> Result<bool> {
+        let _calling = calling();
+        let _quiet = keychain_quiet()?;
+        match entry(account)?.delete_credential() {
+            Ok(()) | Err(Error::NoEntry) => Ok(true),
+            Err(error) if would_ask(&error) => Ok(false),
+            Err(error) => Err(failed(error)),
+        }
+    }
+
+    /// Keeps the keychain from asking until it is dropped.
+    #[cfg(target_os = "macos")]
+    fn keychain_quiet()
+    -> Result<security_framework::os::macos::keychain::KeychainUserInteractionLock> {
+        security_framework::os::macos::keychain::SecKeychain::disable_user_interaction()
+            .map_err(|error| VaultimeError::Cloud(format!("secure storage error: {error}")))
+    }
+
+    /// Whether the keychain refused a call as it would have had to ask.
+    #[cfg(target_os = "macos")]
+    fn would_ask(error: &Error) -> bool {
+        /// The keychain's answer to a call that would have to ask.
+        const INTERACTION_NOT_ALLOWED: i32 = -25_308;
+        matches!(error, Error::PlatformFailure(inner) if inner
+            .downcast_ref::<security_framework::base::Error>()
+            .is_some_and(|error| error.code() == INTERACTION_NOT_ALLOWED))
     }
 
     fn entry(account: &str) -> Result<Entry> {
@@ -380,6 +613,20 @@ mod memory_store {
         Ok(get(account)?.map_or(super::Quiet::Missing, super::Quiet::Found))
     }
 
+    pub(super) fn set_quietly(account: &str, value: &str) -> Result<bool> {
+        if LOCKED.get() {
+            return Ok(false);
+        }
+        set(account, value).map(|()| true)
+    }
+
+    pub(super) fn delete_quietly(account: &str) -> Result<bool> {
+        if LOCKED.get() {
+            return Ok(false);
+        }
+        delete(account).map(|()| true)
+    }
+
     pub(super) fn set(account: &str, value: &str) -> Result<()> {
         answers(false)?;
         with(|secrets| secrets.insert(account.into(), value.into()));
@@ -411,14 +658,56 @@ mod tests {
             keyring_store::get(account).unwrap().as_deref(),
             Some("secret-value")
         );
-        // An unlocked store answers a read that never asks the same.
+        // An unlocked store answers calls that never ask the same.
         assert_eq!(
             keyring_store::get_quietly(account).unwrap(),
             Quiet::Found("secret-value".into())
         );
+        assert!(keyring_store::set_quietly(account, "renewed").unwrap());
+        assert_eq!(
+            keyring_store::get(account).unwrap().as_deref(),
+            Some("renewed")
+        );
+        assert!(keyring_store::delete_quietly(account).unwrap());
+        assert_eq!(keyring_store::get(account).unwrap(), None);
+        keyring_store::set(account, "secret-value").unwrap();
         keyring_store::delete(account).unwrap();
         assert_eq!(keyring_store::get(account).unwrap(), None);
         keyring_store::delete(account).unwrap();
+    }
+
+    #[test]
+    fn background_never_asks() {
+        store_account_session("{}").unwrap();
+        // A new run, whose store stays locked to calls that never ask.
+        forget_held();
+        lock_quietly(true);
+        assert_eq!(quietly(load_account_session).unwrap_err().kind(), "locked");
+        assert!(quietly(is_quiet) && !is_quiet());
+        // Read once as the player asked, it is held for the run.
+        assert_eq!(load_account_session().unwrap().as_deref(), Some("{}"));
+        assert_eq!(
+            quietly(load_account_session).unwrap().as_deref(),
+            Some("{}")
+        );
+        // A write waits for the player, and what is held stays as it was.
+        assert_eq!(
+            quietly(|| store_account_session("[]")).unwrap_err().kind(),
+            "locked"
+        );
+        assert_eq!(quietly(clear_account_session).unwrap_err().kind(), "locked");
+        assert_eq!(
+            quietly(load_account_session).unwrap().as_deref(),
+            Some("{}")
+        );
+        assert!(!account_session_open().unwrap());
+        // What the player writes is held too.
+        clear_account_session().unwrap();
+        assert_eq!(quietly(load_account_session).unwrap(), None);
+        lock_quietly(false);
+        assert!(account_session_open().unwrap());
+        quietly(|| store_account_session("[]")).unwrap();
+        assert_eq!(load_account_session().unwrap().as_deref(), Some("[]"));
     }
 
     #[cfg(debug_assertions)]

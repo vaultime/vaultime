@@ -63,6 +63,9 @@ pub enum VaultimeError {
     NotFound(String),
     /// Another program holds the database for longer than a connection waits.
     Busy(String),
+    /// The credential store would have asked the player to unlock it, which
+    /// work in the background never lets it do.
+    Locked(String),
     /// Input the core refuses, with a message for the user.
     Invalid(String),
     /// A backup refused for what it holds, which trying the same one again
@@ -95,6 +98,7 @@ impl fmt::Display for VaultimeError {
             }
             Self::NotFound(msg) => write!(f, "not found: {msg}"),
             Self::Busy(msg) => write!(f, "busy: {msg}"),
+            Self::Locked(msg) => write!(f, "locked: {msg}"),
             Self::Invalid(msg) | Self::Refused(msg) => write!(f, "{msg}"),
         }
     }
@@ -119,6 +123,7 @@ impl VaultimeError {
             Self::UntrustedCertificate { .. } => "untrusted_certificate",
             Self::NotFound(_) => "not_found",
             Self::Busy(_) => "busy",
+            Self::Locked(_) => "locked",
             Self::Invalid(_) | Self::Refused(_) => "invalid",
         }
     }
@@ -146,6 +151,7 @@ impl VaultimeError {
             | Self::WriterMoved(message)
             | Self::NotFound(message)
             | Self::Busy(message)
+            | Self::Locked(message)
             | Self::Invalid(message)
             | Self::Refused(message) => message,
         };

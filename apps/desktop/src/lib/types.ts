@@ -160,6 +160,7 @@ export type CoreErrorKind =
   | "untrusted_certificate"
   | "not_found"
   | "busy"
+  | "locked"
   | "invalid";
 
 /** How a failed command of the core reaches the page. */
