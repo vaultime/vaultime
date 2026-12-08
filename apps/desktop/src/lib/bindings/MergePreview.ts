@@ -46,6 +46,13 @@ known_through_others?: boolean,
  */
 vouches_keys?: boolean, 
 /**
+ * Set when merging makes this PC trust keys of the backup's PC it does
+ * not trust yet, as on a first merge, which a merge the player starts
+ * records even with nothing new, so its newer backups come in by
+ * themselves.
+ */
+records_trust?: boolean, 
+/**
  * Sessions here that came in unvouched before and pass their check
  * now, so this PC vouches for them.
  */

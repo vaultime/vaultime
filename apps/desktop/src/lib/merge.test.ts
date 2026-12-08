@@ -36,13 +36,20 @@ describe("merge text", () => {
     expect(mergeHeadline({ ...preview, new_sessions: 0 })).toMatch(/^Nothing new to merge from Laptop's backup/);
   });
 
-  it("says a first merge that brings nothing leaves the PC unmerged", () => {
-    const nothingYet = { ...preview, new_sessions: 0, running_there: 1, first_merge: true };
+  it("notes trust after an empty first merge", () => {
+    const nothingYet = { ...preview, new_sessions: 0, running_there: 1, first_merge: true, records_trust: true };
+    expect(mergeChangesSomething(nothingYet)).toBe(true);
     expect(mergeHeadline(nothingYet)).toMatch(
-      /^Nothing to merge from Laptop's backup of .+ yet, so Laptop stays unmerged\. Merge a later backup/,
+      /^Nothing to merge from Laptop's backup of .+ yet, but merging it lets this .+ trust Laptop, so its newer backups come in by themselves\.$/,
     );
-    const notes = mergeNotes(nothingYet);
-    expect(notes).toEqual(["1 session still ran there and comes with the next merge."]);
+    expect(mergeNotes(nothingYet)).toEqual([
+      expect.stringMatching(/^Vaultime has not seen Laptop before/),
+      "1 session still ran there and comes with the next merge.",
+    ]);
+    // With no key to trust, it notes nothing.
+    const noKey = { ...nothingYet, records_trust: undefined, unknown_keys: true };
+    expect(mergeChangesSomething(noKey)).toBe(false);
+    expect(mergeHeadline(noKey)).toMatch(/yet, so Laptop stays unmerged\. Merge a later backup/);
   });
 
   it("counts sessions here that pass their check now", () => {
@@ -147,7 +154,7 @@ describe("merge text", () => {
       safety_backup_path: null,
       trusted_new_keys: true,
     };
-    expect(mergeDone(summary)).toBe("This PC trusts Laptop's new key now.");
+    expect(mergeDone(summary)).toBe("This PC trusts Laptop now, so its newer backups come in by themselves.");
   });
 
   it("says what a merge did", () => {

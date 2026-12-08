@@ -284,6 +284,13 @@ pub struct MergePreview {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub vouches_keys: Option<bool>,
+    /// Set when merging makes this PC trust keys of the backup's PC it does
+    /// not trust yet, as on a first merge, which a merge the player starts
+    /// records even with nothing new, so its newer backups come in by
+    /// themselves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub records_trust: Option<bool>,
     /// Sessions here that came in unvouched before and pass their check
     /// now, so this PC vouches for them.
     pub vouched_now: usize,
@@ -692,24 +699,25 @@ fn apply_planned<'db>(
     // The staged copy is attached for copying, so its own connection closes.
     if plan.sessions.is_empty() {
         staged.close();
-        // Keys the player vouched for count with nothing to take in, so the
-        // PC's next backups come in by themselves.
-        let vouched = plan.trust.vouches_new_keys();
+        // Keys the player vouched for, or took at their word by starting the
+        // merge, count with nothing to take in, so the PC's next backups come
+        // in by themselves.
+        let trusts = plan.trust.vouches_new_keys() || (by_player && plan.trust.adds_keys());
         copy_from(db, &staged.db_path, |conn| {
             copy_annotations(conn)?;
-            if vouched {
+            if trusts {
                 plan.trust.record(conn, false)?;
             }
-            // A first merge that brings no session otherwise notes no trust
+            // An automatic first merge that brings no session notes no trust
             // and no backup, so the PC stays unmerged and its next backup
             // waits for the player instead of coming in by itself with keys
-            // nobody looked at. The dialog says so.
-            if vouched || !plan.trust.first_merge() {
+            // nobody looked at.
+            if trusts || !plan.trust.first_merge() {
                 merged::remember(conn, plan, &via, &staged.manifest)?;
             }
             Ok(())
         })?;
-        if vouched {
+        if trusts {
             summary.trusted_new_keys = Some(true);
         }
         return Ok(summary);

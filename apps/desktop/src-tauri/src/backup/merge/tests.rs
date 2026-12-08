@@ -1378,14 +1378,58 @@ fn unreadable_note_stops_merge() {
 }
 
 #[test]
-fn a_first_merge_that_brings_no_session_leaves_the_pc_unmerged() {
+fn empty_first_merge_records_trust() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    let backup = laptop.back_up();
+    assert_eq!(desktop.preview(&backup).unwrap().records_trust, Some(true));
+    let summary = desktop.merge(&backup, &[]);
+    assert_eq!(
+        (summary.sessions_added, summary.trusted_new_keys),
+        (0, Some(true))
+    );
+    assert!(merged(&desktop.db).unwrap().contains_key("laptop"));
+    assert_eq!(desktop.preview(&backup).unwrap().records_trust, None);
+
+    // Its next backup comes in by itself.
+    let session = laptop.play(&game, 20);
+    let next = laptop.back_up();
+    desktop.act();
+    let by_itself =
+        apply_by_itself(&desktop.db, &desktop.assets, &desktop.context, &next, None).unwrap();
+    assert_eq!(by_itself.unwrap().sessions_added, 1);
+    assert_eq!(desktop.status(&session), STATUS_LOCAL);
+}
+
+#[test]
+fn empty_automatic_merge_leaves_unmerged() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     laptop.game("Hades", None);
     let backup = laptop.back_up();
-    let summary = desktop.merge(&backup, &[]);
-    assert_eq!(summary.sessions_added, 0);
+    desktop.act();
+    let summary = apply_by_itself(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        (summary.sessions_added, summary.trusted_new_keys),
+        (0, None)
+    );
     assert!(merged(&desktop.db).unwrap().is_empty());
+    assert!(
+        desktop
+            .db
+            .with_conn(ledger::trusted_devices)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]

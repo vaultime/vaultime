@@ -377,6 +377,18 @@ impl Trust {
         self.vouches_new_keys
     }
 
+    /// Whether keys of the backup's PC count that this PC does not trust
+    /// yet, as on a first merge or after a handover, which a merge the
+    /// player starts records even with no session to take in.
+    pub(crate) fn adds_keys(&self) -> bool {
+        let trusted = self.known.get(&self.source);
+        self.source != self.this
+            && self
+                .source_keys
+                .iter()
+                .any(|key| trusted.is_none_or(|trusted| !trusted.contains(key)))
+    }
+
     /// Records the trust in `conn`'s ledger: the backup's PC's keys, and on a
     /// restore, everything this PC trusted before, which the restored ledger
     /// may not hold.
