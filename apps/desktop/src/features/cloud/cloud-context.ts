@@ -73,6 +73,8 @@ export interface CloudSessionContextValue {
   recoveryKey: ShownRecoveryKey | null;
   dismissRecoveryKey: () => void;
   signOut: () => Promise<void>;
+  /** Deletes the account and its backups on the server with the current password, which signs this PC out. */
+  deleteAccount: (password: string) => Promise<void>;
   /** Tells the server this PC's name again, as after a rename. */
   describeDevice: () => Promise<void>;
   /** On a PC, opens a link for a phone to join this account, with the QR code that shows it. */

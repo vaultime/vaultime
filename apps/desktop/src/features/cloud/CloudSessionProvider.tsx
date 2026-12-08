@@ -108,6 +108,7 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
       recoveryKey: state.recoveryKey,
       dismissRecoveryKey: store.dismissRecoveryKey,
       signOut: store.signOut,
+      deleteAccount: store.deleteAccount,
       describeDevice: store.describeDevice,
       openLink: store.openLink,
       linkStatus: store.linkStatus,

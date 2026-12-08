@@ -158,6 +158,11 @@ export function cloudIpc(cmd: string, args: Record<string, unknown>): unknown {
       reachable();
       if (args.password !== MOCK_CLOUD_PASSWORD) refused("invalid", "the current password is wrong.");
       return { key: MOCK_RECOVERY_KEY, unsettled: null };
+    case "cloud_delete_account":
+      reachable();
+      if (args.password !== MOCK_CLOUD_PASSWORD) refused("invalid", "the current password is wrong.");
+      account = null;
+      return null;
     case "cloud_save_recovery_key":
       return String(args.path);
     case "cloud_sign_out":

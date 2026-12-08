@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { HardDriveUpload, KeyRound, Loader2, LogOut, RefreshCw, ShieldCheck } from "lucide-react";
+import { HardDriveUpload, KeyRound, Loader2, LogOut, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { Notice, PageHeader, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { MoveAccountForm, RecoverForm, SignInForm, SignUpForm } from "@/features/cloud/AccountForms";
 import { ChangePasswordDialog } from "@/features/cloud/ChangePasswordDialog";
+import { DeleteAccountDialog } from "@/features/cloud/DeleteAccountDialog";
 import { NewRecoveryKeyDialog } from "@/features/cloud/NewRecoveryKeyDialog";
 import { ServerForm } from "@/features/cloud/ServerForm";
 import { useCloudSession } from "@/features/cloud/cloud-context";
@@ -64,6 +65,7 @@ export function CloudPage() {
   const [remoteBackupBusy, setRemoteBackupBusy] = useState(false);
   const [passwordDialogOpen, setPasswordDialogOpen] = useState(false);
   const [recoveryDialogOpen, setRecoveryDialogOpen] = useState(false);
+  const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
   const [restoreDialogOpen, setRestoreDialogOpen] = useState(false);
   const [remoteBackups, setRemoteBackups] = useState<CloudBackupRecord[]>([]);
   // Whether the server listed the backups, now or last time, so a list that
@@ -513,6 +515,10 @@ export function CloudPage() {
                   <LogOut className="size-3.5" />
                   Sign out
                 </Button>
+                <Button variant="destructive" size="sm" onClick={() => setDeleteAccountOpen(true)} disabled={authBusy}>
+                  <Trash2 className="size-3.5" />
+                  Delete account
+                </Button>
               </div>
             </PageSection>
           </>
@@ -532,6 +538,15 @@ export function CloudPage() {
       </div>
 
       <NewRecoveryKeyDialog open={recoveryDialogOpen} onOpenChange={setRecoveryDialogOpen} />
+
+      <DeleteAccountDialog
+        open={deleteAccountOpen}
+        onOpenChange={setDeleteAccountOpen}
+        onDeleted={() => {
+          setRecovering(false);
+          showDone(`Your account is deleted, and this ${DEVICE} is signed out of cloud backup.`);
+        }}
+      />
 
       <ChangePasswordDialog
         open={passwordDialogOpen}

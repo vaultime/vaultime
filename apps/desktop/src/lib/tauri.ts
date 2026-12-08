@@ -199,6 +199,11 @@ export async function cloudNewRecoveryKey(password: string): Promise<ShownKey> {
   return invoke<ShownKey>("cloud_new_recovery_key", { password });
 }
 
+/** Deletes the account and its backups on the server with the current password, and forgets the sign-in. */
+export async function cloudDeleteAccount(password: string): Promise<void> {
+  return invoke<void>("cloud_delete_account", { password });
+}
+
 export async function cloudSignOut(): Promise<void> {
   return invoke<void>("cloud_sign_out");
 }

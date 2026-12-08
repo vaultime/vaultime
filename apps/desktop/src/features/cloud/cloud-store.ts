@@ -17,6 +17,7 @@ import {
   cloudChangePassword,
   cloudClaimLink,
   cloudCloseLink,
+  cloudDeleteAccount,
   cloudDeleteBackup,
   cloudDescribeDevice,
   cloudDevices,
@@ -502,6 +503,17 @@ export class CloudStore {
 
   readonly signOut = async () => {
     await cloudSignOut();
+    this.signedOut();
+  };
+
+  /** Deletes the account and its backups on the server with the current password, which signs this PC out. */
+  readonly deleteAccount = async (password: string) => {
+    await this.signedIn(() => cloudDeleteAccount(password));
+    this.signedOut();
+  };
+
+  /** Forgets what the pages show of the account this PC left. */
+  private signedOut() {
     this.generation += 1;
     this.set({
       account: null,
@@ -513,7 +525,7 @@ export class CloudStore {
       homeNetwork: null,
       signInEnded: false,
     });
-  };
+  }
 
   /** Tells the server this PC's name again, as after a rename. */
   readonly describeDevice = async () => this.signedIn(cloudDescribeDevice);

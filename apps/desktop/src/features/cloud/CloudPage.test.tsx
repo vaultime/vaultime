@@ -191,6 +191,22 @@ describe("the account on the Cloud page", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Make a new key" })).toBeNull());
   });
 
+  it("deletes the account with the password", async () => {
+    const deleteAccount = vi.fn(async () => {});
+    renderPage(cloudBackup("this-pc"), restored(null), { deleteAccount });
+    fireEvent.click(await screen.findByRole("button", { name: "Delete account" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("every backup on it for good");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete account" }));
+    expect(await screen.findByText("Enter your password.")).toBeTruthy();
+    expect(deleteAccount).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "my password" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete account" }));
+    await waitFor(() => expect(deleteAccount).toHaveBeenCalledWith("my password"));
+    expect(await screen.findByText("Your account is deleted, and this PC is signed out of cloud backup.")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   const oldAccount: OldAccount = { server: "https://vaultime.example.com", username: "player@example.com", has_backup_key: false };
 
   it("moves an account of 0.7 with a new password and its backup passphrase", async () => {

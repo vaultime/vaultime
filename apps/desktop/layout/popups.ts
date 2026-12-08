@@ -197,6 +197,13 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     open: click(/^New recovery key$/),
   },
   {
+    name: "delete the account",
+    path: "/cloud?cloud=1",
+    text: "Cloud",
+    sources: ["features/cloud/DeleteAccountDialog.tsx"],
+    open: click(/^Delete account$/),
+  },
+  {
     name: "the recovery key",
     path: "/cloud?cloud=1&recovery=made",
     text: "Cloud",

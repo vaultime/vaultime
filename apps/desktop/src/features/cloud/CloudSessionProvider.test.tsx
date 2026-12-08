@@ -11,6 +11,7 @@ import {
   cloudAccount,
   cloudBackUpIfDue,
   cloudBackups,
+  cloudDeleteAccount,
   cloudMergeDue,
   cloudMoveOldAccount,
   cloudNewRecoveryKey,
@@ -39,6 +40,7 @@ vi.mock("@/lib/tauri", () => ({
   cloudAccount: vi.fn(),
   cloudBackUpIfDue: vi.fn(async () => null),
   cloudBackups: vi.fn(async () => []),
+  cloudDeleteAccount: vi.fn(async () => {}),
   cloudMergeDue: vi.fn(async () => []),
   cloudMoveOldAccount: vi.fn(),
   cloudNewRecoveryKey: vi.fn(),
@@ -316,6 +318,17 @@ describe("signing in and out", () => {
     expect(cloudSignOut).toHaveBeenCalledOnce();
     expect(seen.current?.account).toBeNull();
     expect(seen.current?.writerMoved).toBeNull();
+  });
+
+  it("forgets a deleted account", async () => {
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitUntil(() => expect(seen.current?.account).toEqual(ACCOUNT));
+    await act(async () => {
+      await seen.current!.deleteAccount("my password");
+    });
+    expect(cloudDeleteAccount).toHaveBeenCalledWith("my password");
+    expect(seen.current?.account).toBeNull();
   });
 });
 
