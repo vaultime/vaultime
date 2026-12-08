@@ -282,9 +282,12 @@ pub(super) fn note_merged(pin: &mut pins::Pin, merged: Option<&AutoMerge>, now: 
     }
 }
 
+/// Why a guest removed while its sync waited for its turn tries again.
+const REMOVED_MEANWHILE: &str = "That device was removed meanwhile.";
+
 /// The turn of the guest with `key`, which lasts through its merge and
 /// its note.
-fn turn_of(key: Key) -> Result<Turn<Key>> {
+pub(super) fn turn_of(key: Key) -> Result<Turn<Key>> {
     SYNCING
         .take(key, queue_wait())
         .ok_or_else(|| VaultimeError::Busy("That device syncs already.".into()))
@@ -338,6 +341,10 @@ fn serve_sync(
             // took in.
             syncing = Some(turn_of(key)?);
             *pin.borrow_mut() = pinned()?;
+            if pin.borrow().removal.is_some() {
+                // Its next try hears it.
+                return Err(VaultimeError::Busy(REMOVED_MEANWHILE.into()));
+            }
             paired::outgoing(
                 &local.db,
                 &local.assets,

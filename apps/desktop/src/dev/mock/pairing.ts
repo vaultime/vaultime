@@ -93,6 +93,16 @@ export function pairingIpc(cmd: string, args: Record<string, unknown>, mergePrev
       devices = devices.map((device) => (device.locked ? { ...device, locked: false, last_error: null } : device));
       return null;
     case "pairing_remove":
+      // A computer hears it at once, a guest on its next sync.
+      if (args.role === "host") {
+        devices = devices.filter((device) => device.device_id !== args.deviceId || device.role !== args.role);
+        return true;
+      }
+      devices = devices.map((device) =>
+        device.device_id === args.deviceId && device.role === args.role ? { ...device, removed: "here" } : device,
+      );
+      return false;
+    case "pairing_forget":
       devices = devices.filter((device) => device.device_id !== args.deviceId || device.role !== args.role);
       return null;
     case "pairing_preview_merge":

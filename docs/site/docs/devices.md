@@ -37,20 +37,20 @@ A phone is a device of its own. Its play shows on your PCs beside theirs, and it
 
 1. On the old PC, make sure its newest play is in a backup: pick **Save a backup** under Settings, Local backups, or let the sync folder or the cloud take one.
 2. On the new PC, install Vaultime and restore that backup before you play: from a local backup under Local backups, from the sync folder with **Restore** on the old PC's row, or from the Cloud page. Keep the switch that says this PC is the old one, set up again. The new install then [continues as that PC](several-pcs.md#setting-a-pc-up-again), with its sessions as its own. A device backs up to the cloud or the sync folder by itself only once it holds something of yours of its own: play it recorded, or a change you made to its library, like a cover, a status, a note, a link or a title. Play merged from other devices is theirs. Links between games, and links you removed, travel to every device, so each shows a linked game once. So signing in to restore from the cloud leaves no empty PC in your account, as a new install with only the games it found uploads nothing by itself.
-3. Pair your devices at home again. A pairing belongs to the install, not to its backups, so first remove the old PC's pairing on each device. The new install keeps no key that could prove it is the old PC, so each device says it only says it is, and its play counts there once you confirm its key with **Merge** on its row.
+3. Pair your devices at home again. A pairing belongs to the install, not to its backups, so first remove the old PC on each device and pick **Forget now** on its row, as the old install cannot hear it. The new install keeps no key that could prove it is the old PC, so each device says it only says it is, and its play counts there once you confirm its key with **Merge** on its row.
 4. With cloud backup, sign in on the new PC, and once the old one is gone, pick **Remove** on it under Your devices.
 
 ## Replace a phone
 
 1. Sync the old phone one last time. Android keeps the usage history on the phone itself, so play that no PC took in yet goes with the old phone.
 2. On the new phone, install Vaultime and give it usage access. At **Pick your games**, tap **Not now**, add it as in [Add a phone](#add-a-phone) and let the play of your other devices come in. Then pick your games with **Discover** above the game grid in Library. Each one counts as one game with the old phone's game of the same app, see [Games from another PC](several-pcs.md#games-from-another-pc). When you set Vaultime up again on the same phone, this order keeps the days its earlier install counted from being counted twice. If you gave the phone a name of your own in Vaultime, give it the same name under Settings, This device before you pick your games.
-3. Remove the old phone on your PC under Devices at home, and under Your devices on the Cloud page.
+3. Remove the old phone on your PC under Devices at home, and under Your devices on the Cloud page. If the old phone no longer runs Vaultime, it never hears the removal, so pick **Forget now** on its row.
 
 The old phone's play stays in the history of your PCs and comes over to the new phone with the next sync.
 
 ## Retire a device
 
-Sync it one last time, then remove it on the devices that paired with it and under Your devices on the Cloud page. Its play stays in the history of the others. Remove the pairing on both devices, as each side keeps its own.
+Sync it one last time, then remove it under Devices at home and under Your devices on the Cloud page. Its play stays in the history of the others. A pairing removed on one device ends on the other too once that one hears it, so removing it on either side is enough while both still run Vaultime.
 
 ## When play does not come over
 

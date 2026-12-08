@@ -85,7 +85,7 @@ Under Settings, Devices at home, the device says why it did not reach the comput
 - **In no network at home**: connect it to your network at home, a phone over Wi-Fi or Ethernet.
 - **In no network where it reached the computer before**: it looks only in a network where it paired or synced with the computer. Sync in that one, or remove the computer and pair again in this one.
 - **What is meant for the network at home goes elsewhere**: a VPN takes the traffic of your network at home. Let it leave the local network alone, a setting often named local network access or split tunneling.
-- **Vaultime did not find the computer**: check that the computer is on, that Vaultime runs there and that no firewall keeps Vaultime out. Both clocks must show the right time, less than 15 minutes apart, as the ports change with the time. Right after Vaultime started on the computer, a device whose clock runs behind finds it once its clock passed that start. A computer that removed the device answers it no more: remove the computer on the device too and pair again.
+- **Vaultime did not find the computer**: check that the computer is on, that Vaultime runs there and that no firewall keeps Vaultime out. Both clocks must show the right time, less than 15 minutes apart, as the ports change with the time. Right after Vaultime started on the computer, a device whose clock runs behind finds it once its clock passed that start. A computer that forgot the device answers it no more: remove the computer on the device, pick **Forget now** and pair again.
 - **The computer answered but did not take the connection**: its firewall lets Vaultime hear the device but keeps the connection out.
 
 On a Windows computer, a firewall prompt answered with Cancel keeps Vaultime out. Open Windows Security, Firewall and network protection, Allow an app through firewall, and tick Private for Vaultime. A device that finds no way into a Windows computer says so.
@@ -109,7 +109,15 @@ A first sync with many images can take longer than one connection may last, and 
 
 ### The computer no longer has this device among its paired devices
 
-The device was removed under Devices at home on the computer. Remove the computer under Settings, Devices at home on this device too, then pair them again if they should sync.
+The computer forgot this device under Devices at home. Remove the computer under Settings, Devices at home on this device too, pick **Forget now** if its row keeps saying Removing, and pair them again if they should sync.
+
+### The computer removed this device
+
+The computer removed this device under Devices at home, so the pairing ended here too, and this device let go of the backup the computer handed over. The play that came in stays. Pick **Forget** to take the row away, and pair again if they should sync.
+
+### A paired device says Removing
+
+You removed it, and it has not heard yet. A PC tells a device it removed on the device's next sync, and a device tells its PC once it reaches it. Nothing passes between the two meanwhile. If the other device is gone for good or no longer runs Vaultime, pick **Forget now**. If it still lists this one, remove it there too.
 
 ### A paired device runs an older Vaultime
 

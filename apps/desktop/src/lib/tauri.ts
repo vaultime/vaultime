@@ -259,9 +259,14 @@ export async function pairingUnlock(): Promise<void> {
   return invoke<void>("pairing_unlock");
 }
 
-/** Ends a pairing on this side. */
-export async function pairingRemove(deviceId: string, role: PairedRole): Promise<void> {
-  return invoke<void>("pairing_remove", { deviceId, role });
+/** Ends a pairing on this side, kept until the other side heard it. True when it heard at once. */
+export async function pairingRemove(deviceId: string, role: PairedRole): Promise<boolean> {
+  return invoke<boolean>("pairing_remove", { deviceId, role });
+}
+
+/** Lets go of a pairing that ended, whether or not the other side heard it. */
+export async function pairingForget(deviceId: string, role: PairedRole): Promise<void> {
+  return invoke<void>("pairing_forget", { deviceId, role });
 }
 
 /** What merging the backup a paired device handed over would bring in. */

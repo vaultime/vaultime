@@ -123,10 +123,22 @@ export function PairedDevicesSection({
 
   const remove = (device: PairedDevice) =>
     run(`remove:${device.device_id}`, async () => {
-      await api.pairingRemove(device.device_id, device.role);
-      setMessage(
-        `${pairedName(device)} is no longer paired with this ${DEVICE}. Its play that came in stays. Remove this ${DEVICE} on it too.`,
-      );
+      const name = pairedName(device);
+      const heard = await api.pairingRemove(device.device_id, device.role);
+      const ends = heard
+        ? `${name} is no longer paired with this ${DEVICE}, on either side.`
+        : device.role === "guest"
+          ? `${name} hears on its next sync that this ${DEVICE} removed it, and the pairing ends there too.`
+          : `Vaultime tells ${name} the next time it reaches it, and the pairing ends there too.`;
+      setMessage(`${ends} Its play that came in stays.`);
+    });
+
+  const forget = (device: PairedDevice) =>
+    run(`forget:${device.device_id}`, async () => {
+      await api.pairingForget(device.device_id, device.role);
+      const still =
+        device.removed === "here" ? ` If it still lists this ${DEVICE}, remove it there too.` : "";
+      setMessage(`Vaultime forgot ${pairedName(device)}. Its play that came in stays.${still}`);
     });
 
   const merge = (device: PairedDevice) =>
@@ -166,7 +178,7 @@ export function PairedDevicesSection({
                   {busy === "unlock" ? "Unlocking…" : "Unlock"}
                 </Button>
               )}
-              {device.waiting && (
+              {device.waiting && !device.removed && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -177,7 +189,7 @@ export function PairedDevicesSection({
                   {busy === `merge:${device.device_id}` ? "Reading…" : "Merge"}
                 </Button>
               )}
-              {device.role === "host" && (
+              {device.role === "host" && !device.removed && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -192,14 +204,25 @@ export function PairedDevicesSection({
                   Sync now
                 </Button>
               )}
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={busy !== null}
-                onClick={() => void remove(device)}
-              >
-                Remove
-              </Button>
+              {device.removed ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={busy !== null}
+                  onClick={() => void forget(device)}
+                >
+                  {device.removed === "here" ? "Forget now" : "Forget"}
+                </Button>
+              ) : (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={busy !== null}
+                  onClick={() => void remove(device)}
+                >
+                  {busy === `remove:${device.device_id}` ? "Removing…" : "Remove"}
+                </Button>
+              )}
             </span>
           </PageRow>
         );

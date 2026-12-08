@@ -353,7 +353,13 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   in the ledger. Work in the background reads that key without asking and
   never makes one. The first time the window comes in front in a run, the
   core reads the keys it needs, which may ask (`credentials.rs`), and a
-  store that stays locked waits for Unlock.
+  store that stays locked waits for Unlock. Remove ends a pairing on both
+  sides: the pin keeps the removal (`Pin::removal`) and nothing but a
+  farewell passes. A host says it in place of its first offer, only after
+  the guest's first frame, a guest that removed its host in place of that
+  frame. The side that removed lets go of the pin once the other
+  confirmed, the other keeps it as removed there until the player forgets
+  it, and both let go of what the other handed over at once.
 - Before every sync a guest looks for its host (`look.rs`), only in a
   network at home it met the host in, known by range and router, on
   Android by range alone and only over Wi-Fi or

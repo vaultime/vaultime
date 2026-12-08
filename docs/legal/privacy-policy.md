@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Effective date:** December 3, 2026
+**Effective date:** December 8, 2026
 
 Vaultime is a local-first application for Windows, Linux and Android that tracks how long you play games. This policy explains what data it keeps, where, and why.
 
@@ -20,7 +20,7 @@ Everything below stays on your device unless you choose to back it up to a sync 
 - **On a phone.** The apps you picked as games with their icons, and Android's record of when they came to the front and left it and when the screen went off or the phone shut down or started. Vaultime copies that record once a day into its data folder, a file for each day it copies, as Android keeps it only about ten days. Each time it reads the record into sessions, it removes the files whose events all lie more than an hour before where that read stopped, but never the newest file. The copies stay on the phone. The games, their covers and the sessions made from the record go into your backups like those of a PC. Each of those sessions notes Android's count of the phone's starts and when the phone started by its clock, so a later read can follow a clock you set.
 - **Settings.** Tracking preferences such as the idle threshold.
 - **Device identity.** A random ID created on the first start, used to tell your devices apart in your history.
-- **Paired devices.** For each phone or PC you paired at home: its random ID, the name and system it gave, the key it proves itself with, for a PC its address in your network and the networks where your device reached it, by their range and, where the system tells it, the hardware address of their router, and when it last synced. This list is left out of backups.
+- **Paired devices.** For each phone or PC you paired at home: its random ID, the name and system it gave, the key it proves itself with, for a PC its address in your network and the networks where your device reached it, by their range and, where the system tells it, the hardware address of their router, and when it last synced. A device you removed stays on the list until it heard so, and one that removed yours until you forget it. This list is left out of backups.
 - **Backups of paired devices.** The newest backup each paired device handed over, with its images, unencrypted like a local backup.
 - **Logs.** Technical log files in the app's log folder, used for troubleshooting.
 
@@ -64,13 +64,13 @@ No other third parties, such as analytics, advertising or cloud storage provider
 
 ## 5. Retention
 
-- **Local data** stays until you delete it or the app's data folder. The backups a paired device handed over stay until you remove the pairing.
+- **Local data** stays until you delete it or the app's data folder. The backups a paired device handed over stay until you or the other device remove the pairing.
 - **Data on a cloud server** stays as long as whoever runs that server keeps it. A Vaultime server replaces the oldest backups of an account once it reaches its limits, removes unfinished uploads after about an hour and links for a phone once they ran out.
 
 ## 6. Deletion
 
 - Delete local data by removing Vaultime's data folder.
-- To stop sharing with a paired device, remove it under Settings, Devices at home on both devices. Each removes the backups the other handed over.
+- To stop sharing with a paired device, remove it under Settings, Devices at home on either device. Nothing passes between the two from then on. The other device hears of it the next time the two reach each other, and each removes the backups the other handed over.
 - Delete individual cloud backups from the Cloud page in the app.
 - To remove a device from your cloud account, use **Your devices** on the Cloud page. Its backups stay.
 - To delete your account on a cloud server with all its devices and backups, ask whoever runs that server.

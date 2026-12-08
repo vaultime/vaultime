@@ -19,7 +19,7 @@ use super::net::HomeNet;
 use super::pair::{Introduction, Ledger};
 use super::pins::{self, KnownNet, Pin, Removed, Role};
 use super::sync;
-use super::turns::Turns;
+use super::turns::{Turn, Turns};
 use super::wire::{self, Limits, Opening, Timed};
 use super::{KeyTrouble, Reading};
 use crate::AppContext;
@@ -142,6 +142,57 @@ pub fn forget(
         let_go_unless(app, holds, device_id);
     }
     Ok(dropped)
+}
+
+/// Ends the pairing with `device_id` in `role` on this side. One the other
+/// side ended goes at once. Else its pin keeps the removal until the other
+/// side heard it: a guest on its next sync, a host this device dials at
+/// once where it answers. Either way nothing it handed over stays. True
+/// when nothing of the pairing is left.
+pub fn remove(local: &Local, device_id: &str, role: Role) -> Result<bool> {
+    // A sync with it that runs merges and notes first, so nothing of it
+    // comes in after.
+    let _syncing = (role == Role::Host)
+        .then(|| turn_with(device_id))
+        .transpose()?;
+    let guest_key = pins::load(&local.app.app_dir)?
+        .devices
+        .iter()
+        .find(|pin| role == Role::Guest && pin.role == role && pin.device_id == device_id)
+        .and_then(Pin::key);
+    let _serving = guest_key.map(super::host::turn_of).transpose()?;
+    let (removed, holds) = pins::update(&local.app.app_dir, |pins| {
+        let removed = pins
+            .devices
+            .iter_mut()
+            .find(|pin| pin.role == role && pin.device_id == device_id)
+            .and_then(|pin| {
+                if pin.removal.is_none() {
+                    pin.note_removed(Removed::Here);
+                }
+                pin.removed()
+            });
+        (removed, pins.holds(device_id))
+    })?;
+    let_go_unless(&local.app, holds, device_id);
+    match removed {
+        None => Ok(true),
+        Some(Removed::There) => forget(&local.app, role, device_id, |_| true).map(|_| true),
+        Some(Removed::Here) if role == Role::Host => {
+            match leave_now(local, device_id, Reading::Player) {
+                // Or the player forgot it meanwhile.
+                Ok(()) | Err(VaultimeError::NotFound(_)) => Ok(true),
+                Err(error) => {
+                    warn!(
+                        "could not tell the paired {} yet that this device removed it: {error}",
+                        super::log_name(device_id)
+                    );
+                    Ok(false)
+                }
+            }
+        }
+        Some(Removed::Here) => Ok(false),
+    }
 }
 
 /// What a pairing reads and writes on this device.
@@ -400,6 +451,18 @@ pub struct Synced {
 /// The hosts this device syncs with now, by id.
 static SYNCING: Turns<String> = Turns::new();
 
+/// The turn of syncs with the host `device_id`. One asked for while
+/// another runs, like Sync now during the hourly one, follows it and reads
+/// what it noted.
+fn turn_with(device_id: &str) -> Result<Turn<String>> {
+    SYNCING
+        .take(
+            device_id.to_owned(),
+            Duration::from_secs(PAIRING_CONNECTION_SECS),
+        )
+        .ok_or_else(|| VaultimeError::Busy("A sync with that computer still runs.".into()))
+}
+
 #[cfg(test)]
 thread_local! {
     /// How often a test's guest tries a busy host and how long it waits
@@ -436,14 +499,7 @@ fn while_busy<T>(mut sync: impl FnMut() -> Result<T>) -> Result<T> {
 /// notes how it went on its pin, reading the pairing key by `reading`. A
 /// host that is busy is no failure, as the next sync gets its turn.
 pub fn sync_with(local: &Local, device_id: &str, reading: Reading) -> Result<Synced> {
-    // A sync asked for while another with this host runs, like Sync now
-    // during the hourly one, follows it and reads what it noted.
-    let _turn = SYNCING
-        .take(
-            device_id.to_owned(),
-            Duration::from_secs(PAIRING_CONNECTION_SECS),
-        )
-        .ok_or_else(|| VaultimeError::Busy("A sync with that computer still runs.".into()))?;
+    let _turn = turn_with(device_id)?;
     let pin = pins::load(&local.app.app_dir)?
         .hosts()
         .find(|pin| pin.device_id == device_id && pin.removal.is_none())
@@ -536,12 +592,12 @@ pub fn sync_all(local: &Local) -> Result<Vec<Synced>> {
 /// pairing ended, reading the pairing key by `reading`, and lets go of its
 /// pin once the host heard it. Until then the pin says why it did not.
 pub fn leave(local: &Local, device_id: &str, reading: Reading) -> Result<()> {
-    let _turn = SYNCING
-        .take(
-            device_id.to_owned(),
-            Duration::from_secs(PAIRING_CONNECTION_SECS),
-        )
-        .ok_or_else(|| VaultimeError::Busy("A sync with that computer still runs.".into()))?;
+    let _turn = turn_with(device_id)?;
+    leave_now(local, device_id, reading)
+}
+
+/// The same while this device holds the turn of syncs with that host.
+fn leave_now(local: &Local, device_id: &str, reading: Reading) -> Result<()> {
     let pin = pins::load(&local.app.app_dir)?
         .hosts()
         .find(|pin| pin.device_id == device_id && pin.removed() == Some(Removed::Here))

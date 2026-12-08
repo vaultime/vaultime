@@ -781,6 +781,49 @@ fn unproven_connection_leaves_pin() {
     assert_eq!(pins::load(&host.local.app.app_dir).unwrap(), before);
 }
 
+#[test]
+fn removal_during_queued_sync() {
+    let (host, guest, listener) = paired([35; 32]);
+    let merging = host::hold_turn(wire::public_of(&guest.key));
+    let host_dir = host.local.app.app_dir.clone();
+    let refused = thread::scope(|scope| {
+        let served = scope.spawn(|| {
+            host.act();
+            loop {
+                let (stream, _) = listener.accept().unwrap();
+                match host::serve_one(stream, &host.local, &guest.public()) {
+                    Err(VaultimeError::Busy(_)) => {}
+                    done => return done,
+                }
+            }
+        });
+        scope.spawn(move || {
+            // Most likely while the guest waits for its turn, else before
+            // it dialed, which ends the same way.
+            thread::sleep(Duration::from_millis(200));
+            pins::update(&host_dir, |pins| {
+                pins.devices[0].note_removed(Removed::Here);
+            })
+            .unwrap();
+            drop(merging);
+        });
+        guest.act();
+        device::TEST_BUSY.set(Some((2, Duration::from_millis(50))));
+        let refused = device::sync_with(&guest.local, "host", Reading::Background).unwrap_err();
+        served.join().unwrap().unwrap();
+        refused
+    });
+    assert_eq!(refused.user_message(), device::REMOVED_THERE);
+    // Nothing of the computer's play came.
+    assert_eq!(guest.sessions(), 0);
+    assert!(
+        pins::load(&host.local.app.app_dir)
+            .unwrap()
+            .devices
+            .is_empty()
+    );
+}
+
 /// Lets `host` serve one connection while `guest` runs `side`.
 fn served_while<T>(
     host: &Device,
@@ -809,21 +852,23 @@ fn guest_hears_its_removal() {
     guest.pc.play(&other, 20);
     sync(&host, &guest, &listener);
     let (host_dir, guest_dir) = (&host.local.app.app_dir, &guest.local.app.app_dir);
+    assert!(paired::held(host_dir, "guest").is_some());
     assert!(paired::held(guest_dir, "host").is_some());
     host.act();
     let game = host.pc.game("Velvet Static", None);
     host.pc.play(&game, 15);
 
-    pins::update(host_dir, |pins| pins.devices[0].note_removed(Removed::Here)).unwrap();
+    assert!(!device::remove(&host.local, "guest", Role::Guest).unwrap());
+    // Nothing it handed over stays once the pairing ended here.
+    assert_eq!(paired::held(host_dir, "guest"), None);
     let refused = served_while(&host, &guest, &listener, || {
         device::sync_with(&guest.local, "host", Reading::Background).unwrap_err()
     });
     assert_eq!(refused.user_message(), device::REMOVED_THERE);
-    // The computer's new play no longer comes, nothing it handed over
-    // before stays, and neither side holds the other's.
+    // The computer's new play no longer comes, and nothing it handed over
+    // before stays.
     assert_eq!(guest.sessions(), 2);
     assert_eq!(paired::held(guest_dir, "host"), None);
-    assert_eq!(paired::held(host_dir, "guest"), None);
     assert!(pins::load(host_dir).unwrap().devices.is_empty());
     let kept = pins::load(guest_dir).unwrap();
     let pin = kept.hosts().next().unwrap();
@@ -897,11 +942,12 @@ fn computer_hears_removal_when_back() {
 #[test]
 fn mutual_removal_lets_go() {
     let (host, guest, listener) = paired([32; 32]);
-    remove_here(&host.local.app.app_dir);
-    remove_here(&guest.local.app.app_dir);
-    served_while(&host, &guest, &listener, || {
-        device::leave(&guest.local, "host", Reading::Background).unwrap();
+    assert!(!device::remove(&host.local, "guest", Role::Guest).unwrap());
+    // The player removed it here, so the guest tells the host at once.
+    let removed = served_while(&host, &guest, &listener, || {
+        device::remove(&guest.local, "host", Role::Host).unwrap()
     });
+    assert!(removed);
     assert!(
         pins::load(&host.local.app.app_dir)
             .unwrap()
@@ -917,8 +963,27 @@ fn mutual_removal_lets_go() {
 }
 
 #[test]
+fn removal_waits_for_merge() {
+    // Long enough for the wait to show.
+    const HELD: Duration = Duration::from_millis(200);
+    let (host, guest, _listener) = paired([36; 32]);
+    let merging = host::hold_turn(wire::public_of(&guest.key));
+    let (local, host_dir) = (&host.local, &host.local.app.app_dir);
+    thread::scope(|scope| {
+        let removing = scope.spawn(|| device::remove(local, "guest", Role::Guest).unwrap());
+        thread::sleep(HELD);
+        assert_eq!(pins::load(host_dir).unwrap().devices[0].removal, None);
+        drop(merging);
+        assert!(!removing.join().unwrap());
+    });
+    let pin = pins::load(host_dir).unwrap().devices.remove(0);
+    assert_eq!(pin.removed(), Some(Removed::Here));
+}
+
+#[test]
 fn unpinned_computer_lets_go() {
     let (host, guest, listener) = paired([33; 32]);
+    // As when the computer forgot it right after it answered its look.
     pins::update(&host.local.app.app_dir, |pins| pins.devices.clear()).unwrap();
     remove_here(&guest.local.app.app_dir);
     thread::scope(|scope| {

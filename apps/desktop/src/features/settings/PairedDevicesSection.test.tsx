@@ -13,7 +13,8 @@ import { PairedDevicesSection } from "./PairedDevicesSection";
 const core = vi.hoisted(() => ({
   pairingDevices: vi.fn(async (): Promise<PairedDevice[]> => []),
   pairingSync: vi.fn(async (deviceId: string) => ({ device_id: deviceId, merged: null })),
-  pairingRemove: vi.fn(async () => {}),
+  pairingRemove: vi.fn(async () => false),
+  pairingForget: vi.fn(async () => {}),
   pairingUnlock: vi.fn(async () => {}),
   pairingPreviewMerge: vi.fn(),
 }));
@@ -65,6 +66,7 @@ describe("devices at home", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     core.pairingDevices.mockResolvedValue([PHONE_GUEST, LAPTOP_HOST]);
+    core.pairingRemove.mockResolvedValue(false);
   });
 
   it("lists the paired devices and syncs only with a host this one dials", async () => {
@@ -103,16 +105,52 @@ describe("devices at home", () => {
     await waitFor(() => expect(core.pairingDevices).toHaveBeenCalledTimes(2));
   });
 
-  it("ends a pairing on this side and says the other side keeps it", async () => {
+  it("removes a guest", async () => {
     renderSection();
     fireEvent.click(within(await row("Pixel 9")).getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(core.pairingRemove).toHaveBeenCalledWith("phone", "guest"));
-    expect(await screen.findByText(/Pixel 9 is no longer paired with this PC/)).toBeTruthy();
+    expect(
+      await screen.findByText(
+        "Pixel 9 hears on its next sync that this PC removed it, and the pairing ends there too. Its play that came in stays.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("says a computer heard at once", async () => {
+    core.pairingRemove.mockResolvedValue(true);
+    renderSection();
+    fireEvent.click(within(await row("Laptop")).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(core.pairingRemove).toHaveBeenCalledWith("laptop", "host"));
+    expect(await screen.findByText(/Laptop is no longer paired with this PC, on either side/)).toBeTruthy();
+  });
+
+  it("forgets an ended pairing", async () => {
+    core.pairingDevices.mockResolvedValue([
+      { ...PHONE_GUEST, removed: "here" },
+      { ...LAPTOP_HOST, removed: "there" },
+    ]);
+    renderSection();
+    const phone = await row("Pixel 9");
+    expect(within(phone).getByText(/Removing. It hears so on its next sync/)).toBeTruthy();
+    expect(within(phone).queryByRole("button", { name: "Remove" })).toBeNull();
+    const laptop = await row("Laptop");
+    expect(within(laptop).getByText(/It removed this PC, so the pairing ended here too/)).toBeTruthy();
+    expect(within(laptop).queryByRole("button", { name: "Sync now" })).toBeNull();
+
+    fireEvent.click(within(phone).getByRole("button", { name: "Forget now" }));
+    await waitFor(() => expect(core.pairingForget).toHaveBeenCalledWith("phone", "guest"));
+    expect(await screen.findByText(/If it still lists this PC, remove it there too/)).toBeTruthy();
+    fireEvent.click(within(await row("Laptop")).getByRole("button", { name: "Forget" }));
+    await waitFor(() => expect(core.pairingForget).toHaveBeenCalledWith("laptop", "host"));
+    expect(await screen.findByText("Vaultime forgot Laptop. Its play that came in stays.")).toBeTruthy();
   });
 
   it("says why a sync failed and why a backup waits", () => {
     expect(pairedHint({ ...LAPTOP_HOST, last_error: "The computer did not answer.", waiting: "new_key" })).toBe(
       "Its newest backup brings a key this PC does not know yet, so it waits for you. The last sync failed: The computer did not answer. Not synced yet.",
+    );
+    expect(pairedHint({ ...LAPTOP_HOST, removed: "here", last_error: "The computer did not answer." })).toBe(
+      "Removing. Vaultime tells it so the next time it reaches it, and the pairing ends there too. The last try failed: The computer did not answer.",
     );
   });
 });

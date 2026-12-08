@@ -30,7 +30,12 @@ pub struct Loaded {
 /// the store gives no answer for stays unread, which the work that needs it
 /// says.
 pub fn load_in_front(app_dir: &Path, cloud: bool) -> Loaded {
-    let paired = pins::load(app_dir).is_ok_and(|pins| !pins.devices.is_empty());
+    // A computer that removed this device is never dialed again.
+    let paired = pins::load(app_dir).is_ok_and(|pins| {
+        pins.devices
+            .iter()
+            .any(|pin| pin.role != pins::Role::Host || pin.removed() != Some(pins::Removed::There))
+    });
     let pairing = paired
         && !pairing::key_held()
         && pairing::unlock(app_dir)
@@ -115,7 +120,15 @@ mod tests {
             own_key(Reading::Background),
             Err(KeyTrouble::Locked)
         ));
-        // With nothing paired, it reads nothing.
+        // With nothing paired, or only a computer that removed this
+        // device, it reads nothing.
+        assert_eq!(load_in_front(&dir, false), Loaded::default());
+        let mut removed = pins::Pin {
+            role: pins::Role::Host,
+            ..guest()
+        };
+        removed.note_removed(pins::Removed::There);
+        pins::update(&dir, |pins| pins.pin(removed)).unwrap();
         assert_eq!(load_in_front(&dir, false), Loaded::default());
         assert!(matches!(
             own_key(Reading::Background),
@@ -130,7 +143,7 @@ mod tests {
             }
         );
         assert_eq!(own_key(Reading::Background).unwrap(), made);
-        let pin = pins::load(&dir).unwrap().devices.remove(0);
+        let pin = pins::load(&dir).unwrap().guests().next().cloned().unwrap();
         assert_eq!((pin.locked, pin.last_error), (false, None));
         // Held for the run, so it reads no more.
         assert_eq!(load_in_front(&dir, false), Loaded::default());

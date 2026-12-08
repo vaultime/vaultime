@@ -343,15 +343,29 @@ pub async fn pairing_sync_all(local: State<'_, Arc<Local>>) -> Result<Vec<Synced
     on_blocking_pool(move || device::sync_all(&local)).await
 }
 
-/// Ends the pairing with a device on this side, and lets go of what it
-/// handed over once no pairing with it is left.
+/// Ends the pairing with a device on this side, which keeps it until the
+/// other side heard it. True when it heard at once and nothing of the
+/// pairing is left.
+#[tauri::command]
+pub async fn pairing_remove(
+    local: State<'_, Arc<Local>>,
+    device_id: String,
+    role: Role,
+) -> Result<bool, VaultimeError> {
+    let local = Arc::clone(&local);
+    on_blocking_pool(move || device::remove(&local, &device_id, role)).await
+}
+
+/// Lets go of a pairing that ended at once, whether or not the other side
+/// heard it, and of what that device handed over once no pairing with it
+/// holds.
 #[tauri::command(async)]
-pub fn pairing_remove(
+pub fn pairing_forget(
     app_context: State<'_, AppContext>,
     device_id: String,
     role: Role,
 ) -> Result<(), VaultimeError> {
-    device::forget(&app_context, role, &device_id, |_| true).map(drop)
+    device::forget(&app_context, role, &device_id, |pin| pin.removal.is_some()).map(drop)
 }
 
 /// What merging the backup a paired device handed over would bring in.

@@ -29,6 +29,16 @@ export function pairedName(device: Pick<PairedDevice, "name" | "platform">): str
 /** What the row of a paired device says about it. */
 export function pairedHint(device: PairedDevice): string {
   const parts = [];
+  if (device.removed === "there") return `It removed this ${DEVICE}, so the pairing ended here too.`;
+  if (device.removed === "here") {
+    parts.push(
+      device.role === "guest"
+        ? "Removing. It hears so on its next sync, and the pairing ends there too."
+        : "Removing. Vaultime tells it so the next time it reaches it, and the pairing ends there too.",
+    );
+    if (device.last_error) parts.push(`The last try failed: ${device.last_error}`);
+    return parts.join(" ");
+  }
   if (device.waiting) parts.push(WAITING[device.waiting]);
   if (device.last_error) parts.push(`The last sync failed: ${device.last_error}`);
   parts.push(device.last_sync ? `Last sync: ${formatSessionStart(device.last_sync)}.` : "Not synced yet.");
