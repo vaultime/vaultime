@@ -117,7 +117,7 @@ export function ShareYearDialog({
   const [pcError, setPcError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"save" | "copy" | null>(null);
   // A phone saves through its file picker only.
-  const [canCopy, setCanCopy] = useState(() => !PHONE && clipboardTakesImages());
+  const [canCopy] = useState(() => !PHONE && clipboardTakesImages());
   // The covers of the games a saved or copied card shows, read once each while the dialog is open.
   const exportCovers = useRef(new Map<string, string | null>());
 
@@ -237,18 +237,17 @@ export function ShareYearDialog({
     try {
       await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
       setCopied(true);
-    } catch {
-      // A card that could not be drawn says why. Only a refusal of the clipboard hides Copy.
+    } catch (refusal) {
+      // A card that could not be drawn says why. A refusal of the clipboard keeps Copy, as the next try may pass.
       const drawError = await blob.then(
         () => null,
         (failure: unknown) => failure ?? new Error("the card could not be drawn"),
       );
-      if (drawError) {
-        setError(describeError(drawError));
-      } else {
-        setCanCopy(false);
-        setError("This system does not let Vaultime put a picture on the clipboard. Save it as a PNG instead.");
-      }
+      setError(
+        drawError
+          ? describeError(drawError)
+          : `The clipboard did not take the picture: ${describeError(refusal).replace(/\.?$/, ".")} Try again, or save it as a PNG.`,
+      );
     } finally {
       setBusy(null);
     }

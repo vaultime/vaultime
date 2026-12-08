@@ -133,6 +133,20 @@ describe("copying the card of the year", () => {
     expect(screen.getByRole("button", { name: /Copy image/ })).toBeTruthy();
   });
 
+  it("keeps Copy after a refusal", async () => {
+    const write = vi
+      .fn()
+      .mockRejectedValueOnce(new DOMException("Document is not focused.", "NotAllowedError"))
+      .mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { write }, configurable: true });
+    show();
+    fireEvent.click(await screen.findByRole("button", { name: /Copy image/ }));
+    expect(await screen.findByText(/did not take the picture: .*Document is not focused\. Try again/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Copy image/ }));
+    expect(await screen.findByRole("button", { name: /Copied/ })).toBeTruthy();
+    expect(write).toHaveBeenCalledTimes(2);
+  });
+
   it("opens again without the notice of before", async () => {
     vi.mocked(getCoverDataUrls).mockRejectedValueOnce(new Error("busy"));
     const { reopen } = show();
