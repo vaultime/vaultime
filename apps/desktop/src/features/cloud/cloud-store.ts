@@ -100,6 +100,8 @@ export interface CloudState {
   homeNetwork: HomeNetwork | null;
   /** The server of the last Connect, when it showed a certificate of its own. */
   untrusted: UntrustedServer | null;
+  /** Whether the credential store keeps the sign-in locked to reads that never ask, until the player unlocks it. */
+  locked: boolean;
 }
 
 /** The settings the cloud starts from and saves to. */
@@ -125,6 +127,10 @@ export class CloudStore {
   private generation = 0;
   private reconnected = false;
   private started = false;
+  /** What the last start was given, for a start again once the store was unlocked. */
+  private startedWith: [decided: boolean | null, settingsRead: boolean] = [null, false];
+  /** Counts the reads of the sign-in in front, so a start that found the store locked meanwhile reads again. */
+  private signInReads = 0;
 
   constructor(settings: CloudSettings) {
     this.save = settings.save;
@@ -143,6 +149,7 @@ export class CloudStore {
       recoveryKey: null,
       homeNetwork: null,
       untrusted: null,
+      locked: false,
     };
   }
 
@@ -170,17 +177,26 @@ export class CloudStore {
    * on PCs from before the switch until this decides. Turned off, this PC
    * never reads a sign-in.
    */
-  readonly start = async (decided: boolean | null, settingsRead: boolean) => {
+  readonly start = async (decided: boolean | null, settingsRead: boolean): Promise<void> => {
+    this.startedWith = [decided, settingsRead];
     if (decided === false || this.started) return;
     this.started = true;
 
     const generation = this.generation;
+    const reads = this.signInReads;
     let read = true;
-    const unread = () => {
+    let locked = false;
+    const unread = (error: unknown) => {
       read = false;
+      locked ||= coreErrorKind(error) === "locked";
       return null;
     };
     const [account, oldAccount] = await Promise.all([cloudAccount().catch(unread), cloudOldAccount().catch(unread)]);
+    // The core read the sign-in in front while these waited, so it holds it now.
+    if (locked && reads !== this.signInReads) {
+      this.started = false;
+      return this.start(decided, settingsRead);
+    }
     const signedIn = account !== null || oldAccount !== null;
     // A PC that never decided keeps cloud backup only while it is signed in.
     // Turning it off takes a credential store and settings that could be
@@ -193,9 +209,30 @@ export class CloudStore {
     ) {
       await this.save(SETTINGS.cloudBackup, signedIn).catch(logFailure("deciding whether this PC uses cloud backup"));
     }
+    // A store locked to reads that never ask starts again once the player unlocked it.
+    if (locked) this.started = false;
     // A sign-in that finished meanwhile knows better.
-    this.setFor(generation, { account, oldAccount });
+    this.setFor(generation, { account, oldAccount, locked });
     this.set({ bootstrapping: false });
+  };
+
+  /** Reads the sign-in as the player asked, which lets a locked credential store ask to be unlocked. */
+  readonly unlock = async () => {
+    await cloudAccount(true);
+    await this.signInRead();
+  };
+
+  /** Reads the account again once the core read the sign-in as the player asked, if the store kept it locked. */
+  readonly signInRead = async () => {
+    this.signInReads += 1;
+    if (!this.state.locked) return;
+    this.set({ locked: false });
+    if (!this.started) {
+      await this.start(...this.startedWith);
+    } else {
+      await this.readAccount();
+      void this.checkCloud();
+    }
   };
 
   /** Reads again which account this PC is signed in to, after the core changed it. */
@@ -217,6 +254,7 @@ export class CloudStore {
       return await work();
     } catch (error) {
       const kind = coreErrorKind(error);
+      if (kind === "locked") this.set({ locked: true });
       if (kind === "signed_out") {
         if (this.state.account) this.setFor(generation, { signInEnded: true });
         void this.readAccount().catch(logFailure("reading the cloud sign-in again"));
@@ -278,6 +316,8 @@ export class CloudStore {
         this.setFor(generation, { autoBackupError: null });
       }
     } catch (error) {
+      // A locked store waits for the player, which the Cloud page asks for.
+      if (coreErrorKind(error) === "locked") return;
       // The next check tries again, the app works without the cloud.
       this.setFor(generation, { autoBackupError: describeError(error) });
       void warn(`automatic cloud backup failed: ${describeError(error)}`);

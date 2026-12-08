@@ -38,6 +38,10 @@ export interface CloudSessionContextValue {
   /** Connects to the server of the last sign-in, once per run. A failure only goes to the log. */
   reconnectServer: () => void;
   initializing: boolean;
+  /** Whether the credential store keeps the sign-in locked to reads that never ask, until the player unlocks it. */
+  locked: boolean;
+  /** Reads the sign-in as the player asked, which lets a locked credential store ask to be unlocked. */
+  unlock: () => Promise<void>;
   /** The account this PC is signed in to. The core keeps the sign-in and the keys. */
   account: CloudAccount | null;
   /** An account of 0.7 this PC is still signed in to, which moves with a new password. */

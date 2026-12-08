@@ -3,8 +3,9 @@
 
 import { useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { usageReadsSettled } from "@/features/phone/usage-read";
-import { CLOUD_AUTO_BACKUP_CHECK_MS, PHONE_CLOUD_CHECK_MS } from "@/lib/constants";
-import { CAN, PHONE } from "@/lib/platform";
+import { CLOUD_AUTO_BACKUP_CHECK_MS, CLOUD_SIGN_IN_READ_EVENT, PHONE_CLOUD_CHECK_MS } from "@/lib/constants";
+import { CAN, listen, PHONE } from "@/lib/platform";
+import { logFailure } from "@/lib/utils";
 import { useOnShown, usePageVisible } from "@/lib/use-page-visible";
 import { SETTINGS } from "@/lib/settings";
 import { useSettings } from "@/features/settings/settings-context";
@@ -29,6 +30,18 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void store.start(cloudBackup, settingsRead);
   }, [store, cloudBackup, settingsRead]);
+
+  // The core reads the sign-in once the window comes in front, which a store
+  // locked to reads that never ask waited for. A phone's store never asks.
+  useEffect(() => {
+    if (PHONE) return;
+    const stop = listen(CLOUD_SIGN_IN_READ_EVENT, () => {
+      store.signInRead().catch(logFailure("reading the cloud sign-in again"));
+    });
+    return () => {
+      stop.then((unlisten) => unlisten()).catch(() => {});
+    };
+  }, [store]);
 
   // Backs up and merges while this PC is signed in, at once and then on
   // every check. Turning automatic backups on checks at once too. A phone
@@ -75,6 +88,8 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
       untrusted: state.untrusted,
       trustServer: store.trustServer,
       initializing,
+      locked: state.locked,
+      unlock: store.unlock,
       account: state.account,
       oldAccount: state.oldAccount,
       writerMoved: state.writerMoved,

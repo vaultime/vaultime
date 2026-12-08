@@ -5,6 +5,7 @@ import { useState } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingsContext } from "@/features/settings/settings-context";
+import { CLOUD_SIGN_IN_READ_EVENT } from "@/lib/constants";
 import {
   checkCloudServer,
   cloudAccount,
@@ -46,9 +47,17 @@ vi.mock("@/lib/tauri", () => ({
   protectWindow: vi.fn(async () => {}),
   trustServerCertificate: vi.fn(async () => {}),
 }));
+const events = vi.hoisted(() => new Map<string, () => void>());
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name: string, handler: () => void) => {
+    events.set(name, handler);
+    return () => events.delete(name);
+  }),
+}));
 
 const ACCOUNT: CloudAccount = { server: "https://vaultime.example.com", username: "player", account_id: "account-1" };
 const MOVED = { kind: "writer_moved", message: "another Vaultime now backs up as this PC." };
+const LOCKED = { kind: "locked", message: "the credential store of this PC is locked." };
 
 /** The provider, with `children` beside it, on a PC whose settings hold `values`. */
 function start(values: Record<string, string> = {}, read = true, children: React.ReactNode = <span />) {
@@ -212,6 +221,65 @@ describe("the daily cloud backup", () => {
     vi.mocked(cloudAccount).mockResolvedValue(ACCOUNT);
     await act(async () => seen.current!.signIn(ACCOUNT.server, "player", "four words in a row"));
     expect(seen.current?.signInEnded).toBe(false);
+  });
+});
+
+describe("a credential store locked to reads that never ask", () => {
+  it("waits for the front read", async () => {
+    vi.mocked(cloudAccount).mockRejectedValue(LOCKED);
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitUntil(() => expect(seen.current?.locked).toBe(true));
+    expect(seen.current?.account).toBeNull();
+    expect(cloudAccount).toHaveBeenCalledWith();
+    await settle();
+    expect(cloudMergeDue).not.toHaveBeenCalled();
+    // The window came in front and the player unlocked the store.
+    vi.mocked(cloudAccount).mockResolvedValue(ACCOUNT);
+    await act(async () => events.get(CLOUD_SIGN_IN_READ_EVENT)?.());
+    await waitUntil(() => expect(seen.current?.account).toEqual(ACCOUNT));
+    expect(seen.current?.locked).toBe(false);
+    await waitUntil(() => expect(cloudMergeDue).toHaveBeenCalled());
+  });
+
+  it("reads again after a front read", async () => {
+    let fail: (error: unknown) => void = () => {};
+    vi.mocked(cloudAccount)
+      .mockReturnValueOnce(new Promise((_, reject) => (fail = reject)))
+      .mockResolvedValue(ACCOUNT);
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitUntil(() => expect(cloudAccount).toHaveBeenCalledOnce());
+    await act(async () => events.get(CLOUD_SIGN_IN_READ_EVENT)?.());
+    await act(async () => fail(LOCKED));
+    await waitUntil(() => expect(seen.current?.account).toEqual(ACCOUNT));
+    expect(seen.current?.locked).toBe(false);
+  });
+
+  it("unlocks, then decides backup", async () => {
+    vi.mocked(cloudAccount).mockRejectedValue(LOCKED);
+    const { seen, element } = watch();
+    const save = start({}, true, element);
+    await waitUntil(() => expect(seen.current?.locked).toBe(true));
+    expect(save).not.toHaveBeenCalled();
+    vi.mocked(cloudAccount).mockResolvedValue(ACCOUNT);
+    await act(async () => seen.current!.unlock());
+    expect(cloudAccount).toHaveBeenCalledWith(true);
+    expect(seen.current?.account).toEqual(ACCOUNT);
+    expect(save).toHaveBeenCalledWith("cloud_backup", "true");
+  });
+
+  it("waits when a check finds it locked", async () => {
+    vi.mocked(cloudBackUpIfDue).mockRejectedValue(LOCKED);
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitUntil(() => expect(seen.current?.locked).toBe(true));
+    expect(seen.current?.account).toEqual(ACCOUNT);
+    expect(seen.current?.autoBackupError).toBeNull();
+    vi.mocked(cloudBackUpIfDue).mockResolvedValue(null);
+    await act(async () => seen.current!.unlock());
+    expect(seen.current?.locked).toBe(false);
+    await waitUntil(() => expect(cloudBackUpIfDue).toHaveBeenCalledTimes(2));
   });
 });
 

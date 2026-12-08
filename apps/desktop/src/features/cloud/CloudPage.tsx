@@ -40,6 +40,7 @@ export function CloudPage() {
     homeNetwork,
     initializing,
     listBackups,
+    locked,
     newRecoveryKey,
     oldAccount,
     reclaimPc,
@@ -48,6 +49,7 @@ export function CloudPage() {
     setAutoBackup,
     signInEnded,
     signOut,
+    unlock,
     uploadRemoteBackup,
     writerMoved,
   } = useCloudSession();
@@ -193,6 +195,12 @@ export function CloudPage() {
       return null;
     });
 
+  const handleUnlock = () =>
+    accountAction(async () => {
+      await unlock();
+      return null;
+    });
+
   const handleReclaim = () =>
     accountAction(async () => {
       await reclaimPc();
@@ -317,7 +325,9 @@ export function CloudPage() {
           ? "Looking for a saved sign-in."
           : account
             ? `Backups are encrypted on this ${DEVICE} before they leave it. The server never sees your password or the keys that open them.`
-            : "Encrypted backups of your library on a server that you or a friend set up. Vaultime works fully without it."}
+            : locked
+              ? "Your sign-in waits in the system's credential store until it is unlocked."
+              : "Encrypted backups of your library on a server that you or a friend set up. Vaultime works fully without it."}
       </PageHeader>
 
       <div className="px-(--gutter)">
@@ -337,6 +347,16 @@ export function CloudPage() {
             </Button>
           </Notice>
         )}
+        {locked && (
+          <Notice tone="warning" className="mt-6">
+            The system keeps its credential store locked, so Vaultime could not read the cloud sign-in of this{" "}
+            {DEVICE} without asking, and cloud backups wait. Unlock asks for it.
+            <Button size="sm" onClick={() => void handleUnlock()} disabled={authBusy}>
+              <KeyRound className="size-3.5" />
+              Unlock
+            </Button>
+          </Notice>
+        )}
         {!account && signInEnded && (
           <Notice tone="warning" className="mt-6">
             This {DEVICE} is no longer signed in to the cloud server. The server ends a sign-in that went 30 days
@@ -346,7 +366,7 @@ export function CloudPage() {
         )}
         {account && <HomeNetworkNotice className="mt-6" />}
 
-        {!account && oldAccount ? (
+        {!account && locked ? null : !account && oldAccount ? (
           <PageSection
             title="Move your account"
             description={`This ${DEVICE} is signed in to ${oldAccount.username} on ${formatServerAddress(oldAccount.server)} with an older Vaultime. Choose a new password to keep the account and its backups. Your other ${ANY_DEVICE}s then sign in with it.`}

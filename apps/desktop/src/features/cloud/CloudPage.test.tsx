@@ -334,4 +334,13 @@ describe("the list of cloud backups", () => {
     renderPage(cloudBackup("this-pc"), restored(null), { account: null, signInEnded: true });
     expect(screen.getByText(/no longer signed in to the cloud server/)).toBeTruthy();
   });
+
+  it("offers unlock for a locked sign-in", async () => {
+    const unlock = vi.fn(async () => {});
+    renderPage(cloudBackup("this-pc"), restored(null), { account: null, locked: true, unlock });
+    expect(screen.getByText(/keeps its credential store locked/)).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Your server" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
+    await waitFor(() => expect(unlock).toHaveBeenCalledOnce());
+  });
 });

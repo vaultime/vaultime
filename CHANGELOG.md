@@ -44,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **No empty PC in your account.** A device backs up to the cloud or the sync folder by itself only once it holds something of yours of its own: play it recorded, or a change you made to its library, like a cover, a status, a note, a link or a title. So signing in only to restore a backup leaves no empty PC in your account.
 - **PCs you know only through others.** From the cloud, a PC whose sessions came only through your other PCs so far is taken at its word for the keys it registered with the server, as on a first merge, instead of asking you to confirm its key.
 - **A clock far ahead no longer renews the sign-in on every request.** On a PC whose clock ran far ahead, each cloud request renewed the sign-in until the server refused it.
+- **No keyring prompt out of nowhere.** The daily backup and the merges that come in by themselves never have the system ask to unlock its keyring or keychain. Vaultime reads the sign-in the first time its window comes to the front, and while the store stays locked, the Cloud page says so and **Unlock** asks for it.
 - **Merges download less.** Merging the cloud backup of another PC downloads only the covers of the games it brings in, not every image of that backup.
 
 ### Backups
