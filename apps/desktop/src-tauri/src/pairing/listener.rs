@@ -243,7 +243,7 @@ fn adopt(
         .ok_or_else(|| io::Error::other("no token left"))?;
     let mut connections = TcpListener::from_std(socket);
     registry.register(&mut connections, token, Interest::READABLE)?;
-    info!("taking connections of paired devices at {at}");
+    info!("taking connections of paired devices on port {}", at.port());
     Ok(Bound {
         at,
         token,
@@ -266,7 +266,7 @@ fn listen_at(bound: &mut Vec<Bound>, address: Ipv4Addr, registry: &Registry) -> 
             Some(port)
         }
         Err(error) => {
-            warn!("could not take connections of paired devices at {address}: {error}");
+            warn!("could not take connections of paired devices at an address at home: {error}");
             None
         }
     }
@@ -317,8 +317,8 @@ fn listen(local: &Arc<Local>, setup: &Setup) -> Result<()> {
             if !keep {
                 let _ = poll.registry().deregister(&mut kept.connections);
                 info!(
-                    "no longer taking connections of paired devices at {}",
-                    kept.at
+                    "no longer taking connections of paired devices on port {}",
+                    kept.at.port()
                 );
             }
             keep
@@ -422,9 +422,9 @@ fn seldom(last: &Mutex<Option<Instant>>, log: impl FnOnce()) {
     }
 }
 
-fn refused(peer: SocketAddr, error: &VaultimeError) {
+fn refused(error: &VaultimeError) {
     seldom(&LAST_LOGGED, || {
-        info!("refused a connection from {peer}: {error}");
+        info!("refused a connection: {error}");
     });
 }
 
@@ -435,7 +435,7 @@ fn take(stream: TcpStream, peer: SocketAddr, local: &Arc<Local>) {
     let local = Arc::clone(local);
     thread::spawn(move || {
         if let Err(error) = host::serve(stream, &local, place) {
-            refused(peer, &error);
+            refused(&error);
         }
     });
 }

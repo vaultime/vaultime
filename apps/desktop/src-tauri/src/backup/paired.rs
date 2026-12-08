@@ -594,10 +594,11 @@ pub fn merge_received(
         sessions_added: 0,
         sessions_grown: 0,
     };
+    let named = crate::pairing::log_name(device_id);
     match merged {
         Ok((backup_id, Ok(summary))) => {
             info!(
-                "merged the backup {device_id} handed over by itself: {} new, {} grown",
+                "merged the backup the paired {named} handed over by itself: {} new, {} grown",
                 summary.sessions_added, summary.sessions_grown
             );
             outcome.backup_id = backup_id;
@@ -605,12 +606,12 @@ pub fn merge_received(
             outcome.sessions_grown = summary.sessions_grown;
         }
         Ok((backup_id, Err(reason))) => {
-            info!("the backup {device_id} handed over waits for the player: {reason}");
+            info!("the backup the paired {named} handed over waits for the player: {reason}");
             outcome.backup_id = backup_id;
             outcome.outcome = reason;
         }
         Err(error) => {
-            warn!("the backup {device_id} handed over did not merge: {error}");
+            warn!("the backup the paired {named} handed over did not merge: {error}");
             outcome.outcome = "error";
         }
     }

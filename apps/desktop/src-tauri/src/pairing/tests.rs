@@ -533,6 +533,17 @@ fn wrong_codes_shut_sender_out() {
 }
 
 #[test]
+fn logs_name_no_device() {
+    let (pc, phone) = (super::log_name("DESKTOP-4KQ2"), super::log_name("pixel-8"));
+    assert_eq!(pc, super::log_name("DESKTOP-4KQ2"));
+    assert_ne!(pc, phone);
+    for (name, id) in [(&pc, "DESKTOP-4KQ2"), (&phone, "pixel-8")] {
+        assert!(!name.contains(id), "{name}");
+        assert!(name.starts_with("device "), "{name}");
+    }
+}
+
+#[test]
 fn work_in_the_background_never_makes_a_pairing_key_or_asks_for_one() {
     use super::{KeyTrouble, Reading, forget_key, own_key};
     use crate::secure_storage;

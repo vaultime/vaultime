@@ -276,7 +276,9 @@ pub fn dial_any(addresses: &[SocketAddr], idle: Duration) -> Result<(Timed, Sock
     for &address in addresses {
         match dial(address, idle) {
             Ok(stream) => return Ok((stream, address)),
-            Err(error) => warn!("the computer did not take a connection at {address}: {error}"),
+            Err(error) => {
+                warn!("the computer did not take a connection at one of its addresses: {error}");
+            }
         }
     }
     Err(VaultimeError::Offline(
@@ -406,7 +408,10 @@ pub fn sync_all(local: &Local) -> Result<Vec<Synced>> {
     for host in hosts {
         match sync_with(local, &host, Reading::Background) {
             Ok(done) => synced.push(done),
-            Err(error) => warn!("could not sync with the paired device {host}: {error}"),
+            Err(error) => warn!(
+                "could not sync with the paired {}: {error}",
+                super::log_name(&host)
+            ),
         }
     }
     Ok(synced)
@@ -470,15 +475,10 @@ fn sync_once(local: &Local, pin: &Pin, own: &wire::Key) -> Result<Done> {
     )?;
     drop(channel);
     let (took, went) = asked.split();
+    let named = super::log_name(&pin.device_id);
     match &went {
-        Ok(()) => info!(
-            "synced with the paired device {} at {dialed}",
-            pin.device_id
-        ),
-        Err(error) => warn!(
-            "synced only in part with the paired device {} at {dialed}: {error}",
-            pin.device_id
-        ),
+        Ok(()) => info!("synced with the paired {named}"),
+        Err(error) => warn!("synced only in part with the paired {named}: {error}"),
     }
     let merged = took.and_then(|_| {
         paired::merge_received(
@@ -489,8 +489,11 @@ fn sync_once(local: &Local, pin: &Pin, own: &wire::Key) -> Result<Done> {
             Some(pin.name.clone()),
         )
     });
-    if let Some(merged) = merged.as_ref().filter(|merged| merged.outcome == "error") {
-        warn!("the backup of {} did not merge here", merged.device_id);
+    if merged
+        .as_ref()
+        .is_some_and(|merged| merged.outcome == "error")
+    {
+        warn!("the backup of the paired {named} did not merge here");
     }
     // The address that answered first, as it likely answers next time.
     let first = dialed.ip().to_string();

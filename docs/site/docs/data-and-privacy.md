@@ -9,7 +9,7 @@ Everything Vaultime records stays in one folder on your device. It has no analyt
 | Library and history | `%APPDATA%\com.vaultime.app` | `~/.local/share/com.vaultime.app` |
 | Log files | `%LOCALAPPDATA%\com.vaultime.app\logs` | `~/.local/share/com.vaultime.app/logs` |
 
-On Android both live in the app's own storage, which other apps cannot read and which uninstalling Vaultime removes.
+On Android both live in the app's own storage, which other apps cannot read and which uninstalling Vaultime removes. The log files name no address in your network at home and no paired device, only a short name for each device that changes every time Vaultime starts.
 
 Inside the data folder:
 

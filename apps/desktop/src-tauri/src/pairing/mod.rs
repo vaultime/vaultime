@@ -6,11 +6,14 @@
 //! each pinning the other's key. Every backup that comes in goes through the
 //! merge checks like one from the sync folder.
 
+use std::sync::OnceLock;
 #[cfg(not(test))]
 use std::sync::{Mutex, PoisonError};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hmac::{Hmac, KeyInit, Mac};
+use sha2::Sha256;
 
 use crate::error::{Result, VaultimeError};
 use crate::secure_storage;
@@ -34,6 +37,32 @@ pub mod wire;
 mod sync_tests;
 #[cfg(test)]
 mod tests;
+
+/// The bytes of a log name, four, so a log tells a few devices apart.
+const LOG_NAME_BYTES: usize = 4;
+
+/// What a log line calls the paired device `device_id`: a short name the
+/// same for the whole run, keyed by a secret of this run alone, so a log
+/// tells devices apart without naming them, also to someone who would guess
+/// names like the host names device ids often are.
+pub fn log_name(device_id: &str) -> String {
+    static RUN: OnceLock<[u8; 32]> = OnceLock::new();
+    let key = RUN.get_or_init(|| {
+        let mut key = [0; 32];
+        // Without randomness each line names only "a paired device".
+        if getrandom::fill(&mut key).is_err() {
+            return [0; 32];
+        }
+        key
+    });
+    if key == &[0; 32] {
+        return "a paired device".into();
+    }
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("any key length");
+    mac.update(device_id.as_bytes());
+    let tag = mac.finalize().into_bytes();
+    format!("device {}", crate::hex::encode(&tag[..LOG_NAME_BYTES]))
+}
 
 /// Who reads this install's pairing key, which decides whether the
 /// credential store may ask the player to unlock it and whether a key may
