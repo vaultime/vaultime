@@ -160,6 +160,11 @@ impl Proof {
     /// The proof of `password`, stretched as the server says the account's
     /// current password is.
     fn of(online: &Online, password: &str) -> Result<Self> {
+        Self::with_settings(online, password).map(|(proof, _)| proof)
+    }
+
+    /// The same with how the current password is stretched.
+    fn with_settings(online: &Online, password: &str) -> Result<(Self, KdfSettings)> {
         let username = online.tokens().username;
         let wire: KdfWire = online.server.call(
             Method::POST,
@@ -167,11 +172,13 @@ impl Proof {
             None,
             Some(&json!({ "username": username })),
         )?;
-        let keys = stretch(password, &KdfSettings::from_wire(&wire)?)?;
-        Ok(Self {
+        let settings = KdfSettings::from_wire(&wire)?;
+        let keys = stretch(password, &settings)?;
+        let proof = Self {
             current_login_key: SecretHex::of(&keys.login_key),
             key_id: online.key.key_id(),
-        })
+        };
+        Ok((proof, settings))
     }
 }
 
@@ -230,6 +237,15 @@ const PASSWORD_LOST: &str = "the server's answers got lost, and the password has
 const RECOVERY_KEY_UNSETTLED: &str = "the server's answer got lost, so Vaultime could not tell \
     whether this recovery key replaced the one you saved before. Keep both, and make a new one \
     once the server answers.";
+const DELETE_UNKNOWN: &str = "the server's answer got lost and the server did not answer \
+    again, so the account may have been deleted. Pick Delete account again once the server \
+    answers, and if it was, this device signs out.";
+const DELETE_LOST: &str = concat!(
+    "the server's answers got lost, and the account was still there when Vaultime last asked. ",
+    "Pick Delete account again once the server answers. If this ",
+    device!(),
+    " is signed out by then, the account may be gone."
+);
 
 /// What a sign-up or a move from 0.7 says when its answer got lost.
 struct LostTexts {
@@ -1053,6 +1069,50 @@ fn recovers(server: &Server, username: &str, recovery: &RecoveryKey) -> Landed {
     }
 }
 
+/// Deletes the account on the server, with its current password, which the
+/// server checks, and forgets this device's sign-in. A deletion whose answer
+/// got lost is checked with the server and sent again while the account is
+/// still there.
+pub fn delete_account(password: &str) -> Result<()> {
+    let online = Online::open()?;
+    let (proof, settings) = Proof::with_settings(&online, password)?;
+    let settled = settle(
+        false,
+        || online.change_once::<()>(Method::DELETE, "/v2/account", Some(&proof)),
+        || gone(&online, &settings),
+    )?;
+    match settled {
+        Settled::Answered(()) | Settled::Landed => {}
+        Settled::Unknown => return Err(VaultimeError::Offline(DELETE_UNKNOWN.into())),
+        Settled::Lost => return Err(VaultimeError::Offline(DELETE_LOST.into())),
+    }
+    // The server holds nothing of it anymore, so a sign-in kept by mistake
+    // is refused and forgotten at its next use.
+    if let Err(error) = session::forget() {
+        log::warn!("the account is deleted, but its sign-in was not forgotten: {error}");
+    }
+    Ok(())
+}
+
+/// Whether the account is gone: the server refuses this device's sign-in,
+/// and it names other settings for the account's name than those of its
+/// password, which a sign-in another device removed would not change.
+fn gone(online: &Online, settings: &KdfSettings) -> Landed {
+    match online.call::<serde_json::Value>(Method::GET, "/v2/account/challenge", None::<&()>) {
+        Ok(_) => return Landed::No,
+        Err(VaultimeError::SignedOut(_)) => {}
+        Err(error) => {
+            log::warn!("could not ask whether the account is gone: {error}");
+            return Landed::Unknown;
+        }
+    }
+    match landed(&online.server, &online.tokens().username, settings) {
+        Landed::Yes => Landed::No,
+        Landed::No => Landed::Yes,
+        Landed::Unknown => Landed::Unknown,
+    }
+}
+
 /// Signs this device out and forgets its keys. The server ends the session
 /// when it can be reached.
 pub fn sign_out() -> Result<()> {
@@ -1734,6 +1794,107 @@ mod tests {
         assert_eq!(error.kind(), "offline");
         assert!(error.to_string().contains("has not changed yet"), "{error}");
         served.join().unwrap();
+    }
+
+    /// A refusal of the sign-in, as for a deleted account.
+    fn refused() -> (&'static str, String) {
+        let body = r#"{"error":{"code":"unauthorized","message":"the sign-in ended"}}"#;
+        ("401 Unauthorized", body.into())
+    }
+
+    #[test]
+    fn deletion_forgets_sign_in() {
+        let key = AccountKey::new().unwrap();
+        let current = KdfSettings::new().unwrap();
+        let (address, served) = serve(vec![
+            kdf(&current),
+            challenge("c8"),
+            ("204 No Content", String::new()),
+        ]);
+        signed_in(&address, &key);
+        delete_account(PASSWORD).unwrap();
+        assert_eq!(session::kept().unwrap(), None);
+        let requests = served.join().unwrap();
+        assert!(requests[2].head.starts_with("DELETE /v2/account "));
+        let keys = stretch(PASSWORD, &current).unwrap();
+        let body =
+            json!({ "current_login_key": hex::encode(&keys.login_key), "key_id": key.key_id() });
+        assert_eq!(requests[2].json(), body);
+        let signature = requests[2].header("vaultime-signature").unwrap();
+        assert!(signature.starts_with("c8."));
+    }
+
+    #[test]
+    fn wrong_password_deletes_nothing() {
+        let wrong =
+            r#"{"error":{"code":"wrong_password","message":"the current password is wrong"}}"#;
+        let (address, served) = serve(vec![
+            kdf(&KdfSettings::new().unwrap()),
+            challenge("c8"),
+            ("403 Forbidden", wrong.into()),
+        ]);
+        signed_in(&address, &AccountKey::new().unwrap());
+        let error = delete_account("not the password at all").unwrap_err();
+        assert_eq!(error.kind(), "invalid");
+        assert!(session::kept().unwrap().is_some());
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn lost_deletion_counts_once_gone() {
+        let made_up = KdfSettings::new().unwrap();
+        let (address, served) = serve(vec![
+            kdf(&KdfSettings::new().unwrap()),
+            challenge("c8"),
+            no_answer(),
+            refused(),
+            refused(),
+            kdf(&made_up),
+        ]);
+        signed_in(&address, &AccountKey::new().unwrap());
+        delete_account(PASSWORD).unwrap();
+        assert_eq!(session::kept().unwrap(), None);
+        let requests = served.join().unwrap();
+        assert!(requests[3].head.starts_with("GET /v2/account/challenge "));
+        assert!(requests[5].head.starts_with("POST /v2/auth/params "));
+    }
+
+    #[test]
+    fn lost_deletion_sent_again() {
+        let (address, served) = serve(vec![
+            kdf(&KdfSettings::new().unwrap()),
+            challenge("c8"),
+            no_answer(),
+            challenge("c9"),
+            challenge("c10"),
+            ("204 No Content", String::new()),
+        ]);
+        signed_in(&address, &AccountKey::new().unwrap());
+        delete_account(PASSWORD).unwrap();
+        let requests = served.join().unwrap();
+        assert!(requests[5].head.starts_with("DELETE /v2/account "));
+        assert_eq!(requests[5].json(), requests[2].json());
+        assert_eq!(session::kept().unwrap(), None);
+    }
+
+    #[test]
+    fn removed_device_deletes_nothing() {
+        // Another device removed this one while the answer got lost, so
+        // the account still names the settings of its password.
+        let current = KdfSettings::new().unwrap();
+        let (address, served) = serve(vec![
+            kdf(&current),
+            challenge("c8"),
+            no_answer(),
+            refused(),
+            refused(),
+            kdf(&current),
+            refused(),
+        ]);
+        signed_in(&address, &AccountKey::new().unwrap());
+        let error = delete_account(PASSWORD).unwrap_err();
+        assert_eq!(error.kind(), "signed_out", "{error}");
+        assert_eq!(served.join().unwrap().len(), 7);
     }
 
     /// Answers a sign-up or a move the server made whose answer got lost,

@@ -122,6 +122,13 @@ pub async fn cloud_new_recovery_key(password: String) -> Result<account::ShownKe
     on_blocking_pool(move || account::new_recovery_key(&password)).await
 }
 
+/// Deletes the account on the server, with the current password, and
+/// forgets this device's sign-in.
+#[tauri::command]
+pub async fn cloud_delete_account(password: String) -> Result<(), VaultimeError> {
+    on_blocking_pool(move || account::delete_account(&password)).await
+}
+
 /// Saves the recovery key the page shows to a text file the player picked.
 /// Returns where it went.
 #[tauri::command]

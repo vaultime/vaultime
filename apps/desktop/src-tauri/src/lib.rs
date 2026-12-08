@@ -205,6 +205,7 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         commands::account::cloud_old_account,
         commands::account::cloud_move_old_account,
         commands::account::cloud_sign_out,
+        commands::account::cloud_delete_account,
         commands::link::cloud_open_link,
         commands::link::cloud_link_status,
         commands::link::cloud_approve_link,
