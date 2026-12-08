@@ -41,6 +41,9 @@ pub enum AppError {
     },
     #[error("{0}")]
     TooManyRequests(String),
+    /// A route of an older app that this server no longer takes.
+    #[error("{0}")]
+    Gone(String),
     /// The current password a change of keys proves is not right.
     #[error("{0}")]
     WrongPassword(String),
@@ -91,6 +94,10 @@ impl AppError {
         }
     }
 
+    pub fn gone(message: impl Into<String>) -> Self {
+        Self::Gone(message.into())
+    }
+
     pub fn wrong_password(message: impl Into<String>) -> Self {
         Self::WrongPassword(message.into())
     }
@@ -130,6 +137,7 @@ impl IntoResponse for AppError {
                 (StatusCode::TOO_MANY_REQUESTS, "too_many_requests", message)
             }
             Self::WrongPassword(message) => (StatusCode::FORBIDDEN, "wrong_password", message),
+            Self::Gone(message) => (StatusCode::GONE, "gone", message),
             Self::Configuration(detail) | Self::Internal(detail) => {
                 tracing::error!(error = %detail, "request failed");
                 (

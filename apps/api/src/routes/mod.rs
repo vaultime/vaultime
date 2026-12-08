@@ -19,7 +19,7 @@ pub use account_deletion::spawn_sweep;
 pub use maintenance::spawn_maintenance;
 
 use axum::extract::DefaultBodyLimit;
-use axum::routing::{delete, get, post, put};
+use axum::routing::{any, delete, get, post, put};
 use axum::{Json, Router, extract::State};
 use tower_http::trace::TraceLayer;
 
@@ -28,6 +28,7 @@ use crate::auth::{AuthenticatedAccount, DeviceSession};
 use crate::constants::{
     MAX_BACKUP_REQUEST_BYTES, MAX_PUBLIC_REQUEST_BYTES, MAX_REQUEST_BYTES, SIGN_IN_VERSION,
 };
+use crate::error::AppError;
 use crate::models::HealthResponse;
 use crate::requests::body_limit;
 
@@ -91,8 +92,9 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v2/storage", get(blobs::storage))
         .route(
             "/v1/backups",
-            get(backups::list_backups::<AuthenticatedAccount>),
+            get(backups::list_backups::<AuthenticatedAccount>).fallback(dropped),
         )
+        .route("/v1/{*rest}", any(dropped))
         .route_layer(body_limit(MAX_REQUEST_BYTES))
         .route(
             "/v2/backups",
@@ -110,6 +112,14 @@ pub(crate) fn router(state: AppState) -> Router {
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+/// Answers a route of 0.7 that this server no longer takes, so an app of
+/// 0.7 says what to do instead of failing without a word.
+async fn dropped() -> AppError {
+    AppError::gone(
+        "this server takes accounts and backups only from Vaultime 0.8 or later. Update Vaultime.",
+    )
 }
 
 async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
@@ -297,6 +307,27 @@ mod tests {
         let mut answer = String::new();
         stream.read_to_string(&mut answer).await.unwrap();
         answer
+    }
+
+    #[cfg(feature = "db-tests")]
+    #[sqlx::test]
+    async fn old_apps_told_to_update(db: sqlx::PgPool) {
+        use axum::http::{Method, StatusCode};
+        use serde_json::json;
+
+        use crate::testing::{Server, error_of};
+
+        let server = Server::new(db);
+        for (method, path) in [
+            (Method::POST, "/v1/auth/signup"),
+            (Method::POST, "/v1/backups"),
+            (Method::GET, "/v1/backups/some-id/download"),
+            (Method::GET, "/v1/storage"),
+        ] {
+            let (status, answer) = server.send(method, path, None, Some(json!({}))).await;
+            assert_eq!(status, StatusCode::GONE, "{path}: {answer}");
+            assert!(error_of(&answer).1.contains("Update Vaultime"), "{answer}");
+        }
     }
 
     #[tokio::test]
