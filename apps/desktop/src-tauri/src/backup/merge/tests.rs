@@ -2039,18 +2039,29 @@ fn refuses_to_merge_while_this_pcs_ledger_fails_its_check() {
 }
 
 #[test]
-fn deleting_a_game_takes_the_linked_games_of_other_pcs_with_it() {
+fn delete_keeps_other_pcs_games() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let ours = desktop.game("Hades", None);
+    let install = desktop.game("Hades GOG", None);
+    games::link_game(&desktop.db, &install, Some(&ours)).unwrap();
+    let own = desktop.play(&install, 15);
     let theirs = laptop.game("Hades", None);
     let session = laptop.play(&theirs, 20);
     desktop.merge(&laptop.back_up(), &[link(&theirs, Some(&ours))]);
 
     desktop.act();
     crate::assets::delete_game(&desktop.db, &desktop.assets, &ours).unwrap();
-    assert!(games::list_all_games(&desktop.db).unwrap().is_empty());
-    assert_eq!(desktop.status(&session), "missing");
+    // The install here goes with it, the laptop's game stays on its own.
+    let left: Vec<String> = games::list_all_games(&desktop.db)
+        .unwrap()
+        .into_iter()
+        .map(|game| game.id)
+        .collect();
+    assert_eq!(left, std::slice::from_ref(&theirs));
+    assert!(games::links(&desktop.db).unwrap().is_empty());
+    assert_eq!(desktop.status(&own), "missing");
+    assert_eq!(desktop.status(&session), STATUS_LOCAL);
     assert_eq!(
         desktop
             .db
@@ -2059,6 +2070,10 @@ fn deleting_a_game_takes_the_linked_games_of_other_pcs_with_it() {
             .missing_sessions,
         0
     );
+    // Its next backup brings nothing back.
+    laptop.play(&theirs, 5);
+    let summary = desktop.merge(&laptop.back_up(), &[]);
+    assert_eq!((summary.sessions_added, summary.games_added), (1, 0));
 }
 
 #[test]

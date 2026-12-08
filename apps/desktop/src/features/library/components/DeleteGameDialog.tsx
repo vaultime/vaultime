@@ -13,7 +13,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/layout/Page";
 import { useLibrary } from "@/features/library/library-context";
-import { linkedGoToo, programsOf } from "@/lib/links";
+import { linkedGoToo, linkedTo, programsOf } from "@/lib/links";
 import * as api from "@/lib/tauri";
 import { describeError } from "@/lib/utils";
 import type { Game } from "@/lib/types";
@@ -27,8 +27,8 @@ interface DeleteGameDialogProps {
 
 export function DeleteGameDialog({ game, onClose, onDeleted }: DeleteGameDialogProps) {
   const { links, thisDeviceId } = useLibrary();
-  // Other installs and games of other PCs that count as it go with it.
-  const linkedCount = game ? links.filter((link) => link.linked_game_id === game.id).length : 0;
+  // Other installs here that count as it go with it, games of other PCs stay.
+  const linked = game ? linkedTo(game.id, links, thisDeviceId) : { installs: [], elsewhere: [] };
   const programs = game ? programsOf(game, links, thisDeviceId) : [];
   const [deleting, setDeleting] = useState(false);
   const [ignoreProgram, setIgnoreProgram] = useState(false);
@@ -70,7 +70,7 @@ export function DeleteGameDialog({ game, onClose, onDeleted }: DeleteGameDialogP
           <DialogTitle>Delete this game?</DialogTitle>
           <DialogDescription>
             <strong className="font-medium text-text">{game?.title}</strong> and all of its sessions are
-            removed from this {DEVICE}. {linkedGoToo(linkedCount)} Backups you made earlier keep them.
+            removed from this {DEVICE}. {linkedGoToo(linked.installs.length, linked.elsewhere.length)} Backups you made earlier keep them.
           </DialogDescription>
         </DialogHeader>
         {programs.length > 0 && (

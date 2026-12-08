@@ -283,15 +283,16 @@ pub fn update_game(db: &Database, id: &str, input: &UpdateGame) -> Result<Game> 
     })
 }
 
-/// Returns `false` when there was no such game. Games linked to it go too,
-/// other installs and games of other PCs, as the library showed their
-/// sessions as its own. The ledger notes each session as removed by the
-/// player, and the look for new games at start leaves their programs out.
+/// Returns `false` when there was no such game. Other installs of this PC
+/// linked to it go too, as the library showed their sessions as its own,
+/// while games of other PCs stay with their play. The ledger notes each
+/// session as removed by the player, and the look for new games at start
+/// leaves their programs out.
 pub fn delete_game(db: &Database, id: &str) -> Result<bool> {
     // The removals are signed with this PC's key, which a restore swaps.
     let _ledger = crate::backup::ledger_moves(db);
     db.with_transaction(|conn| {
-        let ids = with_linked(conn, id)?;
+        let ids = deleted_with(conn, id)?;
         let this = integrity::ledger::this_device().ok();
         // Play of this device's own that goes is a change of the player's.
         for game_id in &ids {
@@ -343,6 +344,24 @@ pub fn delete_game(db: &Database, id: &str) -> Result<bool> {
         }
         Ok(deleted)
     })
+}
+
+/// The games deleting `id` removes: the game and the other installs on this
+/// PC that count as it. Games of other PCs that count as it stay, with their
+/// play, and show as games of their own, as that play is theirs.
+pub(crate) fn deleted_with(conn: &rusqlite::Connection, id: &str) -> Result<Vec<String>> {
+    let this = integrity::ledger::this_device().ok();
+    let mut stmt = conn.prepare_cached(
+        "SELECT game_links.game_id FROM game_links
+         JOIN games ON games.id = game_links.game_id
+         WHERE game_links.linked_game_id = ?1
+           AND (games.origin_device_id IS NULL OR games.origin_device_id IS ?2)",
+    )?;
+    let mut ids = vec![id.to_owned()];
+    for row in stmt.query_map(params![id, this], |row| row.get::<_, String>(0))? {
+        ids.push(row?);
+    }
+    Ok(ids)
 }
 
 /// Makes a game count only while no other game runs, or always again. The

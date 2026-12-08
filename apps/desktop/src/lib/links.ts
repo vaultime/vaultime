@@ -7,6 +7,7 @@
 // file names them.
 
 import { ANDROID_LAUNCHER, STEAM_LAUNCHER } from "@/lib/constants";
+import { ANY_DEVICE } from "@/lib/platform";
 import type { Game, GameLink, Session } from "@/lib/types";
 
 /** What each launcher is called, by the source the core reports. */
@@ -106,11 +107,21 @@ export function programsOf(
   return programs.filter((program, index) => programs.findIndex((other) => other.path === program.path) === index);
 }
 
-/** What deleting a game takes along besides it, as a sentence, or nothing. */
-export function linkedGoToo(count: number): string {
-  if (count <= 0) return "";
-  if (count === 1) return "The game linked to it goes too, with its sessions. Unlink it first to keep it.";
-  return `The ${count} games linked to it go too, with their sessions. Unlink them first to keep them.`;
+/** What deleting a game takes along besides it, the other installs here, and what stays, the games of other PCs, as sentences, or nothing. */
+export function linkedGoToo(installs: number, elsewhere = 0): string {
+  const going =
+    installs <= 0
+      ? ""
+      : installs === 1
+        ? "The other install linked to it goes too, with its sessions. Unlink it first to keep it."
+        : `The ${installs} other installs linked to it go too, with their sessions. Unlink them first to keep them.`;
+  const staying =
+    elsewhere <= 0
+      ? ""
+      : elsewhere === 1
+        ? `The game of another ${ANY_DEVICE} linked to it stays, with its sessions.`
+        : `The ${elsewhere} games of other ${ANY_DEVICE}s linked to it stay, with their sessions.`;
+  return [going, staying].filter(Boolean).join(" ");
 }
 
 /** The launcher of the other install here that recorded a session, when one did. */

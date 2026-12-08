@@ -61,7 +61,7 @@ A game you own in two launchers, say through Steam and GOG or in the Xbox app an
 - Each session says which install recorded it, for example *Played through GOG.*
 - Two installs running at the same time count once in the stats.
 
-Linking changes nothing in the record of any session, so **Unlink** brings the install back as a game of its own with its own sessions, at any time. Deleting a game also deletes the installs that count as it, so unlink first to keep one. When you [merge another PC](several-pcs.md), its linked installs come along as one game too.
+Linking changes nothing in the record of any session, so **Unlink** brings the install back as a game of its own with its own sessions, at any time. Deleting a game also deletes the installs on this PC that count as it, so unlink first to keep one. Games of other PCs that count as it stay, with their sessions, and show as games of their own. When you [merge another PC](several-pcs.md), its linked installs come along as one game too.
 
 ## Tracking
 
@@ -77,4 +77,4 @@ Hide
 : Leaves the game out of the library while it is still tracked. See [Getting started](getting-started.md#hide-a-game).
 
 Delete
-: Removes the game and all of its sessions from this PC. Backups made earlier keep them, and the ledger notes the removal. Check *It is not a game* to make sure its program is never suggested or tracked again.
+: Removes the game, its other installs on this PC and all of their sessions from this PC. Games of other PCs linked to it stay with their play. Backups made earlier keep what goes, and the ledger notes the removal. Check *It is not a game* to make sure its program is never suggested or tracked again.

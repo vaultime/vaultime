@@ -83,10 +83,12 @@ describe("links", () => {
     expect(linkTargets(games[0], games).map((entry) => entry.id)).toEqual(["epic"]);
   });
 
-  it("says what a delete takes along", () => {
+  it("lists what a delete takes", () => {
     expect(linkedGoToo(0)).toBe("");
-    expect(linkedGoToo(1)).toBe("The game linked to it goes too, with its sessions. Unlink it first to keep it.");
-    expect(linkedGoToo(2)).toContain("The 2 games linked to it go too");
+    expect(linkedGoToo(1)).toBe("The other install linked to it goes too, with its sessions. Unlink it first to keep it.");
+    expect(linkedGoToo(2)).toContain("The 2 other installs linked to it go too");
+    expect(linkedGoToo(0, 1)).toMatch(/^The game of another .+ linked to it stays, with its sessions\.$/);
+    expect(linkedGoToo(1, 2)).toMatch(/goes too, .+ The 2 games of other .+s linked to it stay, with their sessions\.$/);
   });
 
   it("names the install here that recorded a session", () => {

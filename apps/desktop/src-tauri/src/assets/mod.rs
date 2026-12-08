@@ -262,7 +262,7 @@ pub fn cover_data_urls(
 
 /// Deletes a game with the games linked to it, and their cached artwork.
 pub fn delete_game(db: &Database, asset_manager: &AssetManager, game_id: &str) -> Result<bool> {
-    let ids = db.with_conn(|conn| games::with_linked(conn, game_id))?;
+    let ids = db.with_conn(|conn| games::deleted_with(conn, game_id))?;
     let deleted = games::delete_game(db, game_id)?;
     if deleted {
         for id in &ids {
