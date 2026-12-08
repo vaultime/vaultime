@@ -3,7 +3,7 @@
 
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CAN as Can } from "@/lib/platform";
 import { CommandPalette } from "./CommandPalette";
 
@@ -17,9 +17,17 @@ vi.mock("@/lib/platform", async (original) => {
     CAN: { ...actual.CAN, useFiles: false, saveFiles: true },
   };
 });
+const library = vi.hoisted(() => ({ visible: [] as unknown[] }));
 vi.mock("@/features/library/library-context", async (original) => ({
   ...(await original<object>()),
-  useLibrary: () => ({ visible: [], summaries: [], today: "2026-12-04", setStatus: vi.fn(), setFavorite: vi.fn(), refresh: vi.fn() }),
+  useLibrary: () => ({
+    visible: library.visible,
+    summaries: library.visible,
+    today: "2026-12-04",
+    setStatus: vi.fn(),
+    setFavorite: vi.fn(),
+    refresh: vi.fn(),
+  }),
 }));
 vi.mock("@/features/updates/update-context", async (original) => ({
   ...(await original<object>()),
@@ -39,6 +47,25 @@ function rows(query: string): string[] {
 }
 
 describe("the command palette on a phone", () => {
+  beforeEach(() => {
+    library.visible = [];
+  });
+
+  it("lists launchers where no rail does", () => {
+    // A game of a PC merged in, from Steam.
+    library.visible = [{ game: { id: "hades", title: "Hades", is_hidden: false }, launchers: ["steam"], otherTitles: [], totalMs: 0, cover: null }];
+    const palette = (listLaunchers: boolean) => (
+      <MemoryRouter>
+        <CommandPalette open onOpenChange={() => {}} listLaunchers={listLaunchers} />
+      </MemoryRouter>
+    );
+    const view = render(palette(true));
+    const launchers = () => within(screen.getByRole("listbox")).queryAllByText("Steam", { exact: true });
+    expect(launchers()).toHaveLength(1);
+    view.rerender(palette(false));
+    expect(launchers()).toHaveLength(0);
+  });
+
   it("saves a backup and the exports as files, but picks no program", () => {
     render(
       <MemoryRouter>
