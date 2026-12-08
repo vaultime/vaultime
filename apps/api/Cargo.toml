@@ -3,7 +3,7 @@
 
 [package]
 name = "vaultime-api"
-version = "0.7.1"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.100"
 description = "Self-hosted API for Vaultime cloud backup"
