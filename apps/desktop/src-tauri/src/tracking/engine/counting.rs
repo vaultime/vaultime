@@ -4,11 +4,12 @@
 use super::{ActiveSession, GameObservation, TrackingSettings};
 use crate::constants::{
     CHECKPOINT_INTERVAL, CLOCK_DRIFT_PPM, CLOCK_OFFSET_MAX_MS, CLOCK_STEP_RECORD_MS,
-    FOREGROUND_GRACE, MAX_TICK_GAP_MS, PER_MILLION, POLL_INTERVAL, SUSPEND_DETECT_MS,
+    FOREGROUND_GRACE, MAX_TICK_GAP_MS, PAUSE_SYNC_WINDOW_MS, PER_MILLION, POLL_INTERVAL,
+    SUSPEND_DETECT_MS,
 };
 use crate::db::connection::Database;
 use crate::db::repo::sessions;
-use crate::db::repo::sessions::{Checkpoint, ClockStep, Flag};
+use crate::db::repo::sessions::{Checkpoint, ClockStep, Flag, Pause};
 use crate::integrity;
 use crate::platform;
 use crate::platform::activity::{ActivitySnapshot, IdleTime};
@@ -171,15 +172,26 @@ pub(super) fn apply_observation(
             last.then_some(unnoted_ms),
         )?;
     }
+    // A step left as drift uses up what the pause before may drift.
+    if let Some((left, _)) = session.pause_drift.as_mut() {
+        let past_tick = unnoted_ms
+            .unsigned_abs()
+            .saturating_sub(drift_allowed_ms(elapsed.reference()));
+        *left = left.saturating_sub(past_tick);
+    }
     if let Some(last_input) = activity_snapshot.idle.last_input() {
         session.last_input_at = Some(last_input);
     }
     Ok(())
 }
 
-/// Leaves out a pause between ticks, as a sleep. The checkpoint before it
-/// goes first, on the clock before it, and the time after it counts from
-/// the tick of `clocks`.
+/// Leaves out a pause between ticks, as a sleep, with the step of the wall
+/// clock inside it where the clock that counts through sleep measured the
+/// pause and the step passes what the pause may drift, see
+/// `drift_allowed_ms`, and the flag when that step moves the session's
+/// clock past `CLOCK_OFFSET_MAX_MS`. A smaller step adds up with the others
+/// no event noted. The checkpoint before it goes first, on the clock before
+/// it, and the time after it counts from the tick of `clocks`.
 fn leave_out_pause(
     db: &Database,
     session: &mut ActiveSession,
@@ -188,20 +200,50 @@ fn leave_out_pause(
 ) -> crate::error::Result<()> {
     let previous_wall = session.last_wall_at;
     save_checkpoint(db, session, previous_wall, clocks.now)?;
+    let measured = elapsed
+        .since_boot
+        .map(|since_boot| (elapsed.wall - since_boot, since_boot));
+    let step_ms = measured
+        .filter(|(step_ms, since_boot)| step_ms.unsigned_abs() > drift_allowed_ms(*since_boot))
+        .map(|(step_ms, _)| step_ms);
+    let unnoted_ms = measured.map_or(0, |(step_ms, _)| step_ms) - step_ms.unwrap_or(0);
+    let offset_ms = session.clock_offset_ms + step_ms.unwrap_or(0);
+    // How long it really lasted, or by the wall clock where nothing else
+    // measured it.
+    let paused_ms = session.paused_ms + elapsed.since_boot.unwrap_or(elapsed.wall.max(0));
+    let flag = clock_flag(session, offset_ms, clocks.wall, paused_ms);
+    let pause = Pause {
+        wall_ms: elapsed.wall,
+        monotonic_ms: elapsed.mono,
+        since_boot_ms: elapsed.since_boot,
+        clock_step_ms: step_ms,
+    };
     sessions::record_tracking_gap(
         db,
         &session.session_id,
         session.runtime_ms,
-        elapsed.wall,
-        elapsed.mono,
+        &pause,
         clocks.wall,
+        flag.as_ref(),
     )?;
     session.last_tick_at = clocks.now;
     session.last_wall_at = clocks.wall;
     session.last_since_boot_ms = clocks.since_boot_ms;
     session.last_asleep_ms = clocks.asleep_ms;
     session.last_waited_ms = clocks.waited_ms;
-    session.paused_ms += elapsed.wall.max(0);
+    session.paused_ms = paused_ms;
+    session.clock_offset_ms = offset_ms;
+    session.unnoted_step_ms += unnoted_ms;
+    // Time sync may set the clock right for the pause soon after it.
+    session.pause_drift = measured
+        .zip(clocks.since_boot_ms)
+        .map(|((_, since_boot), now)| {
+            let left = drift_allowed_ms(since_boot).saturating_sub(unnoted_ms.unsigned_abs());
+            (left, now.saturating_add(PAUSE_SYNC_WINDOW_MS))
+        });
+    if flag.is_some() {
+        mark_flagged(db, session);
+    }
     // Input before a sleep tells nothing of the time after it.
     session.last_input_at = None;
     Ok(())
@@ -223,8 +265,17 @@ fn note_clock_step(
     let span_ms = elapsed.reference();
     let step_ms = elapsed.wall - span_ms;
     let since_start_ms = session.runtime_ms + session.paused_ms + span_ms;
-    let Some(noted_ms) = step_to_note(step_ms, span_ms, session.unnoted_step_ms, since_start_ms)
-    else {
+    let credit_ms = session
+        .pause_drift
+        .filter(|(_, until)| clocks.since_boot_ms.is_some_and(|now| now <= *until))
+        .map_or(0, |(left, _)| left);
+    let Some(noted_ms) = step_to_note(
+        step_ms,
+        span_ms,
+        credit_ms,
+        session.unnoted_step_ms,
+        since_start_ms,
+    ) else {
         return Ok(step_ms);
     };
     let offset_ms = session.clock_offset_ms + noted_ms;
@@ -271,7 +322,8 @@ fn note_clock_step(
 }
 
 /// How much of a tick's step of the wall clock a session notes: `step_ms`
-/// alone once it passes what the tick, `span_ms` long, may drift, else with
+/// alone once it passes what the tick, `span_ms` long, may drift with
+/// `credit_ms`, what a pause just before may still drift, else with
 /// `unnoted_ms`, the smaller steps since its start that no event noted, once
 /// they add up past what its time so far, `since_start_ms`, may drift, as
 /// many small steps move its clock as far as one large one. None leaves the
@@ -279,10 +331,11 @@ fn note_clock_step(
 pub(super) fn step_to_note(
     step_ms: i64,
     span_ms: i64,
+    credit_ms: u64,
     unnoted_ms: i64,
     since_start_ms: i64,
 ) -> Option<i64> {
-    if step_ms.unsigned_abs() > drift_allowed_ms(span_ms) {
+    if step_ms.unsigned_abs() > drift_allowed_ms(span_ms).saturating_add(credit_ms) {
         return Some(step_ms);
     }
     let added_up = unnoted_ms + step_ms;

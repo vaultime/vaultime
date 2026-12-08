@@ -436,8 +436,9 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   sleep, or the monotonic clock where that does not read. A step past
   `CLOCK_STEP_RECORD_MS` and `CLOCK_DRIFT_PPM` of the tick, or small ones
   that add up past that for the session's time so far, goes into the
-  session as a `clock_step`, in one write with the checkpoint before it.
-  The session stays Local while its noted steps move its clock by
+  session as a `clock_step`, in one write with the checkpoint before it,
+  and one past that for a pause into its `tracking_gap`. The session
+  stays Local while its noted steps move its clock by
   `CLOCK_OFFSET_MAX_MS` or less in all, a limit its start names,
   and a monotonic clock that runs ahead of the clock that counts through
   sleep flags it. A session ends by that clock, so no step no event notes

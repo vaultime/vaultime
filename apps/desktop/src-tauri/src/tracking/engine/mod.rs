@@ -61,7 +61,7 @@ use counting::tick_parts;
 #[cfg(test)]
 use counting::{
     REASON_CLOCK_SET_AHEAD, REASON_CLOCK_SET_BACK, REASON_MONOTONIC_JUMPED, clock_reason,
-    step_to_note,
+    drift_allowed_ms, step_to_note,
 };
 use observe::FolderCache;
 pub use observe::FolderMatch;
@@ -96,14 +96,18 @@ struct ActiveSession {
     last_input_at: Option<Instant>,
     /// The clock that counts through sleep at the last counted tick.
     last_since_boot_ms: Option<i64>,
-    /// How long the pauses left out lasted by the wall clock.
+    /// How long the pauses left out lasted, by the clock that counts through
+    /// sleep, or the wall clock where that does not read.
     paused_ms: i64,
     /// How far the steps of the wall clock the session noted moved its
-    /// clock.
+    /// clock, those inside pauses too.
     clock_offset_ms: i64,
     /// The steps of the wall clock since the start too small to note alone
     /// that no event noted yet, which add up, see `step_to_note`.
     unnoted_step_ms: i64,
+    /// What the last pause may still drift, and until when by the clock that
+    /// counts through sleep, see `PAUSE_SYNC_WINDOW_MS`.
+    pause_drift: Option<(u64, i64)>,
     /// How long the PC had slept since boot, at the last tick.
     last_asleep_ms: Option<i64>,
     /// How long the tracker had waited for the database in all, at the
@@ -152,6 +156,7 @@ impl ActiveSession {
             paused_ms: 0,
             clock_offset_ms: 0,
             unnoted_step_ms: 0,
+            pause_drift: None,
             last_asleep_ms: platform::clock::asleep_ms(),
             last_waited_ms: 0,
             integrity_status,

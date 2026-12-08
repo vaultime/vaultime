@@ -373,17 +373,42 @@ fn store_flag(conn: &Connection, session_id: &str, runtime_ms: i64, flag: &Flag)
     )
 }
 
+/// A pause between two ticks, as each clock measured it.
+#[derive(Debug, Clone, Copy)]
+pub struct Pause {
+    pub wall_ms: i64,
+    pub monotonic_ms: i64,
+    /// By the clock that counts through sleep, None where it does not read.
+    pub since_boot_ms: Option<i64>,
+    /// The step of the wall clock inside it that the session notes, the
+    /// wall clock's part of the pause beyond the clock that counts through
+    /// sleep. None where that clock did not measure it or it lies within
+    /// what the pause may drift.
+    pub clock_step_ms: Option<i64>,
+}
+
 /// Logs a pause between ticks, such as system sleep, that was left out of the
-/// session time. `at` is the tick tracking resumed at.
+/// session time. `at` is the tick tracking resumed at. It notes the step of
+/// the wall clock inside it that the pause gives, and `flag` goes in with it
+/// when that step moved the session's clock too far.
 pub fn record_tracking_gap(
     db: &Database,
     session_id: &str,
     runtime_ms: i64,
-    wall_gap_ms: i64,
-    monotonic_gap_ms: i64,
+    pause: &Pause,
     at: DateTime<Utc>,
+    flag: Option<&Flag>,
 ) -> Result<()> {
-    let event_time_wall = integrity::format_timestamp(at);
+    let mut payload = json!({
+        "wall_gap_ms": pause.wall_ms,
+        "monotonic_gap_ms": pause.monotonic_ms,
+    });
+    if let Some(since_boot_ms) = pause.since_boot_ms {
+        payload["since_boot_gap_ms"] = json!(since_boot_ms);
+    }
+    if let Some(step_ms) = pause.clock_step_ms {
+        payload["clock_step_ms"] = json!(step_ms);
+    }
 
     // The event and its pin go in together, so a failed pin cannot leave an
     // event that the next tick records a second time.
@@ -393,14 +418,13 @@ pub fn record_tracking_gap(
             conn,
             session_id,
             "tracking_gap",
-            &event_time_wall,
+            &integrity::format_timestamp(at),
             Some(runtime_ms),
-            &json!({
-                "wall_gap_ms": wall_gap_ms,
-                "monotonic_gap_ms": monotonic_gap_ms,
-            })
-            .to_string(),
-        )
+            &payload.to_string(),
+        )?;
+        flag.map_or(Ok(()), |flag| {
+            store_flag(conn, session_id, runtime_ms, flag)
+        })
     })
 }
 
@@ -1400,7 +1424,13 @@ mod tests {
 
         let flagged = flag_session_suspicious(&db, &session.id, 0, &test_flag());
         assert!(flagged.is_err());
-        let paused = record_tracking_gap(&db, &session.id, 0, 60_000, 60_000, Utc::now());
+        let pause = Pause {
+            wall_ms: 60_000,
+            monotonic_ms: 60_000,
+            since_boot_ms: None,
+            clock_step_ms: None,
+        };
+        let paused = record_tracking_gap(&db, &session.id, 0, &pause, Utc::now(), None);
         assert!(paused.is_err());
         // Nothing followed its end, so it still passes its check.
         let closed = get_session(&db, &session.id).unwrap();

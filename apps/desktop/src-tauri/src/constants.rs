@@ -96,6 +96,13 @@ pub const PROCESS_ACTIVITY_CPU_PERCENT: f32 = 0.5;
 /// notes once one tick shows more of it, in milliseconds. Smaller steps add
 /// up until they pass it and `CLOCK_DRIFT_PPM` of the session's time.
 pub const CLOCK_STEP_RECORD_MS: i64 = 1_000;
+/// How long after a pause time sync may still set the wall clock right for
+/// what it drifted while the PC slept, by the clock that counts through
+/// sleep. Both clocks count a sleep by the same hardware clock, whose error
+/// shows only once time sync sets the wall clock, at once when it is over a
+/// second off, as the time service of Windows does by default, soon after
+/// the network is back.
+pub const PAUSE_SYNC_WINDOW_MS: i64 = 15 * 60_000;
 /// How far the steps of the wall clock a session noted may move its clock
 /// in all, back or ahead, before it turns Suspicious, in milliseconds. Its
 /// start names it in seconds, so a later change judges no older session.

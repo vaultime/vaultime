@@ -32,6 +32,120 @@ fn is_local(d: &Driven) -> bool {
 }
 
 #[test]
+fn sleep_notes_step_inside() {
+    let mut d = driven().with_boot_clock();
+    d.awake_ticks(2);
+    // Two hours asleep, which the wall clock shows forty seconds longer.
+    let slept = Duration::from_hours(2);
+    let wall = chrono::Duration::from_std(slept + POLL_INTERVAL).unwrap() + seconds(40);
+    d.clock_tick(POLL_INTERVAL, slept + POLL_INTERVAL, slept, wall)
+        .unwrap();
+    d.awake_ticks(12);
+
+    let [gap] = &d.payloads("tracking_gap")[..] else {
+        panic!("one pause");
+    };
+    assert_eq!(gap["clock_step_ms"], 40_000);
+    assert_eq!(gap["since_boot_gap_ms"], 7_205_000);
+    // Left out, and the ticks after it measure from the new clock.
+    assert_eq!(d.session.runtime_ms, 70_000);
+    assert!(is_local(&d));
+    assert!(d.events("integrity_flagged").is_empty());
+    assert!(d.events("clock_step").is_empty());
+    assert_eq!(d.session.clock_offset_ms, 40_000);
+}
+
+#[test]
+fn sleep_drift_stays_unnoted() {
+    let mut d = driven().with_boot_clock();
+    d.awake_ticks(2);
+    // Hours of standby whose wall clock runs 100 ppm ahead of the clock
+    // that counts through sleep, which would add up past the limit.
+    let slept = Duration::from_hours(1);
+    let drift = chrono::Duration::milliseconds(360);
+    let wall = chrono::Duration::from_std(slept + POLL_INTERVAL).unwrap();
+    for _ in 0..400 {
+        d.clock_tick(POLL_INTERVAL, slept + POLL_INTERVAL, slept, wall + drift)
+            .unwrap();
+        d.awake_ticks(1);
+    }
+    assert!(
+        d.payloads("tracking_gap")
+            .iter()
+            .all(|gap| gap["clock_step_ms"].is_null())
+    );
+    assert!(d.events("clock_step").is_empty());
+    assert_eq!(d.session.clock_offset_ms, 0);
+    assert!(is_local(&d));
+
+    // A step past what a pause may drift is noted.
+    let allowed = drift_allowed_ms(5_000 + 3_600_000) as i64;
+    let past = chrono::Duration::milliseconds(allowed + 1);
+    d.clock_tick(POLL_INTERVAL, slept + POLL_INTERVAL, slept, wall + past)
+        .unwrap();
+    let gaps = d.payloads("tracking_gap");
+    assert_eq!(gaps.last().unwrap()["clock_step_ms"], allowed + 1);
+    assert_eq!(d.session.clock_offset_ms, allowed + 1);
+}
+
+#[test]
+fn sync_after_sleep_counts_as_drift() {
+    // Eight hours asleep, then time sync sets the clock right by what the
+    // hardware clock drifted meanwhile, each night after the first minute,
+    // which adds up past the limit.
+    let night = Duration::from_hours(8);
+    let allowed = drift_allowed_ms(night.as_millis() as i64) as i64;
+    let correction = allowed / 2;
+    let mut d = driven().with_boot_clock();
+    for _ in 0..30 {
+        d.awake_ticks(2);
+        let wall = chrono::Duration::from_std(night + POLL_INTERVAL).unwrap();
+        d.clock_tick(POLL_INTERVAL, night + POLL_INTERVAL, night, wall)
+            .unwrap();
+        d.awake_ticks(12);
+        d.set_clock(chrono::Duration::milliseconds(-correction))
+            .unwrap();
+    }
+    assert!(d.events("clock_step").is_empty());
+    assert_eq!(d.session.clock_offset_ms, 0);
+    assert!(is_local(&d));
+
+    // One past what the night may drift, or long after it, is a step.
+    for (late, step) in [(0, allowed + 2_000), (200, 2_000)] {
+        let mut d = driven().with_boot_clock();
+        d.awake_ticks(2);
+        let wall = chrono::Duration::from_std(night + POLL_INTERVAL).unwrap();
+        d.clock_tick(POLL_INTERVAL, night + POLL_INTERVAL, night, wall)
+            .unwrap();
+        d.awake_ticks(late);
+        d.set_clock(chrono::Duration::milliseconds(-step)).unwrap();
+        assert_eq!(noted(&d), [(-step, -step)], "{late} ticks later");
+    }
+}
+
+#[test]
+fn step_back_in_sleep_flags_at_once() {
+    let mut d = driven().with_boot_clock();
+    d.awake_ticks(2);
+    // An hour asleep, and the clock set three hours back meanwhile.
+    let slept = Duration::from_hours(1);
+    let wall =
+        chrono::Duration::from_std(slept + POLL_INTERVAL).unwrap() - chrono::Duration::hours(3);
+    d.clock_tick(POLL_INTERVAL, slept + POLL_INTERVAL, slept, wall)
+        .unwrap();
+
+    assert!(!is_local(&d));
+    let gap = &d.events("tracking_gap")[0];
+    let [flag] = &d.events("integrity_flagged")[..] else {
+        panic!("one flag");
+    };
+    assert_eq!(flag.sequence, gap.sequence + 1);
+    let payload = &d.payloads("integrity_flagged")[0];
+    assert_eq!(payload["reason"], REASON_CLOCK_SET_BACK);
+    assert_eq!(payload["offset_ms"], -10_800_000);
+}
+
+#[test]
 fn small_corrections_stay_local() {
     let mut d = driven().with_boot_clock();
     d.awake_ticks(3);
