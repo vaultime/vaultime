@@ -12,6 +12,7 @@ import {
   cloudBackUpIfDue,
   cloudBackups,
   cloudMergeDue,
+  cloudMoveOldAccount,
   cloudOldAccount,
   cloudReclaimPc,
   cloudSignIn,
@@ -38,6 +39,7 @@ vi.mock("@/lib/tauri", () => ({
   cloudBackUpIfDue: vi.fn(async () => null),
   cloudBackups: vi.fn(async () => []),
   cloudMergeDue: vi.fn(async () => []),
+  cloudMoveOldAccount: vi.fn(),
   cloudOldAccount: vi.fn(async () => null),
   cloudReclaimPc: vi.fn(async () => {}),
   cloudSignIn: vi.fn(async () => {}),
@@ -393,6 +395,21 @@ describe("the recovery key", () => {
     expect(seen.current?.recoveryKey).toEqual({ key: shownKey().key, replaced: false, exposed: null, pending: true });
     expect((await screen.findByRole("dialog")).textContent).toContain("works only once Vaultime finished");
     expect(cloudAccount).toHaveBeenCalledOnce();
+  });
+
+  it("shows an unsettled move key", async () => {
+    vi.mocked(cloudAccount).mockResolvedValue(null);
+    vi.mocked(cloudOldAccount).mockResolvedValue({ server: ACCOUNT.server, username: "player", has_backup_key: true });
+    vi.mocked(cloudMoveOldAccount).mockResolvedValueOnce(shownKey("the server's answer got lost."));
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitUntil(() => expect(seen.current?.oldAccount).not.toBeNull());
+    const moving = seen.current!.moveOldAccount("old password", "four words in a row", null);
+    await act(async () => {
+      await expect(moving).rejects.toEqual(new Error("the server's answer got lost."));
+    });
+    expect(seen.current?.recoveryKey).toEqual({ key: shownKey().key, replaced: false, exposed: null, pending: true });
+    expect(seen.current?.oldAccount).not.toBeNull();
   });
 
   it("shows even when reading the new sign-in fails, as the account exists", async () => {

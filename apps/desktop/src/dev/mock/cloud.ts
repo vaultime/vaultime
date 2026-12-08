@@ -149,7 +149,7 @@ export function cloudIpc(cmd: string, args: Record<string, unknown>): unknown {
       }
       account = signedInAs(oldAccount.username);
       oldAccount = null;
-      return MOCK_RECOVERY_KEY;
+      return { key: MOCK_RECOVERY_KEY, unsettled: null };
     case "cloud_change_password":
       reachable();
       if (args.current !== MOCK_CLOUD_PASSWORD) refused("invalid", "the current password is wrong.");

@@ -186,8 +186,8 @@ export async function cloudMoveOldAccount(
   oldPassword: string,
   newPassword: string,
   oldPassphrase: string | null,
-): Promise<string> {
-  return invoke<string>("cloud_move_old_account", { oldPassword, newPassword, oldPassphrase });
+): Promise<ShownKey> {
+  return invoke<ShownKey>("cloud_move_old_account", { oldPassword, newPassword, oldPassphrase });
 }
 
 export async function cloudChangePassword(current: string, next: string, signOutOthers: boolean): Promise<void> {

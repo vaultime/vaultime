@@ -227,15 +227,12 @@ pub fn new_password_problem(password: &str) -> Option<String> {
 }
 
 // What a change the server makes once says when its answer got lost.
-const MOVE_LOST: &str = "the server's answer got lost, so the account may have moved. \
-    Try again, and if Vaultime says it moved, sign in with the new password and make a new \
-    recovery key.";
 const PASSWORD_LOST: &str = "the server's answer got lost, so the password may have changed. \
     If the old one no longer works, use the new one.";
 const RECOVERY_KEY_LOST: &str = "the server's answer got lost, so the recovery key you saved \
     may no longer work. Make a new one now.";
 
-/// What a sign-up says when its answer got lost.
+/// What a sign-up or a move from 0.7 says when its answer got lost.
 struct LostTexts {
     /// The server did not say whether it made the change.
     unsettled: &'static str,
@@ -258,6 +255,19 @@ static SIGN_UP_LOST: LostTexts = LostTexts {
         account again once the server answers.",
     first_password: "the server made this account with the password you typed the first time. \
         Type that one again to finish the account.",
+};
+
+static MOVE_LOST: LostTexts = LostTexts {
+    unsettled: "the server's answer got lost and the server did not answer again, so Vaultime \
+        could not tell whether the account moved. Keep the recovery key it showed, which is \
+        the account's if it did, and pick Move the account again once the server answers: \
+        Vaultime then finishes the move with the same keys.",
+    sign_in_later: "the account moved, but this device could not sign in to it yet. Pick Move \
+        the account again to sign in.",
+    resent: "the server's answers got lost, and the account has not moved yet. Pick Move the \
+        account again once the server answers.",
+    first_password: "the account moved with the new password you typed the first time. Type \
+        that one again to finish the move.",
 };
 
 /// A recovery key to show once.
@@ -416,12 +426,14 @@ fn settle<T>(
     Ok(Settled::Lost)
 }
 
-/// A sign-up whose answer got lost before Vaultime could tell whether the
-/// server made it, kept while Vaultime runs, so trying again
+/// A sign-up or a move whose answer got lost before Vaultime could tell
+/// whether the server made it, kept while Vaultime runs, so trying again
 /// asks first and finishes it with the same keys.
 struct Unsettled {
     server: String,
     username: String,
+    /// The account of 0.7 a move is for, None for a sign-up.
+    old_id: Option<String>,
     account: Box<NewAccount>,
 }
 
@@ -440,16 +452,18 @@ fn unsettled() -> MutexGuard<'static, Option<Unsettled>> {
     UNSETTLED.with(|unsettled| unsettled.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
-/// A sign-up: a change the server makes once, which gives an account new
-/// keys and signs this device in.
+/// A sign-up or a move from 0.7: a change the server makes once, which
+/// gives the account new keys and signs this device in.
 struct Making<'a> {
     server: &'a Server,
     username: &'a str,
+    /// The account of 0.7 a move is for, None for a sign-up.
+    old_id: Option<&'a str>,
     device: &'a ThisDevice,
     lost: &'static LostTexts,
 }
 
-/// Where a sign-up begun before stands.
+/// Where a sign-up or a move begun before stands.
 enum Begun {
     /// None was begun for the account, or one with another password that
     /// the server did not make.
@@ -467,7 +481,9 @@ impl Making<'_> {
         let taken = unsettled().take();
         let account = match taken {
             Some(begun)
-                if begun.server == self.server.address() && begun.username == self.username =>
+                if begun.server == self.server.address()
+                    && begun.username == self.username
+                    && begun.old_id.as_deref() == self.old_id =>
             {
                 begun.account
             }
@@ -509,6 +525,7 @@ impl Making<'_> {
         match settled {
             Settled::Answered(reply) => {
                 keep_session(self.server, reply, &account.key)?;
+                self.done();
                 Ok(ShownKey::of(&account.recovery, None))
             }
             Settled::Landed => self.finish(account),
@@ -527,7 +544,15 @@ impl Making<'_> {
             log::warn!("the server made the change, but signing in after it failed: {error}");
             return Ok(self.keep(account, self.lost.sign_in_later));
         }
+        self.done();
         Ok(ShownKey::of(&account.recovery, None))
+    }
+
+    /// Forgets the sign-in of 0.7 once its account moved.
+    fn done(&self) {
+        if let Some(old_id) = self.old_id {
+            forget_old(old_id);
+        }
     }
 
     /// Keeps `account` for the next try, and returns its key with what is
@@ -537,6 +562,7 @@ impl Making<'_> {
         *unsettled() = Some(Unsettled {
             server: self.server.address().to_owned(),
             username: self.username.to_owned(),
+            old_id: self.old_id.map(str::to_owned),
             account,
         });
         shown
@@ -573,6 +599,7 @@ pub fn sign_up_shown(
     let making = Making {
         server: &server,
         username,
+        old_id: None,
         device,
         lost: &SIGN_UP_LOST,
     };
@@ -622,25 +649,6 @@ struct Upgrade<'a> {
     #[serde(flatten)]
     keys: NewKeys<'a>,
     old_password: &'a str,
-}
-
-fn new_keys<'a>(
-    key: &AccountKey,
-    recovery: &RecoveryKey,
-    password: &str,
-    device: &'a ThisDevice,
-) -> Result<NewKeys<'a>> {
-    let password = NewPassword::of(password, key, false)?;
-    Ok(NewKeys {
-        kdf: password.kdf,
-        login_key: password.login_key,
-        recovery_login_key: SecretHex::of(&*recovery.login_key()),
-        password_wrap: password.password_wrap,
-        recovery_wrap: key.wrap_with_recovery(recovery)?,
-        key_id: key.key_id(),
-        signing_key: hex::encode(key.signing_key().verifying_key().as_bytes()),
-        device: device.body(key)?,
-    })
 }
 
 /// The sign-in of 0.7 an install keeps until its account moves.
@@ -708,13 +716,27 @@ const OLD_BACKUP_KEY_MISSING: &str = "this account has backups from the older Va
 /// backup key comes along inside the new wraps, so its older backups still
 /// open: the one this install keeps, else the one of `old_passphrase`,
 /// which the newest backup checks. An account without backups needs no old
-/// key. Returns the recovery key to show once.
+/// key. Returns the recovery key to show once, failing while the move is
+/// not finished.
 pub fn move_old_account(
     old_password: &str,
     new_password: &str,
     old_passphrase: Option<&str>,
     device: &ThisDevice,
 ) -> Result<String> {
+    move_old_account_shown(old_password, new_password, old_passphrase, device)?.settled()
+}
+
+/// The same, with the recovery key to show once also when the move is not
+/// finished. A move whose answer got lost before Vaultime could tell
+/// whether the server made it is finished by the next one with the same
+/// new password.
+pub fn move_old_account_shown(
+    old_password: &str,
+    new_password: &str,
+    old_passphrase: Option<&str>,
+    device: &ThisDevice,
+) -> Result<ShownKey> {
     let old = old_session()?.ok_or_else(|| VaultimeError::SignedOut(OLD_SIGN_IN_GONE.into()))?;
     if old_password.is_empty() {
         return Err(VaultimeError::Invalid(OLD_PASSWORD_MISSING.into()));
@@ -728,33 +750,44 @@ pub fn move_old_account(
     // A server still on 0.7 says so, instead of failing the move halfway.
     crate::backup::server::check(&old.server)?;
     let server = Server::new(&old.server)?;
+    let making = Making {
+        server: &server,
+        username: &old.user.username,
+        old_id: Some(&old.user.id),
+        device,
+        lost: &MOVE_LOST,
+    };
+    let begun = match making.begun(new_password)? {
+        Begun::Shown(shown) => return Ok(shown),
+        Begun::Again(account) => Some(account),
+        Begun::No => None,
+    };
     let access_token = renew_old(&server, &old)?;
-    // The server takes the move once, so a key left behind stays behind.
-    let legacy = Zeroizing::new(match secure_storage::find_cloud_backup_key(&old.user.id)? {
-        Some(legacy) => Some(legacy),
-        None => old_key_from(&server, &access_token, &old.user.id, old_passphrase)?,
-    });
-    let key = match &*legacy {
-        Some(legacy) => AccountKey::keeping(legacy)?,
-        None => AccountKey::new()?,
+    let (account, again) = if let Some(account) = begun {
+        (account, true)
+    } else {
+        // The server takes the move once, so a key left behind stays behind.
+        let legacy = match secure_storage::find_cloud_backup_key(&old.user.id)? {
+            Some(legacy) => Some(legacy),
+            None => old_key_from(&server, &access_token, &old.user.id, old_passphrase)?,
+        };
+        (
+            Box::new(NewAccount::new(new_password, legacy.as_deref())?),
+            false,
+        )
     };
-    let recovery = RecoveryKey::new()?;
-    let body = Upgrade {
-        keys: new_keys(&key, &recovery, new_password, device)?,
-        old_password,
-    };
-    let reply: SessionReply = server
-        .self_signed(
+    making.send(account, again, |account| {
+        let body = Upgrade {
+            keys: account.body(device)?,
+            old_password,
+        };
+        server.self_signed(
             "/v2/auth/upgrade",
             Some(&*access_token),
             &body,
-            ("vaultime upgrade v1", &key.signing_key()),
-        )?
-        .or_lost(MOVE_LOST)?
-        .map_err(Refusal::into_error)?;
-    keep_session(&server, reply, &key)?;
-    forget_old(&old.user.id);
-    Ok(recovery.display())
+            ("vaultime upgrade v1", &account.key.signing_key()),
+        )
+    })
 }
 
 /// Renews the sign-in of 0.7, whose kept access token may have run out, and
@@ -1526,35 +1559,28 @@ mod tests {
             "password may have changed",
         );
         served.join().unwrap();
-
-        let (address, served) = serve(vec![
-            health(),
-            ("200 OK", r#"{"access_token":"renewed"}"#.into()),
-            lost(),
-        ]);
-        signed_in_with_old(&address);
-        says(
-            move_old_account(OLD_PASSWORD, NEW_PASSWORD, None, &device()).unwrap_err(),
-            "account may have moved",
-        );
-        served.join().unwrap();
-        assert!(old_account().unwrap().is_some());
     }
 
-    /// Answers a sign-up the server made whose answer got lost, by what
-    /// its first request sent: `probes` times the settings of its password,
-    /// then a sign-in with its wrap and the session of its device. `before`
-    /// answers the requests that come first.
+    /// A request that gets no answer.
+    fn no_answer() -> (&'static str, String) {
+        (NO_ANSWER, String::new())
+    }
+
+    /// Answers a sign-up or a move the server made whose answer got lost,
+    /// by what request `sent_at` sent: `before` answers the requests up to
+    /// it and some after, then come `probes` times the settings of its
+    /// password, a sign-in with its wrap and the session of its device.
     fn made_account(
-        before: Vec<&'static str>,
+        sent_at: usize,
+        before: Vec<(&'static str, String)>,
         probes: usize,
     ) -> impl FnMut(&[Request]) -> (&'static str, String) {
         move |requests| {
-            let sent = requests[0].json();
             let index = requests.len() - 1;
             let Some(after) = index.checked_sub(before.len()) else {
-                return (before[index], String::new());
+                return before[index].clone();
             };
+            let sent = requests[sent_at].json();
             if after < probes {
                 return ("200 OK", sent["kdf"].to_string());
             }
@@ -1586,7 +1612,10 @@ mod tests {
     #[test]
     fn lost_sign_up_signs_in() {
         // A proxy that gave up waiting for the server's answer.
-        let (address, served) = serve_fn(4, made_account(vec!["504 Gateway Timeout"], 1));
+        let (address, served) = serve_fn(
+            4,
+            made_account(0, vec![("504 Gateway Timeout", String::new())], 1),
+        );
         let shown = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
         let requests = served.join().unwrap();
         assert!(requests[1].head.starts_with("POST /v2/auth/params "));
@@ -1615,7 +1644,7 @@ mod tests {
 
     #[test]
     fn unknown_sign_up_finished_later() {
-        let (address, served) = serve_fn(5, made_account(vec![NO_ANSWER, NO_ANSWER], 1));
+        let (address, served) = serve_fn(5, made_account(0, vec![no_answer(), no_answer()], 1));
         let unsettled = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
         assert!(unsettled.unsettled.unwrap().contains("could not tell"));
         assert_eq!(session::kept().unwrap(), None);
@@ -1627,7 +1656,7 @@ mod tests {
 
     #[test]
     fn sign_up_takes_first_password() {
-        let (address, served) = serve_fn(6, made_account(vec![NO_ANSWER, NO_ANSWER], 2));
+        let (address, served) = serve_fn(6, made_account(0, vec![no_answer(), no_answer()], 2));
         sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
         let error = sign_up_shown(&address, "anna", NEW_PASSWORD, None, &device()).unwrap_err();
         assert!(error.to_string().contains("first time"), "{error}");
@@ -1869,6 +1898,71 @@ mod tests {
         assert_eq!(kept["refresh_token"], "renewed-refresh");
         assert_eq!(kept["server"], address);
         assert!(old_account().unwrap().is_some());
+    }
+
+    /// The renewed sign-in of 0.7.
+    fn renewed() -> (&'static str, String) {
+        ("200 OK", r#"{"access_token":"renewed"}"#.into())
+    }
+
+    #[test]
+    fn lost_move_finishes_once_moved() {
+        let before = vec![health(), renewed(), no_answer()];
+        let (address, served) = serve_fn(6, made_account(2, before, 1));
+        let legacy = signed_in_with_old(&address);
+        let shown = move_old_account_shown(OLD_PASSWORD, NEW_PASSWORD, None, &device()).unwrap();
+        let requests = served.join().unwrap();
+        assert!(requests[3].head.starts_with("POST /v2/auth/params "));
+        assert_eq!(requests[3].json()["username"], "anna@example.com");
+        assert_eq!(
+            moved_key(&requests[2].json(), NEW_PASSWORD).legacy(),
+            Some(&*legacy)
+        );
+        signed_up_with(&shown, &requests[2..]);
+        assert_eq!(old_account().unwrap(), None);
+    }
+
+    #[test]
+    fn lost_move_sent_again() {
+        let made_up =
+            json!({ "salt": "ab".repeat(16), "memory_kib": 65536, "passes": 3, "lanes": 4 });
+        let (address, served) = serve(vec![
+            health(),
+            renewed(),
+            no_answer(),
+            ("200 OK", made_up.to_string()),
+            ("200 OK", session_reply("anna@example.com")),
+        ]);
+        signed_in_with_old(&address);
+        let shown = move_old_account_shown(OLD_PASSWORD, NEW_PASSWORD, None, &device()).unwrap();
+        let requests = served.join().unwrap();
+        let (first, again) = (requests[2].json(), requests[4].json());
+        assert_eq!(
+            (&again["kdf"], &again["key_id"]),
+            (&first["kdf"], &first["key_id"])
+        );
+        assert_eq!(requests[4].header("authorization"), Some("Bearer renewed"));
+        signed_up_with(&shown, &requests[2..]);
+        assert_eq!(old_account().unwrap(), None);
+    }
+
+    #[test]
+    fn unknown_move_finished_later() {
+        let before = vec![health(), renewed(), no_answer(), no_answer(), health()];
+        let (address, served) = serve_fn(8, made_account(2, before, 1));
+        signed_in_with_old(&address);
+        let error = move_old_account(OLD_PASSWORD, NEW_PASSWORD, None, &device()).unwrap_err();
+        assert!(
+            error.to_string().contains("whether the account moved"),
+            "{error}"
+        );
+        assert!(old_account().unwrap().is_some());
+        // Trying again asks the server first and finishes with the same keys.
+        let shown = move_old_account_shown(OLD_PASSWORD, NEW_PASSWORD, None, &device()).unwrap();
+        let requests = served.join().unwrap();
+        assert!(requests[5].head.starts_with("POST /v2/auth/params "));
+        signed_up_with(&shown, &requests[2..]);
+        assert_eq!(old_account().unwrap(), None);
     }
 
     #[test]

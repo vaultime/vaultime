@@ -45,7 +45,7 @@ import {
   protectWindow,
   trustServerCertificate,
 } from "@/lib/tauri";
-import type { AutoMerge, CloudAccount, CloudServerInfo, GameChoice, OldAccount } from "@/lib/types";
+import type { AutoMerge, CloudAccount, CloudServerInfo, GameChoice, OldAccount, ShownKey } from "@/lib/types";
 import { coreErrorKind, describeError, logFailure, refusedCertificate } from "@/lib/utils";
 import { holdProtection } from "@/lib/window-protection";
 
@@ -436,6 +436,18 @@ export class CloudStore {
     this.set({ recoveryKey: { key, replaced, exposed, pending } });
   }
 
+  /**
+   * Shows the key of a new or moved account and signs in anew, failing
+   * with what is not finished while the server may not have made it.
+   */
+  private async madeAccount(shown: ShownKey) {
+    // Shown before anything else can fail, as the account may exist from here.
+    await this.showRecoveryKey(shown.key, false, shown.unsettled !== null);
+    // The form says what is not finished and what to do.
+    if (shown.unsettled !== null) throw new Error(shown.unsettled);
+    await this.signedInAnew();
+  }
+
   readonly dismissRecoveryKey = () => {
     if (!this.state.recoveryKey) return;
     this.set({ recoveryKey: null });
@@ -456,11 +468,7 @@ export class CloudStore {
       }
       throw error;
     });
-    // Shown before anything else can fail, as the account may exist from here.
-    await this.showRecoveryKey(shown.key, false, shown.unsettled !== null);
-    // The form says what is not finished and what to do.
-    if (shown.unsettled !== null) throw new Error(shown.unsettled);
-    await this.signedInAnew();
+    await this.madeAccount(shown);
   };
 
   /** Sets a new password with the recovery key and signs this PC in. */
@@ -471,16 +479,15 @@ export class CloudStore {
 
   /** Moves the account of 0.7 with a new password and shows its recovery key. */
   readonly moveOldAccount = async (oldPassword: string, newPassword: string, oldPassphrase: string | null) => {
-    let recoveryKey: string;
+    let shown: ShownKey;
     try {
-      recoveryKey = await cloudMoveOldAccount(oldPassword, newPassword, oldPassphrase);
+      shown = await cloudMoveOldAccount(oldPassword, newPassword, oldPassphrase);
     } catch (error) {
       // A sign-in of 0.7 that no longer works is gone from the core.
       if (coreErrorKind(error) === "signed_out") await this.readAccount().catch(logFailure("reading the cloud sign-in again"));
       throw error;
     }
-    await this.showRecoveryKey(recoveryKey, false);
-    await this.signedInAnew();
+    await this.madeAccount(shown);
   };
 
   readonly changePassword = async (current: string, next: string, signOutOthers: boolean) => {
