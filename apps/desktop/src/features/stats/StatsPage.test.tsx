@@ -113,6 +113,26 @@ describe("the stats page", () => {
     }
   });
 
+  it("capitalizes a removed game", { timeout: 20_000 }, async () => {
+    type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+    const answer = internals.invoke;
+    // The game played most is no longer in the library.
+    internals.invoke = async (cmd, args) => {
+      const result = await answer(cmd, args);
+      if (cmd !== "get_year_play") return result;
+      const play = result as YearPlay;
+      const [top, ...rest] = play.split;
+      return { ...play, split: [{ ...top, game_id: "removed" }, ...rest] };
+    };
+    try {
+      await openStats();
+      expect(await screen.findByText(/^A removed game took \d+ % of your active time\.$/)).toBeTruthy();
+    } finally {
+      internals.invoke = answer;
+    }
+  });
+
   it("ignores a late year", { timeout: 20_000 }, async () => {
     await openStats();
     // Holds back the answer for the year stepped to first.

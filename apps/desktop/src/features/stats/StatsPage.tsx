@@ -393,7 +393,7 @@ export function StatsPage() {
               description={
                 // The part it ranks by, as the core splits the time between the games.
                 top
-                  ? `${titleOf(top.gameId)} took ${tookPercent(ranked.partMs, ranked.wholeMs)} % of your ${ranked.active ? "active time" : "playtime"}.`
+                  ? `${byGame.get(top.gameId)?.game.title ?? "A removed game"} took ${tookPercent(ranked.partMs, ranked.wholeMs)} % of your ${ranked.active ? "active time" : "playtime"}.`
                   : undefined
               }
             >
