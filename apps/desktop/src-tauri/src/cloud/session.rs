@@ -126,12 +126,22 @@ struct Challenge {
     challenge: String,
 }
 
-/// Keeps a new sign-in, replacing any before it and its key.
+/// Keeps a new sign-in, replacing any before it and its key. The sign-in
+/// goes first and goes again when the store does not take its key, so the
+/// store never keeps a key while the page shows this device signed out.
 pub fn keep(stored: &Stored, key: &AccountKey) -> Result<()> {
     let _writes = writes();
     *unsaved_sign_in() = None;
-    secure_storage::store_account_key(&stored.account_id, &key.stored())?;
     secure_storage::store_account_session(&to_json(stored)?)?;
+    // The key of a sign-in this one replaced goes with it.
+    secure_storage::store_account_key(&stored.account_id, &key.stored()).inspect_err(|_| {
+        if let Err(error) = secure_storage::clear_account_session() {
+            log::warn!("could not forget the sign-in whose key was not kept: {error}");
+        }
+        if let Err(error) = secure_storage::clear_account_key() {
+            log::warn!("could not forget the key of the sign-in before: {error}");
+        }
+    })?;
     crate::backup::folder::forget_shared();
     Ok(())
 }
@@ -1439,6 +1449,44 @@ mod tests {
         end_pending_sign_outs();
         assert!(pending_sign_outs().unwrap().is_empty());
         assert_eq!(served.join().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn unkept_sign_in_leaves_nothing() {
+        let stored = Stored {
+            server: "https://cloud.example.com".into(),
+            account_id: "account-1".into(),
+            username: "anna".into(),
+            device_id: "device-1".into(),
+            access_token: "access".into(),
+            refresh_token: "refresh".into(),
+            expires_at: Utc::now() + TimeDelta::minutes(15),
+            refresh_expires_at: Utc::now() + TimeDelta::days(30),
+        };
+        let key = AccountKey::new().unwrap();
+        // The store does not take the sign-in.
+        secure_storage::fail_next(1, false);
+        keep(&stored, &key).unwrap_err();
+        assert_eq!(secure_storage::load_account_key("account-1").unwrap(), None);
+        // It takes the sign-in but not its key.
+        secure_storage::fail_after(1, 1, false);
+        keep(&stored, &key).unwrap_err();
+        assert_eq!(kept().unwrap(), None);
+        assert_eq!(secure_storage::load_account_key("account-1").unwrap(), None);
+    }
+
+    #[test]
+    fn unkept_replacement_leaves_nothing() {
+        let (stored, _) = signed_in("https://cloud.example.com", TimeDelta::minutes(15));
+        let other = Stored {
+            account_id: "account-2".into(),
+            ..stored
+        };
+        // The store takes the other sign-in but not its key.
+        secure_storage::fail_after(1, 1, false);
+        keep(&other, &AccountKey::new().unwrap()).unwrap_err();
+        assert_eq!(kept().unwrap(), None);
+        assert_eq!(secure_storage::load_account_key("account-1").unwrap(), None);
     }
 
     #[test]
