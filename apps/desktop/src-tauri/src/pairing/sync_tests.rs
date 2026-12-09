@@ -901,23 +901,29 @@ fn remove_here(app_dir: &std::path::Path) {
 #[test]
 fn computer_hears_removal_when_back() {
     let (host, guest, listener) = paired([31; 32]);
-    let address = listener.local_addr().unwrap();
     let (host_dir, guest_dir) = (&host.local.app.app_dir, &guest.local.app.app_dir);
     guest.act();
     let other = guest.pc.game("Lantern Rows", None);
     guest.pc.play(&other, 20);
     sync(&host, &guest, &listener);
     assert!(paired::held(host_dir, "guest").is_some());
-    // Away at first, so the guest keeps the removal and says why.
-    drop(listener);
+    // Away at first, so the guest keeps the removal and says why. The
+    // computer answered at port 0, which no listener holds, so the dial is
+    // refused there and never reaches a port another test took meanwhile.
+    let found = guest
+        .found
+        .lock()
+        .unwrap()
+        .replace(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
     remove_here(guest_dir);
     guest.act();
     assert!(device::leave(&guest.local, "host", Reading::Background).is_err());
     let waits = pins::load(guest_dir).unwrap().devices[0].clone();
     assert_eq!(waits.removed(), Some(Removed::Here));
-    assert!(waits.last_error.is_some());
+    let said = waits.last_error.clone().unwrap_or_default();
+    assert!(said.starts_with(device::FOUND_CLOSED), "{said}");
 
-    let listener = TcpListener::bind(address).unwrap();
+    *guest.found.lock().unwrap() = found;
     let synced = served_while(&host, &guest, &listener, || {
         device::sync_all(&guest.local).unwrap()
     });
@@ -1011,8 +1017,10 @@ fn unheard_removal_expires() {
     let guest_dir = &guest.local.app.app_dir;
     sync(&host, &guest, &listener);
     assert!(paired::held(guest_dir, "host").is_some());
-    // The computer is gone, so a try would fail and keep the pin.
-    drop(listener);
+    // The computer is gone, so a try would fail and keep the pin. The guest
+    // finds no host and dials nothing, as a port let go could be another
+    // test's listener by then.
+    *guest.found.lock().unwrap() = None;
     let keep = chrono::TimeDelta::seconds(crate::constants::PAIRING_REMOVAL_KEEP_SECS);
     let at = Utc::now() - keep - chrono::TimeDelta::hours(1);
     pins::update(guest_dir, |pins| {

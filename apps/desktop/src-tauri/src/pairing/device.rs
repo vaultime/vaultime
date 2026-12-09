@@ -349,7 +349,7 @@ const NOT_HERE: &str = concat!(
 
 /// What a guest says when its computer answered a look for it but took no
 /// connection where it said.
-const FOUND_CLOSED: &str = "The computer answered in this network but did not take the connection. Check that its firewall lets Vaultime take connections, then sync again.";
+pub(super) const FOUND_CLOSED: &str = "The computer answered in this network but did not take the connection. Check that its firewall lets Vaultime take connections, then sync again.";
 
 /// What a guest adds when the computer it finds no way into runs Windows,
 /// whose firewall keeps an app out from a first prompt answered no on.
