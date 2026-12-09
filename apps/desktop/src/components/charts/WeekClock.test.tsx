@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { HOUR_MS } from "@/lib/constants";
 import { formatClockTime, formatHoursMinutes } from "@/lib/time";
 import { WeekClock } from "./WeekClock";
@@ -34,6 +34,43 @@ describe("the week clock", () => {
     expect(grid.getAttribute("aria-activedescendant")).toBe("week-clock-1-23");
     fireEvent.keyDown(grid, { key: "ArrowRight" });
     expect(grid.getAttribute("aria-activedescendant")).toBe("week-clock-1-23");
+  });
+
+  it("hides its card on Escape", () => {
+    render(<WeekClock weekClock={clock} />);
+    fireEvent.click(screen.getByRole("gridcell", { name: /^Mondays .*active$/ }));
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByText(`Mondays ${hour(20)} to ${hour(21)}`)).toBeNull();
+  });
+
+  describe("once the chart changes size", () => {
+    const observed: (() => void)[] = [];
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      observed.length = 0;
+    });
+
+    it("hides its card, whose place no longer holds", () => {
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(report: () => void) {
+            observed.push(report);
+          }
+          observe() {}
+          disconnect() {}
+        },
+      );
+      render(<WeekClock weekClock={clock} />);
+      fireEvent.click(screen.getByRole("gridcell", { name: /^Mondays .*active$/ }));
+      const frame = screen.getByRole("grid").parentElement!;
+      // Its first report, with the size the card was placed for, leaves it.
+      act(() => observed.forEach((report) => report()));
+      expect(screen.getByText(`Mondays ${hour(20)} to ${hour(21)}`)).toBeTruthy();
+      Object.defineProperty(frame, "offsetWidth", { configurable: true, value: 640 });
+      act(() => observed.forEach((report) => report()));
+      expect(screen.queryByText(`Mondays ${hour(20)} to ${hour(21)}`)).toBeNull();
+    });
   });
 
   it("shows a tapped hour", () => {

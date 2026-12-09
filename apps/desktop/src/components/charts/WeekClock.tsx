@@ -5,6 +5,7 @@ import { useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } fro
 import { JOURNAL_TICK_HOURS, WEEK_CLOCK_MIN_DOT_PERCENT } from "@/lib/constants";
 import { formatClockTime, formatHoursMinutes } from "@/lib/time";
 import { cn } from "@/lib/utils";
+import { useCardDismissal } from "./card-dismissal";
 import { cardPosition } from "./play-card";
 import { ChartCard } from "./PlayCard";
 
@@ -33,6 +34,7 @@ export function WeekClock({ weekClock }: { weekClock: number[][] }) {
   const frame = useRef<HTMLDivElement>(null);
   const [focused, setFocused] = useState<Cell | null>(null);
   const [shown, setShown] = useState<{ cell: Cell; style: CSSProperties; byKeyboard: boolean } | null>(null);
+  useCardDismissal(frame, shown !== null, () => setShown(null));
   // The keyboard starts at the hour played most, where the chart says most.
   const busiest = useMemo(() => {
     let best: Cell = { weekday: 0, hour: 0 };

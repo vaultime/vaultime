@@ -9,6 +9,7 @@ import { startOfDay, toDayKey, UI_LOCALE, weekdayOf } from "@/lib/time";
 import { useTextWidth } from "@/lib/use-width";
 import { cn } from "@/lib/utils";
 import { cardPosition, describePlay, type GameLabel } from "./play-card";
+import { useCardDismissal } from "./card-dismissal";
 import { PlayCard } from "./PlayCard";
 
 /** One class per heat level. The share card repeats the accent shares. */
@@ -82,6 +83,7 @@ export const YearHeatmap = memo(function YearHeatmap({
   const [focused, setFocused] = useState<Date | null>(null);
   // Placed for one shape of the year, so a card shows only while the year keeps it.
   const [shown, setShown] = useState<{ day: Date; style: CSSProperties; byKeyboard: boolean; byMonth: boolean } | null>(null);
+  useCardDismissal(frame, shown !== null, () => setShown(null));
 
   const show = useCallback(
     (day: Date, byKeyboard: boolean, anchor?: Element | null) => {

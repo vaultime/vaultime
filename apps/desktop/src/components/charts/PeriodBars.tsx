@@ -6,6 +6,7 @@ import { CHART_MIN_BAR_PERCENT } from "@/lib/constants";
 import type { BucketPlay } from "@/lib/play-totals";
 import { cn } from "@/lib/utils";
 import { cardPosition, describePlay, type GameLabel } from "./play-card";
+import { useCardDismissal } from "./card-dismissal";
 import { PlayCard } from "./PlayCard";
 
 /** A month or a year on the bars, with its short name under it and its long one for the card. */
@@ -34,6 +35,7 @@ export function PeriodBars({
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState<{ index: number; style: CSSProperties } | null>(null);
+  useCardDismissal(frame, shown !== null, () => setShown(null));
   const totals = columns.map((column) => column.play.activeMs + column.play.idleMs);
   const max = Math.max(1, ...totals);
   const busiest = totals.indexOf(Math.max(...totals));
