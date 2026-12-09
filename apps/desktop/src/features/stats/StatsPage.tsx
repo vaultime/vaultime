@@ -19,6 +19,7 @@ import { useLibrary, usePlaying, type GameSummary } from "@/features/library/lib
 import { useHistoryState } from "@/features/shell/history";
 import { useStepKeys } from "@/features/shell/shortcuts";
 import {
+  MINUTE_MS,
   SESSION_LONG_MAX_MS,
   SESSION_PLAIN_MAX_MS,
   SESSION_QUICK_MAX_MS,
@@ -184,8 +185,8 @@ export function StatsPage() {
   };
   useStepKeys(stepYear);
 
-  // A year without play has no picture, so a share the palette asked for goes again.
-  const nothingToShare = sharing && play?.key === key && shown?.year?.sessionsCount === 0;
+  // A year without a minute of play has no picture, so a share the palette asked for goes again.
+  const nothingToShare = sharing && play?.key === key && shown?.year != null && shown.year.playedMs < MINUTE_MS;
   useEffect(() => {
     if (nothingToShare) setSharing(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once it turns true, setSharing is new each render
@@ -235,8 +236,8 @@ export function StatsPage() {
         year,
         current,
       });
-  // A year without play has nothing to tell or share.
-  const played = stats.sessionsCount > 0;
+  // A year without a minute of play has nothing to tell or share, as its sentence says.
+  const played = stats.playedMs >= MINUTE_MS;
   const streak = stats.longestStreak;
   const longest = stats.longest;
   const rhythm = rhythmSentence(stats.weekClock);
@@ -310,7 +311,7 @@ export function StatsPage() {
         {!failed && <PhraseText phrase={sentence} />}
       </PageHeader>
 
-      {yearShown && yearShown.sessionsCount > 0 && CAN.shareImages && (
+      {yearShown && played && CAN.shareImages && (
         <ShareYearDialog open={sharing} onOpenChange={setSharing} stats={yearShown} now={shownAt} />
       )}
 
@@ -323,7 +324,7 @@ export function StatsPage() {
         </FirstPlay>
       )}
 
-      {!failed && stats.sessionsCount > 0 && (
+      {!failed && played && (
         <>
           <StatTiles
             label={all ? "All time in numbers" : `${year} in numbers`}
