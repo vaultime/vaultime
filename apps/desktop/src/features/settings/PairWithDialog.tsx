@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useState } from "react";
 import { Keyboard, Link2, Loader2, RefreshCw, ScanLine, Settings } from "lucide-react";
 import { Notice } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
@@ -18,25 +18,18 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { CameraNotice } from "@/features/cloud/CameraNotice";
 import { useCameraFrames } from "@/features/cloud/scan";
-import { firstAddressOf, newAttempt } from "@/lib/pairing";
+import { firstAddressOf } from "@/lib/pairing";
 import { ANY_DEVICE, DEVICE, PHONE } from "@/lib/platform";
-import {
-  allowServer,
-  openAppSettings,
-  pairingCancelJoin,
-  pairingJoinScanned,
-  pairingJoinTyped,
-  pairingScanCode,
-} from "@/lib/tauri";
+import { openAppSettings, pairingJoinScanned, pairingJoinTyped, pairingScanCode } from "@/lib/tauri";
 import type { PairedDevice } from "@/lib/types";
 import { describeError } from "@/lib/utils";
+import { useAttempts, within } from "./pair-attempts";
 
 type Step =
   | { kind: "scan" }
   | { kind: "type" }
   | { kind: "waiting" }
-  // Without a retry while Android is asked again.
-  | { kind: "refused"; retry?: () => void };
+  | { kind: "refused"; retry: () => void };
 
 /**
  * Pairs this device with a computer over the network at home: a phone by
@@ -68,80 +61,54 @@ function PairWith({
   onPaired: (device: PairedDevice, cancelled: boolean) => void;
 }) {
   const [step, setStep] = useState<Step>({ kind: PHONE ? "scan" : "type" });
-  // Cancel ends the pairing until this device accepted the computer, after
-  // which it pairs as the computer let it.
-  const cancelled = useRef(false);
-  // The attempt whose join went to the core last, which Cancel names.
-  const joining = useRef<string | null>(null);
-  useEffect(() => {
-    cancelled.current = false;
-    return () => {
-      cancelled.current = true;
-      const attempt = joining.current;
-      if (attempt) void pairingCancelJoin(attempt).catch(() => {});
-    };
-  }, []);
+  // Each tap on Pair is an attempt of its own, which closing the dialog or
+  // the next tap ends. Cancel ends its pairing until this device accepted
+  // the computer, after which it pairs as the computer let it.
+  const attempts = useAttempts();
   const [hint, setHint] = useState<string | null>(null);
   const [address, setAddress] = useState("");
   const [typed, setTyped] = useState("");
   const [error, setError] = useState<string | null>(null);
-  // While Android is asked, so a second tap on Pair neither asks nor pairs twice.
-  const asking = useRef(false);
 
   /**
    * Pairs once Android lets Vaultime into the network at home, where it
-   * asks. A question that fails says so and goes back with `resume` to the
-   * step it came from.
+   * asks. A question that fails says so where it was asked, a pairing that
+   * fails goes back to the code. An attempt that ended runs nothing more.
    */
-  async function pair(at: string | null, join: (attempt: string) => Promise<PairedDevice>, resume = () => {}) {
-    if (asking.current) return;
+  async function pair(at: string | null, join: (attempt: string) => Promise<PairedDevice>) {
+    const attempt = attempts.begin();
     setError(null);
-    let allowed = true;
-    if (PHONE && at) {
-      asking.current = true;
-      try {
-        allowed = await allowServer(`http://${at}`);
-      } catch (askError) {
-        // A failed question is no refusal, so it says what failed in place of the Nearby step.
-        setError(describeError(askError));
-        resume();
-        return;
-      } finally {
-        asking.current = false;
-      }
-      // Closed while Android was asked, so nothing pairs after the dialog went.
-      if (cancelled.current) return;
-    }
-    if (!allowed) {
-      const again = () => {
-        setStep({ kind: "refused" });
-        void pair(at, join, () => setStep({ kind: "refused", retry: again }));
-      };
-      setStep({ kind: "refused", retry: again });
-      return;
-    }
-    setStep({ kind: "waiting" });
+    let joined = false;
     try {
-      const attempt = newAttempt();
-      joining.current = attempt;
-      const device = await join(attempt);
-      onPaired(device, cancelled.current);
-    } catch (joinError) {
-      if (cancelled.current) return;
-      setError(describeError(joinError));
-      setStep({ kind: PHONE && !typed ? "scan" : "type" });
+      if (PHONE && at && !(await within(attempt, attempts.ask(attempt, at)))) {
+        setStep({ kind: "refused", retry: () => void pair(at, join) });
+        return;
+      }
+      setStep({ kind: "waiting" });
+      joined = true;
+      // Not within the attempt, as a pairing the computer let in once this
+      // device accepted it goes through after Cancel too.
+      const device = await attempts.join(attempt, join);
+      onPaired(device, attempt.signal.aborted);
+    } catch (failed) {
+      if (attempt.signal.aborted) return;
+      setError(describeError(failed));
+      if (joined) setStep({ kind: PHONE && !typed ? "scan" : "type" });
+    } finally {
+      attempts.finish(attempt);
     }
   }
 
+  // The camera rests while an attempt runs and starts again once it ended
+  // without a pairing.
   const { video, camera, retry } = useCameraFrames(
-    step.kind === "scan",
+    step.kind === "scan" && !attempts.running,
     async (luma, width) => {
       try {
         const text = await pairingScanCode(luma, width);
         if (!text) return false;
         setHint(null);
-        // The frames end here, so a failed question starts the camera again.
-        void pair(firstAddressOf(text), (attempt) => pairingJoinScanned(attempt, text), () => retry());
+        void pair(firstAddressOf(text), (attempt) => pairingJoinScanned(attempt, text));
         return true;
       } catch (scanError) {
         setHint(describeError(scanError));
@@ -208,7 +175,7 @@ function PairWith({
             <Settings className="size-4" />
             Open settings
           </Button>
-          <Button onClick={step.retry} disabled={!step.retry}>
+          <Button onClick={step.retry}>
             <RefreshCw className="size-4" />
             Try again
           </Button>

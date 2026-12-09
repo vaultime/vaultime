@@ -18,11 +18,13 @@ vi.mock("@/lib/tauri", async (original) => ({ ...(await original<object>()), ...
 vi.mock("@/lib/platform", async (original) => ({ ...(await original<object>()), PHONE: true, DEVICE: "device", ANY_DEVICE: "device" }));
 const camera = vi.hoisted(() => ({
   state: "missing",
+  on: false,
   retry: vi.fn(),
   frame: null as null | ((luma: Uint8Array, width: number) => Promise<boolean>),
 }));
 vi.mock("@/features/cloud/scan", () => ({
-  useCameraFrames: (_on: boolean, onFrame: (luma: Uint8Array, width: number) => Promise<boolean>) => {
+  useCameraFrames: (on: boolean, onFrame: (luma: Uint8Array, width: number) => Promise<boolean>) => {
+    camera.on = on;
     camera.frame = onFrame;
     return { video: { current: null }, camera: camera.state, retry: camera.retry };
   },
@@ -145,14 +147,34 @@ describe("pairing a phone with a computer", () => {
     expect(screen.getByRole("button", { name: "Try again" }).hasAttribute("disabled")).toBe(false);
   });
 
-  it("starts the camera again after a failed question", async () => {
+  it("rests the camera while Android asks", async () => {
+    let fail: (error: Error) => void = () => {};
     core.pairingScanCode.mockResolvedValueOnce("vaultime-pair:1?a=192.168.1.20%3A45123&k=key&x=secret");
-    core.allowServer.mockRejectedValueOnce(new Error("Android did not answer"));
+    core.allowServer.mockImplementation(() => new Promise<boolean>((_, reject) => (fail = reject)));
     camera.state = "on";
     render(<PairWithDialog open onOpenChange={vi.fn()} onPaired={vi.fn()} />);
+    expect(camera.on).toBe(true);
     expect(await act(() => camera.frame!(new Uint8Array(4), 2))).toBe(true);
+    expect(camera.on).toBe(false);
+    await act(async () => fail(new Error("Android did not answer")));
     expect(await screen.findByText("Android did not answer")).toBeTruthy();
-    expect(camera.retry).toHaveBeenCalledOnce();
+    expect(camera.on).toBe(true);
     expect(core.pairingJoinScanned).not.toHaveBeenCalled();
+  });
+
+  it("pairs by the last tap", async () => {
+    let answer: (allowed: boolean) => void = () => {};
+    core.allowServer.mockImplementation(() => new Promise<boolean>((resolve) => (answer = resolve)));
+    render(<PairWithDialog open onOpenChange={vi.fn()} onPaired={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Type the code" }));
+    fireEvent.change(screen.getByLabelText("Address"), { target: { value: "192.168.1.20:41234" } });
+    fireEvent.change(screen.getByLabelText("Code"), { target: { value: "7k2m 9qxa" } });
+    fireEvent.click(screen.getByRole("button", { name: "Pair" }));
+    fireEvent.change(screen.getByLabelText("Code"), { target: { value: "7k2m 9qxb" } });
+    fireEvent.click(screen.getByRole("button", { name: "Pair" }));
+    await act(async () => answer(true));
+    await waitFor(() => expect(core.pairingJoinTyped).toHaveBeenCalledOnce());
+    expect(core.pairingJoinTyped).toHaveBeenCalledWith(expect.any(String), "192.168.1.20:41234", "7k2m 9qxb");
+    expect(core.allowServer).toHaveBeenCalledOnce();
   });
 });
