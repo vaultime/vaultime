@@ -35,6 +35,8 @@ const GUEST_KEY: Key = [6; 32];
 /// One device of a sync test: a PC with its ledger, its pairing key and
 /// what the listener hands a sync.
 struct Device {
+    /// Its device id, which its pins and the other side's name it by.
+    id: String,
     key: Key,
     local: Arc<Local>,
     merges: Arc<AtomicUsize>,
@@ -64,6 +66,7 @@ impl Device {
             pairing: super::Pairing::default(),
         });
         Self {
+            id: id.into(),
             key,
             local,
             merges,
@@ -134,6 +137,13 @@ impl Device {
     }
 }
 
+/// A host id no other test uses, so nothing of one test's host is
+/// mistaken for another's.
+fn host_id() -> String {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    format!("host-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
 /// Lets `host` serve one connection on a loopback port and has `guest` sync
 /// with it.
 fn sync(host: &Device, guest: &Device, listener: &TcpListener) -> device::Synced {
@@ -144,7 +154,7 @@ fn sync(host: &Device, guest: &Device, listener: &TcpListener) -> device::Synced
             host::serve_one(stream, &host.local, &guest.public())
         });
         guest.act();
-        let synced = device::sync_with(&guest.local, "host", Reading::Background).unwrap();
+        let synced = device::sync_with(&guest.local, &host.id, Reading::Background).unwrap();
         served.join().unwrap().unwrap();
         synced
     })
@@ -152,7 +162,7 @@ fn sync(host: &Device, guest: &Device, listener: &TcpListener) -> device::Synced
 
 #[test]
 fn paired_devices_hand_each_other_their_play_and_then_only_whats_new() {
-    let host = Device::new("host", HOST_KEY);
+    let host = Device::new(&host_id(), HOST_KEY);
     let guest = Device::new("guest", GUEST_KEY);
     host.act();
     let game = host.pc.game("Velvet Static", None);
@@ -196,7 +206,7 @@ fn paired_devices_hand_each_other_their_play_and_then_only_whats_new() {
 
 #[test]
 fn play_that_came_in_reaches_the_pages_when_the_pins_cannot_be_written() {
-    let host = Device::new("host", HOST_KEY);
+    let host = Device::new(&host_id(), HOST_KEY);
     let guest = Device::new("guest", [8; 32]);
     host.act();
     let game = host.pc.game("Velvet Static", None);
@@ -219,7 +229,7 @@ fn play_that_came_in_reaches_the_pages_when_the_pins_cannot_be_written() {
             host::serve_one(stream, &host.local, &guest.public())
         });
         guest.act();
-        assert!(device::sync_with(&guest.local, "host", Reading::Background).is_err());
+        assert!(device::sync_with(&guest.local, &host.id, Reading::Background).is_err());
         served.join().unwrap().unwrap();
     });
     assert_eq!(guest.sessions(), 1);
@@ -230,7 +240,7 @@ fn play_that_came_in_reaches_the_pages_when_the_pins_cannot_be_written() {
 fn a_guest_reads_its_database_before_it_dials() {
     // Long enough for a dial to show, far below the host's handshake time.
     const HELD: Duration = Duration::from_millis(300);
-    let host = Device::new("host", HOST_KEY);
+    let host = Device::new(&host_id(), HOST_KEY);
     let guest = Device::new("guest", [7; 32]);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     host.pin(&guest, Role::Guest, Vec::new());
@@ -265,7 +275,7 @@ fn a_guest_reads_its_database_before_it_dials() {
         holding.recv().unwrap();
         let synced = scope.spawn(|| {
             guest.act();
-            device::sync_with(&guest.local, "host", Reading::Background)
+            device::sync_with(&guest.local, &host.id, Reading::Background)
         });
         // Dropped at once, so a guest that dialed early fails fast.
         let dialed_early = holder.join().unwrap().is_some();
@@ -284,7 +294,7 @@ fn a_guest_reads_its_database_before_it_dials() {
 
 #[test]
 fn a_guest_the_host_did_not_pin_hears_so_and_notes_it() {
-    let host = Device::new("host", HOST_KEY);
+    let host = Device::new(&host_id(), HOST_KEY);
     let guest = Device::new("guest", GUEST_KEY);
     host.act();
     let game = host.pc.game("Velvet Static", None);
@@ -303,7 +313,7 @@ fn a_guest_the_host_did_not_pin_hears_so_and_notes_it() {
             host::serve_one(stream, &host.local, &guest.public())
         });
         guest.act();
-        let failed = device::sync_with(&guest.local, "host", Reading::Background).unwrap_err();
+        let failed = device::sync_with(&guest.local, &host.id, Reading::Background).unwrap_err();
         assert!(served.join().unwrap().is_err());
         failed
     });
@@ -327,7 +337,7 @@ fn a_guest_the_host_did_not_pin_hears_so_and_notes_it() {
 /// A host with play, and a guest with the key `key` paired with it, the
 /// host listening on the returned port.
 fn paired(key: Key) -> (Device, Device, TcpListener) {
-    let host = Device::new("host", HOST_KEY);
+    let host = Device::new(&host_id(), HOST_KEY);
     let guest = Device::new("guest", key);
     host.act();
     let game = host.pc.game("Velvet Static", None);
@@ -378,7 +388,7 @@ fn a_busy_host_says_so_and_the_guest_notes_no_failure() {
         guest.act();
         // Its last try, as it tries a busy host a few times.
         device::TEST_BUSY.set(Some((1, Duration::ZERO)));
-        let refused = device::sync_with(&guest.local, "host", Reading::Background).unwrap_err();
+        let refused = device::sync_with(&guest.local, &host.id, Reading::Background).unwrap_err();
         assert!(served.join().unwrap().is_err());
         refused
     });
@@ -409,7 +419,7 @@ fn busy_host_tried_again() {
         });
         guest.act();
         device::TEST_BUSY.set(Some((2, Duration::from_millis(50))));
-        let synced = device::sync_with(&guest.local, "host", Reading::Background).unwrap();
+        let synced = device::sync_with(&guest.local, &host.id, Reading::Background).unwrap();
         served.join().unwrap().unwrap();
         synced
     });
@@ -436,7 +446,7 @@ fn a_sync_that_waits_for_its_turn_longer_than_a_handshake_may_take_goes_through(
             host::serve_one(stream, &host.local, &guest.public())
         });
         guest.act();
-        let synced = device::sync_with(&guest.local, "host", Reading::Background).unwrap();
+        let synced = device::sync_with(&guest.local, &host.id, Reading::Background).unwrap();
         served.join().unwrap().unwrap();
         synced
     });
@@ -463,7 +473,7 @@ fn a_guest_the_host_no_longer_pins_hears_so_and_notes_it() {
             drop(merging);
         });
         guest.act();
-        let refused = device::sync_with(&guest.local, "host", Reading::Background).unwrap_err();
+        let refused = device::sync_with(&guest.local, &host.id, Reading::Background).unwrap_err();
         assert!(served.join().unwrap().is_err());
         refused
     });
@@ -501,7 +511,7 @@ fn a_guest_that_continues_as_another_pc_still_takes_the_hosts_play_and_both_say_
             host::serve_one(stream, &host.local, &guest.public())
         });
         guest.act();
-        let refused = device::sync_with(&guest.local, "host", Reading::Background).unwrap_err();
+        let refused = device::sync_with(&guest.local, &host.id, Reading::Background).unwrap_err();
         assert!(served.join().unwrap().is_err());
         refused
     });
@@ -543,7 +553,7 @@ fn syncs_with_one_host_asked_for_at_once_take_turns() {
             .map(|_| {
                 scope.spawn(|| {
                     guest.act();
-                    device::sync_with(&guest.local, "host", Reading::Background).unwrap()
+                    device::sync_with(&guest.local, &host.id, Reading::Background).unwrap()
                 })
             })
             .collect();
@@ -566,7 +576,7 @@ fn syncs_with_one_host_asked_for_at_once_take_turns() {
 #[test]
 fn android_block_stops_dial() {
     type Home = Box<dyn Fn() -> crate::error::Result<bool> + Send + Sync>;
-    let (_host, guest, listener) = paired([12; 32]);
+    let (host, guest, listener) = paired([12; 32]);
     let cases: [(Home, &str); 2] = [
         (Box::new(|| Ok(false)), "Allow Nearby devices"),
         (
@@ -586,7 +596,7 @@ fn android_block_stops_dial() {
             pairing: super::Pairing::default(),
         };
         guest.act();
-        let failed = device::sync_with(&kept_away, "host", Reading::Background).unwrap_err();
+        let failed = device::sync_with(&kept_away, &host.id, Reading::Background).unwrap_err();
         assert!(failed.user_message().contains(says), "{failed}");
         listener.set_nonblocking(true).unwrap();
         assert!(listener.accept().is_err(), "the guest dialed");
@@ -642,7 +652,7 @@ fn a_backup_that_waited_waits_no_longer_once_as_new_came_in_another_way() {
 
 #[test]
 fn a_guest_that_finds_no_host_dials_nothing_and_says_what_to_check() {
-    let (_host, guest, listener) = paired([14; 32]);
+    let (host, guest, listener) = paired([14; 32]);
     // It met the host on loopback, which stands in for the network at home,
     // a host of a system without steps of its own.
     pins::update(&guest.local.app.app_dir, |pins| {
@@ -678,7 +688,7 @@ fn a_guest_that_finds_no_host_dials_nothing_and_says_what_to_check() {
             pairing: super::Pairing::default(),
         };
         guest.act();
-        let failed = device::sync_with(&local, "host", Reading::Background).unwrap_err();
+        let failed = device::sync_with(&local, &host.id, Reading::Background).unwrap_err();
         assert!(failed.user_message().contains(says), "{failed}");
         listener.set_nonblocking(true).unwrap();
         assert!(listener.accept().is_err(), "the guest dialed");
@@ -705,7 +715,7 @@ fn a_guest_that_finds_no_host_dials_nothing_and_says_what_to_check() {
         pairing: super::Pairing::default(),
     };
     guest.act();
-    let failed = device::sync_with(&local, "host", Reading::Background).unwrap_err();
+    let failed = device::sync_with(&local, &host.id, Reading::Background).unwrap_err();
     assert!(
         failed
             .user_message()
@@ -822,7 +832,7 @@ fn removal_during_queued_sync() {
         });
         guest.act();
         device::TEST_BUSY.set(Some((2, Duration::from_millis(50))));
-        let refused = device::sync_with(&guest.local, "host", Reading::Background).unwrap_err();
+        let refused = device::sync_with(&guest.local, &host.id, Reading::Background).unwrap_err();
         served.join().unwrap().unwrap();
         refused
     });
@@ -866,7 +876,7 @@ fn guest_hears_its_removal() {
     sync(&host, &guest, &listener);
     let (host_dir, guest_dir) = (&host.local.app.app_dir, &guest.local.app.app_dir);
     assert!(paired::held(host_dir, "guest").is_some());
-    assert!(paired::held(guest_dir, "host").is_some());
+    assert!(paired::held(guest_dir, &host.id).is_some());
     host.act();
     let game = host.pc.game("Velvet Static", None);
     host.pc.play(&game, 15);
@@ -875,26 +885,26 @@ fn guest_hears_its_removal() {
     // Nothing it handed over stays once the pairing ended here.
     assert_eq!(paired::held(host_dir, "guest"), None);
     let refused = served_while(&host, &guest, &listener, || {
-        device::sync_with(&guest.local, "host", Reading::Background).unwrap_err()
+        device::sync_with(&guest.local, &host.id, Reading::Background).unwrap_err()
     });
     assert_eq!(refused.user_message(), device::REMOVED_THERE);
     // The computer's new play no longer comes, and nothing it handed over
     // before stays.
     assert_eq!(guest.sessions(), 2);
-    assert_eq!(paired::held(guest_dir, "host"), None);
+    assert_eq!(paired::held(guest_dir, &host.id), None);
     assert!(pins::load(host_dir).unwrap().devices.is_empty());
     let kept = pins::load(guest_dir).unwrap();
     let pin = kept.hosts().next().unwrap();
     assert_eq!(pin.removed(), Some(Removed::There));
     assert_eq!(pin.last_error, None);
     // It dials that computer no more, and Forget lets go of it.
-    let again = device::sync_with(&guest.local, "host", Reading::Background);
+    let again = device::sync_with(&guest.local, &host.id, Reading::Background);
     assert!(
         matches!(again, Err(VaultimeError::NotFound(_))),
         "{again:?}"
     );
     assert!(device::sync_all(&guest.local).unwrap().is_empty());
-    let forgotten = device::forget(&guest.local.app, Role::Host, "host", |pin| {
+    let forgotten = device::forget(&guest.local.app, Role::Host, &host.id, |pin| {
         pin.removal.is_some()
     });
     assert!(forgotten.unwrap());
@@ -930,7 +940,7 @@ fn computer_hears_removal_when_back() {
         .replace(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
     remove_here(guest_dir);
     guest.act();
-    assert!(device::leave(&guest.local, "host", Reading::Background).is_err());
+    assert!(device::leave(&guest.local, &host.id, Reading::Background).is_err());
     let waits = pins::load(guest_dir).unwrap().devices[0].clone();
     assert_eq!(waits.removed(), Some(Removed::Here));
     let said = waits.last_error.clone().unwrap_or_default();
@@ -952,7 +962,7 @@ fn computer_hears_removal_when_back() {
     // farewell again and hears it again.
     pins::update(guest_dir, |pins| pins.pin(waits)).unwrap();
     served_while(&host, &guest, &listener, || {
-        device::leave(&guest.local, "host", Reading::Background).unwrap();
+        device::leave(&guest.local, &host.id, Reading::Background).unwrap();
     });
     assert!(pins::load(guest_dir).unwrap().devices.is_empty());
     assert_eq!(pins::load(host_dir).unwrap(), kept);
@@ -964,7 +974,7 @@ fn mutual_removal_lets_go() {
     assert!(!device::remove(&host.local, "guest", Role::Guest).unwrap());
     // The player removed it here, so the guest tells the host at once.
     let removed = served_while(&host, &guest, &listener, || {
-        device::remove(&guest.local, "host", Role::Host).unwrap()
+        device::remove(&guest.local, &host.id, Role::Host).unwrap()
     });
     assert!(removed);
     assert!(
@@ -1012,7 +1022,7 @@ fn unpinned_computer_lets_go() {
             host::serve_one(stream, &host.local, &guest.public())
         });
         guest.act();
-        device::leave(&guest.local, "host", Reading::Background).unwrap();
+        device::leave(&guest.local, &host.id, Reading::Background).unwrap();
         // It turned the guest away as one it no longer pins.
         assert!(served.join().unwrap().is_err());
     });
@@ -1029,7 +1039,7 @@ fn unheard_removal_expires() {
     let (host, guest, listener) = paired([34; 32]);
     let guest_dir = &guest.local.app.app_dir;
     sync(&host, &guest, &listener);
-    assert!(paired::held(guest_dir, "host").is_some());
+    assert!(paired::held(guest_dir, &host.id).is_some());
     // The computer is gone, so a try would fail and keep the pin. The guest
     // finds no host and dials nothing, as a port let go could be another
     // test's listener by then.
@@ -1046,7 +1056,7 @@ fn unheard_removal_expires() {
     guest.act();
     assert!(device::sync_all(&guest.local).unwrap().is_empty());
     assert!(pins::load(guest_dir).unwrap().devices.is_empty());
-    assert_eq!(paired::held(guest_dir, "host"), None);
+    assert_eq!(paired::held(guest_dir, &host.id), None);
 }
 
 #[test]
@@ -1055,7 +1065,7 @@ fn a_host_whose_store_stays_locked_says_so_on_the_pin_of_the_guest_it_answered()
     let failed = thread::scope(|scope| {
         let served = scope.spawn(|| serve_locked(&host, &listener, Some(&guest.public())));
         guest.act();
-        let failed = device::sync_with(&guest.local, "host", Reading::Background).unwrap_err();
+        let failed = device::sync_with(&guest.local, &host.id, Reading::Background).unwrap_err();
         assert_eq!(
             served.join().unwrap().unwrap_err().user_message(),
             KEY_LOCKED
@@ -1075,7 +1085,7 @@ fn a_guest_whose_store_stays_locked_says_so_without_dialing_until_a_sync_reads_t
     guest.act();
     TEST_KEY.set(None);
     secure_storage::lock_quietly(true);
-    let failed = device::sync_with(&guest.local, "host", Reading::Background).unwrap_err();
+    let failed = device::sync_with(&guest.local, &host.id, Reading::Background).unwrap_err();
     secure_storage::lock_quietly(false);
     assert_eq!(failed.user_message(), KEY_LOCKED);
     listener.set_nonblocking(true).unwrap();
