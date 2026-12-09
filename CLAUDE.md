@@ -135,6 +135,12 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   play of the same shown game (`slices::recorded_elsewhere`), and is placed
   after the recorded sessions it may step aside for. Two games at once
   both count.
+- A game's share of the time played comes from its part of it, the split
+  (`totals::split_by_game`): in each quarter hour the active time counted
+  once goes to the games by their own active time and the idle time by
+  their own idle time, so the parts add up to the time played exactly. The
+  game played most has the most of the active part, then of the time part,
+  then the smaller id (`TopGame`), hidden games included.
 - Android sessions are read from the usage history after the fact, so they
   keep the `Local` label with a note on where they came from.
 

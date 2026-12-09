@@ -29,12 +29,14 @@ import type {
   LauncherTime,
   PeriodPlay,
   PlayRun,
+  PlayTotal,
   RecentPlay,
   RunPiece,
   Session,
   SideBySideGroup,
   Streak,
   StripPart,
+  TopGame,
   WeekStatusChange,
   YearPlay,
 } from "@/lib/types";
@@ -232,6 +234,71 @@ function gameTimes(sessions: Session[], from: Date, to: Date, now: number): Game
   return [...games.values()].filter((game) => game.runtime_ms > 0).sort((a, b) => b.runtime_ms - a.runtime_ms);
 }
 
+/** `amount` split in proportion to `weights` in whole milliseconds that add up to it, the leftovers to the largest remainders, as the core does. */
+function apportion(weights: number[], amount: number): number[] {
+  const sum = weights.reduce((total, weight) => total + weight, 0);
+  if (amount <= 0 || sum <= 0) return weights.map(() => 0);
+  const exact = weights.map((weight) => (weight * amount) / sum);
+  const parts = exact.map(Math.floor);
+  let left = amount - parts.reduce((total, part) => total + part, 0);
+  const order = exact
+    .map((value, index) => ({ rest: value - Math.floor(value), index }))
+    .sort((a, b) => b.rest - a.rest || a.index - b.index);
+  for (const { index } of order) {
+    if (left <= 0) break;
+    parts[index] += 1;
+    left -= 1;
+  }
+  return parts;
+}
+
+/**
+ * Each game's part of the time played, the game played most first. The core
+ * splits each quarter hour, this splits each day of `days` between the games
+ * of `totals` the same way: active time by their active time, idle time by
+ * their idle time.
+ */
+function splitOf(totals: PlayTotal[], days: PeriodPlay[]): GameTime[] {
+  const split = new Map<string, GameTime>();
+  for (const day of days) {
+    const games = totals
+      .filter((total) => total.bucket === day.bucket && total.runtime_ms > 0)
+      .sort((a, b) => a.game_id.localeCompare(b.game_id));
+    const actives = apportion(games.map((game) => game.active_ms), day.active_ms);
+    const idles = apportion(games.map((game) => game.idle_ms), day.idle_ms);
+    // Time neither active nor idle, or both, as the core spreads it.
+    const left = day.played_ms - day.active_ms - day.idle_ms;
+    const rest = apportion(games.map((game) => game.runtime_ms), Math.abs(left));
+    games.forEach((game, index) => {
+      const part = split.get(game.game_id) ?? { game_id: game.game_id, runtime_ms: 0, active_ms: 0, idle_ms: 0 };
+      part.runtime_ms += actives[index] + idles[index] + Math.sign(left) * rest[index];
+      part.active_ms += actives[index];
+      part.idle_ms += idles[index];
+      split.set(game.game_id, part);
+    });
+  }
+  return [...split.values()].sort(
+    (a, b) => b.active_ms - a.active_ms || b.runtime_ms - a.runtime_ms || a.game_id.localeCompare(b.game_id),
+  );
+}
+
+/** The first of `split`, hidden as `games` say. */
+function topGameOf(split: GameTime[], games: Game[]): TopGame | null {
+  const [first] = split;
+  if (!first) return null;
+  return { game_id: first.game_id, hidden: games.find((game) => game.id === first.game_id)?.is_hidden ?? false };
+}
+
+/** The time played on each day from `start` up to `end`, those without play left out. */
+function dayPlayOf(spans: Span[], start: Date, end: Date): PeriodPlay[] {
+  const days: PeriodPlay[] = [];
+  for (let day = start; day < end; day = startOfDay(day, 1)) {
+    const part = periodPlay(spans, toDayKey(day), day.getTime(), startOfDay(day, 1).getTime());
+    if (part) days.push(part);
+  }
+  return days;
+}
+
 /**
  * The status changes from `from` up to `to`, each with its game's time
  * before it and the game's earlier playtime from `earlierMs`.
@@ -264,6 +331,7 @@ export function estimateJournalWeek(
   now = Date.now(),
   changes: GameStatusChange[] = [],
   earlierMs: Record<string, number> = {},
+  games: Game[] = [],
 ): JournalWeekPlay {
   const start = parseVaultimeDate(from);
   const end = startOfDay(start, DAYS_PER_WEEK);
@@ -308,12 +376,25 @@ export function estimateJournalWeek(
     (best, day) => (day.played_ms > (best?.played_ms ?? 0) ? day : best),
     null,
   );
+  const split = splitOf(
+    estimatePlayTotals(
+      counting.map((span) => span.session),
+      toDayKey(start),
+      toDayKey(end),
+      "day",
+      null,
+      new Date(now),
+    ),
+    dayPlayOf(counting, start, end),
+  );
   return {
     days,
     shares: Object.fromEntries(counting.map((span) => [span.session.id, sharesOf(span)])),
     games: [...new Set([...days].reverse().flatMap((day) => day.parts.map((part) => part.game_id)))],
     played_ms: days.reduce((sum, day) => sum + day.played_ms, 0),
     game_times: gameTimes(counting.map((span) => span.session), start, end, now),
+    split,
+    top_game: topGameOf(split, games),
     sessions_count: counting.filter((span) => span.start >= start.getTime()).length,
     days_played: days.filter((day) => day.played_ms > 0).length,
     longest_day: longest?.day ?? null,
@@ -411,11 +492,7 @@ function estimatePlayBetween(
   }
   const spans = sessions.filter(countsAsPlay).map((session) => spanOf(session, now));
   const [start, end] = [parseVaultimeDate(from), parseVaultimeDate(to)];
-  const dayPlay: PeriodPlay[] = [];
-  for (let day = start; day < end; day = startOfDay(day, 1)) {
-    const part = periodPlay(spans, toDayKey(day), day.getTime(), startOfDay(day, 1).getTime());
-    if (part) dayPlay.push(part);
-  }
+  const dayPlay = dayPlayOf(spans, start, end);
   const periods: PeriodPlay[] = [];
   for (let at = start; at < end; ) {
     const next =
@@ -427,8 +504,10 @@ function estimatePlayBetween(
     at = next;
   }
   const sum = (pick: (part: PeriodPlay) => number) => dayPlay.reduce((total, part) => total + pick(part), 0);
+  const dayGames = estimatePlayTotals(sessions, from, to, "day", null, new Date(now));
+  const split = splitOf(dayGames, dayPlay);
   return {
-    days: estimatePlayTotals(sessions, from, to, "day", null, new Date(now)),
+    days: dayGames,
     played_ms: playedBetween(spans, start.getTime(), end.getTime()),
     active_ms: sum((part) => part.active_ms),
     idle_ms: sum((part) => part.idle_ms),
@@ -437,6 +516,8 @@ function estimatePlayBetween(
     period_games: estimatePlayTotals(sessions, from, to, period, null, new Date(now)),
     week: weekPlay(spans, start.getTime(), end.getTime()),
     games: gameTimes(sessions, start, end, now),
+    split,
+    top_game: topGameOf(split, games),
     days_played: inYear.length,
     longest_streak: longest,
     current_streak: current,

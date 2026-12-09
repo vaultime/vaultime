@@ -1251,6 +1251,9 @@ pub struct DayTotals {
     pub games: Vec<PlayTotal>,
     /// Clock time with a game running, by day, days without play left out.
     pub played: BTreeMap<String, i64>,
+    /// Each game's part of the time played over all the days, as
+    /// `split_by_game` gives it, by game.
+    pub split: BTreeMap<String, [i64; 3]>,
 }
 
 impl DayTotals {
@@ -1308,7 +1311,56 @@ fn days_of<Tz: TimeZone>(
             .into_iter()
             .map(|day| (day.bucket, day.played_ms))
             .collect(),
+        split: split_by_game(once, played),
     }
+}
+
+/// Each shown game's part of the time played, games side by side counted
+/// once. In each quarter hour the active time counted once goes to the
+/// games in proportion to their own active time there, the idle time to
+/// those that sat idle the same way, and a game's part of the time played
+/// is its active and idle part, so a game that sat idle while another was
+/// played gets only its share of the quarter hour's idle time. Parts are
+/// whole milliseconds that add up to
+/// the quarter hour's time exactly, so the parts of all games add up to the
+/// time played, its active and its idle time. `once` holds each shown
+/// game's time per quarter hour and `played` the time played in each, as
+/// `played_by_slice` gives it. Every game with time has a part, which may
+/// round to nothing in quarter hours it shared.
+fn split_by_game(
+    once: &BTreeMap<(String, i64), [i64; 3]>,
+    played: &BTreeMap<i64, [i64; 3]>,
+) -> BTreeMap<String, [i64; 3]> {
+    // Each quarter hour's games, by id, as `played_by_slice` counts them.
+    let mut cells: BTreeMap<i64, Vec<(&str, [i64; 3])>> = BTreeMap::new();
+    for ((game, start_ms), amounts) in once {
+        if amounts[RUNTIME] > 0 {
+            cells
+                .entry(*start_ms)
+                .or_default()
+                .push((game.as_str(), *amounts));
+        }
+    }
+    let mut split: BTreeMap<String, [i64; 3]> = BTreeMap::new();
+    for (start_ms, games) in cells {
+        let [runtime, active, idle] = played.get(&start_ms).copied().unwrap_or_default();
+        let own = |measure: usize| -> Vec<i64> {
+            games.iter().map(|(_, amounts)| amounts[measure]).collect()
+        };
+        let actives = apportion(&own(ACTIVE), active);
+        let idles = apportion(&own(IDLE), idle);
+        // Time a record holds as neither active nor idle, or as both, by
+        // each game's own time, so the parts still add up to the time played.
+        let left = runtime - active - idle;
+        let rest = apportion(&own(RUNTIME), left.abs());
+        for (index, (game, _)) in games.iter().enumerate() {
+            let part = split.entry((*game).to_owned()).or_default();
+            part[RUNTIME] += actives[index] + idles[index] + left.signum() * rest[index];
+            part[ACTIVE] += actives[index];
+            part[IDLE] += idles[index];
+        }
+    }
+    split
 }
 
 /// What the stats page shows for the local days `from` up to but not
@@ -1482,6 +1534,39 @@ mod tests {
             .iter()
             .map(|total| (total.bucket.clone(), total.runtime_ms / MINUTE))
             .collect()
+    }
+
+    #[test]
+    fn split_adds_up_exactly() {
+        // Two games in one quarter hour, counted once in twelve minutes of
+        // which five were active, and a third alone in the next.
+        let once = BTreeMap::from([
+            (("a".to_owned(), 0), [10 * MINUTE, 5 * MINUTE, 5 * MINUTE]),
+            (("b".to_owned(), 0), [6 * MINUTE, 0, 6 * MINUTE]),
+            (("c".to_owned(), PLAY_SLICE_MS), [MINUTE, MINUTE, 0]),
+            // A record that holds more active and idle time than it ran.
+            (
+                ("d".to_owned(), 2 * PLAY_SLICE_MS),
+                [MINUTE, MINUTE, MINUTE],
+            ),
+        ]);
+        let played = BTreeMap::from([
+            (0, [12 * MINUTE, 5 * MINUTE, 7 * MINUTE]),
+            (PLAY_SLICE_MS, [MINUTE, MINUTE, 0]),
+            (2 * PLAY_SLICE_MS, [MINUTE, MINUTE, MINUTE]),
+        ]);
+        let split = split_by_game(&once, &played);
+        // The active time to a alone, the idle time in the ratio 5 to 6,
+        // the millisecond left over to the larger remainder.
+        assert_eq!(split["a"], [490_909, 5 * MINUTE, 190_909]);
+        assert_eq!(split["b"], [229_091, 0, 229_091]);
+        assert_eq!(split["c"], [MINUTE, MINUTE, 0]);
+        assert_eq!(split["d"], [MINUTE, MINUTE, MINUTE]);
+        for measure in [RUNTIME, ACTIVE, IDLE] {
+            let parts: i64 = split.values().map(|amounts| amounts[measure]).sum();
+            let counted: i64 = played.values().map(|amounts| amounts[measure]).sum();
+            assert_eq!(parts, counted);
+        }
     }
 
     #[test]

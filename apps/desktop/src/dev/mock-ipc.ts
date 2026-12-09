@@ -655,6 +655,7 @@ mockIPC((cmd, payload) => {
         Date.now(),
         statusChanges,
         Object.fromEntries(earlierPlaytime.map((entry) => [entry.game_id, entry.earlier_ms])),
+        allGames,
       );
     case "get_year_play":
       return estimateYearPlay(sessionsNow(), Number(args.year), Date.now(), allGames);

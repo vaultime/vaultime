@@ -22,7 +22,7 @@ use crate::db::repo::map_db;
 use crate::db::repo::sessions::row_to_session;
 use crate::error::Result;
 use crate::integrity;
-use crate::playtime::journal::{GameTime, game_times, local_day};
+use crate::playtime::journal::{GameTime, TopGame, game_times, local_day, split_times, top_game};
 use crate::playtime::slices::slices_from;
 use crate::playtime::totals::{
     Bucket, LauncherPlay, PeriodPlay, PlayTotal, StatsTotals, day_start_ms, day_totals,
@@ -66,6 +66,11 @@ pub struct YearPlay {
     pub week: Vec<PeriodPlay>,
     /// Each game's time, the most first.
     pub games: Vec<GameTime>,
+    /// Each game's part of the time played, which adds up to it, the game
+    /// played most first.
+    pub split: Vec<GameTime>,
+    /// The game played most in the year.
+    pub top_game: Option<TopGame>,
     pub days_played: usize,
     /// The longest run of days with play in the year, the earliest on a tie.
     pub longest_streak: Option<Streak>,
@@ -332,11 +337,15 @@ fn play_between<Tz: TimeZone>(
         session_lengths[length_class(shown_runtime(session))] += 1;
     }
     let sum = |pick: fn(&PeriodPlay) -> i64| day_play.iter().map(pick).sum();
+    let split = split_times(&totals);
+    let top_game = top_game(db, &split)?;
     Ok(YearPlay {
         played_ms: totals.played_ms(),
         active_ms: sum(|day| day.active_ms),
         idle_ms: sum(|day| day.idle_ms),
         games: game_times(&totals),
+        split,
+        top_game,
         played_days: day_play,
         periods,
         period_games,
@@ -694,6 +703,36 @@ mod tests {
             (year.played_ms, year.active_ms, year.idle_ms),
             (90 * MINUTE, 60 * MINUTE, 30 * MINUTE)
         );
+    }
+
+    #[test]
+    fn idle_goes_to_the_game_played() {
+        use crate::playtime::testing::{Mark, recorded};
+        let db = database();
+        let (a, b) = (game(&db, "A"), game(&db, "B"));
+        played(&db, &a, "2026-03-02T18:00:00Z", 60);
+        // Idle from 19:00 to 20:30 in Berlin, the first hour beside A.
+        recorded(
+            &db,
+            &b,
+            "device",
+            "2026-03-02T18:00:00Z",
+            &[Mark::Check(90, 90, 0)],
+        );
+        let year = year_2026(&db);
+        let split: Vec<(&str, [i64; 3])> = year
+            .split
+            .iter()
+            .map(|time| {
+                let minutes = [time.runtime_ms, time.active_ms, time.idle_ms].map(|ms| ms / MINUTE);
+                (time.game_id.as_str(), minutes)
+            })
+            .collect();
+        assert_eq!(
+            split,
+            [(a.as_str(), [60, 60, 0]), (b.as_str(), [30, 0, 30])]
+        );
+        assert_eq!(year.top_game.map(|top| top.game_id), Some(a));
     }
 
     #[test]

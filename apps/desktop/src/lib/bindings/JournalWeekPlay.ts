@@ -2,6 +2,7 @@
 import type { DayShare } from "./DayShare";
 import type { GameTime } from "./GameTime";
 import type { JournalDayPlay } from "./JournalDayPlay";
+import type { TopGame } from "./TopGame";
 import type { WeekStatusChange } from "./WeekStatusChange";
 
 /**
@@ -29,6 +30,15 @@ played_ms: number,
  * Each game's time in the week, the most first.
  */
 game_times: Array<GameTime>, 
+/**
+ * Each game's part of the week's time played, which adds up to it, the
+ * game played most first.
+ */
+split: Array<GameTime>, 
+/**
+ * The game played most in the week.
+ */
+top_game: TopGame | null, 
 /**
  * Sessions that started in the week.
  */

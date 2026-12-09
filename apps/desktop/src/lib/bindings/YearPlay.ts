@@ -4,6 +4,7 @@ import type { LauncherPlay } from "./LauncherPlay";
 import type { PeriodPlay } from "./PeriodPlay";
 import type { PlayTotal } from "./PlayTotal";
 import type { Streak } from "./Streak";
+import type { TopGame } from "./TopGame";
 
 /**
  * A year of play for the stats page, or all of it. "The year" below means
@@ -48,7 +49,16 @@ week: Array<PeriodPlay>,
 /**
  * Each game's time, the most first.
  */
-games: Array<GameTime>, days_played: number, 
+games: Array<GameTime>, 
+/**
+ * Each game's part of the time played, which adds up to it, the game
+ * played most first.
+ */
+split: Array<GameTime>, 
+/**
+ * The game played most in the year.
+ */
+top_game: TopGame | null, days_played: number, 
 /**
  * The longest run of days with play in the year, the earliest on a tie.
  */

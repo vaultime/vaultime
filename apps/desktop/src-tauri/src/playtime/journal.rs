@@ -54,6 +54,18 @@ pub struct GameTime {
     pub idle_ms: i64,
 }
 
+/// The game played most over some days: the one with the most of their
+/// active time, then of their time played, each game's part as
+/// `DayTotals::split` gives it, then the smaller id. Hidden games count,
+/// so a page that shares never names another game as played most.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct TopGame {
+    pub game_id: String,
+    /// The player hid it from the library.
+    pub hidden: bool,
+}
+
 /// A status the player gave a game in the week.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
@@ -99,6 +111,11 @@ pub struct JournalWeek {
     pub played_ms: i64,
     /// Each game's time in the week, the most first.
     pub game_times: Vec<GameTime>,
+    /// Each game's part of the week's time played, which adds up to it, the
+    /// game played most first.
+    pub split: Vec<GameTime>,
+    /// The game played most in the week.
+    pub top_game: Option<TopGame>,
     /// Sessions that started in the week.
     pub sessions_count: usize,
     pub days_played: usize,
@@ -478,6 +495,48 @@ pub(crate) fn game_times(totals: &DayTotals) -> Vec<GameTime> {
     times
 }
 
+/// Each game's part of the time played over `totals`, the game played most
+/// first, as `TopGame` picks it.
+pub(crate) fn split_times(totals: &DayTotals) -> Vec<GameTime> {
+    let mut times: Vec<GameTime> = totals
+        .split
+        .iter()
+        .map(|(game_id, [runtime_ms, active_ms, idle_ms])| GameTime {
+            game_id: game_id.clone(),
+            runtime_ms: *runtime_ms,
+            active_ms: *active_ms,
+            idle_ms: *idle_ms,
+        })
+        .collect();
+    times.sort_by(|a, b| {
+        (b.active_ms, b.runtime_ms)
+            .cmp(&(a.active_ms, a.runtime_ms))
+            .then_with(|| a.game_id.cmp(&b.game_id))
+    });
+    times
+}
+
+/// The game played most of `split`, as `split_times` orders it.
+pub(crate) fn top_game(db: &Database, split: &[GameTime]) -> Result<Option<TopGame>> {
+    let Some(first) = split.first() else {
+        return Ok(None);
+    };
+    let hidden = db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT is_hidden FROM games WHERE id = ?1",
+            [&first.game_id],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()
+        .map_err(crate::db::repo::map_db)
+    })?;
+    Ok(Some(TopGame {
+        game_id: first.game_id.clone(),
+        // A game removed since is no game the player hid.
+        hidden: hidden.unwrap_or(false),
+    }))
+}
+
 /// The status changes from `from_ms` up to `to_ms`, each with the time its
 /// game had counted by then.
 fn status_changes_between(
@@ -597,11 +656,15 @@ pub fn journal_week<Tz: TimeZone>(
         .filter(|each| each.counts)
         .map(|each| (each.session.id.clone(), shares_of(tz, each)))
         .collect();
+    let split = split_times(&totals);
+    let top_game = top_game(db, &split)?;
     Ok(JournalWeek {
         longest_day: longest_day.map(|day| day.day.clone()),
         days_played: days_played.len(),
         played_ms: totals.played_ms(),
         game_times: game_times(&totals),
+        split,
+        top_game,
         days,
         shares,
         games,
@@ -965,6 +1028,89 @@ mod tests {
             assert_eq!(time.runtime_ms, summed);
         }
     }
+    #[test]
+    fn week_splits_side_by_side_play() {
+        let db = database();
+        let (a, b) = (game(&db, "A"), game(&db, "B"));
+        // Monday in Berlin: A from 21:00 to 23:30, B beside it from 22:00 to
+        // 01:00, so each takes half of the ninety minutes they shared.
+        played(&db, &a, "2026-10-05T19:00:00Z", 150);
+        played(&db, &b, "2026-10-05T20:00:00Z", 180);
+        let week = week_of(&db, &Berlin, "2026-10-05", "2026-10-08T10:00:00Z");
+        let split: Vec<(&str, i64, i64)> = week
+            .split
+            .iter()
+            .map(|time| {
+                let minutes = (time.runtime_ms / MINUTE, time.active_ms / MINUTE);
+                (time.game_id.as_str(), minutes.0, minutes.1)
+            })
+            .collect();
+        assert_eq!(split, [(b.as_str(), 135, 135), (a.as_str(), 105, 105)]);
+        let summed: i64 = week.split.iter().map(|time| time.runtime_ms).sum();
+        assert_eq!(summed, week.played_ms);
+        let top = TopGame {
+            game_id: b,
+            hidden: false,
+        };
+        assert_eq!(week.top_game, Some(top));
+    }
+
+    #[test]
+    fn hidden_top_game_says_so() {
+        let db = database();
+        let (shown, hidden) = (game(&db, "Shown"), game(&db, "Hidden"));
+        played(&db, &shown, "2026-10-05T16:00:00Z", 30);
+        played(&db, &hidden, "2026-10-05T18:00:00Z", 60);
+        games::update_game(
+            &db,
+            &hidden,
+            &crate::db::models::UpdateGame {
+                title: None,
+                executable_path: None,
+                install_folder: None,
+                launcher_source: None,
+                is_hidden: Some(true),
+            },
+        )
+        .unwrap();
+        let week = week_of(&db, &Berlin, "2026-10-05", "2026-10-08T10:00:00Z");
+        let top = TopGame {
+            game_id: hidden,
+            hidden: true,
+        };
+        assert_eq!(week.top_game, Some(top));
+    }
+
+    #[test]
+    fn top_game_by_active_then_played() {
+        let time = |game_id: &str, runtime_ms: i64, active_ms: i64| GameTime {
+            game_id: game_id.into(),
+            runtime_ms,
+            active_ms,
+            idle_ms: runtime_ms - active_ms,
+        };
+        let split = BTreeMap::from([
+            ("a".to_owned(), [50, 40, 10]),
+            ("b".to_owned(), [60, 40, 20]),
+            ("c".to_owned(), [60, 40, 20]),
+            ("d".to_owned(), [90, 30, 60]),
+        ]);
+        let totals = DayTotals {
+            games: Vec::new(),
+            played: BTreeMap::new(),
+            split,
+        };
+        assert_eq!(
+            split_times(&totals),
+            [
+                time("b", 60, 40),
+                time("c", 60, 40),
+                time("a", 50, 40),
+                time("d", 90, 30)
+            ]
+        );
+    }
+
     #[test]
     fn a_status_change_counts_only_the_time_before_it() {
         let db = database();

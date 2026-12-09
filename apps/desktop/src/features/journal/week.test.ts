@@ -21,6 +21,8 @@ const EMPTY_WEEK: JournalWeekPlay = {
   games: [],
   played_ms: 0,
   game_times: [],
+  split: [],
+  top_game: null,
   sessions_count: 0,
   days_played: 0,
   longest_day: null,
