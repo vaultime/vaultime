@@ -19,12 +19,13 @@ use crate::db::repo::sessions::row_to_session;
 use crate::earlier::shown_earlier_playtime;
 use crate::error::Result;
 use crate::integrity;
+use crate::playtime::games::counts_as_play;
 use crate::playtime::slices::{
     STEPS_ASIDE, Span, apportion, aside_stretches, join_stretches, wall_ms,
 };
 use crate::playtime::strip::{PlayRun, SideBySideGroup, StripPart, play_runs, side_by_side};
 use crate::playtime::totals::{
-    DayTotals, counted_until, day_start_ms, day_totals, open_session_spans,
+    DayTotals, counted_until, day_start_ms, day_totals, open_session_spans, show_counted_in,
 };
 use crate::tracking::live::LiveSessions;
 use crate::tracking::usage::copies::OwnCopy;
@@ -202,24 +203,6 @@ fn format_ms(ms: i64) -> String {
     DateTime::from_timestamp_millis(ms).map_or_else(String::new, integrity::format_timestamp)
 }
 
-/// Whether a session counts: a running one, or a finished one with time
-/// left. For a game that steps aside, that is the time its slices kept, as
-/// on every other page.
-fn session_counts(conn: &Connection, session: &Session, steps_aside: bool) -> Result<bool> {
-    if session.ended_at_wall.is_none() {
-        return Ok(true);
-    }
-    if session.runtime_ms <= 0 || !steps_aside {
-        return Ok(session.runtime_ms > 0);
-    }
-    let kept: i64 = conn
-        .prepare_cached(
-            "SELECT COALESCE(SUM(runtime_ms), 0) FROM play_slices WHERE session_id = ?1",
-        )?
-        .query_row([&session.id], |row| row.get(0))?;
-    Ok(kept > 0)
-}
-
 /// Sessions with time on the clock between `from_ms` and `to_ms`, placed up
 /// to `now_ms`, with their parts and stretches.
 fn placed_between(
@@ -239,12 +222,24 @@ fn placed_between(
              WHERE started_at_wall < ?2 AND (ended_at_wall IS NULL OR ended_at_wall >= ?1)
              ORDER BY started_at_wall, id",
     )?;
-    let stored = stmt
+    let mut stored = stmt
         .query_map(
             params![format_ms(from_ms - margin), format_ms(to_ms + margin)],
             row_to_session,
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    for session in &mut stored {
+        live.apply(session);
+    }
+    // Open sessions are placed from their record as read, which
+    // `show_counted_in` brings to what the pages show.
+    let records: HashMap<String, Session> = stored
+        .iter()
+        .filter(|session| session.ended_at_wall.is_none())
+        .map(|session| (session.id.clone(), session.clone()))
+        .collect();
+    // What counts of each, as every page counts sessions.
+    show_counted_in(conn, live, &mut stored, now_ms)?;
     let stepping: HashSet<String> = {
         let mut stmt = conn.prepare_cached(&format!("SELECT id FROM games WHERE {STEPS_ASIDE}"))?;
         let rows = stmt.query_map([], |row| row.get(0))?;
@@ -256,8 +251,7 @@ fn placed_between(
              WHERE session_id = ?1 ORDER BY sequence DESC LIMIT 1",
     )?;
     let mut placed = Vec::new();
-    for mut session in stored {
-        live.apply(&mut session);
+    for session in stored {
         let Some(start_ms) = wall_ms(&session.started_at_wall) else {
             continue;
         };
@@ -280,17 +274,16 @@ fn placed_between(
         if !touches(start_ms, end_ms, from_ms, to_ms) {
             continue;
         }
-        let counts = session_counts(conn, &session, stepping.contains(&session.game_id))?;
+        let counts = counts_as_play(&session);
         let (parts, spans) = if counts {
             let aside = if stepping.contains(&session.game_id) {
                 aside_stretches(conn, &session, now_ms)?
             } else {
                 Vec::new()
             };
-            let spans = if session.ended_at_wall.is_none() {
-                open_session_spans(conn, live, &session, now_ms)?
-            } else {
-                Vec::new()
+            let spans = match records.get(&session.id) {
+                Some(record) => open_session_spans(conn, live, record, now_ms)?,
+                None => Vec::new(),
             };
             (without((start_ms, end_ms), &aside), spans)
         } else {
@@ -331,7 +324,7 @@ fn placed_between(
 /// the week `(from_ms, to_ms)` into the line of the copy of its play there
 /// that holds the most of its time, see `JournalWeek::copies`. One whose
 /// time no copy in the week holds has no line at all. Only a session that
-/// keeps less than its record may yield, which spares the others the look.
+/// counts less than its record may yield, which spares the others the look.
 fn fold_copies(
     conn: &Connection,
     placed: &mut [Placed],
@@ -340,11 +333,7 @@ fn fold_copies(
 ) -> Result<Folded> {
     let short: Vec<String> = placed
         .iter()
-        .filter(|each| {
-            each.counts
-                && each.spans.iter().map(|span| span.runtime_ms).sum::<i64>()
-                    < each.session.runtime_ms
-        })
+        .filter(|each| each.session.counted_runtime_ms < each.session.runtime_ms)
         .map(|each| each.session.id.clone())
         .collect();
     let mut folded = Folded::default();

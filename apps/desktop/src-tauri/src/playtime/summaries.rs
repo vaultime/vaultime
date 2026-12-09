@@ -22,11 +22,12 @@ use crate::db::repo::map_db;
 use crate::db::repo::sessions::row_to_session;
 use crate::error::Result;
 use crate::integrity;
+use crate::playtime::games::counts_as_play;
 use crate::playtime::journal::{GameTime, TopGame, game_times, local_day, split_times, top_game};
 use crate::playtime::slices::slices_from;
 use crate::playtime::totals::{
     Bucket, LauncherPlay, PeriodPlay, PlayTotal, StatsTotals, day_start_ms, day_totals,
-    fill_set_aside, launcher_play, open_session_spans, open_sessions, placed_until, stats_totals,
+    launcher_play, open_session_spans, open_sessions, placed_until, show_counted, stats_totals,
 };
 use crate::tracking::live::LiveSessions;
 
@@ -355,7 +356,7 @@ fn play_between<Tz: TimeZone>(
     for session in &started {
         let shown = links.get(&session.game_id).unwrap_or(&session.game_id);
         *sessions_by_game.entry(shown.clone()).or_default() += 1;
-        session_lengths[length_class(shown_runtime(session))] += 1;
+        session_lengths[length_class(session.counted_runtime_ms)] += 1;
     }
     let sum = |pick: fn(&PeriodPlay) -> i64| day_play.iter().map(pick).sum();
     let split = split_times(&totals);
@@ -384,8 +385,8 @@ fn play_between<Tz: TimeZone>(
 }
 
 /// Sessions with play that started from the local day `from` on, up to but
-/// not including `to`, running ones as of the tracker's latest tick, each
-/// with the time it set aside.
+/// not including `to`, see `games::counts_as_play`, running ones as of the
+/// tracker's latest tick, each with what counts of it.
 fn started_sessions<Tz: TimeZone>(
     db: &Database,
     live: &LiveSessions,
@@ -414,22 +415,16 @@ fn started_sessions<Tz: TimeZone>(
     for session in &mut started {
         live.apply(session);
     }
-    fill_set_aside(db, live, &mut started, now_ms)?;
-    // A finished session whose time was all set aside counts nowhere, as on
-    // the library and the game pages.
-    started.retain(|session| session.ended_at_wall.is_none() || shown_runtime(session) > 0);
+    show_counted(db, live, &mut started, now_ms)?;
+    started.retain(counts_as_play);
     Ok(started)
 }
 
-/// A session's runtime as the pages show it, without the time set aside.
-fn shown_runtime(session: &Session) -> i64 {
-    session.runtime_ms - session.set_aside_ms
-}
-
+/// The session that counts the most time of `sessions`.
 fn longest_of(sessions: &[Session]) -> Option<String> {
     sessions
         .iter()
-        .max_by_key(|session| shown_runtime(session))
+        .max_by_key(|session| session.counted_runtime_ms)
         .map(|session| session.id.clone())
 }
 

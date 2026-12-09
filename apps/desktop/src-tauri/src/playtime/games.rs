@@ -38,10 +38,15 @@ pub struct GameTotals {
     pub recent_recovered_count: i64,
 }
 
-/// Whether a session is play: a running one, or a finished one with time
-/// left after corrections.
+/// Whether a session is play, as every page counts sessions and the pages'
+/// `countsAsPlay` too: one that adds time to the totals, or an open one
+/// all of whose time is its own, as one that just started. A copy whose
+/// time all counts in another copy is none, nor is a finished session
+/// whose time was all taken out or set aside. `session` comes as
+/// `totals::show_counted` leaves it.
 pub fn counts_as_play(session: &Session) -> bool {
-    session.ended_at_wall.is_none() || session.runtime_ms > 0
+    session.counted_runtime_ms > 0
+        || (session.ended_at_wall.is_none() && session.counted_runtime_ms == session.runtime_ms)
 }
 
 /// Each game's totals from `sessions` as the pages get them, each shown as
@@ -67,7 +72,7 @@ pub fn game_totals(
         totals.active_ms += session.counted_active_ms;
         totals.idle_ms += session.counted_idle_ms;
         totals.sessions_count += 1;
-        totals.longest_session_ms = totals.longest_session_ms.max(session.runtime_ms);
+        totals.longest_session_ms = totals.longest_session_ms.max(session.counted_runtime_ms);
         let start = &session.started_at_wall;
         if totals
             .first_played_at

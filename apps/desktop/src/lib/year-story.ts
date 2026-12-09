@@ -197,7 +197,7 @@ function gameOfYear(stats: YearStats, sessions: Session[], first: GamePlay, shar
       (session) =>
         session.game_id === first.gameId && parseVaultimeDate(session.started_at_wall).getFullYear() === stats.year,
     )
-    .reduce((most, session) => Math.max(most, session.runtime_ms), 0);
+    .reduce((most, session) => Math.max(most, session.counted_runtime_ms), 0);
   return {
     ...storyGame(first, share),
     runtimeMs: stats.games.find((game) => game.gameId === first.gameId)?.runtimeMs ?? first.runtimeMs,
@@ -215,8 +215,8 @@ function longestSession(session: Session): LongestSession {
     gameId: session.game_id,
     start,
     end,
-    runtimeMs: session.runtime_ms,
-    activeMs: session.active_ms,
+    runtimeMs: session.counted_runtime_ms,
+    activeMs: session.counted_active_ms,
     night: part === "evening" || part === "night" || (end !== null && toDayKey(end) !== toDayKey(start)),
   };
 }

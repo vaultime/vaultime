@@ -240,7 +240,7 @@ export function buildShareCard({
     daysOfYear: daysSoFar(year, now),
     gamesCount: stats.games.length,
     longestStreakDays: stats.longestStreak?.days ?? 0,
-    longestSession: longest ? { runtimeMs: longest.runtime_ms, title: longestTitle } : null,
+    longestSession: longest ? { runtimeMs: longest.counted_runtime_ms, title: longestTitle } : null,
     busiestMonth: busiest && busiest.activeMs >= MINUTE_MS ? busiest : null,
     games,
     topShare,

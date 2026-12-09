@@ -351,7 +351,7 @@ export function StatsPage() {
               },
               {
                 label: "Longest session",
-                value: formatHoursMinutes(longest?.runtime_ms ?? 0),
+                value: formatHoursMinutes(longest?.counted_runtime_ms ?? 0),
                 note: longest
                   ? `${titleOf(longest.game_id)}, ${
                       all

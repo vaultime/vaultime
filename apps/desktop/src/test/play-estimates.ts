@@ -572,8 +572,8 @@ function estimateSessionsBetween(
   for (const session of started) {
     byGame[session.game_id] = (byGame[session.game_id] ?? 0) + 1;
     const limits = [SESSION_QUICK_MAX_MS, SESSION_SHORT_MAX_MS, SESSION_PLAIN_MAX_MS, SESSION_LONG_MAX_MS];
-    lengths[limits.filter((max) => session.runtime_ms >= max).length] += 1;
-    if (!longest || session.runtime_ms > longest.runtime_ms) longest = session;
+    lengths[limits.filter((max) => session.counted_runtime_ms >= max).length] += 1;
+    if (!longest || session.counted_runtime_ms > longest.counted_runtime_ms) longest = session;
   }
   return {
     sessions_count: started.length,
@@ -621,7 +621,7 @@ export function estimateGameTotals(sessions: Session[], recentDays: number, now 
     total.active_ms += session.counted_active_ms;
     total.idle_ms += session.counted_idle_ms;
     total.sessions_count += 1;
-    total.longest_session_ms = Math.max(total.longest_session_ms, session.runtime_ms);
+    total.longest_session_ms = Math.max(total.longest_session_ms, session.counted_runtime_ms);
     const start = session.started_at_wall;
     const ended = session.ended_at_wall ?? nowWall;
     const end = ended > start ? ended : start;
@@ -649,7 +649,7 @@ export function estimateRecentPlay(sessions: Session[], days: number, now = Date
   const spans = counting.map((session) => spanOf(session, now));
   const started = spans.filter((span) => span.start >= from.getTime()).map((span) => span.session);
   const games = gameTimes(counting, from, to, now);
-  const longest = started.reduce<Session | null>((best, session) => (!best || session.runtime_ms > best.runtime_ms ? session : best), null);
+  const longest = started.reduce<Session | null>((best, session) => (!best || session.counted_runtime_ms > best.counted_runtime_ms ? session : best), null);
   return {
     played_ms: playedBetween(spans, from.getTime(), to.getTime()),
     runtime_ms: games.reduce((sum, game) => sum + game.runtime_ms, 0),

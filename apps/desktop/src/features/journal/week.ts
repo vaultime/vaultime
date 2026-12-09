@@ -77,8 +77,9 @@ export function longestSession(days: JournalDay[], sessionsById: Map<string, Ses
     });
   if (finished.length < JOURNAL_RECORD_MIN_SESSIONS) return null;
   return finished.reduce((best, session) =>
-    session.runtime_ms > best.runtime_ms ||
-    (session.runtime_ms === best.runtime_ms && compareTimes(session.started_at_wall, best.started_at_wall) < 0)
+    session.counted_runtime_ms > best.counted_runtime_ms ||
+    (session.counted_runtime_ms === best.counted_runtime_ms &&
+      compareTimes(session.started_at_wall, best.started_at_wall) < 0)
       ? session
       : best,
   ).id;

@@ -899,6 +899,113 @@ fn own_copy_short_of_line_corrects_nothing() {
     assert!(week.own_copies.is_empty());
 }
 
+/// How `pc`'s pages count the sessions of the day of `HELD_EVENING`: the
+/// library's games, the recent days, the year and the journal week, with
+/// the longest session of the library, of the recent days and of the year,
+/// and the year's sessions by length.
+fn sessions_seen(pc: &Pc) -> ([usize; 4], i64, [Option<String>; 2], [usize; 5]) {
+    pc.act();
+    let now = HELD_EVENING + TimeDelta::days(1).num_milliseconds();
+    let live = LiveSessions::default();
+    let mut all = sessions::list_all_sessions(&pc.db).unwrap();
+    totals::as_shown(&pc.db, &live, &mut all, now).unwrap();
+    let now_utc = chrono::DateTime::from_timestamp_millis(now).unwrap();
+    let games = crate::playtime::games::game_totals(&all, now_utc, now_utc);
+    let today = now_utc.date_naive();
+    let recent =
+        crate::playtime::summaries::recent_play(&pc.db, &live, &Utc, 7, today, now).unwrap();
+    let year =
+        crate::playtime::summaries::year_play(&pc.db, &live, &Utc, 2026, today, now).unwrap();
+    let in_games = games.iter().map(|game| game.sessions_count).sum::<i64>();
+    let longest = games
+        .iter()
+        .map(|game| game.longest_session_ms)
+        .max()
+        .unwrap_or(0);
+    (
+        [
+            usize::try_from(in_games).unwrap(),
+            recent.sessions_count,
+            year.sessions_count,
+            held_week(pc).sessions_count,
+        ],
+        longest,
+        [recent.longest_session_id, year.longest_session_id],
+        year.session_lengths,
+    )
+}
+
+#[test]
+fn copies_read_as_one_session() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    // Three installs read the evening from 18:00 to 18:30, from 18:10 to
+    // 18:40 and the whole of it to 18:50, which counts it all.
+    const PIXEL: &str = "0123456789abcdef0123456789abcdef";
+    let (old, new) = two_installs();
+    let mid = Pc::phone("pixel-mid");
+    devices::note_phone_id(&mid.db, "pixel-mid", PIXEL).unwrap();
+    mid.pick(SET_BACK_GAME);
+    let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+    for (phone, from, to) in [(&old, 0, 30), (&mid, 10, 40), (&new, 0, 50)] {
+        let play = [
+            resumed(at(from), SET_BACK_GAME),
+            paused(at(to), SET_BACK_GAME),
+        ];
+        assert_eq!(phone.read_usage(&play, at(to + 15)).sessions, 1);
+    }
+    let desktop = Pc::new("desktop");
+    for phone in [&old, &mid, &new] {
+        desktop.merge(&phone.back_up(), &[]);
+    }
+    let (counts, longest, _, lengths) = sessions_seen(&desktop);
+    assert_eq!(counts, [1; 4]);
+    assert_eq!(longest, 50 * MINUTE);
+    assert_eq!(lengths, [0, 1, 0, 0, 0]);
+}
+
+#[test]
+fn longest_session_by_counted_time() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    // The earlier install read play from 18:00 to 18:30, trimmed it to
+    // 18:20 and took in the other's copy to 19:25, which keeps the 55
+    // minutes past 18:30, then played from 19:30 to 20:40.
+    let (old, new) = two_installs();
+    let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+    let part = [resumed(at(0), SET_BACK_GAME), paused(at(30), SET_BACK_GAME)];
+    assert_eq!(old.read_usage(&part, at(40)).sessions, 1);
+    let [short] = sessions::list_all_sessions(&old.db)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let cut = crate::integrity::format_timestamp(
+        chrono::DateTime::from_timestamp_millis(at(20)).unwrap(),
+    );
+    corrections::trim_session(&old.db, &short.id, &cut, "Fell asleep").unwrap();
+    let whole = [resumed(at(0), SET_BACK_GAME), paused(at(85), SET_BACK_GAME)];
+    assert_eq!(new.read_usage(&whole, at(100)).sessions, 1);
+    old.merge(&new.back_up(), &[]);
+    let later = [
+        resumed(at(0), SET_BACK_GAME),
+        paused(at(30), SET_BACK_GAME),
+        resumed(at(90), SET_BACK_GAME),
+        paused(at(160), SET_BACK_GAME),
+    ];
+    assert_eq!(old.read_usage(&later, at(175)).sessions, 1);
+    old.act();
+    let evening = sessions::list_all_sessions(&old.db)
+        .unwrap()
+        .into_iter()
+        .find(|session| session.started_at_wall > short.started_at_wall)
+        .unwrap();
+    let (counts, longest, ids, lengths) = sessions_seen(&old);
+    assert_eq!(counts, [3; 4]);
+    // The evening, not the copy the phone read longest, which counts 55
+    // minutes of its 85.
+    assert_eq!(longest, 70 * MINUTE);
+    assert_eq!(ids, [Some(evening.id.clone()), Some(evening.id)]);
+    assert_eq!(lengths, [0, 2, 1, 0, 0]);
+}
+
 #[test]
 fn journal_hides_copy_counted_elsewhere() {
     // A week back at 18:30. One install noted it and wrote the play in two
@@ -4172,6 +4279,62 @@ fn a_launcher_steps_aside_for_another_pcs_running_game_up_to_its_last_event() {
         stretches,
         [(started.timestamp_millis(), last.timestamp_millis())]
     );
+}
+
+#[test]
+fn open_launcher_sets_aside_once() {
+    // The laptop's launcher ran from 18:00 to its last event at 20:00, a
+    // game beside it from 19:00 to 19:30, and it was still open in the
+    // backup a restore brings.
+    let desktop = Pc::new("desktop");
+    let mine = desktop.game("Celeste", None);
+    desktop.play(&mine, 5);
+    let laptop = Pc::new("laptop");
+    let client = laptop.game("Client", None);
+    laptop.act();
+    games::set_steps_aside(&laptop.db, &client, true).unwrap();
+    let game = laptop.game("Match", None);
+    laptop.play_at(&game, "2026-10-02T19:00:00Z", 30);
+    laptop.act();
+    let started = DateTime::parse_from_rfc3339("2026-10-02T18:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let launcher = sessions::create_session_at(&laptop.db, &client, "laptop", started).unwrap();
+    for minutes in [60, 120] {
+        let at = started + TimeDelta::minutes(minutes);
+        sessions::record_checkpoint(&laptop.db, &launcher.id, &after(minutes), STATUS_LOCAL, at)
+            .unwrap();
+    }
+    let backup = laptop.back_up();
+    desktop.act();
+    import_local_backup(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        true,
+    )
+    .unwrap();
+
+    desktop.act();
+    let now = (started + TimeDelta::days(1)).timestamp_millis();
+    let monday = chrono::NaiveDate::from_ymd_opt(2026, 9, 28).unwrap();
+    let week = crate::playtime::journal::journal_week(
+        &desktop.db,
+        &LiveSessions::default(),
+        &Utc,
+        monday,
+        &desktop.context.device_id,
+        now,
+    )
+    .unwrap();
+    let shares = &week.shares[&launcher.id];
+    let counted: i64 = shares.iter().map(|share| share.runtime_ms).sum();
+    assert_eq!((counted / MINUTE, shares.len()), (90, 1));
+    let [day] = week.days.as_slice() else {
+        panic!("one day of play");
+    };
+    assert_eq!(day.played_ms / MINUTE, 120);
 }
 
 /// Writes a two hour end at `sequence` in place of the events from there

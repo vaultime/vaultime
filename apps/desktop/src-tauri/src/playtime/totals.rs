@@ -807,11 +807,19 @@ pub fn show_counted(
     sessions: &mut [Session],
     now_ms: i64,
 ) -> Result<()> {
-    db.with_transaction(|conn| {
-        fill_set_aside_in(conn, live, sessions, now_ms)?;
-        fill_copy_overlap_in(conn, live, sessions, now_ms)?;
-        fill_yielded_in(conn, live, sessions, now_ms)
-    })?;
+    db.with_transaction(|conn| show_counted_in(conn, live, sessions, now_ms))
+}
+
+/// `show_counted` on `conn`, as in a transaction of the caller.
+pub(crate) fn show_counted_in(
+    conn: &rusqlite::Connection,
+    live: &LiveSessions,
+    sessions: &mut [Session],
+    now_ms: i64,
+) -> Result<()> {
+    fill_set_aside_in(conn, live, sessions, now_ms)?;
+    fill_copy_overlap_in(conn, live, sessions, now_ms)?;
+    fill_yielded_in(conn, live, sessions, now_ms)?;
     for session in sessions {
         session.runtime_ms = (session.runtime_ms - session.set_aside_ms).max(0);
         session.active_ms = (session.active_ms - session.set_aside_active_ms).max(0);

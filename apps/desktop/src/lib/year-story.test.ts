@@ -119,6 +119,13 @@ describe("yearStory", () => {
     expect(storyOf([played("elden", 3, 2, 15, 600)]).longest?.night).toBe(true);
   });
 
+  it("shows the longest by what it counts", () => {
+    // A copy read for 85 minutes that counts 55 of them.
+    const copy = session(at(2026, 3, 2, 20), 85, { id: "copy", game_id: "elden", counted_runtime_ms: 55 * MINUTE_MS });
+    const { longest } = storyOf([copy, played("hades", 3, 5, 19, 40)]);
+    expect(longest).toMatchObject({ gameId: "elden", runtimeMs: 55 * MINUTE_MS });
+  });
+
   it("finds the week with the most play and its games", () => {
     const { week } = storyOf(year);
     expect(week?.start).toEqual(new Date(2026, 2, 2));
