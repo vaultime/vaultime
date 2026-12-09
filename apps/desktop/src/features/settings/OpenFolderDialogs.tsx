@@ -20,6 +20,7 @@ import { Input } from "@/components/ui/input";
 import { SYNC_JOIN_CODE_MINUTES, SYNC_JOIN_POLL_MS } from "@/lib/constants";
 import { ANY_DEVICE } from "@/lib/platform";
 import {
+  changeSyncFolderKey,
   letInSyncFolderPc,
   lookAtSyncFolderCode,
   openSyncFolderWithRecoveryKey,
@@ -28,7 +29,7 @@ import {
   takeSyncFolderCode,
   waitForSyncFolderKey,
 } from "@/lib/tauri";
-import type { JoinOffer, JoinStep } from "@/lib/types";
+import type { JoinOffer, JoinStep, NewRecoveryKey } from "@/lib/types";
 import { describeError } from "@/lib/utils";
 import { holdProtection } from "@/lib/window-protection";
 import { SlowStep } from "@/features/settings/SlowStep";
@@ -106,6 +107,69 @@ function RecoveryKeyOpen({ steps, onOpened }: { steps: StartStep; onOpened: () =
         </Button>
       </DialogFooter>
     </form>
+  );
+}
+
+/**
+ * Changes the key of the sync folder, for a PC the player no longer uses
+ * that still has it, or a recovery key that got out. The new recovery key
+ * shows next.
+ */
+export function ChangeKeyDialog({
+  open,
+  steps,
+  onOpenChange,
+  onChanged,
+}: {
+  open: boolean;
+  /** The section's count of the core steps it waits for. */
+  steps: StartStep;
+  onOpenChange: (open: boolean) => void;
+  onChanged: (recoveryKey: NewRecoveryKey) => void;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>{open && <ChangeKey steps={steps} onChanged={onChanged} />}</DialogContent>
+    </Dialog>
+  );
+}
+
+function ChangeKey({ steps, onChanged }: { steps: StartStep; onChanged: (recoveryKey: NewRecoveryKey) => void }) {
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const track = useOwnSteps(steps);
+
+  async function change() {
+    setBusy(true);
+    setProblem(null);
+    try {
+      onChanged(await track(() => changeSyncFolderKey()));
+    } catch (error) {
+      setProblem(describeError(error));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>Change the key</DialogTitle>
+        <DialogDescription>
+          Do this when a {ANY_DEVICE} you no longer use still has the key, or the recovery key got out. You get a new
+          recovery key, and the old one stops working for new backups. Your other {ANY_DEVICE}s open the folder again
+          with a code from this one.
+        </DialogDescription>
+      </DialogHeader>
+      {problem && <Notice tone="warning">{problem}</Notice>}
+      <SlowStep running={busy} />
+      <DialogFooter>
+        <DialogClose render={<Button type="button" variant="ghost" />}>Cancel</DialogClose>
+        <Button onClick={() => void change()} disabled={busy}>
+          <RefreshCw className="size-4" />
+          {busy ? "Changing…" : "Change the key"}
+        </Button>
+      </DialogFooter>
+    </>
   );
 }
 

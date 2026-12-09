@@ -20,7 +20,7 @@ use log::{info, warn};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::key::Ring;
+use super::key::{self, Ring};
 use super::seal::{self, Binding, Kind, Refusal, Sealed};
 use super::{is_checksum, is_link, let_go_of_damaged, note_published, put_file, remove};
 use crate::backup::{
@@ -162,15 +162,8 @@ pub(super) fn noted_as(manifest: &LocalBackupManifest, file: &str) -> String {
 /// The heads in `own`, the folder of the PC `tag` names, that open with
 /// `ring`, whose manifest names a PC the tag belongs to, oldest first.
 pub(super) fn heads_in(own: &Path, ring: &Ring, tag: &str) -> Vec<Found> {
-    let mut found: Vec<Found> = fs::read_dir(own)
+    let mut found: Vec<Found> = head_files(own)
         .into_iter()
-        .flatten()
-        .filter_map(std::result::Result::ok)
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-        .filter_map(|entry| {
-            let file = entry.file_name().to_string_lossy().into_owned();
-            (kind_of(&file) == Some(Kind::Head)).then_some(file)
-        })
         .filter_map(|file| match read_head(own, &file, ring, tag) {
             Ok(found) => Some(found),
             Err(refusal) => {
@@ -184,6 +177,86 @@ pub(super) fn heads_in(own: &Path, ring: &Ring, tag: &str) -> Vec<Found> {
             .cmp(&(b.manifest.created_at.as_str(), b.file.as_str()))
     });
     found
+}
+
+/// The names of the heads in `own`.
+fn head_files(own: &Path) -> Vec<String> {
+    fs::read_dir(own)
+        .into_iter()
+        .flatten()
+        .filter_map(std::result::Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|file| kind_of(file) == Some(Kind::Head))
+        .collect()
+}
+
+/// The PC folders of the sync folder at `root`.
+fn tag_folders(root: &Path) -> Vec<PathBuf> {
+    fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .filter_map(std::result::Result::ok)
+        .filter(|entry| {
+            entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && is_tag(&entry.file_name().to_string_lossy())
+        })
+        .map(|entry| entry.path())
+        .collect()
+}
+
+/// The checks of the keys the heads in `own` are sealed with, read from
+/// their clear headers.
+fn keys_named(own: &Path) -> Vec<String> {
+    head_files(own)
+        .iter()
+        .filter_map(|file| File::open(own.join(file)).ok())
+        .filter_map(|input| seal::key_named(input).ok())
+        .map(|(_, check)| check)
+        .collect()
+}
+
+/// The generation and check of the key every head in the sync folder at
+/// `root` names in its clear header.
+pub(super) fn keys_named_in(root: &Path) -> Vec<(u32, String)> {
+    tag_folders(root)
+        .iter()
+        .flat_map(|own| {
+            head_files(own)
+                .into_iter()
+                .filter_map(|file| File::open(own.join(file)).ok())
+                .filter_map(|input| seal::key_named(input).ok())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// The checks of the keys any head in the sync folder at `root` is sealed
+/// with.
+pub(super) fn keys_in_use(root: &Path) -> HashSet<String> {
+    tag_folders(root)
+        .iter()
+        .flat_map(|own| keys_named(own))
+        .collect()
+}
+
+/// How many PC folders of the sync folder at `root` hold only heads sealed
+/// with keys `ring` lacks of key files that check out, as another PC
+/// changed the key at the same time with its own.
+pub(super) fn unread(root: &Path, ring: &Ring) -> u32 {
+    let lacked = key::lacked(ring);
+    if lacked.is_empty() {
+        return 0;
+    }
+    let count = tag_folders(root)
+        .iter()
+        .map(|own| keys_named(own))
+        .filter(|named| {
+            !named.iter().any(|check| ring.holds(check))
+                && named.iter().any(|check| lacked.contains(check))
+        })
+        .count();
+    u32::try_from(count).unwrap_or(u32::MAX)
 }
 
 fn read_head(
@@ -302,6 +375,14 @@ pub(super) fn copy(
         info!("backup sealed into the sync folder at {}", own.display());
     }
     prune(&own, ring, &tag, SYNC_BACKUP_KEEP);
+    // What this PC sealed with an older key goes once the newest holds it.
+    for old in ring.tags(&manifest.source_device_id) {
+        if old != tag && fs::symlink_metadata(root.join(&old)).is_ok() {
+            info!("backups sealed with an older key go from the sync folder");
+            remove(&root.join(&old));
+        }
+    }
+    key::tidy(root, ring, &keys_in_use(root));
     Ok(())
 }
 

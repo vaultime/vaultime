@@ -16,10 +16,6 @@
 mod join;
 mod key;
 mod picking;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "changing the key uses the rest")
-)]
 mod seal;
 mod sealed;
 
@@ -38,9 +34,9 @@ pub use join::{
     take_code,
 };
 pub use picking::{
-    ChosenFolder, Encryption, FolderKeyState, RecoveryKeyState, choose, confirm_recovery_key,
-    key_state, leave, let_go_of_pick, open_with_recovery, save_recovery_key, settle_left_pick,
-    unlock,
+    ChosenFolder, Encryption, FolderKeyState, NewRecoveryKey, RecoveryKeyState, change_key, choose,
+    confirm_recovery_key, key_state, leave, let_go_of_pick, open_with_recovery, save_recovery_key,
+    settle_left_pick, unlock,
 };
 
 use super::cloud_merge::{AutoMerge, Waiting};
@@ -721,6 +717,16 @@ fn copy_into(
             )
             .into(),
         )),
+        key::Access::Behind(..) => Err(VaultimeError::Invalid(
+            concat!(
+                "The key of the sync folder changed on another ",
+                any_device!(),
+                ", so backups of this ",
+                device!(),
+                " wait. Open the folder again under Settings, Sync folder."
+            )
+            .into(),
+        )),
         key::Access::KeyringLocked => Err(VaultimeError::Invalid(KEYRING_LOCKED.into())),
         key::Access::Newer => Err(VaultimeError::Refused(
             concat!(
@@ -1379,7 +1385,7 @@ fn newest_in(root: &Path, ring: Option<&key::Ring>, device_id: &str) -> Result<O
 /// allows, none while it cannot, which leaves its sealed backups out.
 fn ring_of(db: &Database, root: &Path, reading: key::Reading) -> Result<Option<key::Ring>> {
     Ok(match key::access(db, root, reading)? {
-        key::Access::Open(ring) => Some(ring),
+        key::Access::Open(ring) | key::Access::Behind(ring, _) => Some(ring),
         _ => None,
     })
 }
@@ -1416,11 +1422,20 @@ pub fn list_pcs(db: &Database) -> Result<Vec<FolderPc>> {
         let Some(found) = found else {
             continue;
         };
-        // A PC's sealed backups count over plain ones it left.
+        // A PC's sealed backups count over plain ones it left, and those of
+        // a newer key over older ones.
         let device_id = found.manifest.source_device_id.clone();
+        let rank = |found: &Newest| match (&found.at, &ring) {
+            (At::Sealed { tag, .. }, Some(ring)) => ring
+                .tags(&device_id)
+                .iter()
+                .position(|ours| ours == tag)
+                .unwrap_or(usize::MAX - 1),
+            _ => usize::MAX,
+        };
         if newest
             .get(&device_id)
-            .is_none_or(|kept| matches!(kept.at, At::Plain { .. }))
+            .is_none_or(|kept| rank(&found) < rank(kept))
         {
             newest.insert(device_id, found);
         }

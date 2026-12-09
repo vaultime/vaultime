@@ -269,6 +269,14 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     only: "desktop",
   },
   {
+    name: "change the key of the sync folder",
+    path: "/settings?sync=1",
+    text: "Sync folder",
+    sources: ["features/settings/OpenFolderDialogs.tsx"],
+    open: click(/^Change the key$/),
+    only: "desktop",
+  },
+  {
     name: "a code for another PC of the sync folder",
     path: "/settings?sync=1",
     text: "Sync folder",

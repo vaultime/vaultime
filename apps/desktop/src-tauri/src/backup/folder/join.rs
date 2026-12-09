@@ -296,6 +296,9 @@ pub fn look_at_offer(db: &Database) -> Result<Option<JoinOffer>> {
     Ok(Some(shown(offer)))
 }
 
+/// Why a code ends whose folder or key changed since it showed.
+const CHANGED: &str = "The key of the sync folder changed since this code showed. Show a new code.";
+
 /// Ends `offer` for `why`, and takes its files out of `dir`.
 fn end(offer: &mut Offer, dir: &Path, why: &str) {
     offer.stage = Stage::Ended(why.to_owned());
@@ -332,8 +335,12 @@ fn respond(offer: &Offer, request: &[u8]) -> Result<HandshakeState> {
 }
 
 /// Lets in the PC whose request asks: the answer with the key goes into
-/// the folder, for it to take. A code past its request stays as it is and
-/// says where it is, as after a second click.
+/// the folder, for it to take. It hands on the newest key this PC holds
+/// now, which a way in or the account's copy may have put in place of the
+/// one of its generation the code showed with, and ends the code where the
+/// key changed since, as the request is bound to that folder and
+/// generation, saying what changed. A code past its request stays as it is
+/// and says where it is, as after a second click.
 pub fn let_in(db: &Database) -> Result<JoinOffer> {
     super::one_step(db, || let_in_now(db))
 }
@@ -341,6 +348,26 @@ pub fn let_in(db: &Database) -> Result<JoinOffer> {
 /// `let_in` as the only step, see `super::one_step`.
 fn let_in_now(db: &Database) -> Result<JoinOffer> {
     super::picked_answers(db)?;
+    // Read before the lock of the offers, as the store may ask. A store that
+    // stays locked leaves the code as it is, for another try.
+    let newest = match root(db) {
+        Some(root) => match key::access(db, &root, Reading::Player)? {
+            Access::Open(ring) => Ok((root.join(SYNC_JOIN_DIR), ring.newest().clone())),
+            Access::KeyringLocked => return Err(crate::secure_storage::locked()),
+            Access::Locked => Err(concat!(
+                "This ",
+                device!(),
+                " has no key for the sync folder as it is now. Open it again, then show a new code."
+            )),
+            Access::Newer => Err(concat!(
+                "A newer Vaultime encrypted the sync folder since this code showed. Update Vaultime on this ",
+                device!(),
+                ", then show a new code."
+            )),
+            Access::Plain | Access::Behind(..) => Err(CHANGED),
+        },
+        None => Err(CHANGED),
+    };
     let mut offers = lock(&OFFERS);
     let offer = offers
         .get_mut(&place(db))
@@ -360,6 +387,21 @@ fn let_in_now(db: &Database) -> Result<JoinOffer> {
             return Ok(shown(offer));
         }
     };
+    let newest = newest.and_then(|(now, newest)| {
+        (now == dir
+            && newest.folder() == offer.folder.folder()
+            && newest.generation() == offer.folder.generation())
+        .then_some(newest)
+        .ok_or(CHANGED)
+    });
+    let newest = match newest {
+        Ok(newest) => newest,
+        Err(why) => {
+            end(offer, &dir, why);
+            return Ok(shown(offer));
+        }
+    };
+    offer.folder = newest;
     // The handshake takes no second answer, so one that did not go in ends
     // the code and says why.
     match answer(offer, &dir, state) {
@@ -577,7 +619,7 @@ fn look_for_answer_now(db: &Database, copy: impl FnOnce() -> Result<()>) -> Resu
     drop(joining);
     // Kept before the requests go, so the other PC never hears of a key
     // this one did not keep, and a store that refuses it may be asked again.
-    key::keep(db, vec![key])?;
+    key::take(db, key)?;
     if let Some(mut waiting) = lock(&JOINING).remove(&place(db)) {
         remove_all(&dir, &waiting.taken.id);
         if let Some((_, transport)) = waiting.opened.as_mut() {
@@ -728,6 +770,129 @@ mod tests {
         laptop.act();
         assert_eq!(let_in(&laptop.db).unwrap().step, JoinStep::Answered);
         assert_eq!(step(&laptop.db), JoinStep::Answered);
+    }
+
+    #[test]
+    fn lost_key_ends_code() {
+        let (laptop, desktop, _) = waiting_pcs();
+        laptop.act();
+        let offered = offer(&laptop.db).unwrap();
+        desktop.act();
+        take_code(&desktop.db, &offered.code).unwrap();
+        laptop.act();
+        assert_eq!(step(&laptop.db), JoinStep::Asking);
+        // The keyring lost the key while the player looked at the request.
+        key::tests::clear_store(&laptop.db);
+        let ended = let_in(&laptop.db).unwrap().step;
+        assert!(
+            matches!(&ended, JoinStep::Ended(why) if why.contains("has no key")),
+            "{ended:?}"
+        );
+        // A second click says the same.
+        assert_eq!(let_in(&laptop.db).unwrap().step, ended);
+    }
+
+    #[test]
+    fn locked_keyring_keeps_code() {
+        let (laptop, desktop, _) = waiting_pcs();
+        laptop.act();
+        let offered = offer(&laptop.db).unwrap();
+        desktop.act();
+        take_code(&desktop.db, &offered.code).unwrap();
+        laptop.act();
+        assert_eq!(step(&laptop.db), JoinStep::Asking);
+        // The keyring locked since this run read the key.
+        key::forget_held(&laptop.db);
+        crate::secure_storage::forget_held();
+        crate::secure_storage::lock_quietly(true);
+        let locked = crate::secure_storage::quietly(|| let_in(&laptop.db));
+        crate::secure_storage::lock_quietly(false);
+        assert!(
+            matches!(locked, Err(VaultimeError::Locked(_))),
+            "{locked:?}"
+        );
+        assert_eq!(step(&laptop.db), JoinStep::Asking);
+        assert_eq!(let_in(&laptop.db).unwrap().step, JoinStep::Answered);
+    }
+
+    #[test]
+    fn newer_folder_ends_code() {
+        let (laptop, desktop, root) = waiting_pcs();
+        laptop.act();
+        let offered = offer(&laptop.db).unwrap();
+        desktop.act();
+        take_code(&desktop.db, &offered.code).unwrap();
+        laptop.act();
+        assert_eq!(step(&laptop.db), JoinStep::Asking);
+        // A newer Vaultime encrypted the folder meanwhile.
+        let keys = root.join(crate::constants::SYNC_KEYS_DIR);
+        fs::write(keys.join("newer.json"), r#"{"vaultime_sync_folder":99}"#).unwrap();
+        let ended = let_in(&laptop.db).unwrap().step;
+        assert!(
+            matches!(&ended, JoinStep::Ended(why) if why.contains("newer Vaultime")),
+            "{ended:?}"
+        );
+    }
+
+    #[test]
+    fn changed_key_ends_code() {
+        let (laptop, desktop, _) = waiting_pcs();
+        laptop.act();
+        let offered = offer(&laptop.db).unwrap();
+        desktop.act();
+        take_code(&desktop.db, &offered.code).unwrap();
+        laptop.act();
+        assert_eq!(step(&laptop.db), JoinStep::Asking);
+        // The key changed while the player looked at the request.
+        super::super::picking::change_key(&laptop.db, || Ok(())).unwrap();
+        let ended = let_in(&laptop.db).unwrap().step;
+        assert!(matches!(ended, JoinStep::Ended(why) if why.contains("changed since")));
+        desktop.act();
+        assert_eq!(
+            look_for_answer(&desktop.db, || Ok(())).unwrap(),
+            JoinStep::Waiting
+        );
+    }
+
+    #[test]
+    fn let_in_hands_on_newest() {
+        let (laptop, desktop) = (Pc::new("laptop"), Pc::new("desktop"));
+        let (picked, _) = super::super::picking::tests::shared(&laptop, &desktop);
+        let root = super::super::root_in(&picked);
+        let keys = root.join(crate::constants::SYNC_KEYS_DIR);
+        let newest = |pc: &Pc| match key::access(&pc.db, &root, Reading::Player).unwrap() {
+            Access::Open(ring) => ring.newest().clone(),
+            _ => panic!("the folder is not open"),
+        };
+        // Both changed the key at once.
+        laptop.act();
+        let laptops = super::super::picking::change_key(&laptop.db, || Ok(())).unwrap();
+        super::super::picking::confirm_recovery_key(&laptop.db, &laptops.check).unwrap();
+        let name = newest(&laptop).file_name();
+        let aside = laptop.context.app_dir.join("aside.json");
+        fs::rename(keys.join(&name), &aside).unwrap();
+        desktop.act();
+        let desktops = super::super::picking::change_key(&desktop.db, || Ok(())).unwrap();
+        fs::rename(&aside, keys.join(&name)).unwrap();
+        // The laptop shows a code, a tablet takes it, and the laptop took the
+        // desktop's key with its recovery key before it lets the tablet in.
+        let tablet = Pc::new("tablet");
+        sync_folder(&tablet, &picked);
+        laptop.act();
+        let offered = offer(&laptop.db).unwrap();
+        tablet.act();
+        take_code(&tablet.db, &offered.code).unwrap();
+        laptop.act();
+        assert_eq!(step(&laptop.db), JoinStep::Asking);
+        super::super::picking::open_with_recovery(&laptop.db, &desktops.key, || Ok(())).unwrap();
+        assert_eq!(newest(&laptop).check_hex(), desktops.check);
+        assert_eq!(let_in(&laptop.db).unwrap().step, JoinStep::Answered);
+        tablet.act();
+        assert_eq!(
+            look_for_answer(&tablet.db, || Ok(())).unwrap(),
+            JoinStep::Done
+        );
+        assert_eq!(newest(&tablet).check_hex(), desktops.check);
     }
 
     #[test]

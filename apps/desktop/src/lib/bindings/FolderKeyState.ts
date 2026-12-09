@@ -22,6 +22,33 @@ key_damaged: boolean,
  */
 kept_key: KeptKey, 
 /**
+ * Who changed the key this PC lacks, as the key file names them.
+ */
+changed_by: string | null, 
+/**
+ * Whether the key file of that change names this PC, which did not
+ * make it.
+ */
+changed_here: boolean, 
+/**
+ * Key files of a newer key this PC cannot check.
+ */
+unchecked: Array<string>, 
+/**
+ * Key files no PC that held the key wrote, which Vaultime ignores.
+ */
+forged: Array<string>, 
+/**
+ * Whether backups in the folder use a newer key whose key file is not
+ * there.
+ */
+key_file_missing: boolean, 
+/**
+ * PC folders whose backups use a key this PC lacks, as another PC
+ * changed the key at the same time.
+ */
+unread: number, 
+/**
  * Whether the player said they keep the recovery key of the newest key.
  */
 recovery_key: RecoveryKeyState, };

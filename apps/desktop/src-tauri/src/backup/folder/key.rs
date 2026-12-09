@@ -6,12 +6,19 @@
 //! the key only sealed with the folder's recovery key. Every PC keeps the
 //! key in the system's credential store, never in a backup, and work in the
 //! background reads it there only while the store answers without asking.
+//!
+//! A change of the key writes the key file of the next generation, which
+//! holds the key before sealed with the new key, so a PC that joins later
+//! still opens the files of PCs that did not move yet, a check made with
+//! the key before, so every PC that holds it tells a real change from a file
+//! someone without it wrote, and who changed it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::SystemTime;
 
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
@@ -25,7 +32,7 @@ use super::seal::SealKey;
 use crate::cloud::keys::RecoveryKey;
 use crate::constants::{
     BACKUP_KEY_BYTES, KEY_CHECK_BYTES, SYNC_FOLDER_SEALED_SETTING, SYNC_KEY_FILE_MAX_BYTES,
-    SYNC_KEYS_DIR,
+    SYNC_KEYS_DIR, SYNC_UNUSED_KEY_FILE,
 };
 use crate::db::connection::Database;
 use crate::db::repo::settings;
@@ -41,6 +48,12 @@ const KEY_CHECK_LABEL: &[u8] = b"vaultime sync key check v1";
 const FILES_INFO: &[u8] = b"vaultime sync files v1";
 const NAMES_INFO: &[u8] = b"vaultime sync names v1";
 const RECOVERY_INFO: &[u8] = b"vaultime sync recovery v1";
+/// Seals the key before in the key file of a change.
+const PREVIOUS_INFO: &[u8] = b"vaultime sync previous v1";
+/// Seals who changed the key, with the key before.
+const BY_INFO: &[u8] = b"vaultime sync by v1";
+/// Checks a change, with the key before.
+const NEXT_INFO: &[u8] = b"vaultime sync next v1";
 /// The check characters of the folder's recovery key, apart from those of
 /// the cloud account's.
 pub(super) const RECOVERY_CHECK_LABEL: &[u8] = crate::cloud::keys::SYNC_FOLDER_RECOVERY_CHECK_LABEL;
@@ -134,14 +147,49 @@ impl FolderKey {
 }
 
 /// The keys a PC reads its sync folder with, newest first, the first of
-/// which seals what it writes.
+/// which seals what it writes, and the key files of the folder.
 pub(super) struct Ring {
     keys: Vec<FolderKey>,
+    files: Vec<KeyFile>,
+    /// Key files of another folder id, as when two PCs encrypted the folder
+    /// at once.
+    foreign: Vec<KeyFile>,
 }
 
 impl Ring {
+    /// The ring of `keys`, newest first, with the keys before them that the
+    /// key files hold sealed with each.
+    fn new(mut keys: Vec<FolderKey>, files: Vec<KeyFile>, foreign: Vec<KeyFile>) -> Self {
+        let mut at = 0;
+        while at < keys.len() {
+            let before = files.iter().find_map(|file| previous_key(file, &keys[at]));
+            if let Some(before) =
+                before.filter(|before| !keys.iter().any(|key| key.check() == before.check()))
+            {
+                keys.push(before);
+            }
+            at += 1;
+        }
+        Self {
+            keys,
+            files,
+            foreign,
+        }
+    }
+
     pub(super) fn newest(&self) -> &FolderKey {
         &self.keys[0]
+    }
+
+    /// Whether it holds the key whose check is `check`.
+    pub(super) fn holds(&self, check: &str) -> bool {
+        self.keys.iter().any(|key| key.check_hex() == check)
+    }
+
+    /// Whether the key file of the newest key is in the folder.
+    pub(super) fn has_key_file(&self) -> bool {
+        let check = self.newest().check_hex();
+        self.files.iter().any(|file| file.key_check == check)
     }
 
     pub(super) fn folder(&self) -> &str {
@@ -164,6 +212,10 @@ pub(super) enum Access {
     Plain,
     /// It holds the key, so it seals what it writes and opens the others.
     Open(Ring),
+    /// The key changed on another PC, so this one copies nothing until it
+    /// has the new key, as its key may be the one that got out. It still
+    /// reads what its keys open.
+    Behind(Ring, Change),
     /// The folder is encrypted, and this PC holds no key for it.
     Locked,
     /// The credential store keeps the key locked until the player unlocks it.
@@ -195,12 +247,21 @@ pub(super) fn access_at(
 /// `access` with the sync folder as picked `now`.
 fn access_in(db: &Database, root: &Path, now: Option<&str>, reading: Reading) -> Result<Access> {
     let found = key_files(root);
-    if found.newer {
-        return Ok(Access::Newer);
-    }
     // Sealed backups whose key file has not come make no plain folder.
     let plain = || found.files.is_empty() && !super::sealed::holds_sealed(root);
     let held = held_in(db, reading, now);
+    // A newer Vaultime's key file of another folder stops no PC with a key.
+    let ours = match &held {
+        Ok(Held::Keys(keys)) => Some(keys[0].folder.as_str()),
+        _ => None,
+    };
+    if found
+        .newer_folders
+        .iter()
+        .any(|folder| ours.is_none() || folder.as_deref().is_none_or(|folder| Some(folder) == ours))
+    {
+        return Ok(Access::Newer);
+    }
     // A store that gives no key, as it keeps none or does not answer, locked,
     // failing or not there, holds no key only of a plain folder that no note
     // names, see `unsealed_now`, which stays plain, as on a system without a
@@ -222,14 +283,22 @@ fn access_in(db: &Database, root: &Path, now: Option<&str>, reading: Reading) ->
         }
         Err(error) => return Err(error),
         Ok(Held::Keys(keys)) => {
-            let ours = |file: &KeyFile| file.folder == keys[0].folder;
-            if found.files.is_empty() || found.files.iter().any(ours) {
+            let any = !found.files.is_empty();
+            let (ours, foreign): (Vec<KeyFile>, Vec<KeyFile>) = found
+                .files
+                .into_iter()
+                .partition(|file| file.folder == keys[0].folder);
+            if any && ours.is_empty() {
+                Access::Locked
+            } else {
                 if !sealed_here(db, now)? {
                     note_kept(db, now, &keys[0])?;
                 }
-                Access::Open(Ring { keys })
-            } else {
-                Access::Locked
+                let ring = Ring::new(keys, ours, foreign);
+                match change_of(&ring, &super::sealed::keys_named_in(root)) {
+                    Some(change) => Access::Behind(ring, change),
+                    None => Access::Open(ring),
+                }
             }
         }
     })
@@ -366,6 +435,173 @@ fn put_sealed(db: &Database, noted: &str) {
     }
 }
 
+/// Who changed the key, sealed in the key file of the change with the key
+/// before: only a hint from a PC that held that key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct ChangedBy {
+    pub(super) device: String,
+    pub(super) name: Option<String>,
+}
+
+/// A newer key of the folder this PC lacks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Change {
+    /// Who changed it, None when no key file this PC can check names them.
+    pub(super) by: Option<ChangedBy>,
+    /// Key files of a newer key this PC cannot check, as the key file
+    /// between is missing.
+    pub(super) unchecked: Vec<String>,
+    /// Whether backups in the folder name a newer key whose key file is
+    /// not there.
+    pub(super) key_file_missing: bool,
+}
+
+/// The change of the key that leaves `ring` behind: a key file of the next
+/// generation that checks out with its newest key, or, failing safe, one of
+/// a later generation it cannot check. A key file of its own generation is
+/// never a change, so two PCs that change the key at once each keep theirs.
+/// Heads that name a newer key, by `heads` read from their clear headers,
+/// whose key file is not there leave it behind too, as someone may have
+/// taken the key file away so this PC keeps sealing with the old key.
+fn change_of(ring: &Ring, heads: &[(u32, String)]) -> Option<Change> {
+    let newest = ring.newest().generation;
+    let next = newest.checked_add(1)?;
+    let real = ring.files.iter().find_map(|file| {
+        ring.keys
+            .iter()
+            .filter(|key| key.generation == newest)
+            .find(|key| checks_out(file, key))
+            .map(|key| changed_by(file, key))
+    });
+    if let Some(by) = real {
+        return Some(Change {
+            by,
+            unchecked: Vec::new(),
+            key_file_missing: false,
+        });
+    }
+    let unchecked: Vec<String> = ring
+        .files
+        .iter()
+        .filter(|file| file.generation > next)
+        .map(KeyFile::name)
+        .collect();
+    let key_file_missing = heads.iter().any(|(generation, check)| {
+        *generation > newest
+            && !ring
+                .files
+                .iter()
+                .chain(&ring.foreign)
+                .any(|file| file.key_check == *check)
+    });
+    (!unchecked.is_empty() || key_file_missing).then_some(Change {
+        by: None,
+        unchecked,
+        key_file_missing,
+    })
+}
+
+/// Key files of the folder no PC that held its key wrote: one of the first
+/// key with another key than the first this PC holds, or one of a change
+/// that does not check out with the key before it, which this PC holds, and
+/// that no key it lacks may have made, see `lacked_files`.
+pub(super) fn forged(ring: &Ring) -> Vec<String> {
+    let lacked = lacked_files(ring);
+    ring.files
+        .iter()
+        .filter(|file| !lacked.iter().any(|known| known.key_check == file.key_check))
+        .filter(|file| {
+            let mut before = ring
+                .keys
+                .iter()
+                .filter(|key| Some(key.generation) == file.generation.checked_sub(1))
+                .peekable();
+            if file.generation == 1 {
+                let mut first = ring
+                    .keys
+                    .iter()
+                    .filter(|key| key.generation == 1)
+                    .peekable();
+                first.peek().is_some() && !first.any(|key| key.check_hex() == file.key_check)
+            } else {
+                before.peek().is_some() && !before.any(|key| checks_out(file, key))
+            }
+        })
+        .map(KeyFile::name)
+        .collect()
+}
+
+/// The checks of keys this PC lacks that a PC with the key may have made,
+/// see `lacked_files`, and those of another folder id, as when two PCs
+/// encrypted the folder at once.
+pub(super) fn lacked(ring: &Ring) -> HashSet<String> {
+    lacked_files(ring)
+        .into_iter()
+        .chain(&ring.foreign)
+        .map(|file| file.key_check.clone())
+        .collect()
+}
+
+/// The key files of keys this PC lacks that a PC with the key may have
+/// written: changes that check out with a key it holds, as another PC
+/// changed the key at the same time with its own, and the changes after
+/// such a key, which this PC cannot check.
+fn lacked_files(ring: &Ring) -> Vec<&KeyFile> {
+    let mut lacked: Vec<&KeyFile> = ring
+        .files
+        .iter()
+        .filter(|file| {
+            !ring.holds(&file.key_check) && ring.keys.iter().any(|key| checks_out(file, key))
+        })
+        .collect();
+    loop {
+        let after: Vec<&KeyFile> = ring
+            .files
+            .iter()
+            .filter(|file| {
+                !ring.holds(&file.key_check)
+                    && !lacked.iter().any(|known| known.key_check == file.key_check)
+                    && lacked
+                        .iter()
+                        .any(|known| known.generation.checked_add(1) == Some(file.generation))
+            })
+            .collect();
+        if after.is_empty() {
+            return lacked;
+        }
+        lacked.extend(after);
+    }
+}
+
+/// Deletes the key files of `ring`'s folder whose key it does not hold and
+/// no backup uses, by the checks in `in_use`, once they are
+/// `SYNC_UNUSED_KEY_FILE` old: those of a change that lost to another of the
+/// same generation, and forged ones. A newer one that is not forged stays.
+pub(super) fn tidy(root: &Path, ring: &Ring, in_use: &HashSet<String>) {
+    let newest = ring.newest().generation;
+    let forged = forged(ring);
+    for file in ring.files.iter().chain(&ring.foreign) {
+        let name = file.name();
+        let ours = file.folder == ring.folder();
+        if (ours && file.generation > newest && !forged.contains(&name))
+            || ring.holds(&file.key_check)
+            || in_use.contains(&file.key_check)
+        {
+            continue;
+        }
+        let path = root.join(SYNC_KEYS_DIR).join(&name);
+        let old = fs::metadata(&path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+            .is_some_and(|age| age >= SYNC_UNUSED_KEY_FILE);
+        if old {
+            log::info!("the key file {name}, which no backup uses, goes from the sync folder");
+            super::remove(&path);
+        }
+    }
+}
+
 /// What a key file holds: the folder, the generation and the check of its
 /// key, and the key sealed with the recovery key. Nothing in it is secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -400,6 +636,9 @@ impl KeyFile {
 pub(super) struct KeyFiles {
     pub(super) files: Vec<KeyFile>,
     pub(super) newer: bool,
+    /// The folder ids those of a newer Vaultime name, None where it reads
+    /// none.
+    pub(super) newer_folders: Vec<Option<String>>,
 }
 
 /// Reads the key files of the folder at `root`. One that does not read, or
@@ -417,15 +656,25 @@ pub(super) fn key_files(root: &Path) -> KeyFiles {
             && fs::File::open(entry.path())
                 .and_then(|file| file.take(SYNC_KEY_FILE_MAX_BYTES).read_to_string(&mut text))
                 .is_ok();
-        let Some(file) = read
-            .then(|| serde_json::from_str::<KeyFile>(&text).ok())
+        let Some(value) = read
+            .then(|| serde_json::from_str::<serde_json::Value>(&text).ok())
             .flatten()
         else {
             continue;
         };
-        if file.vaultime_sync_folder > KEY_FILE_VERSION {
+        let version = value
+            .get("vaultime_sync_folder")
+            .and_then(serde_json::Value::as_u64);
+        if version.is_some_and(|version| version > u64::from(KEY_FILE_VERSION)) {
             found.newer = true;
-        } else if file.vaultime_sync_folder == KEY_FILE_VERSION
+            let folder = value.get("folder").and_then(serde_json::Value::as_str);
+            found.newer_folders.push(folder.map(str::to_owned));
+            continue;
+        }
+        let Ok(file) = serde_json::from_value::<KeyFile>(value) else {
+            continue;
+        };
+        if file.vaultime_sync_folder == KEY_FILE_VERSION
             && is_hex(&file.folder, FOLDER_ID_BYTES)
             && is_hex(&file.key_check, KEY_CHECK_BYTES)
             && file.generation >= 1
@@ -473,11 +722,142 @@ pub(super) fn first_key() -> Result<(FolderKey, RecoveryKey, KeyFile)> {
         recovery: wrap(
             key.key.as_slice(),
             &recovery.derive(RECOVERY_INFO),
-            &recovery_aad(&key.folder, key.generation),
+            &bound(RECOVERY_INFO, &key.folder, key.generation),
         )?,
         previous: None,
     };
     Ok((key, recovery, file))
+}
+
+/// Makes the next generation of the key after `before`, the newest this PC
+/// holds, with a new recovery key, and writes its key file, see the module.
+#[cfg(test)]
+pub(super) fn change(
+    root: &Path,
+    before: &FolderKey,
+    by: &ChangedBy,
+) -> Result<(FolderKey, RecoveryKey)> {
+    let (key, recovery, file) = next_key(before, by)?;
+    write_key_file(root, &file)?;
+    Ok((key, recovery))
+}
+
+/// The next generation of the key after `before`, its recovery key and its
+/// key file, not written yet, see the module.
+pub(super) fn next_key(
+    before: &FolderKey,
+    by: &ChangedBy,
+) -> Result<(FolderKey, RecoveryKey, KeyFile)> {
+    let generation = before.generation.checked_add(1).ok_or_else(|| {
+        VaultimeError::Invalid("The key of the sync folder cannot change again.".into())
+    })?;
+    let key = FolderKey {
+        folder: before.folder.clone(),
+        generation,
+        key: Zeroizing::new(random()?),
+    };
+    let recovery = RecoveryKey::new()?;
+    let by = serde_json::to_vec(by).map_err(|error| VaultimeError::Backup(error.to_string()))?;
+    let mut file = KeyFile {
+        vaultime_sync_folder: KEY_FILE_VERSION,
+        folder: key.folder.clone(),
+        generation,
+        key_check: key.check_hex(),
+        recovery: wrap(
+            key.key.as_slice(),
+            &recovery.derive(RECOVERY_INFO),
+            &bound(RECOVERY_INFO, &key.folder, generation),
+        )?,
+        previous: Some(Previous {
+            key: wrap(
+                before.key.as_slice(),
+                &subkey(&key, PREVIOUS_INFO),
+                &bound(PREVIOUS_INFO, &key.folder, generation),
+            )?,
+            by: wrap(
+                &by,
+                &subkey(before, BY_INFO),
+                &bound(BY_INFO, &key.folder, generation),
+            )?,
+            check: String::new(),
+        }),
+    };
+    let check =
+        change_mac(&file, before).map(|mac| crate::hex::encode(&mac.finalize().into_bytes()));
+    if let (Some(previous), Some(check)) = (file.previous.as_mut(), check) {
+        previous.check = check;
+    }
+    Ok((key, recovery, file))
+}
+
+/// The check of the change `file` makes, keyed with the key before it.
+fn change_mac(file: &KeyFile, before: &FolderKey) -> Option<Hmac<Sha256>> {
+    let previous = file.previous.as_ref()?;
+    let signed = serde_json::to_vec(&(
+        file.vaultime_sync_folder,
+        &file.folder,
+        file.generation,
+        &file.key_check,
+        &file.recovery,
+        &previous.key,
+        &previous.by,
+    ))
+    .ok()?;
+    let mut mac = mac(&*subkey(before, NEXT_INFO));
+    mac.update(&signed);
+    Some(mac)
+}
+
+/// Whether `file` is a change that a PC holding `before`, the key of the
+/// generation before, made.
+fn checks_out(file: &KeyFile, before: &FolderKey) -> bool {
+    file.folder == before.folder
+        && before.generation.checked_add(1) == Some(file.generation)
+        && file
+            .previous
+            .as_ref()
+            .zip(change_mac(file, before))
+            .is_some_and(|(previous, mac)| {
+                crate::hex::decode(&previous.check)
+                    .is_some_and(|check| mac.verify_slice(&check).is_ok())
+            })
+}
+
+/// Who `file`, a change that checks out with `before`, names.
+fn changed_by(file: &KeyFile, before: &FolderKey) -> Option<ChangedBy> {
+    let previous = file.previous.as_ref()?;
+    let by = unwrap(
+        &previous.by,
+        &subkey(before, BY_INFO),
+        &bound(BY_INFO, &file.folder, file.generation),
+    )?;
+    serde_json::from_slice(&by).ok()
+}
+
+/// The key before `key` that `file`, the key file of `key`, holds sealed
+/// with it.
+fn previous_key(file: &KeyFile, key: &FolderKey) -> Option<FolderKey> {
+    let previous = file.previous.as_ref()?;
+    if file.folder != key.folder
+        || file.generation != key.generation
+        || file.key_check != key.check_hex()
+    {
+        return None;
+    }
+    let secret = unwrap(
+        &previous.key,
+        &subkey(key, PREVIOUS_INFO),
+        &bound(PREVIOUS_INFO, &file.folder, file.generation),
+    )?;
+    Some(FolderKey {
+        folder: file.folder.clone(),
+        generation: file.generation.checked_sub(1)?,
+        key: Zeroizing::new(secret.as_slice().try_into().ok()?),
+    })
+}
+
+fn subkey(key: &FolderKey, info: &[u8]) -> Zeroizing<[u8; BACKUP_KEY_BYTES]> {
+    Zeroizing::new(expand(key.key.as_slice(), info))
 }
 
 /// Writes `file` into the folder of key files under its name, unless one
@@ -511,7 +891,7 @@ pub(super) fn open_with_recovery(file: &KeyFile, recovery: &RecoveryKey) -> Opti
     let key = unwrap(
         &file.recovery,
         &recovery.derive(RECOVERY_INFO),
-        &recovery_aad(&file.folder, file.generation),
+        &bound(RECOVERY_INFO, &file.folder, file.generation),
     )?;
     let key = FolderKey {
         folder: file.folder.clone(),
@@ -521,8 +901,10 @@ pub(super) fn open_with_recovery(file: &KeyFile, recovery: &RecoveryKey) -> Opti
     (key.check_hex() == file.key_check).then_some(key)
 }
 
-fn recovery_aad(folder: &str, generation: u32) -> String {
-    format!("vaultime sync recovery v1\n{folder}\n{generation}")
+/// What a key sealed in a key file is bound to: what it is for, its folder
+/// and its generation.
+fn bound(info: &[u8], folder: &str, generation: u32) -> String {
+    format!("{}\n{folder}\n{generation}", String::from_utf8_lossy(info))
 }
 
 /// `secret` sealed with `key` and bound to `aad`, as hex of the version, the
@@ -838,10 +1220,16 @@ fn stored_folder(picked: Option<&str>, keys: &[FolderKey]) -> Option<StoredFolde
     })
 }
 
-/// The newest two of `keys`, newest first, which the store keeps.
+/// The keys of the newest two generations among `keys`, newest first,
+/// which the store keeps, so a key of the same generation as another, as
+/// after two PCs changed the key at once, stays as long as that one.
 fn newest_two(mut keys: Vec<FolderKey>) -> Vec<FolderKey> {
     keys.sort_by_key(|key| std::cmp::Reverse(key.generation));
-    keys.truncate(2);
+    let mut generations: Vec<u32> = keys.iter().map(|key| key.generation).collect();
+    generations.dedup();
+    if let Some(&oldest) = generations.get(1) {
+        keys.retain(|key| key.generation >= oldest);
+    }
     keys
 }
 
@@ -1285,6 +1673,36 @@ fn belongs(root: &Path, keys: &[FolderKey]) -> Result<bool> {
     Ok(files.is_empty() && keys.iter().any(|key| root.join(key.tag(&device)).is_dir()))
 }
 
+/// Keeps `key`, which a code or a recovery key brought, with the keys of
+/// its folder this PC held, so what those sealed still opens.
+pub(super) fn take(db: &Database, key: FolderKey) -> Result<()> {
+    let mut keys = vec![key];
+    let mut foreign = Vec::new();
+    if let Held::Keys(held) = held(db, Reading::Player)? {
+        let (folder, check) = (keys[0].folder.clone(), keys[0].check());
+        for held in held {
+            if held.folder != folder {
+                foreign.push(held);
+            } else if held.check() != check {
+                keys.push(held);
+            }
+        }
+    }
+    keep(db, keys)?;
+    // What this PC sealed with a key of another folder id, as after two PCs
+    // encrypted the folder at once, opens for no PC that shares this one.
+    if let (false, Some(root), Ok(device)) = (
+        foreign.is_empty(),
+        super::root(db),
+        crate::integrity::ledger::this_device(),
+    ) {
+        for key in foreign {
+            super::remove(&root.join(key.tag(&device)));
+        }
+    }
+    Ok(())
+}
+
 /// Lets go of the keys read for `db`, as a new run of the app would.
 #[cfg(test)]
 pub(super) fn forget_held(db: &Database) {
@@ -1640,5 +2058,93 @@ pub(super) mod tests {
         let kept = secure_storage::quietly(|| keep(&pc.db, vec![fixed(1)]));
         secure_storage::lock_quietly(false);
         assert!(matches!(kept, Err(VaultimeError::Locked(_))), "{kept:?}");
+    }
+
+    // Changes made today must check out with every later version. The
+    // values were checked against Python's standard library.
+    #[test]
+    fn change_values_fixed() {
+        let key = fixed(1);
+        for (info, value) in [
+            (
+                PREVIOUS_INFO,
+                "acdfe8431a75cef3fad725f37bd133fdb781ee8e8e67c57a58bf3c025ae356fe",
+            ),
+            (
+                BY_INFO,
+                "db1ed993dffe6dd4974832d75d2ba002fee753b68ef33db91173c3fdc4c046b1",
+            ),
+            (
+                NEXT_INFO,
+                "e1d2d12b989c6879fd8f0874da42125df52ca4263d56ebeb187da3ef2a3addd4",
+            ),
+        ] {
+            assert_eq!(crate::hex::encode(subkey(&key, info).as_slice()), value);
+        }
+        let file = KeyFile {
+            vaultime_sync_folder: 1,
+            folder: key.folder.clone(),
+            generation: 2,
+            key_check: "0".repeat(32),
+            recovery: "aa".into(),
+            previous: Some(Previous {
+                key: "bb".into(),
+                by: "cc".into(),
+                check: String::new(),
+            }),
+        };
+        assert_eq!(
+            crate::hex::encode(&change_mac(&file, &key).unwrap().finalize().into_bytes()),
+            "6b4cfbe57b6dc53654ee8e9923e01d84c8d5d16893fe6e9a055b46a8ba0cc78a"
+        );
+    }
+
+    #[test]
+    fn change_checks_with_key_before() {
+        let pc = Pc::new("laptop");
+        let root = pc.context.app_dir.join("Vaultime");
+        let (first, _) = make(&root).unwrap();
+        let by = ChangedBy {
+            device: "laptop".into(),
+            name: Some("Kim's Laptop".into()),
+        };
+        let (second, recovery) = change(&root, &first, &by).unwrap();
+        assert_eq!((second.folder(), second.generation()), (first.folder(), 2));
+        let files = key_files(&root).files;
+        let [newest, _] = files.as_slice() else {
+            panic!("{files:?}")
+        };
+        assert_eq!(newest.name(), second.file_name());
+        assert!(checks_out(newest, &first));
+        assert_eq!(changed_by(newest, &first), Some(by));
+        assert!(open_with_recovery(newest, &recovery).is_some());
+        let text = fs::read_to_string(root.join(SYNC_KEYS_DIR).join(newest.name())).unwrap();
+        assert!(!text.contains("Kim") && !text.contains("laptop"), "{text}");
+
+        // Another key, or any field changed, does not check out.
+        let stranger = FolderKey::first().unwrap();
+        let other = FolderKey {
+            folder: first.folder.clone(),
+            ..stranger
+        };
+        assert!(!checks_out(newest, &other) && !checks_out(newest, &second));
+        let mut moved = newest.clone();
+        moved.recovery = files[1].recovery.clone();
+        assert!(!checks_out(&moved, &first));
+
+        // The new key opens the one before, so files sealed with it open.
+        let ring = Ring::new(vec![second.clone()], files.clone(), Vec::new());
+        assert!(ring.holds(&first.check_hex()) && ring.has_key_file());
+        assert!(change_of(&ring, &[]).is_none() && forged(&ring).is_empty());
+        let behind = Ring::new(vec![first.clone()], files, Vec::new());
+        assert_eq!(
+            change_of(&behind, &[]).and_then(|change| change.by),
+            Some(ChangedBy {
+                device: "laptop".into(),
+                name: Some("Kim's Laptop".into()),
+            })
+        );
+        assert!(!behind.holds(&second.check_hex()));
+        assert_eq!(lacked(&behind), HashSet::from([second.check_hex()]));
     }
 }

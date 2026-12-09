@@ -3,4 +3,4 @@
 /**
  * How the sync folder is encrypted, as this PC sees it.
  */
-export type Encryption = "plain" | "open" | "locked" | "keyring_locked" | "newer";
+export type Encryption = "plain" | "open" | "locked" | "keyring_locked" | "behind" | "newer";

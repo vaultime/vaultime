@@ -425,9 +425,10 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
 ## Sync folder
 
 - The key of an encrypted sync folder lives only in the credential store
-  (`backup/folder/key.rs`), the newest generation and the one before. The
-  folder holds key files with the key sealed by its recovery key, and no
-  backup carries the key. Work in the background reads it without asking
+  (`backup/folder/key.rs`), every key of the newest generation and the one
+  before, as two PCs that changed the key at once each made one. The folder
+  holds key files with the key sealed by its recovery key, and no backup
+  carries the key. Work in the background reads it without asking
   (`Reading::Background`) and leaves a locked store to the player's click.
   An entry that does not read holds no key, so the ways in stay open.
   `sync_folder_sealed` names the folder as picked, the check of the key this
@@ -531,14 +532,14 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   to, until the player says they keep it, which the page does by that
   check (`NewRecoveryKey`). Each step changes only its own checks, under
   the lock of the keys, as the player keeps a recovery key also while a
-  step runs (`mark_keys`): a pick adds the check of the key it made and
-  takes it out when it fails, the recovery key takes out the check of the
-  key it opened,
-  and Stop takes out every mark with every key. A check of a key that went
-  may stay, as only the newest key's is asked about. So the section offers
-  a new key for one whose recovery key nobody kept. Where the window cannot
-  be kept out of screenshots, the key stays hidden until the player picks
-  Show anyway.
+  step runs (`mark_keys`): it adds the check of the key it made and takes
+  it out when
+  it fails, a change takes out the key before's once it is done, the
+  recovery key takes out the check of the key it opened, and Stop takes out
+  every mark with every key. A check of a key that went may stay, as only
+  the newest key's is asked about. So the section offers a new key for one
+  whose recovery key nobody kept. Where the window cannot be kept out of
+  screenshots, the key stays hidden until the player picks Show anyway.
 - A PC joins through the folder by a code from one that holds the key
   (`join.rs`): Noise NNpsk0 through files, a key that only counts when a key
   file in the folder names it, and kept before the requests go. Its `.taken`
@@ -546,7 +547,11 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   only that word ends the code there as done. Each side keeps the folder its
   files went in, which ending the code cleans. Where the window cannot be
   kept out of screenshots, the code stays hidden until the player picks Show
-  anyway. Letting in a code past its request leaves it as it is.
+  anyway. Letting a PC in hands on the newest key this PC holds then, which
+  a way in or the account may have put in place of the key of its generation
+  the code showed with, and a key that changed since ends the code with what
+  changed, also where this PC lost the key or a newer Vaultime encrypted the
+  folder. Letting in a code past its request leaves it as it is.
 
 ## UX
 

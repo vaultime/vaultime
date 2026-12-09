@@ -7,6 +7,7 @@ import type {
   ArtworkSource,
   AutoMerge,
   ChosenFolder,
+  NewRecoveryKey,
   BackupSnapshot,
   ClaimStatus,
   CloudAccount,
@@ -900,6 +901,11 @@ export async function letGoOfSyncFolderPick(): Promise<void> {
 /** Opens the sync folder another PC encrypted with its recovery key, and copies a backup of this PC there. */
 export async function openSyncFolderWithRecoveryKey(recoveryKey: string): Promise<void> {
   return invoke<void>("open_sync_folder_with_recovery_key", { recoveryKey });
+}
+
+/** Changes the key of the sync folder and returns the new recovery key, shown once. */
+export async function changeSyncFolderKey(): Promise<NewRecoveryKey> {
+  return invoke<NewRecoveryKey>("change_sync_folder_key");
 }
 
 /** Notes that the player keeps the recovery key of the sync folder's key whose check is `check`. */

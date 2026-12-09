@@ -788,6 +788,10 @@ pub const SYNC_JOIN_CODE: Duration = Duration::from_mins(10);
 /// Age at which a file of a code in the sync folder goes at any PC's next
 /// look, as one a PC that went away left.
 pub const SYNC_JOIN_STALE: Duration = Duration::from_hours(24);
+/// Age at which a key file of the sync folder that no backup uses and no PC
+/// keeps goes, as one of a change that lost to another made at once: long
+/// enough for the first backups with its key to sync.
+pub const SYNC_UNUSED_KEY_FILE: Duration = Duration::from_hours(7 * 24);
 /// File in a PC's part of the sync folder that names the PC.
 pub const SYNC_PC_FILE: &str = "pc.json";
 /// File next to the database with the backups this copy of Vaultime put

@@ -8,7 +8,12 @@ import { Button } from "@/components/ui/button";
 import { useLibrary } from "@/features/library/library-context";
 import { FolderRecoveryKeyDialog } from "@/features/settings/FolderRecoveryKeyDialog";
 import { MergeDialog } from "@/features/settings/MergeDialog";
-import { AddPcDialog, RecoveryKeyOpenDialog, TypeCodeDialog } from "@/features/settings/OpenFolderDialogs";
+import {
+  AddPcDialog,
+  ChangeKeyDialog,
+  RecoveryKeyOpenDialog,
+  TypeCodeDialog,
+} from "@/features/settings/OpenFolderDialogs";
 import { SlowStep } from "@/features/settings/SlowStep";
 import { useStepCalls } from "@/features/settings/step-calls";
 import { RestorePreview } from "@/features/settings/RestorePreview";
@@ -43,10 +48,11 @@ function pcHint(pc: FolderPc, waiting: AutoMerge | undefined): string {
 }
 
 /**
- * What the section says of the sync folder's key, when not that this PC
- * holds it. Nothing of a recovery key not kept while one `shows`.
+ * What the section says of the sync folder's key, when not only that this
+ * PC holds it. Nothing of a recovery key not kept while one `shows`.
  */
 function keyNotice(state: FolderKeyState | null, shows: boolean): string | null {
+  const wait = `Backups of this ${DEVICE} wait meanwhile.`;
   switch (state?.encryption) {
     case "locked":
       if (state.kept_key === "left_pick") {
@@ -66,13 +72,27 @@ function keyNotice(state: FolderKeyState | null, shows: boolean): string | null 
       return "Vaultime reads the sync folder's key once the system's keyring is unlocked.";
     case "newer":
       return `A newer Vaultime encrypted the sync folder. Update Vaultime on this ${DEVICE}.`;
+    case "behind":
+      if (state.changed_here) {
+        return `A key file in the sync folder says this ${DEVICE} changed the key, which it did not. Change the key here, then open the folder on your other ${ANY_DEVICE}s with a code from this one. ${wait}`;
+      }
+      if (state.key_file_missing) {
+        return `Backups in the sync folder use a newer key, and its key file is not in the folder. If the sync service does not bring it, change the key on the ${ANY_DEVICE} that has the new key, then open the folder here with a code from it. ${wait}`;
+      }
+      if (state.unchecked.length > 0) {
+        return `The sync folder holds a key file of a newer key this ${DEVICE} cannot check: ${state.unchecked.join(", ")}. Open the folder again with a code from a ${ANY_DEVICE} that has the new key, or with the new recovery key. If none of your ${ANY_DEVICE}s changed the key, delete that file from the folder's keys folder. ${wait}`;
+      }
+      return `The key of the sync folder changed on ${state.changed_by ?? `another ${ANY_DEVICE}`}. Open the folder again with a code from a ${ANY_DEVICE} that has the new key, or with the new recovery key. ${wait}`;
     default: {
+      if (!state) return null;
       const said = [
-        state?.recovery_key === "unconfirmed" &&
+        state.recovery_key === "unconfirmed" &&
           !shows &&
-          "Vaultime closed before you said you keep the sync folder's new recovery key, which may not have shown at all.",
-        state?.key_file_gone &&
-          `The key file of the sync folder is gone, so a new ${DEVICE} cannot open the folder with its recovery key.`,
+          "Vaultime closed before you said you keep the sync folder's new recovery key, which may not have shown at all. Change the key to get a new one.",
+        state.key_file_gone &&
+          `The key file of the sync folder is gone, so a new ${DEVICE} cannot open the folder with its recovery key. Change the key to write a new one.`,
+        state.forged.length > 0 &&
+          `Vaultime ignores ${state.forged.length === 1 ? "a key file" : "key files"} in the sync folder that no ${ANY_DEVICE} with the key wrote: ${state.forged.join(", ")}.`,
       ].filter(Boolean);
       return said.length > 0 ? said.join(" ") : null;
     }
@@ -110,7 +130,8 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
   // Why the window is not kept out of screenshots while the recovery key shows.
   const [exposed, setExposed] = useState<string | null>(null);
   // How the player opens a folder another PC encrypted.
-  const [opening, setOpening] = useState<"recovery" | "code" | "add" | null>(null);
+  const [opening, setOpening] = useState<"recovery" | "code" | "add" | "change" | null>(null);
+  const [replaced, setReplaced] = useState(false);
   const [pcs, setPcs] = useState<FolderPc[]>([]);
   // Why the folder cannot be read now, said in place of its backups.
   const [problem, setProblem] = useState<string | null>(null);
@@ -262,10 +283,11 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
    * first, or hidden until the player shows it anyway. A section that
    * closed meanwhile lets go of the hold at once.
    */
-  async function showRecoveryKey(key: NewRecoveryKey) {
+  async function showRecoveryKey(key: NewRecoveryKey, changed = false) {
     const reason = await holdProtection("the key");
     if (!open.current) return void api.protectWindow(false).catch(() => {});
     setExposed(reason);
+    setReplaced(changed);
     setRecoveryKey(key);
   }
 
@@ -287,6 +309,14 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
       .then(readAgain)
       .catch((error: unknown) => onError(describeError(error)));
   }
+
+  const changed = (key: NewRecoveryKey) =>
+    run("folder", async () => {
+      setOpening(null);
+      await showRecoveryKey(key, true);
+      await readAgain();
+      setMessage(`The key changed. Open the folder on your other ${ANY_DEVICE}s with a code from this one.`);
+    });
 
   /** Reads the PCs and the key again, once this PC holds the key. */
   async function readAgain() {
@@ -408,11 +438,29 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
       )}
       {folder && keyState?.encryption === "open" && (
         <PageRow label="Key" hint={`Encrypted. Your ${ANY_DEVICE}s share the key.`}>
-          <Button variant="outline" size="sm" onClick={addPc} disabled={locked}>
-            <Plus className="size-3.5" />
-            Add a {ANY_DEVICE}
-          </Button>
+          <span className="flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" onClick={addPc} disabled={locked}>
+              <Plus className="size-3.5" />
+              Add a {ANY_DEVICE}
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setOpening("change")} disabled={locked}>
+              Change the key
+            </Button>
+          </span>
         </PageRow>
+      )}
+      {folder && keyState?.encryption === "open" && keyState.unread > 0 && (
+        <Notice tone="warning" className="mt-4">
+          <span>
+            {keyState.unread === 1
+              ? `The backups of a ${ANY_DEVICE} in the folder use a key this ${DEVICE} lacks, as the key changed on two at once.`
+              : `The backups of ${numberWords(keyState.unread)} ${ANY_DEVICE}s in the folder use a key this ${DEVICE} lacks, as the key changed on two at once.`}{" "}
+            Type a code from the {ANY_DEVICE} whose key the others should share.
+          </span>
+          <Button variant="outline" size="sm" className="mt-3" onClick={() => setOpening("code")} disabled={locked}>
+            Type a code
+          </Button>
+        </Notice>
       )}
       {folder && keyNotice(keyState, recoveryKey !== null) && (
         <Notice tone="warning" className="mt-4">
@@ -422,7 +470,18 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
               Unlock
             </Button>
           )}
-          {keyState?.encryption === "locked" && keyState.kept_key !== "left_pick" && (
+          {keyState?.encryption === "open" && keyState.recovery_key === "unconfirmed" && recoveryKey === null && (
+            <Button variant="outline" size="sm" className="mt-3" onClick={() => setOpening("change")} disabled={locked}>
+              Change the key
+            </Button>
+          )}
+          {keyState?.encryption === "behind" && keyState.changed_here && (
+            <Button variant="outline" size="sm" className="mt-3" onClick={() => setOpening("change")} disabled={locked}>
+              Change the key
+            </Button>
+          )}
+          {((keyState?.encryption === "locked" && keyState.kept_key !== "left_pick") ||
+            (keyState?.encryption === "behind" && !keyState.changed_here)) && (
             <span className="mt-3 flex flex-wrap gap-2">
               <Button variant="outline" size="sm" onClick={() => setOpening("code")} disabled={locked}>
                 Type a code
@@ -478,6 +537,7 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
       {message && <Notice className="mt-5">{message}</Notice>}
       <FolderRecoveryKeyDialog
         recoveryKey={recoveryKey?.key ?? null}
+        replaced={replaced}
         exposed={exposed}
         onDone={dismissRecoveryKey}
       />
@@ -499,6 +559,12 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
         steps={steps.start}
         onNewCode={addPc}
         onOpenChange={(open) => (open ? undefined : closeAddPc())}
+      />
+      <ChangeKeyDialog
+        open={opening === "change"}
+        steps={steps.start}
+        onOpenChange={(open) => setOpening(open ? "change" : null)}
+        onChanged={(key) => void changed(key)}
       />
       {restoring && (
         <RestorePreview

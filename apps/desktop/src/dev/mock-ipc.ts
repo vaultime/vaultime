@@ -338,7 +338,7 @@ mockIPC((cmd, payload) => {
     // ?sync=1: a sync folder with this PC, the laptop merged before and the Steam Deck not yet.
     case "get_sync_folder":
       return syncFolder;
-    // A folder picked anew is encrypted. ?folderkey=locked|keyring_locked|newer gives the key of ?sync=1.
+    // A folder picked anew is encrypted. ?folderkey=locked|keyring_locked|behind|newer gives the key of ?sync=1.
     case "set_sync_folder":
       syncFolder = args.path ? `${String(args.path)}\\Vaultime` : null;
       recoveryKept = !args.path;
@@ -352,9 +352,18 @@ mockIPC((cmd, payload) => {
             key_file_gone: false,
             key_damaged: false,
             kept_key: "never",
+            changed_by: folderKey === "behind" ? "Laptop" : null,
+            changed_here: false,
+            unchecked: [],
+            forged: [],
+            key_file_missing: false,
+            unread: 0,
             recovery_key: recoveryKept ? "kept" : "unconfirmed",
           }
         : null;
+    case "change_sync_folder_key":
+      recoveryKept = false;
+      return MOCK_NEW_RECOVERY_KEY;
     case "confirm_sync_folder_recovery_key":
       recoveryKept = true;
       return null;

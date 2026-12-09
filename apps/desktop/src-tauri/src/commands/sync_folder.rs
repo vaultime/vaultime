@@ -12,7 +12,9 @@ use super::backups::record_snapshot;
 use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::backup::cloud_merge::AutoMerge;
-use crate::backup::folder::{self, ChosenFolder, FolderKeyState, FolderPc, JoinOffer, JoinStep};
+use crate::backup::folder::{
+    self, ChosenFolder, FolderKeyState, FolderPc, JoinOffer, JoinStep, NewRecoveryKey,
+};
 use crate::backup::merge::{GameChoice, MergePreview, MergeSummary};
 use crate::backup::{LocalBackupSummary, auto};
 use crate::constants::LIBRARY_CHANGED_EVENT;
@@ -107,6 +109,21 @@ pub fn open_sync_folder_with_recovery_key(
     recovery_key: String,
 ) -> Result<(), VaultimeError> {
     folder::open_with_recovery(&db, &recovery_key, || {
+        auto::back_up_to_sync_folder(&db, &asset_manager, &app_context).map(|_| ())
+    })
+}
+
+/// Changes the key of the sync folder and returns the new recovery key to
+/// show once. A backup of this PC goes in with the new key right away and
+/// takes the ones with the old key away, and one that does not get there
+/// says why in the section.
+#[tauri::command(async)]
+pub fn change_sync_folder_key(
+    db: State<'_, Arc<Database>>,
+    asset_manager: State<'_, AssetManager>,
+    app_context: State<'_, AppContext>,
+) -> Result<NewRecoveryKey, VaultimeError> {
+    folder::change_key(&db, || {
         auto::back_up_to_sync_folder(&db, &asset_manager, &app_context).map(|_| ())
     })
 }

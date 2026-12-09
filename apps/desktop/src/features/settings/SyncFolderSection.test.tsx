@@ -11,7 +11,7 @@ import { SyncFolderContext } from "@/features/settings/sync-folder-context";
 import { SYNC_FOLDER_STEP_POLL_MS, SYNC_FOLDER_WAIT_MS, SYNC_JOIN_POLL_MS } from "@/lib/constants";
 import { SETTINGS } from "@/lib/settings";
 import * as api from "@/lib/tauri";
-import type { AutoMerge, FolderPc, JoinOffer, LocalBackupSummary } from "@/lib/types";
+import type { AutoMerge, FolderKeyState, FolderPc, JoinOffer, LocalBackupSummary } from "@/lib/types";
 import { SyncFolderSection } from "./SyncFolderSection";
 import { fakeSettings } from "@/test/settings";
 
@@ -24,6 +24,7 @@ vi.mock("@/lib/tauri", () => ({
   syncFolderStepRuns: vi.fn(async () => false),
   unlockSyncFolderKey: vi.fn(async () => {}),
   openSyncFolderWithRecoveryKey: vi.fn(),
+  changeSyncFolderKey: vi.fn(),
   confirmSyncFolderRecoveryKey: vi.fn(async () => {}),
   letGoOfSyncFolderPick: vi.fn(async () => {}),
   offerSyncFolderCode: vi.fn(),
@@ -47,13 +48,25 @@ vi.mock("@/lib/tauri", () => ({
 const FOLDER = "D:\\Dropbox\\Vaultime";
 const RECOVERY_KEY = "7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G";
 const SHOWN = { key: RECOVERY_KEY, check: "ab".repeat(16) };
-const OPEN = {
-  encryption: "open",
-  key_file_gone: false,
-  key_damaged: false,
-  kept_key: "never",
-  recovery_key: "kept",
-} as const;
+
+function keyState(changes: Partial<FolderKeyState> = {}): FolderKeyState {
+  return {
+    encryption: "open",
+    key_file_gone: false,
+    key_damaged: false,
+    kept_key: "never",
+    changed_by: null,
+    changed_here: false,
+    unchecked: [],
+    forged: [],
+    key_file_missing: false,
+    unread: 0,
+    recovery_key: "kept",
+    ...changes,
+  };
+}
+
+const OPEN = keyState();
 
 function pc(deviceId: string, name: string, changes: Partial<FolderPc> = {}): FolderPc {
   return {
@@ -186,6 +199,21 @@ describe("the sync folder in Settings", () => {
     vi.useRealTimers();
   });
 
+  it("says when a change waits long", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
+    vi.mocked(api.syncFolderKeyState).mockResolvedValue(OPEN);
+    vi.mocked(api.changeSyncFolderKey).mockReturnValueOnce(new Promise(() => {}));
+    renderSection();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Change the key" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Change the key" }));
+    await act(async () => vi.advanceTimersByTime(SYNC_FOLDER_WAIT_MS));
+    expect(within(screen.getByRole("dialog")).getByText(/has not answered for a while/)).toBeTruthy();
+    vi.useRealTimers();
+  });
+
   it("says when a step waits long", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
@@ -200,6 +228,22 @@ describe("the sync folder in Settings", () => {
     await act(async () => vi.advanceTimersByTime(SYNC_FOLDER_WAIT_MS));
     expect(screen.getByText(/has not answered for a while/)).toBeTruthy();
     vi.useRealTimers();
+  });
+
+  it("counts a step its dialog left", async () => {
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
+    vi.mocked(api.syncFolderKeyState).mockResolvedValue(OPEN);
+    vi.mocked(api.changeSyncFolderKey).mockReturnValueOnce(new Promise(() => {}));
+    renderSection();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Change the key" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Change the key" }));
+    await waitFor(() => expect(api.changeSyncFolderKey).toHaveBeenCalled());
+    // The player closes the dialog while the change runs in the core.
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByText("A step on the sync folder is still running.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Stop" }).hasAttribute("disabled")).toBe(true);
   });
 
   it("times no folder picker", async () => {
@@ -254,7 +298,7 @@ describe("the sync folder in Settings", () => {
     vi.mocked(api.setSyncFolder).mockResolvedValue({ folder: FOLDER, recovery_key: SHOWN, no_keyring: false });
     vi.mocked(api.syncFolderKeyState)
       .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ ...OPEN, recovery_key: "unconfirmed" })
+      .mockResolvedValueOnce(keyState({ recovery_key: "unconfirmed" }))
       .mockResolvedValue(OPEN);
     vi.mocked(api.confirmSyncFolderRecoveryKey).mockClear();
     renderSection();
@@ -365,12 +409,12 @@ describe("the sync folder in Settings", () => {
   it("explains a locked folder", async () => {
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
-    vi.mocked(api.syncFolderKeyState).mockResolvedValueOnce({ ...OPEN, encryption: "locked" });
+    vi.mocked(api.syncFolderKeyState).mockResolvedValueOnce(keyState({ encryption: "locked" }));
     const { unmount } = renderSection();
     expect(await screen.findByText(/Another PC encrypted the backups in this folder/)).toBeTruthy();
     unmount();
 
-    vi.mocked(api.syncFolderKeyState).mockResolvedValueOnce({ ...OPEN, encryption: "locked", key_damaged: true });
+    vi.mocked(api.syncFolderKeyState).mockResolvedValueOnce(keyState({ encryption: "locked", key_damaged: true }));
     const damaged = renderSection();
     expect(await screen.findByText(/credential store is damaged/)).toBeTruthy();
     damaged.unmount();
@@ -399,7 +443,7 @@ describe("the sync folder in Settings", () => {
     left.unmount();
 
     vi.mocked(api.syncFolderKeyState)
-      .mockResolvedValueOnce({ ...OPEN, encryption: "keyring_locked" })
+      .mockResolvedValueOnce(keyState({ encryption: "keyring_locked" }))
       .mockResolvedValue(OPEN);
     renderSection();
     expect(await screen.findByText(/once the system's keyring is unlocked/)).toBeTruthy();
@@ -422,7 +466,7 @@ describe("the sync folder in Settings", () => {
   it("opens with the recovery key", async () => {
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
-    vi.mocked(api.syncFolderKeyState).mockResolvedValueOnce({ ...OPEN, encryption: "locked" }).mockResolvedValue(OPEN);
+    vi.mocked(api.syncFolderKeyState).mockResolvedValueOnce(keyState({ encryption: "locked" })).mockResolvedValue(OPEN);
     vi.mocked(api.openSyncFolderWithRecoveryKey)
       .mockRejectedValueOnce("That is the recovery key of your cloud account. Type the recovery key of the sync folder.")
       .mockResolvedValue();
@@ -560,7 +604,7 @@ describe("the sync folder in Settings", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
-    vi.mocked(api.syncFolderKeyState).mockResolvedValueOnce({ ...OPEN, encryption: "locked" }).mockResolvedValue(OPEN);
+    vi.mocked(api.syncFolderKeyState).mockResolvedValueOnce(keyState({ encryption: "locked" })).mockResolvedValue(OPEN);
     vi.mocked(api.takeSyncFolderCode).mockResolvedValue({ step: "waiting" });
     vi.mocked(api.waitForSyncFolderKey).mockResolvedValueOnce({ step: "waiting" }).mockResolvedValue({ step: "done" });
     renderSection();
@@ -578,7 +622,7 @@ describe("the sync folder in Settings", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
-    vi.mocked(api.syncFolderKeyState).mockResolvedValueOnce({ ...OPEN, encryption: "locked" }).mockResolvedValue(OPEN);
+    vi.mocked(api.syncFolderKeyState).mockResolvedValueOnce(keyState({ encryption: "locked" })).mockResolvedValue(OPEN);
     vi.mocked(api.takeSyncFolderCode).mockResolvedValue({ step: "waiting" });
     const refused = "Vaultime cannot keep the key of the sync folder in the system's credential store.";
     vi.mocked(api.waitForSyncFolderKey).mockReset().mockRejectedValueOnce(refused).mockResolvedValue({ step: "done" });
@@ -596,6 +640,66 @@ describe("the sync folder in Settings", () => {
     expect(await afterLooks(() => screen.getByText("The folder is open."))).toBeTruthy();
     expect(api.waitForSyncFolderKey).toHaveBeenCalledTimes(2);
     vi.useRealTimers();
+  });
+
+  it("changes the key", async () => {
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
+    vi.mocked(api.syncFolderKeyState).mockResolvedValue(OPEN);
+    vi.mocked(api.changeSyncFolderKey).mockRejectedValueOnce("The key file could not be written.").mockResolvedValue(SHOWN);
+    renderSection();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Change the key" }));
+    expect(screen.getByText(/the old one stops working for new backups/)).toBeTruthy();
+    const change = within(screen.getByRole("dialog")).getByRole("button", { name: "Change the key" });
+    fireEvent.click(change);
+    expect(await screen.findByText("The key file could not be written.")).toBeTruthy();
+    fireEvent.click(change);
+    expect(await screen.findByText(RECOVERY_KEY)).toBeTruthy();
+    expect(screen.getByText(/The earlier recovery key opens no new backups/)).toBeTruthy();
+    expect(api.protectWindow).toHaveBeenLastCalledWith(true);
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(await screen.findByText(/The key changed. Open the folder on your other PCs/)).toBeTruthy();
+  });
+
+  it("offers a new key until kept", async () => {
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
+    vi.mocked(api.syncFolderKeyState).mockResolvedValue(keyState({ recovery_key: "unconfirmed" }));
+    renderSection();
+
+    const notice = await screen.findByRole("alert");
+    expect(within(notice).getByText(/before you said you keep/)).toBeTruthy();
+    fireEvent.click(within(notice).getByRole("button", { name: "Change the key" }));
+    expect(screen.getByText(/the old one stops working for new backups/)).toBeTruthy();
+  });
+
+  it("stops copying behind a change", async () => {
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
+    vi.mocked(api.syncFolderKeyState).mockResolvedValueOnce(keyState({ encryption: "behind", changed_by: "Laptop" }));
+    const { unmount } = renderSection();
+    expect(await screen.findByText(/The key of the sync folder changed on Laptop/)).toBeTruthy();
+    expect(screen.getByText(/Backups of this PC wait meanwhile/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Type a code" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Use the recovery key" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Change the key" })).toBeNull();
+    unmount();
+
+    vi.mocked(api.syncFolderKeyState).mockResolvedValueOnce(keyState({ encryption: "behind", changed_by: "Laptop", changed_here: true }));
+    const again = renderSection();
+    expect(await screen.findByText(/says this PC changed the key, which it did not/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Change the key" })).toBeTruthy();
+    again.unmount();
+
+    vi.mocked(api.syncFolderKeyState).mockResolvedValueOnce(
+      keyState({ encryption: "open", forged: ["000002-ab.json"], unread: 2 }),
+    );
+    renderSection();
+    expect(await screen.findByText(/no PC with the key wrote: 000002-ab.json/)).toBeTruthy();
+    expect(screen.getByText(/The backups of two PCs in the folder use a key this PC lacks/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Type a code" })).toBeTruthy();
   });
 
   it("says why a folder that is away cannot be read instead of finding no backups", async () => {
