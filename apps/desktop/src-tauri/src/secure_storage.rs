@@ -312,6 +312,10 @@ pub fn load_server_certificate(address: &str) -> Result<Option<String>> {
         .map(|pin| pin.map(|pin| pin.as_str().to_owned()))
 }
 
+pub fn clear_server_certificate(address: &str) -> Result<()> {
+    remove(&format!("{SERVER_CERTIFICATE_ACCOUNT_PREFIX}{address}"))
+}
+
 pub fn store_pairing_key(stored: &str) -> Result<()> {
     write(PAIRING_KEY_ACCOUNT, stored)
 }

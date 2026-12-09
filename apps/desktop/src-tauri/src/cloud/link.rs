@@ -926,13 +926,14 @@ pub fn claim(me: &OwnLedger, known: Known<'_>, trust: Trust<'_>) -> Result<Claim
     drop(guard);
     let tokens = &claimed.session.tokens;
     let handed_out = (tokens.refresh_token.clone(), tokens.refresh_expires_at);
+    let mut certificate_before = None;
     let joined = take_grant(&joining, &claimed, me, known)
         .and_then(|taken| taken)
         .and_then(|(key, grant, stands)| {
             // Only a certificate this device's own checks refuse as no
             // authority vouches for it, as a server's own, needs keeping.
             if let Some(seen) = server.seen().filter(|seen| seen.own) {
-                secure_storage::store_server_certificate(&joining.code.server, &seen.fingerprint)?;
+                certificate_before = keep_certificate(&joining.code.server, &seen.fingerprint)?;
             }
             // The keys of a computer that only says it is one known here
             // count once the player confirms them, as for a backup that
@@ -946,10 +947,53 @@ pub fn claim(me: &OwnLedger, known: Known<'_>, trust: Trust<'_>) -> Result<Claim
             keep_session(&server, claimed.session, &key)
         });
     if let Err(error) = joined {
+        if let Some(replaced) = certificate_before {
+            put_back_certificate(&joining.code.server, replaced);
+        }
         session::end_through(&server, &handed_out.0, handed_out.1);
         return Err(error);
     }
     Ok(ClaimStatus::Joined)
+}
+
+/// The certificate a join kept for a server's address, with what was kept
+/// there before.
+struct Replaced {
+    before: Option<String>,
+    written: String,
+}
+
+/// Keeps `fingerprint` as the certificate of the server at `address`. Says
+/// what was kept for it before when that differed, for a join that fails to
+/// put back.
+fn keep_certificate(address: &str, fingerprint: &str) -> Result<Option<Replaced>> {
+    let before = secure_storage::load_server_certificate(address)?;
+    if before.as_deref() == Some(fingerprint) {
+        return Ok(None);
+    }
+    secure_storage::store_server_certificate(address, fingerprint)?;
+    Ok(Some(Replaced {
+        before,
+        written: fingerprint.to_owned(),
+    }))
+}
+
+/// Puts back what was kept for the server at `address` before a join that
+/// failed, so that join leaves no certificate trusted. A certificate the
+/// player trusted there meanwhile stays.
+fn put_back_certificate(address: &str, replaced: Replaced) {
+    let put = secure_storage::load_server_certificate(address).and_then(|now| {
+        if now.as_deref() != Some(replaced.written.as_str()) {
+            return Ok(());
+        }
+        match &replaced.before {
+            Some(fingerprint) => secure_storage::store_server_certificate(address, fingerprint),
+            None => secure_storage::clear_server_certificate(address),
+        }
+    });
+    if let Err(error) = put {
+        log::warn!("could not forget the certificate of a join that failed: {error}");
+    }
 }
 
 /// A copy of what a claim sends, wiped as it drops like `Joining`.
@@ -1535,6 +1579,17 @@ mod tests {
     fn claimed(
         certificate: TestCertificate,
         known: Known<'_>,
+        ends: (bool, bool),
+        answer: impl FnOnce(&Agreement, Grant, Value) -> String,
+    ) -> (String, Result<ClaimStatus>, Trusted) {
+        claimed_after(|_| {}, certificate, known, ends, answer)
+    }
+
+    /// The same, once `before` ran with the server's address.
+    fn claimed_after(
+        before: impl FnOnce(&str),
+        certificate: TestCertificate,
+        known: Known<'_>,
         (refuses, trust_fails): (bool, bool),
         answer: impl FnOnce(&Agreement, Grant, Value) -> String,
     ) -> (String, Result<ClaimStatus>, Trusted) {
@@ -1569,6 +1624,7 @@ mod tests {
             }
             answers
         });
+        before(&address);
         let mut trusted = Vec::new();
         let claimed = claim(&phone, known, &mut |device, keys| {
             if trust_fails {
@@ -1770,7 +1826,7 @@ mod tests {
     #[test]
     fn unkept_claim_ends_session() {
         let _turn = turn();
-        let (_, claimed, _) = claimed(
+        let (address, claimed, _) = claimed(
             TestCertificate::own(),
             &nobody,
             (false, true),
@@ -1778,6 +1834,45 @@ mod tests {
         );
         assert!(claimed.unwrap_err().to_string().contains("ledger"));
         assert_eq!(session::kept().unwrap(), None);
+        // Nor does the certificate of the code stay trusted.
+        assert_eq!(
+            secure_storage::load_server_certificate(&address).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn put_back_spares_newer_certificate() {
+        let address = "https://vaultime.example.com:8443";
+        let replaced = keep_certificate(address, "joined").unwrap().unwrap();
+        // The player trusted another certificate there meanwhile.
+        secure_storage::store_server_certificate(address, "newer").unwrap();
+        put_back_certificate(address, replaced);
+        assert_eq!(
+            secure_storage::load_server_certificate(address)
+                .unwrap()
+                .as_deref(),
+            Some("newer")
+        );
+    }
+
+    #[test]
+    fn failed_join_keeps_old_certificate() {
+        let _turn = turn();
+        let (address, claimed, _) = claimed_after(
+            |address| secure_storage::store_server_certificate(address, "earlier").unwrap(),
+            TestCertificate::own(),
+            &nobody,
+            (false, true),
+            |agreement, grant, session| claim_answer(agreement, &grant, &session),
+        );
+        claimed.unwrap_err();
+        assert_eq!(
+            secure_storage::load_server_certificate(&address)
+                .unwrap()
+                .as_deref(),
+            Some("earlier")
+        );
     }
 
     #[test]
