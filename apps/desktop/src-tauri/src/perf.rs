@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Timings on a large made-up history, for the performance checks. Run with
-//! `cargo test --release -- --ignored --nocapture large_history`.
+//! `cargo test --release -- --ignored --nocapture large_history`, and those
+//! of a long phone history with copies of its play with
+//! `cargo test --release -- --ignored --nocapture phone_copies`.
 
 use std::time::Instant;
 
@@ -657,6 +659,117 @@ fn listing_timings(
         )
     });
     listed
+}
+
+/// Five years of play on a phone, four plays a day over five games, read
+/// by two installs of Vaultime on it, the first every week, the second
+/// every third play, a quarter of all read sessions then copies.
+fn read_phone_history() -> (
+    crate::backup::testing::Pc,
+    crate::backup::testing::Pc,
+    usize,
+) {
+    use crate::backup::testing::Pc;
+    use crate::tracking::usage::PhoneClock;
+    use crate::tracking::usage::testing::{paused, resumed};
+    const PHONE: &str = "0123456789abcdef0123456789abcdef";
+    const DAY_MS: i64 = 24 * 60 * 60_000;
+    const DAYS: i64 = 5 * 365;
+    const READ_EVERY_DAYS: i64 = 7;
+    let packages: Vec<String> = (0..5)
+        .map(|game| format!("com.example.game{game}"))
+        .collect();
+    let first_ms = Utc::now().timestamp_millis() - (DAYS + 1) * DAY_MS;
+    let first_ms = first_ms - first_ms.rem_euclid(DAY_MS);
+    let clock = PhoneClock {
+        boot: 1,
+        started_ms: first_ms - DAY_MS,
+    };
+    // Each play: its package, start and end.
+    let mut plays = Vec::new();
+    for day in 0..DAYS {
+        for (index, (hour, minutes)) in [(8, 25), (12, 40), (18, 55), (21, 30)].iter().enumerate() {
+            let start = first_ms + day * DAY_MS + hour * 3_600_000;
+            let package =
+                &packages[usize::try_from((day + i64::try_from(index).unwrap()) % 5).unwrap()];
+            plays.push((package.clone(), start, start + minutes * 60_000));
+        }
+    }
+    let old = Pc::phone("pixel-old");
+    let new = Pc::phone("pixel-new");
+    for phone in [&old, &new] {
+        devices::note_phone_id(&phone.db, &phone.context.device_id, PHONE).unwrap();
+        for package in &packages {
+            phone.pick(package);
+        }
+    }
+    let mut sessions = 0;
+    for (phone, every) in [(&old, 1), (&new, 3)] {
+        let mut from_day = 0;
+        while from_day < DAYS {
+            let until_day = (from_day + READ_EVERY_DAYS).min(DAYS);
+            let events: Vec<_> = plays
+                .iter()
+                .enumerate()
+                .filter(|(index, (_, start, _))| {
+                    index % every == 0
+                        && (first_ms + from_day * DAY_MS..first_ms + until_day * DAY_MS)
+                            .contains(start)
+                })
+                .flat_map(|(_, (package, start, end))| {
+                    [resumed(*start, package), paused(*end, package)]
+                })
+                .collect();
+            let now = first_ms + until_day * DAY_MS;
+            sessions += phone.read_usage_in(clock, "", &events, now).sessions;
+            from_day = until_day;
+        }
+    }
+    (old, new, sessions)
+}
+
+#[test]
+#[ignore = "reads a long phone history and prints timings"]
+fn phone_copies() {
+    use crate::backup::testing::Pc;
+    let timed = |label: &str, run: &mut dyn FnMut() -> String| {
+        let begin = Instant::now();
+        let note = run();
+        println!("{label}: {:?} {note}", begin.elapsed());
+    };
+    let begin = Instant::now();
+    let (old, new, sessions) = read_phone_history();
+    println!("read {sessions} sessions in {:?}", begin.elapsed());
+    let (old_backup, new_backup) = (old.back_up(), new.back_up());
+    let desktop = Pc::new("desktop");
+    timed("merge the first install", &mut || {
+        let summary = desktop.merge(&old_backup, &[]);
+        format!("{} sessions in", summary.sessions_added)
+    });
+    timed("merge the second install, all copies", &mut || {
+        let summary = desktop.merge(&new_backup, &[]);
+        format!("{} sessions in", summary.sessions_added)
+    });
+    desktop.act();
+    timed("rebuild all slices", &mut || {
+        format!("{} sessions", slices::rebuild_all(&desktop.db).unwrap())
+    });
+    let today = Utc::now().date_naive();
+    timed("totals for a year by day", &mut || {
+        let rows = totals::play_totals(
+            &desktop.db,
+            &LiveSessions::default(),
+            &Utc,
+            today - TimeDelta::days(365),
+            today,
+            totals::Bucket::Day,
+            None,
+            Utc::now().timestamp_millis(),
+        )
+        .unwrap();
+        let minutes: i64 = rows.iter().map(|row| row.runtime_ms).sum::<i64>() / 60_000;
+        format!("{} rows, {minutes} minutes", rows.len())
+    });
 }
 
 #[test]
