@@ -15,7 +15,7 @@
 use std::cell::{Cell, RefCell};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -25,8 +25,7 @@ use super::device::{self, Local};
 use super::net::home_networks;
 use super::pins::{self, Pin, Removed, Role};
 use super::sync::{self, Hello, UNPAIRED};
-use super::tickets::TICKETS;
-use super::turns::{Turn, Turns};
+use super::turns::Turn;
 use super::wire::{self, Key, Limits, Opening, Pattern, Timed};
 use super::{KeyTrouble, Reading, log_name, own_key, pair};
 use crate::backup::cloud_merge::AutoMerge;
@@ -38,12 +37,6 @@ use crate::constants::{
 };
 use crate::error::{Result, VaultimeError};
 
-/// The address of each connection in its handshake.
-static HANDSHAKES: Mutex<Vec<IpAddr>> = Mutex::new(Vec::new());
-static SYNCS: AtomicUsize = AtomicUsize::new(0);
-/// The guests syncing now, by key.
-static SYNCING: Turns<Key> = Turns::new();
-
 #[cfg(test)]
 thread_local! {
     /// How long a test's host lets a guest's sync wait for its turn.
@@ -54,8 +47,12 @@ thread_local! {
 
 /// Holds a guest's turn as a sync of it would.
 #[cfg(test)]
-pub(super) fn hold_turn(guest: Key) -> Turn<Key> {
-    SYNCING.take(guest, Duration::ZERO).expect("a free turn")
+pub(super) fn hold_turn(local: &Local, guest: Key) -> Turn<Key> {
+    local
+        .pairing
+        .of_guests
+        .take(guest, Duration::ZERO)
+        .expect("a free turn")
 }
 
 fn handshake_time() -> Duration {
@@ -75,16 +72,16 @@ fn queue_wait() -> Duration {
 }
 
 /// Holds one of a few places, given back when dropped.
-struct Place(&'static AtomicUsize);
+struct Place(Arc<AtomicUsize>);
 
 impl Place {
-    fn take(count: &'static AtomicUsize, most: usize) -> Option<Self> {
+    fn take(count: &Arc<AtomicUsize>, most: usize) -> Option<Self> {
         count
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |taken| {
                 (taken < most).then_some(taken + 1)
             })
             .ok()
-            .map(|_| Self(count))
+            .map(|_| Self(Arc::clone(count)))
     }
 }
 
@@ -95,41 +92,51 @@ impl Drop for Place {
 }
 
 /// Holds one of the places for handshakes, given back when dropped.
-pub struct Shaking(IpAddr);
+pub struct Shaking {
+    senders: Arc<Mutex<Vec<IpAddr>>>,
+    sender: IpAddr,
+}
 
 impl Drop for Shaking {
     fn drop(&mut self) {
-        let mut shaking = HANDSHAKES.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(place) = shaking.iter().position(|sender| *sender == self.0) {
+        let mut shaking = self.senders.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(place) = shaking.iter().position(|sender| *sender == self.sender) {
             shaking.swap_remove(place);
         }
     }
 }
 
-/// A place for one more connection in its handshake from `sender`, none
-/// while all are taken or that address holds its share.
-pub fn handshake_place(sender: IpAddr) -> Option<Shaking> {
-    let mut shaking = HANDSHAKES.lock().unwrap_or_else(PoisonError::into_inner);
+/// A place in the handshakes `local` serves for one more connection from
+/// `sender`, none while all are taken or that address holds its share.
+pub fn handshake_place(local: &Local, sender: IpAddr) -> Option<Shaking> {
+    let senders = &local.pairing.handshakes;
+    let mut shaking = senders.lock().unwrap_or_else(PoisonError::into_inner);
     let held = shaking.iter().filter(|held| **held == sender).count();
     if shaking.len() >= PAIRING_HANDSHAKES_AT_ONCE || held >= PAIRING_HANDSHAKES_PER_SENDER {
         return None;
     }
     shaking.push(sender);
-    Some(Shaking(sender))
+    Some(Shaking {
+        senders: Arc::clone(senders),
+        sender,
+    })
 }
 
 /// Gives the ticket of the answer a test's guest `guest` finds this host by
 /// at `to` (`look::TestFind::At`), as the listener would once it answered.
 #[cfg(test)]
-pub(super) fn give_test_ticket(to: std::net::SocketAddrV4, guest: &Key) {
+pub(super) fn give_test_ticket(local: &Local, to: std::net::SocketAddrV4, guest: &Key) {
     let own = own_key(Reading::Background).expect("a test's key");
     let key = super::find::FindKey::new(&wire::public_of(&own), guest);
     let until = Instant::now() + Duration::from_secs(crate::constants::PAIRING_ANSWERED_SECS);
-    TICKETS.give(key, *guest, super::look::test_answered(to), until);
+    local
+        .pairing
+        .tickets
+        .give(key, *guest, super::look::test_answered(to), until);
 }
 
-/// An address of its own for each connection a test serves, as tests side
-/// by side all dial from loopback, which would share one sender's places.
+/// An address of its own for each connection a test serves, as its guests
+/// all dial from loopback, which holds only one sender's places.
 #[cfg(test)]
 pub(super) fn test_sender() -> IpAddr {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -142,9 +149,9 @@ pub(super) fn test_sender() -> IpAddr {
 #[cfg(test)]
 pub(crate) fn serve_one(stream: TcpStream, local: &Local, guest: &Key) -> Result<()> {
     if let Ok(SocketAddr::V4(to)) = stream.local_addr() {
-        give_test_ticket(to, guest);
+        give_test_ticket(local, to, guest);
     }
-    let place = handshake_place(test_sender()).expect("a free place");
+    let place = handshake_place(local, test_sender()).expect("a free place");
     serve(stream, local, place)
 }
 
@@ -153,6 +160,8 @@ pub(crate) fn serve_one(stream: TcpStream, local: &Local, guest: &Key) -> Result
 struct Proving {
     handshake: Option<Shaking>,
     syncing: Option<Place>,
+    /// The syncs the host serves now, of which this one takes a place.
+    syncs: Arc<AtomicUsize>,
     limits: Limits,
     accepted: Instant,
 }
@@ -162,7 +171,7 @@ impl Proving {
     /// the connection the time a whole sync may take.
     fn proven(&mut self) -> Result<()> {
         self.syncing = Some(
-            Place::take(&SYNCS, PAIRING_SYNCS_AT_ONCE)
+            Place::take(&self.syncs, PAIRING_SYNCS_AT_ONCE)
                 .ok_or_else(|| VaultimeError::Busy("Too many devices sync at once.".into()))?,
         );
         self.handshake = None;
@@ -190,6 +199,7 @@ pub fn serve(stream: TcpStream, local: &Local, handshake: Shaking) -> Result<()>
     let mut proving = Proving {
         handshake: Some(handshake),
         syncing: None,
+        syncs: Arc::clone(&local.pairing.syncs),
         limits,
         accepted,
     };
@@ -201,12 +211,15 @@ pub fn serve(stream: TcpStream, local: &Local, handshake: Shaking) -> Result<()>
         });
     }
     // Only while a code is open, whose opening read the key.
-    let (code, secret) = pair::secret_for(opening.pattern, sender)
+    let codes = &local.pairing.codes;
+    let (code, secret) = codes
+        .secret_for(opening.pattern, sender)
         .ok_or_else(|| VaultimeError::Invalid("No code is open to pair with.".into()))?;
     let own = own_key(Reading::Background)?;
     let channel = wire::answer(stream, &opening, &own, Some(&secret), |_| true)
-        .inspect_err(|error| pair::failed_try(sender, error))?;
+        .inspect_err(|error| codes.failed_try(sender, error))?;
     pair::serve(
+        codes,
         channel,
         sender,
         &local.app.app_dir,
@@ -231,7 +244,7 @@ fn serve_gated(
 ) -> Result<()> {
     let ticket = opening
         .gate
-        .and_then(|gate| TICKETS.take(&gate, to, Instant::now()))
+        .and_then(|gate| local.pairing.tickets.take(&gate, to, Instant::now()))
         .ok_or_else(|| VaultimeError::Invalid(UNANSWERED.into()))?;
     let own = own_key(Reading::Background).map_err(|trouble| {
         let locked = matches!(trouble, KeyTrouble::Locked);
@@ -291,8 +304,10 @@ const REMOVED_MEANWHILE: &str = "That device was removed meanwhile.";
 
 /// The turn of the guest with `key`, which lasts through its merge and
 /// its note.
-pub(super) fn turn_of(key: Key) -> Result<Turn<Key>> {
-    SYNCING
+pub(super) fn turn_of(local: &Local, key: Key) -> Result<Turn<Key>> {
+    local
+        .pairing
+        .of_guests
         .take(key, queue_wait())
         .ok_or_else(|| VaultimeError::Busy("That device syncs already.".into()))
 }
@@ -343,7 +358,7 @@ fn serve_sync(
             // Its turn lasts through the merge and its note, so the next sync
             // of it, like the one after a phone's read, names what that merge
             // took in.
-            syncing = Some(turn_of(key)?);
+            syncing = Some(turn_of(local, key)?);
             *pin.borrow_mut() = pinned()?;
             if pin.borrow().removal.is_some() {
                 // Its next try hears it.
@@ -432,7 +447,7 @@ fn part(
     let parted = sync::part(&mut channel, || {
         proving.proven()?;
         // A sync of it that still merges goes first.
-        syncing = Some(turn_of(key)?);
+        syncing = Some(turn_of(local, key)?);
         Ok(())
     });
     drop(channel);
@@ -463,7 +478,7 @@ fn removed_there(
     let key = *channel.remote();
     let mut syncing = None;
     let kept = proving.proven().and_then(|()| {
-        syncing = Some(turn_of(key)?);
+        syncing = Some(turn_of(local, key)?);
         pins::update(&local.app.app_dir, |pins| {
             if let Some(kept) = pins.guest_with_mut(&key) {
                 kept.note_removed(Removed::There);
@@ -491,17 +506,18 @@ mod tests {
 
     #[test]
     fn sender_cannot_take_every_place() {
-        // Addresses of their own, as other tests take places on loopback.
+        let pc = crate::backup::testing::Pc::new("places");
+        let local = super::super::listener::test_local(&pc);
         let busy: IpAddr = [10, 99, 0, 1].into();
         let other: IpAddr = [10, 99, 0, 2].into();
         let held: Vec<Shaking> = (0..PAIRING_HANDSHAKES_PER_SENDER)
-            .map(|_| handshake_place(busy).expect("a free place"))
+            .map(|_| handshake_place(&local, busy).expect("a free place"))
             .collect();
-        assert!(handshake_place(busy).is_none());
+        assert!(handshake_place(&local, busy).is_none());
         // Another device still gets in.
-        let theirs = handshake_place(other).expect("a place of its own");
+        let theirs = handshake_place(&local, other).expect("a place of its own");
         drop(held);
-        assert!(handshake_place(busy).is_some());
+        assert!(handshake_place(&local, busy).is_some());
         drop(theirs);
     }
 

@@ -29,10 +29,13 @@ pub mod look;
 pub mod net;
 pub mod pair;
 pub mod pins;
+mod state;
 pub mod sync;
 pub mod tickets;
 mod turns;
 pub mod wire;
+
+pub use state::Pairing;
 
 #[cfg(test)]
 mod sync_tests;

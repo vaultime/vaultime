@@ -91,7 +91,11 @@ fn open(local: &Arc<Local>) -> Result<OpenedPairing, VaultimeError> {
     let address = socket
         .local_addr()
         .map_err(|error| VaultimeError::Offline(error.to_string()))?;
-    let shown = pair::open(vec![address], public, device::introduction(&local.db)?)?;
+    let shown =
+        local
+            .pairing
+            .codes
+            .open(vec![address], public, device::introduction(&local.db)?)?;
     listener::hand_over(local, socket);
     let text = shown.scan.text();
     Ok(OpenedPairing {
@@ -106,22 +110,22 @@ fn open(local: &Arc<Local>) -> Result<OpenedPairing, VaultimeError> {
 /// How the code this PC opened is going, none when none is open.
 #[cfg(desktop)]
 #[tauri::command(async)]
-pub fn pairing_status() -> Option<pair::Status> {
-    pair::status()
+pub fn pairing_status(local: State<'_, Arc<Local>>) -> Option<pair::Status> {
+    local.pairing.codes.status()
 }
 
 /// The player's answer to the device that asks to pair.
 #[cfg(desktop)]
 #[tauri::command(async)]
-pub fn pairing_answer(allow: bool) -> Result<(), VaultimeError> {
-    pair::answer(allow)
+pub fn pairing_answer(local: State<'_, Arc<Local>>, allow: bool) -> Result<(), VaultimeError> {
+    local.pairing.codes.answer(allow)
 }
 
 /// Ends the code this PC opened.
 #[cfg(desktop)]
 #[tauri::command(async)]
-pub fn pairing_close() {
-    pair::close();
+pub fn pairing_close(local: State<'_, Arc<Local>>) {
+    local.pairing.codes.close();
 }
 
 /// Reads a pairing code in a frame of the camera, grey bytes a row after

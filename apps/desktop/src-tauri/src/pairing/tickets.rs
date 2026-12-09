@@ -27,16 +27,10 @@ pub struct Ticket {
 }
 
 /// The tickets no connection took yet.
+#[derive(Default)]
 pub struct Tickets(Mutex<Vec<Ticket>>);
 
-/// The tickets of this host.
-pub static TICKETS: Tickets = Tickets::new();
-
 impl Tickets {
-    const fn new() -> Self {
-        Self(Mutex::new(Vec::new()))
-    }
-
     /// The tickets still good at `now`.
     fn live(&self, now: Instant) -> MutexGuard<'_, Vec<Ticket>> {
         let mut tickets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -103,7 +97,7 @@ mod tests {
 
     #[test]
     fn a_ticket_lets_one_connection_in_where_its_answer_said_and_only_for_a_while() {
-        let tickets = Tickets::new();
+        let tickets = Tickets::default();
         let key = FindKey::new(&[1; 32], &GUEST);
         let now = Instant::now();
         tickets.give(key, GUEST, answered(1), now + LIFE);

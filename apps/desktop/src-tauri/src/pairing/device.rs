@@ -19,7 +19,7 @@ use super::net::HomeNet;
 use super::pair::{Introduction, Ledger};
 use super::pins::{self, KnownNet, Pin, Removed, Role};
 use super::sync;
-use super::turns::{Turn, Turns};
+use super::turns::Turn;
 use super::wire::{self, Limits, Opening, Timed};
 use super::{KeyTrouble, Reading};
 use crate::AppContext;
@@ -189,14 +189,16 @@ pub fn remove(local: &Local, device_id: &str, role: Role) -> Result<bool> {
     // A sync with it that runs merges and notes first, so nothing of it
     // comes in after.
     let _syncing = (role == Role::Host)
-        .then(|| turn_with(device_id))
+        .then(|| turn_with(local, device_id))
         .transpose()?;
     let guest_key = pins::load(&local.app.app_dir)?
         .devices
         .iter()
         .find(|pin| role == Role::Guest && pin.role == role && pin.device_id == device_id)
         .and_then(Pin::key);
-    let _serving = guest_key.map(super::host::turn_of).transpose()?;
+    let _serving = guest_key
+        .map(|key| super::host::turn_of(local, key))
+        .transpose()?;
     let (removed, holds) = pins::update(&local.app.app_dir, |pins| {
         let removed = pins
             .devices
@@ -245,6 +247,8 @@ pub struct Local {
     pub home: Box<dyn Fn() -> Result<bool> + Send + Sync>,
     /// The networks at home this device is in now.
     pub networks: Box<dyn Fn() -> Vec<HomeNet> + Send + Sync>,
+    /// The turns, tickets and places of this app's pairing.
+    pub pairing: super::Pairing,
 }
 
 impl Local {
@@ -269,6 +273,7 @@ impl Local {
             }),
             home: Box::new(move || home_allowed(&home)),
             networks: Box::new(move || self::networks(&networks)),
+            pairing: super::Pairing::default(),
         })
     }
 }
@@ -484,14 +489,13 @@ pub struct Synced {
     pub merged: Option<AutoMerge>,
 }
 
-/// The hosts this device syncs with now, by id.
-static SYNCING: Turns<String> = Turns::new();
-
 /// The turn of syncs with the host `device_id`. One asked for while
 /// another runs, like Sync now during the hourly one, follows it and reads
 /// what it noted.
-fn turn_with(device_id: &str) -> Result<Turn<String>> {
-    SYNCING
+fn turn_with(local: &Local, device_id: &str) -> Result<Turn<String>> {
+    local
+        .pairing
+        .with_hosts
         .take(
             device_id.to_owned(),
             Duration::from_secs(PAIRING_CONNECTION_SECS),
@@ -535,7 +539,7 @@ fn while_busy<T>(mut sync: impl FnMut() -> Result<T>) -> Result<T> {
 /// notes how it went on its pin, reading the pairing key by `reading`. A
 /// host that is busy is no failure, as the next sync gets its turn.
 pub fn sync_with(local: &Local, device_id: &str, reading: Reading) -> Result<Synced> {
-    let _turn = turn_with(device_id)?;
+    let _turn = turn_with(local, device_id)?;
     let pin = pins::load(&local.app.app_dir)?
         .hosts()
         .find(|pin| pin.device_id == device_id && pin.removal.is_none())
@@ -636,7 +640,7 @@ fn sync_hosts(local: &Local) -> Result<Vec<Synced>> {
 /// pairing ended, reading the pairing key by `reading`, and lets go of its
 /// pin once the host heard it. Until then the pin says why it did not.
 pub fn leave(local: &Local, device_id: &str, reading: Reading) -> Result<()> {
-    let _turn = turn_with(device_id)?;
+    let _turn = turn_with(local, device_id)?;
     leave_now(local, device_id, reading)
 }
 

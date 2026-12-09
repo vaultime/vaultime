@@ -61,6 +61,7 @@ impl Device {
             noted: Box::new(|| {}),
             home: Box::new(|| Ok(true)),
             networks: Box::new(Vec::new),
+            pairing: super::Pairing::default(),
         });
         Self {
             key,
@@ -196,7 +197,6 @@ fn paired_devices_hand_each_other_their_play_and_then_only_whats_new() {
 #[test]
 fn play_that_came_in_reaches_the_pages_when_the_pins_cannot_be_written() {
     let host = Device::new("host", HOST_KEY);
-    // A key of its own, as the host lets each key sync once at a time.
     let guest = Device::new("guest", [8; 32]);
     host.act();
     let game = host.pc.game("Velvet Static", None);
@@ -231,7 +231,6 @@ fn a_guest_reads_its_database_before_it_dials() {
     // Long enough for a dial to show, far below the host's handshake time.
     const HELD: Duration = Duration::from_millis(300);
     let host = Device::new("host", HOST_KEY);
-    // A key of its own, as the host lets each key sync once at a time.
     let guest = Device::new("guest", [7; 32]);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     host.pin(&guest, Role::Guest, Vec::new());
@@ -347,10 +346,9 @@ fn paired(key: Key) -> (Device, Device, TcpListener) {
 fn a_sync_right_behind_another_of_the_same_guest_waits_for_its_turn() {
     // Long enough for the wait to show, far below the host's.
     const HELD: Duration = Duration::from_millis(300);
-    // A key of its own, as the host gives each key one turn at a time.
     let (host, guest, listener) = paired([9; 32]);
     // The turn of the sync before, which still merges.
-    let merging = host::hold_turn(wire::public_of(&guest.key));
+    let merging = host::hold_turn(&host.local, wire::public_of(&guest.key));
     let started = Instant::now();
     let synced = thread::scope(|scope| {
         scope.spawn(move || {
@@ -369,7 +367,7 @@ fn a_sync_right_behind_another_of_the_same_guest_waits_for_its_turn() {
 #[test]
 fn a_busy_host_says_so_and_the_guest_notes_no_failure() {
     let (host, guest, listener) = paired([10; 32]);
-    let _merging = host::hold_turn(wire::public_of(&guest.key));
+    let _merging = host::hold_turn(&host.local, wire::public_of(&guest.key));
     let refused = thread::scope(|scope| {
         let served = scope.spawn(|| {
             host.act();
@@ -396,7 +394,7 @@ fn a_busy_host_says_so_and_the_guest_notes_no_failure() {
 #[test]
 fn busy_host_tried_again() {
     let (host, guest, listener) = paired([24; 32]);
-    let merging = host::hold_turn(wire::public_of(&guest.key));
+    let merging = host::hold_turn(&host.local, wire::public_of(&guest.key));
     let synced = thread::scope(|scope| {
         let served = scope.spawn(|| {
             host.act();
@@ -425,7 +423,7 @@ fn a_sync_that_waits_for_its_turn_longer_than_a_handshake_may_take_goes_through(
     const SHAKE: Duration = Duration::from_secs(1);
     const HELD: Duration = Duration::from_secs(2);
     let (host, guest, listener) = paired([14; 32]);
-    let merging = host::hold_turn(wire::public_of(&guest.key));
+    let merging = host::hold_turn(&host.local, wire::public_of(&guest.key));
     let synced = thread::scope(|scope| {
         scope.spawn(move || {
             thread::sleep(HELD);
@@ -449,7 +447,7 @@ fn a_sync_that_waits_for_its_turn_longer_than_a_handshake_may_take_goes_through(
 #[test]
 fn a_guest_the_host_no_longer_pins_hears_so_and_notes_it() {
     let (host, guest, listener) = paired([15; 32]);
-    let merging = host::hold_turn(wire::public_of(&guest.key));
+    let merging = host::hold_turn(&host.local, wire::public_of(&guest.key));
     let host_dir = host.local.app.app_dir.clone();
     let refused = thread::scope(|scope| {
         let served = scope.spawn(|| {
@@ -585,6 +583,7 @@ fn android_block_stops_dial() {
             noted: Box::new(|| {}),
             home,
             networks: Box::new(Vec::new),
+            pairing: super::Pairing::default(),
         };
         guest.act();
         let failed = device::sync_with(&kept_away, "host", Reading::Background).unwrap_err();
@@ -676,6 +675,7 @@ fn a_guest_that_finds_no_host_dials_nothing_and_says_what_to_check() {
             noted: Box::new(|| {}),
             home: Box::new(|| Ok(true)),
             networks: Box::new(move || networks.clone()),
+            pairing: super::Pairing::default(),
         };
         guest.act();
         let failed = device::sync_with(&local, "host", Reading::Background).unwrap_err();
@@ -702,6 +702,7 @@ fn a_guest_that_finds_no_host_dials_nothing_and_says_what_to_check() {
         noted: Box::new(|| {}),
         home: Box::new(|| Ok(true)),
         networks: Box::new(|| vec![look::LOOPBACK]),
+        pairing: super::Pairing::default(),
     };
     guest.act();
     let failed = device::sync_with(&local, "host", Reading::Background).unwrap_err();
@@ -728,11 +729,11 @@ fn serve_locked(
     // Given before, the turn could wait behind other tests' syncs with a
     // host of the same name until the ticket ran out.
     if let (Some(guest), Ok(SocketAddr::V4(to))) = (answered, stream.local_addr()) {
-        host::give_test_ticket(to, guest);
+        host::give_test_ticket(&host.local, to, guest);
     }
     TEST_KEY.set(None);
     secure_storage::lock_quietly(true);
-    let place = host::handshake_place(host::test_sender()).unwrap();
+    let place = host::handshake_place(&host.local, host::test_sender()).unwrap();
     let served = host::serve(stream, &host.local, place);
     secure_storage::lock_quietly(false);
     served
@@ -772,14 +773,14 @@ fn unproven_connection_leaves_pin() {
     .unwrap();
     let before = pins::load(&host.local.app.app_dir).unwrap();
     host.act();
-    host::give_test_ticket(at, &guest.public());
+    host::give_test_ticket(&host.local, at, &guest.public());
     let key = super::find::FindKey::new(&host.public(), &guest.public());
     let gate = key.gate(&look::test_answered(at));
     thread::scope(|scope| {
         let served = scope.spawn(|| {
             host.act();
             let (stream, _) = listener.accept().unwrap();
-            let place = host::handshake_place(host::test_sender()).unwrap();
+            let place = host::handshake_place(&host.local, host::test_sender()).unwrap();
             host::serve(stream, &host.local, place)
         });
         // As a first message sent again, whose sender holds no key to go
@@ -796,7 +797,7 @@ fn unproven_connection_leaves_pin() {
 #[test]
 fn removal_during_queued_sync() {
     let (host, guest, listener) = paired([35; 32]);
-    let merging = host::hold_turn(wire::public_of(&guest.key));
+    let merging = host::hold_turn(&host.local, wire::public_of(&guest.key));
     let host_dir = host.local.app.app_dir.clone();
     let refused = thread::scope(|scope| {
         let served = scope.spawn(|| {
@@ -985,7 +986,7 @@ fn removal_waits_for_merge() {
     // Long enough for the wait to show.
     const HELD: Duration = Duration::from_millis(200);
     let (host, guest, _listener) = paired([36; 32]);
-    let merging = host::hold_turn(wire::public_of(&guest.key));
+    let merging = host::hold_turn(&host.local, wire::public_of(&guest.key));
     let (local, host_dir) = (&host.local, &host.local.app.app_dir);
     thread::scope(|scope| {
         let removing = scope.spawn(|| device::remove(local, "guest", Role::Guest).unwrap());
@@ -1104,7 +1105,7 @@ fn an_answer_lets_in_only_the_guest_it_answered_and_only_once() {
         unreachable!("a loopback address of IPv4");
     };
     host.act();
-    host::give_test_ticket(at, &guest.public());
+    host::give_test_ticket(&host.local, at, &guest.public());
     let key = super::find::FindKey::new(&host.public(), &guest.public());
     let gate = key.gate(&look::test_answered(at));
     let dial = |device: &Device| {
@@ -1115,7 +1116,7 @@ fn an_answer_lets_in_only_the_guest_it_answered_and_only_once() {
     let serve = || {
         host.act();
         let (stream, _) = listener.accept().unwrap();
-        let place = host::handshake_place(host::test_sender()).unwrap();
+        let place = host::handshake_place(&host.local, host::test_sender()).unwrap();
         host::serve(stream, &host.local, place)
     };
     thread::scope(|scope| {

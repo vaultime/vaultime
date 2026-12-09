@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 use std::hash::Hash;
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The devices whose turn it is now.
@@ -15,17 +15,19 @@ pub(super) struct Turns<K> {
     freed: Condvar,
 }
 
-impl<K: Eq + Hash + Clone> Turns<K> {
-    pub(super) const fn new() -> Self {
+impl<K> Default for Turns<K> {
+    fn default() -> Self {
         Self {
             taken: Mutex::new(None),
             freed: Condvar::new(),
         }
     }
+}
 
+impl<K: Eq + Hash + Clone> Turns<K> {
     /// The turn of `key` once the one before it ended, waiting at most
     /// `wait`, none when it did not end in that time.
-    pub(super) fn take(&'static self, key: K, wait: Duration) -> Option<Turn<K>> {
+    pub(super) fn take(self: &Arc<Self>, key: K, wait: Duration) -> Option<Turn<K>> {
         let deadline = Instant::now() + wait;
         let mut taken = self.taken.lock().unwrap_or_else(PoisonError::into_inner);
         while taken.get_or_insert_with(HashSet::new).contains(&key) {
@@ -39,13 +41,16 @@ impl<K: Eq + Hash + Clone> Turns<K> {
                 .0;
         }
         taken.get_or_insert_with(HashSet::new).insert(key.clone());
-        Some(Turn { turns: self, key })
+        Some(Turn {
+            turns: Arc::clone(self),
+            key,
+        })
     }
 }
 
 /// A device's turn, which ends when it drops.
-pub(super) struct Turn<K: Eq + Hash + Clone + 'static> {
-    turns: &'static Turns<K>,
+pub(super) struct Turn<K: Eq + Hash + Clone> {
+    turns: Arc<Turns<K>>,
     key: K,
 }
 
@@ -74,11 +79,11 @@ mod tests {
 
     #[test]
     fn a_turn_waits_for_the_one_before_it_and_gives_up_after_its_wait() {
-        static TURNS: Turns<u8> = Turns::new();
-        let first = TURNS.take(1, Duration::ZERO).expect("nobody holds it");
+        let turns: Arc<Turns<u8>> = Arc::default();
+        let first = turns.take(1, Duration::ZERO).expect("nobody holds it");
         // Another device has its own turn.
-        assert!(TURNS.take(2, Duration::ZERO).is_some());
-        assert!(TURNS.take(1, SOON).is_none());
+        assert!(turns.take(2, Duration::ZERO).is_some());
+        assert!(turns.take(1, SOON).is_none());
 
         let started = Instant::now();
         thread::scope(|scope| {
@@ -86,7 +91,7 @@ mod tests {
                 thread::sleep(SOON);
                 drop(first);
             });
-            assert!(TURNS.take(1, Duration::from_secs(10)).is_some());
+            assert!(turns.take(1, Duration::from_secs(10)).is_some());
         });
         assert!(started.elapsed() >= SOON);
     }

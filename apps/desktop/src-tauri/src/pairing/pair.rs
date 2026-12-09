@@ -191,148 +191,184 @@ struct Open {
     answer: Option<bool>,
 }
 
-static OPEN: Mutex<Option<Open>> = Mutex::new(None);
-static NEXT_CODE: AtomicU64 = AtomicU64::new(1);
-static ANSWERED: Condvar = Condvar::new();
-
-fn open_code() -> MutexGuard<'static, Option<Open>> {
-    OPEN.lock().unwrap_or_else(PoisonError::into_inner)
+/// The code a host has open, one at a time, and how it is going.
+#[derive(Default)]
+pub struct Codes {
+    open: Mutex<Option<Open>>,
+    /// The codes opened so far, so each gets a number of its own.
+    opened: AtomicU64,
+    /// Wakes a wait for the player when the code changes.
+    answered: Condvar,
 }
 
-/// Opens a new code in place of any other, for `addresses` of this host
-/// with its key `host`.
-pub fn open(addresses: Vec<SocketAddr>, host: Key, me: Introduction) -> Result<Shown> {
-    let mut secret = [0; 32];
-    getrandom::fill(&mut secret)
-        .map_err(|error| VaultimeError::Invalid(format!("no randomness for a code: {error}")))?;
-    let lasts = Duration::from_secs(PAIRING_CODE_SECS);
-    let me = Introduction {
-        addresses: addresses
-            .iter()
-            .map(|address| address.ip().to_string())
-            .collect(),
-        ..me
-    };
-    let shown = Shown {
-        scan: ScanCode {
-            addresses,
-            host,
-            secret,
-        },
-        typed: TypedCode::new()?,
-        expires_at: Utc::now() + lasts,
-    };
-    *open_code() = Some(Open {
-        code: NEXT_CODE.fetch_add(1, Ordering::Relaxed),
-        shown: shown.clone(),
-        me,
-        deadline: Instant::now() + lasts,
-        failed: Vec::new(),
-        status: Status::Open,
-        answer: None,
-    });
-    ANSWERED.notify_all();
-    Ok(shown)
-}
+impl Codes {
+    fn open_code(&self) -> MutexGuard<'_, Option<Open>> {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
-/// How the open code is going, none when no code is open.
-pub fn status() -> Option<Status> {
-    let mut guard = open_code();
-    let open = guard.as_mut()?;
-    if open.status == Status::Open && Instant::now() > open.deadline {
-        open.status = Status::Ended {
-            reason: End::Expired,
+    /// Opens a new code in place of any other, for `addresses` of this host
+    /// with its key `host`.
+    pub fn open(&self, addresses: Vec<SocketAddr>, host: Key, me: Introduction) -> Result<Shown> {
+        let mut secret = [0; 32];
+        getrandom::fill(&mut secret).map_err(|error| {
+            VaultimeError::Invalid(format!("no randomness for a code: {error}"))
+        })?;
+        let lasts = Duration::from_secs(PAIRING_CODE_SECS);
+        let me = Introduction {
+            addresses: addresses
+                .iter()
+                .map(|address| address.ip().to_string())
+                .collect(),
+            ..me
         };
-    }
-    Some(open.status.clone())
-}
-
-/// The player's answer to the device that asks.
-pub fn answer(allow: bool) -> Result<()> {
-    let mut guard = open_code();
-    let open = guard
-        .as_mut()
-        .filter(|open| matches!(open.status, Status::Asking { .. }))
-        .ok_or_else(|| VaultimeError::Invalid("No device waits to pair.".into()))?;
-    // The first answer stands, so a no after a yes changes nothing.
-    if open.answer.is_some() {
-        return Err(VaultimeError::Invalid(
-            "You answered this device already.".into(),
-        ));
-    }
-    open.answer = Some(allow);
-    ANSWERED.notify_all();
-    Ok(())
-}
-
-/// Ends the open code as one no device can reach, while no device is let
-/// in on it.
-pub fn unreachable() {
-    let mut guard = open_code();
-    if let Some(open) = guard.as_mut().filter(|open| open.status == Status::Open) {
-        open.status = Status::Ended {
-            reason: End::Unreachable,
+        let shown = Shown {
+            scan: ScanCode {
+                addresses,
+                host,
+                secret,
+            },
+            typed: TypedCode::new()?,
+            expires_at: Utc::now() + lasts,
         };
-        drop(guard);
-        ANSWERED.notify_all();
+        *self.open_code() = Some(Open {
+            code: self.opened.fetch_add(1, Ordering::Relaxed) + 1,
+            shown: shown.clone(),
+            me,
+            deadline: Instant::now() + lasts,
+            failed: Vec::new(),
+            status: Status::Open,
+            answer: None,
+        });
+        self.answered.notify_all();
+        Ok(shown)
     }
-}
 
-/// Ends the open code.
-pub fn close() {
-    *open_code() = None;
-    ANSWERED.notify_all();
-}
+    /// How the open code is going, none when no code is open.
+    pub fn status(&self) -> Option<Status> {
+        let mut guard = self.open_code();
+        let open = guard.as_mut()?;
+        if open.status == Status::Open && Instant::now() > open.deadline {
+            open.status = Status::Ended {
+                reason: End::Expired,
+            };
+        }
+        Some(open.status.clone())
+    }
 
-/// Whether a code is open that takes `pattern` from `sender`: which code it
-/// is and its secret. An address that tried a wrong code too often gets
-/// none, while the code works for every other.
-pub fn secret_for(pattern: Pattern, sender: IpAddr) -> Option<(u64, Key)> {
-    let guard = open_code();
-    let open = guard.as_ref()?;
-    if open.status != Status::Open || Instant::now() > open.deadline {
-        return None;
+    /// The player's answer to the device that asks.
+    pub fn answer(&self, allow: bool) -> Result<()> {
+        let mut guard = self.open_code();
+        let open = guard
+            .as_mut()
+            .filter(|open| matches!(open.status, Status::Asking { .. }))
+            .ok_or_else(|| VaultimeError::Invalid("No device waits to pair.".into()))?;
+        // The first answer stands, so a no after a yes changes nothing.
+        if open.answer.is_some() {
+            return Err(VaultimeError::Invalid(
+                "You answered this device already.".into(),
+            ));
+        }
+        open.answer = Some(allow);
+        self.answered.notify_all();
+        Ok(())
     }
-    if open
-        .failed
-        .iter()
-        .any(|(failed, tries)| *failed == sender && *tries >= PAIRING_CODE_TRIES)
-    {
-        return None;
-    }
-    let secret = match pattern {
-        Pattern::Scanned => open.shown.scan.secret,
-        Pattern::Typed => open.shown.typed.psk(),
-        Pattern::Sync => return None,
-    };
-    Some((open.code, secret))
-}
 
-/// Counts a handshake or first frame from `sender` that failed, which
-/// shuts that address out of the code after a few. The code stays open for
-/// every other, so no device ends it with a wrong code or junk. Only what
-/// the checks refuse counts, as a wrong code is refused, like a key of low
-/// order or a handshake with data in it. A device that merely hangs up
-/// guessed nothing.
-pub fn failed_try(sender: IpAddr, error: &VaultimeError) {
-    if !matches!(error, VaultimeError::Invalid(_)) {
-        return;
-    }
-    if let Some(open) = open_code()
-        .as_mut()
-        .filter(|open| open.status == Status::Open)
-    {
-        match open.failed.iter_mut().find(|(failed, _)| *failed == sender) {
-            Some((_, tries)) => *tries += 1,
-            None => open.failed.push((sender, 1)),
+    /// Ends the open code as one no device can reach, while no device is let
+    /// in on it.
+    pub fn unreachable(&self) {
+        let mut guard = self.open_code();
+        if let Some(open) = guard.as_mut().filter(|open| open.status == Status::Open) {
+            open.status = Status::Ended {
+                reason: End::Unreachable,
+            };
+            drop(guard);
+            self.answered.notify_all();
         }
     }
-}
 
-/// Sets the status of the code `code`, while it is the one open.
-fn set_status(code: u64, status: Status) {
-    if let Some(open) = open_code().as_mut().filter(|open| open.code == code) {
-        open.status = status;
+    /// Ends the open code.
+    pub fn close(&self) {
+        *self.open_code() = None;
+        self.answered.notify_all();
+    }
+
+    /// Whether a code is open that takes `pattern` from `sender`: which code it
+    /// is and its secret. An address that tried a wrong code too often gets
+    /// none, while the code works for every other.
+    pub fn secret_for(&self, pattern: Pattern, sender: IpAddr) -> Option<(u64, Key)> {
+        let guard = self.open_code();
+        let open = guard.as_ref()?;
+        if open.status != Status::Open || Instant::now() > open.deadline {
+            return None;
+        }
+        if open
+            .failed
+            .iter()
+            .any(|(failed, tries)| *failed == sender && *tries >= PAIRING_CODE_TRIES)
+        {
+            return None;
+        }
+        let secret = match pattern {
+            Pattern::Scanned => open.shown.scan.secret,
+            Pattern::Typed => open.shown.typed.psk(),
+            Pattern::Sync => return None,
+        };
+        Some((open.code, secret))
+    }
+
+    /// Counts a handshake or first frame from `sender` that failed, which
+    /// shuts that address out of the code after a few. The code stays open for
+    /// every other, so no device ends it with a wrong code or junk. Only what
+    /// the checks refuse counts, as a wrong code is refused, like a key of low
+    /// order or a handshake with data in it. A device that merely hangs up
+    /// guessed nothing.
+    pub fn failed_try(&self, sender: IpAddr, error: &VaultimeError) {
+        if !matches!(error, VaultimeError::Invalid(_)) {
+            return;
+        }
+        if let Some(open) = self
+            .open_code()
+            .as_mut()
+            .filter(|open| open.status == Status::Open)
+        {
+            match open.failed.iter_mut().find(|(failed, _)| *failed == sender) {
+                Some((_, tries)) => *tries += 1,
+                None => open.failed.push((sender, 1)),
+            }
+        }
+    }
+
+    /// Sets the status of the code `code`, while it is the one open.
+    fn set_status(&self, code: u64, status: Status) {
+        if let Some(open) = self.open_code().as_mut().filter(|open| open.code == code) {
+            open.status = status;
+        }
+    }
+
+    /// Waits until the player answers the device that asks for the code
+    /// `code`, or that code ends.
+    fn wait_for_the_player(&self, code: u64) -> bool {
+        let until = Instant::now() + Duration::from_secs(PAIRING_APPROVE_SECS);
+        let mut guard = self.open_code();
+        loop {
+            match guard.as_ref() {
+                Some(open) if open.code == code && matches!(open.status, Status::Asking { .. }) => {
+                    if let Some(allow) = open.answer {
+                        return allow;
+                    }
+                }
+                _ => return false,
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            guard = self
+                .answered
+                .wait_timeout(guard, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
     }
 }
 
@@ -354,6 +390,7 @@ fn json(value: &impl Serialize) -> Vec<u8> {
 /// code `code`: asks the player, then pins it. `proven` runs once the
 /// guest's first frame came in sealed with the code.
 pub fn serve<S: Read + Write>(
+    codes: &Codes,
     mut channel: Channel<S>,
     sender: IpAddr,
     app_dir: &Path,
@@ -370,13 +407,14 @@ pub fn serve<S: Read + Write>(
         }
         Err(error) => {
             // Only a frame sealed with the code proves it was known.
-            failed_try(sender, &error);
+            codes.failed_try(sender, &error);
             return Err(error);
         }
     };
     proven()?;
     let ended = || VaultimeError::Invalid("The code ended meanwhile.".into());
-    let me = open_code()
+    let me = codes
+        .open_code()
         .as_ref()
         .filter(|open| open.code == code && open.status == Status::Open)
         .map(|open| open.me.clone())
@@ -384,7 +422,7 @@ pub fn serve<S: Read + Write>(
     // Without the code's lock, as the ledger may wait for the database.
     let stands = claim(&me, &guest, Side::Guest, &channel, app_dir, ledger)?;
     {
-        let mut guard = open_code();
+        let mut guard = codes.open_code();
         let open = guard
             .as_mut()
             .filter(|open| open.code == code && open.status == Status::Open)
@@ -403,8 +441,8 @@ pub fn serve<S: Read + Write>(
         };
         open.answer = None;
     }
-    if !wait_for_the_player(code) {
-        set_status(
+    if !codes.wait_for_the_player(code) {
+        codes.set_status(
             code,
             Status::Ended {
                 reason: End::TurnedAway,
@@ -412,7 +450,7 @@ pub fn serve<S: Read + Write>(
         );
         return channel.send(TURNED_AWAY, b"turned away");
     }
-    set_status(
+    codes.set_status(
         code,
         Status::Welcoming {
             name: guest.name.clone(),
@@ -420,8 +458,8 @@ pub fn serve<S: Read + Write>(
     );
     // From the player's yes on, every way out ends the code, so the page
     // never waits on a device that is gone.
-    let welcomed = welcome(&mut channel, &me, &guest, code, app_dir, ledger);
-    set_status(
+    let welcomed = welcome(codes, &mut channel, &me, &guest, code, app_dir, ledger);
+    codes.set_status(
         code,
         match &welcomed {
             Ok(true) => Status::Paired {
@@ -444,6 +482,7 @@ pub fn serve<S: Read + Write>(
 /// fails it before either pins, and a guest that never confirms takes the
 /// pin away again.
 fn welcome<S: Read + Write>(
+    codes: &Codes,
     channel: &mut Channel<S>,
     me: &Introduction,
     guest: &Introduction,
@@ -469,7 +508,11 @@ fn welcome<S: Read + Write>(
     }
     // A code the player closed meanwhile turns the device away, the last
     // moment before either side keeps anything.
-    if open_code().as_ref().is_none_or(|open| open.code != code) {
+    if codes
+        .open_code()
+        .as_ref()
+        .is_none_or(|open| open.code != code)
+    {
         let _ = channel.send(TURNED_AWAY, b"turned away");
         return Err(VaultimeError::Invalid(
             "You closed the code before the device paired.".into(),
@@ -517,31 +560,6 @@ fn welcome<S: Read + Write>(
         return Err(error);
     }
     Ok(true)
-}
-
-/// Waits until the player answers the device that asks for the code
-/// `code`, or that code ends.
-fn wait_for_the_player(code: u64) -> bool {
-    let until = Instant::now() + Duration::from_secs(PAIRING_APPROVE_SECS);
-    let mut guard = open_code();
-    loop {
-        match guard.as_ref() {
-            Some(open) if open.code == code && matches!(open.status, Status::Asking { .. }) => {
-                if let Some(allow) = open.answer {
-                    return allow;
-                }
-            }
-            _ => return false,
-        }
-        let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return false;
-        }
-        guard = ANSWERED
-            .wait_timeout(guard, left)
-            .unwrap_or_else(PoisonError::into_inner)
-            .0;
-    }
 }
 
 fn pin_of(role: Role, other: &Introduction, key: &Key) -> Pin {

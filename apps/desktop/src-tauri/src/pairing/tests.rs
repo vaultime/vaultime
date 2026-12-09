@@ -4,12 +4,12 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::code::{ScanCode, TypedCode};
-use super::pair::{self, End, Introduction, Ledger, Status};
+use super::pair::{self, Codes, End, Introduction, Ledger, Status};
 use super::pins::{self, Role};
 use super::wire::{self, Key, Pattern};
 use crate::error::Result;
@@ -25,13 +25,6 @@ thread_local! {
     pub(super) static TEST_KEY: std::cell::Cell<Option<Key>> = const { std::cell::Cell::new(None) };
 }
 
-/// The open code is one for the whole app, so its tests take turns.
-static TURN: Mutex<()> = Mutex::new(());
-
-pub(super) fn turn() -> MutexGuard<'static, ()> {
-    TURN.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// A ledger that knows the devices it was told about.
 #[derive(Default)]
 struct FakeLedger {
@@ -45,18 +38,22 @@ struct FakeLedger {
     /// knows from its second read on.
     learns: Option<(String, HashSet<String>)>,
     reads: std::sync::atomic::AtomicUsize,
+    /// The code of the host that reads it, which a read leaves unlocked.
+    codes: Option<Arc<Codes>>,
 }
 
 impl Ledger for FakeLedger {
     fn known(&self, device_id: &str) -> Result<Option<HashSet<String>>> {
         // The ledger may wait for the database, which must hold up neither
         // the page nor the listener asking how the code goes.
-        let (sent, asked) = mpsc::channel();
-        thread::spawn(move || sent.send(pair::status()));
-        assert!(
-            asked.recv_timeout(SOON).is_ok(),
-            "the code stayed locked while the ledger was read"
-        );
+        if let Some(codes) = self.codes.clone() {
+            let (sent, asked) = mpsc::channel();
+            thread::spawn(move || sent.send(codes.status()));
+            assert!(
+                asked.recv_timeout(SOON).is_ok(),
+                "the code stayed locked while the ledger was read"
+            );
+        }
         let read = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Some((id, keys)) = &self.learns
             && read > 0
@@ -115,28 +112,38 @@ fn folder(name: &str) -> Scratch {
     folder
 }
 
-/// A host that answers one dial and serves a pairing with `ledger`.
+/// A host with the code of `codes` that answers one dial and serves a
+/// pairing with `ledger`.
 fn host(
+    codes: &Arc<Codes>,
     app_dir: &Scratch,
-    ledger: FakeLedger,
+    mut ledger: FakeLedger,
 ) -> (SocketAddr, thread::JoinHandle<(Result<()>, FakeLedger)>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let app_dir = app_dir.to_path_buf();
+    ledger.codes = Some(Arc::clone(codes));
+    let codes = Arc::clone(codes);
     let handle = thread::spawn(move || {
         let (mut stream, peer) = listener.accept().unwrap();
         stream.set_read_timeout(Some(SOON)).unwrap();
         let opening = wire::read_opening(&mut stream).unwrap();
         let sender = peer.ip();
-        let code = pair::secret_for(opening.pattern, sender);
+        let code = codes.secret_for(opening.pattern, sender);
         let secret = code.map(|(_, secret)| secret);
         let answered = wire::answer(stream, &opening, &HOST_KEY, secret.as_ref(), |_| true);
         let served = match answered {
-            Ok(channel) => pair::serve(channel, sender, &app_dir, &ledger, code.unwrap().0, || {
-                Ok(())
-            }),
+            Ok(channel) => pair::serve(
+                &codes,
+                channel,
+                sender,
+                &app_dir,
+                &ledger,
+                code.unwrap().0,
+                || Ok(()),
+            ),
             Err(error) => {
-                pair::failed_try(sender, &error);
+                codes.failed_try(sender, &error);
                 Err(error)
             }
         };
@@ -178,14 +185,15 @@ fn guest_accepting(
     )
 }
 
-/// Answers the first device that asks with `allow`.
-fn player(allow: bool) -> thread::JoinHandle<Option<Status>> {
+/// Answers the first device that asks for the code of `codes` with `allow`.
+fn player(codes: &Arc<Codes>, allow: bool) -> thread::JoinHandle<Option<Status>> {
+    let codes = Arc::clone(codes);
     thread::spawn(move || {
         let until = Instant::now() + SOON;
         while Instant::now() < until {
-            if let Some(Status::Asking { .. }) = pair::status() {
-                let asked = pair::status();
-                pair::answer(allow).unwrap();
+            if let Some(Status::Asking { .. }) = codes.status() {
+                let asked = codes.status();
+                codes.answer(allow).unwrap();
                 return asked;
             }
             thread::sleep(Duration::from_millis(5));
@@ -196,20 +204,21 @@ fn player(allow: bool) -> thread::JoinHandle<Option<Status>> {
 
 #[test]
 fn a_phone_pairs_by_the_scanned_code_once_the_player_allows_it() {
-    let _turn = turn();
+    let codes = Arc::new(Codes::default());
     let (host_dir, guest_dir) = (folder("pair-host"), folder("pair-guest"));
-    let (address, served) = host(&host_dir, FakeLedger::default());
-    let shown = pair::open(
-        vec![address],
-        wire::public_of(&HOST_KEY),
-        introduction("pc", "pc-key"),
-    )
-    .unwrap();
+    let (address, served) = host(&codes, &host_dir, FakeLedger::default());
+    let shown = codes
+        .open(
+            vec![address],
+            wire::public_of(&HOST_KEY),
+            introduction("pc", "pc-key"),
+        )
+        .unwrap();
     // A code that names a loopback address does not read, as codes send
     // devices only to addresses at home.
     assert!(ScanCode::parse(&shown.scan.text()).is_none());
     let code = shown.scan;
-    let player = player(true);
+    let player = player(&codes, true);
     let guest_ledger = FakeLedger::default();
     let pin = guest(
         address,
@@ -233,7 +242,7 @@ fn a_phone_pairs_by_the_scanned_code_once_the_player_allows_it() {
     let (served, host_ledger) = served.join().unwrap();
     served.unwrap();
     assert_eq!(
-        pair::status(),
+        codes.status(),
         Some(Status::Paired {
             name: "phone name".into()
         })
@@ -255,26 +264,30 @@ fn a_phone_pairs_by_the_scanned_code_once_the_player_allows_it() {
         [("pc".to_owned(), HashSet::from(["pc-key".to_owned()]))]
     );
     // The code pairs once.
-    assert_eq!(pair::secret_for(Pattern::Scanned, address.ip()), None);
-    pair::close();
+    assert_eq!(codes.secret_for(Pattern::Scanned, address.ip()), None);
 }
 
 /// Pairs a guest the player lets in with a host whose `ledger` fails to
 /// trust it, and checks that neither side pinned the other.
-fn pair_failing_on(name: &str, ledger: FakeLedger) -> (Result<()>, Result<pins::Pin>) {
+fn pair_failing_on(
+    codes: &Arc<Codes>,
+    name: &str,
+    ledger: FakeLedger,
+) -> (Result<()>, Result<pins::Pin>) {
     let (host_dir, guest_dir) = (
         folder(&format!("{name}-host")),
         folder(&format!("{name}-guest")),
     );
-    let (address, served) = host(&host_dir, ledger);
-    let shown = pair::open(
-        vec![address],
-        wire::public_of(&HOST_KEY),
-        introduction("pc", "pc-key"),
-    )
-    .unwrap();
+    let (address, served) = host(codes, &host_dir, ledger);
+    let shown = codes
+        .open(
+            vec![address],
+            wire::public_of(&HOST_KEY),
+            introduction("pc", "pc-key"),
+        )
+        .unwrap();
     let code = shown.scan;
-    let player = player(true);
+    let player = player(codes, true);
     let guest_ledger = FakeLedger::default();
     let joined = guest(
         address,
@@ -294,42 +307,40 @@ fn pair_failing_on(name: &str, ledger: FakeLedger) -> (Result<()>, Result<pins::
 
 #[test]
 fn a_ledger_that_stays_busy_fails_the_pairing_before_either_pins() {
-    let _turn = turn();
+    let codes = Arc::new(Codes::default());
     let busy = FakeLedger {
         busy: true,
         ..FakeLedger::default()
     };
-    let (served, joined) = pair_failing_on("busy", busy);
+    let (served, joined) = pair_failing_on(&codes, "busy", busy);
 
     assert!(matches!(served, Err(crate::error::VaultimeError::Busy(_))));
-    assert_eq!(pair::status(), Some(Status::Ended { reason: End::Busy }));
+    assert_eq!(codes.status(), Some(Status::Ended { reason: End::Busy }));
     let Err(error) = joined else {
         panic!("the guest pairs not");
     };
     assert!(error.user_message().contains("busy"), "{error}");
-    pair::close();
 }
 
 #[test]
 fn a_ledger_that_fails_ends_the_pairing_without_calling_it_busy() {
-    let _turn = turn();
+    let codes = Arc::new(Codes::default());
     let broken = FakeLedger {
         broken: true,
         ..FakeLedger::default()
     };
-    let (served, joined) = pair_failing_on("broken", broken);
+    let (served, joined) = pair_failing_on(&codes, "broken", broken);
 
     assert!(matches!(
         served,
         Err(crate::error::VaultimeError::Database(_))
     ));
-    assert_eq!(pair::status(), Some(Status::Ended { reason: End::Lost }));
+    assert_eq!(codes.status(), Some(Status::Ended { reason: End::Lost }));
     let Err(error) = joined else {
         panic!("the guest pairs not");
     };
     assert!(matches!(error, crate::error::VaultimeError::Invalid(_)));
     assert!(!error.user_message().contains("busy"), "{error}");
-    pair::close();
 }
 
 #[test]
@@ -348,17 +359,18 @@ fn the_ledger_lets_a_pairing_wait_only_until_it_runs_out() {
 
 #[test]
 fn a_pc_pairs_by_the_typed_code_and_learns_the_hosts_key() {
-    let _turn = turn();
+    let codes = Arc::new(Codes::default());
     let (host_dir, guest_dir) = (folder("typed-host"), folder("typed-guest"));
-    let (address, served) = host(&host_dir, FakeLedger::default());
-    let shown = pair::open(
-        vec![address],
-        wire::public_of(&HOST_KEY),
-        introduction("pc", "pc-key"),
-    )
-    .unwrap();
+    let (address, served) = host(&codes, &host_dir, FakeLedger::default());
+    let shown = codes
+        .open(
+            vec![address],
+            wire::public_of(&HOST_KEY),
+            introduction("pc", "pc-key"),
+        )
+        .unwrap();
     let typed = TypedCode::parse(&shown.typed.shown()).unwrap();
-    let player = player(true);
+    let player = player(&codes, true);
     let pin = guest(
         address,
         Pattern::Typed,
@@ -371,21 +383,21 @@ fn a_pc_pairs_by_the_typed_code_and_learns_the_hosts_key() {
     player.join().unwrap();
     served.join().unwrap().0.unwrap();
     assert_eq!(pin.key(), Some(wire::public_of(&HOST_KEY)));
-    pair::close();
 }
 
 #[test]
 fn a_device_the_player_turns_away_pins_nothing_on_either_side() {
-    let _turn = turn();
+    let codes = Arc::new(Codes::default());
     let (host_dir, guest_dir) = (folder("away-host"), folder("away-guest"));
-    let (address, served) = host(&host_dir, FakeLedger::default());
-    let shown = pair::open(
-        vec![address],
-        wire::public_of(&HOST_KEY),
-        introduction("pc", "pc-key"),
-    )
-    .unwrap();
-    let player = player(false);
+    let (address, served) = host(&codes, &host_dir, FakeLedger::default());
+    let shown = codes
+        .open(
+            vec![address],
+            wire::public_of(&HOST_KEY),
+            introduction("pc", "pc-key"),
+        )
+        .unwrap();
+    let player = player(&codes, false);
     let asked = guest(
         address,
         Pattern::Scanned,
@@ -403,14 +415,13 @@ fn a_device_the_player_turns_away_pins_nothing_on_either_side() {
     player.join().unwrap();
     served.join().unwrap().0.unwrap();
     assert_eq!(
-        pair::status(),
+        codes.status(),
         Some(Status::Ended {
             reason: End::TurnedAway
         })
     );
     assert_eq!(pins::load(&host_dir).unwrap(), pins::Pins::default());
     assert_eq!(pins::load(&guest_dir).unwrap(), pins::Pins::default());
-    pair::close();
 }
 
 /// What a pairing of the guest "phone" came to.
@@ -426,7 +437,13 @@ struct Claimed {
 /// Pairs the guest "phone" with a host whose ledger trusts `known` for it,
 /// where `pinned` already pinned another device as "phone", while the guest
 /// trusts `known_host` for the host. The player lets it in when asked.
-fn pair_claiming(name: &str, known: &[&str], pinned: bool, known_host: &[&str]) -> Claimed {
+fn pair_claiming(
+    codes: &Arc<Codes>,
+    name: &str,
+    known: &[&str],
+    pinned: bool,
+    known_host: &[&str],
+) -> Claimed {
     let keys = |keys: &[&str]| Some(keys.iter().map(|key| (*key).to_owned()).collect());
     let (host_dir, guest_dir) = (
         folder(&format!("{name}-host")),
@@ -456,26 +473,30 @@ fn pair_claiming(name: &str, known: &[&str], pinned: bool, known_host: &[&str]) 
         known: HashMap::from([("phone".to_owned(), keys(known))]),
         ..FakeLedger::default()
     };
-    let (address, served) = host(&host_dir, host_ledger);
-    let shown = pair::open(
-        vec![address],
-        wire::public_of(&HOST_KEY),
-        introduction("pc", "pc-key"),
-    )
-    .unwrap();
-    let watching = thread::spawn(|| {
-        let until = Instant::now() + SOON;
-        while Instant::now() < until {
-            match pair::status() {
-                Some(asked @ Status::Asking { .. }) => {
-                    pair::answer(true).unwrap();
-                    return Some(asked);
+    let (address, served) = host(codes, &host_dir, host_ledger);
+    let shown = codes
+        .open(
+            vec![address],
+            wire::public_of(&HOST_KEY),
+            introduction("pc", "pc-key"),
+        )
+        .unwrap();
+    let watching = thread::spawn({
+        let codes = Arc::clone(codes);
+        move || {
+            let until = Instant::now() + SOON;
+            while Instant::now() < until {
+                match codes.status() {
+                    Some(asked @ Status::Asking { .. }) => {
+                        codes.answer(true).unwrap();
+                        return Some(asked);
+                    }
+                    Some(Status::Ended { .. }) => return None,
+                    _ => thread::sleep(Duration::from_millis(5)),
                 }
-                Some(Status::Ended { .. }) => return None,
-                _ => thread::sleep(Duration::from_millis(5)),
             }
+            None
         }
-        None
     });
     let guest_ledger = FakeLedger {
         known: HashMap::from([("pc".to_owned(), keys(known_host))]),
@@ -501,9 +522,9 @@ fn pair_claiming(name: &str, known: &[&str], pinned: bool, known_host: &[&str]) 
 
 #[test]
 fn unproven_id_only_claims() {
-    let _turn = turn();
+    let codes = Arc::new(Codes::default());
     // It knows the public keys the phone uses, which every backup names.
-    let claimed = pair_claiming("unproven", &["older-key"], false, &["older-pc-key"]);
+    let claimed = pair_claiming(&codes, "unproven", &["older-key"], false, &["older-pc-key"]);
     assert_eq!(
         claimed.asked,
         Some(Status::Asking {
@@ -517,30 +538,29 @@ fn unproven_id_only_claims() {
     // Each side pinned the other, while the keys wait for the player.
     assert!(claimed.host.trusted.lock().unwrap().is_empty());
     assert!(claimed.guest.trusted.lock().unwrap().is_empty());
-    pair::close();
+    codes.close();
 
     // It never takes the place of the phone paired here.
-    let claimed = pair_claiming("unproven-pinned", &["older-key"], true, &[]);
+    let claimed = pair_claiming(&codes, "unproven-pinned", &["older-key"], true, &[]);
     assert_eq!(claimed.asked, None);
     claimed.served.unwrap();
     assert!(claimed.joined.is_err());
     assert_eq!(
-        pair::status(),
+        codes.status(),
         Some(Status::Ended {
             reason: End::KnownDevice
         })
     );
-    pair::close();
 }
 
 #[test]
 fn trusted_signature_proves_id() {
-    let _turn = turn();
+    let codes = Arc::new(Codes::default());
     let phone = crate::integrity::ledger::test_pc("phone");
     crate::integrity::ledger::act_as(Some(&phone));
     let key = crate::hex::encode(phone.0.verifying_key().as_bytes());
     // Also in place of the pin of a phone it was before a new install.
-    let claimed = pair_claiming("proven", &[&key], true, &[]);
+    let claimed = pair_claiming(&codes, "proven", &[&key], true, &[]);
     crate::integrity::ledger::act_as(None);
     assert!(matches!(
         claimed.asked,
@@ -555,25 +575,25 @@ fn trusted_signature_proves_id() {
         *claimed.host.trusted.lock().unwrap(),
         [("phone".to_owned(), HashSet::from(["phone-key".to_owned()]))]
     );
-    pair::close();
 }
 
 #[test]
 fn claim_weighed_again_before_trust() {
-    let _turn = turn();
+    let codes = Arc::new(Codes::default());
     let (host_dir, guest_dir) = (folder("reweigh-host"), folder("reweigh-guest"));
     let ledger = FakeLedger {
         learns: Some(("phone".to_owned(), HashSet::from(["older-key".to_owned()]))),
         ..FakeLedger::default()
     };
-    let (address, served) = host(&host_dir, ledger);
-    let shown = pair::open(
-        vec![address],
-        wire::public_of(&HOST_KEY),
-        introduction("pc", "pc-key"),
-    )
-    .unwrap();
-    let player = player(true);
+    let (address, served) = host(&codes, &host_dir, ledger);
+    let shown = codes
+        .open(
+            vec![address],
+            wire::public_of(&HOST_KEY),
+            introduction("pc", "pc-key"),
+        )
+        .unwrap();
+    let player = player(&codes, true);
     guest(
         address,
         Pattern::Scanned,
@@ -598,26 +618,26 @@ fn claim_weighed_again_before_trust() {
     assert!(host_ledger.trusted.lock().unwrap().is_empty());
     let pins = pins::load(&host_dir).unwrap();
     assert!(pins.guest_with(&wire::public_of(&GUEST_KEY)).is_some());
-    pair::close();
 }
 
 #[test]
 fn a_device_seen_without_keys_may_pair_and_this_one_never_with_itself() {
-    let _turn = turn();
+    let codes = Arc::new(Codes::default());
     let (host_dir, guest_dir) = (folder("seen-host"), folder("seen-guest"));
     // The phone's play came in through another PC, without its keys.
     let ledger = FakeLedger {
         known: HashMap::from([("phone".to_owned(), None)]),
         ..FakeLedger::default()
     };
-    let (address, served) = host(&host_dir, ledger);
-    let shown = pair::open(
-        vec![address],
-        wire::public_of(&HOST_KEY),
-        introduction("pc", "pc-key"),
-    )
-    .unwrap();
-    let player = player(true);
+    let (address, served) = host(&codes, &host_dir, ledger);
+    let shown = codes
+        .open(
+            vec![address],
+            wire::public_of(&HOST_KEY),
+            introduction("pc", "pc-key"),
+        )
+        .unwrap();
+    let player = player(&codes, true);
     guest(
         address,
         Pattern::Scanned,
@@ -630,13 +650,14 @@ fn a_device_seen_without_keys_may_pair_and_this_one_never_with_itself() {
     player.join().unwrap();
     served.join().unwrap().0.unwrap();
 
-    let (address, served) = host(&host_dir, FakeLedger::default());
-    let shown = pair::open(
-        vec![address],
-        wire::public_of(&HOST_KEY),
-        introduction("phone", "pc-key"),
-    )
-    .unwrap();
+    let (address, served) = host(&codes, &host_dir, FakeLedger::default());
+    let shown = codes
+        .open(
+            vec![address],
+            wire::public_of(&HOST_KEY),
+            introduction("phone", "pc-key"),
+        )
+        .unwrap();
     assert!(
         guest(
             address,
@@ -650,27 +671,27 @@ fn a_device_seen_without_keys_may_pair_and_this_one_never_with_itself() {
     );
     served.join().unwrap().0.unwrap();
     assert_eq!(
-        pair::status(),
+        codes.status(),
         Some(Status::Ended {
             reason: End::KnownDevice
         })
     );
-    pair::close();
 }
 
 #[test]
 fn wrong_codes_shut_sender_out() {
-    let _turn = turn();
+    let codes = Arc::new(Codes::default());
     let (host_dir, guest_dir) = (folder("tries-host"), folder("tries-guest"));
-    let shown = pair::open(
-        vec!["127.0.0.1:1".parse().unwrap()],
-        wire::public_of(&HOST_KEY),
-        introduction("pc", "pc-key"),
-    )
-    .unwrap();
+    let shown = codes
+        .open(
+            vec!["127.0.0.1:1".parse().unwrap()],
+            wire::public_of(&HOST_KEY),
+            introduction("pc", "pc-key"),
+        )
+        .unwrap();
     let loopback = std::net::Ipv4Addr::LOCALHOST.into();
     for _ in 0..crate::constants::PAIRING_CODE_TRIES {
-        let (address, served) = host(&host_dir, FakeLedger::default());
+        let (address, served) = host(&codes, &host_dir, FakeLedger::default());
         // A wrong code, or junk, which the host cannot tell apart.
         assert!(
             guest(
@@ -685,10 +706,10 @@ fn wrong_codes_shut_sender_out() {
         );
         assert!(served.join().unwrap().0.is_err());
     }
-    assert_eq!(pair::status(), Some(Status::Open));
-    assert_eq!(pair::secret_for(Pattern::Typed, loopback), None);
+    assert_eq!(codes.status(), Some(Status::Open));
+    assert_eq!(codes.secret_for(Pattern::Typed, loopback), None);
     // Even with the right code, that address tries no more.
-    let (address, served) = host(&host_dir, FakeLedger::default());
+    let (address, served) = host(&codes, &host_dir, FakeLedger::default());
     let typed = TypedCode::parse(&shown.typed.shown()).unwrap();
     assert!(
         guest(
@@ -705,11 +726,13 @@ fn wrong_codes_shut_sender_out() {
     // Every other device still pairs with it.
     let other = std::net::Ipv4Addr::new(192, 168, 1, 31).into();
     assert_eq!(
-        pair::secret_for(Pattern::Typed, other).map(|(_, secret)| secret),
+        codes
+            .secret_for(Pattern::Typed, other)
+            .map(|(_, secret)| secret),
         Some(typed.psk())
     );
-    pair::close();
-    assert_eq!(pair::status(), None);
+    codes.close();
+    assert_eq!(codes.status(), None);
 }
 
 #[test]
@@ -882,29 +905,34 @@ fn a_device_pairs_only_from_a_network_at_home_it_can_look_in_again() {
 /// guest in `guest_dir` dial it, the player answering yes, with `accept`
 /// run before the guest accepts. Hands back how each side ended.
 fn pair_deciding(
+    codes: &Arc<Codes>,
     host_dir: &Scratch,
     guest_dir: &std::path::Path,
     accept: impl FnOnce() -> Result<()>,
 ) -> (Result<()>, Result<pins::Pin>) {
-    let (address, served) = host(host_dir, FakeLedger::default());
-    let shown = pair::open(
-        vec![address],
-        wire::public_of(&HOST_KEY),
-        introduction("pc", "pc-key"),
-    )
-    .unwrap();
-    let player = thread::spawn(|| {
-        let until = Instant::now() + SOON;
-        while Instant::now() < until {
-            if let Some(Status::Asking { .. }) = pair::status() {
-                pair::answer(true).unwrap();
-                // The first answer stands.
-                assert!(pair::answer(false).is_err());
-                return;
+    let (address, served) = host(codes, host_dir, FakeLedger::default());
+    let shown = codes
+        .open(
+            vec![address],
+            wire::public_of(&HOST_KEY),
+            introduction("pc", "pc-key"),
+        )
+        .unwrap();
+    let player = thread::spawn({
+        let codes = Arc::clone(codes);
+        move || {
+            let until = Instant::now() + SOON;
+            while Instant::now() < until {
+                if let Some(Status::Asking { .. }) = codes.status() {
+                    codes.answer(true).unwrap();
+                    // The first answer stands.
+                    assert!(codes.answer(false).is_err());
+                    return;
+                }
+                thread::sleep(Duration::from_millis(5));
             }
-            thread::sleep(Duration::from_millis(5));
+            panic!("the player was never asked");
         }
-        panic!("the player was never asked");
     });
     let joined = guest_accepting(
         address,
@@ -919,49 +947,48 @@ fn pair_deciding(
 
 #[test]
 fn first_answer_stands() {
-    let _turn = turn();
+    let codes = Arc::new(Codes::default());
     let (host_dir, guest_dir) = (folder("decided-host"), folder("decided-guest"));
-    let (served, joined) = pair_deciding(&host_dir, &guest_dir, || {
-        assert!(matches!(pair::status(), Some(Status::Welcoming { .. })));
+    let (served, joined) = pair_deciding(&codes, &host_dir, &guest_dir, || {
+        assert!(matches!(codes.status(), Some(Status::Welcoming { .. })));
         Ok(())
     });
     served.unwrap();
     joined.unwrap();
-    assert!(matches!(pair::status(), Some(Status::Paired { .. })));
-    pair::close();
+    assert!(matches!(codes.status(), Some(Status::Paired { .. })));
 }
 
 #[test]
 fn close_or_cancel_pairs_neither() {
-    let _turn = turn();
+    let codes = Arc::new(Codes::default());
     for (name, cancels) in [("closed", false), ("cancelled", true)] {
         let (host_dir, guest_dir) = (
             folder(&format!("{name}-host")),
             folder(&format!("{name}-guest")),
         );
-        let (served, joined) = pair_deciding(&host_dir, &guest_dir, || {
+        let (served, joined) = pair_deciding(&codes, &host_dir, &guest_dir, || {
             if cancels {
                 return Err(crate::error::VaultimeError::Invalid("cancelled".into()));
             }
             // The player closes the dialog while the device pairs.
-            pair::close();
+            codes.close();
             Ok(())
         });
         assert!(served.is_err() && joined.is_err(), "{name}");
         assert_eq!(pins::load(&host_dir).unwrap().guests().count(), 0);
         assert_eq!(pins::load(&guest_dir).unwrap().hosts().count(), 0);
         if cancels {
-            assert_eq!(pair::status(), Some(Status::Ended { reason: End::Lost }));
+            assert_eq!(codes.status(), Some(Status::Ended { reason: End::Lost }));
         } else {
-            assert_eq!(pair::status(), None);
+            assert_eq!(codes.status(), None);
         }
-        pair::close();
+        codes.close();
     }
 }
 
 #[test]
 fn unconfirmed_pin_taken_back() {
-    let _turn = turn();
+    let codes = Arc::new(Codes::default());
     let host_dir = folder("unconfirmed-host");
     // The guest paired before, and this pairing would replace that pin.
     let before = pins::update(&host_dir, |pins| {
@@ -974,29 +1001,29 @@ fn unconfirmed_pin_taken_back() {
     // A guest that cannot keep its pin sends no confirmation.
     let guest_dir = folder("unconfirmed-guest");
     let blocked = guest_dir.join(pins::PINS_FILE);
-    let (served, joined) = pair_deciding(&host_dir, &guest_dir, || {
+    let (served, joined) = pair_deciding(&codes, &host_dir, &guest_dir, || {
         fs::create_dir(&blocked).unwrap();
         Ok(())
     });
     assert!(served.is_err() && joined.is_err());
-    assert_eq!(pair::status(), Some(Status::Ended { reason: End::Lost }));
+    assert_eq!(codes.status(), Some(Status::Ended { reason: End::Lost }));
     let kept: Vec<_> = pins::load(&host_dir).unwrap().guests().cloned().collect();
     assert_eq!(kept, [before]);
-    pair::close();
 }
 
 #[test]
 fn busy_guest_ledger_still_confirms() {
-    let _turn = turn();
+    let codes = Arc::new(Codes::default());
     let (host_dir, guest_dir) = (folder("busy-guest-host"), folder("busy-guest-guest"));
-    let (address, served) = host(&host_dir, FakeLedger::default());
-    let shown = pair::open(
-        vec![address],
-        wire::public_of(&HOST_KEY),
-        introduction("pc", "pc-key"),
-    )
-    .unwrap();
-    let player = player(true);
+    let (address, served) = host(&codes, &host_dir, FakeLedger::default());
+    let shown = codes
+        .open(
+            vec![address],
+            wire::public_of(&HOST_KEY),
+            introduction("pc", "pc-key"),
+        )
+        .unwrap();
+    let player = player(&codes, true);
     // A backup holds the guest's ledger longer than the host waits for the
     // confirmation, which comes first.
     let busy = FakeLedger {
@@ -1018,5 +1045,4 @@ fn busy_guest_ledger_still_confirms() {
     assert_eq!(pins::load(&host_dir).unwrap().guests().count(), 1);
     assert_eq!(pins::load(&guest_dir).unwrap().hosts().count(), 1);
     assert!(busy.trusted.lock().unwrap().is_empty());
-    pair::close();
 }
