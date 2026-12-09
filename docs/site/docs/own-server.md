@@ -13,7 +13,7 @@ Cloud backup runs on a Vaultime server that you set up, for yourself or for you 
 ## Set it up
 
 1. Download [compose.yaml](https://github.com/vaultime/vaultime/blob/main/deploy/server/compose.yaml) and [.env.example](https://github.com/vaultime/vaultime/blob/main/deploy/server/.env.example) into a folder of their own on the machine.
-2. Copy `.env.example` to `.env`. Fill in each of the four secrets with a random value of its own, made with `openssl rand -hex 32`, and pick a sign-up code for `VAULTIME_SIGNUP_CODE`, at least 8 characters, such as three words of your choice. Set `VAULTIME_OPEN_SIGNUPS` to `true`, as the server takes no accounts until you do.
+2. Copy `.env.example` to `.env`. Fill in each of the four secrets with a random value of its own, made with `openssl rand -hex 32`, and pick a sign-up code for `VAULTIME_SIGNUP_CODE`, 8 to 256 characters, such as three words of your choice. Set `VAULTIME_OPEN_SIGNUPS` to `true`, as the server takes no accounts until you do.
 3. Start the server in one of the three ways below.
 4. In Vaultime, turn on **Use cloud backup** under Settings, Cloud backup. On the Cloud page, type the address under **Your server**, pick **Connect** and create your account with the sign-up code.
 
@@ -23,7 +23,7 @@ Set `VAULTIME_DOMAIN` in `.env` to the address players type in Vaultime. With po
 
 ### Behind a reverse proxy
 
-Behind a reverse proxy you already run, such as the one of your NAS, run `docker compose up -d` and point the proxy at `http://127.0.0.1:8080`. `VAULTIME_PORT` in `.env` picks another port. On a NAS, its container app takes the two files as a project, and its reverse proxy with a certificate gives the server its https address.
+Behind a reverse proxy you already run, such as the one of your NAS, run `docker compose up -d` and point the proxy at `http://127.0.0.1:8080`. The server speaks HTTP/1.1 there, so a proxy set up to pass requests on as HTTP/2 without TLS (h2c) has to pass them on as HTTP/1.1. `VAULTIME_PORT` in `.env` picks another port. On a NAS, its container app takes the two files as a project, and its reverse proxy with a certificate gives the server its https address.
 
 The server counts its limits on sign-ins and sign-ups per player address. Behind a proxy it takes that address from the last one in `X-Forwarded-For`, but only from a proxy listed in `VAULTIME_TRUSTED_PROXIES`, as anyone else could make the header up. `compose.yaml` lists the Caddy of `--profile caddy`. A proxy on this machine reaches the server from Docker's gateway, so add `VAULTIME_TRUSTED_PROXIES=172.16.231.1` to `.env`, which is safe while the port stays on `127.0.0.1`. List a proxy on another machine, such as one of Tailscale, by its address, or several apart by commas. The proxy has to add the address of each player to that header, as Caddy, nginx with `$proxy_add_x_forwarded_for` and the proxies of NAS systems do. Without a listed proxy, all players count as the proxy's one address and share its limits.
 
@@ -73,6 +73,8 @@ Every account gets the same limits, so that no account can fill the server. Add 
 | `VAULTIME_MIN_BACKUP_INTERVAL_SECONDS` | 15 minutes between two backups of a PC, `900` |
 
 A new backup comes in before older ones make room for it, so an account can briefly take its storage and about two backups more, 2 GiB in all with the defaults. Plan the disk for that.
+
+A request has deadlines too, so that no device holds a connection by sending or reading a byte now and then. The server closes a connection when the head of its next request has not come whole within 30 seconds of the connection's start, after the handshake with the server's own certificate, or of the answer before, and within five minutes behind a reverse proxy, which keeps its connections open longer for the next request. The body of a request and an answer may each pause for two minutes at most and take a minute beyond what their size takes at 8 KiB a second, never more than the 30 minutes Vaultime waits for a backup or an image to move. A request that comes before a sign-in, as to sign up, sign in or join a phone, may bring at most 32 KiB, so it gets about a minute. An upload of a backup or an image may pause for two minutes and take 30 minutes. These deadlines are not settings.
 
 ## Updates
 

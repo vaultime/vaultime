@@ -5,14 +5,16 @@
 //! request comes in or waits for its answer leaves a warning in the log,
 //! without the client's address. A request that got lost on the way then
 //! shows whether it reached the server. As clients can cause such lines at
-//! will, each kind comes at most so often, with how many came since. Where
-//! clients reach the server directly, a connection that stays idle is cut.
+//! will, each kind comes at most so often, with how many came since. An
+//! answer that passes its deadline ends its connection, and where clients
+//! reach the server directly, so does a connection that stays idle.
 
 use std::fmt::Display;
 use std::future::Future;
 use std::io::{self, ErrorKind, IoSlice};
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -28,7 +30,9 @@ use crate::constants::{ACCEPT_RETRY_MS, LOG_REPEAT_INTERVAL_SECS};
 /// A connection's stream that notes whether the client sent something the
 /// server has not answered yet. The rest of a request the server answered
 /// early, which hyper reads after the answer, counts too, as bytes do not
-/// tell where a request ends.
+/// tell where a request ends. It ends the connection once the answer it
+/// writes passes its deadline (`Connection::answering`), and with an idle
+/// limit once no byte came or went for that long.
 pub struct Watched<S> {
     inner: S,
     /// Bytes came in after the last ones went out.
@@ -36,42 +40,69 @@ pub struct Watched<S> {
     /// The connections of the listener that ended with something
     /// unanswered, which the log names only so often.
     ends: Arc<Tally>,
-    idle: Option<Idle>,
+    /// What the requests on the connection are at.
+    connection: Arc<Connection>,
+    /// How long the connection may go without a byte either way.
+    idle: Option<Duration>,
+    /// When a byte last came or went.
+    last_byte: Instant,
+    /// When a byte last went out.
+    last_write: Instant,
+    /// Wakes the connection when a deadline may have passed. It is set again
+    /// only then, not with every byte.
+    timer: Option<Pin<Box<Sleep>>>,
 }
 
-/// How long a connection may go without a byte either way.
-struct Idle {
-    limit: Duration,
-    last_byte: Instant,
-    /// Wakes the connection when the limit may have passed. It is set again
-    /// only then, not with every byte.
-    timer: Pin<Box<Sleep>>,
+/// Why the server cuts a connection.
+#[derive(Clone, Copy)]
+enum Cut {
+    /// No byte came or went for this long.
+    Idle(Duration),
+    /// Its answer took longer than this.
+    Late(Duration),
+    /// Its answer sent no byte for this long.
+    Stalled(Duration),
+}
+
+impl Cut {
+    fn error(self) -> io::Error {
+        let why = match self {
+            Self::Idle(limit) => format!("no byte came or went for {} s", limit.as_secs()),
+            Self::Late(limit) => format!("its answer took over {} s", limit.as_secs()),
+            Self::Stalled(limit) => format!("its answer sent no byte for {} s", limit.as_secs()),
+        };
+        io::Error::new(ErrorKind::TimedOut, format!("{why}, so the server cut it"))
+    }
 }
 
 impl<S> Watched<S> {
     /// One whose end with something unanswered counts in `ends`.
     pub fn new(inner: S, ends: Arc<Tally>) -> Self {
-        Self {
-            inner,
-            unanswered: false,
-            ends,
-            idle: None,
-        }
+        Self::with_idle(inner, None, ends)
     }
 
     /// One that is cut once no byte came or went for `limit`.
     pub fn idle_for(inner: S, limit: Duration, ends: Arc<Tally>) -> Self {
-        let last_byte = Instant::now();
+        Self::with_idle(inner, Some(limit), ends)
+    }
+
+    fn with_idle(inner: S, idle: Option<Duration>, ends: Arc<Tally>) -> Self {
+        let now = Instant::now();
         Self {
             inner,
             unanswered: false,
             ends,
-            idle: Some(Idle {
-                limit,
-                last_byte,
-                timer: Box::pin(tokio::time::sleep_until(last_byte + limit)),
-            }),
+            connection: Arc::default(),
+            idle,
+            last_byte: now,
+            last_write: now,
+            timer: None,
         }
+    }
+
+    /// What the requests on the connection are at, which they tell it.
+    pub fn connection(&self) -> Arc<Connection> {
+        Arc::clone(&self.connection)
     }
 
     /// Warns once when the connection ends with something unanswered.
@@ -81,35 +112,53 @@ impl<S> Watched<S> {
         }
     }
 
-    fn moved(&mut self) {
-        if let Some(idle) = &mut self.idle {
-            idle.last_byte = Instant::now();
-        }
+    fn came(&mut self) {
+        self.unanswered = true;
+        self.last_byte = Instant::now();
+    }
+
+    fn went(&mut self) {
+        self.unanswered = false;
+        let now = Instant::now();
+        self.last_byte = now;
+        self.last_write = now;
+    }
+
+    /// The deadline the connection meets first, and what passing it cuts.
+    fn deadline(&self) -> Option<(Instant, Cut)> {
+        let idle = self
+            .idle
+            .map(|limit| (self.last_byte + limit, Cut::Idle(limit)));
+        let answer = self.connection.answer().map(|answer| {
+            let stalled = answer.since.max(self.last_write) + answer.pause;
+            if answer.due <= stalled {
+                let took = answer.due.saturating_duration_since(answer.since);
+                (answer.due, Cut::Late(took))
+            } else {
+                (stalled, Cut::Stalled(answer.pause))
+            }
+        });
+        idle.into_iter().chain(answer).min_by_key(|(at, _)| *at)
     }
 
     /// For a read or write that waits: the error that cuts the connection
-    /// once it stayed idle too long, else the wait.
+    /// once it passed a deadline, else the wait.
     fn waiting<T>(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<T>> {
-        let Some(idle) = &mut self.idle else {
-            return Poll::Pending;
-        };
-        let limit = loop {
-            if idle.timer.as_mut().poll(cx).is_pending() {
+        let cut = loop {
+            let Some((deadline, cut)) = self.deadline() else {
+                return Poll::Pending;
+            };
+            if deadline <= Instant::now() {
+                break cut;
+            }
+            let timer = self
+                .timer
+                .get_or_insert_with(|| Box::pin(tokio::time::sleep_until(deadline)));
+            if poll_until(timer, deadline, cx).is_pending() {
                 return Poll::Pending;
             }
-            let deadline = idle.last_byte + idle.limit;
-            if deadline <= Instant::now() {
-                break idle.limit;
-            }
-            idle.timer.as_mut().reset(deadline);
         };
-        let error = io::Error::new(
-            ErrorKind::TimedOut,
-            format!(
-                "no byte came or went for {} s, so the server cut it",
-                limit.as_secs()
-            ),
-        );
+        let error = cut.error();
         self.ended(&error);
         Poll::Ready(Err(error))
     }
@@ -120,10 +169,7 @@ impl<S> Watched<S> {
         cx: &mut Context<'_>,
     ) -> Poll<io::Result<usize>> {
         match &written {
-            Poll::Ready(Ok(count)) if *count > 0 => {
-                self.unanswered = false;
-                self.moved();
-            }
+            Poll::Ready(Ok(count)) if *count > 0 => self.went(),
             Poll::Ready(Err(error)) => self.ended(error),
             Poll::Pending => return self.waiting(cx),
             Poll::Ready(Ok(_)) => {}
@@ -161,10 +207,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for Watched<S> {
         let (before, room) = (buf.filled().len(), buf.remaining());
         let read = Pin::new(&mut this.inner).poll_read(cx, buf);
         match &read {
-            Poll::Ready(Ok(())) if buf.filled().len() > before => {
-                this.unanswered = true;
-                this.moved();
-            }
+            Poll::Ready(Ok(())) if buf.filled().len() > before => this.came(),
             Poll::Ready(Ok(())) if room > 0 => this.ended(&"the client closed it"),
             Poll::Ready(Err(error)) => this.ended(error),
             Poll::Pending => return this.waiting(cx),
@@ -202,6 +245,9 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<S> {
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = &mut *self;
         let flushed = Pin::new(&mut this.inner).poll_flush(cx);
+        if let Poll::Ready(Ok(())) = flushed {
+            this.connection.flushed();
+        }
         this.settled(flushed, cx)
     }
 
@@ -209,6 +255,91 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<S> {
         let this = &mut *self;
         let shut = Pin::new(&mut this.inner).poll_shutdown(cx);
         this.settled(shut, cx)
+    }
+}
+
+/// Polls `timer` towards `deadline`. It moves only to an earlier deadline
+/// or once it went off, so a deadline that moves later with each byte sets
+/// no timer each time, and the caller looks again once it goes off.
+pub fn poll_until(
+    timer: &mut Pin<Box<Sleep>>,
+    deadline: Instant,
+    cx: &mut Context<'_>,
+) -> Poll<()> {
+    if timer.is_elapsed() || timer.deadline() > deadline {
+        timer.as_mut().reset(deadline);
+    }
+    timer.as_mut().poll(cx)
+}
+
+/// What the requests on one connection are at, which its stream and its
+/// requests share: how many are in flight, each from when hyper hands it
+/// over until its answer went out whole, and the deadlines of the answer
+/// the server writes, which the stream keeps.
+#[derive(Default)]
+pub struct Connection {
+    /// `IN_FLIGHT` for each request in flight, and `UNFLUSHED` while the
+    /// end of an answer waits to go out.
+    state: AtomicUsize,
+    answer: Mutex<Option<Answering>>,
+}
+
+/// In `Connection::state`, the end of an answer waits to go out.
+const UNFLUSHED: usize = 1;
+/// In `Connection::state`, one request in flight.
+const IN_FLIGHT: usize = 2;
+
+/// The deadlines of the answer the server writes on a connection.
+#[derive(Clone, Copy)]
+pub struct Answering {
+    /// When it began.
+    pub since: Instant,
+    /// When all of it has to be out.
+    pub due: Instant,
+    /// How long it may go without a byte going out.
+    pub pause: Duration,
+}
+
+impl Connection {
+    /// Holds a request in flight until the guard drops.
+    pub fn hand_over(self: &Arc<Self>) -> InFlight {
+        self.state.fetch_add(IN_FLIGHT, Ordering::AcqRel);
+        InFlight(Arc::clone(self))
+    }
+
+    /// Puts the answer of a request in flight under `answer`.
+    pub fn answering(&self, answer: Answering) {
+        *self.answer_now() = Some(answer);
+    }
+
+    fn answer(&self) -> Option<Answering> {
+        *self.answer_now()
+    }
+
+    /// Notes that the stream wrote out all it was given, so the end of an
+    /// answer that came before went out too.
+    fn flushed(&self) {
+        let before = self.state.fetch_and(!UNFLUSHED, Ordering::AcqRel);
+        // A request handed over meanwhile keeps the deadlines of its answer.
+        if before & UNFLUSHED != 0 && before < IN_FLIGHT {
+            *self.answer_now() = None;
+        }
+    }
+
+    fn answer_now(&self) -> MutexGuard<'_, Option<Answering>> {
+        self.answer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A request in flight on its connection. Once it drops, its answer counts
+/// as out whole when the stream next wrote out all it was given.
+pub struct InFlight(Arc<Connection>);
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        // The end first, so the answer never looks out before it is.
+        self.0.state.fetch_or(UNFLUSHED, Ordering::AcqRel);
+        self.0.state.fetch_sub(IN_FLIGHT, Ordering::AcqRel);
     }
 }
 
@@ -394,11 +525,13 @@ fn gone_before_taken(error: &io::Error) -> bool {
 pub(crate) mod tests {
     use axum::Router;
     use axum::routing::post;
-    use axum::serve::ListenerExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tracing::subscriber::DefaultGuard;
 
+    use std::future::pending;
+
     use super::*;
+    use crate::requests::{Deadlines, serve};
 
     /// What the server logs on this thread from now on, until the guard
     /// goes. The tests run on one thread, so the server's tasks log there.
@@ -479,14 +612,8 @@ pub(crate) mod tests {
         let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = tcp.local_addr().unwrap();
         let app = Router::new().route("/", post(|body: String| async move { body }));
-        tokio::spawn(async move {
-            let listener = PlainListener::new(tcp).tap_io(|_| {});
-            axum::serve(
-                listener,
-                app.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .await
-        });
+        let listener = PlainListener::new(tcp);
+        tokio::spawn(serve(listener, app, Deadlines::proxied(), pending()));
         address
     }
 
@@ -560,13 +687,7 @@ pub(crate) mod tests {
         let mut listener = PlainListener::new(tcp);
         listener.flush = flush_every(Duration::from_millis(50));
         let app = Router::new().route("/", post(|body: String| async move { body }));
-        tokio::spawn(async move {
-            axum::serve(
-                listener.tap_io(|_| {}),
-                app.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .await
-        });
+        tokio::spawn(serve(listener, app, Deadlines::proxied(), pending()));
         // The first is said at once, the second only by the count.
         for _ in 0..2 {
             let mut cut = TcpStream::connect(address).await.unwrap();

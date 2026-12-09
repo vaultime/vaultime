@@ -98,6 +98,9 @@ pub const MIN_SECRET_CHARS: usize = 32;
 /// Shortest sign-up code, in characters. The server's daily count of wrong
 /// codes keeps guessing a code this long slow, and it still fits a message.
 pub const MIN_SIGNUP_CODE_CHARS: usize = 8;
+/// Longest sign-up code, in characters, far more than anyone types, so a
+/// sign-up always fits `MAX_PUBLIC_REQUEST_BYTES`.
+pub const MAX_SIGNUP_CODE_CHARS: usize = 256;
 /// Wrong sign-up codes the whole server takes within a day of the first,
 /// after which it takes no code until that day is over. However many
 /// addresses guess, that holds guessing to this many tries in each day the
@@ -139,13 +142,15 @@ pub const LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT: u32 = 30;
 pub const RATE_LIMIT_MAX_KEYS: usize = 100_000;
 /// Longest wait for another upload of the same account to finish, in seconds.
 pub const UPLOAD_LOCK_WAIT_SECS: u64 = 60;
-/// Longest pause between two parts of an upload before it counts as stalled, in seconds.
+/// Longest pause between two parts of an upload, of another request's
+/// body or of an answer before it counts as stalled, in seconds.
 pub const UPLOAD_IDLE_SECS: u64 = 120;
 /// Longest time the whole body of one upload, a backup's content or an
 /// image, may take, in seconds, so a client that sends a little before each
 /// pause runs out holds the account's upload lock no longer. As long as the
 /// app waits for one transfer, `CLOUD_TRANSFER_TIMEOUT` in the desktop
-/// core's `constants.rs`.
+/// core's `constants.rs`, so it is also the longest any other body or
+/// answer may take, however large.
 pub const UPLOAD_DEADLINE_SECS: u64 = 30 * 60;
 /// How long an unfinished backup may make no progress, no artwork and no
 /// content coming in, before the next upload of the account drops it, in
@@ -268,6 +273,42 @@ pub const MAX_BLOB_IDS_PER_BACKUP: usize = 100_000;
 /// the rest.
 pub const MAX_BACKUP_REQUEST_BYTES: usize = MAX_BLOB_IDS_PER_BACKUP * 67 + 1024 * 1024;
 
+// Deadlines of requests
+//
+// See `requests.rs`.
+
+/// Longest a client that reaches the server directly may take to send a
+/// request's head, in seconds, from when its connection is ready for one:
+/// once its handshake finished, or once the answer before went out. Twice
+/// the 15 s `CLOUD_IDLE_CONNECTION_TIMEOUT` of the desktop core, so the
+/// server never closes a connection the app is about to use again, while
+/// one that sends nothing or a head byte by byte ends.
+pub const HEAD_TIMEOUT_SECS: u64 = 30;
+/// The same behind a reverse proxy, counted from when the connection came
+/// or the answer before went out, in seconds, longer than proxies keep a
+/// connection open for their next
+/// request: Caddy 2 minutes, Traefik 90 s, nginx 60 s. A proxy sends a head
+/// on only once it came whole.
+pub const PROXIED_HEAD_TIMEOUT_SECS: u64 = 5 * 60;
+/// The slowest a request's body or an answer may come or go, in bytes per
+/// second, below what a phone on a weak mobile network manages. Each may
+/// take what its size takes at this rate and `TRANSFER_GRACE_SECS`, so one
+/// that trickles ends while a slow phone still finishes.
+pub const LEAST_TRANSFER_BYTES_PER_SEC: u64 = 8 * 1024;
+/// Time a request's body or an answer gets beyond what its size takes at
+/// `LEAST_TRANSFER_BYTES_PER_SEC`, in seconds, twice the 30 s the app waits
+/// for a request that moves no backup or image.
+pub const TRANSFER_GRACE_SECS: u64 = 60;
+/// Largest body of a request other than an upload or a new backup's, in
+/// bytes, axum's default.
+pub const MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
+/// Largest body of a request to a route that takes no session, which
+/// anyone may call, in bytes, so a client that trickles one holds its
+/// connection for 64 s at most, not the 316 s of `MAX_REQUEST_BYTES`. The
+/// largest the app sends, a phone's join with its sealed request, stays
+/// under 9 KiB, and a sign-up with every field at its longest under 6 KiB.
+pub const MAX_PUBLIC_REQUEST_BYTES: usize = 32 * 1024;
+
 // https with a certificate of its own
 
 /// Folder in the data folder that keeps the certificate.
@@ -282,11 +323,10 @@ pub const CERTIFICATE_NAME: &str = "vaultime";
 /// Longest a client may take for its TLS handshake.
 pub const TLS_HANDSHAKE_TIMEOUT_SECS: u64 = 10;
 /// Longest a connection to a server with its own certificate may go
-/// without a byte either way before the server cuts it, in seconds: the
-/// longest wait of a request for its account's upload lock and the longest
-/// pause of an upload, so nothing the server still allows is cut, and far
-/// above the 15 s `CLOUD_IDLE_CONNECTION_TIMEOUT` of the desktop core, so
-/// the server never closes a connection the app is about to use again.
+/// without a byte either way before the server cuts it, in seconds, as one
+/// whose request waits for its answer: the longest wait of a request for
+/// its account's upload lock and the longest pause of an upload, so nothing
+/// the server still allows is cut.
 pub const TLS_IDLE_SECS: u64 = UPLOAD_LOCK_WAIT_SECS + UPLOAD_IDLE_SECS;
 /// Wait before taking connections again after the system refused one.
 pub const ACCEPT_RETRY_MS: u64 = 1000;

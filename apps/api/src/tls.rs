@@ -254,12 +254,12 @@ fn turned_down(error: &io::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::future::pending;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use axum::Router;
     use axum::extract::ConnectInfo;
     use axum::routing::{get, post};
-    use axum::serve::ListenerExt;
     use rustls::pki_types::ServerName;
     use rustls::{ClientConfig, RootCertStore};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -267,6 +267,7 @@ mod tests {
 
     use super::*;
     use crate::connections::tests::{capture_logs, text, until_logged};
+    use crate::requests::{self, Deadlines};
 
     /// Serves `app` over https with the certificate kept in `dir`, with
     /// `limits` for the handshake and the idle time.
@@ -274,15 +275,9 @@ mod tests {
         let own = own_certificate(dir).unwrap();
         let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = tcp.local_addr().unwrap();
-        tokio::spawn(async move {
-            let listener =
-                TlsListener::with_limits(tcp, own.config, limits.0, limits.1).tap_io(|_| {});
-            axum::serve(
-                listener,
-                app.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .await
-        });
+        let listener = TlsListener::with_limits(tcp, own.config, limits.0, limits.1);
+        let serving = requests::serve(listener, app, Deadlines::direct(), pending());
+        tokio::spawn(serving);
         address
     }
 
@@ -363,14 +358,13 @@ mod tests {
             "/",
             get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move { peer.ip().to_string() }),
         );
-        tokio::spawn(async move {
-            let listener = TlsListener::new(tcp, own.config).tap_io(|_| {});
-            axum::serve(
-                listener,
-                app.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .await
-        });
+        let listener = TlsListener::new(tcp, own.config);
+        tokio::spawn(requests::serve(
+            listener,
+            app,
+            Deadlines::direct(),
+            pending(),
+        ));
 
         // Connected but silent, as a client that never starts its handshake.
         let _stalled = TcpStream::connect(address).await.unwrap();

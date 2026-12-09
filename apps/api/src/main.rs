@@ -11,6 +11,7 @@ mod failures;
 mod keys;
 mod limits;
 mod models;
+mod requests;
 mod routes;
 #[cfg(all(test, feature = "db-tests"))]
 mod testing;
@@ -19,11 +20,11 @@ mod tls;
 use std::io::IsTerminal;
 use std::sync::Arc;
 
-use axum::serve::ListenerExt;
 use config::Config;
 use constants::DB_MAX_CONNECTIONS;
 use error::AppError;
 use limits::Limits;
+use requests::Deadlines;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
@@ -88,23 +89,18 @@ async fn main() -> Result<(), AppError> {
         );
     }
 
-    let service = routes::service(state.clone());
+    let router = routes::router(state.clone());
     if state.config.own_certificate {
         let own = tls::own_certificate(&state.config.backup_root)?;
         info!(
             "answering over https with its own certificate, whose fingerprint players compare: {}",
             own.fingerprint
         );
-        // Taps the stream so the routes still see the client's address.
-        let listener = tls::TlsListener::new(listener, own.config).tap_io(|_| {});
-        axum::serve(listener, service)
-            .with_graceful_shutdown(shutdown)
-            .await?;
+        let listener = tls::TlsListener::new(listener, own.config);
+        requests::serve(listener, router, Deadlines::direct(), shutdown).await;
     } else {
-        let listener = connections::PlainListener::new(listener).tap_io(|_| {});
-        axum::serve(listener, service)
-            .with_graceful_shutdown(shutdown)
-            .await?;
+        let listener = connections::PlainListener::new(listener);
+        requests::serve(listener, router, Deadlines::proxied(), shutdown).await;
     }
 
     Ok(())

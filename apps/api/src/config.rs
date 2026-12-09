@@ -10,8 +10,8 @@ use crate::constants::{
     DEFAULT_MAX_ACCOUNT_BYTES, DEFAULT_MAX_BACKUP_BYTES, DEFAULT_MAX_COMPLETE_BACKUPS_PER_ACCOUNT,
     DEFAULT_MAX_PENDING_BACKUPS_PER_ACCOUNT, DEFAULT_MIN_BACKUP_INTERVAL_SECS,
     DEFAULT_OPEN_SIGNUPS, DEFAULT_OWN_CERTIFICATE, DEFAULT_REFRESH_REUSE_GRACE_SECS,
-    DEFAULT_STALE_PENDING_BACKUP_SECS, MIN_SECRET_CHARS, MIN_SIGNUP_CODE_CHARS,
-    UNSTARTED_UPLOAD_SECS,
+    DEFAULT_STALE_PENDING_BACKUP_SECS, MAX_SIGNUP_CODE_CHARS, MIN_SECRET_CHARS,
+    MIN_SIGNUP_CODE_CHARS, UNSTARTED_UPLOAD_SECS,
 };
 use crate::error::AppError;
 use crate::limits::AddressRange;
@@ -222,15 +222,21 @@ fn check_secret(name: &str, value: String) -> Result<String, AppError> {
 }
 
 /// An empty value means no code, as `.env.example` ships it. A short code
-/// could be guessed.
+/// could be guessed, and a long one would not fit a sign-up.
 fn parse_signup_code(name: &str, code: &str) -> Result<Option<[u8; 32]>, AppError> {
     let code = code.trim();
     if code.is_empty() {
         return Ok(None);
     }
-    if code.chars().count() < MIN_SIGNUP_CODE_CHARS {
+    let length = code.chars().count();
+    if length < MIN_SIGNUP_CODE_CHARS {
         return Err(AppError::configuration(format!(
             "{name} must be at least {MIN_SIGNUP_CODE_CHARS} characters long"
+        )));
+    }
+    if length > MAX_SIGNUP_CODE_CHARS {
+        return Err(AppError::configuration(format!(
+            "{name} must be at most {MAX_SIGNUP_CODE_CHARS} characters long"
         )));
     }
     Ok(Some(signup_code_digest(code)))
@@ -468,6 +474,18 @@ mod tests {
         assert!(matches!(
             parse_signup_code(name, &"c".repeat(MIN_SIGNUP_CODE_CHARS - 1)),
             Err(AppError::Configuration(message)) if message.starts_with(name)
+        ));
+    }
+
+    #[test]
+    fn long_signup_code_refused() {
+        let name = "VAULTIME_SIGNUP_CODE";
+        // Characters, not bytes, count.
+        let longest = "\u{e9}".repeat(MAX_SIGNUP_CODE_CHARS);
+        assert!(parse_signup_code(name, &longest).unwrap().is_some());
+        assert!(matches!(
+            parse_signup_code(name, &format!("{longest}c")),
+            Err(AppError::Configuration(message)) if message.contains("at most")
         ));
     }
 

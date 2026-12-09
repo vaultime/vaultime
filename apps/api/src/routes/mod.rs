@@ -18,29 +18,27 @@ mod writers;
 pub use account_deletion::spawn_sweep;
 pub use maintenance::spawn_maintenance;
 
-use std::net::SocketAddr;
-
 use axum::extract::DefaultBodyLimit;
-use axum::extract::connect_info::IntoMakeServiceWithConnectInfo;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router, extract::State};
 use tower_http::trace::TraceLayer;
 
 use crate::AppState;
 use crate::auth::{AuthenticatedAccount, DeviceSession};
-use crate::constants::{MAX_BACKUP_REQUEST_BYTES, SIGN_IN_VERSION};
+use crate::constants::{
+    MAX_BACKUP_REQUEST_BYTES, MAX_PUBLIC_REQUEST_BYTES, MAX_REQUEST_BYTES, SIGN_IN_VERSION,
+};
 use crate::models::HealthResponse;
-
-/// The routes as a service that hands each request its peer address, which
-/// the rate limits count.
-pub fn service(state: AppState) -> IntoMakeServiceWithConnectInfo<Router, SocketAddr> {
-    router(state).into_make_service_with_connect_info::<SocketAddr>()
-}
+use crate::requests::body_limit;
 
 // No CORS headers: only the app calls the server, from its core, so no web
-// page can make the browsers of its visitors sign in or sign up.
+// page can make the browsers of its visitors sign in or sign up. Each body
+// has its limits by the most its route takes, see `body_limit`.
 pub(crate) fn router(state: AppState) -> Router {
-    Router::new()
+    // The routes that take no session, which anyone may call. A device's
+    // sign-in and a recovered password are signed with the account's key,
+    // which the server checks only once their body came.
+    let public = Router::new()
         .route("/healthz", get(health))
         // What an app of 0.8 reads of an account of 0.7 before it moves it.
         .route("/v1/auth/refresh", post(auth::refresh))
@@ -51,19 +49,21 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v2/auth/refresh", post(accounts::refresh))
         .route("/v2/auth/logout", post(auth::logout))
         .route("/v2/devices/register", post(accounts::register_device))
-        .route("/v2/auth/upgrade", post(accounts::upgrade))
         .route("/v2/auth/recover", post(recovery::recover))
         .route(
             "/v2/auth/recover/password",
             post(recovery::recovered_password),
         )
+        .route("/v2/links/join", post(links::join))
+        .route("/v2/links/claim", post(links::claim))
+        .route_layer(body_limit(MAX_PUBLIC_REQUEST_BYTES));
+    Router::new()
+        .route("/v2/auth/upgrade", post(accounts::upgrade))
         .route("/v2/account", delete(account_deletion::delete_account))
         .route("/v2/account/challenge", get(recovery::challenge))
         .route("/v2/account/password", post(recovery::new_password))
         .route("/v2/account/recovery", post(recovery::new_recovery_key))
         .route("/v2/links", post(links::open))
-        .route("/v2/links/join", post(links::join))
-        .route("/v2/links/claim", post(links::claim))
         .route("/v2/links/{id}", get(links::state).delete(links::end))
         .route("/v2/links/{id}/approve", post(links::approve))
         .route("/v2/devices", get(devices::list_for_device))
@@ -76,16 +76,6 @@ pub(crate) fn router(state: AppState) -> Router {
                 .put(folder_keys::put)
                 .delete(folder_keys::delete),
         )
-        .route(
-            "/v2/backups",
-            get(backups::list_backups::<DeviceSession>)
-                .post(backups::create_device_backup)
-                .layer(DefaultBodyLimit::max(MAX_BACKUP_REQUEST_BYTES)),
-        )
-        .route(
-            "/v2/backups/{backup_id}/content",
-            put(backups::upload_backup_content),
-        )
         .route("/v2/writers", get(writers::list).post(writers::move_writer))
         .route("/v2/tags", post(tags::move_to_tags))
         .route(
@@ -97,15 +87,27 @@ pub(crate) fn router(state: AppState) -> Router {
             get(backups::download_backup),
         )
         .route("/v2/blobs", get(blobs::list_blobs))
-        .route(
-            "/v2/blobs/{blob_id}",
-            get(blobs::download_blob).put(blobs::upload_blob),
-        )
+        .route("/v2/blobs/{blob_id}", get(blobs::download_blob))
         .route("/v2/storage", get(blobs::storage))
         .route(
             "/v1/backups",
             get(backups::list_backups::<AuthenticatedAccount>),
         )
+        .route_layer(body_limit(MAX_REQUEST_BYTES))
+        .route(
+            "/v2/backups",
+            get(backups::list_backups::<DeviceSession>)
+                .post(backups::create_device_backup)
+                .route_layer(body_limit(MAX_BACKUP_REQUEST_BYTES)),
+        )
+        // Uploads pace their bodies themselves, see `backups::receive_body`.
+        .route(
+            "/v2/backups/{backup_id}/content",
+            put(backups::upload_backup_content),
+        )
+        .route("/v2/blobs/{blob_id}", put(blobs::upload_blob))
+        .merge(public)
+        .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -132,12 +134,146 @@ async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
 
 #[cfg(test)]
 mod tests {
+    use std::future::pending;
+    use std::net::SocketAddr;
+    use std::time::Duration;
+
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
 
     use super::*;
     use crate::config::Config;
+    use crate::connections::PlainListener;
     use crate::constants::AUTH_REQUESTS_PER_WINDOW_PER_CLIENT;
+    use crate::requests::{Deadlines, serve};
+
+    /// How long a test waits for an answer that comes at once.
+    const ANSWER_WAIT: Duration = Duration::from_secs(5);
+
+    /// Serves the routes with `config` behind a proxy, as the tests' one
+    /// lists this machine as a proxy.
+    async fn serve_with(config: Config) -> SocketAddr {
+        serve_under(config, Deadlines::proxied()).await
+    }
+
+    /// The same under `deadlines`.
+    async fn serve_under(config: Config, deadlines: Deadlines) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = router(AppState::for_tests(config));
+        let listener = PlainListener::new(listener);
+        tokio::spawn(serve(listener, app, deadlines, pending()));
+        address
+    }
+
+    /// The head of a JSON request to `path` with a body of `bytes`.
+    fn head(path: &str, bytes: usize) -> String {
+        format!(
+            "POST {path} HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json\r\n\
+             content-length: {bytes}\r\n\r\n"
+        )
+    }
+
+    #[test]
+    fn public_bodies_fit() {
+        use crate::constants::{
+            DEVICE_TAG_HEX_CHARS, KDF_SALT_BYTES, KEY_ID_BYTES, LINK_SECRET_HEX_CHARS,
+            LOGIN_KEY_BYTES, MAX_DEVICE_FIELD_CHARS, MAX_LINK_REQUEST_HEX_CHARS,
+            MAX_SEALED_NAME_CHARS, MAX_SIGNUP_CODE_CHARS, MAX_WRAP_HEX_CHARS,
+            SIGN_IN_NAME_MAX_CHARS, USERNAME_MAX_CHARS,
+        };
+        use crate::models::{JoinLinkRequest, LoginKeyRequest, NewAccountRequest};
+
+        // Four bytes in UTF-8, the most a character takes as the app sends it.
+        let wide = |chars: usize| "\u{1F3AE}".repeat(chars);
+        let hex = |chars: usize| "a".repeat(chars);
+        let sign_up = serde_json::json!({
+            "username": hex(USERNAME_MAX_CHARS),
+            "signup_code": wide(MAX_SIGNUP_CODE_CHARS),
+            "kdf": {
+                "salt": hex(2 * KDF_SALT_BYTES),
+                "memory_kib": i32::MAX, "passes": i32::MAX, "lanes": i32::MAX,
+            },
+            "login_key": hex(2 * LOGIN_KEY_BYTES),
+            "recovery_login_key": hex(2 * LOGIN_KEY_BYTES),
+            "password_wrap": hex(MAX_WRAP_HEX_CHARS),
+            "recovery_wrap": hex(MAX_WRAP_HEX_CHARS),
+            "key_id": hex(2 * KEY_ID_BYTES),
+            "signing_key": hex(64),
+            "device": {
+                "client_device_id": hex(DEVICE_TAG_HEX_CHARS),
+                "device_name": wide(MAX_DEVICE_FIELD_CHARS),
+                "platform": wide(MAX_DEVICE_FIELD_CHARS),
+                "app_version": wide(MAX_DEVICE_FIELD_CHARS),
+                "sealed_name": hex(MAX_SEALED_NAME_CHARS),
+            },
+        });
+        let join = serde_json::json!({
+            "token": hex(LINK_SECRET_HEX_CHARS),
+            "request": hex(MAX_LINK_REQUEST_HEX_CHARS),
+        });
+        let login = serde_json::json!({
+            "username": wide(SIGN_IN_NAME_MAX_CHARS),
+            "login_key": hex(2 * LOGIN_KEY_BYTES),
+        });
+        for body in [&sign_up, &join, &login] {
+            let bytes = serde_json::to_vec(body).unwrap().len();
+            assert!(bytes <= MAX_PUBLIC_REQUEST_BYTES, "{bytes} bytes");
+        }
+        // The requests the routes read, so the test follows their fields.
+        serde_json::from_value::<NewAccountRequest>(sign_up).unwrap();
+        serde_json::from_value::<JoinLinkRequest>(join).unwrap();
+        serde_json::from_value::<LoginKeyRequest>(login).unwrap();
+    }
+
+    #[tokio::test]
+    async fn large_public_body_refused() {
+        let address = serve_with(Config::for_tests()).await;
+        for path in ["/v2/auth/signup", "/v2/auth/login", "/v2/links/join"] {
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            let head = head(path, MAX_PUBLIC_REQUEST_BYTES + 1);
+            // Without a byte of the body.
+            stream.write_all(head.as_bytes()).await.unwrap();
+            let mut answer = [0_u8; 12];
+            tokio::time::timeout(ANSWER_WAIT, stream.read_exact(&mut answer))
+                .await
+                .unwrap_or_else(|_| panic!("{path} waited for the body"))
+                .unwrap();
+            assert_eq!(&answer, b"HTTP/1.1 413", "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn public_body_deadline_short() {
+        // The most a public route takes then needs a second, the most of
+        // the others 64.
+        let deadlines = Deadlines {
+            grace: Duration::ZERO,
+            least_rate: u64::try_from(MAX_PUBLIC_REQUEST_BYTES).unwrap(),
+            ..Deadlines::proxied()
+        };
+        let address = serve_under(Config::for_tests(), deadlines).await;
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        let head = head("/v2/auth/login", MAX_PUBLIC_REQUEST_BYTES);
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let (mut reading, mut writing) = stream.split();
+        let trickle = async {
+            loop {
+                if writing.write_all(b" ").await.is_err() {
+                    return pending::<()>().await;
+                }
+                tokio::time::sleep(ANSWER_WAIT / 50).await;
+            }
+        };
+        let mut answer = [0_u8; 10];
+        tokio::select! {
+            read = tokio::time::timeout(ANSWER_WAIT, reading.read_exact(&mut answer)) => {
+                read.expect("the body outlived its deadline").unwrap();
+            }
+            () = trickle => unreachable!(),
+        }
+        assert!(answer.starts_with(b"HTTP/1.1 4"), "{answer:?}");
+    }
 
     /// Sends one request and returns the whole answer.
     async fn send(address: SocketAddr, request_line: &str, body: &str) -> String {
@@ -179,10 +315,7 @@ mod tests {
             (unlisted, "429"),
             (own_certificate, "429"),
         ] {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = listener.local_addr().unwrap();
-            let app = service(AppState::for_tests(config));
-            tokio::spawn(async move { axum::serve(listener, app).await });
+            let address = serve_with(config).await;
 
             // Each request names another client, as anyone can.
             let mut last = String::new();
@@ -199,14 +332,11 @@ mod tests {
 
     #[tokio::test]
     async fn closed_sign_ups_answer_403_without_the_database() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
         let config = Config {
             open_signups: false,
             ..Config::for_tests()
         };
-        let app = service(AppState::for_tests(config));
-        tokio::spawn(async move { axum::serve(listener, app).await });
+        let address = serve_with(config).await;
 
         let health = send(address, "GET /healthz", "").await;
         assert!(
@@ -248,15 +378,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_sign_up_without_the_code_answers_403_without_the_database() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
         let config = Config {
             open_signups: true,
             signup_code_digest: Some(crate::auth::signup_code_digest("river-lantern-42")),
             ..Config::for_tests()
         };
-        let app = service(AppState::for_tests(config));
-        tokio::spawn(async move { axum::serve(listener, app).await });
+        let address = serve_with(config).await;
 
         let health = send(address, "GET /healthz", "").await;
         assert!(
@@ -276,15 +403,12 @@ mod tests {
 
     #[tokio::test]
     async fn closed_sign_ups_stay_closed_with_a_code_set() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
         let config = Config {
             open_signups: false,
             signup_code_digest: Some(crate::auth::signup_code_digest("river-lantern-42")),
             ..Config::for_tests()
         };
-        let app = service(AppState::for_tests(config));
-        tokio::spawn(async move { axum::serve(listener, app).await });
+        let address = serve_with(config).await;
 
         let body = sign_up_body(Some("river-lantern-42"));
         let sign_up = send(address, "POST /v2/auth/signup", &body).await;

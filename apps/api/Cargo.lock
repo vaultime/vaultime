@@ -2423,6 +2423,8 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "hmac",
+ "hyper",
+ "hyper-util",
  "jsonwebtoken",
  "rcgen",
  "rustls",

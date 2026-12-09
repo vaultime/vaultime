@@ -19,6 +19,8 @@ futures-util = "0.3"
 getrandom = "0.4"
 hex = "0.4"
 hmac = "0.13"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "server-graceful", "tokio"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
 rustls = { version = "0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
@@ -30,6 +32,7 @@ thiserror = "2"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 tokio-util = { version = "0.7", features = ["io"] }
+tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
@@ -38,9 +41,6 @@ uuid = { version = "1", features = ["serde", "v4"] }
 [features]
 # Tests against PostgreSQL, see scripts/api-tests.sh.
 db-tests = []
-
-[dev-dependencies]
-tower = { version = "0.5", features = ["util"] }
 
 # The tests sign, verify and hash with every request and log in to
 # PostgreSQL many times, which is slow unoptimized. Only these crates build

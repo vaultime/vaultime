@@ -1,0 +1,613 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! How the server serves the requests of a connection, with a deadline for
+//! every phase, so no client holds a connection by sending or reading byte
+//! by byte. hyper waits for a request's head only so long from when the
+//! connection is ready for one, a body and an answer may pause only so long
+//! and take only what their size takes at a least rate, and an upload paces
+//! its body itself (`routes::backups::receive_body`). Each request carries
+//! the peer's address for the limits and counts as in flight from when
+//! hyper hands it over until its answer went out whole.
+
+use std::convert::Infallible;
+use std::future::Future;
+use std::io::{self, ErrorKind};
+use std::net::SocketAddr;
+use std::pin::{Pin, pin};
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Request};
+use axum::http::header::CONTENT_LENGTH;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::serve::Listener;
+use hyper::body::{Body as HttpBody, Frame, Incoming, SizeHint};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::server::graceful::GracefulShutdown;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::time::{Instant, Sleep};
+use tower::layer::util::Stack;
+use tower::{Layer, Service, ServiceExt};
+
+use crate::connections::{Answering, Connection, InFlight, Watched, poll_until};
+use crate::constants::{
+    HEAD_TIMEOUT_SECS, LEAST_TRANSFER_BYTES_PER_SEC, PROXIED_HEAD_TIMEOUT_SECS,
+    TRANSFER_GRACE_SECS, UPLOAD_DEADLINE_SECS, UPLOAD_IDLE_SECS,
+};
+
+/// How long each phase of a request may take.
+#[derive(Clone, Copy, Debug)]
+pub struct Deadlines {
+    /// For a request's head, from when the connection is ready for one:
+    /// once hyper took it, after any handshake, or once the answer before
+    /// went out.
+    pub head: Duration,
+    /// For a pause of a request's body or of its answer.
+    pub pause: Duration,
+    /// For a body or an answer beyond what its size takes at `least_rate`.
+    pub grace: Duration,
+    /// The slowest a body or an answer may come or go, in bytes per second.
+    pub least_rate: u64,
+    /// For a body or an answer, however large.
+    pub longest: Duration,
+}
+
+impl Deadlines {
+    /// For clients that reach the server directly.
+    pub fn direct() -> Self {
+        Self {
+            head: Duration::from_secs(HEAD_TIMEOUT_SECS),
+            pause: Duration::from_secs(UPLOAD_IDLE_SECS),
+            grace: Duration::from_secs(TRANSFER_GRACE_SECS),
+            least_rate: LEAST_TRANSFER_BYTES_PER_SEC,
+            longest: Duration::from_secs(UPLOAD_DEADLINE_SECS),
+        }
+    }
+
+    /// For a reverse proxy in front, see `PROXIED_HEAD_TIMEOUT_SECS`.
+    pub fn proxied() -> Self {
+        Self {
+            head: Duration::from_secs(PROXIED_HEAD_TIMEOUT_SECS),
+            ..Self::direct()
+        }
+    }
+
+    /// How long a body or an answer of `bytes` may take.
+    fn transfer(&self, bytes: u64) -> Duration {
+        let paced = Duration::from_secs(bytes.div_ceil(self.least_rate));
+        (self.grace + paced).min(self.longest)
+    }
+}
+
+/// Serves `router` on the connections `listener` takes until `shutdown`
+/// comes, then waits for the requests in flight.
+pub async fn serve<L, S>(
+    mut listener: L,
+    router: Router,
+    deadlines: Deadlines,
+    shutdown: impl Future<Output = ()>,
+) where
+    L: Listener<Io = Watched<S>, Addr = SocketAddr>,
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let mut http = http1::Builder::new();
+    http.timer(TokioTimer::new())
+        .header_read_timeout(deadlines.head);
+    let requests = TrackLayer.layer(router);
+    let graceful = GracefulShutdown::new();
+    let mut shutdown = pin!(shutdown);
+    loop {
+        let (stream, peer) = tokio::select! {
+            taken = listener.accept() => taken,
+            () = &mut shutdown => break,
+        };
+        let connected = Connected {
+            connection: stream.connection(),
+            deadlines,
+        };
+        let requests = requests.clone();
+        let each = service_fn(move |request: Request<Incoming>| {
+            let mut request = request.map(Body::new);
+            request.extensions_mut().insert(ConnectInfo(peer));
+            request.extensions_mut().insert(connected.clone());
+            requests.clone().oneshot(request)
+        });
+        // The stream logs a connection that ends with a request unanswered.
+        tokio::spawn(graceful.watch(http.serve_connection(TokioIo::new(stream), each)));
+    }
+    drop(listener);
+    graceful.shutdown().await;
+}
+
+/// What a request knows of its connection, in its extensions.
+#[derive(Clone)]
+pub struct Connected {
+    connection: Arc<Connection>,
+    deadlines: Deadlines,
+}
+
+impl Connected {
+    /// `response` under the deadlines of its answer, holding its request
+    /// in flight with `held` until it went out.
+    fn answer(&self, response: Response, held: InFlight) -> Response {
+        let since = Instant::now();
+        let size = response
+            .body()
+            .size_hint()
+            .exact()
+            .or_else(|| declared_length(response.headers()));
+        let takes = size.map_or(self.deadlines.longest, |bytes| {
+            self.deadlines.transfer(bytes)
+        });
+        self.connection.answering(Answering {
+            since,
+            due: since + takes,
+            pause: self.deadlines.pause,
+        });
+        response.map(|body| {
+            Body::new(Answer {
+                body,
+                held: Some(held),
+            })
+        })
+    }
+}
+
+/// The length a `Content-Length` header names, as the stream of a download
+/// does not know its own.
+fn declared_length(headers: &HeaderMap) -> Option<u64> {
+    headers.get(CONTENT_LENGTH)?.to_str().ok()?.parse().ok()
+}
+
+/// Holds each request in flight from when hyper hands it over until its
+/// answer went out whole, and puts the answer under its deadlines.
+#[derive(Clone, Copy)]
+struct TrackLayer;
+
+impl<S> Layer<S> for TrackLayer {
+    type Service = Track<S>;
+
+    fn layer(&self, inner: S) -> Track<S> {
+        Track(inner)
+    }
+}
+
+#[derive(Clone)]
+struct Track<S>(S);
+
+impl<S> Service<Request> for Track<S>
+where
+    S: Service<Request, Response = Response, Error = Infallible>,
+    S::Future: Send + 'static,
+{
+    type Response = Response;
+    type Error = Infallible;
+    type Future = Pin<Box<dyn Future<Output = Result<Response, Infallible>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        self.0.poll_ready(cx)
+    }
+
+    fn call(&mut self, request: Request) -> Self::Future {
+        let Some(connected) = request.extensions().get::<Connected>().cloned() else {
+            return Box::pin(self.0.call(request));
+        };
+        let held = connected.connection.hand_over();
+        let answering = self.0.call(request);
+        Box::pin(async move {
+            let response = answering.await?;
+            Ok(connected.answer(response, held))
+        })
+    }
+}
+
+/// An answer's body, which holds its request in flight until it ends.
+struct Answer {
+    body: Body,
+    held: Option<InFlight>,
+}
+
+impl HttpBody for Answer {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        let polled = Pin::new(&mut self.body).poll_frame(cx);
+        if matches!(polled, Poll::Ready(None | Some(Err(_)))) {
+            self.held = None;
+        }
+        polled
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+/// Layers that hold the body of each request to `max_bytes`, the most its
+/// route takes. A body whose length says it is larger is refused at once,
+/// unread, and one that names no length fails once it brought more
+/// (`DefaultBodyLimit`). A body may pause for `Deadlines::pause` and take
+/// what `max_bytes` takes at `Deadlines::least_rate`. Past either it ends in
+/// an error, which the route answers.
+pub fn body_limit(max_bytes: usize) -> Stack<BodyDeadline, DefaultBodyLimit> {
+    let deadline = BodyDeadline {
+        max_bytes: u64::try_from(max_bytes).unwrap_or(u64::MAX),
+    };
+    Stack::new(deadline, DefaultBodyLimit::max(max_bytes))
+}
+
+/// The deadlines and the declared length of `body_limit`.
+#[derive(Clone, Copy)]
+pub struct BodyDeadline {
+    max_bytes: u64,
+}
+
+impl<S> Layer<S> for BodyDeadline {
+    type Service = Deadlined<S>;
+
+    fn layer(&self, inner: S) -> Deadlined<S> {
+        Deadlined {
+            inner,
+            max_bytes: self.max_bytes,
+        }
+    }
+}
+
+/// A route under `BodyDeadline`.
+#[derive(Clone)]
+pub struct Deadlined<S> {
+    inner: S,
+    max_bytes: u64,
+}
+
+impl<S> Service<Request> for Deadlined<S>
+where
+    S: Service<Request, Response = Response, Error = Infallible>,
+    S::Future: Send + 'static,
+{
+    type Response = Response;
+    type Error = Infallible;
+    type Future = Pin<Box<dyn Future<Output = Result<Response, Infallible>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, request: Request) -> Self::Future {
+        if declared_length(request.headers()).is_some_and(|bytes| bytes > self.max_bytes) {
+            let refused = (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "the request's body is too large",
+            );
+            return Box::pin(std::future::ready(Ok(refused.into_response())));
+        }
+        let deadlines = request
+            .extensions()
+            .get::<Connected>()
+            .map_or_else(Deadlines::direct, |connected| connected.deadlines);
+        let takes = deadlines.transfer(self.max_bytes);
+        let request = request.map(|body| Body::new(Timed::new(body, takes, deadlines.pause)));
+        Box::pin(self.inner.call(request))
+    }
+}
+
+/// A request's body that ends in an error once it passed its deadlines.
+struct Timed {
+    body: Body,
+    /// When all of it has to be in.
+    due: Instant,
+    /// How long it may go without a part coming.
+    pause: Duration,
+    /// When a part last came, or else when the body began.
+    last: Instant,
+    timer: Pin<Box<Sleep>>,
+}
+
+impl Timed {
+    fn new(body: Body, takes: Duration, pause: Duration) -> Self {
+        let now = Instant::now();
+        Self {
+            body,
+            due: now + takes,
+            pause,
+            last: now,
+            timer: Box::pin(tokio::time::sleep_until(now + takes.min(pause))),
+        }
+    }
+}
+
+impl HttpBody for Timed {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        let this = &mut *self;
+        let polled = Pin::new(&mut this.body).poll_frame(cx);
+        if let Poll::Ready(Some(Ok(_))) = polled {
+            this.last = Instant::now();
+        }
+        if polled.is_ready() {
+            return polled;
+        }
+        loop {
+            let stalled = this.last + this.pause;
+            let deadline = this.due.min(stalled);
+            if deadline <= Instant::now() {
+                let why = if this.due <= stalled {
+                    "the request's body took too long"
+                } else {
+                    "the request's body paused too long"
+                };
+                let error = io::Error::new(ErrorKind::TimedOut, why);
+                return Poll::Ready(Some(Err(axum::Error::new(error))));
+            }
+            if poll_until(&mut this.timer, deadline, cx).is_pending() {
+                return Poll::Pending;
+            }
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::pending;
+
+    use axum::routing::{get, post};
+    use futures_util::StreamExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    use super::*;
+    use crate::connections::PlainListener;
+
+    /// Far beyond any test.
+    const LONG: Duration = Duration::from_secs(60);
+    /// A deadline a test waits out.
+    const SHORT: Duration = Duration::from_millis(300);
+    /// How long a test waits for the server to close a connection.
+    const CLOSE_WAIT: Duration = Duration::from_secs(10);
+
+    /// Deadlines a test does not reach.
+    fn roomy() -> Deadlines {
+        Deadlines {
+            head: LONG,
+            pause: LONG,
+            grace: LONG,
+            least_rate: 1,
+            longest: LONG,
+        }
+    }
+
+    /// Serves `app` over plain http under `deadlines`.
+    async fn plain(app: Router, deadlines: Deadlines) -> SocketAddr {
+        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = tcp.local_addr().unwrap();
+        tokio::spawn(serve(PlainListener::new(tcp), app, deadlines, pending()));
+        address
+    }
+
+    /// Bytes the server sends for `/big`, more than the system buffers hold.
+    const BIG_BYTES: usize = 64 * 1024 * 1024;
+    /// The parts it comes in.
+    const PART_BYTES: usize = 64 * 1024;
+
+    fn app() -> Router {
+        let big = || async {
+            let part = Bytes::from(vec![0_u8; PART_BYTES]);
+            let parts = futures_util::stream::repeat(part)
+                .take(BIG_BYTES / PART_BYTES)
+                .map(Ok::<_, Infallible>);
+            Response::builder()
+                .header(CONTENT_LENGTH, BIG_BYTES)
+                .body(Body::from_stream(parts))
+                .unwrap()
+        };
+        Router::new()
+            .route("/", get(|| async { "ok" }))
+            .route("/big", get(big))
+            .route("/echo", post(|body: String| async move { body }))
+            .route_layer(body_limit(1024))
+    }
+
+    /// Whether the server closed `stream` within `CLOSE_WAIT`, and what
+    /// came before.
+    async fn closed(stream: &mut TcpStream) -> (bool, Vec<u8>) {
+        let mut rest = Vec::new();
+        let ended = tokio::time::timeout(CLOSE_WAIT, async {
+            let mut part = vec![0_u8; PART_BYTES];
+            loop {
+                match stream.read(&mut part).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(count) => rest.extend_from_slice(&part[..count]),
+                }
+            }
+        })
+        .await;
+        (ended.is_ok(), rest)
+    }
+
+    #[test]
+    fn transfer_takes_size_at_least_rate() {
+        let deadlines = Deadlines {
+            grace: Duration::from_secs(60),
+            least_rate: 8 * 1024,
+            longest: Duration::from_secs(1800),
+            ..roomy()
+        };
+        assert_eq!(deadlines.transfer(0), Duration::from_secs(60));
+        assert_eq!(
+            deadlines.transfer(2 * 1024 * 1024),
+            Duration::from_secs(316)
+        );
+        // A part of a second counts as a whole one.
+        assert_eq!(deadlines.transfer(1), Duration::from_secs(61));
+        assert_eq!(deadlines.transfer(u64::MAX), Duration::from_secs(1800));
+    }
+
+    #[tokio::test]
+    async fn trickled_head_cut() {
+        let deadlines = Deadlines {
+            head: SHORT,
+            ..roomy()
+        };
+        let address = plain(app(), deadlines).await;
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        let (mut reading, mut writing) = stream.split();
+        let trickle = async {
+            stream_head(&mut writing).await;
+        };
+        let (ended, _) = tokio::select! {
+            ended = closed_half(&mut reading) => ended,
+            () = trickle => panic!("the trickle ended first"),
+        };
+        assert!(ended);
+    }
+
+    /// Sends a head byte by byte, each well within the deadline, for good.
+    async fn stream_head(writing: &mut tokio::net::tcp::WriteHalf<'_>) {
+        for byte in b"GET / HTTP/1.1\r\n".iter().chain(std::iter::repeat(&b'x')) {
+            if writing.write_all(&[*byte]).await.is_err() {
+                return pending().await;
+            }
+            tokio::time::sleep(SHORT / 5).await;
+        }
+    }
+
+    /// Whether the server closed the read half within `CLOSE_WAIT`, and
+    /// what came before.
+    async fn closed_half(reading: &mut tokio::net::tcp::ReadHalf<'_>) -> (bool, Vec<u8>) {
+        let mut rest = Vec::new();
+        let ended = tokio::time::timeout(CLOSE_WAIT, reading.read_to_end(&mut rest)).await;
+        (ended.is_ok(), rest)
+    }
+
+    #[tokio::test]
+    async fn trickled_body_cut() {
+        let deadlines = Deadlines {
+            grace: SHORT,
+            least_rate: u64::MAX,
+            ..roomy()
+        };
+        let address = plain(app(), deadlines).await;
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        stream
+            .write_all(b"POST /echo HTTP/1.1\r\nhost: vaultime\r\ncontent-length: 100\r\n\r\n")
+            .await
+            .unwrap();
+        let (mut reading, mut writing) = stream.split();
+        let trickle = async {
+            loop {
+                if writing.write_all(b"x").await.is_err() {
+                    return pending::<()>().await;
+                }
+                tokio::time::sleep(SHORT / 5).await;
+            }
+        };
+        let (ended, answer) = tokio::select! {
+            ended = closed_half(&mut reading) => ended,
+            () = trickle => unreachable!(),
+        };
+        assert!(ended);
+        let answer = String::from_utf8_lossy(&answer);
+        assert!(answer.starts_with("HTTP/1.1 4"), "{answer}");
+    }
+
+    #[tokio::test]
+    async fn stalled_answer_cut() {
+        let deadlines = Deadlines {
+            pause: SHORT,
+            ..roomy()
+        };
+        let address = plain(app(), deadlines).await;
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        stream
+            .write_all(b"GET /big HTTP/1.1\r\nhost: vaultime\r\n\r\n")
+            .await
+            .unwrap();
+        // A reader that stops reading.
+        tokio::time::sleep(SHORT * 4).await;
+        let (ended, came) = closed(&mut stream).await;
+        assert!(ended);
+        assert!(came.len() < BIG_BYTES, "all of it came");
+    }
+
+    #[tokio::test]
+    async fn late_answer_cut() {
+        let deadlines = Deadlines {
+            grace: SHORT,
+            least_rate: u64::MAX,
+            ..roomy()
+        };
+        let address = plain(app(), deadlines).await;
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        stream
+            .write_all(b"GET /big HTTP/1.1\r\nhost: vaultime\r\n\r\n")
+            .await
+            .unwrap();
+        // A reader that reads on and on, but slower than it all would take.
+        let mut came = 0;
+        let ended = tokio::time::timeout(CLOSE_WAIT, async {
+            let mut part = vec![0_u8; PART_BYTES];
+            loop {
+                match stream.read(&mut part).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(count) => came += count,
+                }
+                tokio::time::sleep(SHORT / 30).await;
+            }
+        })
+        .await;
+        assert!(ended.is_ok());
+        assert!(came < BIG_BYTES, "all of it came");
+    }
+
+    #[tokio::test]
+    async fn keep_alive_outlives_answer() {
+        let deadlines = Deadlines {
+            pause: SHORT,
+            grace: SHORT,
+            least_rate: u64::MAX,
+            ..roomy()
+        };
+        let address = plain(app(), deadlines).await;
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        for _ in 0..2 {
+            stream
+                .write_all(b"GET / HTTP/1.1\r\nhost: vaultime\r\n\r\n")
+                .await
+                .unwrap();
+            let mut answer = Vec::new();
+            while !answer.ends_with(b"ok") {
+                answer.push(stream.read_u8().await.unwrap());
+            }
+            // Past the deadlines of the answer that went out.
+            tokio::time::sleep(SHORT * 3).await;
+        }
+    }
+}
