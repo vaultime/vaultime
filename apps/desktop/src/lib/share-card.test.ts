@@ -131,6 +131,16 @@ describe("buildShareCard", () => {
     expect(topGameNote(card, card.games)).toBe("The game you played most took 50 % of your active time.");
   });
 
+  it("no note without active play", () => {
+    const idle = session(at(2026, 3, 1, 20), 120, { id: "idle", game_id: "a", active_ms: 0, idle_ms: 120 * MINUTE_MS });
+    const card = cardFor([idle], { showGames: false })!;
+    expect(card.activeMs).toBe(0);
+    expect(topGameNote(card, card.games)).toBeNull();
+    // A year of one hidden game leaves no game in color to speak of.
+    const hidden = cardFor([session(at(2026, 3, 1, 20), 60, { id: "secret", game_id: "d" })], { showGames: false })!;
+    expect(topGameNote(hidden, hidden.games)).toBeNull();
+  });
+
   it("speaks of no hidden top game", () => {
     // The hidden game played most, so the note reads only the games in color.
     const card = cardFor(year, { showGames: false })!;

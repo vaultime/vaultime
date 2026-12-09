@@ -701,8 +701,9 @@ class Painter {
     const barHeight = Math.max(6, scale.caption * 0.5);
     this.font(GEIST, scale.small, 400);
     const note = topGameNote(card, games);
-    const noteLines = wrapWords(ctx, note, width, 2);
-    const height = scale.statLabel * 2 + countSize * 0.74 + scale.gap + barHeight + scale.gap * 0.8 + noteLines.length * scale.small * 1.45;
+    const noteLines = note ? wrapWords(ctx, note, width, 2) : [];
+    const noteGap = noteLines.length > 0 ? scale.gap * 0.8 : 0;
+    const height = scale.statLabel * 2 + countSize * 0.74 + scale.gap + barHeight + noteGap + noteLines.length * scale.small * 1.45;
     return {
       height,
       draw: (top) => {
@@ -731,7 +732,7 @@ class Painter {
         this.font(GEIST, scale.small, 400);
         ctx.fillStyle = colors.faint;
         noteLines.forEach((line, index) =>
-          ctx.fillText(line, x, barTop + barHeight + scale.gap * 0.8 + scale.small + index * scale.small * 1.45),
+          ctx.fillText(line, x, barTop + barHeight + noteGap + scale.small + index * scale.small * 1.45),
         );
       },
     };

@@ -93,9 +93,14 @@ const MOST_GAMES = Math.max(...Object.values(SHARE_TOP_GAMES));
  * What a card without titles says under the bar of `games`: the part the
  * game played most took, or with that game hidden or left off, the part
  * of the games in color, so the note never speaks of a game the bar leaves
- * out.
+ * out. A year without active play, or a bar that names no game, has no
+ * part to speak of and no note.
  */
-export function topGameNote(card: Pick<ShareCard, "topShare">, games: Pick<ShareGame, "share">[]): string {
+export function topGameNote(
+  card: Pick<ShareCard, "topShare" | "activeMs">,
+  games: Pick<ShareGame, "share">[],
+): string | null {
+  if (card.activeMs <= 0 || (card.topShare === null && games.length === 0)) return null;
   if (card.topShare !== null) return `The game you played most took ${tookPercent(card.topShare, 1)} % of your active time.`;
   const shown = games.reduce((sum, game) => sum + game.share, 0);
   return `The games in color took ${tookPercent(shown, 1)} % of your active time.`;
