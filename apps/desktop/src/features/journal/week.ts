@@ -101,3 +101,12 @@ export function journalDays(week: JournalWeekPlay): JournalDay[] {
   }
   return [...days.values()].sort((a, b) => b.start.getTime() - a.start.getTime());
 }
+
+/**
+ * The share of the week's time played that its leading game took, games
+ * side by side counted once, as the stats count it.
+ */
+export function leadingShare(play: Pick<JournalWeekPlay, "game_times" | "played_ms">): number {
+  const [top] = play.game_times;
+  return top && play.played_ms > 0 ? top.runtime_ms / play.played_ms : 0;
+}

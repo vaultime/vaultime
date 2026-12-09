@@ -26,7 +26,7 @@ import { describeError } from "@/lib/utils";
 import { DaySection } from "./DaySection";
 import { ScreenshotViewer } from "./ScreenshotViewer";
 import { WeekGames } from "./WeekGames";
-import { dayId, entryId, journalDays, longestSession, weekStart, weeksBack, type JournalDay } from "./week";
+import { dayId, entryId, journalDays, leadingShare, longestSession, weekStart, weeksBack, type JournalDay } from "./week";
 
 /**
  * Chromium, which WebView2 runs on, opens a date picker for a date field.
@@ -301,7 +301,6 @@ export function JournalPage() {
   };
   const now = new Date();
   const [top] = play.game_times;
-  const gamesMs = play.game_times.reduce((sum, game) => sum + game.runtime_ms, 0);
   const title =
     shownOffset === 0
       ? "This week"
@@ -314,7 +313,7 @@ export function JournalPage() {
     longestDay: play.longest_day ? formatDate(parseVaultimeDate(play.longest_day), { weekday: "long" }) : null,
     daysPlayed: play.days_played,
     topTitle: top ? (byGame.get(top.game_id)?.game.title ?? null) : null,
-    topShare: top && gamesMs > 0 ? top.runtime_ms / gamesMs : 0,
+    topShare: leadingShare(play),
     gamesCount: play.games.length,
     weekNumber: isoWeekNumber(start),
     carriedOver: play.carried_over,

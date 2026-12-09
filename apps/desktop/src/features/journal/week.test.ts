@@ -6,7 +6,7 @@ import { DAYS_PER_WEEK } from "@/lib/constants";
 import { toDayKey } from "@/lib/time";
 import { at, session } from "@/test/sessions";
 import type { JournalWeekPlay, WeekStatusChange } from "@/lib/types";
-import { journalDays, longestSession, weekStart, weeksBack, type JournalDay } from "./week";
+import { journalDays, leadingShare, longestSession, weekStart, weeksBack, type JournalDay } from "./week";
 
 // A Wednesday. The week runs from Monday 5 October.
 const NOW = new Date(2026, 9, 7, 12, 0);
@@ -96,5 +96,19 @@ describe("weeksBack", () => {
     expect(weeksBack(weeksAway(-1))).toBe(-1);
     expect(weeksBack(weeksAway(-3))).toBe(-3);
     expect(weeksBack(weeksAway(1))).toBe(0);
+  });
+});
+
+describe("leadingShare", () => {
+  it("counts games side by side once", () => {
+    const game = (id: string, minutes: number) => ({
+      game_id: id,
+      runtime_ms: minutes * 60_000,
+      active_ms: minutes * 60_000,
+      idle_ms: 0,
+    });
+    // Two games through the same hour: the first took all of it.
+    expect(leadingShare({ game_times: [game("a", 60), game("b", 60)], played_ms: 60 * 60_000 })).toBe(1);
+    expect(leadingShare({ game_times: [], played_ms: 0 })).toBe(0);
   });
 });

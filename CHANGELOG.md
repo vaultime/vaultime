@@ -176,6 +176,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixes
 
+- **The week's leading game counts games side by side once.** The journal said most of a week went to one game only when that game took most of all games' time added up, so a game that ran the whole week beside another never led it. It now weighs the game against the time played, games side by side counted once, as the stats do.
 - **A change right before the window goes to the tray is saved at once.** A drag of the background's dim or blur and a step of the idle time wait a moment before they are saved, which a window hidden in the tray could hold back. They are now saved as the window hides.
 - **Deleting a game keeps the play of your other PCs.** Deleting a game also deleted the games of other PCs linked to it, with their sessions. Only the game and its other installs on this PC go now, and the games of other PCs stay with their play as games of their own.
 - **A correction has to show its end.** A correction whose end or earlier end did not read passed its check, and so did one that named a later earlier end than the session had, which let it move the end later. It now fails and shows the session Suspicious, as only the end the session really had shows that it took time out and moved the end no later.
