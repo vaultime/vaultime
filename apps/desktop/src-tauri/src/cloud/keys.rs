@@ -547,11 +547,11 @@ mod tests {
 
     #[test]
     fn a_mistyped_recovery_key_is_caught_here() {
-        let shown = RecoveryKey::new().unwrap().display();
-        let mut chars: Vec<char> = shown.chars().collect();
-        chars[5] = if chars[5] == 'A' { 'B' } else { 'A' };
-        let typo: String = chars.into_iter().collect();
-        assert!(RecoveryKey::parse(&typo).is_none());
+        // A fixed key, as a random one keeps its check after this typo once
+        // in 1024 tries.
+        let shown = "0000-0000-0000-0000-0000-0000-00E3";
+        assert!(RecoveryKey::parse(shown).is_some());
+        assert!(RecoveryKey::parse("0000-A000-0000-0000-0000-0000-00E3").is_none());
         assert!(RecoveryKey::parse(&shown[..shown.len() - 1]).is_none());
         assert!(RecoveryKey::parse(&format!("{shown}A")).is_none());
         assert!(
