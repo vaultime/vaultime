@@ -137,6 +137,10 @@ pub const LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT: u32 = 10;
 /// `SIGN_IN_FAILURES_BEFORE_WAIT`, as one day of a name's count can span two
 /// of an address, so one address stays below the wait while the server runs.
 pub const LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT: u32 = 30;
+/// Leading bits of an IPv6 address from a listed proxy by which the limits
+/// count it, the block a home connection usually gets, so one home cannot
+/// spread its tries over its addresses.
+pub const FORWARDED_IPV6_PREFIX_BITS: u8 = 56;
 /// Keys a rate limiter tracks at most, so a flood of addresses cannot fill
 /// the memory. Past it new keys go uncounted.
 pub const RATE_LIMIT_MAX_KEYS: usize = 100_000;

@@ -34,6 +34,7 @@ use crate::constants::{
     TLS_IDLE_SECS,
 };
 use crate::error::AppError;
+use crate::limits::client;
 
 /// The server's certificate and what players compare.
 pub struct OwnCertificate {
@@ -229,8 +230,10 @@ impl Listener for TlsListener {
             tokio::select! {
                 (stream, peer) = accept(&self.tcp) => {
                     // Closed at once, so one address cannot hold the
-                    // handshakes and file handles all of them share.
-                    let Some(mut slot) = self.per_address.take(peer.ip(), self.caps, self.all) else {
+                    // handshakes and file handles all of them share. Only a
+                    // server with its own certificate takes https itself.
+                    let address = client(peer.ip(), true);
+                    let Some(mut slot) = self.per_address.take(address, self.caps, self.all) else {
                         continue;
                     };
                     let closed = slot.closed();

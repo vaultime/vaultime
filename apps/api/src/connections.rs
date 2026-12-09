@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Display;
 use std::future::Future;
 use std::io::{self, ErrorKind, IoSlice};
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -35,6 +35,7 @@ use tokio::time::{Instant, Interval, MissedTickBehavior, Sleep};
 use tracing::{Level, info, warn};
 
 use crate::constants::{ACCEPT_RETRY_MS, LOG_REPEAT_INTERVAL_SECS};
+use crate::limits::AddressRange;
 
 /// A connection's stream that notes whether the client sent something the
 /// server has not answered yet. The rest of a request the server answered
@@ -456,20 +457,21 @@ impl Drop for InFlight {
 
 /// What each address holds of a listener that clients reach directly, so
 /// that no one address takes what all of them share. An address counts
-/// alone, as the server sees no device behind it. Once all of them together
-/// hold what the server takes, a new connection closes one without a
-/// request in flight, in its handshake, waiting for its next request or
-/// with the head of one still coming, of the address that holds the most
-/// such connections, its oldest first. While every connection has a
-/// request in flight, the new one is closed instead, until one of them
-/// ends, which the deadlines of each phase of a request see to
-/// (`requests`). So a device with many addresses can use up neither memory
-/// nor file handles, and no request in flight ends for a new connection.
+/// alone, as the server sees no device behind it, the same as in the limits
+/// on requests (`limits::client`). Once all of them together hold what the
+/// server takes, a new connection closes one without a request in flight,
+/// in its handshake, waiting for its next request or with the head of one
+/// still coming, of the address that holds the most such connections, its
+/// oldest first. While every connection has a request in flight, the new
+/// one is closed instead, until one of them ends, which the deadlines of
+/// each phase of a request see to (`requests`). So a device with many
+/// addresses can use up neither memory nor file handles, and no request in
+/// flight ends for a new connection.
 #[derive(Clone, Default)]
 pub struct PerAddress(Arc<Mutex<Table>>);
 
 struct Table {
-    held: HashMap<IpAddr, Held>,
+    held: HashMap<AddressRange, Held>,
     /// The connections of all addresses together.
     connections: usize,
     /// Of them those still in their handshake.
@@ -549,12 +551,11 @@ impl PerAddress {
     /// cap of handshakes a handshake (`Table::close_handshake`), which frees
     /// a place among the connections too, else one without a request in
     /// flight (`Table::close_idle`), or none while every connection has one.
-    pub fn take(&self, address: IpAddr, caps: Caps, all: Caps) -> Option<Slot> {
+    pub fn take(&self, address: AddressRange, caps: Caps, all: Caps) -> Option<Slot> {
         self.take_at(address, caps, all, Instant::now())
     }
 
-    fn take_at(&self, address: IpAddr, caps: Caps, all: Caps, now: Instant) -> Option<Slot> {
-        let address = address.to_canonical();
+    fn take_at(&self, address: AddressRange, caps: Caps, all: Caps, now: Instant) -> Option<Slot> {
         let mut table = self.table();
         let (open, handshakes) = table
             .held
@@ -629,7 +630,7 @@ impl Table {
                 let (oldest, _) = held.open.iter().find(|(_, open)| open.handshaking)?;
                 Some((held.handshakes, Reverse(*oldest), *address))
             })
-            .max();
+            .max_by_key(|(count, oldest, _)| (*count, *oldest));
         chosen.is_some_and(|(_, Reverse(id), address)| self.close(address, id))
     }
 
@@ -637,7 +638,7 @@ impl Table {
     /// holds the most such connections, its oldest first, and says whether
     /// there was one.
     fn close_idle(&mut self) -> bool {
-        let mut idle: Vec<(IpAddr, Vec<u64>)> = self
+        let mut idle: Vec<(AddressRange, Vec<u64>)> = self
             .held
             .iter()
             .map(|(address, held)| {
@@ -649,7 +650,7 @@ impl Table {
                     .collect();
                 (*address, ids)
             })
-            .filter(|(_, ids): &(IpAddr, Vec<u64>)| !ids.is_empty())
+            .filter(|(_, ids): &(AddressRange, Vec<u64>)| !ids.is_empty())
             .collect();
         idle.sort_unstable_by_key(|(_, ids)| (Reverse(ids.len()), ids[0]));
         // One that got a request meanwhile stays, and the next one goes.
@@ -660,7 +661,7 @@ impl Table {
 
     /// Asks the connection `id` of `address` to close unless it has a
     /// request in flight, takes it off the table, and says whether it did.
-    fn close(&mut self, address: IpAddr, id: u64) -> bool {
+    fn close(&mut self, address: AddressRange, id: u64) -> bool {
         let closed = self
             .held
             .get(&address)
@@ -674,7 +675,7 @@ impl Table {
 
     /// Takes the connection `id` of `address` off the table, unless it went
     /// already.
-    fn release(&mut self, address: IpAddr, id: u64) {
+    fn release(&mut self, address: AddressRange, id: u64) {
         let Entry::Occupied(mut entry) = self.held.entry(address) else {
             return;
         };
@@ -693,7 +694,7 @@ impl Table {
     }
 
     /// Counts the connection `id` of `address` as past its handshake.
-    fn shook_hands(&mut self, address: IpAddr, id: u64) {
+    fn shook_hands(&mut self, address: AddressRange, id: u64) {
         if let Some(held) = self.held.get_mut(&address)
             && let Some(open) = held.open.get_mut(&id)
             && std::mem::take(&mut open.handshaking)
@@ -708,7 +709,7 @@ impl Table {
 /// closes it to make room, and its handshake until it finished.
 pub struct Slot {
     table: PerAddress,
-    address: IpAddr,
+    address: AddressRange,
     id: u64,
     connection: Arc<Connection>,
 }
@@ -921,6 +922,7 @@ pub(crate) mod tests {
     use std::future::pending;
 
     use super::*;
+    use crate::limits::client;
     use crate::requests::{Deadlines, serve};
 
     /// What the server logs on this thread from now on, until the guard
@@ -1093,8 +1095,8 @@ pub(crate) mod tests {
         handshakes: 64,
     };
 
-    fn address(last: u8) -> IpAddr {
-        IpAddr::from([192, 0, 2, last])
+    fn address(last: u8) -> AddressRange {
+        client(std::net::IpAddr::from([192, 0, 2, last]), true)
     }
 
     #[test]
@@ -1108,7 +1110,7 @@ pub(crate) mod tests {
         let mut first = held.take(one, caps, ROOMY).unwrap();
         assert!(held.take(one, caps, ROOMY).is_none());
         // The same address as an IPv6 socket sees it.
-        let mapped = "::ffff:192.0.2.1".parse().unwrap();
+        let mapped = client("::ffff:192.0.2.1".parse().unwrap(), true);
         assert!(held.take(mapped, caps, ROOMY).is_none());
         assert!(held.take(address(2), caps, ROOMY).is_some());
         first.shook_hands();

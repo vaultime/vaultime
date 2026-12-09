@@ -8,7 +8,7 @@
 //! of addresses.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -19,10 +19,10 @@ use uuid::Uuid;
 use crate::config::Config;
 use crate::constants::{
     AUTH_REQUESTS_PER_WINDOW_PER_CLIENT, CHALLENGES_PER_WINDOW_PER_SESSION,
-    LINK_REQUESTS_PER_WINDOW_PER_CLIENT, LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT,
-    LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT, MAX_CONCURRENT_OLD_PASSWORD_CHECKS,
-    RATE_LIMIT_MAX_KEYS, RATE_WINDOW_SECS, REFRESHES_PER_WINDOW_PER_CLIENT,
-    SIGN_IN_FAILURES_FORGOTTEN_SECS, UPLOAD_LOCK_WAIT_SECS,
+    FORWARDED_IPV6_PREFIX_BITS, LINK_REQUESTS_PER_WINDOW_PER_CLIENT,
+    LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT, LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT,
+    MAX_CONCURRENT_OLD_PASSWORD_CHECKS, RATE_LIMIT_MAX_KEYS, RATE_WINDOW_SECS,
+    REFRESHES_PER_WINDOW_PER_CLIENT, SIGN_IN_FAILURES_FORGOTTEN_SECS, UPLOAD_LOCK_WAIT_SECS,
 };
 use crate::error::{AppError, AppResult};
 use crate::keys::keyed_hash;
@@ -248,12 +248,11 @@ impl AccountLocks {
     }
 }
 
-/// The client address a request counts against. A reverse proxy that the
-/// operator listed in `VAULTIME_TRUSTED_PROXIES` puts the client's address
-/// last in `X-Forwarded-For`. Anyone else could make that header up, so
-/// their own address counts, and so does every address when the server
-/// answers over https itself, as then no proxy sits in front. IPv6 clients
-/// count per /56, the block a home connection usually gets.
+/// The client a request counts against, see `client`. A reverse proxy that
+/// the operator listed in `VAULTIME_TRUSTED_PROXIES` puts the client's
+/// address last in `X-Forwarded-For`. Anyone else could make that header
+/// up, so their own address counts, and so does every address when the
+/// server answers over https itself, as then no proxy sits in front.
 pub fn client_key(config: &Config, peer: SocketAddr, headers: &HeaderMap) -> String {
     let from_proxy = !config.own_certificate
         && config
@@ -274,13 +273,29 @@ pub fn client_key(config: &Config, peer: SocketAddr, headers: &HeaderMap) -> Str
         .and_then(|value| value.rsplit(',').next())
         .and_then(|value| value.trim().parse::<IpAddr>().ok())
         .unwrap_or(peer.ip());
+    client(address, config.own_certificate).to_string()
+}
+
+/// What a client of `address` counts as in every limit of the server, on
+/// requests as on connections. An IPv4 address that an IPv6 socket shows
+/// counts as itself. Behind a proxy an IPv6 address counts by its first
+/// `FORWARDED_IPV6_PREFIX_BITS`, the block of a home. A server with its own
+/// certificate sees the devices of its network at home, which share one
+/// such block, so there each address counts alone.
+pub fn client(address: IpAddr, own_certificate: bool) -> AddressRange {
     match address.to_canonical() {
-        IpAddr::V6(address) => {
-            let [a, b, c, d, ..] = address.segments();
-            // The low byte of the fourth group lies beyond the /56.
-            format!("{a:x}:{b:x}:{c:x}:{:x}::/56", d & 0xff00)
+        IpAddr::V6(address) if !own_certificate => {
+            let prefix = FORWARDED_IPV6_PREFIX_BITS;
+            let network = Ipv6Addr::from_bits(masked(address.to_bits(), prefix, 128));
+            AddressRange {
+                network: IpAddr::V6(network),
+                prefix,
+            }
         }
-        address => address.to_string(),
+        address => AddressRange {
+            network: address,
+            prefix: width(address),
+        },
     }
 }
 
@@ -299,7 +314,7 @@ fn unlisted_proxy() {
 }
 
 /// One address or a range of them, like `172.16.231.2` or `10.0.0.0/8`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AddressRange {
     network: IpAddr,
     prefix: u8,
@@ -318,6 +333,11 @@ impl AddressRange {
             _ => false,
         }
     }
+}
+
+/// How many bits `address` has.
+fn width(address: IpAddr) -> u8 {
+    if address.is_ipv4() { 32 } else { 128 }
 }
 
 /// `bits` of an address `width` bits long with all but the first `prefix`
@@ -346,7 +366,7 @@ impl std::str::FromStr for AddressRange {
             .parse::<IpAddr>()
             .map_err(|_| not_a_range())?
             .to_canonical();
-        let width = if network.is_ipv4() { 32 } else { 128 };
+        let width = width(network);
         let prefix = match prefix {
             Some(prefix) => prefix
                 .parse::<u8>()
@@ -367,8 +387,7 @@ impl std::str::FromStr for AddressRange {
 
 impl std::fmt::Display for AddressRange {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let width = if self.network.is_ipv4() { 32 } else { 128 };
-        if self.prefix == width {
+        if self.prefix == width(self.network) {
             write!(f, "{}", self.network)
         } else {
             write!(f, "{}/{}", self.network, self.prefix)
@@ -543,6 +562,25 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
         assert_eq!(client_key(&config, home, &headers), "192.168.1.20");
+    }
+
+    #[test]
+    fn own_certificate_counts_each_address() {
+        let config = Config {
+            own_certificate: true,
+            ..Config::for_tests()
+        };
+        let key = |peer: &str| {
+            let peer = SocketAddr::new(peer.parse().unwrap(), 4000);
+            client_key(&config, peer, &HeaderMap::new())
+        };
+        // Two devices of one network at home.
+        assert_eq!(key("2001:db8:1:2ab::5"), "2001:db8:1:2ab::5");
+        assert_eq!(key("2001:db8:1:2ab::6"), "2001:db8:1:2ab::6");
+        assert_eq!(key("::ffff:192.168.1.20"), "192.168.1.20");
+        // The caps on connections count the same.
+        let device = "2001:db8:1:2ab::5".parse().unwrap();
+        assert_eq!(client(device, true).to_string(), key("2001:db8:1:2ab::5"));
     }
 
     #[test]
