@@ -84,7 +84,9 @@ export function SettingsPage() {
     savedIdle.current = get(SETTINGS.idleThreshold);
   }, [get]);
   const [backgroundActive, setBackgroundActive] = useState(initial.backgroundActive);
-  const [diagnostics, setDiagnostics] = useState<TrackingDiagnostics | null>(null);
+  // How Vaultime tracks, null while it is read.
+  const [diagnostics, setDiagnostics] = useState<Read<TrackingDiagnostics> | null>(null);
+  const tracking = diagnostics?.value ?? null;
   const [backups, setBackups] = useState<BackupsRead>({
     autoBackup: true,
     folder: "",
@@ -115,8 +117,8 @@ export function SettingsPage() {
   useEffect(() => {
     let cancelled = false;
     Promise.all([
-      api.getTrackingDiagnostics(),
-      // Each says what failed in its own place, so the tracking rules still show.
+      // Each says what failed in its own place, so the rest still shows.
+      read(api.getTrackingDiagnostics()),
       read(api.listBackupSnapshots()),
       read(api.getAppVersion()),
       read(api.trayStatus()),
@@ -240,15 +242,20 @@ export function SettingsPage() {
     }
   }
 
-  const platform = platformName(diagnostics?.platform ?? "", "this system");
-  const pollSeconds = diagnostics?.poll_interval_seconds;
+  /** Reads how Vaultime tracks again, after it failed. */
+  async function readDiagnostics() {
+    setDiagnostics(await read(api.getTrackingDiagnostics()));
+  }
+
+  const platform = platformName(tracking?.platform ?? "", "this system");
+  const pollSeconds = tracking?.poll_interval_seconds;
 
   return (
     <div className="pb-16">
       <PageHeader overline={appVersion?.value ? `Vaultime ${appVersion.value}` : "Vaultime"} title="Settings">
-        {!CAN.trackLive || !diagnostics
+        {!CAN.trackLive || !tracking
           ? `Your play leaves this ${DEVICE} only in the backups you make.`
-          : diagnostics.running
+          : tracking.running
             ? `Tracking runs on ${platform}${pollSeconds ? `, checking every ${numberWords(pollSeconds)} seconds` : ""}. Your play leaves this ${DEVICE} only in the backups you make.`
             : "Tracking is stopped. Restart Vaultime to start it again."}
       </PageHeader>
@@ -307,7 +314,7 @@ export function SettingsPage() {
             <LoginItemRow
               initial={startsAtLogin.value}
               readError={startsAtLogin.error}
-              label={diagnostics?.platform === "windows" ? "Start with Windows" : "Start when you log in"}
+              label={tracking?.platform === "windows" ? "Start with Windows" : "Start when you log in"}
               hint={
                 // Without the tray's state only what holds either way.
                 tray.error !== null
@@ -385,7 +392,14 @@ export function SettingsPage() {
           </>
         )}
 
-        {CAN.trackLive && <DetectionSection diagnostics={diagnostics} platform={platform} />}
+        {CAN.trackLive && (
+          <DetectionSection
+            diagnostics={tracking}
+            readError={diagnostics?.error ?? null}
+            onReadAgain={() => void readDiagnostics()}
+            platform={platform}
+          />
+        )}
 
         {CAN.meetOtherPcs && (
           <>
@@ -419,7 +433,7 @@ export function SettingsPage() {
           <AboutSection
             version={appVersion?.value ?? null}
             versionError={appVersion?.error ?? null}
-            diagnostics={diagnostics}
+            diagnostics={tracking}
             release={release}
             showingWhatsNew={showingWhatsNew}
             onShowWhatsNew={setShowingWhatsNew}

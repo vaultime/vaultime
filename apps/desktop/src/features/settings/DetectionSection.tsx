@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { ErrorLine } from "@/components/layout/ErrorLine";
 import { PageRow, PageSection } from "@/components/layout/Page";
+import { Button } from "@/components/ui/button";
 import type { TrackingDiagnostics } from "@/lib/types";
 import { DEVICE } from "@/lib/platform";
 
@@ -36,12 +38,32 @@ const FALLBACK = {
 /** The signals the tracker reads on this PC. */
 export function DetectionSection({
   diagnostics,
+  readError = null,
+  onReadAgain,
   platform,
 }: {
   diagnostics: TrackingDiagnostics | null;
+  /** Why how Vaultime tracks could not be read, which shows in place of defaults. */
+  readError?: string | null;
+  onReadAgain?: () => void;
   /** The system's name, like "Windows". */
   platform: string;
 }) {
+  if (readError !== null) {
+    return (
+      <PageSection title="Detection" description={`How Vaultime tracks play on this ${DEVICE}.`}>
+        <PageRow
+          label="Tracking"
+          hint={<ErrorLine as="span">Vaultime could not read how it tracks: {readError}</ErrorLine>}
+        >
+          <Button variant="outline" size="sm" onClick={onReadAgain}>
+            Try again
+          </Button>
+        </PageRow>
+      </PageSection>
+    );
+  }
+
   const foreground = FOREGROUND[diagnostics?.foreground_detection ?? ""] ?? FALLBACK;
   const idle = IDLE[diagnostics?.idle_detection ?? ""] ?? FALLBACK;
   const controllers = CONTROLLERS[diagnostics?.controller_detection ?? ""];

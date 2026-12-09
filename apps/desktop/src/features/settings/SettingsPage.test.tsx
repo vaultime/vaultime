@@ -52,6 +52,20 @@ describe("the settings page", () => {
     expect(idleSaves()[0][1]).toMatchObject({ value: "480" });
   });
 
+  it("shows the rest when how it tracks does not read", { timeout: 20_000 }, async () => {
+    failing.add("get_tracking_diagnostics");
+    openApp("/settings");
+    await heading();
+    expect(await screen.findByText(/Vaultime could not read how it tracks: get_tracking_diagnostics failed/i)).toBeTruthy();
+    // The other reads still come through, like the version.
+    expect(await screen.findByText(/^Vaultime \d+\.\d+\.\d+$/)).toBeTruthy();
+    // Detection shows no state it did not read.
+    expect(screen.queryByText("Stopped")).toBeNull();
+    failing.clear();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Running")).toBeTruthy();
+  });
+
   it("says a failed tray read", { timeout: 20_000 }, async () => {
     failing.add("tray_status");
     openApp("/settings");
