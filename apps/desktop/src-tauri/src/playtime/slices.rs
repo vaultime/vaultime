@@ -3203,40 +3203,34 @@ mod tests {
         use crate::playtime::testing::{database, game, recorded};
 
         ledger::act_as(Some(&ledger::test_pc("device")));
-        for recorded_first in [true, false] {
-            let db = database();
-            let match_game = game(&db, "Match");
-            // On the laptop from 18:20, set back two minutes at 18:29, so
-            // its play reaches past its end at 18:28.
-            let record = || {
-                recorded(
-                    &db,
-                    &match_game,
-                    "laptop",
-                    "2026-10-02T18:20:00Z",
-                    &[Check(9, 9, 9), Step(9, -2), Check(10, 10, 10)],
-                )
-            };
-            if recorded_first {
-                record();
-            }
-            // Added here for half a minute within that play.
-            let added = corrections::add_manual_session(
-                &db,
-                &match_game,
-                "device",
-                "2026-10-02T18:28:15.000Z",
-                MINUTE / 2,
-                "Played",
-                None,
-            )
-            .unwrap()
-            .id;
-            if !recorded_first {
-                record();
-            }
-            assert_eq!(counted(&db, &added), 0, "recorded first: {recorded_first}");
-        }
+        let db = database();
+        let match_game = game(&db, "Match");
+        // Added here for half a minute, which the laptop's play covers
+        // once its record comes in.
+        let added = corrections::add_manual_session(
+            &db,
+            &match_game,
+            "device",
+            "2026-10-02T18:28:15.000Z",
+            MINUTE / 2,
+            "Played",
+            None,
+        )
+        .unwrap()
+        .id;
+        // On the laptop from 18:20, set back two minutes at 18:29, so its
+        // play reaches past its end at 18:28.
+        recorded(
+            &db,
+            &match_game,
+            "laptop",
+            "2026-10-02T18:20:00Z",
+            &[Check(9, 9, 9), Step(9, -2), Check(10, 10, 10)],
+        );
+        assert_eq!(counted(&db, &added), 0);
+        // Built again with the recorded session first.
+        rebuild_all(&db).unwrap();
+        assert_eq!(counted(&db, &added), 0);
         ledger::act_as(None);
     }
 

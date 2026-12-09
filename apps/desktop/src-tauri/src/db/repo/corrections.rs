@@ -352,10 +352,11 @@ fn apply_correction(
 }
 
 /// Refuses play added by hand to a game of another PC, and play that
-/// overlaps a session of the same game. Play of one game cannot happen twice
-/// at once, also not through two linked installs or on two PCs whose games
-/// are linked. Sessions whose time was all taken out do not count, their
-/// slot is free again.
+/// overlaps a session of the same game, between its start and end or where
+/// its play spans lie, past them after a step back of its clock. Play of one
+/// game cannot happen twice at once, also not through two linked installs or
+/// on two PCs whose games are linked. Sessions whose time was all taken out
+/// do not count, their slot is free again.
 fn check_free_for_play(
     conn: &rusqlite::Connection,
     game_id: &str,
@@ -418,7 +419,25 @@ fn check_free_for_play(
         ],
         |row| row.get(0),
     )?;
-    if overlaps {
+    let (Some(from_ms), Some(to_ms)) = (
+        slices::wall_ms(started_at_wall),
+        slices::wall_ms(ended_at_wall),
+    ) else {
+        return Err(VaultimeError::Invalid(
+            "the session's times do not read".into(),
+        ));
+    };
+    // Through the sessions of these games, each with the index of its spans.
+    let placed: bool = conn.query_row(
+        "SELECT EXISTS(
+                 SELECT 1 FROM sessions s CROSS JOIN play_spans p ON p.session_id = s.id
+                 WHERE s.game_id IN (SELECT value FROM json_each(?1)) AND s.runtime_ms > 0
+                   AND p.span_end > p.span_start
+                   AND p.span_start < ?3 AND p.span_end > ?2)",
+        params![same_game, from_ms, to_ms],
+        |row| row.get(0),
+    )?;
+    if overlaps || placed {
         return Err(VaultimeError::Invalid(
             "another session of this game already covers part of that time".into(),
         ));
@@ -1471,5 +1490,32 @@ mod tests {
             to: "2026-10-02T18:10:00.000Z".into(),
         };
         assert_eq!(preview.shown, [own]);
+    }
+
+    #[test]
+    fn refuses_play_past_set_back_end() {
+        use crate::playtime::testing::Mark::{Check, Step};
+        use crate::playtime::testing::{database, game, recorded};
+
+        let db = database();
+        let one = game(&db, "One");
+        // From 18:35, set back half an hour at 18:45, ended at 18:17, so
+        // its play lies from 18:35 to 18:45 and from 18:15 to 18:17.
+        recorded(
+            &db,
+            &one,
+            "device",
+            "2026-10-02T18:35:00Z",
+            &[Check(10, 10, 10), Step(10, -30), Check(12, 12, 12)],
+        );
+        for start in ["2026-10-02T18:15:30.000Z", "2026-10-02T18:40:00.000Z"] {
+            assert!(
+                add_manual_session(&db, &one, "device", start, MINUTE, "", None).is_err(),
+                "{start}"
+            );
+        }
+        // Between the two the clock never stood while it ran.
+        let between = "2026-10-02T18:20:00.000Z";
+        assert!(add_manual_session(&db, &one, "device", between, 5 * MINUTE, "", None).is_ok());
     }
 }
