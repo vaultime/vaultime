@@ -47,6 +47,10 @@ pub struct Database {
     /// what a transaction keeps out meanwhile.
     #[cfg(test)]
     waiting: std::sync::atomic::AtomicUsize,
+    /// How often a thread took the connection, for tests of what reads in
+    /// one go.
+    #[cfg(test)]
+    takes: std::sync::atomic::AtomicUsize,
 }
 
 impl Database {
@@ -92,6 +96,8 @@ impl Database {
             full_listing: Mutex::new(()),
             #[cfg(test)]
             waiting: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            takes: std::sync::atomic::AtomicUsize::new(0),
         };
 
         migrate::run_migrations(&db)?;
@@ -117,6 +123,8 @@ impl Database {
             full_listing: Mutex::new(()),
             #[cfg(test)]
             waiting: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            takes: std::sync::atomic::AtomicUsize::new(0),
         };
 
         migrate::run_migrations(&db)?;
@@ -177,6 +185,8 @@ impl Database {
             self.waiting.fetch_sub(1, Ordering::SeqCst);
         }
         LOCK_WAITED.set(LOCK_WAITED.get() + waited);
+        #[cfg(test)]
+        self.takes.fetch_add(1, Ordering::SeqCst);
         // Nothing uses the connection between two calls, so a transaction
         // still open was left by a write that failed or panicked halfway,
         // and every later one would fail for it.
@@ -197,6 +207,12 @@ impl Database {
     #[cfg(test)]
     pub(crate) fn waiting(&self) -> usize {
         self.waiting.load(Ordering::SeqCst)
+    }
+
+    /// How often a thread took the connection so far.
+    #[cfg(test)]
+    pub(crate) fn takes(&self) -> usize {
+        self.takes.load(Ordering::SeqCst)
     }
 
     /// How long this thread waited for the connection in all, as while

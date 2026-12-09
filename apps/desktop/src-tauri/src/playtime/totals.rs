@@ -599,7 +599,17 @@ pub fn fill_set_aside(
     sessions: &mut [Session],
     now_ms: i64,
 ) -> Result<()> {
-    db.with_transaction(|conn| {
+    db.with_transaction(|conn| fill_set_aside_in(conn, live, sessions, now_ms))
+}
+
+/// `fill_set_aside` on `conn`, as in a transaction of the caller.
+fn fill_set_aside_in(
+    conn: &rusqlite::Connection,
+    live: &LiveSessions,
+    sessions: &mut [Session],
+    now_ms: i64,
+) -> Result<()> {
+    {
         let stepping: HashSet<String> = {
             let mut stmt =
                 conn.prepare_cached(&format!("SELECT id FROM games WHERE {STEPS_ASIDE}"))?;
@@ -664,7 +674,7 @@ pub fn fill_set_aside(
             session.set_aside_idle_ms = session.idle_ms.saturating_sub(kept[2]).max(0);
         }
         Ok(())
-    })
+    }
 }
 
 /// Each slice as it counts, in the order given. One game cannot be played
@@ -789,16 +799,19 @@ fn show_linked_games(db: &Database, sessions: &mut [Session]) -> Result<()> {
 /// and idle time without the time set aside, which `set_aside_*` keeps, and
 /// in `counted_*` what each adds to totals, time shared with another copy
 /// of its game counted once. Running sessions, already brought up to the
-/// latest tick, are placed up to it.
+/// latest tick, are placed up to it. It reads all of it in one transaction,
+/// so a write between its parts never makes them disagree.
 pub fn show_counted(
     db: &Database,
     live: &LiveSessions,
     sessions: &mut [Session],
     now_ms: i64,
 ) -> Result<()> {
-    fill_set_aside(db, live, sessions, now_ms)?;
-    fill_copy_overlap(db, live, sessions, now_ms)?;
-    fill_yielded(db, live, sessions, now_ms)?;
+    db.with_transaction(|conn| {
+        fill_set_aside_in(conn, live, sessions, now_ms)?;
+        fill_copy_overlap_in(conn, live, sessions, now_ms)?;
+        fill_yielded_in(conn, live, sessions, now_ms)
+    })?;
     for session in sessions {
         session.runtime_ms = (session.runtime_ms - session.set_aside_ms).max(0);
         session.active_ms = (session.active_ms - session.set_aside_active_ms).max(0);
@@ -815,8 +828,8 @@ pub fn show_counted(
 /// `usage::copies::cut`, which stays in its record but counts nowhere, as
 /// the copy above holds it. A closed one yields what its slices leave out
 /// but for the time set aside, so it agrees with the totals.
-fn fill_yielded(
-    db: &Database,
+fn fill_yielded_in(
+    conn: &rusqlite::Connection,
     live: &LiveSessions,
     sessions: &mut [Session],
     now_ms: i64,
@@ -824,7 +837,7 @@ fn fill_yielded(
     if sessions.is_empty() {
         return Ok(());
     }
-    db.with_transaction(|conn| {
+    {
         let ids: Vec<&str> = sessions.iter().map(|session| session.id.as_str()).collect();
         let read: HashSet<String> = {
             let mut stmt = conn.prepare_cached(&format!(
@@ -896,7 +909,7 @@ fn fill_yielded(
             session.copy_overlap_idle_ms += lost[2].max(0);
         }
         Ok(())
-    })
+    }
 }
 
 /// Each shown game's time per quarter hour, its copies running at the same
@@ -1045,10 +1058,20 @@ pub fn fill_copy_overlap(
     sessions: &mut [Session],
     now_ms: i64,
 ) -> Result<()> {
+    db.with_transaction(|conn| fill_copy_overlap_in(conn, live, sessions, now_ms))
+}
+
+/// `fill_copy_overlap` on `conn`, as in a transaction of the caller.
+fn fill_copy_overlap_in(
+    conn: &rusqlite::Connection,
+    live: &LiveSessions,
+    sessions: &mut [Session],
+    now_ms: i64,
+) -> Result<()> {
     if sessions.is_empty() {
         return Ok(());
     }
-    let (slices, spans) = db.with_transaction(|conn| copy_slices(conn, live, sessions, now_ms))?;
+    let (slices, spans) = copy_slices(conn, live, sessions, now_ms)?;
     if slices.is_empty() {
         return Ok(());
     }
@@ -2415,5 +2438,18 @@ mod tests {
         let counted: i64 = listed.iter().map(|row| row.counted_runtime_ms).sum();
         assert_eq!(counted, played_that_day(&db).1 * MINUTE);
         assert_eq!(played_that_day(&db), (180, 180));
+    }
+
+    #[test]
+    fn counted_reads_in_one_go() {
+        let db = testing::database();
+        let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
+        games::set_steps_aside(&db, &client, true).unwrap();
+        testing::played(&db, &client, "2026-10-02T18:00:00Z", 60);
+        testing::played(&db, &match_game, "2026-10-02T18:30:00Z", 60);
+        let mut listed = sessions::list_all_sessions(&db).unwrap();
+        let before = db.takes();
+        show_counted(&db, &LiveSessions::default(), &mut listed, 0).unwrap();
+        assert_eq!(db.takes() - before, 1);
     }
 }
