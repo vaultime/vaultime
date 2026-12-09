@@ -943,8 +943,7 @@ fn computer_hears_removal_when_back() {
     sync(&host, &guest, &listener);
     assert!(paired::held(host_dir, "guest").is_some());
     // Away at first, so the guest keeps the removal and says why. The
-    // computer answered at port 0, which no listener holds, so the dial is
-    // refused there and never reaches a port another test took meanwhile.
+    // computer answers the look at port 0, which takes no connection.
     let found = guest
         .found
         .lock()
@@ -1052,9 +1051,8 @@ fn unheard_removal_expires() {
     let guest_dir = &guest.local.app.app_dir;
     sync(&host, &guest, &listener);
     assert!(paired::held(guest_dir, &host.id).is_some());
-    // The computer is gone, so a try would fail and keep the pin. The guest
-    // finds no host and dials nothing, as a port let go could be another
-    // test's listener by then.
+    // The removal is past its keep, which the sweep before any try lets go
+    // of. The guest finds no host either way, so it dials nothing.
     *guest.found.lock().unwrap() = None;
     let keep = chrono::TimeDelta::seconds(crate::constants::PAIRING_REMOVAL_KEEP_SECS);
     let at = Utc::now() - keep - chrono::TimeDelta::hours(1);
