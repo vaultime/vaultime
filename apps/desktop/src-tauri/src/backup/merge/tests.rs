@@ -664,6 +664,342 @@ fn open_copy_yields_to_longer_ended() {
     }
 }
 
+/// The time each of `pc`'s sessions keeps in its slices, by session.
+fn slice_time(pc: &Pc) -> HashMap<String, i64> {
+    pc.db
+        .with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT sessions.id, COALESCE(SUM(play_slices.runtime_ms), 0) FROM sessions
+                     LEFT JOIN play_slices ON play_slices.session_id = sessions.id
+                     GROUP BY sessions.id",
+            )?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .unwrap()
+}
+
+#[test]
+fn later_copy_cuts_copy_here() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    // One install read play from 18:00 to 18:30, the other the whole of it
+    // to 18:50.
+    let (old, new) = two_installs();
+    let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+    let read = old.read_usage(
+        &[resumed(at(0), SET_BACK_GAME), paused(at(30), SET_BACK_GAME)],
+        at(40),
+    );
+    assert_eq!(read.sessions, 1);
+    let evening = [resumed(at(0), SET_BACK_GAME), paused(at(50), SET_BACK_GAME)];
+    assert_eq!(new.read_usage(&evening, at(60)).sessions, 1);
+    let desktop = Pc::new("desktop");
+    desktop.merge(&old.back_up(), &[]);
+    let [short] = sessions::list_all_sessions(&desktop.db)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    desktop.merge(&new.back_up(), &[]);
+    let kept = |desktop: &Pc| {
+        let time = slice_time(desktop);
+        let long = time.keys().find(|id| **id != short.id).unwrap().clone();
+        (time[&short.id], time[&long])
+    };
+    // The longer copy ranks above it and covers it, so it counts nothing.
+    assert_eq!(kept(&desktop), (0, 50 * MINUTE));
+    assert_eq!(played_that_day(&desktop, HELD_EVENING), 50 * MINUTE);
+    let mut shown = sessions::list_all_sessions(&desktop.db).unwrap();
+    totals::as_shown(&desktop.db, &LiveSessions::default(), &mut shown, at(120)).unwrap();
+    let shown = shown.iter().find(|session| session.id == short.id).unwrap();
+    assert_eq!(
+        (
+            shown.runtime_ms,
+            shown.counted_runtime_ms,
+            shown.copy_overlap_ms
+        ),
+        (30 * MINUTE, 0, 30 * MINUTE)
+    );
+    // Built again whole, each app at a time, the same.
+    crate::playtime::slices::rebuild_all(&desktop.db).unwrap();
+    assert_eq!(kept(&desktop), (0, 50 * MINUTE));
+}
+
+#[test]
+fn corrected_copy_ranks_first() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    // The earlier install read play from 18:00 to 18:30 and takes in the
+    // other's copy of the whole of it to 18:50, which ranks above as the
+    // longer one.
+    let (old, new) = two_installs();
+    let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+    let read = old.read_usage(
+        &[resumed(at(0), SET_BACK_GAME), paused(at(30), SET_BACK_GAME)],
+        at(40),
+    );
+    assert_eq!(read.sessions, 1);
+    let [short] = sessions::list_all_sessions(&old.db)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let evening = [resumed(at(0), SET_BACK_GAME), paused(at(50), SET_BACK_GAME)];
+    assert_eq!(new.read_usage(&evening, at(60)).sessions, 1);
+    old.merge(&new.back_up(), &[]);
+    let kept = |pc: &Pc| {
+        let time = slice_time(pc);
+        let long = time.keys().find(|id| **id != short.id).unwrap().clone();
+        (time[&short.id], time[&long])
+    };
+    assert_eq!(kept(&old), (0, 50 * MINUTE));
+    // Trimmed to 18:20, it ranks first, and the other copy leaves it what
+    // it read.
+    old.act();
+    let cut = crate::integrity::format_timestamp(
+        chrono::DateTime::from_timestamp_millis(at(20)).unwrap(),
+    );
+    corrections::trim_session(&old.db, &short.id, &cut, "Fell asleep").unwrap();
+    assert_eq!(kept(&old), (20 * MINUTE, 20 * MINUTE));
+    assert_eq!(played_that_day(&old, HELD_EVENING), 40 * MINUTE);
+}
+
+#[test]
+fn hand_play_beside_open_copy_tail() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    let (old, new) = two_installs();
+    let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+    let wall = |minutes: i64| {
+        crate::integrity::format_timestamp(
+            chrono::DateTime::from_timestamp_millis(at(minutes)).unwrap(),
+        )
+    };
+    // Played by hand on the newer install at 18:22 and at 18:31.
+    new.act();
+    let [game] = crate::db::repo::games::list_all_games(&new.db)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let add = |minutes: i64| {
+        corrections::add_manual_session(
+            &new.db,
+            &game.id,
+            &new.context.device_id,
+            &wall(minutes),
+            3 * MINUTE,
+            "Couch",
+            None,
+        )
+        .unwrap()
+        .id
+    };
+    let (cut_away, kept) = (add(22), add(31));
+    // It read play from 18:00 ended at 18:30 and cut it at 18:20 by hand,
+    // which ranks above the earlier install's copy, held open at 18:50.
+    let evening = [resumed(at(0), SET_BACK_GAME), paused(at(30), SET_BACK_GAME)];
+    assert_eq!(new.read_usage(&evening, at(45)).sessions, 1);
+    let read = sessions::list_all_sessions(&new.db)
+        .unwrap()
+        .into_iter()
+        .find(|session| session.integrity_status != crate::integrity::STATUS_MANUAL)
+        .unwrap();
+    corrections::trim_session(&new.db, &read.id, &wall(20), "Fell asleep").unwrap();
+    assert_eq!(
+        old.read_usage(&[resumed(at(0), SET_BACK_GAME)], at(50))
+            .sessions,
+        1
+    );
+    new.merge(&old.back_up(), &[]);
+    // The open copy counts from 18:30, where the read of the cut one ends,
+    // and the play by hand steps aside only there.
+    new.act();
+    let mut shown = sessions::list_all_sessions(&new.db).unwrap();
+    totals::as_shown(&new.db, &LiveSessions::default(), &mut shown, at(60)).unwrap();
+    let counted = |id: &str| {
+        shown
+            .iter()
+            .find(|session| session.id == id)
+            .unwrap()
+            .counted_runtime_ms
+    };
+    assert_eq!((counted(&cut_away), counted(&kept)), (3 * MINUTE, 0));
+}
+
+#[test]
+fn confirmed_key_ranks_copy_anew() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    let (old, mut new) = two_installs();
+    let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+    let read = old.read_usage(
+        &[resumed(at(0), SET_BACK_GAME), paused(at(30), SET_BACK_GAME)],
+        at(40),
+    );
+    assert_eq!(read.sessions, 1);
+    let desktop = Pc::new("desktop");
+    desktop.merge(&new.back_up(), &[]);
+    desktop.merge(&old.back_up(), &[]);
+    let [short] = sessions::list_all_sessions(&desktop.db)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    // The other install lost its key and read the whole play under a new
+    // one, so its copy comes in unvouched and ranks below.
+    new.me = ledger::test_pc("pixel-new");
+    let evening = [resumed(at(0), SET_BACK_GAME), paused(at(50), SET_BACK_GAME)];
+    assert_eq!(new.read_usage(&evening, at(60)).sessions, 1);
+    let backup = new.back_up();
+    desktop.merge(&backup, &[]);
+    let time = slice_time(&desktop);
+    let long = time.keys().find(|id| **id != short.id).unwrap().clone();
+    assert_eq!(desktop.status(&long), integrity::STATUS_SUSPICIOUS);
+    assert_eq!((time[&short.id], time[&long]), (30 * MINUTE, 20 * MINUTE));
+    // Once the player trusts the key, it ranks above and takes it all.
+    desktop.act();
+    apply(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        &[],
+        true,
+    )
+    .unwrap();
+    let time = slice_time(&desktop);
+    assert_eq!((time[&short.id], time[&long]), (0, 50 * MINUTE));
+    assert_eq!(played_that_day(&desktop, HELD_EVENING), 50 * MINUTE);
+}
+
+#[test]
+fn unvouched_copy_outranks_failing() {
+    use crate::tracking::usage::copies::Standing;
+    use crate::tracking::usage::testing::{paused, resumed};
+    // One install read play from 18:00 to 18:50, and its backup was changed
+    // outside Vaultime. The other lost its key and read the play to 18:30
+    // under a new one the player did not confirm yet.
+    let (changed, mut unvouched) = two_installs();
+    let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+    let whole = [resumed(at(0), SET_BACK_GAME), paused(at(50), SET_BACK_GAME)];
+    assert_eq!(changed.read_usage(&whole, at(60)).sessions, 1);
+    let backup = changed.back_up();
+    rewrite(&backup, |conn| {
+        let id: String = conn
+            .query_row("SELECT id FROM sessions", [], |row| row.get(0))
+            .unwrap();
+        lengthen(conn, &id);
+    });
+    let desktop = Pc::new("desktop");
+    desktop.merge(&unvouched.back_up(), &[]);
+    assert_eq!(desktop.preview(&backup).unwrap().failing, 1);
+    desktop.merge(&backup, &[]);
+    unvouched.me = ledger::test_pc("pixel-new");
+    let part = [resumed(at(0), SET_BACK_GAME), paused(at(30), SET_BACK_GAME)];
+    assert_eq!(unvouched.read_usage(&part, at(40)).sessions, 1);
+    desktop.merge(&unvouched.back_up(), &[]);
+    let [failing, honest] = sessions::list_all_sessions(&desktop.db)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let (failing, honest) = if failing.device_id == "pixel-new" {
+        (honest, failing)
+    } else {
+        (failing, honest)
+    };
+    desktop.act();
+    let standing = |id: &str| {
+        desktop
+            .db
+            .with_conn(|conn| crate::tracking::usage::copies::standing(conn, id))
+            .unwrap()
+    };
+    assert_eq!(standing(&failing.id), Standing::Failing);
+    assert_eq!(standing(&honest.id), Standing::Unvouched);
+    // The honest copy counts where they meet, though it is shorter, and the
+    // changed one its two hours over the 20 minutes after.
+    let time = slice_time(&desktop);
+    assert_eq!(
+        (time[&honest.id], time[&failing.id]),
+        (30 * MINUTE, 120 * MINUTE * 20 / 50)
+    );
+}
+
+#[test]
+fn broken_earlier_ledger_ranks_anew() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    // The earlier install read play from 18:00 to 18:30 and trimmed it to
+    // 18:20 under its first key, then restored, and took in the other's
+    // copy of the whole of it to 18:50 under the key the restore gave it.
+    let (old, new) = two_installs();
+    let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+    let part = [resumed(at(0), SET_BACK_GAME), paused(at(30), SET_BACK_GAME)];
+    assert_eq!(old.read_usage(&part, at(40)).sessions, 1);
+    let [short] = sessions::list_all_sessions(&old.db)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let cut = crate::integrity::format_timestamp(
+        chrono::DateTime::from_timestamp_millis(at(20)).unwrap(),
+    );
+    corrections::trim_session(&old.db, &short.id, &cut, "Fell asleep").unwrap();
+    let first_key = ledger::key_id().unwrap();
+    restore_own(&old, &old.back_up());
+    let whole = [resumed(at(0), SET_BACK_GAME), paused(at(50), SET_BACK_GAME)];
+    assert_eq!(new.read_usage(&whole, at(60)).sessions, 1);
+    old.merge(&new.back_up(), &[]);
+    // The app looks for writes of other programs as it runs.
+    crate::playtime::slices::notice_outside_writes(&old.db).unwrap();
+    let kept = || {
+        let time = slice_time(&old);
+        let long = time.keys().find(|id| **id != short.id).unwrap().clone();
+        (time[&short.id], time[&long])
+    };
+    assert_eq!(kept(), (20 * MINUTE, 20 * MINUTE));
+
+    // Another program changes an entry of the first key's ledger, so the
+    // trimmed copy it pinned fails its check from then on, and the next
+    // look for such writes ranks the copies anew.
+    Connection::open(old.context.app_dir.join(DATABASE_FILE))
+        .unwrap()
+        .execute(
+            "UPDATE ledger_entries SET payload_json = '{}' WHERE key_id = ?1 AND sequence = 1",
+            [&first_key],
+        )
+        .unwrap();
+    old.act();
+    crate::playtime::slices::notice_outside_writes(&old.db).unwrap();
+    assert_eq!(kept(), (0, 50 * MINUTE));
+    // A start finds it current.
+    assert_eq!(crate::playtime::slices::ensure_current(&old.db).unwrap(), 0);
+}
+
+#[test]
+fn deleted_game_frees_its_copies() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    // The desktop holds the whole play and a shorter copy of it, each in a
+    // game of its own once the player unlinked them.
+    let (short, long) = two_installs();
+    let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+    let whole = [resumed(at(0), SET_BACK_GAME), paused(at(50), SET_BACK_GAME)];
+    assert_eq!(long.read_usage(&whole, at(60)).sessions, 1);
+    let part = [resumed(at(0), SET_BACK_GAME), paused(at(30), SET_BACK_GAME)];
+    assert_eq!(short.read_usage(&part, at(40)).sessions, 1);
+    let desktop = Pc::new("desktop");
+    desktop.merge(&short.back_up(), &[]);
+    desktop.merge(&long.back_up(), &[]);
+    let of = |device: &str| {
+        sessions::list_all_sessions(&desktop.db)
+            .unwrap()
+            .into_iter()
+            .find(|session| session.device_id == device)
+            .unwrap()
+    };
+    let (whole, part) = (of("pixel-new"), of("pixel-old"));
+    desktop.act();
+    crate::library::link_game(&desktop.db, &part.game_id, None).unwrap();
+    crate::library::link_game(&desktop.db, &whole.game_id, None).unwrap();
+    assert_eq!(slice_time(&desktop)[&part.id], 0);
+
+    // With the game of the whole play gone, the shorter copy counts.
+    assert!(crate::library::delete_game(&desktop.db, &desktop.assets, &whole.game_id).unwrap());
+    assert_eq!(slice_time(&desktop)[&part.id], 30 * MINUTE);
+}
+
 #[test]
 fn trimmed_copy_keeps_reread_out() {
     use crate::tracking::usage::testing::{paused, resumed};
@@ -899,7 +1235,8 @@ fn open_long_copy_cut_at_follower() {
     desktop.merge(&restored, &[]);
     assert_eq!(played_that_day(&desktop, HELD_EVENING), 62 * MINUTE);
 
-    // The longer copy shows up to where the later one starts, left open.
+    // The longer copy shows left open, its record whole and what the later
+    // one holds counted once with it.
     desktop.act();
     let mut shown = sessions::list_all_sessions(&desktop.db).unwrap();
     totals::as_shown(
@@ -914,11 +1251,14 @@ fn open_long_copy_cut_at_follower() {
         .iter()
         .find(|session| session.left_open_on.is_some())
         .unwrap();
-    let at_38 = crate::integrity::format_timestamp(
-        chrono::DateTime::from_timestamp_millis(HeldThenRestored::at(38)).unwrap(),
+    let at_50 = crate::integrity::format_timestamp(
+        chrono::DateTime::from_timestamp_millis(HeldThenRestored::at(50)).unwrap(),
     );
-    assert_eq!(open.ended_at_wall.as_deref(), Some(at_38.as_str()));
-    assert_eq!(open.runtime_ms, 30 * MINUTE);
+    assert_eq!(open.ended_at_wall.as_deref(), Some(at_50.as_str()));
+    assert_eq!(
+        (open.runtime_ms, open.counted_runtime_ms),
+        (42 * MINUTE, 30 * MINUTE)
+    );
 }
 
 #[test]

@@ -495,10 +495,11 @@ pub fn get_active_sessions(db: &Database, device_id: &str) -> Result<Vec<Session
 /// made, with the PC it was still running on, and so one the PC this one
 /// took over left running, and one a phone's usage read holds open, here
 /// or on another device, with that phone. One that phone never adds to
-/// again is shown as left open there, up to where it counts: one a restore
-/// brought back there, as this phone's ledger or the phone's in the
-/// backups merged here shows, and one beside a later copy of its play, see
-/// `usage::copies`. Only what is shown changes, the session stays open.
+/// again is shown as left open there: one a restore brought back there, as
+/// this phone's ledger or the phone's in the backups merged here shows, and
+/// one another copy of its play took over from or that later play
+/// follows, see `usage::copies::beside_copies`. Only what is shown changes,
+/// the session stays open.
 pub fn show_running_elsewhere(
     db: &Database,
     this_device: &str,
@@ -540,12 +541,6 @@ pub fn show_running_elsewhere(
             } else {
                 None
             };
-            if let Some(until) = beside
-                .as_ref()
-                .and_then(|beside| beside.counts_until.clone())
-            {
-                session.ended_at_wall = Some(until);
-            }
             let left_by_a_restore = held
                 && if session.device_id == this_device {
                     integrity::ledger::pinned_before_a_handover(conn, &session.id)?
@@ -555,7 +550,7 @@ pub fn show_running_elsewhere(
             let left_open = held
                 && (left_by_a_restore
                     || beside
-                        .is_some_and(|beside| beside.later_copy || beside.counts_until.is_some()));
+                        .is_some_and(|beside| beside.later_copy || beside.taken_over_at.is_some()));
             if left_open {
                 session.left_open_on = Some(name);
                 session.left_by_a_restore = left_by_a_restore;

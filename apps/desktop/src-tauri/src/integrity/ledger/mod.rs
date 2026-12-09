@@ -144,8 +144,10 @@ pub(crate) use trust::claimed_keys;
 pub(crate) use trust::comes_after;
 pub(crate) use trust::head_sound;
 pub(crate) use trust::keep_seen;
+pub(crate) use trust::keys_that_pin;
 pub(crate) use trust::known_keys;
 pub(crate) use trust::own_pins;
+pub(crate) use trust::pinned_by;
 pub(crate) use trust::relayed_keys;
 pub(crate) use trust::seen_pcs;
 pub(crate) use trust::session_problem;
@@ -198,6 +200,10 @@ const COUNTER_EVENTS: [&str; 4] = ["started", "heartbeat", "ended", "added_manua
 /// pins vouch for no time: a recovery takes the last checkpoint's counters
 /// and a correction the player's.
 const RESTATING_EVENTS: [&str; 2] = ["recovered", "corrected"];
+
+/// Why a session fails its check where no pin of a key that counts covers
+/// it, see `trust::session_problem`.
+pub(crate) const NOT_IN_LEDGER: &str = "not_in_ledger";
 
 /// The reason of a first entry after a handover from a ledger of this PC
 /// that fails its check.

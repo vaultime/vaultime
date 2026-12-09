@@ -215,9 +215,10 @@ impl Database {
 
     /// Moves the revision when another program wrote to the database since
     /// the last look, like a database tool, which the app's own writes do not
-    /// count. `PRAGMA data_version` moves only with commits of other
-    /// connections.
-    pub fn notice_outside_writes(&self) -> Result<()> {
+    /// count, and tells whether one did. `PRAGMA data_version` moves only
+    /// with commits of other connections. The pages and the tracker look
+    /// through `playtime::slices::notice_outside_writes`.
+    pub fn notice_outside_writes(&self) -> Result<bool> {
         let version: i64 = self.with_conn(|conn| {
             conn.query_row("PRAGMA data_version", [], |row| row.get(0))
                 .map_err(|error| {
@@ -225,10 +226,11 @@ impl Database {
                 })
         })?;
         let seen = self.data_version.swap(version, Ordering::AcqRel);
-        if seen != i64::MIN && seen != version {
+        let written = seen != i64::MIN && seen != version;
+        if written {
             self.bump_revision();
         }
-        Ok(())
+        Ok(written)
     }
 
     /// Moves the revision for a change in `live_writes` that the library

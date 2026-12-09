@@ -154,7 +154,9 @@ pub struct Session {
     /// Runtime, active and idle time that another copy of the same game ran
     /// through as well, like a linked install or the game on another PC. One
     /// game cannot be played twice at once, so that time counts once, shared
-    /// between the copies. Worked out from the play slices, never stored.
+    /// between the copies, and a phone's read session leaves what a copy of
+    /// its play ranked above it holds to that copy, see `usage::copies::cut`.
+    /// Worked out from the play slices, never stored.
     #[serde(default, skip_serializing)]
     #[cfg_attr(test, ts(skip))]
     pub copy_overlap_ms: i64,

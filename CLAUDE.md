@@ -148,6 +148,24 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   part spreads each game's part of a quarter hour over the launchers of
   the copies that recorded it then (`totals::launchers_of`), so the
   launchers' parts add up to the time played too.
+- Each moment of a phone's play counts in one of its copies (see Merges
+  and trust): the one that ranks highest of those that hold it
+  (`copies::Rank`), sound here first, then one only no key that counts
+  here vouched for, then one that fails its check (`copies::Standing`),
+  then corrected by the player, the newest correction first, then ended,
+  then the longer read span, then by device and id. A copy yields the read
+  spans of those ranked above it as it sees them, all of itself where they
+  cover it but for the slack (`copies::cut`), so the choice follows from
+  the copies a device holds, in any order they came. What it yields stays
+  in its record, counts nowhere and shows as time counted once with a
+  copy. The slices of a copy that comes in, grows, takes a correction or
+  is vouched for are built again with those of the copies beside it, each
+  app's copies weighed at once (`copies::cuts_for`), and so are the copies
+  beside a deleted game's. The settings keep how each copy that meets
+  another and fails its check stands (`copies::trust_fingerprint`), and a
+  start or a write of another program that finds that changed, as after a
+  ledger broke or the device's keys changed, builds every slice again
+  (`slices::ensure_current`).
 - Android sessions are read from the usage history after the fact, so they
   keep the `Local` label with a note on where they came from. A read ends a
   session at each set the clock log notes and at each restart, and goes on
@@ -276,16 +294,14 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   ended, longer, then by device and id, and keeps each that those kept
   before do not cover but for less than that slack. A sound copy here
   keeps out one it covers so (`copies::PlayCopy::keeps_out`): an ended one
-  any copy, as an ended copy never yields and both would count, an open
-  one only an open one no longer, so a copy that ranks higher comes in and
-  takes over, as an open copy counts only up to where an ended one or one
-  that reaches further does (`copies::counts_until`). A copy that fails
-  its check never keeps out, cuts or ends a sound one. Where copies of one
-  shown game that two games recorded ran in one quarter hour, the time
-  their stretches overlap on the clock counts once, and it holds no more
-  than it lasts or than the game with the most put in it, as a clock set
-  back shows a quarter hour twice, but for time without a stretch of clock
-  (`totals::counted_once`).
+  any copy, an open one only an open one no longer, so a copy that ranks
+  higher comes in and counts where it lies (`copies::Rank`). A copy that
+  fails its check never keeps out, cuts or ends a sound one. Where copies
+  of one shown game that two games recorded ran in one quarter hour, the
+  time their stretches overlap on the clock counts once, and it holds no
+  more than it lasts or than the game with the most put in it, as a clock
+  set back shows a quarter hour twice, but for time without a stretch of
+  clock (`totals::counted_once`).
 - A backup has to come after the newest entry of each of its PC's keys
   merged here by any way (`ledger::comes_after`), so no older copy brings
   back play removed there. A restore keeps these records true to the

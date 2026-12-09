@@ -8,17 +8,19 @@
 //! once it can no longer go on with a session it held open, as after a
 //! restore brought that session back or on an install that came after the
 //! one that held it, and another device may keep a longer copy of the held
-//! one than the phone. Each moment of the play counts in one copy only.
+//! one than the phone. Each moment of the play counts in one copy only: in
+//! the one that ranks highest of those that hold it, see `Rank` and `cut`.
 //! Parts of one play, which a read ends where the phone's clock changed,
 //! follow one another on the timeline, also where a set back made what the
 //! clock showed overlap, and so do separate plays a set made show at one
 //! time, so neither are copies. A session whose place is unknown compares
 //! by what the clocks showed.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use chrono::DateTime;
 use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
 
 use super::clock::PhoneClock;
 pub(crate) use super::clock::Place;
@@ -26,8 +28,9 @@ use super::import::{PHONE_ID_FIELD, READ_CLOCK_FIELD, TIMELINE_FIELD, USAGE_SOUR
 use crate::constants::USAGE_TIMELINE_SLACK_MS;
 use crate::db::repo::sessions::stored_session;
 use crate::error::Result;
+use crate::hex;
 use crate::integrity::{self, STATUS_MANUAL, ledger};
-use crate::playtime::slices::wall_ms;
+use crate::playtime::slices::{join_stretches, wall_ms};
 
 /// One copy of a phone's play, as far as which copy counts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,12 +125,10 @@ impl PlayCopy {
 
     /// Whether it, a sound copy here, keeps out `other`, a copy that comes
     /// in, where it covers it, see `covered_by`. An ended copy keeps out any
-    /// copy, also a longer one, as an ended copy never yields, see
-    /// `counts_until`, so both would count. An open copy yields, as it
-    /// counts only up to where an ended copy or an open one that reaches
-    /// further takes over, so it keeps out only an open copy no longer than
-    /// itself, which a merge ranks no higher, and one that ranks higher
-    /// comes in and takes over.
+    /// copy, also a longer one. An open copy ranks below an ended one and a
+    /// longer open one, see `Rank`, so it keeps out only an open copy no
+    /// longer than itself, and one that ranks higher comes in and counts
+    /// where it lies.
     pub(crate) fn keeps_out(&self, other: &Self) -> bool {
         !self.open || other.open && self.length_ms() >= other.length_ms()
     }
@@ -200,8 +201,49 @@ pub(crate) fn read_end_column() -> &'static str {
 /// Whether the session `id` here passes its check, as only then may it
 /// keep out, cut or end another copy of its play.
 pub(crate) fn sound(conn: &Connection, id: &str) -> Result<bool> {
+    Ok(standing(conn, id)? == Standing::Sound)
+}
+
+/// How a copy of phone play stands with the check here, the lowest first,
+/// see `Rank`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Standing {
+    /// It fails its check, and its events disagree with its row or each
+    /// other, or a pin of this device's keys or of those it trusts for the
+    /// device that recorded it disagrees with them, see
+    /// `integrity::only_unvouched`.
+    Failing,
+    /// It fails its check only as no key that counts here vouched for it,
+    /// as for play of a key the player did not confirm yet.
+    Unvouched,
+    /// It passes its check.
+    Sound,
+}
+
+impl Standing {
+    /// How it reads in the fingerprint of the trust that decides the choice
+    /// of copies, see `trust_fingerprint`.
+    fn mark(self) -> u8 {
+        match self {
+            Self::Failing => b'f',
+            Self::Unvouched => b'u',
+            Self::Sound => b's',
+        }
+    }
+}
+
+/// How the session `id` here stands with its check, see `Standing`.
+pub(crate) fn standing(conn: &Connection, id: &str) -> Result<Standing> {
     let session = stored_session(conn, id)?;
-    Ok(integrity::validate_session_history(conn, &session)?.is_none())
+    Ok(
+        if integrity::validate_session_history(conn, &session)?.is_none() {
+            Standing::Sound
+        } else if integrity::only_unvouched(conn, &session)? {
+            Standing::Unvouched
+        } else {
+            Standing::Failing
+        },
+    )
 }
 
 /// A time in the format of session rows.
@@ -209,14 +251,15 @@ fn wall(ms: i64) -> Option<String> {
     DateTime::from_timestamp_millis(ms).map(integrity::format_timestamp)
 }
 
-/// Up to when the open copy `this` counts beside `others`, the other copies
-/// of its play, as `this` sees them, see `PlayCopy::sees`: up to where a
-/// later one starts inside it, as the phone wrote that one once it could no
-/// longer go on with this one, and from where an ended one starts, which
-/// its phone read whole. Of two open copies that start together, but for
-/// their slack, the one that reaches further counts. None when it counts
-/// whole, as an ended copy always does.
-pub(crate) fn counts_until(this: &PlayCopy, others: &[PlayCopy]) -> Option<String> {
+/// Where another copy among `others`, the other copies of its play, takes
+/// over from the open copy `this`, as `this` sees them, see
+/// `PlayCopy::sees`: where a later one starts inside it, as the phone wrote
+/// that one once it could no longer go on with this one, and where an ended
+/// one starts, which its phone read whole. Of two open copies that start
+/// together, but for their slack, the one that reaches further takes over.
+/// None where none does, as for an ended copy. Its phone never adds to a
+/// copy another took over from, see `left_open_on`.
+pub(crate) fn taken_over_at(this: &PlayCopy, others: &[PlayCopy]) -> Option<String> {
     if !this.open {
         return None;
     }
@@ -240,6 +283,414 @@ pub(crate) fn counts_until(this: &PlayCopy, others: &[PlayCopy]) -> Option<Strin
         })
         .min()
         .and_then(wall)
+}
+
+/// How a copy of a phone's play ranks among the copies of its play. Where
+/// they meet, the one ranked highest counts, see `cut`. First comes one that
+/// passes its check here, then one only no key that counts here vouched for,
+/// then one that fails, see `Standing`, so a copy changed outside Vaultime
+/// never outranks honest play, then one the player corrected, the
+/// one corrected last first, as a correction is the player's word on that
+/// play and a read again is not, then one that ended, then the longer read
+/// span, see `read_end_column`, then the device and the session by their
+/// ids. Every key but the first comes from the copy itself, which merges
+/// carry byte for byte, so devices that trust alike rank alike.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Rank {
+    pub(crate) standing: Standing,
+    /// When the player corrected it last, by that correction's own time.
+    pub(crate) corrected_ms: Option<i64>,
+    pub(crate) ended: bool,
+    pub(crate) read_ms: i64,
+    pub(crate) device_id: String,
+    pub(crate) id: String,
+}
+
+impl Rank {
+    /// How `copy` ranks here.
+    fn of(conn: &Connection, copy: &PlayCopy) -> Result<Self> {
+        let mut corrected = conn.prepare_cached(
+            "SELECT event_time_wall FROM session_events
+                 WHERE session_id = ?1 AND event_type = 'corrected'",
+        )?;
+        let corrected_ms = corrected
+            .query_map([&copy.id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .iter()
+            .filter_map(|at| wall_ms(at))
+            .max();
+        Ok(Self {
+            standing: standing(conn, &copy.id)?,
+            corrected_ms,
+            ended: !copy.open,
+            read_ms: copy.length_ms(),
+            device_id: copy.device_id.clone(),
+            id: copy.id.clone(),
+        })
+    }
+}
+
+/// The stretches of `this`, by what its clock showed, that the copies of its
+/// play ranked above it, `above`, hold: the read span of each as `this`
+/// sees it, see `PlayCopy::sees`, and all of it where they cover it but for
+/// its slack, see `PlayCopy::covered_by`, so a copy a few seconds off counts
+/// nothing. Only whole read spans cut, never what those copies count in the
+/// end, so what a copy yields follows from the copies of its play alone, in
+/// whatever order they came.
+pub(crate) fn cut(this: &PlayCopy, above: &[&PlayCopy]) -> Vec<(i64, i64)> {
+    let above: Vec<&PlayCopy> = above
+        .iter()
+        .copied()
+        .filter(|other| this.overlaps(other))
+        .collect();
+    if above.is_empty() {
+        return Vec::new();
+    }
+    if this.covered_by(above.iter().copied()) {
+        return vec![(i64::MIN, i64::MAX)];
+    }
+    join_stretches(
+        above
+            .iter()
+            .filter_map(|other| match this.sees(other) {
+                Seen::At(from, to) => Some((from, to)),
+                Seen::Before | Seen::After => None,
+            })
+            .collect(),
+    )
+}
+
+/// A copy of phone play as a rebuild weighs it, with what it was read of.
+struct Member {
+    copy: PlayCopy,
+    of: ReadOf,
+}
+
+/// The copies of phone play here that a rebuild weighs, each with the
+/// copies of its play beside it.
+struct Plays {
+    members: Vec<Member>,
+    index: HashMap<String, usize>,
+    /// For each member, the members that are copies of its play.
+    beside: Vec<Vec<usize>>,
+    /// The ranks worked out so far, by member.
+    ranks: HashMap<usize, Rank>,
+}
+
+impl Plays {
+    /// The sessions here a phone's usage read wrote of `package`, or of
+    /// every app, but those the player added by hand. The index of read
+    /// starts by app finds those of one app.
+    fn load(conn: &Connection, package: Option<&str>) -> Result<Self> {
+        let of_app = if package.is_some() {
+            "AND json_extract(started.payload_json, '$.package') = ?1".to_owned()
+        } else {
+            String::new()
+        };
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT sessions.id, sessions.started_at_wall, {},
+                    sessions.ended_at_wall IS NULL, sessions.device_id,
+                    COALESCE(json_extract(started.payload_json, '$.package'), ''),
+                    json_extract(started.payload_json, '$.{PHONE_ID_FIELD}'),
+                    {}
+               FROM session_events AS started
+               JOIN sessions ON sessions.id = started.session_id
+              WHERE started.sequence = 1
+                AND json_extract(started.payload_json, '$.source') = '{USAGE_SOURCE}'
+                {of_app}
+                AND sessions.integrity_status != '{STATUS_MANUAL}'",
+            read_end_column(),
+            place_columns()
+        ))?;
+        let read = |row: &rusqlite::Row<'_>| {
+            Ok((
+                [row.get::<_, String>(0)?, row.get(1)?, row.get(2)?],
+                row.get::<_, bool>(3)?,
+                ReadOf {
+                    device_id: row.get(4)?,
+                    package: row.get(5)?,
+                    phone_id: row.get(6)?,
+                },
+                [row.get::<_, Option<String>>(7)?, row.get(8)?],
+            ))
+        };
+        let rows = match package {
+            Some(package) => stmt.query_map([package], read)?,
+            None => stmt.query_map([], read)?,
+        };
+        let mut members = Vec::new();
+        for row in rows {
+            let ([id, start, end], open, of, [pinned, read_clock]) = row?;
+            let (Some(start_ms), Some(end_ms)) = (wall_ms(&start), wall_ms(&end)) else {
+                continue;
+            };
+            members.push(Member {
+                copy: PlayCopy {
+                    id,
+                    device_id: of.device_id.clone(),
+                    start_ms,
+                    end_ms,
+                    open,
+                    place: place_of(pinned.as_deref(), read_clock.as_deref(), start_ms),
+                },
+                of,
+            });
+        }
+        let index = members
+            .iter()
+            .enumerate()
+            .map(|(at, member)| (member.copy.id.clone(), at))
+            .collect();
+        let beside = beside_of(&members);
+        Ok(Self {
+            members,
+            index,
+            beside,
+            ranks: HashMap::new(),
+        })
+    }
+
+    /// How the member `at` ranks, see `Rank`.
+    fn rank(&mut self, conn: &Connection, at: usize) -> Result<Rank> {
+        if let Some(rank) = self.ranks.get(&at) {
+            return Ok(rank.clone());
+        }
+        let rank = Rank::of(conn, &self.members[at].copy)?;
+        self.ranks.insert(at, rank.clone());
+        Ok(rank)
+    }
+
+    /// The fingerprint of the standings of the members that meet another,
+    /// see `trust_fingerprint`.
+    fn fingerprint(&mut self, conn: &Connection) -> Result<String> {
+        let mut marks: Vec<(String, u8)> = Vec::new();
+        for at in 0..self.members.len() {
+            if self.beside[at].is_empty() {
+                continue;
+            }
+            let standing = self.rank(conn, at)?.standing;
+            if standing != Standing::Sound {
+                marks.push((self.members[at].copy.id.clone(), standing.mark()));
+            }
+        }
+        marks.sort_unstable();
+        let mut hasher = Sha256::new();
+        for (id, mark) in &marks {
+            hasher.update(id.as_bytes());
+            hasher.update([b' ', *mark, b'\n']);
+        }
+        Ok(hex::encode(&hasher.finalize()))
+    }
+
+    /// What the member `at` yields to the copies of its play ranked above
+    /// it, see `cut`.
+    fn cut_of(&mut self, conn: &Connection, at: usize) -> Result<Vec<(i64, i64)>> {
+        if self.beside[at].is_empty() {
+            return Ok(Vec::new());
+        }
+        let own = self.rank(conn, at)?;
+        let mut above = Vec::new();
+        for other in self.beside[at].clone() {
+            if self.rank(conn, other)? > own {
+                above.push(other);
+            }
+        }
+        let above: Vec<&PlayCopy> = above
+            .iter()
+            .map(|&other| &self.members[other].copy)
+            .collect();
+        Ok(cut(&self.members[at].copy, &above))
+    }
+}
+
+/// For each of `members`, the others that are copies of its play: of the
+/// same app, read on the same device or on the same phone, see
+/// `copies_in`, that overlap it, see `PlayCopy::overlaps`. Copies whose
+/// places are known meet only in one start of the phone, found by sweeping
+/// them in the order of their places. One without a place meets any by what
+/// the clocks showed.
+fn beside_of(members: &[Member]) -> Vec<Vec<usize>> {
+    fn link(members: &[Member], beside: &mut [Vec<usize>], one: usize, other: usize) {
+        let (first, second) = (&members[one], &members[other]);
+        let same_phone = first.of.device_id == second.of.device_id
+            || first.of.phone_id.is_some() && first.of.phone_id == second.of.phone_id;
+        if first.of.package == second.of.package && same_phone && first.copy.overlaps(&second.copy)
+        {
+            beside[one].push(other);
+            beside[other].push(one);
+        }
+    }
+    let mut beside = vec![Vec::new(); members.len()];
+    let mut placed: Vec<(Place, i64, usize)> = members
+        .iter()
+        .enumerate()
+        .filter_map(|(at, member)| Some((member.copy.place?, member.copy.length_ms(), at)))
+        .collect();
+    placed.sort_unstable_by_key(|&(place, _, at)| (place.boot, place.since_boot_ms, at));
+    let mut reaching: Vec<(Place, i64, usize)> = Vec::new();
+    for &(place, length_ms, at) in &placed {
+        reaching.retain(|&(earlier, earlier_ms, _)| {
+            earlier.boot == place.boot
+                && earlier.since_boot_ms.saturating_add(earlier_ms) > place.since_boot_ms
+        });
+        for &(_, _, earlier) in &reaching {
+            link(members, &mut beside, earlier, at);
+        }
+        reaching.push((place, length_ms, at));
+    }
+    for (at, member) in members.iter().enumerate() {
+        if member.copy.place.is_some() {
+            continue;
+        }
+        for other in 0..members.len() {
+            if other != at && (members[other].copy.place.is_some() || other > at) {
+                link(members, &mut beside, at, other);
+            }
+        }
+    }
+    beside
+}
+
+/// A fingerprint of what decides the choice of copies here beside the
+/// copies themselves: how each copy that meets another and does not pass
+/// its check stands with it, see `Standing`. That follows from this
+/// device's keys, the ledgers that fail their check and the pins, also
+/// where one of them changed outside Vaultime, as by a database tool or a
+/// ledger cut back, and moves with no pin of new play. A rebuild of every
+/// slice stores it, and a start or an outside write that finds another one
+/// builds every slice again, see `slices::ensure_current`. The writes that
+/// bring, grow or vouch for a copy build those beside it themselves.
+pub(crate) fn trust_fingerprint(conn: &Connection) -> Result<String> {
+    let mut plays = Plays::load(conn, None)?;
+    plays.fingerprint(conn)
+}
+
+/// What the session `session_id` yields to the copies of its play ranked
+/// above it, see `cut`, none for one no phone read.
+pub(crate) fn yielded(conn: &Connection, session_id: &str) -> Result<Vec<(i64, i64)>> {
+    let Some(package) = read_package(conn, session_id)? else {
+        return Ok(Vec::new());
+    };
+    let mut plays = Plays::load(conn, Some(&package))?;
+    match plays.index.get(session_id).copied() {
+        Some(at) => plays.cut_of(conn, at),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The stretches of the clock from `from_ms` to `to_ms` where the session
+/// `session_id` counts, without what it yields to copies of its play, see
+/// `yielded`, as for an open one without slices.
+pub(crate) fn kept_stretches(
+    conn: &Connection,
+    session_id: &str,
+    from_ms: i64,
+    to_ms: i64,
+) -> Result<Vec<(i64, i64)>> {
+    let mut kept = Vec::new();
+    let mut cursor = from_ms;
+    for (start, end) in yielded(conn, session_id)? {
+        if end <= cursor || start >= to_ms {
+            continue;
+        }
+        if start > cursor {
+            kept.push((cursor, start));
+        }
+        cursor = cursor.max(end);
+    }
+    if cursor < to_ms {
+        kept.push((cursor, to_ms));
+    }
+    Ok(kept)
+}
+
+/// The app a phone's usage read of the session `session_id` names, None
+/// for one no phone read.
+fn read_package(conn: &Connection, session_id: &str) -> Result<Option<String>> {
+    Ok(conn
+        .prepare_cached(&format!(
+            "SELECT COALESCE(json_extract(payload_json, '$.package'), '') FROM session_events
+                 WHERE session_id = ?1 AND sequence = 1
+                   AND json_extract(payload_json, '$.source') = '{USAGE_SOURCE}'"
+        ))?
+        .query_row([session_id], |row| row.get(0))
+        .optional()?)
+}
+
+/// What a rebuild of some sessions places of phone play, see `cuts_for`.
+#[derive(Debug, Default)]
+pub(crate) struct Cuts {
+    /// What each copy among them yields, see `cut`, by session, of those
+    /// that yield something.
+    yielded: HashMap<String, Vec<(i64, i64)>>,
+    /// The copies here beside those sessions, whose cuts change with them.
+    pub(crate) beside: BTreeSet<String>,
+    /// Those of the sessions that copies of their play lie beside.
+    pub(crate) met: BTreeSet<String>,
+    /// For every read session weighed, the fingerprint of the trust its
+    /// choice followed, see `trust_fingerprint`.
+    pub(crate) trust: Option<String>,
+}
+
+impl Cuts {
+    /// What the session `session_id` yields, see `cut`.
+    pub(crate) fn of(&self, session_id: &str) -> &[(i64, i64)] {
+        self.yielded.get(session_id).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// What a rebuild of the sessions `ids` places of phone play: what each
+/// read session among them yields, and each copy of their play beside them
+/// with what it yields, as that changes with them. Each app's copies are
+/// read once, and None weighs every read session here.
+pub(crate) fn cuts_for(conn: &Connection, ids: Option<&[String]>) -> Result<Cuts> {
+    let mut cuts = Cuts::default();
+    let Some(ids) = ids else {
+        let mut plays = Plays::load(conn, None)?;
+        for at in 0..plays.members.len() {
+            let yielded = plays.cut_of(conn, at)?;
+            if !yielded.is_empty() {
+                cuts.yielded
+                    .insert(plays.members[at].copy.id.clone(), yielded);
+            }
+        }
+        cuts.trust = Some(plays.fingerprint(conn)?);
+        return Ok(cuts);
+    };
+    let mut packages: BTreeSet<String> = BTreeSet::new();
+    for id in ids {
+        packages.extend(read_package(conn, id)?);
+    }
+    let asked: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    for package in packages {
+        let mut plays = Plays::load(conn, Some(&package))?;
+        let mut weighed: BTreeSet<usize> = BTreeSet::new();
+        for id in ids {
+            let Some(at) = plays.index.get(id).copied() else {
+                continue;
+            };
+            if plays.beside[at].is_empty() {
+                continue;
+            }
+            cuts.met.insert(id.clone());
+            weighed.insert(at);
+            for &other in &plays.beside[at] {
+                weighed.insert(other);
+                let other_id = &plays.members[other].copy.id;
+                if !asked.contains(other_id.as_str()) {
+                    cuts.beside.insert(other_id.clone());
+                }
+            }
+        }
+        for at in weighed {
+            let yielded = plays.cut_of(conn, at)?;
+            if !yielded.is_empty() {
+                cuts.yielded
+                    .insert(plays.members[at].copy.id.clone(), yielded);
+            }
+        }
+    }
+    Ok(cuts)
 }
 
 /// What tells the copies of one play apart from other play: the app, the
@@ -309,23 +760,16 @@ pub(crate) fn copies_in(conn: &Connection, of: &ReadOf, except: &str) -> Result<
            FROM sessions
            JOIN session_events AS started
              ON started.session_id = sessions.id AND started.sequence = 1
-          WHERE json_extract(started.payload_json, '$.source') = ?1
-            AND json_extract(started.payload_json, '$.package') = ?2
-            AND (sessions.device_id = ?3
-                 OR json_extract(started.payload_json, '$.{PHONE_ID_FIELD}') = ?4)
-            AND sessions.id != ?5 AND sessions.integrity_status != ?6",
+          WHERE json_extract(started.payload_json, '$.source') = '{USAGE_SOURCE}'
+            AND json_extract(started.payload_json, '$.package') = ?1
+            AND (sessions.device_id = ?2
+                 OR json_extract(started.payload_json, '$.{PHONE_ID_FIELD}') = ?3)
+            AND sessions.id != ?4 AND sessions.integrity_status != ?5",
         read_end_column(),
         place_columns()
     ))?;
     let rows = stmt.query_map(
-        params![
-            USAGE_SOURCE,
-            of.package,
-            of.device_id,
-            of.phone_id,
-            except,
-            STATUS_MANUAL
-        ],
+        params![of.package, of.device_id, of.phone_id, except, STATUS_MANUAL],
         |row| {
             Ok((
                 [row.get::<_, String>(0)?, row.get(1)?, row.get(2)?],
@@ -357,8 +801,8 @@ pub(crate) fn copies_in(conn: &Connection, of: &ReadOf, except: &str) -> Result<
 /// copies of its play here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Beside {
-    /// Up to when it counts, see `counts_until`, None when whole.
-    pub(crate) counts_until: Option<String>,
+    /// Where another copy took over from it, see `taken_over_at`.
+    pub(crate) taken_over_at: Option<String>,
     /// Whether a later session of its app on its phone began at or after
     /// its start, see `PlayCopy::followed_by`, a later copy of its play or
     /// later play of the game. Its phone writes one only once it ended this
@@ -368,8 +812,8 @@ pub(crate) struct Beside {
 
 /// How the open session `session_id` stands beside the other copies of its
 /// play, None for one that ended or that no phone read. Only those that
-/// pass their check count, so one changed outside Vaultime never cuts or
-/// ends a sound one.
+/// pass their check count, so one changed outside Vaultime never ends a
+/// sound one.
 pub(crate) fn beside_copies(conn: &Connection, session_id: &str) -> Result<Option<Beside>> {
     let Some((this, of)) = copy_of(conn, session_id)? else {
         return Ok(None);
@@ -390,18 +834,16 @@ pub(crate) fn beside_copies(conn: &Connection, session_id: &str) -> Result<Optio
         }
     }
     Ok(Some(Beside {
-        counts_until: counts_until(&this, &overlapping),
+        taken_over_at: taken_over_at(&this, &overlapping),
         later_copy,
     }))
 }
 
-/// Where the open session `session_id` ends as it counts, when nothing
-/// runs it: where a later copy of its play starts inside it, see
-/// `counts_until`, else at its newest event. None without events.
+/// Where the open session `session_id` ends as play, when nothing runs it:
+/// at its newest event. One a phone's usage read wrote counts up to there
+/// what it does not yield to copies of its play, see `yielded`. None
+/// without events.
 pub(crate) fn counted_end(conn: &Connection, session_id: &str) -> Result<Option<String>> {
-    if let Some(until) = beside_copies(conn, session_id)?.and_then(|beside| beside.counts_until) {
-        return Ok(Some(until));
-    }
     Ok(conn
         .prepare_cached(
             "SELECT event_time_wall FROM session_events
@@ -430,7 +872,7 @@ pub(crate) fn left_open_on(conn: &Connection, device: &str) -> Result<HashSet<St
     let mut left = HashSet::new();
     for id in open {
         let followed = beside_copies(conn, &id)?
-            .is_some_and(|beside| beside.later_copy || beside.counts_until.is_some());
+            .is_some_and(|beside| beside.later_copy || beside.taken_over_at.is_some());
         if followed || this_phone && ledger::pinned_before_a_handover(conn, &id)? {
             left.insert(id);
         }
@@ -535,7 +977,10 @@ mod tests {
         for (one, other) in [(&first, &second), (&second, &third), (&first, &third)] {
             assert!(!one.overlaps(other) && !other.overlaps(one));
         }
-        assert_eq!(counts_until(&third, &[first.clone(), second.clone()]), None);
+        assert_eq!(
+            taken_over_at(&third, &[first.clone(), second.clone()]),
+            None
+        );
         assert!(!second.covered_by([&first]));
         // A later part follows the open one, an earlier one does not.
         assert!(second.followed_by(&third) && !third.followed_by(&second));
@@ -575,7 +1020,7 @@ mod tests {
             assert!(!one.overlaps(other) && !one.covered_by([other]));
         }
         assert!(first.followed_by(&second));
-        assert_eq!(counts_until(&second, std::slice::from_ref(&first)), None);
+        assert_eq!(taken_over_at(&second, std::slice::from_ref(&first)), None);
         // Also by what the clocks showed.
         let (first, second) = (unplaced(first), unplaced(second));
         assert!(!first.overlaps(&second) && !second.covered_by([&first]));
@@ -649,26 +1094,29 @@ mod tests {
     fn open_copy_cut_at_later_start() {
         let held = copy("a", 0, 50, true);
         let later = copy("b", 38, 59, false);
-        assert_eq!(counts_until(&held, std::slice::from_ref(&later)), at(38));
-        assert_eq!(counts_until(&later, std::slice::from_ref(&held)), None);
+        assert_eq!(taken_over_at(&held, std::slice::from_ref(&later)), at(38));
+        assert_eq!(taken_over_at(&later, std::slice::from_ref(&held)), None);
         // An open later copy cuts it the same way, and counts whole itself.
         let open_later = PlayCopy {
             open: true,
             ..later.clone()
         };
         assert_eq!(
-            counts_until(&held, std::slice::from_ref(&open_later)),
+            taken_over_at(&held, std::slice::from_ref(&open_later)),
             at(38)
         );
-        assert_eq!(counts_until(&open_later, std::slice::from_ref(&held)), None);
+        assert_eq!(
+            taken_over_at(&open_later, std::slice::from_ref(&held)),
+            None
+        );
         // One that only meets it at its end cuts nothing.
         let after = copy("c", 50, 59, false);
-        assert_eq!(counts_until(&held, &[after]), None);
+        assert_eq!(taken_over_at(&held, &[after]), None);
         // Where the later copy shows another time, the cut lies where it
         // starts on the timeline, by the held copy's clock.
         for later in [later, open_later] {
             let moved = shown_later(later, 3 * 60);
-            assert_eq!(counts_until(&held, std::slice::from_ref(&moved)), at(38));
+            assert_eq!(taken_over_at(&held, std::slice::from_ref(&moved)), at(38));
         }
     }
 
@@ -676,11 +1124,11 @@ mod tests {
     fn open_copy_yields_to_ended_copy() {
         let held = copy("a", 0, 35, true);
         let whole = copy("b", 0, 50, false);
-        assert_eq!(counts_until(&held, std::slice::from_ref(&whole)), at(0));
-        assert_eq!(counts_until(&whole, std::slice::from_ref(&held)), None);
+        assert_eq!(taken_over_at(&held, std::slice::from_ref(&whole)), at(0));
+        assert_eq!(taken_over_at(&whole, std::slice::from_ref(&held)), None);
         // From where a later ended one starts, as it holds the rest.
         let rest = copy("c", 20, 50, false);
-        assert_eq!(counts_until(&held, std::slice::from_ref(&rest)), at(20));
+        assert_eq!(taken_over_at(&held, std::slice::from_ref(&rest)), at(20));
         assert!(held.covered_by([&whole]));
         assert!(!held.covered_by([&rest]));
         assert!(!whole.covered_by([&held]));
@@ -690,8 +1138,8 @@ mod tests {
     fn further_open_copy_counts() {
         let short = copy("a", 0, 35, true);
         let long = copy("b", 0, 50, true);
-        assert_eq!(counts_until(&short, std::slice::from_ref(&long)), at(0));
-        assert_eq!(counts_until(&long, std::slice::from_ref(&short)), None);
+        assert_eq!(taken_over_at(&short, std::slice::from_ref(&long)), at(0));
+        assert_eq!(taken_over_at(&long, std::slice::from_ref(&short)), None);
         // A start a few seconds apart, as reads place one play, is the same.
         let late = PlayCopy {
             start_ms: long.start_ms + 3_000,
@@ -701,13 +1149,111 @@ mod tests {
             }),
             ..long.clone()
         };
-        assert_eq!(counts_until(&late, std::slice::from_ref(&short)), None);
-        assert_eq!(counts_until(&short, std::slice::from_ref(&late)), at(0));
+        assert_eq!(taken_over_at(&late, std::slice::from_ref(&short)), None);
+        assert_eq!(taken_over_at(&short, std::slice::from_ref(&late)), at(0));
         // The same reach leaves it to the ids, the same way everywhere.
         let twin = copy("c", 0, 50, true);
-        let long_counts = counts_until(&long, std::slice::from_ref(&twin)).is_none();
-        let twin_counts = counts_until(&twin, std::slice::from_ref(&long)).is_none();
+        let long_counts = taken_over_at(&long, std::slice::from_ref(&twin)).is_none();
+        let twin_counts = taken_over_at(&twin, std::slice::from_ref(&long)).is_none();
         assert_ne!(long_counts, twin_counts);
+    }
+
+    #[test]
+    fn rank_weighs_keys_in_order() {
+        let rank = |sound: bool, corrected_ms, ended, read_ms, device: &str, id: &str| Rank {
+            standing: if sound {
+                Standing::Sound
+            } else {
+                Standing::Failing
+            },
+            corrected_ms,
+            ended,
+            read_ms,
+            device_id: device.into(),
+            id: id.into(),
+        };
+        // Each key outweighs all that follow it.
+        let lowest = |sound, corrected_ms| rank(sound, corrected_ms, false, 1, "a", "a");
+        let highest = |sound, corrected_ms| rank(sound, corrected_ms, true, 99, "z", "z");
+        assert!(highest(false, Some(9)) < lowest(true, None));
+        assert!(highest(true, None) < lowest(true, Some(1)));
+        assert!(highest(true, Some(1)) < lowest(true, Some(2)));
+        assert!(rank(true, None, false, 99, "z", "z") < rank(true, None, true, 1, "a", "a"));
+        assert!(rank(true, None, true, 29, "z", "z") < rank(true, None, true, 30, "a", "a"));
+        assert!(rank(true, None, true, 30, "a", "z") < rank(true, None, true, 30, "b", "a"));
+        assert!(rank(true, None, true, 30, "a", "a") < rank(true, None, true, 30, "a", "b"));
+        assert!(Standing::Failing < Standing::Unvouched && Standing::Unvouched < Standing::Sound);
+    }
+
+    #[test]
+    fn cut_leaves_what_ranks_above() {
+        let whole = copy("a", 0, 50, false);
+        let part = copy("b", 20, 70, false);
+        let read = vec![(EVENING + 20 * MINUTE, EVENING + 70 * MINUTE)];
+        assert_eq!(cut(&whole, &[&part]), read);
+        // Shown at another time, where it ran by this one's clock.
+        assert_eq!(cut(&whole, &[&shown_later(part.clone(), 3 * 60)]), read);
+        // Covered but for its slack, all of it.
+        let off = shown_later(copy("c", 1, 51, true), -1);
+        assert_eq!(cut(&whole, &[&off]), [(i64::MIN, i64::MAX)]);
+        // Parts of one play cut nothing.
+        assert!(cut(&whole, &[&copy("d", 50, 60, false)]).is_empty());
+        // Without a place, by what the clocks showed.
+        let moved = unplaced(shown_later(part.clone(), 3 * 60));
+        assert!(cut(&whole, &[&moved]).is_empty());
+        assert_eq!(cut(&unplaced(whole.clone()), &[&part]), read);
+    }
+
+    #[test]
+    fn beside_finds_copies_of_one_play() {
+        let member = |copy: PlayCopy, device: &str, phone: Option<&str>, package: &str| Member {
+            copy: PlayCopy {
+                device_id: device.into(),
+                ..copy
+            },
+            of: ReadOf {
+                package: package.into(),
+                device_id: device.into(),
+                phone_id: phone.map(Into::into),
+            },
+        };
+        let other_start = PlayCopy {
+            place: Some(Place {
+                boot: 5,
+                since_boot_ms: EVENING_SINCE,
+            }),
+            ..copy("g", 0, 50, false)
+        };
+        let members = [
+            member(copy("a", 0, 50, false), "old", Some("pixel"), "drift"),
+            // Another install on the same phone.
+            member(copy("b", 0, 50, false), "new", Some("pixel"), "drift"),
+            // Another phone and another app.
+            member(copy("c", 0, 50, false), "other", Some("tablet"), "drift"),
+            member(copy("d", 0, 50, false), "old", Some("pixel"), "puzzle"),
+            // Read before reads named the phone, and without a place, so it
+            // meets the play of another start shown at its time.
+            member(unplaced(copy("e", 10, 40, false)), "old", None, "drift"),
+            // Later play, and play of another start of the phone.
+            member(copy("f", 60, 90, false), "new", Some("pixel"), "drift"),
+            member(other_start, "old", Some("pixel"), "drift"),
+        ];
+        let mut beside = beside_of(&members);
+        for each in &mut beside {
+            each.sort_unstable();
+        }
+        assert_eq!(
+            beside,
+            [
+                vec![1, 4],
+                vec![0],
+                vec![],
+                vec![],
+                vec![0, 6],
+                vec![],
+                vec![4]
+            ]
+        );
     }
 
     #[test]

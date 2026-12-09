@@ -5,7 +5,7 @@ use super::checks::{ledger_state, trust_entries, trusted_by};
 use super::identity::{own_keys, this_device};
 use super::lifecycle::{Head, backup_head, holds};
 use super::pins::{StoredPin, pin_matches, pin_point, pins_vouch_for_time, session_pins};
-use super::{ENTRY_PINNED, ENTRY_TRUSTED};
+use super::{ENTRY_PINNED, ENTRY_TRUSTED, NOT_IN_LEDGER};
 use super::{append, ledger_error, signed_by};
 use crate::db::models::{Session, SessionEvent};
 use crate::error::Result;
@@ -509,6 +509,27 @@ pub(crate) fn trust_keys(conn: &Connection, device_id: &str, keys: &HashSet<Stri
     Ok(())
 }
 
+/// The keys whose pins tell whether a session `device_id` recorded changed
+/// since it was pinned: this PC's own and those it trusts for that device,
+/// with the keys they handed over to, see `handed_over`.
+pub(crate) fn keys_that_pin(conn: &Connection, device_id: &str) -> Result<HashSet<String>> {
+    let mut keys = handed_over(conn, device_id, &trusted_keys(conn, device_id)?)?;
+    keys.extend(own_keys()?);
+    Ok(keys)
+}
+
+/// Whether one of `keys` pinned the session `session_id`, whether that pin
+/// matches or not.
+pub(crate) fn pinned_by(
+    conn: &Connection,
+    session_id: &str,
+    keys: &HashSet<String>,
+) -> Result<bool> {
+    Ok(session_pins(conn, session_id)?
+        .iter()
+        .any(|(key, _, _)| keys.contains(key)))
+}
+
 /// Why a session's chain disagrees with the ledgers, if it does, seen from
 /// `viewpoint`. Only the pins of its keys count: each must match the chain,
 /// one must cover the session from its start or from when it was carried or
@@ -525,7 +546,7 @@ pub(crate) fn session_problem(
     viewpoint: Viewpoint,
 ) -> Result<Option<&'static str>> {
     let problem = pins_problem(conn, session, events, timing_events, viewpoint)?;
-    if matches!(problem, Some("not_in_ledger" | "unpinned_time_too_long"))
+    if matches!(problem, Some(NOT_IN_LEDGER | "unpinned_time_too_long"))
         && matches!(viewpoint, Viewpoint::ThisPc)
         && super::waiting::waits_for_key(session, events)?
     {
@@ -546,7 +567,7 @@ fn pins_problem(
         pins.extend(super::waiting::owed_pins(&session.id)?);
     }
     if pins.is_empty() {
-        return Ok(Some("not_in_ledger"));
+        return Ok(Some(NOT_IN_LEDGER));
     }
     let state = ledger_state(conn)?;
     let own;
@@ -578,7 +599,7 @@ fn pins_problem(
         newest_pinned = newest_pinned.max(sequence);
     }
     if !covered_from_start {
-        return Ok(Some("not_in_ledger"));
+        return Ok(Some(NOT_IN_LEDGER));
     }
     if session.ended_at_wall.is_some() {
         let newest_timing = events
@@ -586,7 +607,7 @@ fn pins_problem(
             .rev()
             .find(|event| timing_events.contains(&event.event_type.as_str()));
         if newest_timing.is_some_and(|event| event.sequence > newest_pinned) {
-            return Ok(Some("not_in_ledger"));
+            return Ok(Some(NOT_IN_LEDGER));
         }
     }
     // Time past the newest pinned checkpoint counts up to one interval,

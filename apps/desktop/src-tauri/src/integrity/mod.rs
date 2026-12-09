@@ -118,6 +118,27 @@ pub fn validate_session_history(conn: &Connection, session: &Session) -> Result<
     validate_session_history_from(conn, session, ledger::Viewpoint::ThisPc)
 }
 
+/// Whether `session`, which fails its check here, holds up but for a pin of
+/// a key that counts here: its events agree with its row and each other,
+/// and no pin of this PC's keys or of the keys it trusts for the device
+/// that recorded it disagrees with them, leaves time unpinned or lies in a
+/// ledger that fails, as for play of a key the player did not confirm yet.
+pub(crate) fn only_unvouched(conn: &Connection, session: &Session) -> Result<bool> {
+    let events = load_session_events(conn, &session.id)?;
+    if chain_problem(session, &events).is_some() {
+        return Ok(false);
+    }
+    let keys = ledger::keys_that_pin(conn, &session.device_id)?;
+    let viewpoint = ledger::Viewpoint::Keys(&keys);
+    Ok(
+        match ledger::session_problem(conn, session, &events, &TIMING_EVENTS, viewpoint)? {
+            None => true,
+            Some(ledger::NOT_IN_LEDGER) => !ledger::pinned_by(conn, &session.id, &keys)?,
+            Some(_) => false,
+        },
+    )
+}
+
 /// Takes in the sessions of a restored backup that this PC's own keys do
 /// not cover yet: those that pass with the keys `trust` counts for the PC
 /// that recorded them, and those this PC vouched for before, at a state its

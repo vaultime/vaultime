@@ -34,8 +34,9 @@ pub fn set_steps_aside(db: &Database, game_id: &str, steps_aside: bool) -> Resul
 }
 
 /// Deletes a game with its sessions and artwork. Games that stepped aside
-/// for it count that time again, and games of other PCs that counted as it
-/// stay and count as themselves from then on.
+/// for it count that time again, and so do copies of its phone play in
+/// other games, which yielded to its own, while games of other PCs that
+/// counted as it stay and count as themselves from then on.
 pub fn delete_game(db: &Database, asset_manager: &AssetManager, game_id: &str) -> Result<bool> {
     // The removals are signed with this PC's key, which a restore swaps.
     let _ledger = crate::backup::ledger_moves(db);
@@ -46,7 +47,9 @@ pub fn delete_game(db: &Database, asset_manager: &AssetManager, game_id: &str) -
             .filter(|id| !ids.contains(id))
             .collect();
         let spans = slices::spans_beside_in(conn, game_id)?;
+        let copies = slices::copies_beside_games(conn, &ids)?;
         let deleted = games::delete_in(conn, game_id)?;
+        slices::rebuild_sessions_in(conn, &copies)?;
         slices::rebuild_aside_around_spans_in(conn, &spans)?;
         for game in &kept {
             slices::rebuild_for_game_in(conn, game)?;

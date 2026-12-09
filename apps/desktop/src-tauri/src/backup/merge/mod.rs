@@ -804,7 +804,8 @@ fn grown(plan: &Plan) -> Vec<&str> {
 /// Works out, in the merge's transaction, the quarter hours of what `plan`
 /// took in and of the sessions that stepped aside around it and around
 /// `before`, see `slices::rebuild_merged_in`, so the stats count the play as
-/// soon as the library shows it. Sessions only vouched for keep theirs.
+/// soon as the library shows it. Sessions only vouched for keep theirs,
+/// unless they are copies of phone play, which rank anew.
 /// Games that count as another one now step aside as that one does, and so
 /// do the `relinked` games, whose links the merge took from another device.
 fn rebuild_slices(
@@ -813,13 +814,15 @@ fn rebuild_slices(
     before: &[(String, String, String)],
     relinked: &[String],
 ) -> Result<()> {
-    let merged: Vec<&str> = plan
-        .sessions
-        .iter()
-        .filter(|planned| !matches!(planned.take, Take::Vouch))
-        .map(|planned| planned.session.id.as_str())
-        .collect();
-    slices::rebuild_merged_in(conn, &merged, before)?;
+    let (mut vouched, mut merged) = (Vec::new(), Vec::new());
+    for planned in &plan.sessions {
+        let id = planned.session.id.as_str();
+        match planned.take {
+            Take::Vouch => vouched.push(id),
+            _ => merged.push(id),
+        }
+    }
+    slices::rebuild_merged_in(conn, &merged, &vouched, before)?;
     for (old, _) in &plan.moved {
         slices::rebuild_for_game_in(conn, &games::shown_id(conn, old)?)?;
     }

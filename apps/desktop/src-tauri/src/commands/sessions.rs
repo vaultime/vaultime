@@ -91,7 +91,7 @@ pub fn get_active_sessions(
     live: State<'_, Arc<LiveSessions>>,
 ) -> Result<ActiveSessions, VaultimeError> {
     // Read first, so a change that lands meanwhile moves it again.
-    db.notice_outside_writes()?;
+    playtime::slices::notice_outside_writes(&db)?;
     let revision = db.revision();
     // One copy of the counters, so the times, the sessions and today's play
     // all come from the same ticks.

@@ -91,6 +91,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0019_device_phone_id",
         include_str!("../../migrations/0019_device_phone_id.sql"),
     ),
+    (
+        "0020_read_start_index",
+        include_str!("../../migrations/0020_read_start_index.sql"),
+    ),
 ];
 
 /// Names of all migrations this build knows about.

@@ -245,7 +245,7 @@ impl Library {
     ) -> crate::error::Result<Self> {
         // While the window is closed only the tracker looks for the writes of
         // a database tool.
-        db.notice_outside_writes()?;
+        crate::playtime::slices::notice_outside_writes(db)?;
         // Read first, so a change that lands meanwhile moves it past this one.
         let revision = db.revision();
         if let Some(mut kept) = kept.filter(|kept| kept.revision == revision) {

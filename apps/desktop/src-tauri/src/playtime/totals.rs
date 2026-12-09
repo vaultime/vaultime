@@ -19,8 +19,8 @@ use crate::db::repo::map_db;
 use crate::db::repo::sessions::row_to_session;
 use crate::error::Result;
 use crate::playtime::slices::{
-    STEPS_ASIDE, Slice, Span, TimedEvent, apportion, aside_stretches, placing_events, slice_of,
-    slices_from, spans_of, sum_of, wall_ms,
+    self as slices, STEPS_ASIDE, Slice, Span, TimedEvent, apportion, aside_stretches,
+    join_stretches, placing_events, slice_of, slices_from, spans_of, sum_of, wall_ms,
 };
 use crate::tracking::live::{LiveCounters, LiveSessions};
 use crate::tracking::usage::copies;
@@ -96,14 +96,25 @@ pub(crate) fn open_sessions(
 
 /// The stretches of an open session, placed up to the tracker's latest tick,
 /// or up to its last event when the tracker does not run it, like a session
-/// left over from a crash. One a phone's usage read wrote counts only up to
-/// where a later copy of its play takes over, see
-/// `usage::copies::counts_until`.
+/// left over from a crash. One a phone's usage read wrote leaves out what it
+/// yields to copies of its play ranked above it, see `usage::copies::cut`.
 pub(crate) fn open_session_spans(
     conn: &rusqlite::Connection,
     live: &LiveSessions,
     session: &Session,
     now_ms: i64,
+) -> Result<Vec<Span>> {
+    let yielded = copies::yielded(conn, &session.id)?;
+    open_spans_yielding(conn, live, session, now_ms, &yielded)
+}
+
+/// `open_session_spans` with `yielded` left out.
+fn open_spans_yielding(
+    conn: &rusqlite::Connection,
+    live: &LiveSessions,
+    session: &Session,
+    now_ms: i64,
+    yielded: &[(i64, i64)],
 ) -> Result<Vec<Span>> {
     let events = placing_events(conn, &session.id)?;
     // The counters belong where their tick counted them, which lies behind
@@ -119,12 +130,9 @@ pub(crate) fn open_session_spans(
         ))
     });
     let mut aside = aside_stretches(conn, session, now_ms)?;
-    if let Some(until) = copies::beside_copies(conn, &session.id)?
-        .and_then(|beside| beside.counts_until)
-        .as_deref()
-        .and_then(wall_ms)
-    {
-        aside.push((until, i64::MAX));
+    if !yielded.is_empty() {
+        aside.extend_from_slice(yielded);
+        aside = join_stretches(aside);
     }
     Ok(spans_of(session, &events, latest, &aside))
 }
@@ -151,18 +159,6 @@ pub(crate) fn placed_until(
         .as_deref()
         .and_then(wall_ms)
         .or_else(|| wall_ms(&session.started_at_wall)))
-}
-
-/// The slices of an open session, as `open_session_spans` places it.
-fn open_session_slices(
-    conn: &rusqlite::Connection,
-    live: &LiveSessions,
-    session: &Session,
-    now_ms: i64,
-) -> Result<Vec<Slice>> {
-    Ok(slices_from(&open_session_spans(
-        conn, live, session, now_ms,
-    )?))
 }
 
 /// What was played between two moments, running sessions up to the latest
@@ -647,10 +643,21 @@ pub fn fill_set_aside(
             rows.collect::<rusqlite::Result<_>>()?
         };
         for session in sessions.iter_mut().filter(|session| sets_aside(session)) {
-            let kept = if session.ended_at_wall.is_some() {
-                counted.get(&session.id).copied().unwrap_or_default()
+            // What a phone's read yields to a copy of its play is no time
+            // set aside, see `fill_yielded`.
+            let read = crate::db::repo::sessions::read_from_usage(conn, &session.id)?;
+            let kept = if session.ended_at_wall.is_none() {
+                sum_of(&slices_from(&open_spans_yielding(
+                    conn,
+                    live,
+                    session,
+                    now_ms,
+                    &[],
+                )?))
+            } else if read {
+                slices::kept_unyielded(conn, session, now_ms)?
             } else {
-                sum_of(&open_session_slices(conn, live, session, now_ms)?)
+                counted.get(&session.id).copied().unwrap_or_default()
             };
             session.set_aside_ms = session.runtime_ms.saturating_sub(kept[0]).max(0);
             session.set_aside_active_ms = session.active_ms.saturating_sub(kept[1]).max(0);
@@ -791,7 +798,7 @@ pub fn show_counted(
 ) -> Result<()> {
     fill_set_aside(db, live, sessions, now_ms)?;
     fill_copy_overlap(db, live, sessions, now_ms)?;
-    cut_at_later_copies(db, live, sessions, now_ms)?;
+    fill_yielded(db, live, sessions, now_ms)?;
     for session in sessions {
         session.runtime_ms = (session.runtime_ms - session.set_aside_ms).max(0);
         session.active_ms = (session.active_ms - session.set_aside_active_ms).max(0);
@@ -803,36 +810,90 @@ pub fn show_counted(
     Ok(())
 }
 
-/// Brings an open session a phone's usage read wrote to the time it counts
-/// beside a later copy of its play, see `open_session_spans`. That time
-/// stays in its record but counts nowhere, as the later copy holds it.
-fn cut_at_later_copies(
+/// Adds to the time each session a phone's usage read wrote shares with
+/// copies of its play what it yields to those ranked above it, see
+/// `usage::copies::cut`, which stays in its record but counts nowhere, as
+/// the copy above holds it. A closed one yields what its slices leave out
+/// but for the time set aside, so it agrees with the totals.
+fn fill_yielded(
     db: &Database,
     live: &LiveSessions,
     sessions: &mut [Session],
     now_ms: i64,
 ) -> Result<()> {
-    if sessions
-        .iter()
-        .all(|session| session.ended_at_wall.is_some())
-    {
+    if sessions.is_empty() {
         return Ok(());
     }
-    db.with_conn(|conn| {
+    db.with_transaction(|conn| {
+        let ids: Vec<&str> = sessions.iter().map(|session| session.id.as_str()).collect();
+        let read: HashSet<String> = {
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT session_id FROM session_events
+                     WHERE sequence = 1
+                       AND json_extract(payload_json, '$.source') = '{}'
+                       AND session_id IN (SELECT value FROM json_each(?1))",
+                crate::tracking::usage::USAGE_SOURCE
+            ))?;
+            let rows = stmt
+                .query_map([serde_json::to_string(&ids).unwrap_or_default()], |row| {
+                    row.get(0)
+                })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        if read.is_empty() {
+            return Ok(());
+        }
+        let closed: Vec<&str> = sessions
+            .iter()
+            .filter(|session| session.ended_at_wall.is_some() && read.contains(&session.id))
+            .map(|session| session.id.as_str())
+            .collect();
+        let kept: HashMap<String, [i64; 3]> = if closed.is_empty() {
+            HashMap::new()
+        } else {
+            let mut stmt = conn.prepare_cached(
+                "SELECT session_id, SUM(runtime_ms), SUM(active_ms), SUM(idle_ms)
+                     FROM play_slices
+                     WHERE session_id IN (SELECT value FROM json_each(?1))
+                     GROUP BY session_id",
+            )?;
+            let rows = stmt.query_map(
+                [serde_json::to_string(&closed).unwrap_or_default()],
+                |row| Ok((row.get(0)?, [row.get(1)?, row.get(2)?, row.get(3)?])),
+            )?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
         for session in sessions
             .iter_mut()
-            .filter(|session| session.ended_at_wall.is_none())
+            .filter(|session| read.contains(&session.id))
         {
-            let cut = copies::beside_copies(conn, &session.id)?
-                .is_some_and(|beside| beside.counts_until.is_some());
-            if !cut {
-                continue;
-            }
-            let [runtime, active, idle] =
-                sum_of(&open_session_slices(conn, live, session, now_ms)?);
-            session.runtime_ms = runtime.min(session.runtime_ms);
-            session.active_ms = active.min(session.active_ms);
-            session.idle_ms = idle.min(session.idle_ms);
+            let lost = if session.ended_at_wall.is_some() {
+                let kept = kept.get(&session.id).copied().unwrap_or_default();
+                [
+                    session.runtime_ms - session.set_aside_ms - kept[0],
+                    session.active_ms - session.set_aside_active_ms - kept[1],
+                    session.idle_ms - session.set_aside_idle_ms - kept[2],
+                ]
+            } else {
+                let yielded = copies::yielded(conn, &session.id)?;
+                if yielded.is_empty() {
+                    continue;
+                }
+                let whole = sum_of(&slices_from(&open_spans_yielding(
+                    conn,
+                    live,
+                    session,
+                    now_ms,
+                    &[],
+                )?));
+                let kept = sum_of(&slices_from(&open_spans_yielding(
+                    conn, live, session, now_ms, &yielded,
+                )?));
+                [whole[0] - kept[0], whole[1] - kept[1], whole[2] - kept[2]]
+            };
+            session.copy_overlap_ms += lost[0].max(0);
+            session.copy_overlap_active_ms += lost[1].max(0);
+            session.copy_overlap_idle_ms += lost[2].max(0);
         }
         Ok(())
     })

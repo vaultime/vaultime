@@ -1222,7 +1222,7 @@ fn hand_play_counts_beside_cut_copy() {
 }
 
 #[test]
-fn open_copy_counts_until_later_copy() {
+fn open_copy_yields_to_later_copy() {
     const EARLIER: &str = "earlier-install";
     let (db, _) = phone_with(&[GAME]);
     for device in [PHONE, EARLIER] {
@@ -1286,7 +1286,8 @@ fn open_copy_counts_until_later_copy() {
     let evening: i64 = totals.games.iter().map(|total| total.runtime_ms).sum();
     assert_eq!(evening, 50 * MINUTE, "the evening once");
 
-    // Shown up to there, as left open, with the time it counts.
+    // Shown left open, its record whole and what the later copy holds
+    // counted once with it.
     let mut shown = all.clone();
     crate::playtime::totals::as_shown(&db, &live, &mut shown, at(70)).unwrap();
     sessions::show_running_elsewhere(&db, PHONE, &mut shown).unwrap();
@@ -1294,8 +1295,11 @@ fn open_copy_counts_until_later_copy() {
         .iter()
         .find(|session| session.device_id == EARLIER)
         .unwrap();
-    assert_eq!(earlier.ended_at_wall.as_deref(), Some(wall(35).as_str()));
-    assert_eq!(earlier.runtime_ms, 35 * MINUTE);
+    assert_eq!(earlier.ended_at_wall.as_deref(), Some(wall(45).as_str()));
+    assert_eq!(
+        (earlier.runtime_ms, earlier.counted_runtime_ms),
+        (45 * MINUTE, 35 * MINUTE)
+    );
     assert_eq!(
         (earlier.held_on.as_deref(), earlier.left_open_on.is_some()),
         (None, true)

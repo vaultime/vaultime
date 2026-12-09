@@ -135,7 +135,7 @@ pub const SESSION_SPREAD_MAX_MS: i64 = 366 * 24 * 60 * 60 * 1_000;
 pub const SESSION_TIME_MAX_MS: i64 = 10 * 366 * 24 * 60 * 60 * 1_000;
 /// How slices and stretches are worked out. Bump it when that changes, and
 /// every PC rebuilds them on its next start.
-pub const PLAY_SLICES_VERSION: i64 = 4;
+pub const PLAY_SLICES_VERSION: i64 = 5;
 /// Two neighboring stretches of a session become one when their runtime,
 /// active and idle time per millisecond on the clock each differ by at most
 /// this, in thousandths of a millisecond.
@@ -173,6 +173,10 @@ pub const STEPS_ASIDE_HINT_MIN_MS: i64 = 60 * 60 * 1_000;
 /// Setting with the `PLAY_SLICES_VERSION` the slices were built with. A
 /// restore builds them again for the history it brings and writes it anew.
 pub const PLAY_SLICES_VERSION_SETTING: &str = "play_slices_version";
+/// Setting with the fingerprint of the trust that decided which copy of
+/// phone play counts when the slices were built, see
+/// `usage::copies::trust_fingerprint`. A restore writes it anew with them.
+pub const PLAY_SLICES_TRUST_SETTING: &str = "play_slices_trust";
 /// How long the upkeep thread waits before it builds the play slices
 /// again after a build failed, doubled after each further failure.
 pub const PLAY_SLICES_RETRY_INTERVAL: Duration = Duration::from_mins(1);

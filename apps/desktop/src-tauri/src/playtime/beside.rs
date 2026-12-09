@@ -49,7 +49,7 @@ struct Measured {
 
 /// Every session that counts as play on the clock, open ones up to `now_ms`
 /// on this PC and up to their last event on another, an open copy of a
-/// phone's play up to where a later copy starts.
+/// phone's play without what it yields to copies of its play.
 fn runs(db: &Database, this_device: &str, now_ms: i64) -> Result<Vec<Run>> {
     let links = games::links(db)?;
     db.with_conn(|conn| {
@@ -80,28 +80,35 @@ fn runs(db: &Database, this_device: &str, now_ms: i64) -> Result<Vec<Run>> {
             let Some(start_ms) = wall_ms(&start) else {
                 continue;
             };
-            let end_ms = match end {
-                Some(end) => wall_ms(&end).unwrap_or(start_ms),
+            let pieces = match end {
+                Some(end) => vec![(start_ms, wall_ms(&end).unwrap_or(start_ms))],
                 // One a phone's usage read holds open ends at its last event.
                 None if device_id == this_device
                     && !left.contains(&id)
                     && !crate::db::repo::sessions::read_from_usage(conn, &id)? =>
                 {
-                    now_ms
+                    vec![(start_ms, now_ms)]
                 }
                 // Copies of one play a phone read twice count once.
-                None => crate::tracking::usage::copies::counted_end(conn, &id)?
-                    .as_deref()
-                    .and_then(wall_ms)
-                    .unwrap_or(start_ms),
+                None => {
+                    let end_ms = crate::tracking::usage::copies::counted_end(conn, &id)?
+                        .as_deref()
+                        .and_then(wall_ms)
+                        .unwrap_or(start_ms);
+                    crate::tracking::usage::copies::kept_stretches(conn, &id, start_ms, end_ms)?
+                }
             };
-            runs.push(Run {
-                stepping: stepping.contains(&game_id),
-                game_id: links.get(&game_id).cloned().unwrap_or(game_id),
-                device_id,
-                start_ms,
-                end_ms,
-            });
+            let steps = stepping.contains(&game_id);
+            let game_id = links.get(&game_id).cloned().unwrap_or(game_id);
+            for (start_ms, end_ms) in pieces {
+                runs.push(Run {
+                    stepping: steps,
+                    game_id: game_id.clone(),
+                    device_id: device_id.clone(),
+                    start_ms,
+                    end_ms,
+                });
+            }
         }
         Ok(runs)
     })

@@ -18,8 +18,8 @@ use chrono::DateTime;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::constants::{
-    PLAY_SLICE_MS, PLAY_SLICES_VERSION, PLAY_SLICES_VERSION_SETTING, SESSION_SPREAD_MAX_MS,
-    SESSION_TIME_MAX_MS, SPAN_JOIN_MAX_DENSITY_GAP_PER_MILLE,
+    PLAY_SLICE_MS, PLAY_SLICES_TRUST_SETTING, PLAY_SLICES_VERSION, PLAY_SLICES_VERSION_SETTING,
+    SESSION_SPREAD_MAX_MS, SESSION_TIME_MAX_MS, SPAN_JOIN_MAX_DENSITY_GAP_PER_MILLE,
 };
 use crate::db::connection::Database;
 use crate::db::models::{Session, SessionEvent};
@@ -28,6 +28,7 @@ use crate::db::repo::sessions::stored_session;
 use crate::error::Result;
 use crate::integrity;
 use crate::tracking::live::LiveCounters;
+use crate::tracking::usage::copies::{self, Cuts};
 
 /// A session's time in one quarter hour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -738,6 +739,12 @@ fn aside_stretches_within(
     }
     let mut stretches = beside;
     stretches.extend(recorded_elsewhere(conn, session, now_ms)?);
+    Ok(join_stretches(stretches))
+}
+
+/// `stretches` in clock order, those that meet or overlap joined, as
+/// `spans_of` takes the time to leave out.
+pub(crate) fn join_stretches(mut stretches: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
     stretches.sort_unstable();
     let mut joined: Vec<(i64, i64)> = Vec::with_capacity(stretches.len());
     for (from, to) in stretches {
@@ -746,7 +753,41 @@ fn aside_stretches_within(
             _ => joined.push((from, to)),
         }
     }
-    Ok(joined)
+    joined
+}
+
+/// What the closed `session` keeps when it yields nothing to copies of its
+/// play: its runtime, active and idle time without only the time set aside,
+/// see `place_session`.
+pub(crate) fn kept_unyielded(
+    conn: &Connection,
+    session: &Session,
+    now_ms: i64,
+) -> Result<[i64; 3]> {
+    let events = placing_events(conn, &session.id)?;
+    let aside = aside_stretches_within(conn, session, now_ms, None)?;
+    Ok(sum_of(&slices_from(&spans_of(
+        session, &events, None, &aside,
+    ))))
+}
+
+/// Whether the stored slices follow the current counting and the trust
+/// that decides which copy of phone play counts as it stands now, see
+/// `usage::copies::trust_fingerprint`.
+pub(crate) fn current(conn: &Connection) -> Result<bool> {
+    let stored = |key: &str| -> Result<Option<String>> {
+        Ok(conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()?)
+    };
+    if stored(PLAY_SLICES_VERSION_SETTING)?.as_deref()
+        != Some(PLAY_SLICES_VERSION.to_string().as_str())
+    {
+        return Ok(false);
+    }
+    Ok(stored(PLAY_SLICES_TRUST_SETTING)? == Some(copies::trust_fingerprint(conn)?))
 }
 
 /// Whether the player added `session_id` by hand.
@@ -767,8 +808,8 @@ fn added_by_hand(conn: &Connection, session_id: &str) -> Result<bool> {
 /// around it, the same on every device. A game left running idle there is
 /// no play. A session still running without stretches yet counts up to
 /// now on this device and up to its last event from another one, and so
-/// does one a phone's usage read holds open, which no tracker runs, or up
-/// to where a later copy of its play starts.
+/// does one a phone's usage read holds open, which no tracker runs, but for
+/// what it yields to copies of its play, see `usage::copies::cut`.
 fn recorded_elsewhere(
     conn: &Connection,
     session: &Session,
@@ -842,9 +883,8 @@ fn recorded_elsewhere(
         let Some(other_start) = wall_ms(&other_start) else {
             continue;
         };
-        let other_end = if this.as_deref() == Some(device.as_str())
-            && !left.contains(&id)
-            && !crate::db::repo::sessions::read_from_usage(conn, &id)?
+        let read = crate::db::repo::sessions::read_from_usage(conn, &id)?;
+        let other_end = if this.as_deref() == Some(device.as_str()) && !left.contains(&id) && !read
         {
             now_ms
         } else {
@@ -853,7 +893,12 @@ fn recorded_elsewhere(
                 .and_then(wall_ms)
                 .unwrap_or(other_start)
         };
-        stretches.push((other_start, other_end));
+        stretches.extend(crate::tracking::usage::copies::kept_stretches(
+            conn,
+            &id,
+            other_start,
+            other_end,
+        )?);
     }
     Ok(stretches
         .into_iter()
@@ -1058,15 +1103,34 @@ pub fn rebuild_session_and_around(conn: &Connection, session_id: &str) -> Result
 }
 
 /// Works out, in a merge's transaction, the slices of the sessions `ids` it
-/// took in and of the sessions that step aside around them on the same PC,
-/// around open ones up to where they end for them, and around `before`, the
-/// spans and PCs where sessions that grew lay before the merge.
+/// took in, of the copies of their play beside them, see
+/// `usage::copies::cut`, and of the sessions that step aside around all
+/// those on the same PC, around open ones up to where they end for them,
+/// and around `before`, the spans and PCs where sessions that grew lay
+/// before the merge. Sessions it vouched for now, `vouched`, keep their
+/// slices, but a copy of phone play among them ranks anew, so it and the
+/// copies beside it are worked out again too.
 pub fn rebuild_merged_in(
     conn: &Connection,
     ids: &[&str],
+    vouched: &[&str],
     before: &[(String, String, String)],
 ) -> Result<()> {
-    let merged: std::collections::HashSet<&str> = ids.iter().copied().collect();
+    let mut around = std::collections::BTreeSet::new();
+    for (from, to, device) in before {
+        around.extend(aside_sessions_around(conn, from, to, device)?);
+    }
+    // The copies of phone play among them and beside them weighed at once,
+    // each app read once.
+    let asked: Vec<String> = ids
+        .iter()
+        .chain(vouched)
+        .map(|id| (*id).to_owned())
+        .collect();
+    let cuts = copies::cuts_for(conn, Some(&asked))?;
+    let mut changed: Vec<&str> = ids.to_vec();
+    changed.extend(vouched.iter().copied().filter(|id| cuts.met.contains(*id)));
+    changed.extend(cuts.beside.iter().map(String::as_str));
     // Time added by hand counts around play recorded elsewhere, so it is
     // placed once the recorded sessions of the same merge have their spans.
     let mut by_hand = std::collections::HashSet::new();
@@ -1075,22 +1139,23 @@ pub fn rebuild_merged_in(
             by_hand.insert(*id);
         }
     }
-    let mut ids = ids.to_vec();
-    ids.sort_by_key(|id| by_hand.contains(id));
+    changed.sort_by_key(|id| by_hand.contains(id));
     let mut longest = LongestBeside::default();
-    let mut around = std::collections::BTreeSet::new();
-    for (from, to, device) in before {
-        around.extend(aside_sessions_around(conn, from, to, device)?);
-    }
-    for id in &ids {
-        rebuild_session_with(conn, id, &mut longest)?;
+    for id in &changed {
+        rebuild_session_with(conn, id, Some(&mut longest), &cuts)?;
     }
     let now_ms = chrono::Utc::now().timestamp_millis();
-    for (start, end, device) in spans_beside_sessions(conn, &ids, now_ms)? {
+    for (start, end, device) in spans_beside_sessions(conn, &changed, now_ms)? {
         around.extend(aside_sessions_around(conn, &start, &end, &device)?);
     }
-    for id in around.iter().filter(|id| !merged.contains(id.as_str())) {
-        rebuild_session_with(conn, id, &mut longest)?;
+    let changed: std::collections::HashSet<&str> = changed.into_iter().collect();
+    let around: Vec<String> = around
+        .into_iter()
+        .filter(|id| !changed.contains(id.as_str()))
+        .collect();
+    let cuts = copies::cuts_for(conn, Some(&around))?;
+    for id in &around {
+        rebuild_session_with(conn, id, Some(&mut longest), &cuts)?;
     }
     Ok(())
 }
@@ -1214,21 +1279,56 @@ pub(crate) fn rebuild_aside_around_spans_in(
     Ok(())
 }
 
-/// Works out the slices of a session again. An open session keeps none, its
-/// time is placed when it is asked for.
-pub fn rebuild_session(conn: &Connection, session_id: &str) -> Result<()> {
-    clear_session(conn, session_id)?;
-    place_session(conn, session_id, None)
+/// The copies of phone play of other games beside the sessions of the
+/// games `game_ids`, whose cuts change once those go, see
+/// `usage::copies::cut`.
+pub(crate) fn copies_beside_games(conn: &Connection, game_ids: &[String]) -> Result<Vec<String>> {
+    let mut ids = Vec::new();
+    let mut stmt = conn.prepare_cached("SELECT id FROM sessions WHERE game_id = ?1")?;
+    for game in game_ids {
+        for id in stmt.query_map([game], |row| row.get::<_, String>(0))? {
+            ids.push(id?);
+        }
+    }
+    Ok(copies::cuts_for(conn, Some(&ids))?
+        .beside
+        .into_iter()
+        .collect())
 }
 
-/// `rebuild_session` in a batch that shares `longest`.
+/// Works out the slices of the sessions `ids` again, the copies of phone
+/// play among them weighed at once, see `usage::copies::cuts_for`.
+pub(crate) fn rebuild_sessions_in(conn: &Connection, ids: &[String]) -> Result<()> {
+    let cuts = copies::cuts_for(conn, Some(ids))?;
+    let mut longest = LongestBeside::default();
+    for id in ids {
+        rebuild_session_with(conn, id, Some(&mut longest), &cuts)?;
+    }
+    Ok(())
+}
+
+/// Works out the slices of a session again, and of the copies of its play
+/// beside it, whose cuts change with it, see `usage::copies::cut`. An open
+/// session keeps none, its time is placed when it is asked for.
+pub fn rebuild_session(conn: &Connection, session_id: &str) -> Result<()> {
+    let cuts = copies::cuts_for(conn, Some(&[session_id.to_owned()]))?;
+    rebuild_session_with(conn, session_id, None, &cuts)?;
+    for id in &cuts.beside {
+        rebuild_session_with(conn, id, None, &cuts)?;
+    }
+    Ok(())
+}
+
+/// `rebuild_session` of one session, in a batch that may share `longest`,
+/// with what the copies of its play leave it in `cuts`.
 fn rebuild_session_with(
     conn: &Connection,
     session_id: &str,
-    longest: &mut LongestBeside,
+    longest: Option<&mut LongestBeside>,
+    cuts: &Cuts,
 ) -> Result<()> {
     clear_session(conn, session_id)?;
-    place_session(conn, session_id, Some(longest))
+    place_session(conn, session_id, longest, cuts.of(session_id))
 }
 
 /// Removes the slices and stretches of a session.
@@ -1242,23 +1342,30 @@ fn clear_session(conn: &Connection, session_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Stores the slices and stretches of a session that has none.
+/// Stores the slices and stretches of a session that has none, without the
+/// time it yields to copies of its play, `yielded`, see
+/// `usage::copies::cut`, which stays in its record but counts nowhere.
 fn place_session(
     conn: &Connection,
     session_id: &str,
     longest: Option<&mut LongestBeside>,
+    yielded: &[(i64, i64)],
 ) -> Result<()> {
     let session = stored_session(conn, session_id).optional()?;
     let Some(session) = session.filter(|session| session.ended_at_wall.is_some()) else {
         return Ok(());
     };
     let events = placing_events(conn, session_id)?;
-    let aside = aside_stretches_within(
+    let mut aside = aside_stretches_within(
         conn,
         &session,
         chrono::Utc::now().timestamp_millis(),
         longest,
     )?;
+    if !yielded.is_empty() {
+        aside.extend_from_slice(yielded);
+        aside = join_stretches(aside);
+    }
     let spans = spans_of(&session, &events, None, &aside);
     let mut insert_span = conn.prepare_cached(
         "INSERT INTO play_spans (session_id, span_start, span_end, runtime_ms, active_ms, idle_ms)
@@ -1316,15 +1423,21 @@ pub(crate) fn rebuild_for_game_in(conn: &Connection, game_id: &str) -> Result<()
     // A launcher session around several of them is built once.
     let mut longest = LongestBeside::default();
     let mut around = std::collections::BTreeSet::new();
-    for (id, start, end, device) in &spans {
-        rebuild_session_with(conn, id, &mut longest)?;
+    for (_, start, end, device) in &spans {
         around.extend(aside_sessions_around(conn, start, end, device)?);
     }
     for (id, ..) in &spans {
         around.remove(id);
     }
-    for id in &around {
-        rebuild_session_with(conn, id, &mut longest)?;
+    let ids: Vec<String> = spans
+        .iter()
+        .map(|(id, ..)| id.clone())
+        .chain(around)
+        .collect();
+    // Whether a game steps aside changes no copy's cut.
+    let cuts = copies::cuts_for(conn, Some(&ids))?;
+    for id in &ids {
+        rebuild_session_with(conn, id, Some(&mut longest), &cuts)?;
     }
     Ok(())
 }
@@ -1350,28 +1463,55 @@ pub(crate) fn rebuild_all_in(conn: &Connection) -> Result<usize> {
         let rows = stmt.query_map([], |row| row.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
+    // The copies of phone play weighed once for all, each app at a time.
+    let cuts = copies::cuts_for(conn, None)?;
     let mut longest = LongestBeside::default();
     for id in &ids {
-        place_session(conn, id, Some(&mut longest))?;
+        place_session(conn, id, Some(&mut longest), cuts.of(id))?;
     }
-    conn.execute(
-        "INSERT INTO settings (key, value, updated_at)
-         VALUES (?1, ?2, datetime('now'))
-         ON CONFLICT(key) DO UPDATE SET value = ?2, updated_at = datetime('now')",
-        params![PLAY_SLICES_VERSION_SETTING, PLAY_SLICES_VERSION.to_string()],
-    )?;
+    let built = [
+        (PLAY_SLICES_VERSION_SETTING, PLAY_SLICES_VERSION.to_string()),
+        (PLAY_SLICES_TRUST_SETTING, cuts.trust.unwrap_or_default()),
+    ];
+    for (key, value) in built {
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at)
+             VALUES (?1, ?2, datetime('now'))
+             ON CONFLICT(key) DO UPDATE SET value = ?2, updated_at = datetime('now')",
+            params![key, value],
+        )?;
+    }
     Ok(ids.len())
 }
 
 /// Builds every slice again when they were made another way or are missing,
-/// like after an update that counts another way. Returns how many sessions
-/// it went through.
+/// like after an update that counts another way, or when the trust that
+/// decides which copy of phone play counts changed since, as when a
+/// ledger broke or this device's keys changed, see
+/// `usage::copies::trust_fingerprint`. Returns how many sessions it went
+/// through.
 pub fn ensure_current(db: &Database) -> Result<usize> {
-    let built = crate::db::repo::settings::get_setting(db, PLAY_SLICES_VERSION_SETTING)?;
-    if built.as_deref() == Some(PLAY_SLICES_VERSION.to_string().as_str()) {
+    if db.with_conn(current)? {
         return Ok(0);
     }
     rebuild_all(db)
+}
+
+/// Looks for writes of another program since the last look, see
+/// `Database::notice_outside_writes`, and builds every slice again where
+/// they changed what the slices follow, see `ensure_current`. A build that
+/// fails is tried again at the next start, which finds the same.
+pub fn notice_outside_writes(db: &Database) -> Result<()> {
+    if db.notice_outside_writes()? {
+        match ensure_current(db) {
+            Ok(0) => {}
+            Ok(count) => log::info!(
+                "worked out the play slices of {count} sessions after another program wrote"
+            ),
+            Err(error) => log::warn!("play slices not built after another program wrote: {error}"),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2022,7 +2162,7 @@ mod tests {
 
         type Rebuild = fn(&Connection, &str) -> Result<()>;
         let rebuilds: [(&str, Rebuild); 2] = [
-            ("merge", |conn, id| rebuild_merged_in(conn, &[id], &[])),
+            ("merge", |conn, id| rebuild_merged_in(conn, &[id], &[], &[])),
             ("read", rebuild_session_and_around),
         ];
         for (name, rebuild) in rebuilds {
