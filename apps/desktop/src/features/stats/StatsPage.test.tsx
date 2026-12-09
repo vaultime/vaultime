@@ -133,6 +133,33 @@ describe("the stats page", () => {
     }
   });
 
+  it("says all for one game", { timeout: 20_000 }, async () => {
+    type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+    const answer = internals.invoke;
+    let title: string | undefined;
+    // A year of one game.
+    internals.invoke = async (cmd, args) => {
+      const result = await answer(cmd, args);
+      if (cmd !== "get_year_play") return result;
+      const play = result as YearPlay;
+      const [top] = play.split;
+      const games = (await answer("list_games")) as Game[];
+      title = games.find((game) => game.id === top.game_id)?.title;
+      return {
+        ...play,
+        games: play.games.filter((game) => game.game_id === top.game_id),
+        split: [{ ...top, runtime_ms: play.played_ms }],
+      };
+    };
+    try {
+      await openStats();
+      expect(await screen.findByText(`All of your playtime was in ${title}.`)).toBeTruthy();
+    } finally {
+      internals.invoke = answer;
+    }
+  });
+
   it("ignores a late year", { timeout: 20_000 }, async () => {
     await openStats();
     // Holds back the answer for the year stepped to first.

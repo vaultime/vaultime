@@ -97,10 +97,11 @@ const MOST_GAMES = Math.max(...Object.values(SHARE_TOP_GAMES));
  * part to speak of and no note.
  */
 export function topGameNote(
-  card: Pick<ShareCard, "topShare" | "activeMs">,
+  card: Pick<ShareCard, "topShare" | "activeMs" | "gamesCount">,
   games: Pick<ShareGame, "share">[],
 ): string | null {
   if (card.activeMs <= 0 || (card.topShare === null && games.length === 0)) return null;
+  if (card.topShare !== null && card.gamesCount === 1) return "All of your active time was in the one game you played.";
   if (card.topShare !== null) return `The game you played most took ${tookPercent(card.topShare, 1)} % of your active time.`;
   const shown = games.reduce((sum, game) => sum + game.share, 0);
   return `The games in color took ${tookPercent(shown, 1)} % of your active time.`;

@@ -152,6 +152,11 @@ describe("buildShareCard", () => {
     expect(topGameNote(hidden, hidden.games)).toBeNull();
   });
 
+  it("says all for one game", () => {
+    const card = cardFor([session(at(2026, 3, 1, 20), 60, { id: "elden", game_id: "a" })], { showGames: false })!;
+    expect(topGameNote(card, card.games)).toBe("All of your active time was in the one game you played.");
+  });
+
   it("speaks of no hidden top game", () => {
     // The hidden game played most, so the note reads only the games in color.
     const card = cardFor(year, { showGames: false })!;
