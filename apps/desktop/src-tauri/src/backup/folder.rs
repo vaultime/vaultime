@@ -18,6 +18,7 @@ mod key;
 mod picking;
 mod seal;
 mod sealed;
+mod signpost;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -35,8 +36,8 @@ pub use join::{
 };
 pub use picking::{
     ChosenFolder, Encryption, FolderKeyState, NewRecoveryKey, RecoveryKeyState, change_key, choose,
-    confirm_recovery_key, key_state, leave, let_go_of_pick, open_with_recovery, save_recovery_key,
-    settle_left_pick, unlock,
+    confirm_recovery_key, encrypt, key_state, leave, let_go_of_pick, open_with_recovery,
+    save_recovery_key, settle_left_pick, unlock,
 };
 
 use super::cloud_merge::{AutoMerge, Waiting};
@@ -393,11 +394,23 @@ pub struct FolderPc {
     /// Whether the backup is another one than the one merged from the sync
     /// folder last, and not older than one merged here another way.
     pub newer: bool,
+    /// How the backup lies in the folder.
+    pub storage: FolderStorage,
     /// Why this PC's newest backup did not reach the folder, while the last
     /// copy failed: on this PC's row, or on the first while it has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub problem: Option<String>,
+}
+
+/// How a backup lies in the sync folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub enum FolderStorage {
+    /// Unencrypted, as Vaultime 0.7 and a folder not encrypted yet keep it.
+    Plain,
+    Sealed,
 }
 
 /// What `pc.json` tells the other PCs about the PC whose folder it is in.
@@ -707,7 +720,9 @@ fn copy_into(
     match key::access_at(db, picked, &root, reading)? {
         key::Access::Plain => copy_plain(db, (picked, &root), backup, name, &manifest, reading),
         key::Access::Open(ring) => {
-            sealed::copy(db, &root, &ring, backup, &manifest, record.as_deref(), take)
+            sealed::copy(db, &root, &ring, backup, &manifest, record.as_deref(), take)?;
+            signpost::settle(&root, &manifest.source_device_id, &manifest.app_version);
+            Ok(())
         }
         key::Access::Locked => Err(VaultimeError::Invalid(
             concat!(
@@ -1241,7 +1256,9 @@ fn newest_backup(folder: &Path) -> Option<FolderBackup> {
         .into_iter()
         .rev()
         .filter_map(|backup| {
-            let manifest = read_manifest(&backup).ok()?;
+            let manifest = read_manifest(&backup)
+                .ok()
+                .filter(|manifest| !signpost::is_signpost(manifest))?;
             let heads = ledger_of(&backup, &manifest);
             Some((backup, manifest, heads))
         })
@@ -1451,6 +1468,10 @@ pub fn list_pcs(db: &Database) -> Result<Vec<FolderPc>> {
                 newer: record.is_none_or(|record| {
                     record.newer_in_folder(&found.manifest.backup_id, found.heads.last())
                 }),
+                storage: match found.at {
+                    At::Plain { .. } => FolderStorage::Plain,
+                    At::Sealed { .. } => FolderStorage::Sealed,
+                },
                 backup_id: found.manifest.backup_id,
                 sessions_count: found.manifest.sessions_count,
                 this_pc: device_id == this,
@@ -1465,6 +1486,51 @@ pub fn list_pcs(db: &Database) -> Result<Vec<FolderPc>> {
         (a.name.as_deref().unwrap_or(&a.device_id)).cmp(b.name.as_deref().unwrap_or(&b.device_id))
     });
     Ok(pcs)
+}
+
+/// Deletes the plain backups of `device_id`, another PC, from the sync
+/// folder once it is encrypted: the one place a PC deletes what another
+/// wrote, for a PC that is gone, whose plain history would stay readable
+/// for good otherwise. This PC's own go once its sealed backup is there.
+pub fn delete_plain(db: &Database, device_id: &str) -> Result<()> {
+    one_step(db, || delete_plain_now(db, device_id))
+}
+
+/// `delete_plain` as the only step, see `one_step`.
+fn delete_plain_now(db: &Database, device_id: &str) -> Result<()> {
+    picked_answers(db)?;
+    let root = root(db).ok_or_else(|| VaultimeError::Invalid("No sync folder is set.".into()))?;
+    if device_id == ledger::this_device()? {
+        return Err(VaultimeError::Invalid(
+            concat!(
+                "The plain backups of this ",
+                device!(),
+                " go by themselves once its encrypted backup is in the folder."
+            )
+            .into(),
+        ));
+    }
+    if key::key_files(&root).files.is_empty() {
+        return Err(VaultimeError::Invalid(
+            "The sync folder is not encrypted, so its backups stay.".into(),
+        ));
+    }
+    let own = pc_folder(&root, device_id)?;
+    if newest_plain(&own, device_id).is_none() {
+        return Err(VaultimeError::Invalid(
+            concat!(
+                "That ",
+                any_device!(),
+                " has no plain backups in the sync folder."
+            )
+            .into(),
+        ));
+    }
+    // No backup is put together from it while it goes.
+    let _staging = staging();
+    remove(&own);
+    info!("the plain backups of {device_id} went from the sync folder");
+    Ok(())
 }
 
 /// Where a backup of `device_id` from the sync folder is put together.

@@ -515,13 +515,13 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   the folder's key before its backup goes in whole and drops it otherwise,
   and a pick reads the folder again once it holds the lock, as a copy may
   have put a backup in meanwhile. A pick takes it from before it keeps
-  a new key until that key's file is in, a change of the key only around
-  what a copy must not see half done, and Stop only to remove what a pick
-  left. Each step of the player runs `within_wait`: its waits for copies,
-  and for folders a pick left, which it looks at on a helper thread for at
-  most `SYNC_FOLDER_PROBE_SECS` (`answered`), end together at most
-  `SYNC_FOLDER_WAIT_SECS` after it began, its own first copy included, and
-  only its first settle waits at all (`key::Wait`). The folder a step
+  a new key until that key's file is in, Encrypt and a change of the key
+  only around what a copy must not see half done, and Stop only to remove
+  what a pick left. Each step of the player runs `within_wait`: its waits
+  for copies, and for folders a pick left, which it looks at on a helper
+  thread for at most `SYNC_FOLDER_PROBE_SECS` (`answered`), end together at
+  most `SYNC_FOLDER_WAIT_SECS` after it began, its own first copy included,
+  and only its first settle waits at all (`key::Wait`). The folder a step
   works in is read as any folder. Past that a removal waits for a later
   settle, and the others fail and name the folder. A step's first copy
   that fails says why in the section, also where it failed before it

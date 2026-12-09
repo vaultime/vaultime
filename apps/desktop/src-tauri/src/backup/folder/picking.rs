@@ -432,6 +432,67 @@ fn prepare(db: &Database, picked: &Path) -> Result<Prepared> {
     ))
 }
 
+/// Encrypts the sync folder of plain backups on the player's click and
+/// returns its recovery key to show once. Then `copy` puts this PC's
+/// backup in sealed, whose problem the section says, see
+/// `super::first_copy`, and its plain backups give way, see
+/// `signpost::settle`. It reads the folder once and encrypts that one only.
+pub fn encrypt(db: &Database, copy: impl FnOnce() -> Result<()>) -> Result<NewRecoveryKey> {
+    super::one_step(db, || {
+        let picked = super::picked(db)
+            .ok_or_else(|| VaultimeError::Invalid("No sync folder is set.".into()))?;
+        super::answers(&picked)?;
+        let recovery = encrypt_at(db, &picked)?;
+        super::first_copy(&picked, copy);
+        Ok(recovery)
+    })
+}
+
+/// `encrypt` of the sync folder as picked at `picked`.
+fn encrypt_at(db: &Database, picked: &Path) -> Result<NewRecoveryKey> {
+    let root = root_in(picked);
+    // No copy runs from before the folder is read until the key and its key
+    // file are in or back, as one meanwhile may take a key from the account,
+    // or seal with a key that may go again and let go of the plain backups.
+    let _publishing = super::publishing_within(picked)?;
+    if !matches!(
+        key::access_at(db, picked, &root, Reading::Player)?,
+        Access::Plain
+    ) {
+        return Err(VaultimeError::Invalid(
+            "The sync folder is encrypted already.".into(),
+        ));
+    }
+    let (made, recovery, file) = key::first_key()?;
+    // Marked and kept before its file is written, so a crash between leaves
+    // a key whose file is gone, which Change the key mends, never a file
+    // nobody holds. Its mark goes when the key or its file does not go in.
+    let noted = key::noted(db)?;
+    shows_recovery(db, &file)?;
+    if let Err(error) = key::keep(db, vec![made]) {
+        unmark(db, &file.key_check);
+        return Err(error);
+    }
+    swapping(db);
+    if let Err(error) = key::write_key_file(&root, &file) {
+        match key::keep(db, Vec::new()) {
+            // The note of the key goes back too, as the folder stays plain.
+            Ok(()) => {
+                key::note_back(db, &noted);
+                unmark(db, &file.key_check);
+            }
+            Err(forgot) => {
+                log::warn!("could not forget a key whose key file did not go in: {forgot}");
+            }
+        }
+        return Err(error);
+    }
+    Ok(NewRecoveryKey {
+        key: recovery.display_checked(key::RECOVERY_CHECK_LABEL),
+        check: file.key_check,
+    })
+}
+
 /// Changes the key of the sync folder, see `key::change`, and returns the
 /// new recovery key to show once. A PC that is behind changes it only when
 /// that change names it, as it did not make it. A store that takes no key
@@ -524,9 +585,9 @@ fn change_at(db: &Database, picked: &Path) -> Result<NewRecoveryKey> {
 
 #[cfg(test)]
 thread_local! {
-    /// Runs on this thread once a pick or a change of the key kept the new
-    /// key and before its key file goes in, for tests of what a copy or a
-    /// settle does meanwhile.
+    /// Runs on this thread once a pick, a change of the key or an
+    /// encryption kept the new key and before its key file goes in, for
+    /// tests of what a copy or a settle does meanwhile.
     static SWAPPING: std::cell::RefCell<Option<key::Taking>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -1465,6 +1526,76 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn encrypt_marks_unconfirmed() {
+        let laptop = Pc::new("laptop");
+        sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
+        encrypt(&laptop.db, || Ok(())).unwrap();
+        assert_eq!(state(&laptop).recovery_key, RecoveryKeyState::Unconfirmed);
+    }
+
+    #[test]
+    fn encrypt_says_copy_problem() {
+        let laptop = Pc::new("laptop");
+        sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
+        encrypt(&laptop.db, || {
+            Err(VaultimeError::Backup(
+                "the folder of automatic backups is refused".into(),
+            ))
+        })
+        .unwrap();
+        let problem = super::super::publish_problem(&laptop.db).unwrap_or_default();
+        assert!(problem.contains("is refused"), "{problem}");
+    }
+
+    #[test]
+    fn copy_waits_for_encrypt() {
+        let laptop = Pc::new("laptop");
+        let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
+        played(&laptop);
+        super::super::publish(&laptop.db, &back_up(&laptop)).unwrap();
+        // A file where the folder of key files goes takes no key file.
+        fs::write(root.join(SYNC_KEYS_DIR), b"not a folder").unwrap();
+        played(&laptop);
+        let backup = back_up(&laptop);
+        let encrypted = copy_amid_swap(&laptop, &backup, || encrypt(&laptop.db, || Ok(())));
+        assert!(encrypted.is_err());
+        // The plain backups stay, and nothing went in sealed.
+        assert!(pc_tags(&root).is_empty());
+        assert_eq!(backups_in(&root.join("laptop")).len(), 2);
+    }
+
+    #[test]
+    fn encrypt_over_damaged_entry() {
+        let laptop = Pc::new("laptop");
+        // A folder this PC never sealed, and an entry that does not read.
+        let plain = laptop.context.app_dir.join("Nas");
+        fs::create_dir_all(&plain).unwrap();
+        settings::set_setting(&laptop.db, SYNC_FOLDER_SETTING, &plain.to_string_lossy()).unwrap();
+        key::tests::damage(&laptop.db);
+        encrypt(&laptop.db, || Ok(())).unwrap();
+        assert_eq!(encryption(&laptop), Encryption::Open);
+    }
+
+    #[test]
+    fn failed_encrypt_puts_mark_back() {
+        let laptop = Pc::new("laptop");
+        sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
+        let before = mark(&laptop.db).unwrap();
+        secure_storage::fail_next(1, false);
+        assert!(encrypt(&laptop.db, || Ok(())).is_err());
+        assert_eq!(mark(&laptop.db).unwrap(), before);
+    }
+
+    #[test]
+    fn refused_mark_leaves_plain() {
+        let laptop = Pc::new("laptop");
+        sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
+        refuse_mark(&laptop);
+        assert!(encrypt(&laptop.db, || Ok(())).is_err());
+        assert_eq!(encryption(&laptop), Encryption::Plain);
+    }
+
+    #[test]
     fn refused_store_leaves_folder() {
         let laptop = Pc::new("laptop");
         let picked = laptop.context.app_dir.join("Dropbox");
@@ -2309,8 +2440,9 @@ pub(super) mod tests {
         assert_eq!(encryption(&laptop), Encryption::Open);
     }
 
-    /// Has the next pick or change of the key on this thread run `meanwhile`
-    /// once it kept its new key and before its key file goes in.
+    /// Has the next pick, change of the key or encryption on this thread
+    /// run `meanwhile` once it kept its new key and before its key file goes
+    /// in.
     fn when_swapping(meanwhile: impl FnOnce(&Database) + 'static) {
         SWAPPING.with(|hook| *hook.borrow_mut() = Some(Box::new(meanwhile)));
     }
@@ -2402,6 +2534,8 @@ pub(super) mod tests {
                 super::super::offer(db).map(|_| ()),
                 super::super::let_in(db).map(|_| ()),
                 change_key(db, || Ok(())).map(|_| ()),
+                encrypt(db, || Ok(())).map(|_| ()),
+                super::super::delete_plain(db, "desktop"),
             ];
             for result in refused {
                 let error = result.unwrap_err().to_string();
@@ -2431,6 +2565,8 @@ pub(super) mod tests {
             super::super::offer(db).map(|_| ()),
             super::super::let_in(db).map(|_| ()),
             change_key(db, || Ok(())).map(|_| ()),
+            encrypt(db, || Ok(())).map(|_| ()),
+            super::super::delete_plain(db, "desktop"),
         ];
         for result in ended {
             let error = result.unwrap_err().to_string();

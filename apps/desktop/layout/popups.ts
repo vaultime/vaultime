@@ -269,6 +269,14 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     only: "desktop",
   },
   {
+    name: "delete the plain backups of a PC in the sync folder",
+    path: "/settings?sync=1&plainpc=1",
+    text: "Sync folder",
+    sources: ["features/settings/OpenFolderDialogs.tsx"],
+    open: click(/^Delete Steam Deck$/),
+    only: "desktop",
+  },
+  {
     name: "change the key of the sync folder",
     path: "/settings?sync=1",
     text: "Sync folder",

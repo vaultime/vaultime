@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { type FormEvent, useEffect, useEffectEvent, useState } from "react";
-import { KeyRound, Link2, Loader2, RefreshCw } from "lucide-react";
+import { KeyRound, Link2, Loader2, RefreshCw, Trash2 } from "lucide-react";
 import { HiddenSecret } from "@/components/layout/HiddenSecret";
 import { Notice } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
@@ -21,6 +21,7 @@ import { SYNC_JOIN_CODE_MINUTES, SYNC_JOIN_POLL_MS } from "@/lib/constants";
 import { ANY_DEVICE } from "@/lib/platform";
 import {
   changeSyncFolderKey,
+  deleteSyncFolderPlainBackups,
   letInSyncFolderPc,
   lookAtSyncFolderCode,
   openSyncFolderWithRecoveryKey,
@@ -167,6 +168,78 @@ function ChangeKey({ steps, onChanged }: { steps: StartStep; onChanged: (recover
         <Button onClick={() => void change()} disabled={busy}>
           <RefreshCw className="size-4" />
           {busy ? "Changing…" : "Change the key"}
+        </Button>
+      </DialogFooter>
+    </>
+  );
+}
+
+/**
+ * Deletes the plain backups of another PC from the encrypted sync folder,
+ * for a PC that is gone, whose plain history would stay readable for good.
+ */
+export function DeletePlainDialog({
+  pc,
+  steps,
+  onOpenChange,
+  onDeleted,
+}: {
+  pc: { device_id: string; name: string | null } | null;
+  /** The section's count of the core steps it waits for. */
+  steps: StartStep;
+  onOpenChange: (open: boolean) => void;
+  onDeleted: () => void;
+}) {
+  return (
+    <Dialog open={pc !== null} onOpenChange={onOpenChange}>
+      <DialogContent>{pc && <DeletePlain pc={pc} steps={steps} onDeleted={onDeleted} />}</DialogContent>
+    </Dialog>
+  );
+}
+
+function DeletePlain({
+  pc,
+  steps,
+  onDeleted,
+}: {
+  pc: { device_id: string; name: string | null };
+  steps: StartStep;
+  onDeleted: () => void;
+}) {
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const track = useOwnSteps(steps);
+
+  async function remove() {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await track(() => deleteSyncFolderPlainBackups(pc.device_id));
+      onDeleted();
+    } catch (error) {
+      setProblem(describeError(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>Delete these backups?</DialogTitle>
+        <DialogDescription>
+          The backups of {pc.name ?? `this ${ANY_DEVICE}`} in the sync folder are not encrypted. They go from the folder
+          for every {ANY_DEVICE} that uses it. Do this for a {ANY_DEVICE} you no longer use. Your sync service may keep
+          them in its version history for a while.
+        </DialogDescription>
+      </DialogHeader>
+      {problem && <Notice tone="warning">{problem}</Notice>}
+      <SlowStep running={busy} />
+      <DialogFooter>
+        <DialogClose render={<Button type="button" variant="ghost" />}>Cancel</DialogClose>
+        <Button variant="destructive" onClick={() => void remove()} disabled={busy}>
+          <Trash2 className="size-4" />
+          {busy ? "Deleting…" : "Delete backups"}
         </Button>
       </DialogFooter>
     </>

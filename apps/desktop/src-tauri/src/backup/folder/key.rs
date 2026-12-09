@@ -353,6 +353,14 @@ pub(super) fn holding_keys<T>(change: impl FnOnce() -> T) -> T {
     change()
 }
 
+/// Puts back `noted`, the note Encrypt found, see `sealed_here`, as it
+/// failed. Nothing else writes the note of that folder meanwhile: Encrypt
+/// holds the lock of the folder, so no copy takes a key for it, and no
+/// other step runs, see `super::one_step`.
+pub(super) fn note_back(db: &Database, noted: &str) {
+    holding_keys(|| put_sealed(db, noted));
+}
+
 /// What `SYNC_FOLDER_SEALED_SETTING` notes, empty for no folder.
 pub(super) fn noted(db: &Database) -> Result<String> {
     Ok(settings::get_setting(db, SYNC_FOLDER_SEALED_SETTING)?.unwrap_or_default())

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
-import { ArchiveRestore, FolderSync, GitMerge, Plus } from "lucide-react";
+import { ArchiveRestore, FolderSync, GitMerge, Lock, Plus, Trash2 } from "lucide-react";
 import { Notice, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import { useLibrary } from "@/features/library/library-context";
@@ -11,6 +11,7 @@ import { MergeDialog } from "@/features/settings/MergeDialog";
 import {
   AddPcDialog,
   ChangeKeyDialog,
+  DeletePlainDialog,
   RecoveryKeyOpenDialog,
   TypeCodeDialog,
 } from "@/features/settings/OpenFolderDialogs";
@@ -39,12 +40,17 @@ import { coreErrorKind, describeError } from "@/lib/utils";
 import { holdProtection } from "@/lib/window-protection";
 import { numberWords } from "@/lib/words";
 
-/** What the row of a PC in the sync folder says about it. */
-function pcHint(pc: FolderPc, waiting: AutoMerge | undefined): string {
+/** What the row of a PC in the sync folder says about it, `plain` when it writes plain backups into an encrypted folder. */
+function pcHint(pc: FolderPc, waiting: AutoMerge | undefined, plain: boolean): string {
   if (pc.this_pc) {
     return `Backup of ${formatLongDate(pc.backup_created_at)}. Keeps the newest ${numberWords(SYNC_BACKUP_KEEP)}.`;
   }
-  return backupHint(pc, waiting);
+  return plain ? `${backupHint(pc, waiting)} Not encrypted. Update Vaultime on it.` : backupHint(pc, waiting);
+}
+
+/** Whether the folder is encrypted, as far as this PC can tell. */
+function isEncrypted(state: FolderKeyState | null): boolean {
+  return state !== null && state.encryption !== "plain";
 }
 
 /**
@@ -54,6 +60,8 @@ function pcHint(pc: FolderPc, waiting: AutoMerge | undefined): string {
 function keyNotice(state: FolderKeyState | null, shows: boolean): string | null {
   const wait = `Backups of this ${DEVICE} wait meanwhile.`;
   switch (state?.encryption) {
+    case "plain":
+      return "The backups in the sync folder are not encrypted yet. Anyone who can open the folder can read them.";
     case "locked":
       if (state.kept_key === "left_pick") {
         return `This folder holds the key file of a choice on this ${DEVICE} that stopped halfway, whose recovery key never showed, so nothing opens it. Vaultime removes it once it can, as when it starts.`;
@@ -132,6 +140,7 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
   // How the player opens a folder another PC encrypted.
   const [opening, setOpening] = useState<"recovery" | "code" | "add" | "change" | null>(null);
   const [replaced, setReplaced] = useState(false);
+  const [deleting, setDeleting] = useState<FolderPc | null>(null);
   const [pcs, setPcs] = useState<FolderPc[]>([]);
   // Why the folder cannot be read now, said in place of its backups.
   const [problem, setProblem] = useState<string | null>(null);
@@ -310,6 +319,16 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
       .catch((error: unknown) => onError(describeError(error)));
   }
 
+  const encrypt = () =>
+    run("folder", async () => {
+      const key = await track(() => api.encryptSyncFolder());
+      await showRecoveryKey(key);
+      await readAgain();
+      setMessage(
+        `The folder is encrypted. Update Vaultime on your other ${ANY_DEVICE}s and open the folder there with a code from this one.`,
+      );
+    });
+
   const changed = (key: NewRecoveryKey) =>
     run("folder", async () => {
       setOpening(null);
@@ -465,6 +484,12 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
       {folder && keyNotice(keyState, recoveryKey !== null) && (
         <Notice tone="warning" className="mt-4">
           <span>{keyNotice(keyState, recoveryKey !== null)}</span>
+          {keyState?.encryption === "plain" && (
+            <Button variant="outline" size="sm" className="mt-3" onClick={() => void encrypt()} disabled={locked}>
+              <Lock className="size-3.5" />
+              Encrypt
+            </Button>
+          )}
           {keyState?.encryption === "keyring_locked" && (
             <Button variant="outline" size="sm" className="mt-3" onClick={() => void unlock()} disabled={locked}>
               Unlock
@@ -505,11 +530,12 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
           : undefined;
         // Read with the buttons, which repeat on every row.
         const name = <span className="sr-only"> {pc.name ?? (pc.this_pc ? `this ${DEVICE}` : `another ${ANY_DEVICE}`)}</span>;
+        const plain = !pc.this_pc && pc.storage === "plain" && isEncrypted(keyState);
         return (
           <PageRow
             key={pc.device_id}
             label={pc.this_pc ? `${pc.name ?? `This ${DEVICE}`}, this ${DEVICE}` : (pc.name ?? `Another ${ANY_DEVICE}`)}
-            hint={pcHint(pc, waits)}
+            hint={pcHint(pc, waits, plain)}
           >
             <span className="flex gap-2">
               {!pc.this_pc && (!pc.merged_before || waits) && (
@@ -524,6 +550,13 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
                 {busy === `restore:${pc.device_id}` ? "Reading…" : "Restore"}
                 {name}
               </Button>
+              {plain && (
+                <Button variant="ghost" size="sm" disabled={locked} onClick={() => setDeleting(pc)}>
+                  <Trash2 className="size-3.5" />
+                  Delete
+                  {name}
+                </Button>
+              )}
             </span>
           </PageRow>
         );
@@ -559,6 +592,18 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
         steps={steps.start}
         onNewCode={addPc}
         onOpenChange={(open) => (open ? undefined : closeAddPc())}
+      />
+      <DeletePlainDialog
+        pc={deleting}
+        steps={steps.start}
+        onOpenChange={(open) => {
+          if (!open) setDeleting(null);
+        }}
+        onDeleted={() => {
+          setDeleting(null);
+          setMessage("The plain backups went from the folder.");
+          refresh().catch(() => {});
+        }}
       />
       <ChangeKeyDialog
         open={opening === "change"}

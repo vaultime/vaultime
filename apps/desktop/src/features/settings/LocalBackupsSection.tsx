@@ -228,7 +228,7 @@ export function LocalBackupsSection({
                 )}
               </>
             }
-            hint="Another drive keeps them safe if this one fails."
+            hint="Another drive keeps them safe if this one fails. They are not encrypted, so for a folder a sync service shares, use the sync folder."
           >
             <Button variant="outline" size="sm" onClick={changeFolder} disabled={busy}>
               Change

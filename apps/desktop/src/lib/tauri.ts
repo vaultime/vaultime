@@ -903,6 +903,16 @@ export async function openSyncFolderWithRecoveryKey(recoveryKey: string): Promis
   return invoke<void>("open_sync_folder_with_recovery_key", { recoveryKey });
 }
 
+/** Encrypts a sync folder of plain backups and returns its recovery key, shown once. */
+export async function encryptSyncFolder(): Promise<NewRecoveryKey> {
+  return invoke<NewRecoveryKey>("encrypt_sync_folder");
+}
+
+/** Deletes the plain backups of another PC from the encrypted sync folder. */
+export async function deleteSyncFolderPlainBackups(deviceId: string): Promise<void> {
+  return invoke<void>("delete_sync_folder_plain_backups", { deviceId });
+}
+
 /** Changes the key of the sync folder and returns the new recovery key, shown once. */
 export async function changeSyncFolderKey(): Promise<NewRecoveryKey> {
   return invoke<NewRecoveryKey>("change_sync_folder_key");

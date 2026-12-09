@@ -27,6 +27,8 @@ vi.mock("@/lib/tauri", () => ({
   changeSyncFolderKey: vi.fn(),
   confirmSyncFolderRecoveryKey: vi.fn(async () => {}),
   letGoOfSyncFolderPick: vi.fn(async () => {}),
+  encryptSyncFolder: vi.fn(),
+  deleteSyncFolderPlainBackups: vi.fn(async () => {}),
   offerSyncFolderCode: vi.fn(),
   lookAtSyncFolderCode: vi.fn(),
   letInSyncFolderPc: vi.fn(),
@@ -78,6 +80,7 @@ function pc(deviceId: string, name: string, changes: Partial<FolderPc> = {}): Fo
     this_pc: false,
     merged_before: false,
     newer: true,
+    storage: "sealed",
     ...changes,
   };
 }
@@ -700,6 +703,38 @@ describe("the sync folder in Settings", () => {
     expect(await screen.findByText(/no PC with the key wrote: 000002-ab.json/)).toBeTruthy();
     expect(screen.getByText(/The backups of two PCs in the folder use a key this PC lacks/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Type a code" })).toBeTruthy();
+  });
+
+  it("encrypts a plain folder", async () => {
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    vi.mocked(api.listSyncFolderPcs).mockResolvedValue([pc("laptop", "Laptop", { storage: "plain" })]);
+    vi.mocked(api.syncFolderKeyState).mockResolvedValueOnce(keyState({ encryption: "plain" })).mockResolvedValue(OPEN);
+    vi.mocked(api.encryptSyncFolder).mockResolvedValue(SHOWN);
+    renderSection();
+
+    expect(await screen.findByText(/not encrypted yet. Anyone who can open the folder can read them/)).toBeTruthy();
+    expect(screen.queryByText(/Update Vaultime on it/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Encrypt" }));
+    expect(await screen.findByText(RECOVERY_KEY)).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(await screen.findByText(/The folder is encrypted/)).toBeTruthy();
+    expect(screen.getByText(/Not encrypted. Update Vaultime on it./)).toBeTruthy();
+  });
+
+  it("deletes plain backups of others", async () => {
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    vi.mocked(api.listSyncFolderPcs)
+      .mockResolvedValueOnce([pc("deck", "Steam Deck", { storage: "plain" })])
+      .mockResolvedValue([]);
+    vi.mocked(api.syncFolderKeyState).mockResolvedValue(OPEN);
+    renderSection();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete Steam Deck" }));
+    expect(screen.getByText(/The backups of Steam Deck in the sync folder are not encrypted/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Delete backups" }));
+    expect(await screen.findByText("The plain backups went from the folder.")).toBeTruthy();
+    expect(api.deleteSyncFolderPlainBackups).toHaveBeenCalledWith("deck");
   });
 
   it("says why a folder that is away cannot be read instead of finding no backups", async () => {

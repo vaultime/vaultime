@@ -771,7 +771,7 @@ pub const SYNC_RECOVERY_UNCONFIRMED_SETTING: &str = "sync_folder_recovery_unconf
 /// Longest a step of the player on the sync folder waits in all, from its
 /// start, for backups still on their way into a sync folder and for
 /// folders a pick left that may not answer: a pick with its own first
-/// copy, Stop, the other steps of the section, or a copy the player
+/// copy, Encrypt, a change of the key, a way in, Stop, or a copy the player
 /// started. Past that it fails and says so, or leaves what it would remove
 /// for a later settle. The folder the step works in is read as any folder.
 /// Shared with the page's `SYNC_FOLDER_WAIT_MS`, past which the section
@@ -788,6 +788,10 @@ pub const SYNC_JOIN_CODE: Duration = Duration::from_mins(10);
 /// Age at which a file of a code in the sync folder goes at any PC's next
 /// look, as one a PC that went away left.
 pub const SYNC_JOIN_STALE: Duration = Duration::from_hours(24);
+/// The backup version of the signpost a PC that seals its backups leaves
+/// in its plain folder of the sync folder for Vaultime 0.7, which no backup
+/// ever takes, so 0.7 says to update and later versions skip it.
+pub const SYNC_SIGNPOST_BACKUP_VERSION: u32 = u32::MAX;
 /// Age at which a key file of the sync folder that no backup uses and no PC
 /// keeps goes, as one of a change that lost to another made at once: long
 /// enough for the first backups with its key to sync.

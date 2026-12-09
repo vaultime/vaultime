@@ -113,6 +113,30 @@ pub fn open_sync_folder_with_recovery_key(
     })
 }
 
+/// Encrypts a sync folder of plain backups and returns its recovery key to
+/// show once. A backup of this PC goes in sealed right away and takes its
+/// plain ones away, and one that does not get there says why in the
+/// section.
+#[tauri::command(async)]
+pub fn encrypt_sync_folder(
+    db: State<'_, Arc<Database>>,
+    asset_manager: State<'_, AssetManager>,
+    app_context: State<'_, AppContext>,
+) -> Result<NewRecoveryKey, VaultimeError> {
+    folder::encrypt(&db, || {
+        auto::back_up_to_sync_folder(&db, &asset_manager, &app_context).map(|_| ())
+    })
+}
+
+/// Deletes the plain backups of another PC from the encrypted sync folder.
+#[tauri::command(async)]
+pub fn delete_sync_folder_plain_backups(
+    db: State<'_, Arc<Database>>,
+    device_id: String,
+) -> Result<(), VaultimeError> {
+    folder::delete_plain(&db, &device_id)
+}
+
 /// Changes the key of the sync folder and returns the new recovery key to
 /// show once. A backup of this PC goes in with the new key right away and
 /// takes the ones with the old key away, and one that does not get there

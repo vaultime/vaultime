@@ -149,6 +149,7 @@ let syncPcs: FolderPc[] = [
     this_pc: true,
     merged_before: false,
     newer: true,
+    storage: "sealed",
   },
   {
     device_id: "laptop",
@@ -160,6 +161,7 @@ let syncPcs: FolderPc[] = [
     merged_before: true,
     // Its newer backup is the one that waits with ?waiting=1.
     newer: params.has("waiting"),
+    storage: "sealed",
   },
   {
     device_id: "deck",
@@ -170,6 +172,8 @@ let syncPcs: FolderPc[] = [
     this_pc: false,
     merged_before: false,
     newer: true,
+    // ?plainpc=1 has it write plain backups still.
+    storage: params.has("plainpc") ? "plain" : "sealed",
   },
 ];
 
@@ -338,7 +342,7 @@ mockIPC((cmd, payload) => {
     // ?sync=1: a sync folder with this PC, the laptop merged before and the Steam Deck not yet.
     case "get_sync_folder":
       return syncFolder;
-    // A folder picked anew is encrypted. ?folderkey=locked|keyring_locked|behind|newer gives the key of ?sync=1.
+    // A folder picked anew is encrypted. ?folderkey=plain|locked|keyring_locked|behind|newer gives the key of ?sync=1.
     case "set_sync_folder":
       syncFolder = args.path ? `${String(args.path)}\\Vaultime` : null;
       recoveryKept = !args.path;
@@ -366,6 +370,13 @@ mockIPC((cmd, payload) => {
       return MOCK_NEW_RECOVERY_KEY;
     case "confirm_sync_folder_recovery_key":
       recoveryKept = true;
+      return null;
+    case "encrypt_sync_folder":
+      folderKey = "open";
+      recoveryKept = false;
+      return MOCK_NEW_RECOVERY_KEY;
+    case "delete_sync_folder_plain_backups":
+      syncPcs = syncPcs.filter((pc) => pc.device_id !== args.deviceId);
       return null;
     case "open_sync_folder_with_recovery_key":
       if (String(args.recoveryKey).trim().toUpperCase() !== MOCK_FOLDER_RECOVERY_KEY) {
