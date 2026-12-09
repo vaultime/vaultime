@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { Eye } from "lucide-react";
 import { Notice, PageHeader, PageRow, PageSection } from "@/components/layout/Page";
@@ -150,17 +150,44 @@ export function SettingsPage() {
     };
   }, [initial.autoBackup]);
 
-  // A change still waiting when the page closes is saved right away.
-  useEffect(
-    () => () => {
+  /** Saves an idle time, and puts the saved one back in the field when that fails. */
+  const saveIdle = useCallback(
+    (seconds: number) => {
+      save(SETTINGS.idleThreshold, seconds)
+        .then(() => {
+          savedIdle.current = seconds;
+          setError(null);
+        })
+        .catch((saveError) => {
+          // Logged too, as a page that closed meanwhile shows nothing.
+          logFailure("saving the idle time")(saveError);
+          // A newer change still waiting stays in the field.
+          if (!pendingIdle.current) setIdleSeconds(savedIdle.current);
+          setError(describeError(saveError));
+        });
+    },
+    [save],
+  );
+
+  // A change still waiting when the window hides, as closing it to the
+  // tray does, or when the page closes is saved right away.
+  useEffect(() => {
+    const saveWaiting = () => {
       const pending = pendingIdle.current;
       if (!pending) return;
       pendingIdle.current = null;
       window.clearTimeout(pending.timer);
-      save(SETTINGS.idleThreshold, pending.seconds).catch(logFailure("saving the idle time"));
-    },
-    [save],
-  );
+      saveIdle(pending.seconds);
+    };
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") saveWaiting();
+    };
+    document.addEventListener("visibilitychange", onHidden);
+    return () => {
+      document.removeEventListener("visibilitychange", onHidden);
+      saveWaiting();
+    };
+  }, [saveIdle]);
 
   /** Saves the idle time shortly after the last change, so stepping through values saves once. */
   function changeIdle(next: number) {
@@ -168,16 +195,7 @@ export function SettingsPage() {
     if (pendingIdle.current) window.clearTimeout(pendingIdle.current.timer);
     const timer = window.setTimeout(() => {
       pendingIdle.current = null;
-      save(SETTINGS.idleThreshold, next)
-        .then(() => {
-          savedIdle.current = next;
-          setError(null);
-        })
-        .catch((saveError) => {
-          // A newer change still waiting stays in the field.
-          if (!pendingIdle.current) setIdleSeconds(savedIdle.current);
-          setError(describeError(saveError));
-        });
+      saveIdle(next);
     }, IDLE_SAVE_DELAY_MS);
     pendingIdle.current = { seconds: next, timer };
   }

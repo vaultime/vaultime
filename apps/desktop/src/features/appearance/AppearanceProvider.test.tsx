@@ -327,6 +327,17 @@ describe("saving a look", () => {
     expect(dimSaves()).toEqual([[SETTINGS.backgroundDim.key, "33"]]);
   });
 
+  it("saves a waiting drag once the window hides", async () => {
+    await show();
+    fireEvent.click(screen.getByRole("button", { name: "Drag" }));
+    act(() => setPageVisible(false));
+    try {
+      expect(dimSaves()).toEqual([[SETTINGS.backgroundDim.key, "33"]]);
+    } finally {
+      act(() => setPageVisible(true));
+    }
+  });
+
   it("drops a drag a set replaces", async () => {
     await show();
     vi.useFakeTimers();

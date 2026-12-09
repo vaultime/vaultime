@@ -143,15 +143,24 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     return () => query.removeEventListener("change", follow);
   }, []);
 
-  // A change still waiting when the app closes is saved right away.
+  // A change still waiting when the window hides, as closing it to the
+  // tray does, or when the app closes is saved right away.
   useEffect(() => {
     const waiting = pending.current;
-    return () => {
+    const saveWaiting = () => {
       for (const { saveNow, timer } of waiting.values()) {
         window.clearTimeout(timer);
         saveNow();
       }
       waiting.clear();
+    };
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") saveWaiting();
+    };
+    document.addEventListener("visibilitychange", onHidden);
+    return () => {
+      document.removeEventListener("visibilitychange", onHidden);
+      saveWaiting();
     };
   }, []);
 

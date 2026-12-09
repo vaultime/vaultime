@@ -52,6 +52,41 @@ describe("the settings page", () => {
     expect(idleSaves()[0][1]).toMatchObject({ value: "480" });
   });
 
+  it("saves a waiting idle time once the window hides", { timeout: 20_000 }, async () => {
+    openApp("/settings");
+    await heading();
+    fireEvent.click(screen.getByRole("button", { name: "One minute more" }));
+    const idleSaves = () =>
+      calls.filter(([cmd, args]) => cmd === "set_setting" && args?.key === SETTINGS.idleThreshold.key);
+    expect(idleSaves()).toEqual([]);
+    // As closing the window to the tray hides it.
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    try {
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(idleSaves()).toHaveLength(1);
+    } finally {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+    }
+  });
+
+  it("says a failed save once the window hides", { timeout: 20_000 }, async () => {
+    openApp("/settings");
+    await heading();
+    const field = document.getElementById("idle-minutes") as HTMLInputElement;
+    const saved = field.value;
+    fireEvent.click(screen.getByRole("button", { name: "One minute more" }));
+    expect(field.value).not.toBe(saved);
+    failing.add("set_setting");
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    try {
+      document.dispatchEvent(new Event("visibilitychange"));
+    } finally {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+    }
+    expect(await screen.findByText(/set_setting failed/i)).toBeTruthy();
+    expect(field.value).toBe(saved);
+  });
+
   it("shows the rest when how it tracks does not read", { timeout: 20_000 }, async () => {
     failing.add("get_tracking_diagnostics");
     openApp("/settings");
