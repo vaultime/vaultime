@@ -519,16 +519,14 @@ pub fn recover_session(db: &Database, session_id: &str, reason: &str) -> Result<
         let limit = integrity::ledger::own_tail_limit(conn, session_id, &events)?;
         let [runtime_ms, active_ms, idle_ms] =
             limit.as_ref().map_or(recorded, |limit| limit.cap(recorded));
-        // A capped session ends when its counted time ran out.
-        if let Some(limit) = limit.filter(|limit| limit.exceeded_by(recorded))
-            && let Some(vouched_at) = wall_ms(&limit.wall)
+        // A capped session ends where its record's runtime reached the cap,
+        // so a sleep or a step of the clock past the vouched checkpoint
+        // moves the end with it.
+        if limit.is_some_and(|limit| limit.exceeded_by(recorded))
+            && let Some(end) = slices::wall_at_runtime(&events, runtime_ms)
+                .and_then(chrono::DateTime::from_timestamp_millis)
         {
-            let end_ms = vouched_at.saturating_add(runtime_ms.saturating_sub(limit.counters[0]));
-            if wall_ms(&ended_at_wall).is_none_or(|recorded_end| end_ms < recorded_end)
-                && let Some(end) = chrono::DateTime::from_timestamp_millis(end_ms)
-            {
-                ended_at_wall = integrity::format_timestamp(end);
-            }
+            ended_at_wall = integrity::format_timestamp(end);
         }
 
         let updated = conn.execute(
@@ -579,13 +577,6 @@ pub fn recover_session(db: &Database, session_id: &str, reason: &str) -> Result<
 
         stored_session(conn, session_id).map_err(map_db)
     })
-}
-
-/// A stored wall time in milliseconds since 1970.
-fn wall_ms(value: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(value)
-        .ok()
-        .map(|time| time.timestamp_millis())
 }
 
 /// The sessions `device_id` recorded that have not been closed yet, those

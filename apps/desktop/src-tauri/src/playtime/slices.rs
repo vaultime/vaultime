@@ -232,11 +232,13 @@ fn points(events: &[impl TimedEvent]) -> Vec<Point> {
 /// Ends the record `points` at `wall_ms` with `counters`. An end before its
 /// last point, as of a recovery capped where the ledger last vouched for the
 /// session, with checkpoints past it, cuts it at the last time the clock
-/// showed that end, see `cut_index`, with the counters there, which the
-/// session's totals scale.
+/// showed that end with no more runtime than the end's, see `cut_index_until`,
+/// with the counters there, which the session's totals scale.
 fn end_at(points: &mut Vec<Point>, wall_ms: i64, counters: [i64; MEASURES]) {
-    if points.last().is_some_and(|last| wall_ms < last.wall_ms)
-        && let Some((index, at)) = cut_index(points, wall_ms)
+    if points
+        .last()
+        .is_some_and(|last| wall_ms < last.wall_ms || counters[0] < last.counters[0])
+        && let Some((index, at)) = cut_index_until(points, wall_ms, counters[0])
     {
         points.truncate(index + 1);
         if points[index].wall_ms != wall_ms {
@@ -254,11 +256,17 @@ fn end_at(points: &mut Vec<Point>, wall_ms: i64, counters: [i64; MEASURES]) {
 /// of them. None when the clock never showed it there, also where it jumped
 /// ahead past it.
 fn cut_index(points: &[Point], wall_ms: i64) -> Option<(usize, [i64; MEASURES])> {
-    let last = points.len().checked_sub(1)?;
-    if points[last].wall_ms == wall_ms {
-        return Some((last, points[last].counters));
-    }
-    (0..last).rev().find_map(|index| {
+    showings(points, wall_ms).next()
+}
+
+/// Each time the clock of the record `points` showed `wall_ms`, the latest
+/// first, as `cut_index` reads it.
+fn showings(points: &[Point], wall_ms: i64) -> impl Iterator<Item = (usize, [i64; MEASURES])> + '_ {
+    let last = points.len().checked_sub(1);
+    let at_last = last
+        .filter(|last| points[*last].wall_ms == wall_ms)
+        .map(|last| (last, points[last].counters));
+    let pairs = (0..last.unwrap_or(0)).rev().filter_map(move |index| {
         let (from, to) = (points[index], points[index + 1]);
         (!to.skipped && from.wall_ms <= wall_ms && wall_ms <= to.wall_ms).then(|| {
             let span = i128::from(to.wall_ms - from.wall_ms);
@@ -272,6 +280,44 @@ fn cut_index(points: &[Point], wall_ms: i64) -> Option<(usize, [i64; MEASURES])>
                 *value = start + i64::try_from(grown).unwrap_or(0);
             }
             (index, counters)
+        })
+    });
+    at_last.into_iter().chain(pairs)
+}
+
+/// `cut_index` among the times the clock showed `wall_ms` at which the runtime
+/// had not passed `runtime_ms`, so an end the runtime reached before a later
+/// step back showed its time again cuts where it was reached. The last time
+/// the clock showed it where none qualifies.
+fn cut_index_until(
+    points: &[Point],
+    wall_ms: i64,
+    runtime_ms: i64,
+) -> Option<(usize, [i64; MEASURES])> {
+    showings(points, wall_ms)
+        .find(|(_, counters)| counters[0] <= runtime_ms)
+        .or_else(|| cut_index(points, wall_ms))
+}
+
+/// Where the runtime of `events`' record first reached `runtime_ms`, as the
+/// clock showed it then, between two points at its share of the way. The
+/// record's order is the order of real time, so this holds across sleep and
+/// steps of the clock. The record's first moment for a runtime it starts
+/// past, None for one it never reaches.
+pub(crate) fn wall_at_runtime(events: &[impl TimedEvent], runtime_ms: i64) -> Option<i64> {
+    let points = record_points(events);
+    let first = points.first()?;
+    if runtime_ms <= first.counters[0] {
+        return Some(first.wall_ms);
+    }
+    points.windows(2).find_map(|pair| {
+        let (from, to) = (pair[0], pair[1]);
+        let grown = to.counters[0] - from.counters[0];
+        (!to.skipped && from.counters[0] < runtime_ms && runtime_ms <= to.counters[0]).then(|| {
+            let into = i128::from(runtime_ms - from.counters[0])
+                * i128::from(to.wall_ms - from.wall_ms)
+                / i128::from(grown.max(1));
+            from.wall_ms + i64::try_from(into).unwrap_or(0)
         })
     })
 }
@@ -3405,5 +3451,58 @@ mod tests {
             Some(vec![(ms(&at(18, 0, 0)), ms(&at(18, 20, 0)))])
         );
         assert_eq!(counters_at(&events, ms(&at(18, 25, 0))), None);
+    }
+
+    #[test]
+    fn capped_end_cuts_where_reached() {
+        // Capped at 10 minutes, reached at 18:10, which the clock showed
+        // again after it was set back at 18:20.
+        let events = [
+            event(1, "started", &at(18, 0, 0), &serde_json::json!({})),
+            event(
+                2,
+                "heartbeat",
+                &at(18, 10, 0),
+                &counters(10 * MINUTE, 10 * MINUTE, 0),
+            ),
+            event(
+                3,
+                "heartbeat",
+                &at(18, 20, 0),
+                &counters(20 * MINUTE, 20 * MINUTE, 0),
+            ),
+            event(4, "clock_step", &at(18, 5, 0), &serde_json::json!({})),
+            event(
+                5,
+                "heartbeat",
+                &at(18, 15, 0),
+                &counters(30 * MINUTE, 30 * MINUTE, 0),
+            ),
+            event(
+                6,
+                "recovered",
+                &at(19, 0, 0),
+                &serde_json::json!({
+                    "ended_at_wall": at(18, 10, 0),
+                    "runtime_ms": 10 * MINUTE,
+                    "active_ms": 10 * MINUTE,
+                    "idle_ms": 0,
+                }),
+            ),
+        ];
+        let recovered = session(
+            &at(18, 0, 0),
+            Some(&at(18, 10, 0)),
+            [10 * MINUTE, 10 * MINUTE, 0],
+        );
+        let spans: Vec<(i64, i64)> = spans_of(&recovered, &events, None, &[])
+            .iter()
+            .map(|span| (span.start_ms, span.end_ms))
+            .collect();
+        assert_eq!(spans, [(ms(&at(18, 0, 0)), ms(&at(18, 10, 0)))]);
+        assert_eq!(
+            wall_at_runtime(&events[..5], 25 * MINUTE),
+            Some(ms(&at(18, 10, 0)))
+        );
     }
 }

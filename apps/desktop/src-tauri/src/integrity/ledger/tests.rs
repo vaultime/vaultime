@@ -199,6 +199,83 @@ fn a_checkpoint_raised_after_a_crash_counts_one_interval_at_most() {
 }
 
 #[test]
+fn capped_recovery_ends_after_sleep() {
+    act_as(Some(&test_pc(DEVICE)));
+    let (db, game) = setup();
+    let interval = CHECKPOINT_PIN_INTERVAL_SECS;
+    let session = sessions::create_session(&db, &game, DEVICE).unwrap();
+    let start = chrono::DateTime::parse_from_rfc3339(&session.started_at_wall)
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let wall = |seconds: i64| start + chrono::Duration::seconds(seconds);
+    let checkpoint = |runtime_secs: i64, at: i64| {
+        let ms = runtime_secs * 1_000;
+        let checkpoint = Checkpoint {
+            runtime_ms: ms,
+            active_ms: ms,
+            wall_elapsed_ms: at * 1_000,
+            ..Checkpoint::default()
+        };
+        sessions::record_checkpoint(&db, &session.id, &checkpoint, STATUS_LOCAL, wall(at)).unwrap();
+    };
+    // Pinned at the first interval. Then the key waits, the PC sleeps two
+    // hours and play goes on, and the run ends in a crash, which loses the
+    // pins it owed.
+    for at in (30..=interval + 60).step_by(30) {
+        checkpoint(at, at);
+    }
+    let asleep = 2 * HOUR_MS / 1_000;
+    let woke = interval + 60 + asleep;
+    let_key_wait();
+    recording(|| {
+        let pause = sessions::Pause {
+            wall_ms: asleep * 1_000,
+            monotonic_ms: asleep * 1_000,
+            since_boot_ms: Some(asleep * 1_000),
+            clock_step_ms: None,
+        };
+        sessions::record_tracking_gap(
+            &db,
+            &session.id,
+            (interval + 60) * 1_000,
+            &pause,
+            wall(woke),
+            None,
+        )
+        .unwrap();
+        for after in (30..=2 * interval).step_by(30) {
+            checkpoint(interval + 60 + after, woke + after);
+        }
+    });
+    identity::with_identity(|pc| pc.owed.clear()).unwrap();
+
+    let recovered = recording(|| {
+        sessions::recover_session(&db, &session.id, "startup_orphan_cleanup").unwrap()
+    });
+    assert_eq!(recovered.runtime_ms, 2 * interval * 1_000);
+    // The record reaches the cap after the sleep, never inside it.
+    let end = wall(woke + interval - 60);
+    assert_eq!(
+        recovered.ended_at_wall.as_deref(),
+        Some(integrity::format_timestamp(end).as_str())
+    );
+    let (counted, last_end): (i64, i64) = db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT (SELECT SUM(runtime_ms) FROM play_slices WHERE session_id = ?1),
+                        (SELECT MAX(span_end) FROM play_spans WHERE session_id = ?1)",
+                [&session.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+    assert_eq!(counted, 2 * interval * 1_000);
+    assert_eq!(last_end, end.timestamp_millis());
+    act_as(None);
+}
+
+#[test]
 fn sessions_from_before_checkpoint_pins_keep_their_time() {
     let (db, game) = setup();
     // A start as versions before checkpoint pins wrote it.
