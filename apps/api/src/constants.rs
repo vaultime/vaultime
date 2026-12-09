@@ -141,9 +141,29 @@ pub const LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT: u32 = 30;
 /// count it, the block a home connection usually gets, so one home cannot
 /// spread its tries over its addresses.
 pub const FORWARDED_IPV6_PREFIX_BITS: u8 = 56;
-/// Keys a rate limiter tracks at most, so a flood of addresses cannot fill
-/// the memory. Past it new keys go uncounted.
-pub const RATE_LIMIT_MAX_KEYS: usize = 100_000;
+/// Keys of their own a rate limiter tracks at most, so a flood of addresses
+/// cannot fill the memory. Past it a new key counts under the narrowest
+/// network of its client's ladder that counts already or has room
+/// (`limits::Ladder`).
+pub const RATE_LIMIT_OWN_KEYS: usize = 80_000;
+/// Networks a full rate limiter tracks at most of each rung between an
+/// address and the top. With `RATE_LIMIT_OWN_KEYS` they come to 112,000,
+/// within the size class of 114,688 keys a limiter's map had before, about
+/// 7 MiB.
+pub const RATE_LIMIT_KEYS_PER_RUNG: usize = 8_000;
+/// The rungs between an IPv6 address and the top, by their leading bits,
+/// narrowest first: the network of a home, the block a home or a free
+/// tunnel gets, and that of an internet provider. Behind a proxy only those
+/// wider than `FORWARDED_IPV6_PREFIX_BITS` count. So a device that takes a
+/// new address for each try still counts, and a flood from many networks
+/// of one block counts under it.
+pub const IPV6_RUNG_PREFIX_BITS: [u8; 3] = [64, 48, 32];
+/// The rungs between an IPv4 address and the top, by their leading bits.
+pub const IPV4_RUNG_PREFIX_BITS: [u8; 1] = [24];
+/// Leading bits of the top rung of every address. A limiter has a place for
+/// each such network of either family, 1 MiB made the first time a request
+/// counts there, so nothing counts under one key for all.
+pub const TOP_RUNG_PREFIX_BITS: u8 = 16;
 /// Longest wait for another upload of the same account to finish, in seconds.
 pub const UPLOAD_LOCK_WAIT_SECS: u64 = 60;
 /// Longest pause between two parts of an upload, of another request's

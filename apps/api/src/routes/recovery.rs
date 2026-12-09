@@ -26,7 +26,7 @@ use crate::challenges::{
 use crate::error::{AppError, AppResult};
 use crate::failures;
 use crate::keys::{LoginKind, check_key_id, check_wrap, login_hash, same_hash, sign_in_name};
-use crate::limits::client_key;
+use crate::limits::{LimitKey, client_key};
 use crate::models::{
     ChallengeResponse, DeviceNewPasswordRequest, KeyChangeProof, NewPasswordRequest,
     NewRecoveryKeyRequest, RecoverRequest, RecoveryResponse,
@@ -166,7 +166,7 @@ pub(super) struct CurrentPassword {
     presented: String,
     key_id: String,
     name: String,
-    client: String,
+    client: LimitKey,
 }
 
 impl CurrentPassword {

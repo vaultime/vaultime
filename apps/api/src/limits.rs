@@ -3,13 +3,14 @@
 
 //! Abuse limits kept in memory. They reset when the process restarts and are
 //! never written anywhere, client addresses included. Each limiter keeps
-//! its keys as hashes keyed with a random key it makes at the start, so
-//! the counts alone, without that key, cannot be matched against a list
+//! its keys as hashes keyed with a random key it makes at the start, and
+//! places the networks of its top rung by a permutation keyed the same way,
+//! so the counts alone, without that key, cannot be matched against a list
 //! of addresses.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, Mutex, Once, PoisonError};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
@@ -19,10 +20,12 @@ use uuid::Uuid;
 use crate::config::Config;
 use crate::constants::{
     AUTH_REQUESTS_PER_WINDOW_PER_CLIENT, CHALLENGES_PER_WINDOW_PER_SESSION,
-    FORWARDED_IPV6_PREFIX_BITS, LINK_REQUESTS_PER_WINDOW_PER_CLIENT,
-    LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT, LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT,
-    MAX_CONCURRENT_OLD_PASSWORD_CHECKS, RATE_LIMIT_MAX_KEYS, RATE_WINDOW_SECS,
-    REFRESHES_PER_WINDOW_PER_CLIENT, SIGN_IN_FAILURES_FORGOTTEN_SECS, UPLOAD_LOCK_WAIT_SECS,
+    FORWARDED_IPV6_PREFIX_BITS, IPV4_RUNG_PREFIX_BITS, IPV6_RUNG_PREFIX_BITS,
+    LINK_REQUESTS_PER_WINDOW_PER_CLIENT, LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT,
+    LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT, MAX_CONCURRENT_OLD_PASSWORD_CHECKS,
+    RATE_LIMIT_KEYS_PER_RUNG, RATE_LIMIT_OWN_KEYS, RATE_WINDOW_SECS,
+    REFRESHES_PER_WINDOW_PER_CLIENT, SIGN_IN_FAILURES_FORGOTTEN_SECS, TOP_RUNG_PREFIX_BITS,
+    UPLOAD_LOCK_WAIT_SECS,
 };
 use crate::error::{AppError, AppResult};
 use crate::keys::keyed_hash;
@@ -44,6 +47,9 @@ pub struct Limits {
     sign_ins_by_name_and_client: RateLimiter,
     /// The same over a day.
     daily_sign_ins_by_name_and_client: RateLimiter,
+    /// Tries of a recovery key per account name from one client address,
+    /// apart from the passwords.
+    recoveries_by_name_and_client: RateLimiter,
     pub uploads: AccountLocks,
     /// Checks of passwords of 0.7 that may run at once.
     pub old_password_checks: tokio::sync::Semaphore,
@@ -65,6 +71,10 @@ impl Limits {
                 Duration::from_secs(SIGN_IN_FAILURES_FORGOTTEN_SECS.unsigned_abs()),
                 LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT,
             ),
+            recoveries_by_name_and_client: RateLimiter::new(
+                window,
+                LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT,
+            ),
             uploads: AccountLocks::default(),
             old_password_checks: tokio::sync::Semaphore::new(MAX_CONCURRENT_OLD_PASSWORD_CHECKS),
         }
@@ -74,20 +84,20 @@ impl Limits {
     /// address may still try the name. Counted before the password is
     /// checked, so tries sent at once cannot all slip through, and a right
     /// password or recovery key gives them back through `signed_in`.
-    pub fn try_sign_in(&self, name: &str, client: &str) -> bool {
-        self.try_sign_in_at(&format!("{name} {client}"), Instant::now())
+    pub fn try_sign_in(&self, name: &str, client: &LimitKey) -> bool {
+        self.try_sign_in_at(&client.at_name(name), Instant::now())
     }
 
     /// The same for a recovery key, counted apart, so wrong passwords never
     /// lock the recovery key out. Only the quick stop counts: the key is too
     /// long to guess, so a day's stop would only let someone at the same
     /// address keep the owner from it.
-    pub fn try_recovery(&self, name: &str, client: &str) -> bool {
-        let limiter = &self.sign_ins_by_name_and_client;
-        limiter.count(&recovery_key(name, client), Instant::now()) <= limiter.max
+    pub fn try_recovery(&self, name: &str, client: &LimitKey) -> bool {
+        self.recoveries_by_name_and_client
+            .allow(&client.at_name(name))
     }
 
-    fn try_sign_in_at(&self, key: &str, now: Instant) -> bool {
+    fn try_sign_in_at(&self, key: &LimitKey, now: Instant) -> bool {
         // Both count, so tries refused by the quick stop use up the day too.
         let quick = self.sign_ins_by_name_and_client.count(key, now)
             <= self.sign_ins_by_name_and_client.max;
@@ -98,10 +108,14 @@ impl Limits {
 
     /// Forgets the tries at `name` from `client`, of the password and of the
     /// recovery key, after a right password or recovery key.
-    pub fn signed_in(&self, name: &str, client: &str) {
-        for key in [format!("{name} {client}"), recovery_key(name, client)] {
-            self.sign_ins_by_name_and_client.forget(&key);
-            self.daily_sign_ins_by_name_and_client.forget(&key);
+    pub fn signed_in(&self, name: &str, client: &LimitKey) {
+        let key = client.at_name(name);
+        for limiter in [
+            &self.sign_ins_by_name_and_client,
+            &self.daily_sign_ins_by_name_and_client,
+            &self.recoveries_by_name_and_client,
+        ] {
+            limiter.forget(&key);
         }
     }
 
@@ -114,6 +128,7 @@ impl Limits {
             &self.challenges_by_session,
             &self.sign_ins_by_name_and_client,
             &self.daily_sign_ins_by_name_and_client,
+            &self.recoveries_by_name_and_client,
         ] {
             limiter.prune(Instant::now());
         }
@@ -121,10 +136,93 @@ impl Limits {
     }
 }
 
-/// The key the tries of a recovery key count under. A client key holds no
-/// space, so no name makes it the key of a password's tries.
-fn recovery_key(name: &str, client: &str) -> String {
-    format!("{name} {client} recovery")
+/// What a request counts under in a limiter: a key of its own while the
+/// limiter has room for it, else the narrowest network of its client's
+/// ladder that counts already or has room.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LimitKey {
+    own: String,
+    /// None for a session, whose networks the limiter does not know.
+    ladder: Option<Ladder>,
+}
+
+impl LimitKey {
+    /// The key of a client on `ladder`, which counts by its own rung while
+    /// the limiter has room.
+    pub fn client(ladder: Ladder) -> Self {
+        Self {
+            own: ladder.own.to_string(),
+            ladder: Some(ladder),
+        }
+    }
+
+    /// The key of a signed-in session, by its family of refresh tokens.
+    /// Sessions past the room of a full limiter share one key.
+    pub fn session(family: &str) -> Self {
+        Self {
+            own: family.to_owned(),
+            ladder: None,
+        }
+    }
+
+    /// The key of this client's tries at `name`, which counts under the
+    /// client's networks whatever the name once the limiter is full.
+    fn at_name(&self, name: &str) -> Self {
+        Self {
+            own: format!("{name} {}", self.own),
+            ladder: self.ladder.clone(),
+        }
+    }
+}
+
+/// The networks a client counts under, from a rung of its own to its first
+/// `TOP_RUNG_PREFIX_BITS`, each a block that costs more to come by in
+/// numbers than the one below: a home or a free tunnel brings a /48 or a
+/// /56, a /32 is an internet provider's, and the top has a place for every
+/// network there is. A full limiter counts a client under the narrowest of
+/// them that counts already or has room, and the cap of connections picks
+/// the one it closes down the same ladder (`connections::PerAddress`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ladder {
+    /// The rung of the client alone, see `client`.
+    own: AddressRange,
+    /// The rungs between it and the top, narrowest first.
+    between: Vec<AddressRange>,
+}
+
+impl Ladder {
+    /// The ladder of a client of `address`, see `client`.
+    pub fn of(address: IpAddr, own_certificate: bool) -> Self {
+        let address = address.to_canonical();
+        let own = client(address, own_certificate);
+        let rungs = match address {
+            IpAddr::V4(_) => IPV4_RUNG_PREFIX_BITS.as_slice(),
+            IpAddr::V6(_) => IPV6_RUNG_PREFIX_BITS.as_slice(),
+        };
+        let between = rungs
+            .iter()
+            .filter(|bits| **bits < own.prefix)
+            .map(|bits| AddressRange::first_bits(address, *bits))
+            .collect();
+        Self { own, between }
+    }
+
+    /// The rung of the client alone.
+    pub fn own(&self) -> AddressRange {
+        self.own
+    }
+
+    /// Every rung, the top first and the client's own last.
+    pub fn networks(&self) -> impl Iterator<Item = AddressRange> + '_ {
+        std::iter::once(self.top())
+            .chain(self.between.iter().rev().copied())
+            .chain(std::iter::once(self.own))
+    }
+
+    /// The widest rung, which has a place of its own in every limiter.
+    fn top(&self) -> AddressRange {
+        AddressRange::first_bits(self.own.network, TOP_RUNG_PREFIX_BITS)
+    }
 }
 
 /// Clears expired counts once per window, so the maps only hold keys that
@@ -140,13 +238,56 @@ pub fn spawn_pruning(limits: Arc<Limits>) {
 }
 
 /// Counts requests per key in fixed windows. Keys are kept as keyed
-/// hashes, so a long key costs no more memory than a short one.
+/// hashes, so a long key costs no more memory than a short one. Keys of
+/// their own take up to `RATE_LIMIT_OWN_KEYS` places, each rung between
+/// up to `RATE_LIMIT_KEYS_PER_RUNG`, and the top rung has a place for each
+/// of its networks, so the memory stays bounded and nothing counts under
+/// one key for all.
 pub struct RateLimiter {
     window: Duration,
     max: u32,
     /// The key of the hashes, which never leaves the process.
     key: [u8; 32],
-    entries: Mutex<HashMap<[u8; 32], (Instant, u32)>>,
+    counts: Mutex<Counts>,
+}
+
+struct Counts {
+    entries: HashMap<[u8; 32], Entry>,
+    /// The entries kept of each tier, see `tier`.
+    kept: [usize; TIERS],
+    /// The top rung's places, made the first time a request counts there.
+    top: Option<Top>,
+    /// When the limiter began, from which the top's windows count.
+    began: Instant,
+}
+
+/// A key's count in its window.
+#[derive(Clone, Copy)]
+struct Entry {
+    since: Instant,
+    count: u32,
+    tier: u8,
+}
+
+/// The tier of keys of their own.
+const OWN_TIER: usize = 0;
+/// Keys of their own and each rung between of either family.
+const TIERS: usize = 1 + IPV6_RUNG_PREFIX_BITS.len() + IPV4_RUNG_PREFIX_BITS.len();
+
+/// The tier of a rung between, by its family and width.
+fn tier(rung: AddressRange) -> usize {
+    let (rungs, before) = match rung.network {
+        IpAddr::V6(_) => (IPV6_RUNG_PREFIX_BITS.as_slice(), 1),
+        IpAddr::V4(_) => (
+            IPV4_RUNG_PREFIX_BITS.as_slice(),
+            1 + IPV6_RUNG_PREFIX_BITS.len(),
+        ),
+    };
+    let at = rungs
+        .iter()
+        .position(|bits| *bits == rung.prefix)
+        .expect("a rung between is one of its family's");
+    before + at
 }
 
 impl RateLimiter {
@@ -157,52 +298,173 @@ impl RateLimiter {
             window,
             max,
             key,
-            entries: Mutex::new(HashMap::new()),
+            counts: Mutex::new(Counts {
+                entries: HashMap::new(),
+                kept: [0; TIERS],
+                top: None,
+                began: Instant::now(),
+            }),
         }
     }
 
     /// Counts a request for `key` and says whether it stays within the limit.
-    pub fn allow(&self, key: &str) -> bool {
+    pub fn allow(&self, key: &LimitKey) -> bool {
         self.count(key, Instant::now()) <= self.max
     }
 
-    /// Forgets the count of `key`.
-    fn forget(&self, key: &str) {
-        self.entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.digest(key));
+    /// Forgets the count of `key`'s own key.
+    fn forget(&self, key: &LimitKey) {
+        let mut counts = self.counts();
+        if let Some(entry) = counts.entries.remove(&self.digest(OWN_KEY, &key.own)) {
+            counts.kept[usize::from(entry.tier)] -= 1;
+        }
     }
 
-    /// Counts for `key` and returns the count in the current window.
-    fn count(&self, key: &str, now: Instant) -> u32 {
-        let key = self.digest(key);
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        // A full limiter lets new keys through uncounted. Refusing them would
-        // let a flood of addresses lock out every owner, while the wait per
-        // name in the database still holds guessing at a name back.
-        if entries.len() >= RATE_LIMIT_MAX_KEYS && !entries.contains_key(&key) {
-            return 0;
+    /// Counts for `key` and returns the count in the current window: under
+    /// its own key while there is room, else under the narrowest rung of its
+    /// ladder that counts already or has room, else at its top rung's place.
+    /// A session's key, which has no ladder, shares one with all sessions.
+    fn count(&self, key: &LimitKey, now: Instant) -> u32 {
+        let mut counts = self.counts();
+        let own = self.digest(OWN_KEY, &key.own);
+        if counts.takes(&own, OWN_TIER, RATE_LIMIT_OWN_KEYS) {
+            return counts.bump(own, OWN_TIER, now, self.window);
         }
-        let entry = entries.entry(key).or_insert((now, 0));
-        if now.duration_since(entry.0) >= self.window {
-            *entry = (now, 0);
+        let Some(ladder) = &key.ladder else {
+            return counts.bump(self.digest(SESSIONS_KEY, ""), OWN_TIER, now, self.window);
+        };
+        for rung in &ladder.between {
+            let (digest, tier) = (self.digest(RUNG_KEY, &rung.to_string()), tier(*rung));
+            if counts.takes(&digest, tier, RATE_LIMIT_KEYS_PER_RUNG) {
+                return counts.bump(digest, tier, now, self.window);
+            }
         }
-        entry.1 = entry.1.saturating_add(1);
-        entry.1
+        let began = counts.began;
+        let top = counts.top.get_or_insert_with(|| Top::new(&self.key));
+        top.bump(
+            ladder.top(),
+            now.saturating_duration_since(began),
+            self.window,
+        )
     }
 
     fn prune(&self, now: Instant) {
-        self.entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|_, (started, _)| now.duration_since(*started) < self.window);
+        let mut counts = self.counts();
+        let Counts { entries, kept, .. } = &mut *counts;
+        entries.retain(|_, entry| {
+            let counting = now.saturating_duration_since(entry.since) < self.window;
+            if !counting {
+                kept[usize::from(entry.tier)] -= 1;
+            }
+            counting
+        });
     }
 
-    fn digest(&self, key: &str) -> [u8; 32] {
-        keyed_hash(&self.key, "vaultime rate limit v1", key.as_bytes())
+    /// The hash `key` is kept under, one of `kind`, so keys of their own and
+    /// networks never meet.
+    fn digest(&self, kind: &str, key: &str) -> [u8; 32] {
+        keyed_hash(&self.key, kind, key.as_bytes())
+    }
+
+    fn counts(&self) -> MutexGuard<'_, Counts> {
+        self.counts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
+
+impl Counts {
+    /// Whether `digest` counts already or its tier has room below `room`.
+    fn takes(&self, digest: &[u8; 32], tier: usize, room: usize) -> bool {
+        self.kept[tier] < room || self.entries.contains_key(digest)
+    }
+
+    /// Counts a request under `digest` of `tier` and returns its count.
+    fn bump(&mut self, digest: [u8; 32], tier: usize, now: Instant, window: Duration) -> u32 {
+        let kept = &mut self.kept;
+        let entry = self.entries.entry(digest).or_insert_with(|| {
+            kept[tier] += 1;
+            Entry {
+                since: now,
+                count: 0,
+                tier: u8::try_from(tier).expect("few tiers"),
+            }
+        });
+        if now.saturating_duration_since(entry.since) >= window {
+            (entry.since, entry.count) = (now, 0);
+        }
+        entry.count = entry.count.saturating_add(1);
+        entry.count
+    }
+}
+
+/// A place for each network of the top rung of either family, 1 MiB, so
+/// that no network shares its count with another. A keyed permutation
+/// places them, so the table alone names no network.
+struct Top {
+    /// Each place's window, in seconds since the limiter began, and count.
+    places: Box<[(u32, u32)]>,
+    /// The rounds of the permutation, see `place`.
+    rounds: [[u8; 256]; TOP_ROUNDS],
+}
+
+/// Networks of the top rung of one family.
+const TOP_NETWORKS: usize = 1 << TOP_RUNG_PREFIX_BITS;
+/// Rounds of the Feistel permutation of the top rung's places.
+const TOP_ROUNDS: usize = 4;
+
+impl Top {
+    fn new(key: &[u8; 32]) -> Self {
+        let mut rounds = [[0_u8; 256]; TOP_ROUNDS];
+        for (round, table) in (0_u8..).zip(&mut rounds) {
+            for (half, out) in (0_u8..=u8::MAX).zip(table.iter_mut()) {
+                *out = keyed_hash(key, TOP_KEY, &[round, half])[0];
+            }
+        }
+        Self {
+            places: vec![(0, 0); 2 * TOP_NETWORKS].into_boxed_slice(),
+            rounds,
+        }
+    }
+
+    /// Counts a request of the network `top` at `elapsed` since the limiter
+    /// began and returns its count in the current window.
+    fn bump(&mut self, top: AddressRange, elapsed: Duration, window: Duration) -> u32 {
+        let at = self.place(top);
+        let now = u32::try_from(elapsed.as_secs()).unwrap_or(u32::MAX);
+        let window = u32::try_from(window.as_secs()).unwrap_or(u32::MAX);
+        let (since, count) = &mut self.places[at];
+        if *count == 0 || now.saturating_sub(*since) >= window {
+            (*since, *count) = (now, 0);
+        }
+        *count = count.saturating_add(1);
+        *count
+    }
+
+    /// The place of `top`: its family's half, and in it its first bits
+    /// through a Feistel permutation keyed with the limiter's key.
+    fn place(&self, top: AddressRange) -> usize {
+        let (family, bits) = match top.network {
+            IpAddr::V4(address) => (0, address.to_bits() >> (32 - TOP_RUNG_PREFIX_BITS)),
+            IpAddr::V6(address) => {
+                let bits = address.to_bits() >> (128 - TOP_RUNG_PREFIX_BITS);
+                (1, u32::try_from(bits).expect("the top bits fit"))
+            }
+        };
+        let [_, _, mut left, mut right] = bits.to_be_bytes();
+        for round in &self.rounds {
+            (left, right) = (right, left ^ round[usize::from(right)]);
+        }
+        family * TOP_NETWORKS + usize::from(u16::from_be_bytes([left, right]))
+    }
+}
+
+/// What the hash of a key of its own is made with.
+const OWN_KEY: &str = "vaultime rate limit v1";
+/// What the hash of a rung between is made with.
+const RUNG_KEY: &str = "vaultime rate limit rung v1";
+/// What the hash of the key all sessions past the room share is made with.
+const SESSIONS_KEY: &str = "vaultime rate limit sessions v1";
+/// What the rounds of the top rung's permutation are made with.
+const TOP_KEY: &str = "vaultime rate limit top v1";
 
 /// One upload at a time per account, so a quota check sees every stored byte.
 #[derive(Default)]
@@ -253,7 +515,7 @@ impl AccountLocks {
 /// address last in `X-Forwarded-For`. Anyone else could make that header
 /// up, so their own address counts, and so does every address when the
 /// server answers over https itself, as then no proxy sits in front.
-pub fn client_key(config: &Config, peer: SocketAddr, headers: &HeaderMap) -> String {
+pub fn client_key(config: &Config, peer: SocketAddr, headers: &HeaderMap) -> LimitKey {
     let from_proxy = !config.own_certificate
         && config
             .trusted_proxies
@@ -273,7 +535,7 @@ pub fn client_key(config: &Config, peer: SocketAddr, headers: &HeaderMap) -> Str
         .and_then(|value| value.rsplit(',').next())
         .and_then(|value| value.trim().parse::<IpAddr>().ok())
         .unwrap_or(peer.ip());
-    client(address, config.own_certificate).to_string()
+    LimitKey::client(Ladder::of(address, config.own_certificate))
 }
 
 /// What a client of `address` counts as in every limit of the server, on
@@ -283,20 +545,12 @@ pub fn client_key(config: &Config, peer: SocketAddr, headers: &HeaderMap) -> Str
 /// certificate sees the devices of its network at home, which share one
 /// such block, so there each address counts alone.
 pub fn client(address: IpAddr, own_certificate: bool) -> AddressRange {
-    match address.to_canonical() {
-        IpAddr::V6(address) if !own_certificate => {
-            let prefix = FORWARDED_IPV6_PREFIX_BITS;
-            let network = Ipv6Addr::from_bits(masked(address.to_bits(), prefix, 128));
-            AddressRange {
-                network: IpAddr::V6(network),
-                prefix,
-            }
-        }
-        address => AddressRange {
-            network: address,
-            prefix: width(address),
-        },
-    }
+    let address = address.to_canonical();
+    let prefix = match address {
+        IpAddr::V6(_) if !own_certificate => FORWARDED_IPV6_PREFIX_BITS,
+        address => width(address),
+    };
+    AddressRange::first_bits(address, prefix)
 }
 
 /// Warns once of a request that names a forwarded address but came from no
@@ -321,6 +575,22 @@ pub struct AddressRange {
 }
 
 impl AddressRange {
+    /// The range of the first `prefix` bits of `address`.
+    fn first_bits(address: IpAddr, prefix: u8) -> Self {
+        let cleared = |width: u8| u32::from(width.saturating_sub(prefix));
+        let network = match address {
+            IpAddr::V4(address) => {
+                let mask = u32::MAX.checked_shl(cleared(32)).unwrap_or(0);
+                IpAddr::V4(Ipv4Addr::from_bits(address.to_bits() & mask))
+            }
+            IpAddr::V6(address) => {
+                let mask = u128::MAX.checked_shl(cleared(128)).unwrap_or(0);
+                IpAddr::V6(Ipv6Addr::from_bits(address.to_bits() & mask))
+            }
+        };
+        Self { network, prefix }
+    }
+
     pub fn contains(&self, address: IpAddr) -> bool {
         match (self.network, address.to_canonical()) {
             (IpAddr::V4(network), IpAddr::V4(address)) => {
@@ -402,15 +672,52 @@ mod tests {
 
     use super::*;
 
+    /// The key of a client at `address` behind a proxy.
+    fn from(address: &str) -> LimitKey {
+        LimitKey::client(Ladder::of(address.parse().unwrap(), false))
+    }
+
+    /// Fills `tier` of `limiter` with `count` keys of no client.
+    fn fill(limiter: &RateLimiter, tier: usize, count: usize, now: Instant) {
+        let mut counts = limiter.counts();
+        for n in 0..count {
+            let mut key = [0_u8; 32];
+            key[..8].copy_from_slice(&n.to_le_bytes());
+            key[8] = u8::try_from(tier).unwrap();
+            let entry = Entry {
+                since: now,
+                count: 1,
+                tier: key[8],
+            };
+            counts.entries.insert(key, entry);
+            counts.kept[tier] += 1;
+        }
+    }
+
+    /// Fills every room of `limiter` but the top's.
+    fn fill_all(limiter: &RateLimiter, now: Instant) {
+        fill(limiter, OWN_TIER, RATE_LIMIT_OWN_KEYS, now);
+        for tier in 1..TIERS {
+            fill(limiter, tier, RATE_LIMIT_KEYS_PER_RUNG, now);
+        }
+    }
+
+    /// The key of a client at `address` of a server with its own
+    /// certificate.
+    fn direct(address: &str) -> LimitKey {
+        LimitKey::client(Ladder::of(address.parse().unwrap(), true))
+    }
+
     #[test]
     fn limits_each_key_within_its_window() {
         let limiter = RateLimiter::new(Duration::from_secs(60), 2);
         let start = Instant::now();
-        assert_eq!(limiter.count("a", start), 1);
-        assert_eq!(limiter.count("a", start), 2);
-        assert_eq!(limiter.count("a", start), 3);
-        assert_eq!(limiter.count("b", start), 1);
-        assert_eq!(limiter.count("a", start + Duration::from_secs(61)), 1);
+        let (a, b) = (LimitKey::session("a"), LimitKey::session("b"));
+        assert_eq!(limiter.count(&a, start), 1);
+        assert_eq!(limiter.count(&a, start), 2);
+        assert_eq!(limiter.count(&a, start), 3);
+        assert_eq!(limiter.count(&b, start), 1);
+        assert_eq!(limiter.count(&a, start + Duration::from_secs(61)), 1);
     }
 
     #[test]
@@ -420,93 +727,215 @@ mod tests {
         let window = Duration::from_secs(RATE_WINDOW_SECS);
         let quick = LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT;
         let windows = LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT.div_ceil(quick) + 2;
+        let anna = from("10.0.0.1").at_name("anna");
         let mut taken = 0;
         for round in 0..windows {
             for _ in 0..quick {
-                if limits.try_sign_in_at("anna 10.0.0.1", start + window * round) {
+                if limits.try_sign_in_at(&anna, start + window * round) {
                     taken += 1;
                 }
             }
         }
         assert_eq!(taken, LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT);
-        assert!(limits.try_sign_in_at("anna 10.0.0.2", start));
-        assert!(limits.try_sign_in_at("ben 10.0.0.1", start));
+        assert!(limits.try_sign_in_at(&from("10.0.0.2").at_name("anna"), start));
+        assert!(limits.try_sign_in_at(&from("10.0.0.1").at_name("ben"), start));
         let day = Duration::from_secs(SIGN_IN_FAILURES_FORGOTTEN_SECS.unsigned_abs());
-        assert!(limits.try_sign_in_at("anna 10.0.0.1", start + day));
+        assert!(limits.try_sign_in_at(&anna, start + day));
     }
 
     #[test]
     fn a_right_password_gives_the_tries_back() {
         let limits = Limits::new();
+        let client = from("10.0.0.1");
         for _ in 0..LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT {
-            assert!(limits.try_sign_in("anna", "10.0.0.1"));
+            assert!(limits.try_sign_in("anna", &client));
         }
-        assert!(!limits.try_sign_in("anna", "10.0.0.1"));
-        limits.signed_in("anna", "10.0.0.1");
-        assert!(limits.try_sign_in("anna", "10.0.0.1"));
+        assert!(!limits.try_sign_in("anna", &client));
+        limits.signed_in("anna", &client);
+        assert!(limits.try_sign_in("anna", &client));
     }
 
     #[test]
     fn the_recovery_key_counts_apart_and_a_right_one_gives_both_back() {
         let limits = Limits::new();
+        let client = from("10.0.0.1");
         for _ in 0..LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT {
-            assert!(limits.try_sign_in("anna", "10.0.0.1"));
-            assert!(limits.try_recovery("anna", "10.0.0.1"));
+            assert!(limits.try_sign_in("anna", &client));
+            assert!(limits.try_recovery("anna", &client));
         }
-        assert!(!limits.try_sign_in("anna", "10.0.0.1"));
-        assert!(!limits.try_recovery("anna", "10.0.0.1"));
-        limits.signed_in("anna", "10.0.0.1");
-        assert!(limits.try_sign_in("anna", "10.0.0.1"));
-        assert!(limits.try_recovery("anna", "10.0.0.1"));
+        assert!(!limits.try_sign_in("anna", &client));
+        assert!(!limits.try_recovery("anna", &client));
+        limits.signed_in("anna", &client);
+        assert!(limits.try_sign_in("anna", &client));
+        assert!(limits.try_recovery("anna", &client));
     }
 
     #[test]
     fn a_full_day_never_stops_the_recovery_key() {
         let limits = Limits::new();
-        let key = recovery_key("anna", "10.0.0.1");
+        let client = from("10.0.0.1");
         let day = &limits.daily_sign_ins_by_name_and_client;
         for _ in 0..=day.max {
-            day.count(&key, Instant::now());
+            day.count(&client.at_name("anna"), Instant::now());
         }
-        assert!(limits.try_recovery("anna", "10.0.0.1"));
+        assert!(!limits.try_sign_in("anna", &client));
+        assert!(limits.try_recovery("anna", &client));
     }
 
     #[test]
-    fn a_full_limiter_never_locks_out_sign_ins() {
+    fn full_limiters_never_lock_out_sign_ins() {
         let limits = Limits::new();
         let now = Instant::now();
         for limiter in [
             &limits.sign_ins_by_name_and_client,
             &limits.daily_sign_ins_by_name_and_client,
+            &limits.recoveries_by_name_and_client,
         ] {
-            let mut entries = limiter.entries.lock().unwrap();
-            for n in 0..RATE_LIMIT_MAX_KEYS {
-                let mut key = [0_u8; 32];
-                key[..8].copy_from_slice(&n.to_le_bytes());
-                entries.insert(key, (now, 1));
+            fill_all(limiter, now);
+        }
+        // A flood from another network uses up its own place.
+        while limits.try_sign_in("anna", &from("10.9.0.1")) {}
+        assert!(limits.try_sign_in("anna", &from("10.0.0.1")));
+        assert!(limits.try_recovery("anna", &from("10.0.0.1")));
+    }
+
+    #[test]
+    fn full_limiter_counts_rotating_addresses() {
+        let limiter = RateLimiter::new(Duration::from_secs(60), 2);
+        let now = Instant::now();
+        // Counted alone while there was room.
+        let known = direct("2001:db8:1:2ab::1");
+        limiter.count(&known, now);
+        fill(&limiter, OWN_TIER, RATE_LIMIT_OWN_KEYS - 1, now);
+        // A device takes a new address of its network for each try.
+        let taken = (2..12)
+            .filter(|n| limiter.count(&direct(&format!("2001:db8:1:2ab::{n:x}")), now) <= 2)
+            .count();
+        assert_eq!(taken, 2);
+        assert_eq!(limiter.count(&known, now), 2, "still alone");
+        assert_eq!(limiter.count(&direct("2001:db8:9::1"), now), 1);
+    }
+
+    #[test]
+    fn flood_of_one_block_spares_others() {
+        let limiter = RateLimiter::new(Duration::from_secs(60), 2);
+        let now = Instant::now();
+        fill(&limiter, OWN_TIER, RATE_LIMIT_OWN_KEYS, now);
+        fill(
+            &limiter,
+            tier(direct("::").ladder.unwrap().between[0]),
+            RATE_LIMIT_KEYS_PER_RUNG,
+            now,
+        );
+        // A tunnel's /48 takes a new /64 for each try and counts under it.
+        let flood: Vec<u32> = (0..100)
+            .map(|n| limiter.count(&direct(&format!("2001:db8:1:{n:x}::1")), now))
+            .collect();
+        assert_eq!(flood.last(), Some(&100));
+        assert_eq!(
+            limiter.count(&direct("2001:db8:2::1"), now),
+            1,
+            "another /48"
+        );
+        assert_eq!(limiter.count(&direct("2001:db9::1"), now), 1, "another /32");
+        assert_eq!(limiter.count(&from("10.0.0.1"), now), 1, "IPv4");
+    }
+
+    #[test]
+    fn every_top_network_has_a_place() {
+        let limiter = RateLimiter::new(Duration::from_secs(60), 2);
+        let now = Instant::now();
+        fill_all(&limiter, now);
+        for _ in 0..5 {
+            limiter.count(&direct("2001:db8::1"), now);
+        }
+        assert_eq!(limiter.count(&direct("2001:db8::2"), now), 6, "one /16");
+        assert_eq!(limiter.count(&direct("2002::1"), now), 1);
+        assert_eq!(limiter.count(&from("32.1.0.1"), now), 1, "IPv4 apart");
+        // A new window starts the count again.
+        let later = now + Duration::from_secs(60);
+        assert_eq!(limiter.count(&direct("2001:db8::2"), later), 1);
+        // Every place of either family is a network's own.
+        let top = limiter.counts().top.take().unwrap();
+        let mut places = std::collections::HashSet::new();
+        for (family, width) in [(0_u32, 32), (1, 128)] {
+            for first in 0..u32::try_from(TOP_NETWORKS).unwrap() {
+                let network = if family == 0 {
+                    IpAddr::V4(Ipv4Addr::from_bits(first << (width - 16)))
+                } else {
+                    IpAddr::V6(Ipv6Addr::from_bits(u128::from(first) << (width - 16)))
+                };
+                places.insert(top.place(AddressRange::first_bits(network, 16)));
             }
         }
-        assert!(limits.try_sign_in("anna", "10.0.0.1"));
-        assert!(limits.try_recovery("anna", "10.0.0.1"));
+        assert_eq!(places.len(), 2 * TOP_NETWORKS);
+    }
+
+    #[test]
+    fn ladders_by_family_and_proxy() {
+        let rungs = |address: &str, own_certificate| {
+            Ladder::of(address.parse().unwrap(), own_certificate)
+                .networks()
+                .map(|network| network.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            rungs("2001:db8:1:2ab::5", true),
+            [
+                "2001::/16",
+                "2001:db8::/32",
+                "2001:db8:1::/48",
+                "2001:db8:1:2ab::/64",
+                "2001:db8:1:2ab::5"
+            ]
+        );
+        assert_eq!(
+            rungs("2001:db8:1:2ab::5", false),
+            [
+                "2001::/16",
+                "2001:db8::/32",
+                "2001:db8:1::/48",
+                "2001:db8:1:200::/56"
+            ]
+        );
+        for own_certificate in [true, false] {
+            assert_eq!(
+                rungs("::ffff:198.51.100.7", own_certificate),
+                ["198.51.0.0/16", "198.51.100.0/24", "198.51.100.7"]
+            );
+        }
     }
 
     #[test]
     fn keys_kept_keyed() {
         let (one, other) = (RateLimiter::new(Duration::from_secs(60), 2), Limits::new());
-        one.count("10.0.0.1", Instant::now());
-        let kept = *one.entries.lock().unwrap().keys().next().unwrap();
+        one.count(&from("10.0.0.1"), Instant::now());
+        let kept = *one.counts().entries.keys().next().unwrap();
         let plain: [u8; 32] = sha2::Sha256::digest(b"10.0.0.1").into();
         assert_ne!(kept, plain);
-        assert_ne!(kept, other.auth_by_client.digest("10.0.0.1"));
+        assert_ne!(kept, other.auth_by_client.digest(OWN_KEY, "10.0.0.1"));
+        // Each limiter places the networks of the top its own way.
+        let tops = [Top::new(&one.key), Top::new(&other.auth_by_client.key)];
+        let placed = |top: &Top| {
+            (0_u8..16)
+                .map(|n| top.place(AddressRange::first_bits(IpAddr::from([n, 0, 0, 0]), 16)))
+                .collect::<Vec<_>>()
+        };
+        assert_ne!(placed(&tops[0]), placed(&tops[1]));
+        let plain: Vec<_> = (0..16).map(|n| n << 8).collect();
+        assert_ne!(placed(&tops[0]), plain);
     }
 
     #[test]
     fn pruning_forgets_expired_counts() {
         let limiter = RateLimiter::new(Duration::from_secs(60), 2);
         let start = Instant::now();
-        limiter.count("a", start);
+        limiter.count(&LimitKey::session("a"), start);
+        limiter.count(&from("10.0.0.1"), start + Duration::from_secs(30));
         limiter.prune(start + Duration::from_secs(61));
-        assert!(limiter.entries.lock().unwrap().is_empty());
+        let counts = limiter.counts();
+        assert_eq!(counts.entries.len(), 1);
+        assert_eq!(counts.kept[OWN_TIER], 1);
     }
 
     fn range(text: &str) -> AddressRange {
@@ -525,6 +954,7 @@ mod tests {
                 SocketAddr::new(peer.parse().unwrap(), 4000),
                 headers,
             )
+            .own
         };
         let mut headers = HeaderMap::new();
         assert_eq!(key("172.18.0.5", &headers), "172.18.0.5");
@@ -561,7 +991,7 @@ mod tests {
         let home: SocketAddr = "192.168.1.20:4000".parse().unwrap();
         let mut headers = HeaderMap::new();
         headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
-        assert_eq!(client_key(&config, home, &headers), "192.168.1.20");
+        assert_eq!(client_key(&config, home, &headers).own, "192.168.1.20");
     }
 
     #[test]
@@ -572,7 +1002,7 @@ mod tests {
         };
         let key = |peer: &str| {
             let peer = SocketAddr::new(peer.parse().unwrap(), 4000);
-            client_key(&config, peer, &HeaderMap::new())
+            client_key(&config, peer, &HeaderMap::new()).own
         };
         // Two devices of one network at home.
         assert_eq!(key("2001:db8:1:2ab::5"), "2001:db8:1:2ab::5");

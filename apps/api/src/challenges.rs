@@ -26,6 +26,7 @@ use crate::constants::{
 };
 use crate::error::{AppError, AppResult};
 use crate::keys::{signing_key, verify_change};
+use crate::limits::LimitKey;
 
 /// The header that carries a challenge and the account's signature over a request.
 pub const SIGNATURE_HEADER: &str = "vaultime-signature";
@@ -135,7 +136,7 @@ pub async fn issue_for_session(state: &AppState, session: &DeviceSession) -> App
     if !state
         .limits
         .challenges_by_session
-        .allow(&session.family_id.to_string())
+        .allow(&LimitKey::session(&session.family_id.to_string()))
     {
         return Err(AppError::too_many_requests());
     }
