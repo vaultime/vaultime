@@ -10,10 +10,22 @@
 
 name: vaultime
 
+# Docker keeps the log of each container in files of a set size and only
+# the newest of them, so the lines devices can cause never fill the disk.
+# Its own default keeps one file that grows without end.
+x-logging: &logging
+  driver: json-file
+  options:
+    # Size of one file before Docker starts the next, 10 MiB.
+    max-size: 10m
+    # Files Docker keeps of each container, 30 MiB in all.
+    max-file: "3"
+
 services:
   server:
     image: ghcr.io/vaultime/vaultime-server:${VAULTIME_VERSION:-latest}
     restart: unless-stopped
+    logging: *logging
     depends_on:
       db:
         condition: service_healthy
@@ -39,6 +51,7 @@ services:
   db:
     image: postgres:17-alpine
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_USER: vaultime
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
@@ -57,6 +70,7 @@ services:
   caddy-address:
     image: caddy:2
     profiles: [caddy]
+    logging: *logging
     environment:
       VAULTIME_DOMAIN: ${VAULTIME_DOMAIN:-}
     network_mode: none
@@ -70,6 +84,7 @@ services:
     image: caddy:2
     profiles: [caddy]
     restart: unless-stopped
+    logging: *logging
     depends_on:
       caddy-address:
         condition: service_completed_successfully
