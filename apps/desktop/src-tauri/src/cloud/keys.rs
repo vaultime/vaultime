@@ -215,25 +215,29 @@ impl RecoveryKey {
         Self(bytes)
     }
 
-    /// The key to show once, in groups of four.
-    pub fn display(&self) -> String {
+    /// The key to show once, in groups of four, made in one buffer that is
+    /// wiped as it drops.
+    pub fn display(&self) -> Zeroizing<String> {
         self.display_checked(RECOVERY_CHECK_LABEL)
     }
 
     /// `display` with the check characters of `label`, see `parse_checked`.
-    pub fn display_checked(&self, label: &[u8]) -> String {
-        let chars = Zeroizing::new(
-            self.values()
-                .iter()
-                .map(|value| ALPHABET[usize::from(*value)])
-                .chain(self.check(label))
-                .collect::<Vec<u8>>(),
-        );
-        chars
-            .chunks(RECOVERY_GROUP_CHARS)
-            .map(|group| String::from_utf8_lossy(group).into_owned())
-            .collect::<Vec<_>>()
-            .join("-")
+    pub fn display_checked(&self, label: &[u8]) -> Zeroizing<String> {
+        let chars = RECOVERY_DATA_CHARS + RECOVERY_CHECK_CHARS;
+        let dashes = (chars - 1) / RECOVERY_GROUP_CHARS;
+        let mut shown = Zeroizing::new(String::with_capacity(chars + dashes));
+        let values = self.values();
+        let symbols = values
+            .iter()
+            .map(|value| ALPHABET[usize::from(*value)])
+            .chain(self.check(label));
+        for (place, symbol) in symbols.enumerate() {
+            if place > 0 && place % RECOVERY_GROUP_CHARS == 0 {
+                shown.push('-');
+            }
+            shown.push(char::from(symbol));
+        }
+        shown
     }
 
     pub fn login_key(&self) -> Zeroizing<[u8; LOGIN_KEY_BYTES]> {
@@ -624,7 +628,7 @@ mod tests {
     #[test]
     fn a_recovery_key_reads_back_however_it_is_typed() {
         let key = RecoveryKey::new().unwrap();
-        let shown = key.display();
+        let shown = String::clone(&key.display());
         assert_eq!(shown.len(), 34, "{shown}");
         assert_eq!(shown.split('-').count(), 7, "{shown}");
         assert!(RecoveryKey::parse(&shown) == Some(key.clone()));
@@ -663,7 +667,7 @@ mod tests {
 
     #[test]
     fn a_mistyped_recovery_key_is_caught_here() {
-        let shown = FIXED_KEY.display();
+        let shown = String::clone(&FIXED_KEY.display());
         let mut chars: Vec<char> = shown.chars().collect();
         chars[5] = if chars[5] == 'A' { 'B' } else { 'A' };
         let typo: String = chars.into_iter().collect();
@@ -682,13 +686,20 @@ mod tests {
 
     #[test]
     fn shown_key_stays_the_same() {
-        assert_eq!(FIXED_KEY.display(), "3PC5-TPRX-39DN-JJTW-K5CD-QQCS-BJJN");
+        assert_eq!(*FIXED_KEY.display(), "3PC5-TPRX-39DN-JJTW-K5CD-QQCS-BJJN");
+    }
+
+    #[test]
+    fn shown_key_one_buffer() {
+        let shown: Zeroizing<String> = RecoveryKey::new().unwrap().display();
+        // A buffer that grew would have left copies of the key behind.
+        assert_eq!(shown.capacity(), shown.len());
     }
 
     #[test]
     fn every_typo_is_caught() {
         for key in [FIXED_KEY, RecoveryKey::new().unwrap()] {
-            let shown = key.display();
+            let shown = String::clone(&key.display());
             let whole: Vec<u8> = shown.bytes().filter(|byte| *byte != b'-').collect();
             let parses = |chars: &[u8]| RecoveryKey::parse(std::str::from_utf8(chars).unwrap());
             // Every other character at every place, the checks too.

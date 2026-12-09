@@ -311,7 +311,7 @@ pub struct ShownKey {
 impl ShownKey {
     fn of(recovery: &RecoveryKey, unsettled: Option<&str>) -> Self {
         Self {
-            key: recovery.display(),
+            key: String::clone(&recovery.display()),
             unsettled: unsettled.map(str::to_owned),
         }
     }
@@ -1217,12 +1217,22 @@ pub fn save_recovery_key(path: &Path, recovery_key: &str) -> Result<PathBuf> {
         .ok()
         .flatten()
         .map_or_default(|kept| format!("Account: {} on {}\n", kept.username, kept.server));
-    let note = format!(
-        "Vaultime recovery key\n\n{account}Recovery key: {}\n\n\
-         It sets a new password for the account if you forget yours.\n\
+    let shown = key.display();
+    let parts = [
+        "Vaultime recovery key\n\n",
+        &account,
+        "Recovery key: ",
+        &shown,
+        "\n\nIt sets a new password for the account if you forget yours.\n\
          Keep it where only you can reach it.\n",
-        key.display()
-    );
+    ];
+    // Made in one buffer, so no copy of the key is left behind unwiped.
+    let mut note = Zeroizing::new(String::with_capacity(
+        parts.iter().map(|part| part.len()).sum(),
+    ));
+    for part in parts {
+        note.push_str(part);
+    }
     write_private(&path, note.as_bytes()).map_err(|error| {
         VaultimeError::Invalid(format!("could not save the recovery key: {error}"))
     })?;
@@ -2631,7 +2641,7 @@ mod tests {
     fn the_recovery_key_is_saved_as_a_note_that_names_the_account() {
         let dir = crate::test_support::scratch("recovery-note");
         fs::create_dir_all(&dir).unwrap();
-        let key = RecoveryKey::new().unwrap().display();
+        let key = String::clone(&RecoveryKey::new().unwrap().display());
         assert!(save_recovery_key(&dir.join("key.exe"), &key).is_err());
         assert!(save_recovery_key(&dir.join("key.txt"), "not a key").is_err());
         assert_eq!(

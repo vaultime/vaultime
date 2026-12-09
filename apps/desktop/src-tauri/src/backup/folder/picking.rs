@@ -474,7 +474,7 @@ fn prepare(db: &Database, picked: &Path) -> Result<Prepared> {
     let (made, recovery, file) = key::first_key()?;
     key::keep_picked(db, picked, vec![made])?;
     Ok(Prepared::Key(
-        recovery.display_checked(key::RECOVERY_CHECK_LABEL),
+        String::clone(&recovery.display_checked(key::RECOVERY_CHECK_LABEL)),
         file,
         publishing,
     ))
@@ -536,7 +536,7 @@ fn encrypt_at(db: &Database, picked: &Path) -> Result<NewRecoveryKey> {
         return Err(error);
     }
     Ok(NewRecoveryKey {
-        key: recovery.display_checked(key::RECOVERY_CHECK_LABEL),
+        key: String::clone(&recovery.display_checked(key::RECOVERY_CHECK_LABEL)),
         check: file.key_check,
     })
 }
@@ -632,7 +632,7 @@ fn change_at(db: &Database, picked: &Path, account: bool) -> Result<NewRecoveryK
     }
     unmark(db, &replaced);
     Ok(NewRecoveryKey {
-        key: recovery.display_checked(key::RECOVERY_CHECK_LABEL),
+        key: String::clone(&recovery.display_checked(key::RECOVERY_CHECK_LABEL)),
         check: file.key_check,
     })
 }
@@ -905,12 +905,22 @@ pub fn save_recovery_key(db: &Database, path: &Path, recovery_key: &str) -> Resu
     let key = RecoveryKey::parse_checked(recovery_key, key::RECOVERY_CHECK_LABEL)
         .ok_or_else(|| VaultimeError::Invalid("this is not a recovery key".into()))?;
     let folder = root(db).map_or_default(|root| format!("Sync folder: {}\n", root.display()));
-    let note = format!(
-        "Vaultime sync folder recovery key\n\n{folder}Recovery key: {}\n\n\
-         It opens the backups in the sync folder on a new PC when no PC that uses the folder is at hand.\n\
+    let shown = key.display_checked(key::RECOVERY_CHECK_LABEL);
+    let parts = [
+        "Vaultime sync folder recovery key\n\n",
+        &folder,
+        "Recovery key: ",
+        &shown,
+        "\n\nIt opens the backups in the sync folder on a new PC when no PC that uses the folder is at hand.\n\
          Keep it where only you can reach it.\n",
-        key.display_checked(key::RECOVERY_CHECK_LABEL)
-    );
+    ];
+    // Made in one buffer, so no copy of the key is left behind unwiped.
+    let mut note = zeroize::Zeroizing::new(String::with_capacity(
+        parts.iter().map(|part| part.len()).sum(),
+    ));
+    for part in parts {
+        note.push_str(part);
+    }
     crate::cloud::account::write_private(&path, note.as_bytes()).map_err(|error| {
         VaultimeError::Invalid(format!("could not save the recovery key: {error}"))
     })?;

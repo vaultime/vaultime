@@ -138,6 +138,7 @@ pub async fn cloud_save_recovery_key(
     path: String,
     recovery_key: String,
 ) -> Result<String, VaultimeError> {
+    let recovery_key = Zeroizing::new(recovery_key);
     on_blocking_pool(move || {
         account::save_recovery_key(Path::new(&path), &recovery_key)
             .map(|path| path.display().to_string())
