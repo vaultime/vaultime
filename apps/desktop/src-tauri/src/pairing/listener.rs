@@ -387,6 +387,8 @@ fn listen(local: &Arc<Local>, setup: &Setup) -> Result<()> {
             code,
             &pending,
         );
+        #[cfg(test)]
+        local.pairing.note_bound(bound.iter().map(|kept| kept.at));
         if addresses.is_empty() {
             looks.close(poll.registry());
         } else {
@@ -442,6 +444,8 @@ fn listen(local: &Arc<Local>, setup: &Setup) -> Result<()> {
         }
     }
     drop_ended_code(local);
+    #[cfg(test)]
+    local.pairing.note_bound([]);
     info!("no paired device needs this PC to listen any longer");
     Ok(())
 }
@@ -618,15 +622,15 @@ mod tests {
     }
 
     #[test]
-    fn the_socket_of_a_code_that_ended_before_the_listener_took_it_closes() {
+    fn ended_code_lets_go_of_its_socket() {
         let pc = Pc::new("listener-ended");
         let local = test_local(&pc);
         let socket = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let at = socket.local_addr().unwrap();
         *local.pairing.code.lock().unwrap() = Some(socket);
         drop_ended_code(&local);
+        // Gone from its slot, which closes it. No dial checks its port, which
+        // another test may hold by then.
         assert!(local.pairing.code.lock().unwrap().is_none());
-        assert!(TcpStream::connect_timeout(&at, Duration::from_millis(100)).is_err());
     }
 
     /// Opens a code of `local` that names where `socket` takes connections.
@@ -792,21 +796,6 @@ mod tests {
         wire::dial(stream, &Opening::sync(gate), &[1; 32], Some(&host), None).map(drop)
     }
 
-    /// Whether the listener let go of `at` by `deadline`, as a socket of the
-    /// test can take its port then, which it cannot while the listener holds
-    /// it. Turns of a busy machine come late, so it tries each turn.
-    fn let_go(at: SocketAddrV4, deadline: Instant) -> bool {
-        loop {
-            if std::net::TcpListener::bind(at).is_ok() {
-                return true;
-            }
-            if Instant::now() >= deadline {
-                return false;
-            }
-            thread::sleep(TURN);
-        }
-    }
-
     #[test]
     fn a_listener_takes_a_connection_only_where_it_answered_and_only_by_its_gate() {
         const ANSWERED: Duration = Duration::from_millis(300);
@@ -862,6 +851,7 @@ mod tests {
         let device = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let answered = look(&device, key, epoch, SOON).expect("the listener answered");
         assert_eq!(*answered.at.ip(), Ipv4Addr::LOCALHOST);
+        wait_until(|| local.pairing.held(answered.at));
         // A connection without the gate of that answer ends before the host
         // reads its key, and leaves the answer to its guest.
         assert!(dial(answered.at, [7; GATE_BYTES]).is_err());
@@ -879,10 +869,7 @@ mod tests {
                 .pending(Instant::now())
                 .contains(&answered.at)
         });
-        assert!(
-            let_go(answered.at, Instant::now() + SOON),
-            "a spent answer kept its port"
-        );
+        wait_until(|| !local.pairing.binds(answered.at));
         // From outside home it answers nothing.
         AWAY.store(true, Ordering::SeqCst);
         assert_eq!(look(&device, key, epoch, QUIET * 6), None);
@@ -890,11 +877,9 @@ mod tests {
         // An answer no guest takes up stops taking connections once it ran
         // out.
         let unused = look(&device, key, epoch, SOON).expect("the listener answered");
+        wait_until(|| local.pairing.held(unused.at));
         thread::sleep(ANSWERED);
-        assert!(
-            let_go(unused.at, Instant::now() + SOON),
-            "an answer that ran out kept its port"
-        );
+        wait_until(|| !local.pairing.binds(unused.at));
         stop.store(true, Ordering::SeqCst);
         running.join().unwrap();
         assert!(served.try_recv().is_err(), "a connection reached the host");

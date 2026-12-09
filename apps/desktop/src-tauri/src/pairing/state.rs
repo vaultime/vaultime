@@ -11,6 +11,8 @@
 use std::net::{IpAddr, TcpListener};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex};
+#[cfg(test)]
+use std::{net::SocketAddrV4, sync::PoisonError};
 
 use super::pair::Codes;
 use super::tickets::Tickets;
@@ -35,6 +37,47 @@ pub struct Pairing {
     pub(super) code: Mutex<Option<TcpListener>>,
     /// Whether the listener runs.
     pub(super) listening: AtomicBool,
+    /// Where the listener takes connections now, and every place it took
+    /// any, for a test to check that it held a port and let go of it
+    /// without binding the port.
+    #[cfg(test)]
+    bound: Mutex<(Vec<SocketAddrV4>, Vec<SocketAddrV4>)>,
+}
+
+#[cfg(test)]
+impl Pairing {
+    /// Notes where the listener takes connections now.
+    pub(super) fn note_bound(&self, at: impl IntoIterator<Item = SocketAddrV4>) {
+        let mut bound = self.bound.lock().unwrap_or_else(PoisonError::into_inner);
+        bound.0 = at.into_iter().collect();
+        let new: Vec<SocketAddrV4> = bound
+            .0
+            .iter()
+            .filter(|at| !bound.1.contains(at))
+            .copied()
+            .collect();
+        bound.1.extend(new);
+    }
+
+    /// Whether the listener takes connections at `at` now.
+    pub(super) fn binds(&self, at: SocketAddrV4) -> bool {
+        self.bound
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .contains(&at)
+    }
+
+    /// Whether the listener took connections at `at` at some point, also
+    /// for less time than a test's check takes to come by.
+    #[cfg(test)]
+    pub(super) fn held(&self, at: SocketAddrV4) -> bool {
+        self.bound
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .1
+            .contains(&at)
+    }
 }
 
 #[cfg(test)]
