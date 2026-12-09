@@ -104,8 +104,8 @@ async fn sweep(state: &AppState) -> AppResult<()> {
 }
 
 /// Removes the folder of a deleted account's backups and artwork, then the
-/// note of the account. A folder that does not go keeps its note for the
-/// next sweep.
+/// note of the account and the notes of its files. A folder that does not go
+/// keeps them for the next sweep.
 async fn remove_folder(state: &AppState, account_id: Uuid) -> AppResult<()> {
     let folder = state.config.backup_root.join(account_id.to_string());
     match tokio::fs::remove_dir_all(folder).await {
@@ -120,10 +120,13 @@ async fn remove_folder(state: &AppState, account_id: Uuid) -> AppResult<()> {
             return Ok(());
         }
     }
-    sqlx::query("DELETE FROM cloud_deleted_accounts WHERE account_id = $1")
-        .bind(account_id)
-        .execute(&state.db)
-        .await?;
+    sqlx::query(
+        "WITH files AS (DELETE FROM cloud_removed_files WHERE account_id = $1)
+         DELETE FROM cloud_deleted_accounts WHERE account_id = $1",
+    )
+    .bind(account_id)
+    .execute(&state.db)
+    .await?;
     Ok(())
 }
 
@@ -220,6 +223,12 @@ mod tests {
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         let folder = |id: Uuid| server.state.config.backup_root.join(id.to_string());
         assert!(folder(anna_id).exists() && rows(&db, anna_id).await > 0);
+        // A removal that failed left a note of a file.
+        sqlx::query("INSERT INTO cloud_removed_files VALUES ($1, 'left')")
+            .bind(anna_id)
+            .execute(&db)
+            .await
+            .unwrap();
 
         let body = proof(&anna, &anna.login_key());
         let (status, answer) = server

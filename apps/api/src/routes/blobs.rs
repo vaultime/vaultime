@@ -104,6 +104,21 @@ pub async fn upload_blob(
             return Err(error);
         }
     };
+    // Noted as a file the server lets go of before it takes its name, so a
+    // server stopped before its row is saved leaves no file for good. Saving
+    // the row takes the note off.
+    let noted =
+        sqlx::query("INSERT INTO cloud_removed_files (account_id, storage_key) VALUES ($1, $2)")
+            .bind(account_id)
+            .bind(&storage_key)
+            .execute(&state.db)
+            .await;
+    if let Err(error) = noted {
+        if let Err(cleanup_error) = remove_file_if_present(&temp_path).await {
+            tracing::error!(error = %cleanup_error, "failed to remove partial artwork upload");
+        }
+        return Err(error.into());
+    }
     fs::rename(&temp_path, &final_path).await?;
 
     // In a task of its own, so a request that goes away while the row is
@@ -152,7 +167,7 @@ async fn store_blob(state: AppState, upload: OwnedMutexGuard<()>, blob: NewBlob)
     }
     .await;
     if stored.is_err() {
-        // No row names its new name, so it goes now.
+        // No row names its new name, so it goes now, or else by its note.
         let file = state.config.backup_root.join(&blob.storage_key);
         if let Err(cleanup_error) = remove_file_if_present(&file).await {
             tracing::error!(error = %cleanup_error, "failed to remove artwork without a row");
@@ -837,6 +852,49 @@ mod db_tests {
             .unwrap();
         let file = server.state.config.backup_root.join(key);
         assert_eq!(std::fs::read(file).unwrap(), b"cover");
+    }
+
+    #[sqlx::test]
+    async fn image_noted_until_saved(db: PgPool) {
+        let server = Server::new(db.clone());
+        let (_, desk, mut pc) = anna(&server).await;
+        create(&server, &desk.access, &mut pc, b"one", &[id(1)]).await;
+        let account = server.account_id("anna").await;
+        // A row of the same image that a transaction holds, so the upload's
+        // own row waits for it.
+        let mut held = db.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO cloud_blobs (account_id, id, storage_key, size_bytes)
+             VALUES ($1, $2, 'held', 1)",
+        )
+        .bind(account)
+        .bind(id(1))
+        .execute(&mut *held)
+        .await
+        .unwrap();
+        let request = Request::builder()
+            .method(Method::PUT)
+            .uri(format!("/v2/blobs/{}", id(1)))
+            .header(AUTHORIZATION, format!("Bearer {}", desk.access))
+            .body(Body::from("cover"))
+            .unwrap();
+        let upload = tokio::spawn(server.router().oneshot(request));
+        until_held_up(&db).await;
+
+        // In place under its name, and noted for a server stopped now.
+        let noted: Vec<String> = sqlx::query_scalar("SELECT storage_key FROM cloud_removed_files")
+            .fetch_all(&server.db)
+            .await
+            .unwrap();
+        assert_eq!(noted.len(), 1);
+        assert!(server.state.config.backup_root.join(&noted[0]).is_file());
+        held.rollback().await.unwrap();
+        assert_eq!(upload.await.unwrap().unwrap().status(), StatusCode::CREATED);
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cloud_removed_files")
+            .fetch_one(&server.db)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
     }
 
     #[sqlx::test]

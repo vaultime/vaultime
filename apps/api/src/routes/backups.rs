@@ -452,8 +452,7 @@ pub async fn delete_signed_backup(
 /// Removes a backup, the row in the transaction that holds the signed
 /// request and the files after it. An unfinished backup goes also while an
 /// upload of its account runs, but its files stay to that upload, which may
-/// be writing them and finds its backup gone. Else the maintenance removes
-/// a file an upload left unfinished and notes any other in its log.
+/// be writing them and finds its backup gone, or else to the maintenance.
 async fn drop_backup(state: &AppState, signed: &Signed, backup_id: Uuid) -> AppResult<StatusCode> {
     let account_id = signed.account_id;
     let upload = state.limits.uploads.try_lock(account_id);
@@ -976,8 +975,9 @@ async fn remove_backup(
     Ok(())
 }
 
-/// Removes the files of a backup whose row went. One that fails to go stays,
-/// and the maintenance notes it in the log among the files no row names.
+/// Removes the files of a backup whose row went. One that fails to go stays
+/// for the maintenance, which removes it by the note its row left as it
+/// went.
 async fn remove_files_of(state: &AppState, backup_id: Uuid, storage_key: &str) {
     if let Err(error) = remove_backup_files(&state.config.backup_root, storage_key, backup_id).await
     {

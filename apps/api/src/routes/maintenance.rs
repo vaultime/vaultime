@@ -3,9 +3,11 @@
 
 //! Cleanup that runs on a timer, so an account that never uploads again still
 //! loses its stale uploads and unused artwork, fits its limits again after a
-//! rotation that failed, and the files of uploads that never finished go. A
-//! cleanup that fails is noted with the account until one succeeds, and the
-//! storage answer reports the note to the account's devices.
+//! rotation that failed, and the files the server left behind go: those of
+//! unfinished uploads and those of rows that went, which the database notes
+//! as each row goes. A cleanup that fails is noted with the account until
+//! one succeeds, and the storage answer reports the note to the account's
+//! devices.
 
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
@@ -16,7 +18,9 @@ use std::time::Duration;
 use tokio::fs;
 use uuid::Uuid;
 
-use super::backups::{prune_stale_pending_backups, remove_file_if_present, rotate_account};
+use super::backups::{
+    UNFINISHED_EXTENSION, prune_stale_pending_backups, remove_file_if_present, rotate_account,
+};
 use super::blobs::{BLOB_FOLDER, collect_unreferenced_blobs};
 use crate::AppState;
 use crate::constants::{MAINTENANCE_INTERVAL_SECS, UNNAMED_FILES_LOGGED};
@@ -40,7 +44,8 @@ async fn run(state: &AppState) -> AppResult<()> {
         "SELECT a.id FROM cloud_accounts a
          WHERE a.cleanup_failed_at IS NOT NULL
             OR EXISTS (SELECT 1 FROM cloud_backups b WHERE b.account_id = a.id)
-            OR EXISTS (SELECT 1 FROM cloud_blobs b WHERE b.account_id = a.id)",
+            OR EXISTS (SELECT 1 FROM cloud_blobs b WHERE b.account_id = a.id)
+            OR EXISTS (SELECT 1 FROM cloud_removed_files f WHERE f.account_id = a.id)",
     )
     .fetch_all(&state.db)
     .await?;
@@ -123,11 +128,12 @@ async fn account_folders(root: &Path) -> std::io::Result<Vec<Uuid>> {
     Ok(accounts)
 }
 
-/// Removes the files in the account's folder that uploads left unfinished,
-/// as a server stopped mid upload leaves them, and notes in the log the
-/// other files no row of the account names. Those stay, as the database
-/// may be older than them. Runs under the account's upload lock, so no file
-/// or row comes meanwhile.
+/// Removes the files in the account's folder that the server left behind:
+/// those uploads left unfinished, as a server stopped mid upload leaves
+/// them, and those noted as their rows went, as a removal that failed leaves
+/// them. Notes in the log the other files no row of the account names.
+/// Those stay, as the database may be older than them. Runs under the
+/// account's upload lock, so no upload writes meanwhile.
 async fn sweep_files(state: &AppState, account_id: Uuid) -> AppResult<()> {
     let folder = state.config.backup_root.join(account_id.to_string());
     let exists =
@@ -145,23 +151,45 @@ async fn sweep_files(state: &AppState, account_id: Uuid) -> AppResult<()> {
         );
         return Ok(());
     }
-    let named: HashSet<String> = sqlx::query_scalar::<_, String>(
-        "SELECT storage_key FROM cloud_backups WHERE account_id = $1
+    // In one statement, so a row that goes meanwhile, as a device deletes a
+    // backup, is named or noted here, never neither.
+    let rows = sqlx::query_as::<_, (String, bool)>(
+        "SELECT storage_key, TRUE FROM cloud_backups WHERE account_id = $1
          UNION ALL
-         SELECT storage_key FROM cloud_blobs WHERE account_id = $1",
+         SELECT storage_key, TRUE FROM cloud_blobs WHERE account_id = $1
+         UNION ALL
+         SELECT storage_key, FALSE FROM cloud_removed_files WHERE account_id = $1",
     )
     .bind(account_id)
     .fetch_all(&state.db)
-    .await?
-    .into_iter()
-    .collect();
+    .await?;
+    let mut known = Known::default();
+    for (key, named) in rows {
+        if named {
+            known.named.insert(key);
+        } else {
+            known.noted.insert(key);
+        }
+    }
     let prefix = account_id.to_string();
     let mut swept = Swept::default();
-    sweep_folder(&folder, &prefix, &named, &mut swept).await?;
+    sweep_folder(&folder, &prefix, &known, &mut swept).await?;
     let blobs = format!("{prefix}/{BLOB_FOLDER}");
-    sweep_folder(&folder.join(BLOB_FOLDER), &blobs, &named, &mut swept).await?;
+    sweep_folder(&folder.join(BLOB_FOLDER), &blobs, &known, &mut swept).await?;
+    // Every noted file no row names is gone now. A note of one a row names
+    // stays with its file until the row goes.
+    let gone: Vec<&String> = known.noted.difference(&known.named).collect();
+    if !gone.is_empty() {
+        sqlx::query(
+            "DELETE FROM cloud_removed_files WHERE account_id = $1 AND storage_key = ANY($2)",
+        )
+        .bind(account_id)
+        .bind(gone)
+        .execute(&state.db)
+        .await?;
+    }
     if swept.removed > 0 {
-        tracing::info!(%account_id, count = swept.removed, "removed files of unfinished uploads");
+        tracing::info!(%account_id, count = swept.removed, "removed files the server left behind");
     }
     if swept.unnamed > 0 {
         tracing::warn!(
@@ -174,10 +202,18 @@ async fn sweep_files(state: &AppState, account_id: Uuid) -> AppResult<()> {
     Ok(())
 }
 
+/// The storage keys of an account's files that rows name, and of those
+/// noted as their rows went.
+#[derive(Default)]
+struct Known {
+    named: HashSet<String>,
+    noted: HashSet<String>,
+}
+
 /// What a sweep of an account's folder found.
 #[derive(Default)]
 struct Swept {
-    /// How many files of unfinished uploads it removed.
+    /// How many files the server left behind it removed.
     removed: usize,
     /// How many other files no row names.
     unnamed: usize,
@@ -185,13 +221,13 @@ struct Swept {
     first_unnamed: Vec<String>,
 }
 
-/// Removes the files in `folder` that uploads left unfinished and notes the
-/// other ones whose storage key, `prefix` and their name, is not in `named`.
-/// Leaves folders alone.
+/// Removes the files in `folder` that uploads left unfinished or whose
+/// storage key, `prefix` and their name, is noted but not named in `known`,
+/// and lists the other ones no row names. Leaves folders alone.
 async fn sweep_folder(
     folder: &Path,
     prefix: &str,
-    named: &HashSet<String>,
+    known: &Known,
     swept: &mut Swept,
 ) -> std::io::Result<()> {
     let mut entries = match fs::read_dir(folder).await {
@@ -205,10 +241,11 @@ async fn sweep_folder(
         }
         let path = entry.path();
         let key = format!("{prefix}/{}", entry.file_name().to_string_lossy());
-        if named.contains(&key) {
+        if known.named.contains(&key) {
             continue;
         }
-        if path.extension() == Some(OsStr::new(super::backups::UNFINISHED_EXTENSION)) {
+        if path.extension() == Some(OsStr::new(UNFINISHED_EXTENSION)) || known.noted.contains(&key)
+        {
             remove_file_if_present(&path).await?;
             swept.removed += 1;
         } else {
@@ -418,27 +455,45 @@ mod db_tests {
         names
     }
 
-    #[sqlx::test]
-    async fn sweeps_unfinished_uploads_only(db: PgPool) {
-        let server = Server::new(db);
+    /// The id of the image Anna's backups name.
+    fn cover() -> String {
+        "c0".repeat(32)
+    }
+
+    /// Anna's folder once her PC backed up with an image, and the backup's
+    /// id.
+    async fn backed_up_with_art(server: &Server) -> (PathBuf, String) {
         let anna = NewAccount::new("anna");
         let token = server.sign_up_device(&anna).await.access;
         let mut pc = server.pc(&anna, "pc-a").await;
         server.register_pc(&anna, &token, &mut pc).await;
-        let cover = "c0".repeat(32);
         let (_, created) = server
-            .create_backup(&token, &mut pc, b"one", std::slice::from_ref(&cover))
+            .create_backup(&token, &mut pc, b"one", &[cover()])
             .await;
-        let id = created["id"].as_str().unwrap();
-        let path = format!("/v2/blobs/{cover}");
+        let id = created["id"].as_str().unwrap().to_owned();
+        let path = format!("/v2/blobs/{}", cover());
         let (status, _) = server
             .raw(Method::PUT, &path, Some(&token), "", b"art".to_vec())
             .await;
         assert_eq!(status, StatusCode::CREATED);
-        let (status, _) = server.upload(&token, id, b"one").await;
+        let (status, _) = server.upload(&token, &id, b"one").await;
         assert_eq!(status, StatusCode::OK);
-        let root = &server.state.config.backup_root;
-        let folder = root.join(server.account_id("anna").await.to_string());
+        let account = server.account_id("anna").await.to_string();
+        (server.state.config.backup_root.join(account), id)
+    }
+
+    async fn notes(server: &Server) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM cloud_removed_files")
+            .fetch_one(&server.db)
+            .await
+            .unwrap()
+    }
+
+    #[sqlx::test]
+    async fn sweeps_unfinished_uploads_only(db: PgPool) {
+        let server = Server::new(db);
+        let (folder, id) = backed_up_with_art(&server).await;
+        let (root, cover) = (&server.state.config.backup_root, cover());
         // Files no row names, as of backups made after the dump a database
         // was restored from, stay.
         let newer = [
@@ -467,6 +522,133 @@ mod db_tests {
         assert_eq!(files(&folder), kept);
         assert_eq!(files(&folder.join("blobs")), kept_art);
         assert_eq!(files(&unknown), ["backup.vaultime.enc"]);
+    }
+
+    #[sqlx::test]
+    async fn older_dump_keeps_files(db: PgPool) {
+        let server = Server::new(db);
+        let (folder, _) = backed_up_with_art(&server).await;
+        let (kept, kept_art) = (files(&folder), files(&folder.join("blobs")));
+        // A dump from before the backup holds neither its rows nor notes.
+        sqlx::raw_sql(
+            "DELETE FROM cloud_backups;
+             DELETE FROM cloud_blobs;
+             DELETE FROM cloud_removed_files;",
+        )
+        .execute(&server.db)
+        .await
+        .unwrap();
+
+        run(&server.state).await.unwrap();
+        assert_eq!(files(&folder), kept);
+        assert_eq!(files(&folder.join("blobs")), kept_art);
+    }
+
+    #[sqlx::test]
+    async fn noted_files_go(db: PgPool) {
+        let server = Server::new(db);
+        let (folder, id) = backed_up_with_art(&server).await;
+        let account = server.account_id("anna").await;
+        // A removal that took the row and failed to remove the file.
+        sqlx::query("DELETE FROM cloud_backups WHERE id = $1")
+            .bind(Uuid::parse_str(&id).unwrap())
+            .execute(&server.db)
+            .await
+            .unwrap();
+        // An image whose upload stopped before its row was saved.
+        let stopped = format!("{}.{}", cover(), Uuid::new_v4());
+        std::fs::write(folder.join("blobs").join(&stopped), b"art").unwrap();
+        for key in [
+            format!("{account}/blobs/{stopped}"),
+            format!("{account}/{}.vaultime.enc", Uuid::new_v4()),
+        ] {
+            sqlx::query(
+                "INSERT INTO cloud_removed_files (account_id, storage_key) VALUES ($1, $2)",
+            )
+            .bind(account)
+            .bind(key)
+            .execute(&server.db)
+            .await
+            .unwrap();
+        }
+        assert_eq!(notes(&server).await, 3);
+
+        run(&server.state).await.unwrap();
+        assert!(!files(&folder).contains(&format!("{id}.vaultime.enc")));
+        assert_eq!(
+            files(&folder.join("blobs")).len(),
+            1,
+            "the stored image stays"
+        );
+        assert_eq!(notes(&server).await, 0);
+    }
+
+    #[sqlx::test]
+    async fn stored_image_unnoted(db: PgPool) {
+        let server = Server::new(db);
+        let (folder, _) = backed_up_with_art(&server).await;
+        // Saving its row took off the note its file had before.
+        assert_eq!(notes(&server).await, 0);
+        let art = files(&folder.join("blobs"));
+        run(&server.state).await.unwrap();
+        assert_eq!(files(&folder.join("blobs")), art);
+    }
+
+    #[sqlx::test]
+    async fn noted_and_named_file_stays(db: PgPool) {
+        let server = Server::new(db);
+        let (folder, id) = backed_up_with_art(&server).await;
+        let account = server.account_id("anna").await;
+        let key = format!("{account}/{id}.vaultime.enc");
+        sqlx::query("INSERT INTO cloud_removed_files (account_id, storage_key) VALUES ($1, $2)")
+            .bind(account)
+            .bind(&key)
+            .execute(&server.db)
+            .await
+            .unwrap();
+
+        run(&server.state).await.unwrap();
+        assert!(files(&folder).contains(&format!("{id}.vaultime.enc")));
+        assert_eq!(notes(&server).await, 1, "the note waits for the row");
+    }
+
+    #[sqlx::test]
+    async fn deleted_account_notes_nothing(db: PgPool) {
+        let server = Server::new(db);
+        let (_, id) = backed_up_with_art(&server).await;
+        sqlx::query("DELETE FROM cloud_backups WHERE id = $1")
+            .bind(Uuid::parse_str(&id).unwrap())
+            .execute(&server.db)
+            .await
+            .unwrap();
+        assert_eq!(notes(&server).await, 1);
+        // The image goes with the account, and its folder whole.
+        sqlx::query("DELETE FROM cloud_accounts")
+            .execute(&server.db)
+            .await
+            .unwrap();
+        assert_eq!(notes(&server).await, 1);
+    }
+
+    #[sqlx::test]
+    async fn note_locks_no_account(db: PgPool) {
+        let server = Server::new(db);
+        let (_, id) = backed_up_with_art(&server).await;
+        // As a deletion of the account holds its row.
+        let mut held = server.db.begin().await.unwrap();
+        sqlx::query("SELECT id FROM cloud_accounts FOR UPDATE")
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let removal = sqlx::query("DELETE FROM cloud_backups WHERE id = $1")
+            .bind(Uuid::parse_str(&id).unwrap())
+            .execute(&server.db);
+        tokio::time::timeout(std::time::Duration::from_secs(5), removal)
+            .await
+            .expect("the removal waited for the account")
+            .unwrap();
+        held.rollback().await.unwrap();
+        assert_eq!(notes(&server).await, 1);
     }
 
     /// Anna's token and three backups of her PC, the newest first, where
