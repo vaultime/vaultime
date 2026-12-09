@@ -4,6 +4,7 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { HOUR_MS } from "@/lib/constants";
+import { tookPercent } from "@/lib/shares";
 import type { Game, YearPlay } from "@/lib/types";
 import { failing, loadSampleData, openApp } from "@/test/app";
 import { settle } from "@/test/waits";
@@ -41,8 +42,15 @@ describe("the stats page", () => {
 
   it("says the top game's part", { timeout: 20_000 }, async () => {
     await openStats();
+    type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    const { invoke } = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+    const play = (await invoke("get_year_play", { year: new Date().getFullYear() })) as YearPlay;
+    const games = (await invoke("list_games")) as Game[];
+    const [top] = play.split;
+    const title = games.find((game) => game.id === top.game_id)?.title;
     // Its part of the active time, which the core ranks it by.
-    expect(await screen.findByText(/^.+ took \d+ % of your active time\.$/)).toBeTruthy();
+    const share = tookPercent(top.active_ms, play.active_ms);
+    expect(await screen.findByText(`${title} took ${share} % of your active time.`)).toBeTruthy();
   });
 
   it("quotes the top game's active part", { timeout: 20_000 }, async () => {
