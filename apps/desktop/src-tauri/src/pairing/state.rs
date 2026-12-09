@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 #[cfg(test)]
 use std::{net::SocketAddrV4, sync::PoisonError, sync::mpsc};
 
+use super::joins::Joins;
 use super::pair::Codes;
 use super::tickets::Tickets;
 use super::turns::Turns;
@@ -37,6 +38,8 @@ pub struct Pairing {
     pub(super) code: Mutex<Option<TcpListener>>,
     /// Whether the listener runs.
     pub(super) listening: AtomicBool,
+    /// The joins of this device as a guest.
+    pub joins: Joins,
     /// Where a test hears of the steps this pairing reaches.
     #[cfg(test)]
     steps: Mutex<Option<mpsc::Sender<Step>>>,

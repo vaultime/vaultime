@@ -24,6 +24,7 @@ pub mod code;
 pub mod device;
 pub mod find;
 pub mod host;
+pub mod joins;
 pub mod listener;
 pub mod look;
 pub mod net;

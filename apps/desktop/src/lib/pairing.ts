@@ -1,9 +1,22 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { ATTEMPT_TOKEN_BYTES } from "@/lib/constants";
 import { DEVICE } from "@/lib/platform";
 import { formatSessionStart } from "@/lib/time";
 import type { PairedDevice } from "@/lib/types";
+
+/** Sets this page load's attempts apart from those of a load before. */
+const PAGE_TOKEN = Array.from(crypto.getRandomValues(new Uint8Array(ATTEMPT_TOKEN_BYTES)), (byte) =>
+  byte.toString(16).padStart(2, "0"),
+).join("");
+let attempts = 0;
+
+/** A new id of a pairing attempt, which its join and its cancel name, so the core never mixes up two. */
+export function newAttempt(): string {
+  attempts += 1;
+  return `${PAGE_TOKEN}-${attempts}`;
+}
 
 /** The first address a pairing's QR code names, as `ip:port`. */
 export function firstAddressOf(text: string): string | null {

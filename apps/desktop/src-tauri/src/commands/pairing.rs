@@ -6,9 +6,7 @@
 //! its hosts. The core keeps the keys and talks to the other device, the
 //! page shows the code and the paired devices.
 
-use std::net::{Shutdown, TcpStream};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
@@ -27,6 +25,7 @@ use crate::db::connection::Database;
 use crate::error::VaultimeError;
 use crate::pairing::code::{self, ScanCode, TypedCode};
 use crate::pairing::device::{self, Local, PairedDevice, Synced};
+use crate::pairing::joins;
 use crate::pairing::net;
 use crate::pairing::pins::{self, Role};
 use crate::pairing::wire::{self, Key, Pattern};
@@ -154,7 +153,7 @@ fn join(
     addresses: &[String],
     pattern: Pattern,
     host: Option<&Key>,
-    (psk, id): (&Key, u64),
+    (psk, attempt): (&Key, &str),
 ) -> Result<PairedDevice, VaultimeError> {
     // The network it reaches the host from is the first one it looks for
     // the host in, known by its router where the system tells it.
@@ -170,7 +169,7 @@ fn join(
         &dialable,
         Duration::from_secs(PAIRING_APPROVE_SECS + PAIRING_IDLE_SECS),
     )?;
-    note_stream(id, &stream)?;
+    local.pairing.joins.note_stream(attempt, &stream)?;
     let met = reachable
         .iter()
         .find(|(address, _)| *address == dialed)
@@ -186,144 +185,80 @@ fn join(
         (dialed, met),
         &local.app.app_dir,
         &*local.db,
-        || accept(id),
+        || local.pairing.joins.accept(attempt),
     )?;
     Ok(PairedDevice::from(&pin))
 }
 
-/// The join that runs on this device, until it accepted the computer.
-struct Joining {
-    /// Which join it is, so one that ends never frees the place of another.
-    id: u64,
-    /// A copy of the connection, which Cancel shuts.
-    stream: Option<TcpStream>,
-    cancelled: bool,
-    accepted: bool,
-}
-
-static JOINING: Mutex<Option<Joining>> = Mutex::new(None);
-static NEXT_JOIN: AtomicU64 = AtomicU64::new(1);
-
-fn joining() -> MutexGuard<'static, Option<Joining>> {
-    JOINING.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// What a device says when the player cancelled the pairing.
-const CANCELLED: &str = "You cancelled the pairing.";
-
-/// The join `id` while it was not cancelled.
-fn live(joining: &mut Option<Joining>, id: u64) -> Result<&mut Joining, VaultimeError> {
-    joining
-        .as_mut()
-        .filter(|joining| joining.id == id && !joining.cancelled)
-        .ok_or_else(|| VaultimeError::Invalid(CANCELLED.into()))
-}
-
-/// Keeps a copy of the connection of the join `id`, unless it was cancelled.
-fn note_stream(id: u64, stream: &wire::Timed) -> Result<(), VaultimeError> {
-    live(&mut joining(), id)?.stream = stream.try_clone().ok();
-    Ok(())
-}
-
-/// Lets the join `id` accept the computer, unless it was cancelled, after
-/// which Cancel no longer stops it.
-fn accept(id: u64) -> Result<(), VaultimeError> {
-    live(&mut joining(), id)?.accepted = true;
-    Ok(())
-}
-
-/// Ends the join of this device while it has not accepted the computer.
-/// False when it accepted already, so it pairs as the computer let it.
+/// Ends the join of the page's `attempt` while this device has not
+/// accepted the computer, also one that has not begun yet. False when it
+/// accepted already, so it pairs as the computer let it.
 #[tauri::command]
-pub fn pairing_cancel_join() -> bool {
-    let mut joining = joining();
-    let Some(join) = joining.as_mut() else {
-        return true;
-    };
-    if join.accepted {
-        return false;
-    }
-    join.cancelled = true;
-    if let Some(stream) = &join.stream {
-        let _ = stream.shutdown(Shutdown::Both);
-    }
-    true
+pub fn pairing_cancel_join(
+    local: State<'_, Arc<Local>>,
+    attempt: String,
+) -> Result<bool, VaultimeError> {
+    let attempt = joins::attempt_id(attempt)?;
+    Ok(local.pairing.joins.cancel(&attempt))
 }
 
-/// Runs a join from its start to its end, one at a time, and frees its
-/// place after.
-fn joined(
-    work: impl FnOnce(u64) -> Result<PairedDevice, VaultimeError>,
-) -> Result<PairedDevice, VaultimeError> {
-    let id = NEXT_JOIN.fetch_add(1, Ordering::Relaxed);
-    {
-        let mut joining = joining();
-        if joining.as_ref().is_some_and(|joining| !joining.cancelled) {
-            return Err(VaultimeError::Invalid(
-                "This device pairs already. Wait for it or cancel it first.".into(),
-            ));
-        }
-        *joining = Some(Joining {
-            id,
-            stream: None,
-            cancelled: false,
-            accepted: false,
-        });
-    }
-    let result = work(id);
-    let mut joining = joining();
-    if joining.as_ref().is_some_and(|joining| joining.id == id) {
-        *joining = None;
-    }
-    result
-}
-
-/// Pairs with the PC whose QR code the camera read.
+/// Pairs with the PC whose QR code the camera read, as the page's
+/// `attempt`.
 #[tauri::command]
 pub async fn pairing_join_scanned(
     local: State<'_, Arc<Local>>,
+    attempt: String,
     text: String,
 ) -> Result<PairedDevice, VaultimeError> {
-    let code = ScanCode::parse(&text)
-        .ok_or_else(|| VaultimeError::Invalid("That is no pairing code of Vaultime.".into()))?;
-    let addresses: Vec<String> = code.addresses.iter().map(ToString::to_string).collect();
+    let attempt = joins::attempt_id(attempt)?;
     let local = Arc::clone(&local);
     on_blocking_pool(move || {
-        joined(|id| {
+        // Inside its run, so a cancel that came first is spent either way.
+        local.pairing.joins.run(&attempt, || {
+            let code = ScanCode::parse(&text).ok_or_else(|| {
+                VaultimeError::Invalid("That is no pairing code of Vaultime.".into())
+            })?;
+            let addresses: Vec<String> = code.addresses.iter().map(ToString::to_string).collect();
             join(
                 &local,
                 &addresses,
                 Pattern::Scanned,
                 Some(&code.host),
-                (&code.secret, id),
+                (&code.secret, &attempt),
             )
         })
     })
     .await
 }
 
-/// Pairs with the PC at `address` by the code the player typed.
+/// Pairs with the PC at `address` by the code the player typed, as the
+/// page's `attempt`.
 #[tauri::command]
 pub async fn pairing_join_typed(
     local: State<'_, Arc<Local>>,
+    attempt: String,
     address: String,
     typed: String,
 ) -> Result<PairedDevice, VaultimeError> {
-    let address = code::typed_address(&address).ok_or_else(|| {
-        VaultimeError::Invalid("Type the address as the computer shows it, with its port.".into())
-    })?;
-    let typed = TypedCode::parse(&typed).ok_or_else(|| {
-        VaultimeError::Invalid("That code has a typo. Check it and try again.".into())
-    })?;
+    let attempt = joins::attempt_id(attempt)?;
     let local = Arc::clone(&local);
     on_blocking_pool(move || {
-        joined(|id| {
+        // Inside its run, so a cancel that came first is spent either way.
+        local.pairing.joins.run(&attempt, || {
+            let address = code::typed_address(&address).ok_or_else(|| {
+                VaultimeError::Invalid(
+                    "Type the address as the computer shows it, with its port.".into(),
+                )
+            })?;
+            let typed = TypedCode::parse(&typed).ok_or_else(|| {
+                VaultimeError::Invalid("That code has a typo. Check it and try again.".into())
+            })?;
             join(
                 &local,
                 &[address.to_string()],
                 Pattern::Typed,
                 None,
-                (&typed.psk(), id),
+                (&typed.psk(), &attempt),
             )
         })
     })

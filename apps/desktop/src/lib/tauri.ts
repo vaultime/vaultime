@@ -260,9 +260,9 @@ export async function pairingClose(): Promise<void> {
   return invoke<void>("pairing_close");
 }
 
-/** Ends this device's pairing while it has not accepted the computer. False when it pairs anyway. */
-export async function pairingCancelJoin(): Promise<boolean> {
-  return invoke<boolean>("pairing_cancel_join");
+/** Ends the pairing of `attempt` while this device has not accepted the computer, also one whose join has not begun. False when it pairs anyway. */
+export async function pairingCancelJoin(attempt: string): Promise<boolean> {
+  return invoke<boolean>("pairing_cancel_join", { attempt });
 }
 
 /** Reads a pairing code in a camera frame of grey bytes as base64, `width` a row. */
@@ -270,14 +270,14 @@ export async function pairingScanCode(luma: string, width: number): Promise<stri
   return invoke<string | null>("pairing_scan_code", { luma, width });
 }
 
-/** Pairs with the computer whose QR code the camera read, once the player lets it in there. */
-export async function pairingJoinScanned(text: string): Promise<PairedDevice> {
-  return invoke<PairedDevice>("pairing_join_scanned", { text });
+/** Pairs with the computer whose QR code the camera read, once the player lets it in there, as `attempt`. */
+export async function pairingJoinScanned(attempt: string, text: string): Promise<PairedDevice> {
+  return invoke<PairedDevice>("pairing_join_scanned", { attempt, text });
 }
 
-/** Pairs with the computer at `address` by the code the player typed. */
-export async function pairingJoinTyped(address: string, typed: string): Promise<PairedDevice> {
-  return invoke<PairedDevice>("pairing_join_typed", { address, typed });
+/** Pairs with the computer at `address` by the code the player typed, as `attempt`. */
+export async function pairingJoinTyped(attempt: string, address: string, typed: string): Promise<PairedDevice> {
+  return invoke<PairedDevice>("pairing_join_typed", { attempt, address, typed });
 }
 
 /** Syncs with a computer this device paired with. */

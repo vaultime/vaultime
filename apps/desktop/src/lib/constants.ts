@@ -149,6 +149,9 @@ export const SYNC_JOIN_POLL_MS = 2 * SECOND_MS;
 /** Minutes a code that lets a PC into the sync folder works. Same as `SYNC_JOIN_CODE` in constants.rs. */
 export const SYNC_JOIN_CODE_MINUTES = 10;
 
+/** Random bytes that set one page load's pairing attempts apart. With a count their id stays under PAIRING_ATTEMPT_ID_MAX_BYTES in constants.rs. */
+export const ATTEMPT_TOKEN_BYTES = 16;
+
 /** How often a phone syncs with the computers it paired with while Vaultime is in front. */
 export const PHONE_PAIRED_SYNC_MS = 15 * MINUTE_MS;
 

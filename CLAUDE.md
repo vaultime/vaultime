@@ -377,8 +377,10 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   code, IK for every sync, which the PC ends at the first message of a key
   it gave no answer to. Each side decides once (`pair.rs`): the player's
   first answer stands, a closed code turns the guest away until it
-  accepted, the guest's Cancel counts until then, and the host takes its
-  pin back when the guest never confirms its own. The typed code's 130
+  accepted, the guest's Cancel counts until then, also before its join
+  began, as both name the page's attempt (`joins.rs`), a new page's join
+  cancels one a page built anew left, and the host takes
+  its pin back when the guest never confirms its own. The typed code's 130
   bits are the one deviation, as Noise asks for 256 (`wire.rs`). Each side signs the handshake's hash
   with every ledger key it holds (`ledger::claims`). A device whose id the
   other trusts keys for counts as it only with a signature by one of them,

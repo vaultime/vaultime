@@ -18,7 +18,7 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { CameraNotice } from "@/features/cloud/CameraNotice";
 import { useCameraFrames } from "@/features/cloud/scan";
-import { firstAddressOf } from "@/lib/pairing";
+import { firstAddressOf, newAttempt } from "@/lib/pairing";
 import { ANY_DEVICE, DEVICE, PHONE } from "@/lib/platform";
 import {
   allowServer,
@@ -71,11 +71,14 @@ function PairWith({
   // Cancel ends the pairing until this device accepted the computer, after
   // which it pairs as the computer let it.
   const cancelled = useRef(false);
+  // The attempt whose join went to the core last, which Cancel names.
+  const joining = useRef<string | null>(null);
   useEffect(() => {
     cancelled.current = false;
     return () => {
       cancelled.current = true;
-      void pairingCancelJoin().catch(() => {});
+      const attempt = joining.current;
+      if (attempt) void pairingCancelJoin(attempt).catch(() => {});
     };
   }, []);
   const [hint, setHint] = useState<string | null>(null);
@@ -90,7 +93,7 @@ function PairWith({
    * asks. A question that fails says so and goes back with `resume` to the
    * step it came from.
    */
-  async function pair(at: string | null, join: () => Promise<PairedDevice>, resume = () => {}) {
+  async function pair(at: string | null, join: (attempt: string) => Promise<PairedDevice>, resume = () => {}) {
     if (asking.current) return;
     setError(null);
     let allowed = true;
@@ -119,7 +122,9 @@ function PairWith({
     }
     setStep({ kind: "waiting" });
     try {
-      const device = await join();
+      const attempt = newAttempt();
+      joining.current = attempt;
+      const device = await join(attempt);
       onPaired(device, cancelled.current);
     } catch (joinError) {
       if (cancelled.current) return;
@@ -136,7 +141,7 @@ function PairWith({
         if (!text) return false;
         setHint(null);
         // The frames end here, so a failed question starts the camera again.
-        void pair(firstAddressOf(text), () => pairingJoinScanned(text), () => retry());
+        void pair(firstAddressOf(text), (attempt) => pairingJoinScanned(attempt, text), () => retry());
         return true;
       } catch (scanError) {
         setHint(describeError(scanError));
@@ -147,7 +152,7 @@ function PairWith({
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    void pair(address.trim(), () => pairingJoinTyped(address, typed));
+    void pair(address.trim(), (attempt) => pairingJoinTyped(attempt, address, typed));
   }
 
   const problem = error && <Notice tone="warning">{error}</Notice>;

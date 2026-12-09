@@ -993,6 +993,14 @@ pub const PAIRING_CONNECTION_SECS: u64 = 10 * 60;
 pub const PAIRING_KEEP_SECS: u64 = PAIRING_IDLE_SECS / 2;
 /// How long the host waits for the player to let a device pair.
 pub const PAIRING_APPROVE_SECS: u64 = 2 * 60;
+/// The longest id of a pairing attempt the core takes, in bytes. The pages
+/// make theirs from `ATTEMPT_TOKEN_BYTES` and a count, far shorter.
+pub const PAIRING_ATTEMPT_ID_MAX_BYTES: usize = 64;
+/// How many attempts cancelled before their join began a device keeps, so
+/// a join that comes after its cancel still ends at once. The page cancels
+/// only attempts whose join it sent, so every one but a join that ended
+/// just before its cancel is spent at once.
+pub const PAIRING_CANCELLED_ATTEMPTS: usize = 16;
 /// Syncs a host serves at once.
 pub const PAIRING_SYNCS_AT_ONCE: usize = 4;
 /// How long a host lets a device's sync wait for the one before it,

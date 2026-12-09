@@ -67,7 +67,7 @@ describe("pairing a phone with a computer", () => {
     expect(await act(() => camera.frame!(new Uint8Array(4), 2))).toBe(true);
     await waitFor(() => expect(onPaired).toHaveBeenCalledWith(desktop, false));
     expect(core.allowServer).toHaveBeenCalledWith("http://192.168.1.20:45123");
-    expect(core.pairingJoinScanned).toHaveBeenCalledWith(text);
+    expect(core.pairingJoinScanned).toHaveBeenCalledWith(expect.any(String), text);
   });
 
   it("says a failed question", async () => {
@@ -96,7 +96,7 @@ describe("pairing a phone with a computer", () => {
     const again = screen.getByRole("button", { name: "Try again" });
     fireEvent.click(again);
     fireEvent.click(again);
-    await waitFor(() => expect(core.pairingJoinTyped).toHaveBeenCalledWith("192.168.1.20:41234", "7k2m 9qxa"));
+    await waitFor(() => expect(core.pairingJoinTyped).toHaveBeenCalledWith(expect.any(String), "192.168.1.20:41234", "7k2m 9qxa"));
     expect(core.pairingJoinTyped).toHaveBeenCalledOnce();
     expect(core.allowServer).toHaveBeenLastCalledWith("http://192.168.1.20:41234");
   });

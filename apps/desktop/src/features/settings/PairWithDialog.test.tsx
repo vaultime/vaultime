@@ -3,12 +3,14 @@
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { firstAddressOf } from "@/lib/pairing";
+import { firstAddressOf, newAttempt } from "@/lib/pairing";
 import type { PairedDevice } from "@/lib/types";
 import { PairWithDialog } from "./PairWithDialog";
 
 const core = vi.hoisted(() => ({
-  pairingJoinTyped: vi.fn(async (): Promise<PairedDevice | undefined> => undefined),
+  pairingJoinTyped: vi.fn<(attempt: string, address: string, typed: string) => Promise<PairedDevice | undefined>>(
+    async () => undefined,
+  ),
   pairingCancelJoin: vi.fn(async () => true),
 }));
 vi.mock("@/lib/tauri", async (original) => ({ ...(await original<object>()), ...core }));
@@ -44,7 +46,7 @@ describe("pairing with another PC", () => {
 
     typeAndPair("192.168.1.20:41234", "7k2m 9qxa");
     await waitFor(() => expect(onPaired).toHaveBeenCalledWith(HOST, false));
-    expect(core.pairingJoinTyped).toHaveBeenCalledWith("192.168.1.20:41234", "7k2m 9qxa");
+    expect(core.pairingJoinTyped).toHaveBeenCalledWith(expect.any(String), "192.168.1.20:41234", "7k2m 9qxa");
   });
 
   it("cancels a pairing", async () => {
@@ -57,7 +59,7 @@ describe("pairing with another PC", () => {
     expect(await screen.findByRole("status")).toBeTruthy();
     expect(core.pairingCancelJoin).not.toHaveBeenCalled();
     rerender(<PairWithDialog open={false} onOpenChange={vi.fn()} onPaired={onPaired} />);
-    expect(core.pairingCancelJoin).toHaveBeenCalledOnce();
+    expect(core.pairingCancelJoin).toHaveBeenCalledExactlyOnceWith(core.pairingJoinTyped.mock.calls[0]?.[0]);
     finish(HOST);
     await waitFor(() => expect(onPaired).toHaveBeenCalledWith(HOST, true));
   });
@@ -68,6 +70,12 @@ describe("pairing with another PC", () => {
     typeAndPair("192.168.1.20:41234", "7k2m");
     expect(await screen.findByText("That code has a typo. Check it and try again.")).toBeTruthy();
     expect((screen.getByLabelText("Code") as HTMLInputElement).value).toBe("7k2m");
+  });
+
+  it("names each attempt anew", () => {
+    const [first, second] = [newAttempt(), newAttempt()];
+    expect(first).not.toBe(second);
+    expect(first).toMatch(/^[0-9a-f]{32}-\d+$/);
   });
 
   it("reads the first address of a scanned code", () => {
