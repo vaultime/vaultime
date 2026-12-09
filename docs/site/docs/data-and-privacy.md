@@ -60,7 +60,7 @@ Updates
 : On Windows and Linux, Vaultime asks the Vaultime website whether a new version is out when it starts and every few hours, unless a package manager brings its updates. Updates are signed, and Vaultime only installs ones that carry the right signature. A phone has no updater. It asks the website for its newest version only when you open Settings, so Settings, About can say whether a newer one is out, which comes as a new download. The preview for macOS has no updater either and asks nothing.
 
 Cloud backup
-: Only when you turn it on, and only to the server you chose: a check of its address when you enter it, then backups once you sign in. Backups are encrypted on your PC before they are uploaded, see [Backups](backups.md#cloud-backup).
+: Only when you turn it on, and only to the server you chose: a check of its address when you enter it, then backups once you sign in. Backups are encrypted on your PC before they are uploaded, see [Backups](backups.md#cloud-backup). For an encrypted sync folder the server also keeps its key, sealed with your account's key, so the account's PCs open the folder without a code.
 
 Sync folder
 : Vaultime only writes into the folder you chose, and your sync service takes it from there. Backups are sealed on your PC with a key your PCs share before they go in, so the service sees how many PCs share the folder, how many files each keeps, their sizes rounded up and when they change, the folder's random id, when its key changed and when a PC joined with a code, and while plain backups of another PC remain, the device id of each PC that encrypted, see [Encryption](backups.md#encryption). A folder of plain backups from an earlier version holds them unencrypted.

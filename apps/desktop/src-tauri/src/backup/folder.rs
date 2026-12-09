@@ -13,6 +13,7 @@
 //! merges through the player and its newer ones by themselves, as long as
 //! they need no choice of the player.
 
+mod account;
 mod join;
 mod key;
 mod picking;
@@ -30,14 +31,15 @@ use std::time::{Duration, Instant};
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
 
+pub use account::forget_shared;
 pub use join::{
     JoinOffer, JoinStep, cancel_code, cancel_offer, let_in, look_at_offer, look_for_answer, offer,
     take_code,
 };
 pub use picking::{
     ChosenFolder, Encryption, FolderKeyState, NewRecoveryKey, RecoveryKeyState, change_key, choose,
-    confirm_recovery_key, encrypt, key_state, leave, let_go_of_pick, open_with_recovery,
-    save_recovery_key, settle_left_pick, unlock,
+    confirm_recovery_key, encrypt, key_state, leave, let_go_of_pick, open_with_account,
+    open_with_recovery, save_recovery_key, settle_left_pick, unlock,
 };
 
 use super::cloud_merge::{AutoMerge, Waiting};
@@ -193,6 +195,24 @@ thread_local! {
 /// `one_step`.
 static STEPS: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
 
+/// The databases a way in by the account runs for, from its start, see
+/// `asking_account`, counted, as two may ask at once.
+static ASKING: LazyLock<Mutex<HashMap<PathBuf, usize>>> = LazyLock::new(Mutex::default);
+
+/// What a step of the player on the sync folder that runs waits for, which
+/// the section says, see `step_runs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub enum FolderStep {
+    /// A way in by the account, which asks the account's server before it
+    /// takes the lock of the steps, see `asking_account`.
+    Account,
+    /// A step that holds the lock of the steps, which waits for the folder,
+    /// see `one_step`.
+    Folder,
+}
+
 /// What a step of the player on the sync folder says while another runs.
 const STEP_RUNS: &str = "Another sync folder step is still running. Try again once it is done.";
 
@@ -243,7 +263,7 @@ pub(super) fn one_step<T>(db: &Database, step: impl FnOnce() -> Result<T>) -> Re
             steps().remove(&self.0);
         }
     }
-    let place = db.path().map_or_else(PathBuf::new, Path::to_path_buf);
+    let place = step_place(db);
     if !steps().insert(place.clone()) {
         return Err(VaultimeError::Invalid(STEP_RUNS.into()));
     }
@@ -251,14 +271,52 @@ pub(super) fn one_step<T>(db: &Database, step: impl FnOnce() -> Result<T>) -> Re
     within_wait(step)
 }
 
-/// Whether a step of the player on the sync folder runs for `db`, see
-/// `one_step`, which the section shows, also once it is shown again.
-pub fn step_runs(db: &Database) -> bool {
-    steps().contains(&db.path().map_or_else(PathBuf::new, Path::to_path_buf))
+/// Runs `way_in`, a way in by the account for `db`, counted from its start
+/// for `step_runs`, so the section shows it also while it asks the server,
+/// before it takes the lock of the steps. No step is refused for it, as it
+/// changes nothing until it holds that lock, see `one_step`.
+pub(super) fn asking_account<T>(db: &Database, way_in: impl FnOnce() -> T) -> T {
+    struct Ends(PathBuf);
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            let mut asking = asking();
+            if let Some(count) = asking.get_mut(&self.0) {
+                *count -= 1;
+                if *count == 0 {
+                    asking.remove(&self.0);
+                }
+            }
+        }
+    }
+    let place = step_place(db);
+    *asking().entry(place.clone()).or_default() += 1;
+    let _ends = Ends(place);
+    way_in()
+}
+
+/// What a step of the player on the sync folder that runs for `db` waits
+/// for, see `one_step` and `asking_account`, which the section shows, also
+/// once it is shown again. None while none runs.
+pub fn step_runs(db: &Database) -> Option<FolderStep> {
+    let place = step_place(db);
+    if steps().contains(&place) {
+        Some(FolderStep::Folder)
+    } else {
+        asking().contains_key(&place).then_some(FolderStep::Account)
+    }
+}
+
+/// What the steps of `db` are kept by, see `one_step`.
+fn step_place(db: &Database) -> PathBuf {
+    db.path().map_or_else(PathBuf::new, Path::to_path_buf)
 }
 
 fn steps() -> MutexGuard<'static, HashSet<PathBuf>> {
     STEPS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn asking() -> MutexGuard<'static, HashMap<PathBuf, usize>> {
+    ASKING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// How long a wait of this thread may still take: what is left of its
@@ -542,9 +600,16 @@ fn publish_taking(db: &Database, backup: &Path, name: Option<&str>, take: bool) 
     let Some(picked) = picked(db) else {
         return Ok(());
     };
+    // The account's copies of a key this PC lacks come before the lock of
+    // the folder, see `account_copies`. A step's own copy asks for none.
+    let copies = if take {
+        Vec::new()
+    } else {
+        crate::secure_storage::quietly(|| account_copies(db, &picked))
+    };
     // A copy the player started waits for the lock of its folder only so
     // long, see `copying`, and says on the page that it waits.
-    let _publishing = match copying(&picked, take) {
+    let publishing = match copying(&picked, take) {
         Ok(publishing) => publishing,
         Err(error) => {
             note_problem(&picked, &error);
@@ -567,9 +632,21 @@ fn publish_taking(db: &Database, backup: &Path, name: Option<&str>, take: bool) 
             Ok(())
         };
     }
-    let published = copy_into(db, &picked, backup, name, take);
+    // Only the player's pick may have the credential store ask, see
+    // `copy_into`.
+    let published = if take {
+        copy_into(db, &picked, backup, name, take, copies)
+    } else {
+        crate::secure_storage::quietly(|| copy_into(db, &picked, backup, name, take, copies))
+    };
+    #[cfg(test)]
+    if let Some(meanwhile) = NOTING.with(std::cell::RefCell::take) {
+        meanwhile();
+    }
+    // Noted under the folder's lock, so a copy that waited for it and went
+    // in after this one is never covered by this one's problem.
     match &published {
-        Ok(()) => {
+        Ok(_) => {
             PUBLISH_PROBLEMS
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -577,7 +654,19 @@ fn publish_taking(db: &Database, backup: &Path, name: Option<&str>, take: bool) 
         }
         Err(error) => note_problem(&picked, error),
     }
-    published
+    drop(publishing);
+    // The account's copy of the key goes once the folder's lock went, so
+    // nothing that waits for the folder waits for the server, see
+    // `account::share`.
+    if let Ok(Some(ring)) = &published {
+        let at = (picked.as_path(), root_in(&picked));
+        if take {
+            account::share(db, ring, (at.0, &at.1), true);
+        } else {
+            crate::secure_storage::quietly(|| account::share(db, ring, (at.0, &at.1), false));
+        }
+    }
+    published.map(|_| ())
 }
 
 /// Keeps why a copy into the sync folder as picked at `picked` failed with
@@ -688,13 +777,35 @@ pub fn publish_problem(db: &Database) -> Option<String> {
     ))
 }
 
+/// The account's copies of the key of the sync folder picked at `picked`,
+/// which a copy in the background fetches before it takes the lock of the
+/// folder, so no lock waits for the server, see `copy_into`. None where
+/// this PC holds nothing of its own to copy, the folder is not there or
+/// this PC holds its key.
+fn account_copies(db: &Database, picked: &Path) -> Vec<key::FolderKey> {
+    if !matches!(super::holds_own(db), Ok(true)) || !picked.is_dir() {
+        return Vec::new();
+    }
+    let root = root_in(picked);
+    match key::access_at(db, picked, &root, key::Reading::Background) {
+        Ok(key::Access::Locked | key::Access::Behind(..)) => {
+            account::copies(&root).unwrap_or_default()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Copies `backup` into the sync folder picked at `picked`, see `publish`,
+/// and returns the keys it sealed with, none for a plain folder. `copies`
+/// are those of `account_copies`.
 fn copy_into(
     db: &Database,
     picked: &Path,
     backup: &Path,
     name: Option<&str>,
     take: bool,
-) -> Result<()> {
+    copies: Vec<key::FolderKey>,
+) -> Result<Option<key::Ring>> {
     if !picked.is_dir() {
         return Err(VaultimeError::Backup(format!(
             "the sync folder {} is not there",
@@ -703,7 +814,7 @@ fn copy_into(
     }
     let manifest = read_manifest(backup)?;
     if !holds_own_backup(db, &manifest)? {
-        return Ok(());
+        return Ok(None);
     }
     let root = root_in(picked);
     join::sweep(&root);
@@ -717,12 +828,28 @@ fn copy_into(
     let record = db
         .path()
         .map(|path| path.with_file_name(SYNC_PUBLISHED_FILE));
-    match key::access_at(db, picked, &root, reading)? {
-        key::Access::Plain => copy_plain(db, (picked, &root), backup, name, &manifest, reading),
+    let mut access = key::access_at(db, picked, &root, reading)?;
+    // A PC signed in to the account takes a key it lacks from the copies
+    // fetched before the lock, in the background only, as a step of the
+    // player waits for no server: its way in by the account fetches before
+    // the step, see `picking::open_with_account`.
+    if !copies.is_empty()
+        && matches!(access, key::Access::Locked | key::Access::Behind(..))
+        && matches!(
+            account::take_copy(db, picked, &root, copies, reading),
+            Ok(true)
+        )
+    {
+        access = key::access_at(db, picked, &root, reading)?;
+    }
+    match access {
+        key::Access::Plain => {
+            copy_plain(db, (picked, &root), backup, name, &manifest, reading).map(|()| None)
+        }
         key::Access::Open(ring) => {
             sealed::copy(db, &root, &ring, backup, &manifest, record.as_deref(), take)?;
             signpost::settle(&root, &manifest.source_device_id, &manifest.app_version);
-            Ok(())
+            Ok(Some(ring))
         }
         key::Access::Locked => Err(VaultimeError::Invalid(
             concat!(
@@ -915,6 +1042,14 @@ thread_local! {
     /// before its images go in, for tests of a pick, Stop or another PC
     /// meanwhile.
     static PLAIN_COPYING: std::cell::RefCell<Option<key::Taking>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs on this thread once a copy into the sync folder ended and
+    /// before it notes how, for tests of a copy that waited for it.
+    static NOTING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -2389,6 +2524,39 @@ mod tests {
         });
         assert!(publish(&laptop.db, &backup).is_err());
         assert!(backups_in(&root.join("laptop")).is_empty());
+    }
+
+    #[test]
+    fn late_problem_never_covers_copy() {
+        let laptop = Pc::new("laptop");
+        sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
+        played(&laptop);
+        let backup = back_up(&laptop);
+        let (start, started) = std::sync::mpsc::channel::<()>();
+        let (finish, finished) = std::sync::mpsc::channel::<()>();
+        // A copy that fails ends, and one that waited for it may go in
+        // before the first notes its problem, where nothing holds it back.
+        NOTING.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                start.send(()).unwrap();
+                let _ = finished.recv_timeout(Duration::from_millis(300));
+            }));
+        });
+        std::thread::scope(|scope| {
+            let laptop = &laptop;
+            let backup = &backup;
+            let waiting = scope.spawn(move || {
+                laptop.act();
+                started.recv().unwrap();
+                let copied = publish(&laptop.db, backup);
+                let _ = finish.send(());
+                copied
+            });
+            let gone = laptop.context.app_dir.join("gone-backup");
+            assert!(publish(&laptop.db, &gone).is_err());
+            waiting.join().unwrap().unwrap();
+        });
+        assert_eq!(publish_problem(&laptop.db), None);
     }
 
     #[test]

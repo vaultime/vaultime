@@ -76,6 +76,9 @@ pub struct FolderKeyState {
     pub unread: u32,
     /// Whether the player said they keep the recovery key of the newest key.
     pub recovery_key: RecoveryKeyState,
+    /// Why the cloud account's server keeps no copy of the newest key, as it
+    /// turned down the copy this PC sent, see `account::refused`.
+    pub account_refused: Option<String>,
 }
 
 /// Whether a PC with no key for its sync folder kept one for it, see
@@ -147,6 +150,7 @@ pub fn key_state(db: &Database) -> Result<Option<FolderKeyState>> {
         key_file_missing: false,
         unread: 0,
         recovery_key: RecoveryKeyState::Kept,
+        account_refused: None,
     };
     match key::access(db, &root, Reading::Background)? {
         Access::Plain => {}
@@ -158,6 +162,7 @@ pub fn key_state(db: &Database) -> Result<Option<FolderKeyState>> {
             if unconfirmed(db).contains(&ring.newest().check_hex()) {
                 state.recovery_key = RecoveryKeyState::Unconfirmed;
             }
+            state.account_refused = super::account::refused(db, &ring);
         }
         Access::Behind(ring, change) => {
             let device = ledger::this_device()?;
@@ -272,7 +277,13 @@ pub fn choose(
             .as_ref()
             .map(|(recovery, file)| (recovery.as_str(), file));
         if let Err(error) = set {
-            undo_pick(db, &before, &noted, made.map(|(_, file)| file))?;
+            undo_pick(
+                db,
+                (&picked_text, &sealed),
+                &before,
+                &noted,
+                made.map(|(_, file)| file),
+            )?;
             return Err(error);
         }
         // A key that does not read copies nothing, and the section says why.
@@ -292,10 +303,26 @@ pub fn choose(
                 super::note_problem(picked, &error);
             }
             Err(error) => {
-                undo_pick(db, &before, &noted, made.map(|(_, file)| file))?;
+                undo_pick(
+                    db,
+                    (&picked_text, &sealed),
+                    &before,
+                    &noted,
+                    made.map(|(_, file)| file),
+                )?;
                 return Err(error);
             }
             Ok(()) => {}
+        }
+        // A pick that gave the folder a new folder id in place of the one
+        // this PC noted for it lets go of the account's copy of that one.
+        if made.is_some()
+            && let (Some((check, before_id, at)), Some((_, made_id, _))) =
+                (key::note_parts(&noted), key::note_parts(&sealed))
+            && at == picked_text
+            && before_id != made_id
+        {
+            super::account::drop_copy(before_id, check);
         }
         if let Err(error) = key::settle(db, key::Wait::Never) {
             log::warn!("could not drop the key of the sync folder before: {error}");
@@ -314,9 +341,30 @@ pub fn choose(
 /// Puts the sync folder and the note of the key this PC keeps back as they
 /// were before a pick that failed, and takes out the mark of the key the
 /// pick `made`, given by its key file, which the settle then drops with its
-/// key file and what it sealed.
-fn undo_pick(db: &Database, before: &str, noted: &str, made: Option<&key::KeyFile>) -> Result<()> {
-    key::holding_keys(|| put_folder(db, before, None, noted))?;
+/// key file and what it sealed. The pick set the folder and its note as
+/// `set`, and puts them back only while the note is still so, see
+/// `key::putting_back`, as a copy in the background may meanwhile have
+/// taken the key of the folder picked from the account and noted it, which
+/// then stays with that folder.
+fn undo_pick(
+    db: &Database,
+    set: (&str, &str),
+    before: &str,
+    noted: &str,
+    made: Option<&key::KeyFile>,
+) -> Result<()> {
+    let (picked, sealed) = set;
+    let put = key::putting_back(
+        db,
+        picked,
+        || Ok(key::noted(db)? == sealed),
+        || put_folder(db, before, None, noted),
+    )?;
+    if !put {
+        log::info!(
+            "a copy in the background noted a key of the folder picked, which a pick that failed leaves so"
+        );
+    }
     if let Some(file) = made
         && let Err(error) = mark_keys(db, None, &[&file.key_check])
     {
@@ -494,24 +542,30 @@ fn encrypt_at(db: &Database, picked: &Path) -> Result<NewRecoveryKey> {
 }
 
 /// Changes the key of the sync folder, see `key::change`, and returns the
-/// new recovery key to show once. A PC that is behind changes it only when
-/// that change names it, as it did not make it. A store that takes no key
-/// leaves the folder as it was. Then `copy` puts this PC's backup in with
-/// the new key, whose problem the section says, see `super::first_copy`.
-/// It reads the folder once and changes the key of that one only.
-pub fn change_key(db: &Database, copy: impl FnOnce() -> Result<()>) -> Result<NewRecoveryKey> {
+/// new recovery key to show once. With `account` the account's server may
+/// keep a copy of it for the account's devices. A PC that is behind changes
+/// it only when that change names it, as it did not make it. A store that
+/// takes no key leaves the folder as it was. Then `copy` puts this PC's
+/// backup in with the new key, whose problem the section says, see
+/// `super::first_copy`. It reads the folder once and changes the key of
+/// that one only.
+pub fn change_key(
+    db: &Database,
+    account: bool,
+    copy: impl FnOnce() -> Result<()>,
+) -> Result<NewRecoveryKey> {
     super::one_step(db, || {
         let picked = super::picked(db)
             .ok_or_else(|| VaultimeError::Invalid("No sync folder is set.".into()))?;
         super::answers(&picked)?;
-        let recovery = change_at(db, &picked)?;
+        let recovery = change_at(db, &picked, account)?;
         super::first_copy(&picked, copy);
         Ok(recovery)
     })
 }
 
 /// `change_key` of the sync folder as picked at `picked`.
-fn change_at(db: &Database, picked: &Path) -> Result<NewRecoveryKey> {
+fn change_at(db: &Database, picked: &Path, account: bool) -> Result<NewRecoveryKey> {
     let root = root_in(picked);
     // No copy runs from before the keys are read until the new key and its
     // key file are in or back, as one meanwhile may take a newer key from
@@ -549,7 +603,7 @@ fn change_at(db: &Database, picked: &Path) -> Result<NewRecoveryKey> {
         Held::Keys(keys) => keys,
         _ => vec![before.clone()],
     };
-    let (made, recovery, file) = key::next_key(&before, &by)?;
+    let (made, recovery, file) = key::next_key(&before, &by, account)?;
     // Marked and kept before the key file goes in, as when a folder is
     // encrypted, and the keys before come back and the new mark goes when
     // the key or its key file does not go in. The mark of the key before
@@ -608,7 +662,8 @@ fn swapping(db: &Database) {
 /// mark of that key's recovery key goes, as the player just typed it. Then
 /// `copy` puts a backup of this PC there, whose problem the section says,
 /// see `super::first_copy`, as when it waits for another copy, as the key
-/// is kept either way.
+/// is kept either way. It reads the folder once and keeps the key for that
+/// one only.
 pub fn open_with_recovery(
     db: &Database,
     typed: &str,
@@ -646,10 +701,63 @@ fn open_with_recovery_now(
             )
         })?;
     let check = opened.check_hex();
-    key::take(db, opened)?;
+    key::take_at(db, opened, &picked, &root, Reading::Player)?;
     unmark(db, &check);
     super::first_copy(&picked, copy);
     Ok(())
+}
+
+/// Takes the key of the sync folder from the cloud account this PC is
+/// signed in to, while it lacks that key. Whether it took one. Unless the
+/// player `asked`, it calls the credential store only without asking and
+/// fails as locked where only asking would read it. Once it took one,
+/// `copy` puts a backup of this PC in, whose problem the section says, see
+/// `super::first_copy`, as the key is kept either way. It fetches the
+/// server's copies before it takes the lock of the steps, and inside it
+/// only looks at the folder, checks its key files and takes the key. The
+/// section sees it from its start, see `super::asking_account`.
+pub fn open_with_account(
+    db: &Database,
+    asked: bool,
+    copy: impl FnOnce() -> Result<()>,
+) -> Result<bool> {
+    super::asking_account(db, || account_way_in(db, asked, copy))
+}
+
+/// `open_with_account` as counted for the section.
+fn account_way_in(db: &Database, asked: bool, copy: impl FnOnce() -> Result<()>) -> Result<bool> {
+    let picked =
+        super::picked(db).ok_or_else(|| VaultimeError::Invalid("No sync folder is set.".into()))?;
+    // The server's copies come before the lock of the steps, so no step
+    // waits for the server.
+    super::answers(&picked)?;
+    let root = root_in(&picked);
+    let copies = if asked {
+        super::account::copies(&root)
+    } else {
+        secure_storage::quietly(|| super::account::copies(&root))
+    }?;
+    if copies.is_empty() {
+        return Ok(false);
+    }
+    super::one_step(db, || {
+        // The folder as picked now, which only takes a key its key files name.
+        let picked = super::picked(db)
+            .ok_or_else(|| VaultimeError::Invalid("No sync folder is set.".into()))?;
+        super::answers(&picked)?;
+        let root = root_in(&picked);
+        let opened = if asked {
+            super::account::take_copy(db, &picked, &root, copies, Reading::Player)
+        } else {
+            secure_storage::quietly(|| {
+                super::account::take_copy(db, &picked, &root, copies, Reading::Background)
+            })
+        }?;
+        if opened {
+            super::first_copy(&picked, copy);
+        }
+        Ok(opened)
+    })
 }
 
 /// Leaves the sync folder and forgets its key on this PC, and that of a
@@ -922,7 +1030,7 @@ pub(super) mod tests {
         let root = root_in(&picked);
         let before = pc_folders(&root);
         laptop.act();
-        let recovery = change_key(&laptop.db, || Ok(())).unwrap();
+        let recovery = change_key(&laptop.db, true, || Ok(())).unwrap();
         copy(&laptop).unwrap();
         let after = pc_folders(&root);
         assert_eq!(after.len(), 2);
@@ -946,7 +1054,7 @@ pub(super) mod tests {
         let pcs = super::super::list_pcs(&desktop.db).unwrap();
         let read: Vec<&str> = pcs.iter().map(|pc| pc.device_id.as_str()).collect();
         assert_eq!(read, ["desktop"], "its key opens only what it wrote");
-        assert!(change_key(&desktop.db, || Ok(())).is_err());
+        assert!(change_key(&desktop.db, true, || Ok(())).is_err());
 
         open_with_recovery(&desktop.db, &recovery.key, || Ok(())).unwrap();
         assert_eq!(state(&desktop).encryption, Encryption::Open);
@@ -1008,7 +1116,7 @@ pub(super) mod tests {
         let aside = laptop.context.app_dir.join("keys-aside");
         fs::rename(&keys, &aside).unwrap();
         fs::write(&keys, b"not a folder").unwrap();
-        assert!(change_key(&laptop.db, || Ok(())).is_err());
+        assert!(change_key(&laptop.db, true, || Ok(())).is_err());
         let Held::Keys(held) = key::held(&laptop.db, Reading::Player).unwrap() else {
             panic!("no key");
         };
@@ -1054,7 +1162,7 @@ pub(super) mod tests {
     fn change_says_copy_problem() {
         let laptop = Pc::new("laptop");
         pick(&laptop, &laptop.context.app_dir.join("Dropbox")).unwrap();
-        change_key(&laptop.db, || {
+        change_key(&laptop.db, true, || {
             Err(VaultimeError::Backup(
                 "the folder of automatic backups is refused".into(),
             ))
@@ -1079,7 +1187,7 @@ pub(super) mod tests {
         fs::write(&keys, b"not a folder").unwrap();
         played(&laptop);
         let backup = back_up(&laptop);
-        let changed = copy_amid_swap(&laptop, &backup, || change_key(&laptop.db, || Ok(())));
+        let changed = copy_amid_swap(&laptop, &backup, || change_key(&laptop.db, true, || Ok(())));
         assert!(changed.is_err());
         // The copy sealed with the key this PC still holds.
         assert_eq!(pc_tags(&root), before);
@@ -1112,12 +1220,12 @@ pub(super) mod tests {
                     device: "desktop".into(),
                     name: None,
                 };
-                let (newer, _, _) = key::next_key(&current, &by).unwrap();
+                let (newer, _, _) = key::next_key(&current, &by, false).unwrap();
                 key::keep(&laptop.db, vec![newer, current]).unwrap();
                 drop(copy);
             });
             holds.recv().unwrap();
-            change_key(&laptop.db, || Ok(())).unwrap();
+            change_key(&laptop.db, false, || Ok(())).unwrap();
         });
         super::super::WAITS_FOR_PUBLISHING.with(|hook| hook.borrow_mut().take());
         let Held::Keys(keys) = key::held(&laptop.db, Reading::Player).unwrap() else {
@@ -1133,7 +1241,7 @@ pub(super) mod tests {
         pick(&laptop, &laptop.context.app_dir.join("Dropbox")).unwrap();
         let before = mark(&laptop.db).unwrap();
         secure_storage::fail_next(1, false);
-        assert!(change_key(&laptop.db, || Ok(())).is_err());
+        assert!(change_key(&laptop.db, true, || Ok(())).is_err());
         assert_eq!(mark(&laptop.db).unwrap(), before);
     }
 
@@ -1149,7 +1257,7 @@ pub(super) mod tests {
             device: ledger::this_device().unwrap(),
             name: None,
         };
-        let (_, _, file) = key::next_key(&held[0], &by).unwrap();
+        let (_, _, file) = key::next_key(&held[0], &by, true).unwrap();
         shows_recovery(&laptop.db, &file).unwrap();
         key::forget_held(&laptop.db);
         assert_eq!(state(&laptop).recovery_key, RecoveryKeyState::Unconfirmed);
@@ -1175,7 +1283,7 @@ pub(super) mod tests {
         pick(&laptop, &laptop.context.app_dir.join("Dropbox")).unwrap();
         let first = held_check(&laptop);
         refuse_mark(&laptop);
-        assert!(change_key(&laptop.db, || Ok(())).is_err());
+        assert!(change_key(&laptop.db, true, || Ok(())).is_err());
         assert_eq!(held_check(&laptop), first);
         assert!(!state(&laptop).key_file_gone);
     }
@@ -1187,7 +1295,7 @@ pub(super) mod tests {
         let (picked, _) = shared(&laptop, &desktop);
         let root = root_in(&picked);
         laptop.act();
-        change_key(&laptop.db, || Ok(())).unwrap();
+        change_key(&laptop.db, true, || Ok(())).unwrap();
         copy(&laptop).unwrap();
         // Someone takes the new key file away, so the desktop would keep
         // sealing with the old key.
@@ -1218,7 +1326,7 @@ pub(super) mod tests {
         let Held::Keys(first) = key::held(&laptop.db, Reading::Player).unwrap() else {
             panic!("no key");
         };
-        change_key(&laptop.db, || Ok(())).unwrap();
+        change_key(&laptop.db, true, || Ok(())).unwrap();
         // A PC that held only the first key writes a change, and one more
         // from there, which the laptop can neither take as a change of its
         // key nor call forged, as it lacks the key between.
@@ -1226,8 +1334,8 @@ pub(super) mod tests {
             device: "laptop".into(),
             name: None,
         };
-        let (removed, _) = key::change(&root, &first[0], &by).unwrap();
-        key::change(&root, &removed, &by).unwrap();
+        let (removed, _) = key::change(&root, &first[0], &by, true).unwrap();
+        key::change(&root, &removed, &by, true).unwrap();
         assert_eq!(state(&laptop).forged, std::slice::from_ref(&stranger));
         assert_eq!(state(&laptop).encryption, Encryption::Open);
         copy(&laptop).unwrap();
@@ -1252,7 +1360,7 @@ pub(super) mod tests {
         let (picked, old_recovery) = shared(&laptop, &desktop);
         let root = root_in(&picked);
         laptop.act();
-        change_key(&laptop.db, || Ok(())).unwrap();
+        change_key(&laptop.db, true, || Ok(())).unwrap();
         played(&laptop);
         copy(&laptop).unwrap();
         let Access::Open(ring) = key::access(&laptop.db, &root, Reading::Background).unwrap()
@@ -1294,7 +1402,7 @@ pub(super) mod tests {
         let keys = root_in(&picked).join(SYNC_KEYS_DIR);
         // Both change the key at once, and the desktop once more.
         laptop.act();
-        change_key(&laptop.db, || Ok(())).unwrap();
+        change_key(&laptop.db, true, || Ok(())).unwrap();
         let Held::Keys(held) = key::held(&laptop.db, Reading::Player).unwrap() else {
             panic!("no key");
         };
@@ -1302,8 +1410,8 @@ pub(super) mod tests {
         let aside = laptop.context.app_dir.join("aside.json");
         fs::rename(keys.join(&laptops), &aside).unwrap();
         desktop.act();
-        change_key(&desktop.db, || Ok(())).unwrap();
-        change_key(&desktop.db, || Ok(())).unwrap();
+        change_key(&desktop.db, true, || Ok(())).unwrap();
+        change_key(&desktop.db, true, || Ok(())).unwrap();
         fs::rename(&aside, keys.join(&laptops)).unwrap();
         played(&desktop);
         copy(&desktop).unwrap();
@@ -1328,7 +1436,7 @@ pub(super) mod tests {
 
         // Each changes the key before the other's key file synced.
         laptop.act();
-        change_key(&laptop.db, || Ok(())).unwrap();
+        change_key(&laptop.db, true, || Ok(())).unwrap();
         let Held::Keys(held) = key::held(&laptop.db, Reading::Player).unwrap() else {
             panic!("no key");
         };
@@ -1336,7 +1444,7 @@ pub(super) mod tests {
         let aside = laptop.context.app_dir.join("aside.json");
         fs::rename(keys.join(&laptops), &aside).unwrap();
         desktop.act();
-        let desktops = change_key(&desktop.db, || Ok(())).unwrap();
+        let desktops = change_key(&desktop.db, true, || Ok(())).unwrap();
         fs::rename(&aside, keys.join(&laptops)).unwrap();
         for pc in [&laptop, &desktop] {
             assert_eq!(state(pc).encryption, Encryption::Open);
@@ -1521,7 +1629,7 @@ pub(super) mod tests {
         assert_eq!(recovery(&laptop), RecoveryKeyState::Unconfirmed);
         confirm_recovery_key(&laptop.db, &chosen.recovery_key.unwrap().check).unwrap();
         assert_eq!(recovery(&laptop), RecoveryKeyState::Kept);
-        change_key(&laptop.db, || Ok(())).unwrap();
+        change_key(&laptop.db, true, || Ok(())).unwrap();
         assert_eq!(recovery(&laptop), RecoveryKeyState::Unconfirmed);
     }
 
@@ -2112,7 +2220,7 @@ pub(super) mod tests {
     const MARK_RACE: Duration = Duration::from_millis(200);
     /// How long a test lets work beside a copy that hangs take before it
     /// counts as waiting for good.
-    const STUCK_TIMEOUT: Duration = Duration::from_secs(10);
+    pub(in crate::backup::folder) const STUCK_TIMEOUT: Duration = Duration::from_secs(10);
 
     /// What `work` gave, run as `pc` on another thread while a copy into a
     /// share at `folder` that stopped answering holds its lock, or None when
@@ -2453,7 +2561,7 @@ pub(super) mod tests {
         pick(&laptop, &laptop.context.app_dir.join("Dropbox")).unwrap();
         let other = "cd".repeat(16);
         mark_keys(&laptop.db, Some(&other), &[]).unwrap();
-        let changed = change_key(&laptop.db, || Ok(())).unwrap();
+        let changed = change_key(&laptop.db, true, || Ok(())).unwrap();
         // The key before's mark goes with the change, another stays.
         assert_eq!(unconfirmed(&laptop.db), [changed.check, other]);
     }
@@ -2486,7 +2594,7 @@ pub(super) mod tests {
         // Both changed the key at once, and the laptop took the desktop's
         // with its recovery key.
         laptop.act();
-        let laptops = change_key(&laptop.db, || Ok(())).unwrap();
+        let laptops = change_key(&laptop.db, false, || Ok(())).unwrap();
         confirm_recovery_key(&laptop.db, &laptops.check).unwrap();
         let name = key::key_files(&root_in(&picked))
             .files
@@ -2497,12 +2605,12 @@ pub(super) mod tests {
         let aside = laptop.context.app_dir.join("aside.json");
         fs::rename(keys.join(&name), &aside).unwrap();
         desktop.act();
-        let desktops = change_key(&desktop.db, || Ok(())).unwrap();
+        let desktops = change_key(&desktop.db, false, || Ok(())).unwrap();
         fs::rename(&aside, keys.join(&name)).unwrap();
         laptop.act();
         open_with_recovery(&laptop.db, &desktops.key, || Ok(())).unwrap();
         // The laptop changes the key again while it holds both.
-        change_key(&laptop.db, || Ok(())).unwrap();
+        change_key(&laptop.db, false, || Ok(())).unwrap();
         let Held::Keys(held) = key::held(&laptop.db, Reading::Player).unwrap() else {
             panic!("no keys");
         };
@@ -2523,7 +2631,10 @@ pub(super) mod tests {
         // Every other step the player starts while a pick's copy runs.
         choose(db, &picked, || {
             copied = true;
-            assert!(super::super::step_runs(db));
+            assert_eq!(
+                super::super::step_runs(db),
+                Some(super::super::FolderStep::Folder)
+            );
             let refused = [
                 choose(db, &other, || Ok(())).map(|_| ()),
                 leave(db),
@@ -2533,7 +2644,7 @@ pub(super) mod tests {
                 super::super::look_for_answer(db, || Ok(())).map(|_| ()),
                 super::super::offer(db).map(|_| ()),
                 super::super::let_in(db).map(|_| ()),
-                change_key(db, || Ok(())).map(|_| ()),
+                change_key(db, true, || Ok(())).map(|_| ()),
                 encrypt(db, || Ok(())).map(|_| ()),
                 super::super::delete_plain(db, "desktop"),
             ];
@@ -2541,12 +2652,29 @@ pub(super) mod tests {
                 let error = result.unwrap_err().to_string();
                 assert!(error.contains("Another sync folder step"), "{error}");
             }
+            // The account's way in asks the server before the lock, and
+            // without a key from there it takes no lock.
+            assert!(!open_with_account(db, true, || Ok(())).unwrap());
             Ok(())
         })
         .unwrap();
         assert!(copied);
-        assert!(!super::super::step_runs(db));
+        assert!(super::super::step_runs(db).is_none());
         leave(db).unwrap();
+    }
+
+    #[test]
+    fn asking_counts_each_try() {
+        let laptop = Pc::new("laptop");
+        // Two tries with the account cross, and the first ends.
+        super::super::asking_account(&laptop.db, || {
+            super::super::asking_account(&laptop.db, || {});
+            assert_eq!(
+                super::super::step_runs(&laptop.db),
+                Some(super::super::FolderStep::Account)
+            );
+        });
+        assert!(super::super::step_runs(&laptop.db).is_none());
     }
 
     #[test]
@@ -2564,15 +2692,16 @@ pub(super) mod tests {
             super::super::look_for_answer(db, || Ok(())).map(|_| ()),
             super::super::offer(db).map(|_| ()),
             super::super::let_in(db).map(|_| ()),
-            change_key(db, || Ok(())).map(|_| ()),
+            change_key(db, true, || Ok(())).map(|_| ()),
             encrypt(db, || Ok(())).map(|_| ()),
             super::super::delete_plain(db, "desktop"),
+            open_with_account(db, true, || Ok(())).map(|_| ()),
         ];
         for result in ended {
             let error = result.unwrap_err().to_string();
             assert!(error.contains("does not answer"), "{error}");
         }
-        assert!(!super::super::step_runs(db));
+        assert!(super::super::step_runs(db).is_none());
     }
 
     #[test]
@@ -2636,7 +2765,7 @@ pub(super) mod tests {
             scope.spawn(move || {
                 let away = stalls.recv().unwrap();
                 std::thread::sleep(MARK_RACE);
-                assert!(super::super::step_runs(db));
+                assert!(super::super::step_runs(db).is_some());
                 drop(away);
             });
             let chosen = choose(db, &picked, || Ok(())).unwrap();
@@ -2644,7 +2773,55 @@ pub(super) mod tests {
         });
         assert!(started.elapsed() >= MARK_RACE);
         assert!(!key::key_files(&root).files.is_empty());
-        assert!(!super::super::step_runs(db));
+        assert!(super::super::step_runs(db).is_none());
+    }
+
+    #[test]
+    fn undo_keeps_taken_key() {
+        let laptop = Pc::new("laptop");
+        // A folder of plain backups, which a pick leaves plain.
+        let picked = laptop.context.app_dir.join("Drive");
+        let root = sync_folder(&laptop, &picked);
+        played(&laptop);
+        super::super::publish(&laptop.db, &back_up(&laptop)).unwrap();
+        sync_folder(&laptop, &laptop.context.app_dir.join("Nas"));
+        // While the pick's own copy runs, another PC encrypts the folder, a
+        // copy takes its key from the account, and then the copy fails.
+        let failed = choose(&laptop.db, &picked, || {
+            let (made, _) = key::make(&root).unwrap();
+            key::take_at(&laptop.db, made, &picked, &root, Reading::Background).unwrap();
+            Err(VaultimeError::Backup("the disk is full".into()))
+        });
+        assert!(failed.is_err());
+        assert_eq!(folder_of(&laptop), picked.to_string_lossy());
+        assert_eq!(encryption(&laptop), Encryption::Open);
+    }
+
+    #[test]
+    fn take_keeps_to_its_folder() {
+        let laptop = Pc::new("laptop");
+        let desktop = Pc::new("desktop");
+        let picked = laptop.context.app_dir.join("Dropbox");
+        let recovery = pick(&laptop, &picked).unwrap();
+        desktop.act();
+        pick(&desktop, &picked);
+        // A copy read the folder before another one was picked, and takes
+        // the key of the one it read from the account.
+        let root = root_in(&picked);
+        let typed = RecoveryKey::parse_checked(&recovery, key::RECOVERY_CHECK_LABEL).unwrap();
+        let opened = key::key_files(&root)
+            .files
+            .iter()
+            .find_map(|file| key::open_with_recovery(file, &typed))
+            .unwrap();
+        let nas = desktop.context.app_dir.join("Nas");
+        fs::create_dir_all(&nas).unwrap();
+        settings::set_setting(&desktop.db, SYNC_FOLDER_SETTING, &nas.to_string_lossy()).unwrap();
+        assert!(key::take_at(&desktop.db, opened, &picked, &root, Reading::Background).is_err());
+        assert!(matches!(
+            key::held(&desktop.db, Reading::Player).unwrap(),
+            Held::Missing
+        ));
     }
 
     #[test]

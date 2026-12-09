@@ -205,6 +205,13 @@ if ! VAULTIME_E2E_API="$url" \
   docker logs "$api" 2>&1 | tail -"$log_tail_lines"
   exit 1
 fi
+echo "== the sync folder's key through the account"
+if ! VAULTIME_E2E_API="$url" \
+  cargo test --lib folder_key_round_trip -- --ignored --nocapture; then
+  echo "== API log"
+  docker logs "$api" 2>&1 | tail -"$log_tail_lines"
+  exit 1
+fi
 echo "== a server with its own certificate"
 start_api "$tls_api" "$tls_port" -e VAULTIME_OWN_CERTIFICATE=true -e VAULTIME_OPEN_SIGNUPS=true
 fingerprint=$(docker logs "$tls_api" 2>&1 | grep -oE "([0-9A-F]{2}:){31}[0-9A-F]{2}" | head -n 1 || true)

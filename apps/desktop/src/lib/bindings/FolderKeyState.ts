@@ -51,4 +51,9 @@ unread: number,
 /**
  * Whether the player said they keep the recovery key of the newest key.
  */
-recovery_key: RecoveryKeyState, };
+recovery_key: RecoveryKeyState, 
+/**
+ * Why the cloud account's server keeps no copy of the newest key, as it
+ * turned down the copy this PC sent, see `account::refused`.
+ */
+account_refused: string | null, };

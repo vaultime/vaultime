@@ -31,6 +31,7 @@ import type {
   AutoMerge,
   FolderKeyState,
   FolderPc,
+  FolderStep,
   JoinOffer,
   LocalBackupSummary,
   MergePreview,
@@ -147,13 +148,25 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
   // What is being read or changed: the folder, or a PC's merge or restore.
   const [busy, setBusy] = useState<string | null>(null);
   // A step on the sync folder that still runs, as the core tells, also one
-  // started before the section was shown again or left unanswered.
-  const [stepRuns, setStepRuns] = useState(false);
-  // The core steps the section and its dialogs wait for.
-  const leftRunning = useCallback(() => setStepRuns(true), []);
+  // started before the section was shown again or left unanswered, and
+  // what it waits for: the account's server or the folder.
+  const [stepRuns, setStepRuns] = useState<FolderStep | null>(null);
+  // The core steps the section and its dialogs wait for. One left
+  // unanswered waits as its kind does until the core tells.
+  const leftRunning = useCallback(
+    (timed: boolean) => setStepRuns((runs) => runs ?? (timed ? "folder" : "account")),
+    [],
+  );
   const steps = useStepCalls(leftRunning);
   const track = <T,>(call: () => Promise<T>, timed = true) => steps.start(call, timed).done;
-  const locked = busy !== null || stepRuns || steps.running;
+  const locked = busy !== null || stepRuns !== null || steps.running;
+  // Merge and Restore are no steps, and the core says when a Delete meets
+  // one, so the rows wait for every step but a try with the account.
+  const rowsLocked = busy !== null || steps.timed || stepRuns === "folder";
+  // What the core says the section's own call to the account waits for,
+  // asked while one is in flight, so the slow notice times it only once it
+  // waits for the folder.
+  const [ownStep, setOwnStep] = useState<FolderStep | null>(null);
   // The offer of a code, started by the click that opens it, so a dialog
   // drawn twice never asks twice, and kept for the code's end.
   const [offered, setOffered] = useState<Promise<JoinOffer> | null>(null);
@@ -179,6 +192,12 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
     [],
   );
 
+  // What the core says runs counts only while the section waits for none of
+  // its own calls, as a read during its own try would take that try for one
+  // started before and leave it.
+  const stepsRead = useEffectEvent((runs: FolderStep | null) => {
+    if (!steps.running) setStepRuns(runs);
+  });
   // Read again whenever the sessions or the merges that wait change, as a
   // merge changes what is due and a newer backup that waits needs its row.
   useEffect(() => {
@@ -195,7 +214,7 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
     Promise.all([api.getSyncFolder(), listed, keyed, api.syncFolderStepRuns()])
       .then(([nextFolder, [nextPcs, nextProblem], [nextKeyState, keyProblem], runs]) => {
         if (cancelled) return;
-        setStepRuns(runs);
+        stepsRead(runs);
         setFolder(nextFolder);
         setPcs(nextPcs);
         setProblem(nextProblem);
@@ -248,6 +267,7 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
     });
     if (!chosen) return;
     setFolder(chosen.folder);
+    setKeyState(null);
     if (chosen.recovery_key) await showRecoveryKey(chosen.recovery_key);
     const [found, nextKeyState] = await Promise.all([api.listSyncFolderPcs(), api.syncFolderKeyState()]);
     setPcs(found);
@@ -270,22 +290,91 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
 
   // Once a step the section did not start ends, what it left shows.
   const stepEnded = useEffectEvent(async () => {
-    setStepRuns(false);
+    setStepRuns(null);
     setFolder(await api.getSyncFolder());
     await readAgain();
   });
+  const stepLeft = stepRuns !== null;
   useEffect(() => {
-    if (!stepRuns) return;
+    if (!stepLeft) return;
     const timer = setInterval(() => {
       api
         .syncFolderStepRuns()
-        .then((runs) => (runs ? undefined : stepEnded()))
+        .then((runs) => (runs ? setStepRuns(runs) : stepEnded()))
         .catch((error: unknown) => onError(describeError(error)));
     }, SYNC_FOLDER_STEP_POLL_MS);
     return () => clearInterval(timer);
-  }, [stepRuns, onError]);
+  }, [stepLeft, onError]);
+  useEffect(() => {
+    if (!steps.untimed) return;
+    let ended = false;
+    const timer = setInterval(() => {
+      api
+        .syncFolderStepRuns()
+        .then((runs) => {
+          if (!ended) setOwnStep(runs);
+        })
+        .catch((error: unknown) => onError(describeError(error)));
+    }, SYNC_FOLDER_STEP_POLL_MS);
+    return () => {
+      ended = true;
+      clearInterval(timer);
+      setOwnStep(null);
+    };
+  }, [steps.untimed, onError]);
   // A code offered goes with the section.
   useEffect(() => () => endCode(offering.current), []);
+
+  // A PC signed in to the account takes a key it lacks from there.
+  const openedByAccount = useEffectEvent(async () => {
+    await readAgain();
+    setMessage("Opened with your cloud account.");
+  });
+  // A try that took nothing or met a step that runs reads again, as that
+  // step may bring the key, and waits for it to end.
+  const triedInVain = useEffectEvent(async () => {
+    try {
+      await readStepsAgain();
+    } catch (error) {
+      onError(describeError(error));
+    }
+  });
+  const lacksKey = folder !== null && (keyState?.encryption === "locked" || keyState?.encryption === "behind");
+  // Tried without the keyring asking, so opening Settings never has it ask.
+  // One that would ask waits for the player's click on Unlock. It is a step
+  // in the core, so it waits for one that runs, and one left unanswered
+  // counts as running until the core says it ended.
+  const [accountLocked, setAccountLocked] = useState(false);
+  const startStep = steps.start;
+  useEffect(() => {
+    if (!lacksKey || stepRuns) return;
+    let cancelled = false;
+    // It waits for the account's server, which the slow notice does not time.
+    const tried = startStep(() => api.openSyncFolderWithAccount(false), false);
+    tried.done.then(
+      (opened) => {
+        if (cancelled) return;
+        setAccountLocked(false);
+        return opened ? openedByAccount() : triedInVain();
+      },
+      (error: unknown) => {
+        if (cancelled) return;
+        const keyringLocked = coreErrorKind(error) === "locked";
+        setAccountLocked(keyringLocked);
+        if (!keyringLocked) return triedInVain();
+      },
+    );
+    return () => {
+      cancelled = true;
+      tried.leave();
+    };
+  }, [lacksKey, folder, stepRuns, startStep]);
+  const shownKey: FolderKeyState | null =
+    accountLocked && lacksKey && keyState ? { ...keyState, encryption: "keyring_locked" } : keyState;
+  const keyText =
+    accountLocked && lacksKey
+      ? "Vaultime opens the sync folder with your cloud account once the system's keyring is unlocked."
+      : keyNotice(shownKey, recoveryKey !== null);
 
   /**
    * Shows a new recovery key once, with the window out of shared screens
@@ -344,8 +433,31 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
     setKeyState(nextKeyState);
   }
 
+  /** `readAgain` with the steps that run, which the section then waits for. */
+  async function readStepsAgain() {
+    const [runs] = await Promise.all([api.syncFolderStepRuns(), readAgain()]);
+    setStepRuns(runs);
+  }
+
   const unlock = () =>
     run("folder", async () => {
+      if (accountLocked) {
+        setAccountLocked(false);
+        try {
+          // The keyring asks first, so the step counts only once it answered.
+          await api.cloudAccount(true);
+          const byAccount = await track(() => api.openSyncFolderWithAccount(true), false);
+          await readAgain();
+          if (byAccount) setMessage("Opened with your cloud account.");
+        } catch (error) {
+          // A prompt the player dismissed keeps Unlock, any other failure
+          // reads what holds now.
+          if (coreErrorKind(error) === "locked") setAccountLocked(true);
+          else await readStepsAgain().catch(() => {});
+          throw error;
+        }
+        return;
+      }
       await api.unlockSyncFolderKey();
       await readAgain();
     });
@@ -443,10 +555,16 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
           )}
         </span>
       </PageRow>
-      {stepRuns && busy === null && (
-        <p className="mt-2 text-meta text-soft">A step on the sync folder is still running.</p>
+      {stepRuns === "account" || (steps.untimed && ownStep !== "folder") ? (
+        <p className="mt-2 text-meta text-soft">Asking your cloud account for the folder's key…</p>
+      ) : (
+        stepRuns === "folder" &&
+        busy === null && <p className="mt-2 text-meta text-soft">A step on the sync folder is still running.</p>
       )}
-      <SlowStep running={steps.timed || stepRuns} className="mt-4" />
+      <SlowStep
+        running={steps.timed || stepRuns === "folder" || (steps.untimed && ownStep === "folder")}
+        className="mt-4"
+      />
       {leftPick && (
         <Notice tone="warning" className="mt-4 [overflow-wrap:anywhere]">
           <span>{leftPick.message}</span>
@@ -468,6 +586,11 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
           </span>
         </PageRow>
       )}
+      {folder && keyState?.encryption === "open" && keyState.account_refused && (
+        <Notice tone="warning" className="mt-4">
+          {keyState.account_refused}
+        </Notice>
+      )}
       {folder && keyState?.encryption === "open" && keyState.unread > 0 && (
         <Notice tone="warning" className="mt-4">
           <span>
@@ -481,32 +604,32 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
           </Button>
         </Notice>
       )}
-      {folder && keyNotice(keyState, recoveryKey !== null) && (
+      {folder && keyText && (
         <Notice tone="warning" className="mt-4">
-          <span>{keyNotice(keyState, recoveryKey !== null)}</span>
-          {keyState?.encryption === "plain" && (
+          <span>{keyText}</span>
+          {shownKey?.encryption === "plain" && (
             <Button variant="outline" size="sm" className="mt-3" onClick={() => void encrypt()} disabled={locked}>
               <Lock className="size-3.5" />
               Encrypt
             </Button>
           )}
-          {keyState?.encryption === "keyring_locked" && (
+          {shownKey?.encryption === "keyring_locked" && (
             <Button variant="outline" size="sm" className="mt-3" onClick={() => void unlock()} disabled={locked}>
               Unlock
             </Button>
           )}
-          {keyState?.encryption === "open" && keyState.recovery_key === "unconfirmed" && recoveryKey === null && (
+          {shownKey?.encryption === "open" && shownKey.recovery_key === "unconfirmed" && recoveryKey === null && (
             <Button variant="outline" size="sm" className="mt-3" onClick={() => setOpening("change")} disabled={locked}>
               Change the key
             </Button>
           )}
-          {keyState?.encryption === "behind" && keyState.changed_here && (
+          {shownKey?.encryption === "behind" && shownKey.changed_here && (
             <Button variant="outline" size="sm" className="mt-3" onClick={() => setOpening("change")} disabled={locked}>
               Change the key
             </Button>
           )}
-          {((keyState?.encryption === "locked" && keyState.kept_key !== "left_pick") ||
-            (keyState?.encryption === "behind" && !keyState.changed_here)) && (
+          {((shownKey?.encryption === "locked" && shownKey.kept_key !== "left_pick") ||
+            (shownKey?.encryption === "behind" && !shownKey.changed_here)) && (
             <span className="mt-3 flex flex-wrap gap-2">
               <Button variant="outline" size="sm" onClick={() => setOpening("code")} disabled={locked}>
                 Type a code
@@ -539,19 +662,19 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
           >
             <span className="flex gap-2">
               {!pc.this_pc && (!pc.merged_before || waits) && (
-                <Button variant="outline" size="sm" disabled={locked} onClick={() => void merge(pc)}>
+                <Button variant="outline" size="sm" disabled={rowsLocked} onClick={() => void merge(pc)}>
                   <GitMerge className="size-3.5" />
                   {busy === `merge:${pc.device_id}` ? "Reading…" : "Merge"}
                   {name}
                 </Button>
               )}
-              <Button variant="ghost" size="sm" disabled={locked} onClick={() => void inspect(pc)}>
+              <Button variant="ghost" size="sm" disabled={rowsLocked} onClick={() => void inspect(pc)}>
                 <ArchiveRestore className="size-3.5" />
                 {busy === `restore:${pc.device_id}` ? "Reading…" : "Restore"}
                 {name}
               </Button>
               {plain && (
-                <Button variant="ghost" size="sm" disabled={locked} onClick={() => setDeleting(pc)}>
+                <Button variant="ghost" size="sm" disabled={rowsLocked} onClick={() => setDeleting(pc)}>
                   <Trash2 className="size-3.5" />
                   Delete
                   {name}
@@ -616,7 +739,7 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
           id="sync-take-over"
           summary={restoring.summary}
           takeOver={takeOver}
-          busy={locked}
+          busy={rowsLocked}
           onTakeOverChange={setTakeOver}
           onRestore={restore}
           onCancel={() => void closeRestore()}

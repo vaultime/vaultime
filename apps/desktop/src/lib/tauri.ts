@@ -20,6 +20,7 @@ import type {
   CloudStorage,
   FolderKeyState,
   FolderPc,
+  FolderStep,
   JoinOffer,
   JoinStep,
   AwayTimer,
@@ -883,9 +884,9 @@ export async function syncFolderKeyState(): Promise<FolderKeyState | null> {
   return invoke<FolderKeyState | null>("sync_folder_key_state");
 }
 
-/** Whether a step on the sync folder still runs, as one started before the section was shown again. */
-export async function syncFolderStepRuns(): Promise<boolean> {
-  return invoke<boolean>("sync_folder_step_runs");
+/** What a step on the sync folder that still runs waits for, as one started before the section was shown again, null while none runs. */
+export async function syncFolderStepRuns(): Promise<FolderStep | null> {
+  return invoke<FolderStep | null>("sync_folder_step_runs");
 }
 
 /** Reads the sync folder's key as the player asked, which may have the system ask to unlock its keyring. */
@@ -913,14 +914,26 @@ export async function deleteSyncFolderPlainBackups(deviceId: string): Promise<vo
   return invoke<void>("delete_sync_folder_plain_backups", { deviceId });
 }
 
-/** Changes the key of the sync folder and returns the new recovery key, shown once. */
-export async function changeSyncFolderKey(): Promise<NewRecoveryKey> {
-  return invoke<NewRecoveryKey>("change_sync_folder_key");
+/**
+ * Changes the key of the sync folder and returns the new recovery key, shown
+ * once. With `account` the cloud account's other devices take it by themselves.
+ */
+export async function changeSyncFolderKey(account: boolean): Promise<NewRecoveryKey> {
+  return invoke<NewRecoveryKey>("change_sync_folder_key", { account });
 }
 
 /** Notes that the player keeps the recovery key of the sync folder's key whose check is `check`. */
 export async function confirmSyncFolderRecoveryKey(check: string): Promise<void> {
   return invoke<void>("confirm_sync_folder_recovery_key", { check });
+}
+
+/**
+ * Takes the sync folder's key from the cloud account this PC is signed in to.
+ * Whether it opened the folder. Unless the player `asked`, the keyring never
+ * asks, and one that would fails as locked.
+ */
+export async function openSyncFolderWithAccount(asked: boolean): Promise<boolean> {
+  return invoke<boolean>("open_sync_folder_with_account", { asked });
 }
 
 /** Shows a new code that lets one PC into the sync folder. */

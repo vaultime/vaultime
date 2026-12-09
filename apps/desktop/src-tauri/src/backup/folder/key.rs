@@ -29,6 +29,7 @@ use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::seal::SealKey;
+use crate::cloud::folder_keys::FolderKeyCopy;
 use crate::cloud::keys::RecoveryKey;
 use crate::constants::{
     BACKUP_KEY_BYTES, KEY_CHECK_BYTES, SYNC_FOLDER_SEALED_SETTING, SYNC_KEY_FILE_MAX_BYTES,
@@ -54,6 +55,8 @@ const PREVIOUS_INFO: &[u8] = b"vaultime sync previous v1";
 const BY_INFO: &[u8] = b"vaultime sync by v1";
 /// Checks a change, with the key before.
 const NEXT_INFO: &[u8] = b"vaultime sync next v1";
+/// Binds the copy the cloud account keeps to its folder and generation.
+const ACCOUNT_INFO: &[u8] = b"vaultime sync folder wrap v1";
 /// The check characters of the folder's recovery key, apart from those of
 /// the cloud account's.
 pub(super) const RECOVERY_CHECK_LABEL: &[u8] = crate::cloud::keys::SYNC_FOLDER_RECOVERY_CHECK_LABEL;
@@ -186,10 +189,62 @@ impl Ring {
         self.keys.iter().any(|key| key.check_hex() == check)
     }
 
+    /// The checks of its keys, newest first.
+    pub(super) fn checks(&self) -> Vec<String> {
+        self.keys.iter().map(FolderKey::check_hex).collect()
+    }
+
+    /// Whether it holds another key of the newest key's folder and
+    /// generation, as after two PCs changed the key at once and a way in
+    /// brought the other's.
+    pub(super) fn holds_twin(&self) -> bool {
+        let newest = self.newest();
+        self.keys[1..]
+            .iter()
+            .any(|key| key.generation() == newest.generation() && key.folder() == newest.folder())
+    }
+
     /// Whether the key file of the newest key is in the folder.
     pub(super) fn has_key_file(&self) -> bool {
-        let check = self.newest().check_hex();
-        self.files.iter().any(|file| file.key_check == check)
+        self.key_file_of_newest().is_some()
+    }
+
+    /// The key file of the newest key, one of a change only when it checks
+    /// out with the key before, so a file someone put beside it with the
+    /// same check says nothing about it.
+    pub(super) fn key_file_of_newest(&self) -> Option<&KeyFile> {
+        let newest = self.newest();
+        let check = newest.check_hex();
+        self.files.iter().find(|file| {
+            file.generation == newest.generation
+                && file.key_check == check
+                && (file.generation == 1 || self.verifies(file))
+        })
+    }
+
+    /// Whether `file` is a change that checks out with a key it holds.
+    pub(super) fn verifies(&self, file: &KeyFile) -> bool {
+        self.keys.iter().any(|key| checks_out(file, key))
+    }
+
+    /// Whether `key`, newer than its keys, comes from one of them by
+    /// changes that each check out with the key before: the key file of each
+    /// generation holds the key before sealed with it, down to a key it
+    /// holds.
+    pub(super) fn descends(&self, key: &FolderKey) -> bool {
+        let mut at = key.clone();
+        while !self.holds(&at.check_hex()) {
+            let Some(before) = self
+                .files
+                .iter()
+                .filter(|file| file.key_check == at.check_hex())
+                .find_map(|file| previous_key(file, &at).filter(|before| checks_out(file, before)))
+            else {
+                return false;
+            };
+            at = before;
+        }
+        true
     }
 
     pub(super) fn folder(&self) -> &str {
@@ -361,13 +416,34 @@ pub(super) fn note_back(db: &Database, noted: &str) {
     holding_keys(|| put_sealed(db, noted));
 }
 
+/// Runs `put`, which puts back what a step at `picked` found, under the lock
+/// of the keys and only while the sync folder is still as picked there and
+/// `left` says that what the step set is still there, as a copy in the
+/// background may meanwhile have taken a key from the account and noted
+/// it, which then stays. Every write of the folder or its note runs under
+/// that lock, see `holding_keys`. Whether it ran.
+pub(super) fn putting_back(
+    db: &Database,
+    picked: &str,
+    left: impl FnOnce() -> Result<bool>,
+    put: impl FnOnce() -> Result<()>,
+) -> Result<bool> {
+    let _held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    if picked_now(db).as_deref().unwrap_or_default() != picked || !left()? {
+        return Ok(false);
+    }
+    put().map(|()| true)
+}
+
 /// What `SYNC_FOLDER_SEALED_SETTING` notes, empty for no folder.
 pub(super) fn noted(db: &Database) -> Result<String> {
     Ok(settings::get_setting(db, SYNC_FOLDER_SEALED_SETTING)?.unwrap_or_default())
 }
 
 /// The note of the key whose check is `check`, of the folder id `folder`,
-/// kept for the sync folder as picked at `picked`.
+/// kept for the sync folder as picked at `picked`. The folder id tells a
+/// pick that gives the folder a new one which copy of the account's to
+/// drop, see `account::drop_copy`.
 pub(super) fn note_of(folder: &str, check: &str, picked: &str) -> String {
     format!("{check} {folder} {picked}")
 }
@@ -380,6 +456,11 @@ pub(super) fn note_parts(noted: &str) -> Option<(&str, &str, &str)> {
     let (folder, picked) = rest.split_once(' ')?;
     (is_hex(check, KEY_CHECK_BYTES) && is_hex(folder, FOLDER_ID_BYTES))
         .then_some((check, folder, picked))
+}
+
+/// Whether `folder` is the id of a sync folder as Vaultime writes it.
+pub(super) fn is_folder_id(folder: &str) -> bool {
+    is_hex(folder, FOLDER_ID_BYTES)
 }
 
 /// The note for a pick of `picked` that makes no key: the one before, at
@@ -619,6 +700,9 @@ pub(super) struct KeyFile {
     pub(super) generation: u32,
     pub(super) key_check: String,
     recovery: String,
+    /// Whether the account's server may keep a copy of the key for the
+    /// account's devices, which a change can turn off.
+    pub(super) account: bool,
     /// What a change of the key adds to the key file of the new generation.
     previous: Option<Previous>,
 }
@@ -732,6 +816,7 @@ pub(super) fn first_key() -> Result<(FolderKey, RecoveryKey, KeyFile)> {
             &recovery.derive(RECOVERY_INFO),
             &bound(RECOVERY_INFO, &key.folder, key.generation),
         )?,
+        account: true,
         previous: None,
     };
     Ok((key, recovery, file))
@@ -739,13 +824,15 @@ pub(super) fn first_key() -> Result<(FolderKey, RecoveryKey, KeyFile)> {
 
 /// Makes the next generation of the key after `before`, the newest this PC
 /// holds, with a new recovery key, and writes its key file, see the module.
+/// With `account` the account's server may keep a copy of it.
 #[cfg(test)]
 pub(super) fn change(
     root: &Path,
     before: &FolderKey,
     by: &ChangedBy,
+    account: bool,
 ) -> Result<(FolderKey, RecoveryKey)> {
-    let (key, recovery, file) = next_key(before, by)?;
+    let (key, recovery, file) = next_key(before, by, account)?;
     write_key_file(root, &file)?;
     Ok((key, recovery))
 }
@@ -755,6 +842,7 @@ pub(super) fn change(
 pub(super) fn next_key(
     before: &FolderKey,
     by: &ChangedBy,
+    account: bool,
 ) -> Result<(FolderKey, RecoveryKey, KeyFile)> {
     let generation = before.generation.checked_add(1).ok_or_else(|| {
         VaultimeError::Invalid("The key of the sync folder cannot change again.".into())
@@ -776,6 +864,7 @@ pub(super) fn next_key(
             &recovery.derive(RECOVERY_INFO),
             &bound(RECOVERY_INFO, &key.folder, generation),
         )?,
+        account,
         previous: Some(Previous {
             key: wrap(
                 before.key.as_slice(),
@@ -809,6 +898,7 @@ fn change_mac(file: &KeyFile, before: &FolderKey) -> Option<Hmac<Sha256>> {
         &file.recovery,
         &previous.key,
         &previous.by,
+        file.account,
     ))
     .ok()?;
     let mut mac = mac(&*subkey(before, NEXT_INFO));
@@ -862,6 +952,39 @@ fn previous_key(file: &KeyFile, key: &FolderKey) -> Option<FolderKey> {
         generation: file.generation.checked_sub(1)?,
         key: Zeroizing::new(secret.as_slice().try_into().ok()?),
     })
+}
+
+/// `key` sealed for the cloud account with `wrap_key`, the account's key
+/// for it, bound to its folder and generation.
+pub(super) fn seal_for_account(
+    key: &FolderKey,
+    wrap_key: &[u8; BACKUP_KEY_BYTES],
+) -> Result<String> {
+    wrap(
+        key.key.as_slice(),
+        wrap_key,
+        &bound(ACCOUNT_INFO, &key.folder, key.generation),
+    )
+}
+
+/// The key of `folder` that `copy`, the account's, holds sealed with
+/// `wrap_key`. None when it does not open or is not the key it names.
+pub(super) fn open_from_account(
+    folder: &str,
+    copy: &FolderKeyCopy,
+    wrap_key: &[u8; BACKUP_KEY_BYTES],
+) -> Option<FolderKey> {
+    let secret = unwrap(
+        &copy.sealed_key,
+        wrap_key,
+        &bound(ACCOUNT_INFO, folder, copy.generation),
+    )?;
+    let key = FolderKey {
+        folder: folder.to_owned(),
+        generation: copy.generation,
+        key: Zeroizing::new(secret.as_slice().try_into().ok()?),
+    };
+    (key.check_hex() == copy.key_check).then_some(key)
 }
 
 fn subkey(key: &FolderKey, info: &[u8]) -> Zeroizing<[u8; BACKUP_KEY_BYTES]> {
@@ -1330,17 +1453,52 @@ fn store(db: &Database, keys: &Keys) -> Result<()> {
 /// of which the store takes the newest two, and holds them for the run. No
 /// keys forget them. Fails while the store takes no key, and then the store
 /// keeps what it kept, so a folder never goes on without its key kept.
-/// The key of a pick that is not committed stays beside them for its
-/// removal, see `settled`.
 pub(super) fn keep(db: &Database, keys: Vec<FolderKey>) -> Result<()> {
-    let keys = newest_two(keys);
+    keep_in(db, keys, None)
+}
+
+/// `keep`, with `at` only while the sync folder is still as picked at `at`,
+/// which a copy in the background read at its start, as a pick since may
+/// have made the keys of another folder those of the sync folder. The key
+/// of a pick that is not committed stays beside them for its removal, see
+/// `settled`.
+fn keep_in(db: &Database, keys: Vec<FolderKey>, at: Option<&str>) -> Result<()> {
+    keep_with(db, |_| keys, at)
+}
+
+/// `keep_in` of the keys `change` works out from those the store keeps for
+/// the sync folder now, under the lock it writes them under, so no key kept
+/// in between goes.
+fn keep_with(
+    db: &Database,
+    change: impl FnOnce(&[FolderKey]) -> Vec<FolderKey>,
+    at: Option<&str>,
+) -> Result<()> {
     let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
     // Read under the lock, as a pick sets the folder under it.
     let now = picked_now(db);
+    if at.is_some_and(|at| now.as_deref() != Some(at)) {
+        return Err(VaultimeError::Invalid(
+            "The sync folder changed meanwhile, so Vaultime keeps no key for the folder before."
+                .into(),
+        ));
+    }
     let mut all = to_change(&mut held, db)?;
-    all.folder = keys;
+    all.folder = newest_two(change(&all.folder));
     all.folder_at = now;
     write_in(&mut held, db, all)
+}
+
+/// `keys` with the keys of the folder id `folder` among `stored`, those the
+/// store keeps now, that they lack, so a key kept since `keys` were read, as
+/// by a change of the key meanwhile, stays.
+fn beside_stored(mut keys: Vec<FolderKey>, stored: &[FolderKey], folder: &str) -> Vec<FolderKey> {
+    for stored in stored {
+        if stored.folder == folder && !keys.iter().any(|kept| kept.check() == stored.check()) {
+            keys.push(stored.clone());
+        }
+    }
+    keys
 }
 
 /// Keeps `keys` as those of the folder `picked`, which a pick encrypts,
@@ -1497,10 +1655,6 @@ pub(super) fn settle_pick(db: &Database, reading: Reading, wait: Wait) -> Result
     settle_with(db, false, reading, wait)
 }
 
-/// What a test runs at a seam, see `picking::SWAPPING` and `super::PLAIN_COPYING`.
-#[cfg(test)]
-pub(super) type Taking = Box<dyn FnOnce(&Database)>;
-
 fn settle_with(db: &Database, ended: bool, reading: Reading, wait: Wait) -> Result<()> {
     let lock = || HELD.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
@@ -1597,9 +1751,11 @@ fn settled(
 
 /// Removes what a pick that was never committed wrote in `folder` with
 /// `keys`, and whether all of it went. Its key file went in only once the
-/// pick was committed, which a failed pick undid, so no other PC holds its
-/// key, and what this PC sealed with it, as in a first copy that failed,
-/// opens nowhere once it goes. Its key file goes last, so nothing sealed
+/// pick was committed, which a failed pick undid, and its key stayed off
+/// the account's server, as the player never said they keep its recovery
+/// key, see `account::share`, so no other PC holds its key, and what this
+/// PC sealed with it, as in a first copy that failed, opens nowhere once it
+/// goes. Its key file goes last, so nothing sealed
 /// stays without it. A copy into that folder that began while the pick was
 /// committed may be writing there, which goes first, and one that holds it
 /// past `publishing_within`, or at all where a settle may not `wait`,
@@ -1681,12 +1837,34 @@ fn belongs(root: &Path, keys: &[FolderKey]) -> Result<bool> {
     Ok(files.is_empty() && keys.iter().any(|key| root.join(key.tag(&device)).is_dir()))
 }
 
-/// Keeps `key`, which a code or a recovery key brought, with the keys of
-/// its folder this PC held, so what those sealed still opens.
-pub(super) fn take(db: &Database, key: FolderKey) -> Result<()> {
+/// What a test runs at a seam, see `picking::SWAPPING` and `super::PLAIN_COPYING`.
+#[cfg(test)]
+pub(super) type Taking = Box<dyn FnOnce(&Database)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Runs on this thread once `take_at` read the keys it holds and before
+    /// it keeps the one it takes, for tests of a key kept meanwhile.
+    static TAKING: std::cell::RefCell<Option<Taking>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Keeps `key`, which a code, a recovery key or the account brought, with
+/// the keys of its folder this PC held, read the way `reading` allows, so
+/// what those sealed still opens. The way in read the sync folder once, as
+/// picked at `picked` with its folder `root`, and the key is kept only
+/// while that is still the sync folder, see `keep_in`, as one from the
+/// account may come in a copy in the background, see `account::open`.
+pub(super) fn take_at(
+    db: &Database,
+    key: FolderKey,
+    picked: &Path,
+    root: &Path,
+    reading: Reading,
+) -> Result<()> {
+    let picked = picked.to_string_lossy();
     let mut keys = vec![key];
     let mut foreign = Vec::new();
-    if let Held::Keys(held) = held(db, Reading::Player)? {
+    if let Held::Keys(held) = held_in(db, reading, Some(&picked))? {
         let (folder, check) = (keys[0].folder.clone(), keys[0].check());
         for held in held {
             if held.folder != folder {
@@ -1696,14 +1874,19 @@ pub(super) fn take(db: &Database, key: FolderKey) -> Result<()> {
             }
         }
     }
-    keep(db, keys)?;
+    let folder = keys[0].folder.clone();
+    #[cfg(test)]
+    if let Some(meanwhile) = TAKING.with(std::cell::RefCell::take) {
+        meanwhile(db);
+    }
+    keep_with(
+        db,
+        |stored| beside_stored(keys, stored, &folder),
+        Some(&picked),
+    )?;
     // What this PC sealed with a key of another folder id, as after two PCs
     // encrypted the folder at once, opens for no PC that shares this one.
-    if let (false, Some(root), Ok(device)) = (
-        foreign.is_empty(),
-        super::root(db),
-        crate::integrity::ledger::this_device(),
-    ) {
+    if let (false, Ok(device)) = (foreign.is_empty(), crate::integrity::ledger::this_device()) {
         for key in foreign {
             super::remove(&root.join(key.tag(&device)));
         }
@@ -1956,6 +2139,46 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn take_keeps_key_kept_since() {
+        let pc = Pc::new("laptop");
+        let (root, ring) = super::super::sealed::tests::encrypted(&pc);
+        let picked = super::super::picked(&pc.db).unwrap();
+        let folder = ring.newest().folder().to_owned();
+        let key = |generation, byte| {
+            FolderKey::from_parts(
+                &folder,
+                generation,
+                Zeroizing::new([byte; BACKUP_KEY_BYTES]),
+            )
+        };
+        let (taken, newer) = (key(1, 1), key(3, 3));
+        // A change keeps a newer key after the way in read the keys it holds
+        // and before it keeps the one it takes.
+        let kept = newer.clone();
+        TAKING.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |db| keep(db, vec![kept]).unwrap()));
+        });
+        take_at(&pc.db, taken, &picked, &root, Reading::Player).unwrap();
+        let Held::Keys(held) = held(&pc.db, Reading::Player).unwrap() else {
+            panic!("no keys");
+        };
+        assert_eq!(held[0].check(), newer.check());
+    }
+
+    #[test]
+    fn put_back_needs_its_folder() {
+        let pc = Pc::new("laptop");
+        let picked = pc.context.app_dir.join("Dropbox");
+        super::super::tests::sync_folder(&pc, &picked);
+        // A step at another folder puts nothing back, also where what it set
+        // is still there.
+        let elsewhere = putting_back(&pc.db, "elsewhere", || Ok(true), || panic!("put back"));
+        assert!(!elsewhere.unwrap());
+        let here = putting_back(&pc.db, &picked.to_string_lossy(), || Ok(true), || Ok(()));
+        assert!(here.unwrap());
+    }
+
+    #[test]
     fn broken_store_leaves_plain() {
         let pc = Pc::new("laptop");
         let root = pc.context.app_dir.join("Vaultime");
@@ -2095,6 +2318,7 @@ pub(super) mod tests {
             generation: 2,
             key_check: "0".repeat(32),
             recovery: "aa".into(),
+            account: true,
             previous: Some(Previous {
                 key: "bb".into(),
                 by: "cc".into(),
@@ -2103,7 +2327,7 @@ pub(super) mod tests {
         };
         assert_eq!(
             crate::hex::encode(&change_mac(&file, &key).unwrap().finalize().into_bytes()),
-            "6b4cfbe57b6dc53654ee8e9923e01d84c8d5d16893fe6e9a055b46a8ba0cc78a"
+            "9d1e73840eea100920ab41066fcd79dbd35794ec970da2e7593e887472ab564e"
         );
     }
 
@@ -2116,7 +2340,7 @@ pub(super) mod tests {
             device: "laptop".into(),
             name: Some("Kim's Laptop".into()),
         };
-        let (second, recovery) = change(&root, &first, &by).unwrap();
+        let (second, recovery) = change(&root, &first, &by, true).unwrap();
         assert_eq!((second.folder(), second.generation()), (first.folder(), 2));
         let files = key_files(&root).files;
         let [newest, _] = files.as_slice() else {

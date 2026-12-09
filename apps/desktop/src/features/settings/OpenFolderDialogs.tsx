@@ -21,6 +21,8 @@ import { SYNC_JOIN_CODE_MINUTES, SYNC_JOIN_POLL_MS } from "@/lib/constants";
 import { ANY_DEVICE } from "@/lib/platform";
 import {
   changeSyncFolderKey,
+  cloudAccount,
+  cloudDevices,
   deleteSyncFolderPlainBackups,
   letInSyncFolderPc,
   lookAtSyncFolderCode,
@@ -139,12 +141,30 @@ function ChangeKey({ steps, onChanged }: { steps: StartStep; onChanged: (recover
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const track = useOwnSteps(steps);
+  // Signed in, the account's other devices take the new key by themselves.
+  const [account, setAccount] = useState<{ username: string; others: string[] } | null>(null);
+  const [share, setShare] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    cloudAccount()
+      .then(async (signedIn) => {
+        if (!signedIn) return;
+        const devices = await cloudDevices().catch(() => []);
+        const others = devices.filter((device) => !device.this_device).map((device) => device.device_name);
+        if (!cancelled) setAccount({ username: signedIn.username, others });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   async function change() {
     setBusy(true);
     setProblem(null);
     try {
-      onChanged(await track(() => changeSyncFolderKey()));
+      onChanged(await track(() => changeSyncFolderKey(share)));
     } catch (error) {
       setProblem(describeError(error));
       setBusy(false);
@@ -161,6 +181,21 @@ function ChangeKey({ steps, onChanged }: { steps: StartStep; onChanged: (recover
           with a code from this one.
         </DialogDescription>
       </DialogHeader>
+      {account && (
+        <label className="flex cursor-pointer items-start gap-2.5 text-sm text-soft pointer-coarse:min-h-12">
+          <input
+            type="checkbox"
+            checked={share}
+            onChange={(event) => setShare(event.target.checked)}
+            className="mt-0.5 accent-accent"
+          />
+          <span>
+            {ANY_DEVICE}s signed in to {account.username} take the new key by themselves
+            {account.others.length > 0 && `: ${account.others.join(", ")}`}. Remove one you no longer use under Cloud
+            first.
+          </span>
+        </label>
+      )}
       {problem && <Notice tone="warning">{problem}</Notice>}
       <SlowStep running={busy} />
       <DialogFooter>

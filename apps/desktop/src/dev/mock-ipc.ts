@@ -348,7 +348,7 @@ mockIPC((cmd, payload) => {
       recoveryKept = !args.path;
       return { folder: syncFolder, recovery_key: args.path ? MOCK_NEW_RECOVERY_KEY : null, no_keyring: false };
     case "sync_folder_step_runs":
-      return false;
+      return null;
     case "sync_folder_key_state":
       return syncFolder
         ? {
@@ -363,6 +363,7 @@ mockIPC((cmd, payload) => {
             key_file_missing: false,
             unread: 0,
             recovery_key: recoveryKept ? "kept" : "unconfirmed",
+            account_refused: null,
           }
         : null;
     case "change_sync_folder_key":
@@ -371,6 +372,8 @@ mockIPC((cmd, payload) => {
     case "confirm_sync_folder_recovery_key":
       recoveryKept = true;
       return null;
+    case "open_sync_folder_with_account":
+      return false;
     case "encrypt_sync_folder":
       folderKey = "open";
       recoveryKept = false;

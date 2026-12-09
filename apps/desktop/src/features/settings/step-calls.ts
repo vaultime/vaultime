@@ -23,22 +23,31 @@ export type StartStep = <T>(call: () => Promise<T>, timed?: boolean) => StepCall
  * dialogs wait for, so the section locks its buttons while one is in flight
  * (`running`) and times a slow step only while one that waits for the
  * folder is (`timed`), never while a folder picker, a keyring prompt or the
- * account's server waits. One its part let go of unanswered, as a dialog
+ * account's server waits, for which the section asks the core while one is
+ * in flight (`untimed`). One its part let go of unanswered, as a dialog
  * that closed, counts on as a step the core runs, which `onLeft` hands to
- * the section's look at the core.
+ * the section's look at the core with whether it was timed.
  */
-export function useStepCalls(onLeft: () => void): { running: boolean; timed: boolean; start: StartStep } {
+export function useStepCalls(onLeft: (timed: boolean) => void): {
+  running: boolean;
+  timed: boolean;
+  untimed: boolean;
+  start: StartStep;
+} {
   // Each call in flight, and whether it is timed.
   const inFlight = useRef(new Map<number, boolean>());
   const next = useRef(0);
   const [running, setRunning] = useState(false);
   const [timed, setTimed] = useState(false);
+  const [untimed, setUntimed] = useState(false);
   const start = useCallback<StartStep>(
     (call, timedCall = true) => {
       const id = next.current++;
       const counted = () => {
-        setRunning(inFlight.current.size > 0);
-        setTimed([...inFlight.current.values()].some(Boolean));
+        const kinds = [...inFlight.current.values()];
+        setRunning(kinds.length > 0);
+        setTimed(kinds.some(Boolean));
+        setUntimed(kinds.some((kind) => !kind));
       };
       const settle = () => {
         const waited = inFlight.current.delete(id);
@@ -51,13 +60,13 @@ export function useStepCalls(onLeft: () => void): { running: boolean; timed: boo
       return {
         done,
         leave: () => {
-          if (settle()) onLeft();
+          if (settle()) onLeft(timedCall);
         },
       };
     },
     [onLeft],
   );
-  return { running, timed, start };
+  return { running, timed, untimed, start };
 }
 
 /**

@@ -455,19 +455,28 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   sets the folder under the lock of the keys (`holding_keys`), and every
   decision of a copy or a settle about the folder picked now, plain for a
   copy, a keep and a settle's write and removal, reads it under that lock,
-  so none acts on a folder a pick replaced.
+  so none acts on a folder a pick replaced. A pick that failed puts back
+  what it found only while its note is still so (`putting_back`), as a
+  copy, its own or one in the background, may have taken the folder's key
+  from the account and noted it meanwhile.
 - The player's steps on the sync folder run one at a time: each holds one
   lock of the database to its end, its own copy and undo included
   (`one_step`), and one that starts meanwhile is refused at once with a
   message, never queued. Keeping a recovery key is no step, as it only takes
   a check out of the mark. The section counts the core steps it and its
-  dialogs wait for (`useStepCalls`) and asks the core for the rest
-  (`step_runs`): it locks its buttons while one is in flight and times a
-  slow step only while one waits for the folder, never while a folder picker
-  or a keyring prompt waits for the player, and a call it lets go of
-  unanswered, as when a dialog closed, counts as running until the core says
-  it ended. So it shows a step started before it was shown again. A code to
-  add a PC is offered by the click that opens its dialog, and one that
+  dialogs wait for (`useStepCalls`) and asks the core for the rest and what
+  each waits for (`step_runs`), which counts the way in by the account from
+  its start (`asking_account`), as it asks the account's server before it
+  takes the lock and refuses no step meanwhile. The section locks its
+  buttons while a step is in flight, Merge, Restore and Delete only for one
+  that is no try with the account, says while a try asks the account, and
+  times a slow step only while one waits for the folder, never while a
+  folder picker, a keyring prompt or the account's server waits. A call it
+  lets go of unanswered, as when a dialog closed, counts as running until
+  the core says it ended. So it shows a step started before it was shown
+  again, its quiet try with the account waits for one that runs, and a try
+  that took nothing or was refused reads the key and the steps again. A code
+  to add a PC is offered by the click that opens its dialog, and one that
   answers after the dialog closed ends then. Every step but Stop and letting
   go of a pick first looks whether its folder answers (`answers`), within
   its wait, so a drive or share that dropped ends it with a message, and the
@@ -517,11 +526,14 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   have put a backup in meanwhile. A pick takes it from before it keeps
   a new key until that key's file is in, Encrypt and a change of the key
   only around what a copy must not see half done, and Stop only to remove
-  what a pick left. Each step of the player runs `within_wait`: its waits
-  for copies, and for folders a pick left, which it looks at on a helper
-  thread for at most `SYNC_FOLDER_PROBE_SECS` (`answered`), end together at
-  most `SYNC_FOLDER_WAIT_SECS` after it began, its own first copy included,
-  and only its first settle waits at all (`key::Wait`). The folder a step
+  what a pick left. A way in reads the folder once and keeps a key only for
+  that one (`take_at`), as one from the account may come in a copy that
+  read the folder before a pick, and a code asked again checks its key file
+  again. Each step of the player runs `within_wait`: its waits for copies, and for folders a pick left,
+  which it looks at on a helper thread for at most
+  `SYNC_FOLDER_PROBE_SECS` (`answered`), end together at most
+  `SYNC_FOLDER_WAIT_SECS` after it began, its own first copy included, and
+  only its first settle waits at all (`key::Wait`). The folder a step
   works in is read as any folder. Past that a removal waits for a later
   settle, and the others fail and name the folder. A step's first copy
   that fails says why in the section, also where it failed before it
@@ -552,6 +564,32 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   the code showed with, and a key that changed since ends the code with what
   changed, also where this PC lost the key or a newer Vaultime encrypted the
   folder. Letting in a code past its request leaves it as it is.
+- A PC signed in to a cloud account keeps the newest key on its server,
+  sealed with a key from the account key (`account.rs`), and one of the
+  account that lacks it takes it from there. Settings tries that without
+  asking too, and a store that would ask waits for the player's Unlock. A
+  key whose recovery key nobody said they keep stays off the server, as the
+  step that made it can still go back. Only a copy of this key or of a newer
+  generation counts as kept there. A copy the server turns down, as it keeps
+  another key of that generation from a change on another PC at the same
+  time, or the keys of as many folders as an account may, the section names,
+  and the next copy asks again. The server's copy is the one authority
+  between two keys of a generation that a PC holds both of, as only a way in
+  brings: a step's copy (`take`) replaces it, in one change that names the
+  key it replaces (`replaces`), and a copy in the background takes the
+  server's key first instead (`take_at`), unless a step runs, so every PC
+  follows that copy and none turns it back. A PC that holds two keys of one
+  generation asks the server at every copy, so it follows a later change
+  there too. The copy goes once the copy into the folder let go of its lock,
+  a step's on a thread of its own, the way in by the account fetches the
+  server's copy before it takes the lock of the steps, a copy in the
+  background before it takes the lock of its folder (`account_copies`), and
+  a step's own copy into the folder asks the server nothing, so no lock
+  waits for the server. A pick that gives the folder a new folder id in
+  place of the one its note names drops the account's copy of that one, on a
+  thread of its own once the pick answered, and the server removes it only
+  while it is of the key the removal names, so the limit counts only folders
+  in use.
 
 ## UX
 

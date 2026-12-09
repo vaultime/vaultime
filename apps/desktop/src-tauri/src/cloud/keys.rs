@@ -34,6 +34,7 @@ const SIGNING_INFO: &[u8] = b"vaultime account signing v1";
 const BACKUP_INFO: &[u8] = b"vaultime backup encryption v1";
 const ARTWORK_INFO: &[u8] = b"vaultime artwork id v1";
 const NAMES_INFO: &[u8] = b"vaultime sealed names v1";
+const FOLDER_WRAP_INFO: &[u8] = b"vaultime sync folder wrap v1";
 const RECOVERY_CHECK_LABEL: &[u8] = b"vaultime recovery check v1";
 /// The check characters of a sync folder's recovery key, which a new
 /// recovery key keeps apart from those of an account's, see
@@ -358,6 +359,11 @@ impl AccountKey {
     /// Seals device names.
     pub fn names_key(&self) -> [u8; ACCOUNT_KEY_BYTES] {
         expand(&self.key, NAMES_INFO)
+    }
+
+    /// Seals the key of the player's sync folder for the account's devices.
+    pub fn folder_wrap_key(&self) -> [u8; ACCOUNT_KEY_BYTES] {
+        expand(&self.key, FOLDER_WRAP_INFO)
     }
 
     /// The backup key of 0.7, for the backups made before the switch.

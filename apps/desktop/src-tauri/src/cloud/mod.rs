@@ -13,6 +13,7 @@ pub mod client;
 pub mod devices;
 #[cfg(test)]
 pub(crate) mod fake;
+pub mod folder_keys;
 pub mod home;
 pub mod keys;
 pub mod link;

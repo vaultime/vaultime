@@ -100,7 +100,9 @@ pub fn keep(stored: &Stored, key: &AccountKey) -> Result<()> {
         secure_storage::clear_account_key(&before.account_id)?;
     }
     secure_storage::store_account_key(&stored.account_id, &key.stored())?;
-    secure_storage::store_account_session(&to_json(stored)?)
+    secure_storage::store_account_session(&to_json(stored)?)?;
+    crate::backup::folder::forget_shared();
+    Ok(())
 }
 
 /// The sign-in as kept, None while signed out.
@@ -141,6 +143,7 @@ fn forget_kept() -> Result<Option<Stored>> {
     if let Some(kept) = &kept {
         secure_storage::clear_account_key(&kept.account_id)?;
     }
+    crate::backup::folder::forget_shared();
     Ok(kept)
 }
 

@@ -541,9 +541,7 @@ pub fn look_for_answer(db: &Database, copy: impl FnOnce() -> Result<()>) -> Resu
 /// `look_for_answer` as the only step, see `super::one_step`.
 fn look_for_answer_now(db: &Database, copy: impl FnOnce() -> Result<()>) -> Result<JoinStep> {
     super::picked_answers(db)?;
-    let picked =
-        super::picked(db).ok_or_else(|| VaultimeError::Invalid("No sync folder is set.".into()))?;
-    let root = super::root_in(&picked);
+    let (picked, root) = picked_and_root(db)?;
     let mut joining = lock(&JOINING);
     let Some(waiting) = joining.get_mut(&place(db)) else {
         return Ok(JoinStep::Ended("No code was typed.".into()));
@@ -617,9 +615,9 @@ fn look_for_answer_now(db: &Database, copy: impl FnOnce() -> Result<()>) -> Resu
         .map(|(key, _)| key.clone())
         .ok_or_else(|| VaultimeError::Invalid("No answer opened.".into()))?;
     drop(joining);
-    // Kept before the requests go, so the other PC never hears of a key
-    // this one did not keep, and a store that refuses it may be asked again.
-    key::take(db, key)?;
+    if let Some(ended) = keep_answered(db, key, &picked, &root)? {
+        return Ok(ended);
+    }
     if let Some(mut waiting) = lock(&JOINING).remove(&place(db)) {
         remove_all(&dir, &waiting.taken.id);
         if let Some((_, transport)) = waiting.opened.as_mut() {
@@ -641,6 +639,46 @@ fn look_for_answer_now(db: &Database, copy: impl FnOnce() -> Result<()>) -> Resu
     }
     super::first_copy(&picked, copy);
     Ok(JoinStep::Done)
+}
+
+/// The sync folder as picked and the folder backups go in, read once, so a
+/// key is kept for that folder only, see `key::take_at`.
+fn picked_and_root(db: &Database) -> Result<(PathBuf, PathBuf)> {
+    let picked =
+        super::picked(db).ok_or_else(|| VaultimeError::Invalid("No sync folder is set.".into()))?;
+    let root = super::root_in(&picked);
+    Ok((picked, root))
+}
+
+/// Keeps `key`, which the answer brought, for the sync folder as picked at
+/// `picked` with its folder `root`, see `key::take_at`, before the requests
+/// go, so the other PC never hears of a key this one did not keep, and a
+/// store that refuses it may be asked again. Asked again, the folder may
+/// have changed, so the key counts only while a key file there names it,
+/// else the code ends and says why.
+fn keep_answered(
+    db: &Database,
+    key: FolderKey,
+    picked: &Path,
+    root: &Path,
+) -> Result<Option<JoinStep>> {
+    let named = key::key_files(root)
+        .files
+        .iter()
+        .any(|file| file.folder == key.folder() && file.key_check == key.check_hex());
+    if !named {
+        cancel_code(db);
+        return Ok(Some(JoinStep::Ended(
+            concat!(
+                "The sync folder changed meanwhile. Show a new code on the other ",
+                any_device!(),
+                " and try again."
+            )
+            .into(),
+        )));
+    }
+    key::take_at(db, key, picked, root, Reading::Player)?;
+    Ok(None)
 }
 
 /// Stops waiting for an answer, and takes back the requests from the
@@ -844,7 +882,7 @@ mod tests {
         laptop.act();
         assert_eq!(step(&laptop.db), JoinStep::Asking);
         // The key changed while the player looked at the request.
-        super::super::picking::change_key(&laptop.db, || Ok(())).unwrap();
+        super::super::picking::change_key(&laptop.db, false, || Ok(())).unwrap();
         let ended = let_in(&laptop.db).unwrap().step;
         assert!(matches!(ended, JoinStep::Ended(why) if why.contains("changed since")));
         desktop.act();
@@ -866,13 +904,13 @@ mod tests {
         };
         // Both changed the key at once.
         laptop.act();
-        let laptops = super::super::picking::change_key(&laptop.db, || Ok(())).unwrap();
+        let laptops = super::super::picking::change_key(&laptop.db, false, || Ok(())).unwrap();
         super::super::picking::confirm_recovery_key(&laptop.db, &laptops.check).unwrap();
         let name = newest(&laptop).file_name();
         let aside = laptop.context.app_dir.join("aside.json");
         fs::rename(keys.join(&name), &aside).unwrap();
         desktop.act();
-        let desktops = super::super::picking::change_key(&desktop.db, || Ok(())).unwrap();
+        let desktops = super::super::picking::change_key(&desktop.db, false, || Ok(())).unwrap();
         fs::rename(&aside, keys.join(&name)).unwrap();
         // The laptop shows a code, a tablet takes it, and the laptop took the
         // desktop's key with its recovery key before it lets the tablet in.
@@ -932,6 +970,21 @@ mod tests {
         );
         laptop.act();
         assert_eq!(step(&laptop.db), JoinStep::Done);
+    }
+
+    #[test]
+    fn retry_checks_folder_again() {
+        let (_laptop, desktop, _) = answered();
+        desktop.act();
+        crate::secure_storage::fail_next(1, false);
+        assert!(look_for_answer(&desktop.db, || Ok(())).is_err());
+        // Another folder is picked before the store is asked again.
+        sync_folder(&desktop, &desktop.context.app_dir.join("Nas"));
+        assert!(matches!(
+            look_for_answer(&desktop.db, || Ok(())).unwrap(),
+            JoinStep::Ended(why) if why.contains("changed meanwhile")
+        ));
+        assert!(!holds_key(&desktop));
     }
 
     #[test]

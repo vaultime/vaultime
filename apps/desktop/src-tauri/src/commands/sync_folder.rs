@@ -74,10 +74,10 @@ pub fn sync_folder_key_state(
     folder::key_state(&db)
 }
 
-/// Whether a step of the player on the sync folder still runs, as one
-/// started before the section was shown again.
+/// What a step of the player on the sync folder that still runs waits for,
+/// as one started before the section was shown again, none while none runs.
 #[tauri::command]
-pub fn sync_folder_step_runs(db: State<'_, Arc<Database>>) -> bool {
+pub fn sync_folder_step_runs(db: State<'_, Arc<Database>>) -> Option<folder::FolderStep> {
     folder::step_runs(&db)
 }
 
@@ -138,7 +138,8 @@ pub fn delete_sync_folder_plain_backups(
 }
 
 /// Changes the key of the sync folder and returns the new recovery key to
-/// show once. A backup of this PC goes in with the new key right away and
+/// show once. With `account` the cloud account's other devices take it by
+/// themselves. A backup of this PC goes in with the new key right away and
 /// takes the ones with the old key away, and one that does not get there
 /// says why in the section.
 #[tauri::command(async)]
@@ -146,8 +147,26 @@ pub fn change_sync_folder_key(
     db: State<'_, Arc<Database>>,
     asset_manager: State<'_, AssetManager>,
     app_context: State<'_, AppContext>,
+    account: bool,
 ) -> Result<NewRecoveryKey, VaultimeError> {
-    folder::change_key(&db, || {
+    folder::change_key(&db, account, || {
+        auto::back_up_to_sync_folder(&db, &asset_manager, &app_context).map(|_| ())
+    })
+}
+
+/// Takes the sync folder's key from the cloud account this PC is signed in
+/// to, and once it came, copies a backup of this PC in right away, one that
+/// does not get there saying why in the section. Whether it opened the
+/// folder. Unless the player `asked`, the credential store never asks, and
+/// a store that would ask fails as locked.
+#[tauri::command(async)]
+pub fn open_sync_folder_with_account(
+    db: State<'_, Arc<Database>>,
+    asset_manager: State<'_, AssetManager>,
+    app_context: State<'_, AppContext>,
+    asked: bool,
+) -> Result<bool, VaultimeError> {
+    folder::open_with_account(&db, asked, || {
         auto::back_up_to_sync_folder(&db, &asset_manager, &app_context).map(|_| ())
     })
 }
