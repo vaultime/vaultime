@@ -106,6 +106,30 @@ export function topGameNote(
   return `The games in color took ${tookPercent(shown, 1)} % of your active time.`;
 }
 
+/** A part of the bar of games on a card without titles: a game's, or with `gameId` null the other games'. */
+export interface BarPart {
+  gameId: string | null;
+  left: number;
+  width: number;
+}
+
+/**
+ * The parts of a bar `width` wide: one for each of `games` by its share,
+ * then one for the rest, the games the bar names not, hidden, left off or
+ * past its count, so the bar shows the whole split.
+ */
+export function barParts(games: Pick<ShareGame, "gameId" | "share">[], width: number): BarPart[] {
+  const parts: BarPart[] = [];
+  let left = 0;
+  for (const game of games) {
+    parts.push({ gameId: game.gameId, left, width: width * game.share });
+    left += width * game.share;
+  }
+  // Less than half a pixel left draws nothing.
+  if (width - left > 0.5) parts.push({ gameId: null, left, width: width - left });
+  return parts;
+}
+
 /** A game the card may name, for the player to leave off or put back. */
 export interface ShareChoice {
   gameId: string;

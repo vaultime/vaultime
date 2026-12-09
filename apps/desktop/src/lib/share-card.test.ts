@@ -11,6 +11,7 @@ import type { Session } from "@/lib/types";
 import { markColors, tintForTitle } from "@/lib/game-tint";
 import { parseOklchList } from "@/lib/color";
 import {
+  barParts,
   buildShareCard,
   calendarGrid,
   gamesFor,
@@ -129,6 +130,16 @@ describe("buildShareCard", () => {
     // The note says the part its half of the bar shows.
     expect(card.topShare).toBe(0.5);
     expect(topGameNote(card, card.games)).toBe("The game you played most took 50 % of your active time.");
+  });
+
+  it("draws other games as one", () => {
+    expect(barParts([{ gameId: "a", share: 0.5 }, { gameId: "b", share: 0.25 }], 200)).toEqual([
+      { gameId: "a", left: 0, width: 100 },
+      { gameId: "b", left: 100, width: 50 },
+      { gameId: null, left: 150, width: 50 },
+    ]);
+    // Games that take all of it leave no part for others.
+    expect(barParts([{ gameId: "a", share: 0.5 }, { gameId: "b", share: 0.5 }], 200)).toHaveLength(2);
   });
 
   it("no note without active play", () => {

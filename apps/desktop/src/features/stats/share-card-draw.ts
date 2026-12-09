@@ -18,6 +18,7 @@ import {
 } from "@/lib/constants";
 import type { Phrase } from "@/lib/sentences";
 import {
+  barParts,
   calendarGrid,
   gamesFor,
   stackBlocks,
@@ -720,14 +721,16 @@ class Painter {
         ctx.fillStyle = colors.soft;
         ctx.fillText(card.gamesCount === 1 ? "game played" : "games played", x + countWidth + scale.prose * 0.45, baseline);
         const barTop = baseline + scale.gap;
-        let left = x;
-        ctx.fillStyle = colors.idle;
-        roundedRect(ctx, x, barTop, width, barHeight, barHeight / 2);
-        ctx.fill();
-        for (const game of games) {
-          const segment = width * game.share;
-          this.markBar(game, left, barTop, Math.max(0, segment - 3), barHeight);
-          left += segment;
+        for (const part of barParts(games, width)) {
+          const game = games.find((each) => each.gameId === part.gameId);
+          if (game) {
+            this.markBar(game, x + part.left, barTop, Math.max(0, part.width - 3), barHeight);
+            continue;
+          }
+          // The other games in one neutral part, never the color of idle time.
+          ctx.fillStyle = colors.hairline;
+          roundedRect(ctx, x + part.left, barTop, part.width, barHeight, barHeight / 2);
+          ctx.fill();
         }
         this.font(GEIST, scale.small, 400);
         ctx.fillStyle = colors.faint;
