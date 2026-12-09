@@ -933,7 +933,7 @@ pub fn claim(me: &OwnLedger, known: Known<'_>, trust: Trust<'_>) -> Result<Claim
             // Only a certificate this device's own checks refuse as no
             // authority vouches for it, as a server's own, needs keeping.
             if let Some(seen) = server.seen().filter(|seen| seen.own) {
-                certificate_before = keep_certificate(&joining.code.server, &seen.fingerprint)?;
+                certificate_before = keep_certificate(server.address(), &seen.fingerprint)?;
             }
             // The keys of a computer that only says it is one known here
             // count once the player confirms them, as for a backup that
@@ -948,7 +948,7 @@ pub fn claim(me: &OwnLedger, known: Known<'_>, trust: Trust<'_>) -> Result<Claim
         });
     if let Err(error) = joined {
         if let Some(replaced) = certificate_before {
-            put_back_certificate(&joining.code.server, replaced);
+            put_back_certificate(server.address(), replaced);
         }
         session::end_through(&server, &handed_out.0, handed_out.1);
         return Err(error);
@@ -1582,12 +1582,13 @@ mod tests {
         ends: (bool, bool),
         answer: impl FnOnce(&Agreement, Grant, Value) -> String,
     ) -> (String, Result<ClaimStatus>, Trusted) {
-        claimed_after(|_| {}, certificate, known, ends, answer)
+        claimed_after(str::to_owned, certificate, known, ends, answer)
     }
 
-    /// The same, once `before` ran with the server's address.
+    /// The same, with the code naming the server `code_server` gives for the
+    /// fake's address, which may also set this device up first.
     fn claimed_after(
-        before: impl FnOnce(&str),
+        code_server: impl FnOnce(&str) -> String,
         certificate: TestCertificate,
         known: Known<'_>,
         (refuses, trust_fails): (bool, bool),
@@ -1599,7 +1600,7 @@ mod tests {
         let key = AccountKey::new().unwrap();
         let pin = certificate.fingerprint.clone();
         let (address, served) = serve_tls_for(certificate, |address| {
-            let link = opened_link(address, &key, &pin);
+            let link = opened_link(&code_server(address), &key, &pin);
             let (started, request) = joined_by(&link, &phone);
             let (_, agreement, _) = read_request(&link, Some(&request), &pc, &nobody)
                 .unwrap()
@@ -1624,7 +1625,6 @@ mod tests {
             }
             answers
         });
-        before(&address);
         let mut trusted = Vec::new();
         let claimed = claim(&phone, known, &mut |device, keys| {
             if trust_fails {
@@ -1842,6 +1842,26 @@ mod tests {
     }
 
     #[test]
+    fn slashed_code_keeps_certificate() {
+        let _turn = turn();
+        let certificate = TestCertificate::own();
+        let pin = certificate.fingerprint.clone();
+        // The PC's code names its server with a slash at the end.
+        let (address, claimed, _) = claimed_after(
+            |address| format!("{address}/"),
+            certificate,
+            &nobody,
+            (false, false),
+            |agreement, grant, session| claim_answer(agreement, &grant, &session),
+        );
+        assert_eq!(claimed.unwrap(), ClaimStatus::Joined);
+        assert_eq!(
+            secure_storage::load_server_certificate(&address).unwrap(),
+            Some(pin)
+        );
+    }
+
+    #[test]
     fn put_back_spares_newer_certificate() {
         let address = "https://vaultime.example.com:8443";
         let replaced = keep_certificate(address, "joined").unwrap().unwrap();
@@ -1860,7 +1880,10 @@ mod tests {
     fn failed_join_keeps_old_certificate() {
         let _turn = turn();
         let (address, claimed, _) = claimed_after(
-            |address| secure_storage::store_server_certificate(address, "earlier").unwrap(),
+            |address| {
+                secure_storage::store_server_certificate(address, "earlier").unwrap();
+                address.to_owned()
+            },
             TestCertificate::own(),
             &nobody,
             (false, true),
