@@ -261,6 +261,14 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     only: "desktop",
   },
   {
+    name: "open the sync folder with its recovery key",
+    path: "/settings?sync=1&folderkey=locked",
+    text: "Sync folder",
+    sources: ["features/settings/OpenFolderDialogs.tsx"],
+    open: click(/^Use the recovery key$/),
+    only: "desktop",
+  },
+  {
     name: "pair by a typed code",
     path: "/settings",
     text: "Devices at home",

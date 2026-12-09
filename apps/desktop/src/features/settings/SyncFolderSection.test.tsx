@@ -23,6 +23,7 @@ vi.mock("@/lib/tauri", () => ({
   syncFolderKeyState: vi.fn(async () => null),
   syncFolderStepRuns: vi.fn(async () => false),
   unlockSyncFolderKey: vi.fn(async () => {}),
+  openSyncFolderWithRecoveryKey: vi.fn(),
   confirmSyncFolderRecoveryKey: vi.fn(async () => {}),
   letGoOfSyncFolderPick: vi.fn(async () => {}),
   syncFolderSaveRecoveryKey: vi.fn(),
@@ -375,6 +376,26 @@ describe("the sync folder in Settings", () => {
     expect(await screen.findByText(FOLDER)).toBeTruthy();
     expect(screen.getByRole("button", { name: /Stop/ })).toBeTruthy();
     expect(onError).toHaveBeenCalledWith("The credential store did not answer.");
+  });
+
+  it("opens with the recovery key", async () => {
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
+    vi.mocked(api.syncFolderKeyState).mockResolvedValueOnce({ ...OPEN, encryption: "locked" }).mockResolvedValue(OPEN);
+    vi.mocked(api.openSyncFolderWithRecoveryKey)
+      .mockRejectedValueOnce("That is the recovery key of your cloud account. Type the recovery key of the sync folder.")
+      .mockResolvedValue();
+    renderSection();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Use the recovery key" }));
+    const field = screen.getByLabelText("Recovery key of the sync folder");
+    fireEvent.change(field, { target: { value: RECOVERY_KEY } });
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(await screen.findByText(/recovery key of your cloud account/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(await screen.findByText("The folder is open.")).toBeTruthy();
+    expect(api.openSyncFolderWithRecoveryKey).toHaveBeenLastCalledWith(RECOVERY_KEY);
+    expect(screen.getByText("Encrypted. Your PCs share the key.")).toBeTruthy();
   });
 
   it("says why a folder that is away cannot be read instead of finding no backups", async () => {

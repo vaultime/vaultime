@@ -13,6 +13,7 @@ use serde::Serialize;
 use super::key::{self, Access, Reading};
 use super::{backups_in, root, root_in, sealed};
 use crate::assets::is_plain_name;
+use crate::cloud::keys::RecoveryKey;
 use crate::constants::{
     SYNC_FOLDER_SEALED_SETTING, SYNC_FOLDER_SETTING, SYNC_RECOVERY_UNCONFIRMED_SETTING,
 };
@@ -412,6 +413,56 @@ fn swapping(db: &Database) {
     let _ = db;
 }
 
+/// Opens the sync folder, which another PC encrypted, with its recovery key
+/// as the player typed it, and keeps the key it opens on this PC. The
+/// recovery key of a cloud account, or one of an earlier key, says so. A
+/// mark of that key's recovery key goes, as the player just typed it. Then
+/// `copy` puts a backup of this PC there, whose problem the section says,
+/// see `super::first_copy`, as when it waits for another copy, as the key
+/// is kept either way.
+pub fn open_with_recovery(
+    db: &Database,
+    typed: &str,
+    copy: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    super::one_step(db, || open_with_recovery_now(db, typed, copy))
+}
+
+/// `open_with_recovery` as the only step, see `super::one_step`.
+fn open_with_recovery_now(
+    db: &Database,
+    typed: &str,
+    copy: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let picked =
+        super::picked(db).ok_or_else(|| VaultimeError::Invalid("No sync folder is set.".into()))?;
+    super::answers(&picked)?;
+    let root = root_in(&picked);
+    let Some(recovery) = RecoveryKey::parse_checked(typed, key::RECOVERY_CHECK_LABEL) else {
+        return Err(VaultimeError::Invalid(
+            if RecoveryKey::parse(typed).is_some() {
+                "That is the recovery key of your cloud account. Type the recovery key of the sync folder.".into()
+            } else {
+                "That is not a recovery key of a sync folder. Check it for a typo.".into()
+            },
+        ));
+    };
+    let opened = key::key_files(&root)
+        .files
+        .iter()
+        .find_map(|file| key::open_with_recovery(file, &recovery))
+        .ok_or_else(|| {
+            VaultimeError::Invalid(
+                "That recovery key does not open the sync folder. Each change of the key brings a new one.".into(),
+            )
+        })?;
+    let check = opened.check_hex();
+    key::keep(db, vec![opened])?;
+    unmark(db, &check);
+    super::first_copy(&picked, copy);
+    Ok(())
+}
+
 /// Leaves the sync folder and forgets its key on this PC, and that of a
 /// pick that stopped halfway unless its folder is away, see
 /// `key::settle_pick`. The mark of its recovery key goes once its key did.
@@ -464,6 +515,14 @@ pub fn settle_left_pick(db: &Database) -> Result<()> {
 /// keep, as stored, empty without one.
 fn mark(db: &Database) -> Result<String> {
     Ok(settings::get_setting(db, SYNC_RECOVERY_UNCONFIRMED_SETTING)?.unwrap_or_default())
+}
+
+/// Takes out the mark of the recovery key of the key whose check is
+/// `check`, which the step that calls it owns, see `mark_keys`.
+fn unmark(db: &Database, check: &str) {
+    if let Err(error) = mark_keys(db, None, &[check]) {
+        log::warn!("could not take out the mark of a recovery key: {error}");
+    }
 }
 
 /// Changes the mark of the recovery keys the player has not said they
@@ -537,9 +596,8 @@ pub fn save_recovery_key(db: &Database, path: &Path, recovery_key: &str) -> Resu
             ));
         }
     };
-    let key =
-        crate::cloud::keys::RecoveryKey::parse_checked(recovery_key, key::RECOVERY_CHECK_LABEL)
-            .ok_or_else(|| VaultimeError::Invalid("this is not a recovery key".into()))?;
+    let key = RecoveryKey::parse_checked(recovery_key, key::RECOVERY_CHECK_LABEL)
+        .ok_or_else(|| VaultimeError::Invalid("this is not a recovery key".into()))?;
     let folder = root(db).map_or_default(|root| format!("Sync folder: {}\n", root.display()));
     let note = format!(
         "Vaultime sync folder recovery key\n\n{folder}Recovery key: {}\n\n\
@@ -615,8 +673,7 @@ pub(super) mod tests {
         let laptop = Pc::new("laptop");
         let picked = laptop.context.app_dir.join("Dropbox");
         let recovery = pick(&laptop, &picked).unwrap();
-        let typed =
-            crate::cloud::keys::RecoveryKey::parse_checked(&recovery, key::RECOVERY_CHECK_LABEL);
+        let typed = RecoveryKey::parse_checked(&recovery, key::RECOVERY_CHECK_LABEL);
         assert!(typed.is_some(), "{recovery}");
         assert_eq!(encryption(&laptop), Encryption::Open);
         assert!(!key_state(&laptop.db).unwrap().unwrap().key_file_gone);
@@ -800,6 +857,94 @@ pub(super) mod tests {
         played(&desktop);
         assert!(super::super::publish(&desktop.db, &back_up(&desktop)).is_err());
         assert!(!root_in(&picked).join("desktop").exists());
+    }
+
+    #[test]
+    fn recovery_writes_over_damage() {
+        let laptop = Pc::new("laptop");
+        let recovery = pick(&laptop, &laptop.context.app_dir.join("Dropbox")).unwrap();
+        key::tests::damage(&laptop.db);
+        open_with_recovery(&laptop.db, &recovery, || Ok(())).unwrap();
+        key::forget_held(&laptop.db);
+        let state = key_state(&laptop.db).unwrap().unwrap();
+        assert_eq!(
+            (state.encryption, state.key_damaged),
+            (Encryption::Open, false)
+        );
+    }
+
+    #[test]
+    fn recovery_clears_stale_mark() {
+        let laptop = Pc::new("laptop");
+        let recovery = pick(&laptop, &laptop.context.app_dir.join("Dropbox")).unwrap();
+        // The tick never came, and then the key went.
+        key::tests::damage(&laptop.db);
+        open_with_recovery(&laptop.db, &recovery, || Ok(())).unwrap();
+        let state = key_state(&laptop.db).unwrap().unwrap();
+        assert_eq!(state.recovery_key, RecoveryKeyState::Kept);
+    }
+
+    #[test]
+    fn recovery_key_taken_behind_copy() {
+        let laptop = Pc::new("laptop");
+        let desktop = Pc::new("desktop");
+        let picked = laptop.context.app_dir.join("Dropbox");
+        let recovery = pick(&laptop, &picked).unwrap();
+        desktop.act();
+        pick(&desktop, &picked);
+        played(&desktop);
+        let backup = back_up(&desktop);
+        // A copy into the folder hangs while the desktop opens it, and its
+        // own copy waits in vain, which the section says.
+        let opened = beside_stuck_copy(&desktop, &picked, || {
+            open_with_recovery(&desktop.db, &recovery, || {
+                super::super::take_and_publish(&desktop.db, &backup)
+            })
+        });
+        opened.expect("opening waited for good").unwrap();
+        desktop.act();
+        assert_eq!(encryption(&desktop), Encryption::Open);
+        assert!(super::super::publish_problem(&desktop.db).is_some());
+    }
+
+    #[test]
+    fn recovery_key_opens_folder() {
+        let laptop = Pc::new("laptop");
+        let desktop = Pc::new("desktop");
+        let picked = laptop.context.app_dir.join("Dropbox");
+        let recovery = pick(&laptop, &picked).unwrap();
+        played(&laptop);
+        super::super::publish(&laptop.db, &back_up(&laptop)).unwrap();
+
+        desktop.act();
+        assert_eq!(pick(&desktop, &picked), None);
+        assert_eq!(encryption(&desktop), Encryption::Locked);
+        assert!(super::super::list_pcs(&desktop.db).unwrap().is_empty());
+        let refused = |typed: &str| {
+            open_with_recovery(&desktop.db, typed, || Ok(()))
+                .unwrap_err()
+                .to_string()
+        };
+        let account = key::tests::fixed_recovery();
+        assert!(refused(&account.display()).contains("cloud account"));
+        assert!(refused("ABCD-EFGH").contains("typo"));
+        let other = account.display_checked(key::RECOVERY_CHECK_LABEL);
+        assert!(refused(&other).contains("does not open"));
+        assert_eq!(encryption(&desktop), Encryption::Locked);
+
+        open_with_recovery(
+            &desktop.db,
+            &recovery.to_lowercase().replace('-', " "),
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(encryption(&desktop), Encryption::Open);
+        let pcs = super::super::list_pcs(&desktop.db).unwrap();
+        assert_eq!(pcs.len(), 1);
+        played(&desktop);
+        super::super::publish(&desktop.db, &back_up(&desktop)).unwrap();
+        laptop.act();
+        assert_eq!(super::super::list_pcs(&laptop.db).unwrap().len(), 2);
     }
 
     #[test]
@@ -1554,6 +1699,7 @@ pub(super) mod tests {
                 choose(db, &other, || Ok(())).map(|_| ()),
                 leave(db),
                 let_go_of_pick(db),
+                open_with_recovery(db, "typed", || Ok(())),
             ];
             for result in refused {
                 let error = result.unwrap_err().to_string();
@@ -1575,7 +1721,10 @@ pub(super) mod tests {
         pick(&laptop, &picked).unwrap();
         let _stalled = super::super::tests::stalled(&picked);
         super::super::probe_for(Duration::from_millis(200));
-        let ended = [choose(db, &picked, || Ok(())).map(|_| ())];
+        let ended = [
+            choose(db, &picked, || Ok(())).map(|_| ()),
+            open_with_recovery(db, "typed", || Ok(())),
+        ];
         for result in ended {
             let error = result.unwrap_err().to_string();
             assert!(error.contains("does not answer"), "{error}");
@@ -2000,6 +2149,26 @@ pub(super) mod tests {
         assert!(chosen.is_err(), "{chosen:?}");
         assert!(left.is_err());
         assert_eq!(folder_of(&laptop), picked.to_string_lossy());
+    }
+
+    #[test]
+    fn recovery_copy_problem_shown() {
+        let laptop = Pc::new("laptop");
+        let desktop = Pc::new("desktop");
+        let picked = laptop.context.app_dir.join("Dropbox");
+        let recovery = pick(&laptop, &picked).unwrap();
+        desktop.act();
+        sync_folder(&desktop, &picked);
+        // The key opens, and the copy after it fails before it reaches the
+        // folder, as where the folder of automatic backups is refused.
+        open_with_recovery(&desktop.db, &recovery, || {
+            Err(VaultimeError::Backup(
+                "Vaultime may not open the folder for automatic backups".into(),
+            ))
+        })
+        .unwrap();
+        let problem = super::super::publish_problem(&desktop.db).unwrap_or_default();
+        assert!(problem.contains("may not open"), "{problem}");
     }
 
     #[test]

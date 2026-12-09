@@ -41,7 +41,8 @@ use serde::{Deserialize, Serialize};
 
 pub use picking::{
     ChosenFolder, Encryption, FolderKeyState, RecoveryKeyState, choose, confirm_recovery_key,
-    key_state, leave, let_go_of_pick, save_recovery_key, settle_left_pick, unlock,
+    key_state, leave, let_go_of_pick, open_with_recovery, save_recovery_key, settle_left_pick,
+    unlock,
 };
 
 use super::cloud_merge::{AutoMerge, Waiting};
@@ -574,6 +575,21 @@ fn note_problem(picked: &Path, error: &VaultimeError) {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .insert(picked.to_path_buf(), error.user_message());
+}
+
+/// Runs `copy`, the first backup a step of the player puts into the sync
+/// folder as picked at `picked`, which the step read at its start, and
+/// keeps why it failed for `publish_problem`, also where it failed before
+/// it reached the folder, as when the folder of automatic backups refuses
+/// Vaultime, as the step goes on without it.
+pub(super) fn first_copy(picked: &Path, copy: impl FnOnce() -> Result<()>) {
+    if let Err(error) = copy() {
+        warn!(
+            "the first backup of a step in the sync folder {} did not go in: {error}",
+            picked.display()
+        );
+        note_problem(picked, &error);
+    }
 }
 
 /// Takes this PC's folder in the sync folder back for this copy, as picking

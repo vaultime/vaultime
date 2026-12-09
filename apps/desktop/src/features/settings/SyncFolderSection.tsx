@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { useLibrary } from "@/features/library/library-context";
 import { FolderRecoveryKeyDialog } from "@/features/settings/FolderRecoveryKeyDialog";
 import { MergeDialog } from "@/features/settings/MergeDialog";
+import { RecoveryKeyOpenDialog } from "@/features/settings/OpenFolderDialogs";
 import { SlowStep } from "@/features/settings/SlowStep";
 import { useStepCalls } from "@/features/settings/step-calls";
 import { RestorePreview } from "@/features/settings/RestorePreview";
@@ -100,6 +101,8 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
   const [recoveryKey, setRecoveryKey] = useState<NewRecoveryKey | null>(null);
   // Why the window is not kept out of screenshots while the recovery key shows.
   const [exposed, setExposed] = useState<string | null>(null);
+  // How the player opens a folder another PC encrypted.
+  const [opening, setOpening] = useState<"recovery" | null>(null);
   const [pcs, setPcs] = useState<FolderPc[]>([]);
   // Why the folder cannot be read now, said in place of its backups.
   const [problem, setProblem] = useState<string | null>(null);
@@ -226,14 +229,8 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
   // Once a step the section did not start ends, what it left shows.
   const stepEnded = useEffectEvent(async () => {
     setStepRuns(false);
-    const [nextFolder, found, nextKeyState] = await Promise.all([
-      api.getSyncFolder(),
-      api.listSyncFolderPcs(),
-      api.syncFolderKeyState(),
-    ]);
-    setFolder(nextFolder);
-    setPcs(found);
-    setKeyState(nextKeyState);
+    setFolder(await api.getSyncFolder());
+    await readAgain();
   });
   useEffect(() => {
     if (!stepRuns) return;
@@ -273,17 +270,28 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
     setRecoveryKey(null);
     api
       .confirmSyncFolderRecoveryKey(recoveryKey.check)
-      .then(() => api.syncFolderKeyState())
-      .then(setKeyState)
+      .then(readAgain)
       .catch((error: unknown) => onError(describeError(error)));
+  }
+
+  /** Reads the PCs and the key again, once this PC holds the key. */
+  async function readAgain() {
+    const [found, nextKeyState] = await Promise.all([api.listSyncFolderPcs(), api.syncFolderKeyState()]);
+    setPcs(found);
+    setKeyState(nextKeyState);
   }
 
   const unlock = () =>
     run("folder", async () => {
       await api.unlockSyncFolderKey();
-      const [found, nextKeyState] = await Promise.all([api.listSyncFolderPcs(), api.syncFolderKeyState()]);
-      setPcs(found);
-      setKeyState(nextKeyState);
+      await readAgain();
+    });
+
+  const opened = () =>
+    run("folder", async () => {
+      setOpening(null);
+      await readAgain();
+      setMessage("The folder is open.");
     });
 
   async function closeRestore() {
@@ -377,9 +385,16 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
         <Notice tone="warning" className="mt-4">
           <span>{keyNotice(keyState, recoveryKey !== null)}</span>
           {keyState?.encryption === "keyring_locked" && (
-            <Button variant="outline" size="sm" className="mt-3" onClick={unlock} disabled={locked}>
+            <Button variant="outline" size="sm" className="mt-3" onClick={() => void unlock()} disabled={locked}>
               Unlock
             </Button>
+          )}
+          {keyState?.encryption === "locked" && keyState.kept_key !== "left_pick" && (
+            <span className="mt-3 flex flex-wrap gap-2">
+              <Button variant="outline" size="sm" onClick={() => setOpening("recovery")} disabled={locked}>
+                Use the recovery key
+              </Button>
+            </span>
           )}
         </Notice>
       )}
@@ -429,6 +444,12 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
         recoveryKey={recoveryKey?.key ?? null}
         exposed={exposed}
         onDone={dismissRecoveryKey}
+      />
+      <RecoveryKeyOpenDialog
+        open={opening === "recovery"}
+        steps={steps.start}
+        onOpenChange={(open) => setOpening(open ? "recovery" : null)}
+        onOpened={() => void opened()}
       />
       {restoring && (
         <RestorePreview

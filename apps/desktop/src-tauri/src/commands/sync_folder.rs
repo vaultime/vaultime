@@ -95,6 +95,22 @@ pub fn let_go_of_sync_folder_pick(db: State<'_, Arc<Database>>) -> Result<(), Va
     folder::let_go_of_pick(&db)
 }
 
+/// Opens the sync folder another PC encrypted with its recovery key, and
+/// copies a backup of this PC there right away, so the others find it. One
+/// that does not get there, or waits for another copy, says why in the
+/// section, as the key is kept either way.
+#[tauri::command(async)]
+pub fn open_sync_folder_with_recovery_key(
+    db: State<'_, Arc<Database>>,
+    asset_manager: State<'_, AssetManager>,
+    app_context: State<'_, AppContext>,
+    recovery_key: String,
+) -> Result<(), VaultimeError> {
+    folder::open_with_recovery(&db, &recovery_key, || {
+        auto::back_up_to_sync_folder(&db, &asset_manager, &app_context).map(|_| ())
+    })
+}
+
 /// Notes that the player keeps the recovery key of the sync folder the
 /// page showed, of the key whose check is `check`, so the section stops
 /// offering a new key.

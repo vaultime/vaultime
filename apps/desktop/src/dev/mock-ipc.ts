@@ -131,6 +131,7 @@ let syncFolder: string | null = params.has("sync") ? "D:\\Dropbox\\Vaultime" : n
 /** The recovery key a sync folder picked in the sample data shows. */
 const MOCK_FOLDER_RECOVERY_KEY = "R4QZ-8JNM-2WXT-C6PD-H9KV-3FBG-M7AE";
 const MOCK_NEW_RECOVERY_KEY = { key: MOCK_FOLDER_RECOVERY_KEY, check: "5e".repeat(16) };
+let folderKey = params.get("folderkey") ?? "open";
 // ?recoverykey=unconfirmed: the recovery key of ?sync=1 showed, but the player did not say they keep it.
 let recoveryKept = params.get("recoverykey") !== "unconfirmed";
 let awayTimer: AwayTimer | null = params.has("away")
@@ -345,7 +346,7 @@ mockIPC((cmd, payload) => {
     case "sync_folder_key_state":
       return syncFolder
         ? {
-            encryption: params.get("folderkey") ?? "open",
+            encryption: folderKey,
             key_file_gone: false,
             key_damaged: false,
             kept_key: "never",
@@ -354,6 +355,12 @@ mockIPC((cmd, payload) => {
         : null;
     case "confirm_sync_folder_recovery_key":
       recoveryKept = true;
+      return null;
+    case "open_sync_folder_with_recovery_key":
+      if (String(args.recoveryKey).trim().toUpperCase() !== MOCK_FOLDER_RECOVERY_KEY) {
+        throw new Error("That recovery key does not open the sync folder. Each change of the key brings a new one.");
+      }
+      folderKey = "open";
       return null;
     case "save_sync_folder_recovery_key":
       return String(args.path);

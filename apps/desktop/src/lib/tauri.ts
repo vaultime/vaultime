@@ -895,6 +895,11 @@ export async function letGoOfSyncFolderPick(): Promise<void> {
   return invoke<void>("let_go_of_sync_folder_pick");
 }
 
+/** Opens the sync folder another PC encrypted with its recovery key, and copies a backup of this PC there. */
+export async function openSyncFolderWithRecoveryKey(recoveryKey: string): Promise<void> {
+  return invoke<void>("open_sync_folder_with_recovery_key", { recoveryKey });
+}
+
 /** Notes that the player keeps the recovery key of the sync folder's key whose check is `check`. */
 export async function confirmSyncFolderRecoveryKey(check: string): Promise<void> {
   return invoke<void>("confirm_sync_folder_recovery_key", { check });

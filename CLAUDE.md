@@ -501,7 +501,8 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   before comes from its key files too (`same_folder`). The key goes by
   itself once its folder is back, at the next start, pick or Stop, which
   settle it first, or once the player lets it go, which looks at no folder
-  that may not answer and leaves what it wrote there unreadable.
+  that may not answer and leaves what it wrote there unreadable. The
+  section offers no way in where the folder picked holds such a key file.
 - A copy holds the lock of its folder (`PUBLISHING`, one for each folder
   backups go in, worked out from the path alone, `lock_key`, so it never
   changes with whether the folder is there) from start to end, so one into
@@ -522,7 +523,7 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   works in is read as any folder. Past that a removal waits for a later
   settle, and the others fail and name the folder. A step's first copy
   that fails says why in the section, also where it failed before it
-  reached the folder, and a pick of the folder as it is
+  reached the folder (`first_copy`), and a pick of the folder as it is
   picked keeps it all the same.
 - A new key's recovery key shows once, and its check stays in
   `sync_folder_recovery_unconfirmed`, written with the folder it belongs
@@ -530,12 +531,13 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   check (`NewRecoveryKey`). Each step changes only its own checks, under
   the lock of the keys, as the player keeps a recovery key also while a
   step runs (`mark_keys`): a pick adds the check of the key it made and
-  takes it out when it fails, and Stop takes out every mark with every
-  key. A check of a
-  key that went may stay, as only the newest key's is asked about. So the
-  section offers a new key for one whose recovery key nobody kept. Where
-  the window cannot be kept out of screenshots, the key stays hidden until
-  the player picks Show anyway.
+  takes it out when it fails, the recovery key takes out the check of the
+  key it opened,
+  and Stop takes out every mark with every key. A check of a key that went
+  may stay, as only the newest key's is asked about. So the section offers
+  a new key for one whose recovery key nobody kept. Where the window cannot
+  be kept out of screenshots, the key stays hidden until the player picks
+  Show anyway.
 
 ## UX
 

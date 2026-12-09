@@ -278,6 +278,7 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         commands::sync_folder::sync_folder_step_runs,
         commands::sync_folder::unlock_sync_folder_key,
         commands::sync_folder::let_go_of_sync_folder_pick,
+        commands::sync_folder::open_sync_folder_with_recovery_key,
         commands::sync_folder::confirm_sync_folder_recovery_key,
         commands::sync_folder::save_sync_folder_recovery_key,
         commands::sync_folder::list_sync_folder_pcs,
