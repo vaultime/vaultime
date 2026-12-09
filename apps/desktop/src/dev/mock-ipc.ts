@@ -134,6 +134,8 @@ const MOCK_NEW_RECOVERY_KEY = { key: MOCK_FOLDER_RECOVERY_KEY, check: "5e".repea
 let folderKey = params.get("folderkey") ?? "open";
 // ?recoverykey=unconfirmed: the recovery key of ?sync=1 showed, but the player did not say they keep it.
 let recoveryKept = params.get("recoverykey") !== "unconfirmed";
+/** The code that lets a PC into the sync folder in the sample data. */
+const MOCK_JOIN_CODE = "8FQ2 M9XT RAH4 WP3N ZD8B VC6F EJ1G";
 let awayTimer: AwayTimer | null = params.has("away")
   ? { game_id: games[1].id, started_at: iso(Date.now() - 42 * MINUTE_MS), length_known: true }
   : null;
@@ -364,6 +366,16 @@ mockIPC((cmd, payload) => {
       return null;
     case "save_sync_folder_recovery_key":
       return String(args.path);
+    // ?joincode=asking has a PC type the code this PC shows.
+    case "offer_sync_folder_code":
+      return { code: MOCK_JOIN_CODE, step: { step: "waiting" } };
+    case "look_at_sync_folder_code":
+      return { code: MOCK_JOIN_CODE, step: { step: params.get("joincode") === "asking" ? "asking" : "waiting" } };
+    case "let_in_sync_folder_pc":
+      return { code: MOCK_JOIN_CODE, step: { step: "answered" } };
+    case "take_sync_folder_code":
+    case "wait_for_sync_folder_key":
+      return { step: "waiting" };
     case "list_sync_folder_pcs":
       return syncFolder ? syncPcs : [];
     case "preview_sync_merge":

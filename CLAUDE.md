@@ -465,17 +465,18 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   slow step only while one waits for the folder, never while a folder picker
   or a keyring prompt waits for the player, and a call it lets go of
   unanswered, as when a dialog closed, counts as running until the core says
-  it ended. So it shows a step started before it was shown again. Every step
-  but Stop and letting go of a pick first looks whether its folder answers
-  (`answers`), within its wait, so a drive or share that dropped ends it
-  with a message, and the section says when a step still runs past
-  `SYNC_FOLDER_WAIT_SECS`, as what a step writes once its folder answered is
-  never left halfway. Copies and settles in the background take no part in
-  the lock and keep the lock of the folder. The note's check and folder id
-  are lowercase hex of their length, else it does not read (`note_parts`),
-  and such a note names any folder but none once no folder is picked, so
-  Stop clears it. A pick takes a folder only as `picked` reads it back,
-  without spaces around it.
+  it ended. So it shows a step started before it was shown again. A code to
+  add a PC is offered by the click that opens its dialog, and one that
+  answers after the dialog closed ends then. Every step but Stop and letting
+  go of a pick first looks whether its folder answers (`answers`), within
+  its wait, so a drive or share that dropped ends it with a message, and the
+  section says when a step still runs past `SYNC_FOLDER_WAIT_SECS`, as what
+  a step writes once its folder answered is never left halfway. Copies and
+  settles in the background take no part in the lock and keep the lock of
+  the folder. The note's check and folder id are lowercase hex of their
+  length, else it does not read (`note_parts`), and such a note names any
+  folder but none once no folder is picked, so Stop clears it. A pick takes
+  a folder only as `picked` reads it back, without spaces around it.
 - Backups and image packs in an encrypted folder are sealed in the VTSYNC1
   format (`seal.rs`): the cloud's chunked XChaCha20-Poly1305 behind a clear
   header with the key's generation and check, each chunk bound to the
@@ -543,8 +544,9 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   file in the folder names it, and kept before the requests go. Its `.taken`
   word, sealed with the handshake, tells the other PC it kept the key, and
   only that word ends the code there as done. Each side keeps the folder its
-  files went in, which ending the code cleans. Letting in a code past its
-  request leaves it as it is.
+  files went in, which ending the code cleans. Where the window cannot be
+  kept out of screenshots, the code stays hidden until the player picks Show
+  anyway. Letting in a code past its request leaves it as it is.
 
 ## UX
 

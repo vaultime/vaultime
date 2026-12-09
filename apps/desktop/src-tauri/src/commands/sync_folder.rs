@@ -12,7 +12,7 @@ use super::backups::record_snapshot;
 use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::backup::cloud_merge::AutoMerge;
-use crate::backup::folder::{self, ChosenFolder, FolderKeyState, FolderPc};
+use crate::backup::folder::{self, ChosenFolder, FolderKeyState, FolderPc, JoinOffer, JoinStep};
 use crate::backup::merge::{GameChoice, MergePreview, MergeSummary};
 use crate::backup::{LocalBackupSummary, auto};
 use crate::constants::LIBRARY_CHANGED_EVENT;
@@ -109,6 +109,61 @@ pub fn open_sync_folder_with_recovery_key(
     folder::open_with_recovery(&db, &recovery_key, || {
         auto::back_up_to_sync_folder(&db, &asset_manager, &app_context).map(|_| ())
     })
+}
+
+/// Shows a new code that lets one PC into the sync folder.
+#[tauri::command(async)]
+pub fn offer_sync_folder_code(db: State<'_, Arc<Database>>) -> Result<JoinOffer, VaultimeError> {
+    folder::offer(&db)
+}
+
+/// What came of the code this PC shows, looked at every few seconds.
+#[tauri::command(async)]
+pub fn look_at_sync_folder_code(
+    db: State<'_, Arc<Database>>,
+) -> Result<Option<JoinOffer>, VaultimeError> {
+    folder::look_at_offer(&db)
+}
+
+/// Lets in the PC that typed the code this PC shows.
+#[tauri::command(async)]
+pub fn let_in_sync_folder_pc(db: State<'_, Arc<Database>>) -> Result<JoinOffer, VaultimeError> {
+    folder::let_in(&db)
+}
+
+/// Ends the code this PC shows.
+#[tauri::command(async)]
+pub fn end_sync_folder_code(db: State<'_, Arc<Database>>) {
+    folder::cancel_offer(&db);
+}
+
+/// Takes a code another PC shows, on a PC without the folder's key.
+#[tauri::command(async)]
+pub fn take_sync_folder_code(
+    db: State<'_, Arc<Database>>,
+    code: String,
+) -> Result<JoinStep, VaultimeError> {
+    folder::take_code(&db, &code)
+}
+
+/// Looks for the answer to the code this PC took, every few seconds. Once
+/// the key is kept, a backup of this PC goes into the folder right away, and
+/// one that does not get there says why in the section.
+#[tauri::command(async)]
+pub fn wait_for_sync_folder_key(
+    db: State<'_, Arc<Database>>,
+    asset_manager: State<'_, AssetManager>,
+    app_context: State<'_, AppContext>,
+) -> Result<JoinStep, VaultimeError> {
+    folder::look_for_answer(&db, || {
+        auto::back_up_to_sync_folder(&db, &asset_manager, &app_context).map(|_| ())
+    })
+}
+
+/// Stops waiting for the answer to a code.
+#[tauri::command(async)]
+pub fn stop_waiting_for_sync_folder_key(db: State<'_, Arc<Database>>) {
+    folder::cancel_code(&db);
 }
 
 /// Notes that the player keeps the recovery key of the sync folder the

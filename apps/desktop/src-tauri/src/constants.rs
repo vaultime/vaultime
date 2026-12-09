@@ -782,7 +782,8 @@ pub const SYNC_FOLDER_WAIT_SECS: u64 = 30;
 /// as away.
 pub const SYNC_FOLDER_PROBE_SECS: u64 = 10;
 /// How long a code that lets a PC into the sync folder works, twice
-/// pairing's, as a sync service may take a minute each way.
+/// pairing's, as a sync service may take a minute each way. Same as
+/// `SYNC_JOIN_CODE_MINUTES` in `lib/constants.ts`.
 pub const SYNC_JOIN_CODE: Duration = Duration::from_mins(10);
 /// Age at which a file of a code in the sync folder goes at any PC's next
 /// look, as one a PC that went away left.

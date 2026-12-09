@@ -144,6 +144,10 @@ export const LINK_POLL_MS = 2 * SECOND_MS;
 
 /** How often the page asks the core how the code this PC opened for pairing goes. */
 export const PAIRING_POLL_MS = SECOND_MS;
+/** How often a dialog that lets a PC into the sync folder looks for the other PC's file there. */
+export const SYNC_JOIN_POLL_MS = 2 * SECOND_MS;
+/** Minutes a code that lets a PC into the sync folder works. Same as `SYNC_JOIN_CODE` in constants.rs. */
+export const SYNC_JOIN_CODE_MINUTES = 10;
 
 /** How often a phone syncs with the computers it paired with while Vaultime is in front. */
 export const PHONE_PAIRED_SYNC_MS = 15 * MINUTE_MS;

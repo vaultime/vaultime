@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { type FormEvent, useState } from "react";
-import { KeyRound } from "lucide-react";
+import { type FormEvent, useEffect, useEffectEvent, useState } from "react";
+import { KeyRound, Link2, Loader2, RefreshCw } from "lucide-react";
+import { HiddenSecret } from "@/components/layout/HiddenSecret";
+import { Notice } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -15,9 +17,20 @@ import {
 } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { SYNC_JOIN_CODE_MINUTES, SYNC_JOIN_POLL_MS } from "@/lib/constants";
 import { ANY_DEVICE } from "@/lib/platform";
-import { openSyncFolderWithRecoveryKey } from "@/lib/tauri";
+import {
+  letInSyncFolderPc,
+  lookAtSyncFolderCode,
+  openSyncFolderWithRecoveryKey,
+  protectWindow,
+  stopWaitingForSyncFolderKey,
+  takeSyncFolderCode,
+  waitForSyncFolderKey,
+} from "@/lib/tauri";
+import type { JoinOffer, JoinStep } from "@/lib/types";
 import { describeError } from "@/lib/utils";
+import { holdProtection } from "@/lib/window-protection";
 import { SlowStep } from "@/features/settings/SlowStep";
 import { type StartStep, useOwnSteps } from "@/features/settings/step-calls";
 
@@ -90,6 +103,299 @@ function RecoveryKeyOpen({ steps, onOpened }: { steps: StartStep; onOpened: () =
         <Button type="submit" disabled={busy || !typed.trim()}>
           <KeyRound className="size-4" />
           {busy ? "Opening…" : "Open"}
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}
+
+/** Looks every `SYNC_JOIN_POLL_MS` with `look` until it says to stop, while mounted. */
+function usePolling(look: () => Promise<boolean>, active: boolean) {
+  const looking = useEffectEvent(look);
+  useEffect(() => {
+    if (!active) return;
+    let stopped = false;
+    let timer = 0;
+    const poll = async () => {
+      const goOn = await looking().catch(() => true);
+      if (!stopped && goOn) timer = window.setTimeout(() => void poll(), SYNC_JOIN_POLL_MS);
+    };
+    timer = window.setTimeout(() => void poll(), SYNC_JOIN_POLL_MS);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [active]);
+}
+
+/**
+ * Shows a code that lets one more PC into the sync folder, and asks the
+ * player before the PC that typed it gets the key. The window stays out of
+ * shared screens while the code shows, or the code stays hidden until the
+ * player shows it anyway.
+ */
+export function AddPcDialog({
+  open,
+  offered,
+  steps,
+  onNewCode,
+  onOpenChange,
+}: {
+  open: boolean;
+  /** The offer of the code, started by the click that opened the dialog or by Show a new code. */
+  offered: Promise<JoinOffer> | null;
+  /** The section's count of the core steps it waits for. */
+  steps: StartStep;
+  /** Offers a new code in place of one that ended. */
+  onNewCode: () => void;
+  onOpenChange: (open: boolean) => void;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        {open && offered && <AddPc offered={offered} steps={steps} onNewCode={onNewCode} />}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function AddPc({
+  offered,
+  steps,
+  onNewCode,
+}: {
+  offered: Promise<JoinOffer>;
+  steps: StartStep;
+  onNewCode: () => void;
+}) {
+  const [offer, setOffer] = useState<JoinOffer | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // Why the window is not kept out of screenshots, undefined until the hold
+  // answers, and whether the player shows the code anyway.
+  const [exposed, setExposed] = useState<string | null>();
+  const [shownAnyway, setShownAnyway] = useState(false);
+  const track = useOwnSteps(steps);
+
+  function show() {
+    setError(null);
+    setShownAnyway(false);
+    onNewCode();
+  }
+  useEffect(() => {
+    let mounted = true;
+    void holdProtection("the code").then((reason) => {
+      if (mounted) setExposed(reason);
+    });
+    return () => {
+      mounted = false;
+      void protectWindow(false).catch(() => {});
+    };
+  }, []);
+  // The code ends where the dialog closes, see `SyncFolderSection`.
+  useEffect(() => {
+    let mounted = true;
+    offered.then(
+      (next) => {
+        if (mounted) setOffer(next);
+      },
+      (offerError: unknown) => {
+        if (mounted) setError(describeError(offerError));
+      },
+    );
+    return () => {
+      mounted = false;
+    };
+  }, [offered]);
+
+  const step = offer?.step.step;
+  usePolling(async () => {
+    const next = await lookAtSyncFolderCode();
+    setOffer(next);
+    return next !== null && next.step.step !== "done" && next.step.step !== "ended";
+  }, step === "waiting" || step === "asking" || step === "answered");
+
+  async function letIn() {
+    setError(null);
+    setBusy(true);
+    try {
+      setOffer(await track(() => letInSyncFolderPc()));
+    } catch (letError) {
+      setError(describeError(letError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const ended = offer?.step.step === "ended" ? offer.step.message : null;
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>Add a {ANY_DEVICE}</DialogTitle>
+        <DialogDescription>
+          Type this code on the other {ANY_DEVICE} under Settings, Sync folder. It works for one {ANY_DEVICE} and for{" "}
+          {SYNC_JOIN_CODE_MINUTES} minutes. Keep Vaultime open on both.
+        </DialogDescription>
+      </DialogHeader>
+      {offer &&
+        !ended &&
+        step !== "done" &&
+        exposed !== undefined &&
+        (exposed && !shownAnyway ? (
+          <HiddenSecret reason={exposed} onShow={() => setShownAnyway(true)} />
+        ) : (
+          <div>
+            <span className="sr-only">Code</span>
+            <p
+              data-layout-whole
+              className="rounded-lg border border-hairline bg-ink/40 px-4 py-3 text-center font-mono text-base tracking-wide select-all"
+            >
+              {offer.code}
+            </p>
+          </div>
+        ))}
+      {step === "waiting" && (
+        <p className="flex items-center gap-2 text-sm text-soft">
+          <Loader2 className="size-4 animate-spin" aria-hidden />
+          Waiting for the other {ANY_DEVICE}. Its sync service may take a minute.
+        </p>
+      )}
+      {step === "asking" && <Notice>A {ANY_DEVICE} typed the code. Let it in?</Notice>}
+      {step === "answered" && <Notice>Waiting for the other {ANY_DEVICE} to take the key.</Notice>}
+      {step === "done" && <Notice>The {ANY_DEVICE} can open the folder now.</Notice>}
+      {(ended ?? error) && <Notice tone="warning">{ended ?? error}</Notice>}
+      <SlowStep running={busy} />
+      <DialogFooter>
+        <DialogClose render={<Button variant="ghost" />}>{step === "done" ? "Done" : "Cancel"}</DialogClose>
+        {step === "asking" && (
+          <Button onClick={() => void letIn()} disabled={busy}>
+            Let it in
+          </Button>
+        )}
+        {(ended ?? error) && (
+          <Button variant="outline" onClick={show}>
+            <RefreshCw className="size-4" />
+            Show a new code
+          </Button>
+        )}
+      </DialogFooter>
+    </>
+  );
+}
+
+/**
+ * Takes the code a PC that holds the folder's key shows, and waits for its
+ * answer through the folder, which brings the key.
+ */
+export function TypeCodeDialog({
+  open,
+  steps,
+  onOpenChange,
+  onOpened,
+}: {
+  open: boolean;
+  /** The section's count of the core steps it waits for. */
+  steps: StartStep;
+  onOpenChange: (open: boolean) => void;
+  onOpened: () => void;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>{open && <TypeCode steps={steps} onOpened={onOpened} />}</DialogContent>
+    </Dialog>
+  );
+}
+
+function TypeCode({ steps, onOpened }: { steps: StartStep; onOpened: () => void }) {
+  const [typed, setTyped] = useState("");
+  const [step, setStep] = useState<JoinStep | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  // Why the key that came could not be kept, as a store that refused it, which Try again asks once more.
+  const [refused, setRefused] = useState<string | null>(null);
+  const track = useOwnSteps(steps);
+  useEffect(() => () => void stopWaitingForSyncFolderKey().catch(() => {}), []);
+
+  usePolling(async () => {
+    try {
+      const next = await track(() => waitForSyncFolderKey());
+      setStep(next);
+      if (next.step === "done") onOpened();
+      return next.step === "waiting";
+    } catch (error) {
+      setRefused(describeError(error));
+      return false;
+    }
+  }, step?.step === "waiting" && refused === null);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setProblem(null);
+    try {
+      setStep(await track(() => takeSyncFolderCode(typed)));
+    } catch (error) {
+      setProblem(describeError(error));
+    }
+  }
+
+  if (step?.step === "waiting" || step?.step === "ended") {
+    return (
+      <>
+        <DialogHeader>
+          <DialogTitle>Type a code</DialogTitle>
+          <DialogDescription>The other {ANY_DEVICE} lets this one in.</DialogDescription>
+        </DialogHeader>
+        {refused ? (
+          <Notice tone="warning">{refused}</Notice>
+        ) : step.step === "waiting" ? (
+          <p className="flex items-center gap-2 text-sm text-soft">
+            <Loader2 className="size-4 animate-spin" aria-hidden />
+            Waiting for the other {ANY_DEVICE}. Its sync service may take a minute.
+          </p>
+        ) : (
+          <Notice tone="warning">{step.message}</Notice>
+        )}
+        <DialogFooter>
+          <DialogClose render={<Button variant="ghost" />}>Cancel</DialogClose>
+          {step.step === "ended" && (
+            <Button variant="outline" onClick={() => setStep(null)}>
+              Type it again
+            </Button>
+          )}
+          {step.step === "waiting" && refused && (
+            <Button variant="outline" onClick={() => setRefused(null)}>
+              <RefreshCw className="size-4" />
+              Try again
+            </Button>
+          )}
+        </DialogFooter>
+      </>
+    );
+  }
+  return (
+    <form onSubmit={submit} className="contents">
+      <DialogHeader>
+        <DialogTitle>Type a code</DialogTitle>
+        <DialogDescription>
+          On a {ANY_DEVICE} that uses the folder, pick Add a {ANY_DEVICE} under Settings, Sync folder, and type the code it
+          shows.
+        </DialogDescription>
+      </DialogHeader>
+      <Field id="folder-code" label="Code" problem={problem}>
+        <Input
+          id="folder-code"
+          className="font-mono uppercase"
+          autoComplete="off"
+          spellCheck={false}
+          autoCapitalize="characters"
+          value={typed}
+          onChange={(event) => setTyped(event.target.value)}
+        />
+      </Field>
+      <DialogFooter>
+        <DialogClose render={<Button type="button" variant="ghost" />}>Cancel</DialogClose>
+        <Button type="submit" disabled={!typed.trim()}>
+          <Link2 className="size-4" />
+          Join
         </Button>
       </DialogFooter>
     </form>

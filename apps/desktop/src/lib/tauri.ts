@@ -19,6 +19,8 @@ import type {
   CloudStorage,
   FolderKeyState,
   FolderPc,
+  JoinOffer,
+  JoinStep,
   AwayTimer,
   SeenGame,
   CreateGameInput,
@@ -903,6 +905,41 @@ export async function openSyncFolderWithRecoveryKey(recoveryKey: string): Promis
 /** Notes that the player keeps the recovery key of the sync folder's key whose check is `check`. */
 export async function confirmSyncFolderRecoveryKey(check: string): Promise<void> {
   return invoke<void>("confirm_sync_folder_recovery_key", { check });
+}
+
+/** Shows a new code that lets one PC into the sync folder. */
+export async function offerSyncFolderCode(): Promise<JoinOffer> {
+  return invoke<JoinOffer>("offer_sync_folder_code");
+}
+
+/** What came of the code this PC shows, null once none shows. */
+export async function lookAtSyncFolderCode(): Promise<JoinOffer | null> {
+  return invoke<JoinOffer | null>("look_at_sync_folder_code");
+}
+
+/** Lets in the PC that typed the code this PC shows. */
+export async function letInSyncFolderPc(): Promise<JoinOffer> {
+  return invoke<JoinOffer>("let_in_sync_folder_pc");
+}
+
+/** Ends the code this PC shows. */
+export async function endSyncFolderCode(): Promise<void> {
+  return invoke<void>("end_sync_folder_code");
+}
+
+/** Takes a code another PC shows, on a PC without the folder's key. */
+export async function takeSyncFolderCode(code: string): Promise<JoinStep> {
+  return invoke<JoinStep>("take_sync_folder_code", { code });
+}
+
+/** Looks for the answer to the code this PC took. Once the key came, a backup of this PC goes into the folder. */
+export async function waitForSyncFolderKey(): Promise<JoinStep> {
+  return invoke<JoinStep>("wait_for_sync_folder_key");
+}
+
+/** Stops waiting for the answer to a code. */
+export async function stopWaitingForSyncFolderKey(): Promise<void> {
+  return invoke<void>("stop_waiting_for_sync_folder_key");
 }
 
 /** Saves the recovery key of the sync folder to a text file, and returns where it went. */

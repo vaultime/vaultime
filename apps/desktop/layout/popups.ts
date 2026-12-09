@@ -269,6 +269,36 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     only: "desktop",
   },
   {
+    name: "a code for another PC of the sync folder",
+    path: "/settings?sync=1",
+    text: "Sync folder",
+    sources: ["features/settings/OpenFolderDialogs.tsx"],
+    open: async (page) => {
+      await click(/^Add a PC$/)(page);
+      await page.getByText("8FQ2 M9XT RAH4 WP3N ZD8B VC6F EJ1G").waitFor();
+    },
+    only: "desktop",
+  },
+  {
+    name: "a PC typed the code of the sync folder",
+    path: "/settings?sync=1&joincode=asking",
+    text: "Sync folder",
+    sources: ["features/settings/OpenFolderDialogs.tsx"],
+    open: async (page) => {
+      await click(/^Add a PC$/)(page);
+      await page.getByRole("button", { name: "Let it in" }).waitFor();
+    },
+    only: "desktop",
+  },
+  {
+    name: "type a code of the sync folder",
+    path: "/settings?sync=1&folderkey=locked",
+    text: "Sync folder",
+    sources: ["features/settings/OpenFolderDialogs.tsx"],
+    open: click(/^Type a code$/),
+    only: "desktop",
+  },
+  {
     name: "pair by a typed code",
     path: "/settings",
     text: "Devices at home",

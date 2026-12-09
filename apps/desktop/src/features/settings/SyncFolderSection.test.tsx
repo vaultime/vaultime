@@ -1,17 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import type { ContextType } from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { type ContextType, StrictMode } from "react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LibraryContext } from "@/features/library/library-context";
 import { SettingsContext } from "@/features/settings/settings-context";
 import { SyncFolderContext } from "@/features/settings/sync-folder-context";
-import { SYNC_FOLDER_STEP_POLL_MS, SYNC_FOLDER_WAIT_MS } from "@/lib/constants";
+import { SYNC_FOLDER_STEP_POLL_MS, SYNC_FOLDER_WAIT_MS, SYNC_JOIN_POLL_MS } from "@/lib/constants";
 import { SETTINGS } from "@/lib/settings";
 import * as api from "@/lib/tauri";
-import type { AutoMerge, FolderPc, LocalBackupSummary } from "@/lib/types";
+import type { AutoMerge, FolderPc, JoinOffer, LocalBackupSummary } from "@/lib/types";
 import { SyncFolderSection } from "./SyncFolderSection";
 import { fakeSettings } from "@/test/settings";
 
@@ -26,6 +26,13 @@ vi.mock("@/lib/tauri", () => ({
   openSyncFolderWithRecoveryKey: vi.fn(),
   confirmSyncFolderRecoveryKey: vi.fn(async () => {}),
   letGoOfSyncFolderPick: vi.fn(async () => {}),
+  offerSyncFolderCode: vi.fn(),
+  lookAtSyncFolderCode: vi.fn(),
+  letInSyncFolderPc: vi.fn(),
+  endSyncFolderCode: vi.fn(async () => {}),
+  takeSyncFolderCode: vi.fn(),
+  waitForSyncFolderKey: vi.fn(),
+  stopWaitingForSyncFolderKey: vi.fn(async () => {}),
   syncFolderSaveRecoveryKey: vi.fn(),
   cloudSaveRecoveryKey: vi.fn(),
   protectWindow: vi.fn(async () => true),
@@ -80,7 +87,7 @@ function laptopBackup(): LocalBackupSummary {
 }
 
 /** The section on a PC with the library and settings around it. */
-function renderSection(values: Record<string, string> = {}, waiting: AutoMerge[] = []) {
+function renderSection(values: Record<string, string> = {}, waiting: AutoMerge[] = [], strict = false) {
   const library = {
     sessions: [],
     games: [],
@@ -98,10 +105,24 @@ function renderSection(values: Record<string, string> = {}, waiting: AutoMerge[]
       </LibraryContext.Provider>
     </SettingsContext.Provider>
   );
-  const { unmount, rerender } = render(tree(waiting));
+  const drawn = (merges: AutoMerge[]) => (strict ? <StrictMode>{tree(merges)}</StrictMode> : tree(merges));
+  const { unmount, rerender } = render(drawn(waiting));
   // The merges that wait after the next automatic check.
-  const wait = (merges: AutoMerge[]) => rerender(tree(merges));
+  const wait = (merges: AutoMerge[]) => rerender(drawn(merges));
   return { unmount, wait, onError };
+}
+
+/** Moves the clock past the dialog's next looks until `find` finds what they bring. */
+async function afterLooks(find: () => HTMLElement): Promise<HTMLElement> {
+  for (let looks = 0; looks < 10; looks++) {
+    await act(async () => vi.advanceTimersByTime(SYNC_JOIN_POLL_MS));
+    try {
+      return find();
+    } catch {
+      // Not yet.
+    }
+  }
+  return find();
 }
 
 /**
@@ -205,6 +226,26 @@ describe("the sync folder in Settings", () => {
     await act(async () => vi.advanceTimersByTime(SYNC_FOLDER_WAIT_MS / 2));
     expect(screen.getByText(/has not answered for a while/)).toBeTruthy();
     vi.useRealTimers();
+  });
+
+  it("ends a code offered after its dialog closed", async () => {
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
+    vi.mocked(api.syncFolderKeyState).mockResolvedValue(OPEN);
+    let offered: (offer: JoinOffer) => void = () => {};
+    vi.mocked(api.offerSyncFolderCode).mockReturnValueOnce(
+      new Promise((resolve) => {
+        offered = resolve;
+      }),
+    );
+    renderSection();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add a PC" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    vi.mocked(api.endSyncFolderCode).mockClear();
+    await act(async () => offered({ code: "7KQ2 M9XT", step: { step: "waiting" } }));
+    await waitFor(() => expect(api.endSyncFolderCode).toHaveBeenCalled());
   });
 
   it("encrypts a new folder", async () => {
@@ -396,6 +437,165 @@ describe("the sync folder in Settings", () => {
     expect(await screen.findByText("The folder is open.")).toBeTruthy();
     expect(api.openSyncFolderWithRecoveryKey).toHaveBeenLastCalledWith(RECOVERY_KEY);
     expect(screen.getByText("Encrypted. Your PCs share the key.")).toBeTruthy();
+  });
+
+  it("admits a PC by code", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
+    vi.mocked(api.syncFolderKeyState).mockResolvedValue(OPEN);
+    const code = "7KQ2 M9XT RAH4 WP3N ZD8B VC6F EJ1G";
+    vi.mocked(api.offerSyncFolderCode).mockResolvedValue({ code, step: { step: "waiting" } });
+    // Asks until the player lets the PC in, however often the dialog looks.
+    let answered = false;
+    vi.mocked(api.lookAtSyncFolderCode).mockImplementation(async () => ({ code, step: { step: answered ? "done" : "asking" } }));
+    vi.mocked(api.letInSyncFolderPc).mockImplementation(async () => {
+      answered = true;
+      return { code, step: { step: "answered" } };
+    });
+    renderSection();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add a PC" }));
+    expect(await screen.findByText(code)).toBeTruthy();
+    expect(api.protectWindow).toHaveBeenLastCalledWith(true);
+    fireEvent.click(await afterLooks(() => screen.getByRole("button", { name: "Let it in" })));
+    expect(await screen.findByText("Waiting for the other PC to take the key.")).toBeTruthy();
+    expect(await afterLooks(() => screen.getByText("The PC can open the folder now."))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(api.endSyncFolderCode).toHaveBeenCalled());
+    vi.useRealTimers();
+  });
+
+  it("clears a failed let in", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
+    vi.mocked(api.syncFolderKeyState).mockResolvedValue(OPEN);
+    const code = "7KQ2 M9XT RAH4 WP3N ZD8B VC6F EJ1G";
+    vi.mocked(api.offerSyncFolderCode).mockResolvedValue({ code, step: { step: "waiting" } });
+    let answered = false;
+    vi.mocked(api.lookAtSyncFolderCode).mockImplementation(async () => ({
+      code,
+      step: { step: answered ? "answered" : "asking" },
+    }));
+    const away = "The sync folder D:\\Dropbox does not answer. When its drive or share is away, connect it, then try again.";
+    vi.mocked(api.letInSyncFolderPc)
+      .mockRejectedValueOnce(away)
+      .mockImplementation(async () => {
+        answered = true;
+        return { code, step: { step: "answered" } };
+      });
+    renderSection();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add a PC" }));
+    fireEvent.click(await afterLooks(() => screen.getByRole("button", { name: "Let it in" })));
+    expect(await screen.findByText(away)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Let it in" }));
+    expect(await screen.findByText("Waiting for the other PC to take the key.")).toBeTruthy();
+    expect(screen.queryByText(away)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Show a new code/ })).toBeNull();
+    vi.useRealTimers();
+  });
+
+  it("hides the code from a shared screen", async () => {
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
+    vi.mocked(api.syncFolderKeyState).mockResolvedValue(OPEN);
+    const code = "7KQ2 M9XT RAH4 WP3N ZD8B VC6F EJ1G";
+    vi.mocked(api.offerSyncFolderCode).mockResolvedValue({ code, step: { step: "waiting" } });
+    vi.mocked(api.lookAtSyncFolderCode).mockResolvedValue({ code, step: { step: "waiting" } });
+    // The system cannot keep the window out of screenshots.
+    vi.mocked(api.protectWindow).mockResolvedValueOnce(false);
+    renderSection();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add a PC" }));
+    expect(await screen.findByText(/cannot keep the window out of screenshots, recordings and shared screens, so the code stays hidden/)).toBeTruthy();
+    expect(screen.queryByText(code)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show anyway" }));
+    expect(screen.getByText(code)).toBeTruthy();
+  });
+
+  it("offers one code when drawn twice", async () => {
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
+    vi.mocked(api.syncFolderKeyState).mockResolvedValue(OPEN);
+    const code = "7KQ2 M9XT RAH4 WP3N ZD8B VC6F EJ1G";
+    vi.mocked(api.offerSyncFolderCode).mockClear().mockResolvedValue({ code, step: { step: "waiting" } });
+    vi.mocked(api.lookAtSyncFolderCode).mockResolvedValue({ code, step: { step: "waiting" } });
+    renderSection({}, [], true);
+
+    const add = await screen.findByRole("button", { name: "Add a PC" });
+    vi.mocked(api.endSyncFolderCode).mockClear();
+    fireEvent.click(add);
+    expect(await screen.findByText(code)).toBeTruthy();
+    expect(api.offerSyncFolderCode).toHaveBeenCalledTimes(1);
+    expect(api.endSyncFolderCode).not.toHaveBeenCalled();
+  });
+
+  it("shows no code before the hold", async () => {
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
+    vi.mocked(api.syncFolderKeyState).mockResolvedValue(OPEN);
+    const code = "7KQ2 M9XT RAH4 WP3N ZD8B VC6F EJ1G";
+    vi.mocked(api.offerSyncFolderCode).mockResolvedValue({ code, step: { step: "waiting" } });
+    vi.mocked(api.lookAtSyncFolderCode).mockResolvedValue({ code, step: { step: "waiting" } });
+    let hold: (kept: boolean) => void = () => {};
+    vi.mocked(api.protectWindow).mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          hold = resolve;
+        }),
+    );
+    renderSection();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add a PC" }));
+    await waitFor(() => expect(api.offerSyncFolderCode).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.queryByText(code)).toBeNull();
+    hold(true);
+    expect(await screen.findByText(code)).toBeTruthy();
+  });
+
+  it("joins with a code", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
+    vi.mocked(api.syncFolderKeyState).mockResolvedValueOnce({ ...OPEN, encryption: "locked" }).mockResolvedValue(OPEN);
+    vi.mocked(api.takeSyncFolderCode).mockResolvedValue({ step: "waiting" });
+    vi.mocked(api.waitForSyncFolderKey).mockResolvedValueOnce({ step: "waiting" }).mockResolvedValue({ step: "done" });
+    renderSection();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Type a code" }));
+    fireEvent.change(screen.getByLabelText("Code"), { target: { value: "7kq2-m9xt" } });
+    fireEvent.click(screen.getByRole("button", { name: "Join" }));
+    expect(await screen.findByText(/Its sync service may take a minute/)).toBeTruthy();
+    expect(await afterLooks(() => screen.getByText("The folder is open."))).toBeTruthy();
+    expect(api.takeSyncFolderCode).toHaveBeenCalledWith("7kq2-m9xt");
+    vi.useRealTimers();
+  });
+
+  it("asks again after a refused key", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
+    vi.mocked(api.syncFolderKeyState).mockResolvedValueOnce({ ...OPEN, encryption: "locked" }).mockResolvedValue(OPEN);
+    vi.mocked(api.takeSyncFolderCode).mockResolvedValue({ step: "waiting" });
+    const refused = "Vaultime cannot keep the key of the sync folder in the system's credential store.";
+    vi.mocked(api.waitForSyncFolderKey).mockReset().mockRejectedValueOnce(refused).mockResolvedValue({ step: "done" });
+    renderSection();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Type a code" }));
+    fireEvent.change(screen.getByLabelText("Code"), { target: { value: "7kq2-m9xt" } });
+    fireEvent.click(screen.getByRole("button", { name: "Join" }));
+    const again = await afterLooks(() => screen.getByRole("button", { name: "Try again" }));
+    expect(screen.getByText(refused)).toBeTruthy();
+    // It looks no more until the player asks.
+    await act(async () => vi.advanceTimersByTime(3 * SYNC_JOIN_POLL_MS));
+    expect(api.waitForSyncFolderKey).toHaveBeenCalledOnce();
+    fireEvent.click(again);
+    expect(await afterLooks(() => screen.getByText("The folder is open."))).toBeTruthy();
+    expect(api.waitForSyncFolderKey).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
   });
 
   it("says why a folder that is away cannot be read instead of finding no backups", async () => {

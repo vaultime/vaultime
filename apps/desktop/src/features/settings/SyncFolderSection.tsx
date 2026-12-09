@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
-import { ArchiveRestore, FolderSync, GitMerge, KeyRound } from "lucide-react";
+import { ArchiveRestore, FolderSync, GitMerge, Plus } from "lucide-react";
 import { Notice, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import { useLibrary } from "@/features/library/library-context";
 import { FolderRecoveryKeyDialog } from "@/features/settings/FolderRecoveryKeyDialog";
 import { MergeDialog } from "@/features/settings/MergeDialog";
-import { RecoveryKeyOpenDialog } from "@/features/settings/OpenFolderDialogs";
+import { AddPcDialog, RecoveryKeyOpenDialog, TypeCodeDialog } from "@/features/settings/OpenFolderDialogs";
 import { SlowStep } from "@/features/settings/SlowStep";
 import { useStepCalls } from "@/features/settings/step-calls";
 import { RestorePreview } from "@/features/settings/RestorePreview";
@@ -25,6 +25,7 @@ import type {
   AutoMerge,
   FolderKeyState,
   FolderPc,
+  JoinOffer,
   LocalBackupSummary,
   MergePreview,
   NewRecoveryKey,
@@ -88,6 +89,13 @@ function letGo(deviceId: string, onError?: (message: string) => void): Promise<v
   return api.discardSyncMerge(deviceId).catch((error: unknown) => onError?.(describeError(error)));
 }
 
+/** Ends the code shown once `offer` answered, so one that answers after its dialog closed ends too. */
+function endCode(offer: Promise<JoinOffer> | null) {
+  void (offer ?? Promise.resolve())
+    .catch(() => {})
+    .finally(() => void api.endSyncFolderCode().catch(() => {}));
+}
+
 /** The sync folder: where it is, the backups of this PC and the others in it, their merges and restores. */
 export function SyncFolderSection({ onError }: { onError: (message: string | null) => void }) {
   const { sessions, refresh } = useLibrary();
@@ -102,7 +110,7 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
   // Why the window is not kept out of screenshots while the recovery key shows.
   const [exposed, setExposed] = useState<string | null>(null);
   // How the player opens a folder another PC encrypted.
-  const [opening, setOpening] = useState<"recovery" | null>(null);
+  const [opening, setOpening] = useState<"recovery" | "code" | "add" | null>(null);
   const [pcs, setPcs] = useState<FolderPc[]>([]);
   // Why the folder cannot be read now, said in place of its backups.
   const [problem, setProblem] = useState<string | null>(null);
@@ -116,6 +124,10 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
   const steps = useStepCalls(leftRunning);
   const track = <T,>(call: () => Promise<T>, timed = true) => steps.start(call, timed).done;
   const locked = busy !== null || stepRuns || steps.running;
+  // The offer of a code, started by the click that opens it, so a dialog
+  // drawn twice never asks twice, and kept for the code's end.
+  const [offered, setOffered] = useState<Promise<JoinOffer> | null>(null);
+  const offering = useRef<Promise<JoinOffer> | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   // A folder the core refused while an earlier pick that stopped halfway keeps its key.
   const [leftPick, setLeftPick] = useState<{ picked: string; message: string } | null>(null);
@@ -242,6 +254,8 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
     }, SYNC_FOLDER_STEP_POLL_MS);
     return () => clearInterval(timer);
   }, [stepRuns, onError]);
+  // A code offered goes with the section.
+  useEffect(() => () => endCode(offering.current), []);
 
   /**
    * Shows a new recovery key once, with the window out of shared screens
@@ -298,6 +312,22 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
     if (!restoring) return;
     setRestoring(null);
     await letGo(restoring.deviceId, onError);
+  }
+
+  function addPc() {
+    const offer = track(() => api.offerSyncFolderCode());
+    // Its dialog says why it failed.
+    offer.catch(() => {});
+    offering.current = offer;
+    setOffered(offer);
+    setOpening("add");
+  }
+
+  function closeAddPc() {
+    setOpening(null);
+    setOffered(null);
+    endCode(offering.current);
+    offering.current = null;
   }
 
   const stop = () =>
@@ -378,7 +408,10 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
       )}
       {folder && keyState?.encryption === "open" && (
         <PageRow label="Key" hint={`Encrypted. Your ${ANY_DEVICE}s share the key.`}>
-          <KeyRound className="size-4 text-faint" aria-hidden />
+          <Button variant="outline" size="sm" onClick={addPc} disabled={locked}>
+            <Plus className="size-3.5" />
+            Add a {ANY_DEVICE}
+          </Button>
         </PageRow>
       )}
       {folder && keyNotice(keyState, recoveryKey !== null) && (
@@ -391,7 +424,10 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
           )}
           {keyState?.encryption === "locked" && keyState.kept_key !== "left_pick" && (
             <span className="mt-3 flex flex-wrap gap-2">
-              <Button variant="outline" size="sm" onClick={() => setOpening("recovery")} disabled={locked}>
+              <Button variant="outline" size="sm" onClick={() => setOpening("code")} disabled={locked}>
+                Type a code
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => setOpening("recovery")} disabled={locked}>
                 Use the recovery key
               </Button>
             </span>
@@ -450,6 +486,19 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
         steps={steps.start}
         onOpenChange={(open) => setOpening(open ? "recovery" : null)}
         onOpened={() => void opened()}
+      />
+      <TypeCodeDialog
+        open={opening === "code"}
+        steps={steps.start}
+        onOpenChange={(open) => setOpening(open ? "code" : null)}
+        onOpened={() => void opened()}
+      />
+      <AddPcDialog
+        open={opening === "add"}
+        offered={offered}
+        steps={steps.start}
+        onNewCode={addPc}
+        onOpenChange={(open) => (open ? undefined : closeAddPc())}
       />
       {restoring && (
         <RestorePreview
