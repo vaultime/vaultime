@@ -417,7 +417,9 @@ fn end_given_by(event: &SessionEvent) -> Option<String> {
 
 /// A correction only ever takes time out. It starts from the counters and
 /// the end the session had just before it, lowers none of the counters
-/// below zero, raises none of them and never moves the end later. One whose
+/// below zero, raises none of them and never moves the end later, unless to
+/// a moment the session's clock showed while it ran, which past a step back
+/// of the clock lies after its end, see `slices::counters_at`. One whose
 /// ends do not read cannot show that, so it fails.
 fn check_corrections(events: &[SessionEvent]) -> Option<&'static str> {
     if !events.iter().any(|event| event.event_type == "corrected") {
@@ -432,7 +434,7 @@ fn check_corrections(events: &[SessionEvent]) -> Option<&'static str> {
     };
     let mut before: Option<[i64; 3]> = None;
     let mut end_before: Option<String> = None;
-    for event in events {
+    for (index, event) in events.iter().enumerate() {
         let payload = parse_payload(&event.payload_json);
         match event.event_type.as_str() {
             "started" => before = Some([0; 3]),
@@ -465,7 +467,11 @@ fn check_corrections(events: &[SessionEvent]) -> Option<&'static str> {
                 {
                     return Some("correction_previous_mismatch");
                 }
-                if new_end > old_end
+                let showed = |events: &[SessionEvent]| {
+                    crate::playtime::slices::counters_at(events, new_end.timestamp_millis())
+                        .is_some()
+                };
+                if (new_end > old_end && !showed(&events[..index]))
                     || after
                         .iter()
                         .zip(from)

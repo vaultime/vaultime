@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::constants::{MANUAL_SESSION_MAX, SESSION_NOTE_MAX_CHARS, STEAM_SOURCE};
 use crate::db::connection::Database;
-use crate::db::models::Session;
+use crate::db::models::{Session, SessionEvent};
 use crate::db::repo::games;
 use crate::db::repo::sessions::{attach_validated_status, stored_session};
 use crate::error::{Result, VaultimeError};
@@ -94,12 +94,14 @@ fn gap_ms_between(
 }
 
 /// What a session keeps when it counts only up to `new_end`. Its checkpoints
-/// tell how much active and idle time it recorded between `new_end` and its
-/// current end, and exactly that comes out, so sleep, which never counted,
-/// stays out, and a session an earlier correction lowered loses only the
-/// cut part. A session without checkpoints inside, like one added by hand,
-/// loses idle time first, then active time, and sleep in the cut part is not
-/// taken out again.
+/// tell how much active and idle time it recorded between the last time
+/// its clock showed `new_end` and its current end, so a new end may be any
+/// moment the clock showed while it ran, also past a step of the clock, and
+/// exactly that comes out, so sleep, which never counted, stays out, and a
+/// session an earlier correction lowered loses only the cut part. A session
+/// without checkpoints inside, like one added by hand, loses idle time
+/// first, then active time, and sleep in the cut part is not taken out
+/// again.
 fn trim_timing(
     conn: &rusqlite::Connection,
     session: &Session,
@@ -111,17 +113,17 @@ fn trim_timing(
         ));
     };
     let (start, old_end) = (parse_time(&session.started_at_wall)?, parse_time(old_end)?);
-    if new_end < start || new_end > old_end {
-        return Err(VaultimeError::Invalid(
-            "the new end has to lie within the session".into(),
-        ));
-    }
     let ended_at_wall = integrity::format_timestamp(new_end);
     let events = integrity::load_session_events(conn, &session.id)?;
-    if let (Some([_, active_then, idle_then]), Some([_, active_now, idle_now])) = (
-        slices::counters_at(&events, new_end.timestamp_millis()),
-        slices::counters_at(&events, old_end.timestamp_millis()),
-    ) {
+    if events.iter().any(|event| event.event_type == "heartbeat") {
+        let (Some([_, active_then, idle_then]), Some([_, active_now, idle_now])) = (
+            slices::counters_at(&events, new_end.timestamp_millis()),
+            slices::counters_at(&events, old_end.timestamp_millis()),
+        ) else {
+            return Err(VaultimeError::Invalid(
+                "the new end has to be a time the session's clock showed while it ran".into(),
+            ));
+        };
         let active_ms = (session.active_ms - (active_now - active_then).max(0)).max(0);
         let idle_ms = (session.idle_ms - (idle_now - idle_then).max(0)).max(0);
         return Ok(Timing {
@@ -130,6 +132,11 @@ fn trim_timing(
             active_ms,
             idle_ms,
         });
+    }
+    if new_end < start || new_end > old_end {
+        return Err(VaultimeError::Invalid(
+            "the new end has to lie within the session".into(),
+        ));
     }
     let removed = ((old_end - new_end).num_milliseconds()
         - gap_ms_between(conn, &session.id, new_end, old_end)?)
@@ -163,27 +170,73 @@ pub fn trim_session(
 }
 
 /// The runtime, active and idle time a session would keep when it counted
-/// only up to `ended_at`, without changing anything.
+/// only up to `ended_at`, without changing anything, and where a new end may
+/// lie.
 pub fn preview_trim(db: &Database, session_id: &str, ended_at: &str) -> Result<TrimPreview> {
     let new_end = parse_time(ended_at)?;
     db.with_conn(|conn| {
         let session = load(conn, session_id)?;
         let timing = trim_timing(conn, &session, new_end)?;
+        let events = integrity::load_session_events(conn, &session.id)?;
         Ok(TrimPreview {
             runtime_ms: timing.runtime_ms,
             active_ms: timing.active_ms,
             idle_ms: timing.idle_ms,
+            shown: shown_stretches(&session, &events),
         })
     })
 }
 
+/// The stretches a new end of `session` may lie in, as `trim_timing` reads
+/// them: those its clock showed while it ran, else from its start to its
+/// end, none when that runs backwards.
+fn shown_stretches(session: &Session, events: &[SessionEvent]) -> Vec<ShownStretch> {
+    let stretches = slices::record_stretches(events).unwrap_or_else(|| {
+        let start = parse_time(&session.started_at_wall).ok();
+        let end = session
+            .ended_at_wall
+            .as_deref()
+            .map(parse_time)
+            .and_then(Result::ok);
+        start
+            .zip(end)
+            .filter(|(start, end)| start <= end)
+            .map(|(start, end)| (start.timestamp_millis(), end.timestamp_millis()))
+            .into_iter()
+            .collect()
+    });
+    let format =
+        |ms: i64| chrono::DateTime::from_timestamp_millis(ms).map(integrity::format_timestamp);
+    stretches
+        .into_iter()
+        .filter_map(|(from, to)| {
+            Some(ShownStretch {
+                from: format(from)?,
+                to: format(to)?,
+            })
+        })
+        .collect()
+}
+
 /// What a trim would leave of a session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct TrimPreview {
     pub runtime_ms: i64,
     pub active_ms: i64,
     pub idle_ms: i64,
+    /// Where a new end may lie, in order: the stretches its clock showed
+    /// while it ran, which reach past its start and end after a step back
+    /// of the clock and leave out a stretch it skipped.
+    pub shown: Vec<ShownStretch>,
+}
+
+/// A stretch of the clock, from and to a moment.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct ShownStretch {
+    pub from: String,
+    pub to: String,
 }
 
 /// Takes all time out of a session that was no play at all. The session
@@ -220,9 +273,16 @@ fn apply_correction(
             "This session was recorded on {pc}. Correct it there, then merge again."
         )));
     }
-    // A correction only ever takes time out, whatever asked for it.
+    // A correction only ever takes time out, whatever asked for it: a
+    // tracked session ends where its clock stood while it ran, which past a
+    // step of the clock may lie after its end, any other one no later.
+    let new_end = parse_time(&timing.ended_at_wall)?;
+    let events = integrity::load_session_events(conn, &session.id)?;
     let ends_later = match session.ended_at_wall.as_deref() {
-        Some(old_end) => parse_time(&timing.ended_at_wall)? > parse_time(old_end)?,
+        Some(_) if events.iter().any(|event| event.event_type == "heartbeat") => {
+            slices::counters_at(&events, new_end.timestamp_millis()).is_none()
+        }
+        Some(old_end) => new_end > parse_time(old_end)?,
         None => true,
     };
     if ends_later
@@ -1218,5 +1278,198 @@ mod tests {
         games::link_game(&db, &game, Some(&other_install)).unwrap();
         // Linked, play added to the linked install meets the shown one's.
         assert!(add_manual_session(&db, &game, DEVICE, &later, 10 * MINUTE, "", None).is_err());
+    }
+
+    /// Each quarter hour `session_id` counts in, with its minutes.
+    fn quarters(db: &Database, session_id: &str) -> Vec<(String, i64)> {
+        db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT slice_start, runtime_ms FROM play_slices
+                     WHERE session_id = ?1 ORDER BY slice_start",
+            )?;
+            let rows = stmt.query_map([session_id], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            })?;
+            let mut quarters = Vec::new();
+            for row in rows {
+                let (start, runtime) = row?;
+                let at = chrono::DateTime::from_timestamp_millis(start).unwrap();
+                quarters.push((at.format("%H:%M").to_string(), runtime / MINUTE));
+            }
+            Ok(quarters)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn trims_inverted_session_in_either_stretch() {
+        use crate::playtime::testing::Mark::{Check, Step};
+        use crate::playtime::testing::{database, game, recorded};
+
+        for (end, kept, placed) in [
+            // Past its end, where the clock was before the step.
+            ("18:40", 5, vec![("18:30".to_owned(), 5)]),
+            // On the clock after the step, with all of before it.
+            (
+                "18:16",
+                11,
+                vec![("18:15".to_owned(), 1), ("18:30".to_owned(), 10)],
+            ),
+        ] {
+            let db = database();
+            let one = game(&db, "One");
+            // From 18:35, set back half an hour at 18:45, ended at 18:17.
+            let session = recorded(
+                &db,
+                &one,
+                "device",
+                "2026-10-02T18:35:00Z",
+                &[Check(10, 10, 10), Step(10, -30), Check(12, 12, 12)],
+            );
+            let at = format!("2026-10-02T{end}:00.000Z");
+            let preview = preview_trim(&db, &session, &at).unwrap();
+            assert_eq!(preview.runtime_ms, kept * MINUTE, "{end}");
+            let shown = |from: &str, to: &str| ShownStretch {
+                from: format!("2026-10-02T{from}:00.000Z"),
+                to: format!("2026-10-02T{to}:00.000Z"),
+            };
+            assert_eq!(
+                preview.shown,
+                [shown("18:15", "18:17"), shown("18:35", "18:45")]
+            );
+            let trimmed = trim_session(&db, &session, &at, "Left it on").unwrap();
+            assert_eq!(trimmed.runtime_ms, kept * MINUTE, "{end}");
+            assert_eq!(quarters(&db, &session), placed, "{end}");
+        }
+    }
+
+    #[test]
+    fn refuses_end_clock_never_showed() {
+        use crate::playtime::testing::Mark::{Check, Step};
+        use crate::playtime::testing::{database, game, recorded};
+
+        let db = database();
+        let one = game(&db, "One");
+        let session = recorded(
+            &db,
+            &one,
+            "device",
+            "2026-10-02T18:35:00Z",
+            &[Check(10, 10, 10), Step(10, -30), Check(12, 12, 12)],
+        );
+        // Between 18:17 and 18:35 the clock never stood while it ran.
+        let between = "2026-10-02T18:30:00.000Z";
+        assert!(preview_trim(&db, &session, between).is_err());
+        assert!(trim_session(&db, &session, between, "Left it on").is_err());
+    }
+
+    #[test]
+    fn refuses_end_clock_skipped() {
+        use crate::playtime::testing::Mark::{Check, Step};
+        use crate::playtime::testing::{database, game, recorded};
+
+        let db = database();
+        let one = game(&db, "One");
+        // From 18:00, set half an hour ahead at 18:10, ended at 18:50.
+        let session = recorded(
+            &db,
+            &one,
+            "device",
+            "2026-10-02T18:00:00Z",
+            &[Check(10, 10, 10), Step(10, 30), Check(20, 20, 20)],
+        );
+        let skipped = "2026-10-02T18:20:00.000Z";
+        assert!(preview_trim(&db, &session, skipped).is_err());
+        assert!(trim_session(&db, &session, skipped, "Left it on").is_err());
+        let preview = preview_trim(&db, &session, "2026-10-02T18:45:00.000Z").unwrap();
+        assert_eq!(preview.runtime_ms, 15 * MINUTE);
+        let shown = |from: &str, to: &str| ShownStretch {
+            from: format!("2026-10-02T{from}:00.000Z"),
+            to: format!("2026-10-02T{to}:00.000Z"),
+        };
+        assert_eq!(
+            preview.shown,
+            [shown("18:00", "18:10"), shown("18:40", "18:50")]
+        );
+    }
+
+    #[test]
+    fn second_trim_cuts_what_is_left() {
+        use crate::playtime::testing::Mark::{Check, Step};
+        use crate::playtime::testing::{database, game, recorded};
+
+        let db = database();
+        let one = game(&db, "One");
+        // From 18:00, set back twenty minutes at 18:30, ended at 18:30 again.
+        let session = recorded(
+            &db,
+            &one,
+            "device",
+            "2026-10-02T18:00:00Z",
+            &[Check(30, 30, 30), Step(30, -20), Check(50, 50, 50)],
+        );
+        // 18:15 came twice, the later counts.
+        let first = trim_session(&db, &session, "2026-10-02T18:15:00.000Z", "Left it on").unwrap();
+        assert_eq!(first.runtime_ms, 35 * MINUTE);
+        // 18:25 is left only before the step, the cut there takes the rest.
+        let second = trim_session(&db, &session, "2026-10-02T18:25:00.000Z", "Earlier").unwrap();
+        assert_eq!(second.runtime_ms, 25 * MINUTE);
+        assert_eq!(
+            quarters(&db, &session),
+            [("18:00".to_owned(), 15), ("18:15".to_owned(), 10)]
+        );
+    }
+
+    #[test]
+    fn later_cut_passes_check() {
+        use crate::integrity::ledger;
+        use crate::playtime::testing::Mark::{Check, Step};
+        use crate::playtime::testing::{database, game, recorded};
+
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        let db = database();
+        let one = game(&db, "One");
+        // From 18:00, set back two minutes at 18:01, ended at 18:00.
+        let session = recorded(
+            &db,
+            &one,
+            "device",
+            "2026-10-02T18:00:00Z",
+            &[Check(1, 1, 1), Step(1, -2), Check(2, 2, 2)],
+        );
+        assert_eq!(
+            validated(&db, &session).integrity_status,
+            integrity::STATUS_LOCAL
+        );
+        // Half a minute past its end, where the clock stood before the step.
+        let trimmed =
+            trim_session(&db, &session, "2026-10-02T18:00:30.000Z", "Left it on").unwrap();
+        assert_eq!(trimmed.runtime_ms, MINUTE / 2);
+        assert_eq!(validated(&db, &session).integrity_status, STATUS_EDITED);
+        ledger::act_as(None);
+    }
+
+    #[test]
+    fn bounds_without_checkpoints_are_its_own() {
+        use crate::playtime::testing::Mark::{Check, Step};
+        use crate::playtime::testing::{database, game, recorded};
+
+        let db = database();
+        let one = game(&db, "One");
+        // From 18:00, set back half an hour and ahead again, ended at 18:10
+        // without a checkpoint before.
+        let session = recorded(
+            &db,
+            &one,
+            "device",
+            "2026-10-02T18:00:00Z",
+            &[Step(2, -30), Step(3, 30), Check(10, 10, 10)],
+        );
+        let preview = preview_trim(&db, &session, "2026-10-02T18:05:00.000Z").unwrap();
+        let own = ShownStretch {
+            from: "2026-10-02T18:00:00.000Z".into(),
+            to: "2026-10-02T18:10:00.000Z".into(),
+        };
+        assert_eq!(preview.shown, [own]);
     }
 }

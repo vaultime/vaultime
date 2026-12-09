@@ -54,12 +54,12 @@ Up to six screenshots you take with Steam during a session show under its entry,
 A game left running overnight should not count as a night of play. Point at the session in the journal or on the game's page and pick **Correct the time**.
 
 Count it only until a time
-: For a game you left running. Pick when you stopped playing. Exactly the active and idle time after that point comes out, read from the session's own record.
+: For a game you left running. Pick when you stopped playing. Exactly the active and idle time after that point comes out, read from the session's own record. After the system clock was set back while it ran, any time its clock showed counts, also one past its end, and a time it showed twice cuts at the later one. A stretch the clock skipped when it was set ahead offers no time, and the hint under the field names the stretches that do.
 
 Take out all its time
 : For a session that was no play at all.
 
-Give a reason under **Why**. The session is then labeled Edited, unless it was Suspicious or Manual, which keep their label. Its old times and your reason stay in its log. A correction can only take time out, never add any or move the end later. Only the PC that recorded a session can correct it, see [Several PCs](several-pcs.md).
+Give a reason under **Why**. The session is then labeled Edited, unless it was Suspicious or Manual, which keep their label. Its old times and your reason stay in its log. A correction can only take time out, never add any or move the end past the times the session's clock showed while it ran. Only the PC that recorded a session can correct it, see [Several PCs](several-pcs.md).
 
 ## Add play Vaultime did not see
 

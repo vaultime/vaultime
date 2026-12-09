@@ -57,10 +57,25 @@ export function CorrectSessionDialog({
   const [reason, setReason] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Where a new end may lie, from the core: the stretches the session's clock
+  // showed, which after a step of the clock reach past its start and end.
+  // Its own end is always one. The field picks whole minutes, so a stretch
+  // offers its first whole minute, and one without a whole minute none.
+  const [shown, setShown] = useState<{ from: Date; to: Date }[] | null>(null);
+  const stretches = (shown ?? [{ from: start, to: end }])
+    .map(({ from, to }) => ({
+      from: new Date(Math.ceil(from.getTime() / MINUTE_MS) * MINUTE_MS),
+      to,
+    }))
+    .filter(({ from, to }) => from <= to);
+  const earliest = stretches.at(0)?.from;
+  const latest = stretches.at(-1)?.to;
 
   // The field drops seconds, so an untouched field keeps the exact end.
   const newEnd = endInput === toLocalInput(end) ? end : fromLocalInput(endInput);
-  const endValid = mode === "discard" || (newEnd !== null && newEnd >= start && newEnd <= end);
+  const endValid =
+    mode === "discard" ||
+    (newEnd !== null && (newEnd === end || stretches.some(({ from, to }) => newEnd >= from && newEnd <= to)));
   const endIso = mode === "trim" && endValid && newEnd ? newEnd.toISOString() : null;
   // The core works out what a cut keeps, from the session's own record, so
   // the preview is exactly what saving does.
@@ -72,7 +87,9 @@ export function CorrectSessionDialog({
     api
       .previewTrim(session.id, endIso)
       .then((kept) => {
-        if (!cancelled) setPreview({ end: endIso, ...kept });
+        if (cancelled) return;
+        setPreview({ end: endIso, ...kept });
+        setShown(kept.shown.map(({ from, to }) => ({ from: parseVaultimeDate(from), to: parseVaultimeDate(to) })));
       })
       .catch((previewFailure: unknown) => {
         if (!cancelled) setPreviewError({ end: endIso, message: describeError(previewFailure) });
@@ -92,6 +109,13 @@ export function CorrectSessionDialog({
   const activeAfter = kept?.active_ms ?? session.record_active_ms;
   const day = (date: Date) => formatDate(date, { weekday: "long", day: "numeric", month: "long" });
   const sameDay = day(start) === day(end);
+  // "18:00 to 18:10 or 18:40 to 18:50", with the days where they differ.
+  const oneDay = stretches.every(({ from, to }) => day(from) === day(start) && day(to) === day(start));
+  const moment = (date: Date) => (oneDay ? formatClockTime(date) : `${day(date)}, ${formatClockTime(date)}`);
+  const hint =
+    stretches.length === 0
+      ? "Its clock was set back past its start, so only taking out all its time works."
+      : `Any time from ${stretches.map(({ from, to }) => `${moment(from)} to ${moment(to)}`).join(" or from ")}.`;
 
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -181,18 +205,15 @@ export function CorrectSessionDialog({
             <Field
               id="correct-end"
               label="Stopped playing at"
-              hint={
-                sameDay
-                  ? `Any time from ${formatClockTime(start)} to ${formatClockTime(end)}.`
-                  : `Any time from ${day(start)}, ${formatClockTime(start)} to ${day(end)}, ${formatClockTime(end)}.`
-              }
+              hint={hint}
             >
               <Input
                 id="correct-end"
                 type="datetime-local"
                 value={endInput}
-                min={toLocalInput(start)}
-                max={toLocalInput(end)}
+                min={earliest && toLocalInput(earliest)}
+                max={latest && toLocalInput(latest)}
+                disabled={stretches.length === 0}
                 onChange={(event) => setEndInput(event.target.value)}
               />
             </Field>

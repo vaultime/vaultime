@@ -46,6 +46,18 @@ pub struct Slice {
 struct Point {
     wall_ms: i64,
     counters: [i64; MEASURES],
+    /// The clock jumped from the point before to this one, a step of it.
+    skipped: bool,
+}
+
+impl Point {
+    fn at(wall_ms: i64, counters: [i64; MEASURES]) -> Self {
+        Self {
+            wall_ms,
+            counters,
+            skipped: false,
+        }
+    }
 }
 
 /// Runtime, active and idle time, in that order.
@@ -166,7 +178,7 @@ fn within_range(counters: [i64; MEASURES]) -> [i64; MEASURES] {
 /// written. A tracking gap and a step of the clock are points where the
 /// counters stood still, so the time after a sleep stays after it and the
 /// time after a step lies on the clock that showed it. A correction is left
-/// out, the end of the session row cuts the points instead.
+/// out, `record_points` cuts the points where it ended the session.
 fn points(events: &[impl TimedEvent]) -> Vec<Point> {
     let mut points = Vec::new();
     for event in events {
@@ -174,13 +186,10 @@ fn points(events: &[impl TimedEvent]) -> Vec<Point> {
         let at = wall_ms(event.event_time_wall());
         let counters = payload.counters();
         match event.event_type() {
-            "started" => points.extend(at.map(|wall_ms| Point {
-                wall_ms,
-                counters: [0; MEASURES],
-            })),
+            "started" => points.extend(at.map(|wall_ms| Point::at(wall_ms, [0; MEASURES]))),
             "heartbeat" => {
                 if let (Some(wall_ms), Some(counters)) = (at, counters) {
-                    points.push(Point { wall_ms, counters });
+                    points.push(Point::at(wall_ms, counters));
                 }
             }
             "ended" => {
@@ -190,8 +199,10 @@ fn points(events: &[impl TimedEvent]) -> Vec<Point> {
             }
             "tracking_gap" | "clock_step" => {
                 if let (Some(wall_ms), Some(last)) = (at, points.last()) {
-                    let counters = last.counters;
-                    points.push(Point { wall_ms, counters });
+                    points.push(Point {
+                        skipped: event.event_type() == "clock_step",
+                        ..Point::at(wall_ms, last.counters)
+                    });
                 }
             }
             "recovered" => {
@@ -208,14 +219,8 @@ fn points(events: &[impl TimedEvent]) -> Vec<Point> {
                     payload.ended_at_wall.as_deref().and_then(wall_ms),
                     counters,
                 ) {
-                    points.push(Point {
-                        wall_ms: start,
-                        counters: [0; MEASURES],
-                    });
-                    points.push(Point {
-                        wall_ms: end,
-                        counters,
-                    });
+                    points.push(Point::at(start, [0; MEASURES]));
+                    points.push(Point::at(end, counters));
                 }
             }
             _ => {}
@@ -235,21 +240,19 @@ fn end_at(points: &mut Vec<Point>, wall_ms: i64, counters: [i64; MEASURES]) {
     {
         points.truncate(index + 1);
         if points[index].wall_ms != wall_ms {
-            points.push(Point {
-                wall_ms,
-                counters: at,
-            });
+            points.push(Point::at(wall_ms, at));
         }
         return;
     }
-    points.push(Point { wall_ms, counters });
+    points.push(Point::at(wall_ms, counters));
 }
 
 /// Where the clock of the record `points` showed `wall_ms` for the last
 /// time: the index of the point it follows and the counters then, between
 /// two points at its share of the way. The clock moves back only at a step,
 /// between two points, so a moment it showed twice lies between two pairs
-/// of them. None when the clock never showed it there.
+/// of them. None when the clock never showed it there, also where it jumped
+/// ahead past it.
 fn cut_index(points: &[Point], wall_ms: i64) -> Option<(usize, [i64; MEASURES])> {
     let last = points.len().checked_sub(1)?;
     if points[last].wall_ms == wall_ms {
@@ -257,7 +260,7 @@ fn cut_index(points: &[Point], wall_ms: i64) -> Option<(usize, [i64; MEASURES])>
     }
     (0..last).rev().find_map(|index| {
         let (from, to) = (points[index], points[index + 1]);
-        (from.wall_ms <= wall_ms && wall_ms <= to.wall_ms).then(|| {
+        (!to.skipped && from.wall_ms <= wall_ms && wall_ms <= to.wall_ms).then(|| {
             let span = i128::from(to.wall_ms - from.wall_ms);
             let into = i128::from(wall_ms - from.wall_ms);
             let mut counters = from.counters;
@@ -273,35 +276,68 @@ fn cut_index(points: &[Point], wall_ms: i64) -> Option<(usize, [i64; MEASURES])>
     })
 }
 
-/// A session's runtime, active and idle time at `wall_ms`, worked out from
-/// the points around it. Between two checkpoints the time is all of one
-/// kind, so this is exact for tracked sessions. A moment the clock showed
-/// more than once, as after it was set back, counts as the last time it
-/// did, which may lie after the session's end. None for a session without
-/// checkpoints, like one added by hand, and before a session's start.
+/// The points of a session's record as its corrections left it: each cuts
+/// the record where it ended the session, at the last time the clock showed
+/// that end in what was left, see `cut_index`. The counters there stay as
+/// recorded, the totals of the session row scale them.
+fn record_points(events: &[impl TimedEvent]) -> Vec<Point> {
+    let mut points = points(events);
+    for event in events
+        .iter()
+        .filter(|event| event.event_type() == "corrected")
+    {
+        let payload: Placing = serde_json::from_str(event.payload_json()).unwrap_or_default();
+        let Some(end) = payload.ended_at_wall.as_deref().and_then(wall_ms) else {
+            continue;
+        };
+        let Some((index, counters)) = cut_index(&points, end) else {
+            continue;
+        };
+        points.truncate(index + 1);
+        if points[index].wall_ms != end {
+            points.push(Point::at(end, counters));
+        }
+    }
+    points
+}
+
+/// A session's runtime, active and idle time at `wall_ms`, the last time its
+/// clock showed it in the record as its corrections left it, see
+/// `cut_index`. Between two checkpoints the time is all of one kind, so
+/// this is exact for tracked sessions. None for a session without
+/// checkpoints, like one added by hand, and for a moment its clock never
+/// showed.
 pub(crate) fn counters_at(events: &[impl TimedEvent], wall_ms: i64) -> Option<[i64; MEASURES]> {
     if !events.iter().any(|event| event.event_type() == "heartbeat") {
         return None;
     }
-    let points = points(events);
-    // The clock moves back only at a step, so the point after the last one
-    // at or before the moment lies past it.
-    let index = points.iter().rposition(|point| point.wall_ms <= wall_ms)?;
-    let from = points[index];
-    let Some(to) = points.get(index + 1) else {
-        return Some(from.counters);
-    };
-    let span = i128::from(to.wall_ms - from.wall_ms);
-    let into = i128::from(wall_ms - from.wall_ms);
-    let mut counters = from.counters;
-    for (value, (start, end)) in counters
-        .iter_mut()
-        .zip(from.counters.iter().zip(to.counters))
-    {
-        let grown = i128::from(end - start) * into / span.max(1);
-        *value = start + i64::try_from(grown).unwrap_or(0);
+    cut_index(&record_points(events), wall_ms).map(|(_, counters)| counters)
+}
+
+/// The stretches of the clock a session's record as its corrections left it
+/// showed, sorted and joined, the moments `counters_at` reads, which may lie
+/// before its start and past its end once its clock was set back. None for
+/// a session without checkpoints, whose moments it does not read.
+pub(crate) fn record_stretches(events: &[impl TimedEvent]) -> Option<Vec<(i64, i64)>> {
+    if !events.iter().any(|event| event.event_type() == "heartbeat") {
+        return None;
     }
-    Some(counters)
+    let points = record_points(events);
+    let mut shown: Vec<(i64, i64)> = points
+        .windows(2)
+        .filter(|pair| !pair[1].skipped && pair[0].wall_ms <= pair[1].wall_ms)
+        .map(|pair| (pair[0].wall_ms, pair[1].wall_ms))
+        .chain(points.last().map(|last| (last.wall_ms, last.wall_ms)))
+        .collect();
+    shown.sort_unstable();
+    let mut joined: Vec<(i64, i64)> = Vec::with_capacity(shown.len());
+    for (from, to) in shown {
+        match joined.last_mut() {
+            Some(last) if from <= last.1 => last.1 = last.1.max(to),
+            _ => joined.push((from, to)),
+        }
+    }
+    Some(joined)
 }
 
 /// The start of the quarter hour `wall_ms` falls in.
@@ -504,7 +540,7 @@ pub fn spans_of(
     live: Option<(i64, LiveCounters)>,
     aside: &[(i64, i64)],
 ) -> Vec<Span> {
-    spans_from_points(session, points(events), live, aside)
+    spans_from_points(session, record_points(events), live, aside)
 }
 
 /// `spans_of` with the stretches set aside that `aside` works out from the
@@ -516,7 +552,7 @@ pub(crate) fn spans_with_aside(
     live: Option<(i64, LiveCounters)>,
     aside: impl FnOnce(Option<(i64, i64)>) -> Result<Vec<(i64, i64)>>,
 ) -> Result<Vec<Span>> {
-    let points = points(events);
+    let points = record_points(events);
     let end_ms = match live {
         Some((now, _)) => Some(now),
         None => session.ended_at_wall.as_deref().and_then(wall_ms),
@@ -558,23 +594,24 @@ fn spans_from_points(
             .unwrap_or(start),
     };
 
-    // A correction that moved the end earlier cuts the record there. A clock
-    // set back within the session leaves points later on the clock than its
-    // end, which stay while a point after them lies within it.
-    let within = points
-        .iter()
-        .rposition(|point| point.wall_ms <= end)
-        .map_or(0, |last| last + 1);
-    points.truncate(within);
+    // The end cuts the record as a correction does, at the last time the
+    // clock showed it, else after the last point the clock showed at or
+    // before it, as when the record ends short of it. Points before it past
+    // the end lie before a step back of the clock and stay.
+    let kept = match cut_index(&points, end) {
+        Some((index, _)) if live.is_none() => index + 1,
+        _ => points
+            .iter()
+            .rposition(|point| point.wall_ms <= end)
+            .map_or(0, |last| last + 1),
+    };
+    points.truncate(kept);
     if let Some((wall_ms, counters)) = live {
-        points.push(Point { wall_ms, counters });
+        points.push(Point::at(wall_ms, counters));
     } else if points.last().is_none_or(|point| point.wall_ms != end) {
         // A correction that moved the end before the last point ends the
         // record where it says, with what it left.
-        points.push(Point {
-            wall_ms: end,
-            counters: totals,
-        });
+        points.push(Point::at(end, totals));
     }
 
     let mut spans: Vec<Span> = Vec::new();
@@ -812,7 +849,7 @@ pub(crate) fn extent_of(
     events: &[impl TimedEvent],
     end_ms: i64,
 ) -> Option<(i64, i64)> {
-    clock_extent(session, &points(events), end_ms)
+    clock_extent(session, &record_points(events), end_ms)
 }
 
 /// What the stored `session` keeps when it yields nothing to copies of its
@@ -2229,10 +2266,10 @@ mod tests {
             counters_at(&events, ms(&at(18, 5, 0))),
             Some([35 * MINUTE, 35 * MINUTE, 0])
         );
-        // 18:20 came again only after the end.
+        // 18:20 came only before the step.
         assert_eq!(
             counters_at(&events, ms(&at(18, 20, 0))),
-            Some([40 * MINUTE, 40 * MINUTE, 0])
+            Some([20 * MINUTE, 20 * MINUTE, 0])
         );
         // Cut there, the record keeps the first half hour and five minutes.
         let slices = slices_of(
@@ -2256,8 +2293,8 @@ mod tests {
 
     #[test]
     fn later_end_takes_the_rest() {
-        // Set back at 18:30 to 18:00, and corrected to end at 18:20, which
-        // the clock showed before the step too.
+        // Set back at 18:30 to 18:00, ended at 18:25 and its row at 18:20,
+        // which the clock showed before the step too.
         let events = [
             event(1, "started", &at(18, 0, 0), &serde_json::json!({})),
             event(
@@ -2287,8 +2324,8 @@ mod tests {
             event(
                 6,
                 "ended",
-                &at(18, 15, 0),
-                &counters(45 * MINUTE, 45 * MINUTE, 0),
+                &at(18, 25, 0),
+                &counters(55 * MINUTE, 55 * MINUTE, 0),
             ),
         ];
         let slices = slices_of(
@@ -3369,5 +3406,10 @@ mod tests {
             spans.last().map(|span| span.end_ms),
             Some(ms(&at(18, 20, 0)))
         );
+        assert_eq!(
+            record_stretches(&events),
+            Some(vec![(ms(&at(18, 0, 0)), ms(&at(18, 20, 0)))])
+        );
+        assert_eq!(counters_at(&events, ms(&at(18, 25, 0))), None);
     }
 }

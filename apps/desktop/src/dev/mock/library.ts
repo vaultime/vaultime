@@ -449,7 +449,7 @@ export function addGame(input: CreateGameInput): Game {
 /** What a session keeps when it ends at `endedAt`, its times shared out evenly over its span. */
 export function trimmed(sessionId: string, endedAt: string) {
   const session = sessionsNow().find((each) => each.id === sessionId);
-  if (!session) return { runtime_ms: 0, active_ms: 0, idle_ms: 0 };
+  if (!session) return { runtime_ms: 0, active_ms: 0, idle_ms: 0, shown: [] };
   const start = new Date(session.started_at_wall).getTime();
   const end = session.ended_at_wall ? new Date(session.ended_at_wall).getTime() : Date.now();
   const share = end > start ? Math.min(1, Math.max(0, (new Date(endedAt).getTime() - start) / (end - start))) : 1;
@@ -457,6 +457,7 @@ export function trimmed(sessionId: string, endedAt: string) {
     runtime_ms: Math.round(session.record_runtime_ms * share),
     active_ms: Math.round(session.record_active_ms * share),
     idle_ms: Math.round(session.record_idle_ms * share),
+    shown: [{ from: session.started_at_wall, to: session.ended_at_wall ?? new Date(end).toISOString() }],
   };
 }
 
