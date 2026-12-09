@@ -6,7 +6,7 @@
 //! that asks lives in `phone/documents.rs`, and what it asks is decided
 //! here, so it runs and is tested on every platform.
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 
@@ -94,6 +94,21 @@ pub(crate) fn staged_name(name: &str, png: bool) -> String {
     }
 }
 
+/// The folder of the file at `path` when it is a staged one, a file in a
+/// folder of its own right under `root`. A path outside `root`, one that
+/// steps up or one at another depth gives none.
+pub(crate) fn staged_in(root: &Path, path: &Path) -> Option<PathBuf> {
+    let rest = path.strip_prefix(root).ok()?;
+    let staged = rest.components().count() == 2
+        && rest
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)));
+    if !staged {
+        return None;
+    }
+    path.parent().map(Path::to_path_buf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,6 +135,27 @@ mod tests {
         assert_eq!(staged_name("scan", true), "scan.png");
         assert_eq!(staged_name("cover.png", false), "cover.png");
         assert_eq!(staged_name("laptop.zip", false), "laptop.zip");
+    }
+
+    #[test]
+    fn only_staged_paths_pass() {
+        let root = Path::new("/cache/documents");
+        assert_eq!(
+            staged_in(root, Path::new("/cache/documents/1/vaultime-log.txt")),
+            Some(PathBuf::from("/cache/documents/1"))
+        );
+        for path in [
+            "/cache/documents/../vaultime-log.txt",
+            "/cache/documents/1/../vaultime-log.txt",
+            "/cache/documents/1/2/vaultime-log.txt",
+            "/cache/documents/vaultime-log.txt",
+            "/cache/documents",
+            "/cache/documents-other/1/vaultime-log.txt",
+            "/cache/other/1/vaultime-log.txt",
+            "/data/vaultime.db",
+        ] {
+            assert_eq!(staged_in(root, Path::new(path)), None, "{path}");
+        }
     }
 
     #[test]

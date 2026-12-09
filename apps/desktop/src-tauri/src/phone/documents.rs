@@ -7,7 +7,7 @@
 //! or from the document the player picked.
 
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ use tauri::{AppHandle, Manager, Runtime, State, Wry};
 use crate::assets::is_plain_name;
 use crate::constants::DOCUMENTS_CACHE_DIR;
 use crate::error::{Result, VaultimeError};
-use crate::picked::{DocumentCopy, UNNAMED, staged_name};
+use crate::picked::{DocumentCopy, UNNAMED, staged_in, staged_name};
 
 /// The Kotlin side of the plugin.
 pub(crate) struct Documents(PluginHandle<Wry>);
@@ -90,20 +90,8 @@ fn stage<R: Runtime>(app: &AppHandle<R>, name: &str) -> Result<PathBuf> {
 /// The folder of the staged file at `path`, never a path outside the staged
 /// files, so the page cannot hand out other files of the app.
 pub(crate) fn staged_folder<R: Runtime>(app: &AppHandle<R>, path: &str) -> Result<PathBuf> {
-    let root = documents_dir(app)?;
-    let path = Path::new(path);
-    let staged = path.strip_prefix(&root).is_ok_and(|rest| {
-        rest.components().count() == 2
-            && rest
-                .components()
-                .all(|component| matches!(component, Component::Normal(_)))
-    });
-    match path.parent() {
-        Some(folder) if staged => Ok(folder.to_path_buf()),
-        _ => Err(VaultimeError::Invalid(
-            "this is not a file Vaultime staged".into(),
-        )),
-    }
+    staged_in(&documents_dir(app)?, Path::new(path))
+        .ok_or_else(|| VaultimeError::Invalid("this is not a file Vaultime staged".into()))
 }
 
 fn discard(folder: &Path) {
