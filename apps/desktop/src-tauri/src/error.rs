@@ -46,6 +46,11 @@ pub enum VaultimeError {
     Asset(String),
     /// Secure storage and the cloud backup API.
     Cloud(String),
+    /// The system has no credential store, as on Linux while no Secret
+    /// Service runs, apart from one that is there but fails, which is
+    /// `Cloud`. It counts as holding no key only while no note of the sync
+    /// folder names one, and no unlock or restart brings it back.
+    NoStore(String),
     /// The cloud server could not be reached at all.
     Offline(String),
     /// The server ended this device's sign-in, so it signs in again.
@@ -71,6 +76,11 @@ pub enum VaultimeError {
     /// A backup refused for what it holds, which trying the same one again
     /// never changes, with a message for the user.
     Refused(String),
+    /// A pick of the sync folder that stopped halfway keeps its key until it
+    /// can remove what it wrote in its folder, so a new pick that needs a
+    /// key, or one of a folder that holds its key file, waits for the player
+    /// to let it go, with a message that names it.
+    PickLeft(String),
 }
 
 impl fmt::Display for VaultimeError {
@@ -81,7 +91,7 @@ impl fmt::Display for VaultimeError {
             Self::Tracking(msg) => write!(f, "tracking error: {msg}"),
             Self::Integrity(msg) => write!(f, "integrity error: {msg}"),
             Self::Asset(msg) => write!(f, "asset error: {msg}"),
-            Self::Cloud(msg) => write!(f, "cloud error: {msg}"),
+            Self::Cloud(msg) | Self::NoStore(msg) => write!(f, "cloud error: {msg}"),
             Self::Offline(msg) => write!(f, "offline: {msg}"),
             Self::SignedOut(msg) => write!(f, "signed out: {msg}"),
             Self::WriterMoved(msg) => write!(f, "writer moved: {msg}"),
@@ -99,7 +109,7 @@ impl fmt::Display for VaultimeError {
             Self::NotFound(msg) => write!(f, "not found: {msg}"),
             Self::Busy(msg) => write!(f, "busy: {msg}"),
             Self::Locked(msg) => write!(f, "locked: {msg}"),
-            Self::Invalid(msg) | Self::Refused(msg) => write!(f, "{msg}"),
+            Self::Invalid(msg) | Self::Refused(msg) | Self::PickLeft(msg) => write!(f, "{msg}"),
         }
     }
 }
@@ -116,7 +126,8 @@ impl VaultimeError {
             Self::Tracking(_) => "tracking",
             Self::Integrity(_) => "integrity",
             Self::Asset(_) => "asset",
-            Self::Cloud(_) => "cloud",
+            // The page tells them apart by nothing but the message.
+            Self::Cloud(_) | Self::NoStore(_) => "cloud",
             Self::Offline(_) => "offline",
             Self::SignedOut(_) => "signed_out",
             Self::WriterMoved(_) => "writer_moved",
@@ -125,6 +136,7 @@ impl VaultimeError {
             Self::Busy(_) => "busy",
             Self::Locked(_) => "locked",
             Self::Invalid(_) | Self::Refused(_) => "invalid",
+            Self::PickLeft(_) => "pick_left",
         }
     }
 
@@ -146,6 +158,7 @@ impl VaultimeError {
             | Self::Integrity(message)
             | Self::Asset(message)
             | Self::Cloud(message)
+            | Self::NoStore(message)
             | Self::Offline(message)
             | Self::SignedOut(message)
             | Self::WriterMoved(message)
@@ -153,7 +166,8 @@ impl VaultimeError {
             | Self::Busy(message)
             | Self::Locked(message)
             | Self::Invalid(message)
-            | Self::Refused(message) => message,
+            | Self::Refused(message)
+            | Self::PickLeft(message) => message,
         };
         let mut chars = message.chars();
         chars.next().map_or_else(String::new, |first| {

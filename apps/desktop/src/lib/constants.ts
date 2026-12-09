@@ -55,6 +55,10 @@ export const WHATS_NEW_COVERS = 5;
 export const SEEN_GAMES_CHECK_MS = 10 * MINUTE_MS;
 /** How often the running app brings in newer backups from the sync folder. */
 export const SYNC_FOLDER_CHECK_MS = HOUR_MS;
+/** How long a step on the sync folder waits for copies in all, the core's `SYNC_FOLDER_WAIT_SECS`, past which the section says it still waits. */
+export const SYNC_FOLDER_WAIT_MS = 30 * SECOND_MS;
+/** How often the sync folder section looks whether a step on the sync folder it did not start still runs. */
+export const SYNC_FOLDER_STEP_POLL_MS = 2 * SECOND_MS;
 /** Least time between two checks for play of other devices that showing the window starts. */
 export const SHOWN_CHECK_MIN_MS = MINUTE_MS;
 

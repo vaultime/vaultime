@@ -507,6 +507,14 @@ pub fn start_automatic_backups(database: Arc<Database>, assets: AssetManager, co
     let spawned = std::thread::Builder::new()
         .name("vaultime-auto-backup".into())
         .spawn(move || {
+            // A pick of the sync folder that stopped halfway, as in a crash.
+            if cfg!(desktop)
+                && let Err(error) = backup::folder::settle_left_pick(&database)
+            {
+                log::warn!(
+                    "a pick of the sync folder that stopped halfway was not settled: {error}"
+                );
+            }
             let mut checked = backup::auto::back_up_at_start(&database, &assets, &context);
             loop {
                 if let Err(error) = checked {

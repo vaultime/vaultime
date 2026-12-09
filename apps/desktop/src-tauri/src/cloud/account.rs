@@ -609,7 +609,7 @@ pub fn save_recovery_key(path: &Path, recovery_key: &str) -> Result<PathBuf> {
 }
 
 /// Writes a file that only its owner may read, where the system knows owners.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]

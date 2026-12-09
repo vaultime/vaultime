@@ -732,8 +732,9 @@ pub const SYNC_FOLDER_SETTING: &str = "sync_folder";
 /// Setting with the check of the newest key this PC keeps for its sync
 /// folder and the folder as picked, written before the credential store
 /// takes the key and again whenever it gives keys without it, and emptied
-/// only with every key, so a store that does not answer, or that lost the
-/// key, never makes that folder plain.
+/// only once no key of the sync folder stays and it names another folder
+/// than the one picked now, as after Stop, so a store that does not answer,
+/// or that lost the key, never makes that folder plain.
 pub const SYNC_FOLDER_SEALED_SETTING: &str = "sync_folder_sealed";
 /// Folder Vaultime keeps in the picked sync folder, unless the picked one has
 /// this name already.
@@ -760,6 +761,23 @@ pub const SYNC_PACK_REPACK_SHARE: u64 = 4;
 /// Folder in Vaultime's data folder where the database a sealed sync folder
 /// backup takes is deflated, so nothing plain of it reaches the folder.
 pub const SYNC_OUTGOING_DIR: &str = ".sync-outgoing";
+/// Setting with the check of the sync folder's key whose recovery key
+/// showed and that the player has not yet said they keep, so the section
+/// offers a new key after a crash or a quit before the tick.
+pub const SYNC_RECOVERY_UNCONFIRMED_SETTING: &str = "sync_folder_recovery_unconfirmed";
+/// Longest a step of the player on the sync folder waits in all, from its
+/// start, for backups still on their way into a sync folder and for
+/// folders a pick left that may not answer: a pick with its own first
+/// copy, Stop, the other steps of the section, or a copy the player
+/// started. Past that it fails and says so, or leaves what it would remove
+/// for a later settle. The folder the step works in is read as any folder.
+/// Shared with the page's `SYNC_FOLDER_WAIT_MS`, past which the section
+/// says a step still waits.
+pub const SYNC_FOLDER_WAIT_SECS: u64 = 30;
+/// Longest a look at a folder a pick left, or at the folder a step works
+/// in, waits for an answer, as one on a share that dropped, before it counts
+/// as away.
+pub const SYNC_FOLDER_PROBE_SECS: u64 = 10;
 /// File in a PC's part of the sync folder that names the PC.
 pub const SYNC_PC_FILE: &str = "pc.json";
 /// File next to the database with the backups this copy of Vaultime put

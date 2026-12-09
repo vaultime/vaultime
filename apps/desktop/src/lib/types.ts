@@ -5,6 +5,7 @@
 import type { ActiveSessions } from "./bindings/ActiveSessions";
 import type { ArtworkSource } from "./bindings/ArtworkSource";
 import type { AutoMerge } from "./bindings/AutoMerge";
+import type { ChosenFolder } from "./bindings/ChosenFolder";
 import type { AwayTimer } from "./bindings/AwayTimer";
 import type { BackupSnapshot } from "./bindings/BackupSnapshot";
 import type { CloudBackupPayloadSummary } from "./bindings/CloudBackupPayloadSummary";
@@ -24,6 +25,7 @@ import type { EarlierCandidate } from "./bindings/EarlierCandidate";
 import type { EarlierPlaytime } from "./bindings/EarlierPlaytime";
 import type { ExportFormat } from "./bindings/ExportFormat";
 import type { FolderMatch } from "./bindings/FolderMatch";
+import type { FolderKeyState } from "./bindings/FolderKeyState";
 import type { FolderPc } from "./bindings/FolderPc";
 import type { Game } from "./bindings/Game";
 import type { GameAssetView } from "./bindings/GameAssetView";
@@ -47,6 +49,7 @@ import type { MergeGame } from "./bindings/MergeGame";
 import type { MergePreview } from "./bindings/MergePreview";
 import type { MergeSummary } from "./bindings/MergeSummary";
 import type { NewGames } from "./bindings/NewGames";
+import type { NewRecoveryKey } from "./bindings/NewRecoveryKey";
 import type { OldAccount } from "./bindings/OldAccount";
 import type { OpenedLink } from "./bindings/OpenedLink";
 import type { OpenedPairing } from "./bindings/OpenedPairing";
@@ -96,7 +99,7 @@ import type { JournalWeekPlay as JournalWeekPlayRow } from "./bindings/JournalWe
 import type { WeekStatusChange as WeekStatusChangeRow } from "./bindings/WeekStatusChange";
 import type { WindowPresetView as WindowPresetViewRow } from "./bindings/WindowPresetView";
 import type { WindowSizeState as WindowSizeStateRow } from "./bindings/WindowSizeState";
-export type { ActiveSessions, ArtworkSource, AutoMerge, AwayTimer, BackupSnapshot, ClaimStatus, CloudAccount, CloudBackupPayloadSummary, CloudBackupRestoreSummary, CloudDevice, CloudPc, CloudServerInfo, CloudStorage, CreateGameInput, CropRect, DayShare, Device, DiscoveredGame, EarlierCandidate, EarlierPlaytime, ExportFormat, FolderMatch, FolderPc, Game, GameAssetView, GameChoice, GameLink, GameTime, GameTotals, IgnoredProgram, JournalDayPlay, LauncherPlay, LauncherTime, LedgerKeyState, LedgerReport, LinkEnd, LinkPreview, LinkStatus, LocalBackupSummary, LoginItem, MergeConflict, MergeGame, MergePreview, MergeSummary, NewGames, OldAccount, OpenedLink, OpenedPairing, PairedDevice, PairedRemoved, PairedRole, PairedSync, PairingEnd, PairingStatus, PcTakeover, PeriodPlay, PhoneApp, PlayBucket, PlayRun, PlayTotal, RecentPlay, RunPiece, SameGame, Screenshot, SeenGame, Session, SessionEvent, SessionList, SessionNote, SessionScreenshots, Setting, SideBySideGroup, StartNotice, SteamPlaytimePreview, StepsAsideHint, Streak, StripPart, ThisPc, TrackingDiagnostics, TrayStatus, TrimPreview, UpdateGameInput, UsageRead, WaitingPlay, WindowLook, YearPlay };
+export type { ActiveSessions, ArtworkSource, AutoMerge, AwayTimer, BackupSnapshot, ChosenFolder, ClaimStatus, CloudAccount, CloudBackupPayloadSummary, CloudBackupRestoreSummary, CloudDevice, CloudPc, CloudServerInfo, CloudStorage, CreateGameInput, CropRect, DayShare, Device, DiscoveredGame, EarlierCandidate, EarlierPlaytime, ExportFormat, FolderKeyState, FolderMatch, FolderPc, Game, GameAssetView, GameChoice, GameLink, GameTime, GameTotals, IgnoredProgram, JournalDayPlay, LauncherPlay, LauncherTime, LedgerKeyState, LedgerReport, LinkEnd, LinkPreview, LinkStatus, LocalBackupSummary, LoginItem, MergeConflict, MergeGame, MergePreview, MergeSummary, NewGames, NewRecoveryKey, OldAccount, OpenedLink, OpenedPairing, PairedDevice, PairedRemoved, PairedRole, PairedSync, PairingEnd, PairingStatus, PcTakeover, PeriodPlay, PhoneApp, PlayBucket, PlayRun, PlayTotal, RecentPlay, RunPiece, SameGame, Screenshot, SeenGame, Session, SessionEvent, SessionList, SessionNote, SessionScreenshots, Setting, SideBySideGroup, StartNotice, SteamPlaytimePreview, StepsAsideHint, Streak, StripPart, ThisPc, TrackingDiagnostics, TrayStatus, TrimPreview, UpdateGameInput, UsageRead, WaitingPlay, WindowLook, YearPlay };
 
 /** The summary a backup on the server carries as its PC wrote it, so older ones lack newer fields. */
 export interface CloudBackupMetadata extends Omit<CloudBackupPayloadSummary, "artwork_bytes"> {
@@ -164,7 +167,8 @@ export type CoreErrorKind =
   | "not_found"
   | "busy"
   | "locked"
-  | "invalid";
+  | "invalid"
+  | "pick_left";
 
 /** How a failed command of the core reaches the page. */
 export interface CoreError {

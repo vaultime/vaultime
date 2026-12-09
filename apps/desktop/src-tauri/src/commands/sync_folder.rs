@@ -12,12 +12,11 @@ use super::backups::record_snapshot;
 use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::backup::cloud_merge::AutoMerge;
-use crate::backup::folder::{self, FolderPc};
+use crate::backup::folder::{self, ChosenFolder, FolderKeyState, FolderPc};
 use crate::backup::merge::{GameChoice, MergePreview, MergeSummary};
 use crate::backup::{LocalBackupSummary, auto};
-use crate::constants::{LIBRARY_CHANGED_EVENT, SYNC_FOLDER_SETTING};
+use crate::constants::LIBRARY_CHANGED_EVENT;
 use crate::db::connection::Database;
-use crate::db::repo::settings;
 use crate::error::VaultimeError;
 use crate::tracking::engine::TrackingEngine;
 
@@ -30,36 +29,93 @@ pub fn get_sync_folder(db: State<'_, Arc<Database>>) -> Option<String> {
     folder::root(&db).map(|root| root.to_string_lossy().into_owned())
 }
 
-/// Keeps backups in sync in `path`, or stops with none. A new folder gets a
-/// backup of this PC right away, so the other PCs find it.
+/// Keeps backups in sync in `path`, or stops with none, which forgets the
+/// folder's key on this PC. A folder with no key file, no backups and no
+/// key this PC kept for it is encrypted, and its recovery key comes back to
+/// show once. A new folder gets a backup of this PC right away, so the
+/// other PCs find it, unless this PC holds no key for it yet. Either waits
+/// for copies and for folders a pick left at most `SYNC_FOLDER_WAIT_SECS`
+/// in all.
 #[tauri::command(async)]
 pub fn set_sync_folder(
     db: State<'_, Arc<Database>>,
     asset_manager: State<'_, AssetManager>,
     app_context: State<'_, AppContext>,
     path: Option<String>,
-) -> Result<Option<String>, VaultimeError> {
-    match path
+) -> Result<ChosenFolder, VaultimeError> {
+    let Some(path) = path
         .as_deref()
         .map(str::trim)
         .filter(|path| !path.is_empty())
-    {
-        Some(path) => {
-            if !Path::new(path).is_dir() {
-                return Err(VaultimeError::Invalid("That folder is not there.".into()));
-            }
-            let before = settings::get_setting(&db, SYNC_FOLDER_SETTING)?.unwrap_or_default();
-            settings::set_setting(&db, SYNC_FOLDER_SETTING, path)?;
-            // A folder that takes no backup, like a full or read-only one, is not
-            // kept. One whose backup waits for a backup drive that is away is.
-            if let Err(error) = auto::back_up_to_sync_folder(&db, &asset_manager, &app_context) {
-                settings::set_setting(&db, SYNC_FOLDER_SETTING, &before)?;
-                return Err(error);
-            }
-        }
-        None => settings::set_setting(&db, SYNC_FOLDER_SETTING, "")?,
+    else {
+        folder::leave(&db)?;
+        return Ok(ChosenFolder {
+            folder: None,
+            recovery_key: None,
+            no_keyring: false,
+        });
+    };
+    if !Path::new(path).is_dir() {
+        return Err(VaultimeError::Invalid("That folder is not there.".into()));
     }
-    Ok(folder::root(&db).map(|root| root.to_string_lossy().into_owned()))
+    folder::choose(&db, Path::new(path), || {
+        auto::back_up_to_sync_folder(&db, &asset_manager, &app_context).map(|_| ())
+    })
+}
+
+/// How the sync folder is encrypted, as this PC sees it, read without
+/// asking the player.
+#[tauri::command(async)]
+pub fn sync_folder_key_state(
+    db: State<'_, Arc<Database>>,
+) -> Result<Option<FolderKeyState>, VaultimeError> {
+    folder::key_state(&db)
+}
+
+/// Whether a step of the player on the sync folder still runs, as one
+/// started before the section was shown again.
+#[tauri::command]
+pub fn sync_folder_step_runs(db: State<'_, Arc<Database>>) -> bool {
+    folder::step_runs(&db)
+}
+
+/// Reads the sync folder's key as the player asked, which may have the
+/// system ask to unlock its keyring.
+#[tauri::command(async)]
+pub fn unlock_sync_folder_key(db: State<'_, Arc<Database>>) -> Result<(), VaultimeError> {
+    folder::unlock(&db)
+}
+
+/// Lets go of the key of an earlier pick of the sync folder that stopped
+/// halfway and stays until it can remove what it wrote, so the player can
+/// choose again. What that pick wrote there stays unreadable, for the
+/// player to delete.
+#[tauri::command(async)]
+pub fn let_go_of_sync_folder_pick(db: State<'_, Arc<Database>>) -> Result<(), VaultimeError> {
+    folder::let_go_of_pick(&db)
+}
+
+/// Notes that the player keeps the recovery key of the sync folder the
+/// page showed, of the key whose check is `check`, so the section stops
+/// offering a new key.
+#[tauri::command(async)]
+pub fn confirm_sync_folder_recovery_key(
+    db: State<'_, Arc<Database>>,
+    check: String,
+) -> Result<(), VaultimeError> {
+    folder::confirm_recovery_key(&db, &check)
+}
+
+/// Saves the recovery key of the sync folder to a text file the player
+/// picked, and returns where it went.
+#[tauri::command(async)]
+pub fn save_sync_folder_recovery_key(
+    db: State<'_, Arc<Database>>,
+    path: String,
+    recovery_key: String,
+) -> Result<String, VaultimeError> {
+    folder::save_recovery_key(&db, Path::new(&path), &recovery_key)
+        .map(|path| path.display().to_string())
 }
 
 /// The newest backup of every PC in the sync folder, or why the folder

@@ -1,24 +1,35 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useRef, useState } from "react";
-import { ArchiveRestore, FolderSync, GitMerge } from "lucide-react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import { ArchiveRestore, FolderSync, GitMerge, KeyRound } from "lucide-react";
 import { Notice, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import { useLibrary } from "@/features/library/library-context";
+import { FolderRecoveryKeyDialog } from "@/features/settings/FolderRecoveryKeyDialog";
 import { MergeDialog } from "@/features/settings/MergeDialog";
+import { SlowStep } from "@/features/settings/SlowStep";
+import { useStepCalls } from "@/features/settings/step-calls";
 import { RestorePreview } from "@/features/settings/RestorePreview";
 import { useSettings } from "@/features/settings/settings-context";
 import { useSyncFolder } from "@/features/settings/sync-folder-context";
 import { useFinishRestore } from "@/features/settings/use-finish-restore";
-import { SYNC_BACKUP_KEEP } from "@/lib/constants";
+import { SYNC_BACKUP_KEEP, SYNC_FOLDER_STEP_POLL_MS } from "@/lib/constants";
 import { backupHint } from "@/lib/merge";
 import { ANY_DEVICE, DEVICE, openFileDialog } from "@/lib/platform";
 import { SETTINGS } from "@/lib/settings";
 import * as api from "@/lib/tauri";
 import { formatLongDate } from "@/lib/time";
-import type { AutoMerge, FolderPc, LocalBackupSummary, MergePreview } from "@/lib/types";
-import { describeError } from "@/lib/utils";
+import type {
+  AutoMerge,
+  FolderKeyState,
+  FolderPc,
+  LocalBackupSummary,
+  MergePreview,
+  NewRecoveryKey,
+} from "@/lib/types";
+import { coreErrorKind, describeError } from "@/lib/utils";
+import { holdProtection } from "@/lib/window-protection";
 import { numberWords } from "@/lib/words";
 
 /** What the row of a PC in the sync folder says about it. */
@@ -27,6 +38,43 @@ function pcHint(pc: FolderPc, waiting: AutoMerge | undefined): string {
     return `Backup of ${formatLongDate(pc.backup_created_at)}. Keeps the newest ${numberWords(SYNC_BACKUP_KEEP)}.`;
   }
   return backupHint(pc, waiting);
+}
+
+/**
+ * What the section says of the sync folder's key, when not that this PC
+ * holds it. Nothing of a recovery key not kept while one `shows`.
+ */
+function keyNotice(state: FolderKeyState | null, shows: boolean): string | null {
+  switch (state?.encryption) {
+    case "locked":
+      if (state.kept_key === "left_pick") {
+        return `This folder holds the key file of a choice on this ${DEVICE} that stopped halfway, whose recovery key never showed, so nothing opens it. Vaultime removes it once it can, as when it starts.`;
+      }
+      if (state.kept_key === "emptied") {
+        return `This ${DEVICE} kept the key of the sync folder, which holds no key file and nothing sealed now, and the system's credential store does not give that key. When the folder is on a drive or share that is away, connect it. Else choose it again with Change, which encrypts it anew.`;
+      }
+      if (state.key_damaged) {
+        return `The key of the sync folder in the system's credential store is damaged. Open the folder again with a code from a ${ANY_DEVICE} that uses it, or with the folder's recovery key.`;
+      }
+      if (state.kept_key === "missing") {
+        return `The system's credential store does not give the key of the sync folder, which this ${DEVICE} kept. Open the folder again with a code from a ${ANY_DEVICE} that uses it, or with the folder's recovery key.`;
+      }
+      return `Another ${ANY_DEVICE} encrypted the backups in this folder. Open it with a code from a ${ANY_DEVICE} that uses it, or with the folder's recovery key.`;
+    case "keyring_locked":
+      return "Vaultime reads the sync folder's key once the system's keyring is unlocked.";
+    case "newer":
+      return `A newer Vaultime encrypted the sync folder. Update Vaultime on this ${DEVICE}.`;
+    default: {
+      const said = [
+        state?.recovery_key === "unconfirmed" &&
+          !shows &&
+          "Vaultime closed before you said you keep the sync folder's new recovery key, which may not have shown at all.",
+        state?.key_file_gone &&
+          `The key file of the sync folder is gone, so a new ${DEVICE} cannot open the folder with its recovery key.`,
+      ].filter(Boolean);
+      return said.length > 0 ? said.join(" ") : null;
+    }
+  }
 }
 
 /**
@@ -47,17 +95,33 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
   const { waiting } = useSyncFolder();
   const autoBackup = get(SETTINGS.autoBackup);
   const [folder, setFolder] = useState<string | null>(null);
+  const [keyState, setKeyState] = useState<FolderKeyState | null>(null);
+  // A recovery key shown once, while the window stays out of shared screens.
+  const [recoveryKey, setRecoveryKey] = useState<NewRecoveryKey | null>(null);
+  // Why the window is not kept out of screenshots while the recovery key shows.
+  const [exposed, setExposed] = useState<string | null>(null);
   const [pcs, setPcs] = useState<FolderPc[]>([]);
   // Why the folder cannot be read now, said in place of its backups.
   const [problem, setProblem] = useState<string | null>(null);
   // What is being read or changed: the folder, or a PC's merge or restore.
   const [busy, setBusy] = useState<string | null>(null);
+  // A step on the sync folder that still runs, as the core tells, also one
+  // started before the section was shown again or left unanswered.
+  const [stepRuns, setStepRuns] = useState(false);
+  // The core steps the section and its dialogs wait for.
+  const leftRunning = useCallback(() => setStepRuns(true), []);
+  const steps = useStepCalls(leftRunning);
+  const track = <T,>(call: () => Promise<T>, timed = true) => steps.start(call, timed).done;
+  const locked = busy !== null || stepRuns || steps.running;
   const [message, setMessage] = useState<string | null>(null);
+  // A folder the core refused while an earlier pick that stopped halfway keeps its key.
+  const [leftPick, setLeftPick] = useState<{ picked: string; message: string } | null>(null);
   const [pending, setPending] = useState<{ deviceId: string; preview: MergePreview } | null>(null);
   const [restoring, setRestoring] = useState<{ deviceId: string; summary: LocalBackupSummary } | null>(null);
   // Taking over the backup's PC is right when this PC is that one set up again.
   const [takeOver, setTakeOver] = useState(true);
-  // The PCs whose previews are open, let go when Settings closes, and null once it closed.
+  // The PCs whose previews are open, let go when Settings closes, and null
+  // once it closed, as for a recovery key that comes after.
   const open = useRef<string[] | null>([]);
   useEffect(() => {
     open.current = [restoring?.deviceId, pending?.deviceId].filter((id) => id !== undefined);
@@ -78,12 +142,20 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
       (found): [FolderPc[], string | null] => [found, null],
       (error: unknown): [FolderPc[], string | null] => [[], describeError(error)],
     );
-    Promise.all([api.getSyncFolder(), listed])
-      .then(([nextFolder, [nextPcs, nextProblem]]) => {
+    // A key that does not read leaves the folder and Stop in place.
+    const keyed = api.syncFolderKeyState().then(
+      (state): [FolderKeyState | null, string | null] => [state, null],
+      (error: unknown): [FolderKeyState | null, string | null] => [null, describeError(error)],
+    );
+    Promise.all([api.getSyncFolder(), listed, keyed, api.syncFolderStepRuns()])
+      .then(([nextFolder, [nextPcs, nextProblem], [nextKeyState, keyProblem], runs]) => {
         if (cancelled) return;
+        setStepRuns(runs);
         setFolder(nextFolder);
         setPcs(nextPcs);
         setProblem(nextProblem);
+        setKeyState(nextKeyState);
+        if (keyProblem) onError(keyProblem);
       })
       .catch((error) => {
         if (!cancelled) onError(describeError(error));
@@ -109,17 +181,109 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
   const choose = () =>
     run("folder", async () => {
       const picked = await openFileDialog({ multiple: false, directory: true, title: "Choose the sync folder" });
-      if (typeof picked !== "string") return;
-      setFolder(await api.setSyncFolder(picked));
-      const found = await api.listSyncFolderPcs();
-      setPcs(found);
-      setProblem(null);
-      // A PC that played nothing yet copies nothing, so a new one can restore first.
-      setMessage(
-        found.some((pc) => pc.this_pc)
+      if (typeof picked === "string") await pick(picked);
+    });
+
+  // The player lets go of the earlier pick, whose files there stay unreadable, and chooses again.
+  const letGoAndPick = () =>
+    run("folder", async () => {
+      if (!leftPick) return;
+      setLeftPick(null);
+      await track(() => api.letGoOfSyncFolderPick());
+      await pick(leftPick.picked);
+    });
+
+  /** Makes `picked` the sync folder, unless an earlier pick that stopped halfway keeps its key. */
+  async function pick(picked: string) {
+    setLeftPick(null);
+    const chosen = await track(() => api.setSyncFolder(picked)).catch((error: unknown) => {
+      if (coreErrorKind(error) !== "pick_left") throw error;
+      setLeftPick({ picked, message: describeError(error) });
+      return null;
+    });
+    if (!chosen) return;
+    setFolder(chosen.folder);
+    if (chosen.recovery_key) await showRecoveryKey(chosen.recovery_key);
+    const [found, nextKeyState] = await Promise.all([api.listSyncFolderPcs(), api.syncFolderKeyState()]);
+    setPcs(found);
+    setProblem(null);
+    setKeyState(nextKeyState);
+    if (nextKeyState && nextKeyState.encryption !== "plain" && nextKeyState.encryption !== "open") return;
+    const encrypted = chosen.recovery_key
+      ? `Your backups in this folder are encrypted with a key your ${ANY_DEVICE}s share. `
+      : chosen.no_keyring
+        ? `The system's credential store does not work on this ${DEVICE}, so Vaultime cannot keep a key there, and the backups in this folder are not encrypted. `
+        : "";
+    // A PC that played nothing yet copies nothing, so a new one can restore first.
+    setMessage(
+      encrypted +
+        (found.some((pc) => pc.this_pc)
           ? `A backup of this ${DEVICE} is in the folder now. Choose the same folder on your other ${ANY_DEVICE}s.`
-          : `Once you play, a backup of this ${DEVICE} goes into the folder. Choose the same folder on your other ${ANY_DEVICE}s.`,
-      );
+          : `Once you play, a backup of this ${DEVICE} goes into the folder. Choose the same folder on your other ${ANY_DEVICE}s.`),
+    );
+  }
+
+  // Once a step the section did not start ends, what it left shows.
+  const stepEnded = useEffectEvent(async () => {
+    setStepRuns(false);
+    const [nextFolder, found, nextKeyState] = await Promise.all([
+      api.getSyncFolder(),
+      api.listSyncFolderPcs(),
+      api.syncFolderKeyState(),
+    ]);
+    setFolder(nextFolder);
+    setPcs(found);
+    setKeyState(nextKeyState);
+  });
+  useEffect(() => {
+    if (!stepRuns) return;
+    const timer = setInterval(() => {
+      api
+        .syncFolderStepRuns()
+        .then((runs) => (runs ? undefined : stepEnded()))
+        .catch((error: unknown) => onError(describeError(error)));
+    }, SYNC_FOLDER_STEP_POLL_MS);
+    return () => clearInterval(timer);
+  }, [stepRuns, onError]);
+
+  /**
+   * Shows a new recovery key once, with the window out of shared screens
+   * first, or hidden until the player shows it anyway. A section that
+   * closed meanwhile lets go of the hold at once.
+   */
+  async function showRecoveryKey(key: NewRecoveryKey) {
+    const reason = await holdProtection("the key");
+    if (!open.current) return void api.protectWindow(false).catch(() => {});
+    setExposed(reason);
+    setRecoveryKey(key);
+  }
+
+  // The hold a recovery key took goes once it closes, also with the section.
+  useEffect(() => {
+    if (recoveryKey === null) return;
+    return () => void api.protectWindow(false).catch(() => {});
+  }, [recoveryKey]);
+
+  /**
+   * Closes the recovery key once the player keeps it, which the section notes
+   * for that key, so it offers no new one.
+   */
+  function dismissRecoveryKey() {
+    if (recoveryKey === null) return;
+    setRecoveryKey(null);
+    api
+      .confirmSyncFolderRecoveryKey(recoveryKey.check)
+      .then(() => api.syncFolderKeyState())
+      .then(setKeyState)
+      .catch((error: unknown) => onError(describeError(error)));
+  }
+
+  const unlock = () =>
+    run("folder", async () => {
+      await api.unlockSyncFolderKey();
+      const [found, nextKeyState] = await Promise.all([api.listSyncFolderPcs(), api.syncFolderKeyState()]);
+      setPcs(found);
+      setKeyState(nextKeyState);
     });
 
   async function closeRestore() {
@@ -131,8 +295,9 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
   const stop = () =>
     run("folder", async () => {
       await closeRestore();
-      await api.setSyncFolder(null);
+      await track(() => api.setSyncFolder(null));
       setFolder(null);
+      setKeyState(null);
       setPcs([]);
       setProblem(null);
       setMessage(`The backups stay in the folder. New ones stay on this ${DEVICE}.`);
@@ -180,17 +345,44 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
         hint={`Choose the same folder on every ${ANY_DEVICE}.`}
       >
         <span className="flex gap-2">
-          <Button variant="outline" size="sm" onClick={choose} disabled={busy !== null}>
+          <Button variant="outline" size="sm" onClick={choose} disabled={locked}>
             <FolderSync className="size-3.5" />
             {folder ? "Change" : "Choose"}
           </Button>
           {folder && (
-            <Button variant="ghost" size="sm" onClick={stop} disabled={busy !== null}>
+            <Button variant="ghost" size="sm" onClick={stop} disabled={locked}>
               Stop
             </Button>
           )}
         </span>
       </PageRow>
+      {stepRuns && busy === null && (
+        <p className="mt-2 text-meta text-soft">A step on the sync folder is still running.</p>
+      )}
+      <SlowStep running={steps.timed || stepRuns} className="mt-4" />
+      {leftPick && (
+        <Notice tone="warning" className="mt-4 [overflow-wrap:anywhere]">
+          <span>{leftPick.message}</span>
+          <Button variant="outline" size="sm" className="mt-3" onClick={() => void letGoAndPick()} disabled={locked}>
+            Let it go and choose
+          </Button>
+        </Notice>
+      )}
+      {folder && keyState?.encryption === "open" && (
+        <PageRow label="Key" hint={`Encrypted. Your ${ANY_DEVICE}s share the key.`}>
+          <KeyRound className="size-4 text-faint" aria-hidden />
+        </PageRow>
+      )}
+      {folder && keyNotice(keyState, recoveryKey !== null) && (
+        <Notice tone="warning" className="mt-4">
+          <span>{keyNotice(keyState, recoveryKey !== null)}</span>
+          {keyState?.encryption === "keyring_locked" && (
+            <Button variant="outline" size="sm" className="mt-3" onClick={unlock} disabled={locked}>
+              Unlock
+            </Button>
+          )}
+        </Notice>
+      )}
       {folder && !autoBackup && (
         <Notice tone="warning" className="mt-4">
           Automatic backups are off, so no new backup of this {DEVICE} reaches the folder.
@@ -211,13 +403,13 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
           >
             <span className="flex gap-2">
               {!pc.this_pc && (!pc.merged_before || waits) && (
-                <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => void merge(pc)}>
+                <Button variant="outline" size="sm" disabled={locked} onClick={() => void merge(pc)}>
                   <GitMerge className="size-3.5" />
                   {busy === `merge:${pc.device_id}` ? "Reading…" : "Merge"}
                   {name}
                 </Button>
               )}
-              <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => void inspect(pc)}>
+              <Button variant="ghost" size="sm" disabled={locked} onClick={() => void inspect(pc)}>
                 <ArchiveRestore className="size-3.5" />
                 {busy === `restore:${pc.device_id}` ? "Reading…" : "Restore"}
                 {name}
@@ -233,12 +425,17 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
       )}
       {folder && !problem && pcs.length === 0 && <p className="py-3 text-sm text-faint">No backups in the folder yet.</p>}
       {message && <Notice className="mt-5">{message}</Notice>}
+      <FolderRecoveryKeyDialog
+        recoveryKey={recoveryKey?.key ?? null}
+        exposed={exposed}
+        onDone={dismissRecoveryKey}
+      />
       {restoring && (
         <RestorePreview
           id="sync-take-over"
           summary={restoring.summary}
           takeOver={takeOver}
-          busy={busy !== null}
+          busy={locked}
           onTakeOverChange={setTakeOver}
           onRestore={restore}
           onCancel={() => void closeRestore()}

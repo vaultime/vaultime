@@ -15,9 +15,13 @@
 
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "picking and opening a folder use the rest")
+    expect(
+        dead_code,
+        reason = "opening a folder and changing its key use the rest"
+    )
 )]
 mod key;
+mod picking;
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "changing the key uses the rest")
@@ -25,14 +29,20 @@ mod key;
 mod seal;
 mod sealed;
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
+
+pub use picking::{
+    ChosenFolder, Encryption, FolderKeyState, RecoveryKeyState, choose, confirm_recovery_key,
+    key_state, leave, let_go_of_pick, save_recovery_key, settle_left_pick, unlock,
+};
 
 use super::cloud_merge::{AutoMerge, Waiting};
 use super::merge::{self, GameChoice, MergePreview, MergeSummary, Retry, Standing, Via};
@@ -45,8 +55,8 @@ use crate::AppContext;
 use crate::assets::{AssetManager, is_plain_name};
 use crate::constants::{
     AUTO_BACKUP_PREFIX, BACKUP_VERSION, DATABASE_FILE, SYNC_ARTWORK_DIR, SYNC_BACKUP_KEEP,
-    SYNC_DIR, SYNC_FOLDER_SETTING, SYNC_IMAGES_WAIT, SYNC_OUTGOING_DIR, SYNC_PC_FILE,
-    SYNC_PUBLISHED_FILE, SYNC_STAGING_DIR,
+    SYNC_DIR, SYNC_FOLDER_PROBE_SECS, SYNC_FOLDER_SETTING, SYNC_FOLDER_WAIT_SECS, SYNC_IMAGES_WAIT,
+    SYNC_OUTGOING_DIR, SYNC_PC_FILE, SYNC_PUBLISHED_FILE, SYNC_STAGING_DIR,
 };
 use crate::db::connection::Database;
 use crate::db::models::Device;
@@ -62,10 +72,286 @@ static STAGING: Mutex<()> = Mutex::new(());
 /// `STAGING`.
 static PREVIEWS: super::previews::Open = super::previews::Open::new();
 
-/// Held while a backup is copied into the sync folder, apart from the locks
-/// of automatic backups, so a sync folder that does not answer holds up no
-/// merge and no quitting.
-static PUBLISHING: Mutex<()> = Mutex::new(());
+/// A lock for each sync folder, held while a backup is copied into it, apart
+/// from the locks of automatic backups, so a sync folder that does not
+/// answer holds up no merge, no quitting and no copy into another folder. A
+/// copy reads its folder once at its start and only the keys of that
+/// folder, so a pick, Stop or a change of the key takes the lock of a folder
+/// only around what a copy into it must not see half done, see
+/// `publishing_within`. Each lock lives as long as the app, and there are
+/// only as many as folders were picked.
+static PUBLISHING: LazyLock<Mutex<HashMap<PathBuf, &'static parking_lot::Mutex<()>>>> =
+    LazyLock::new(Mutex::default);
+
+/// The lock of the sync folder picked at `folder` in `PUBLISHING`, by
+/// `lock_key`, which never looks at the folder, so one that does not answer
+/// holds up nothing and the lock stays the same whether it is there or not.
+fn publishing_lock(folder: &Path) -> &'static parking_lot::Mutex<()> {
+    PUBLISHING
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(lock_key(folder))
+        .or_insert_with(|| Box::leak(Box::new(parking_lot::Mutex::new(()))))
+}
+
+/// The folder backups go in when `picked` is the sync folder, worked out
+/// from the path alone: `Vaultime` in it, or itself when it has that name,
+/// with `.` dropped, `..` taken back and every part in lower case, so a
+/// folder and the Vaultime folder in it, and spellings that differ only in
+/// case or separators, share one lock. Folders that share one only take
+/// turns.
+fn lock_key(picked: &Path) -> PathBuf {
+    let named = picked
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(SYNC_DIR));
+    let root = if named {
+        picked.to_path_buf()
+    } else {
+        picked.join(SYNC_DIR)
+    };
+    let mut key = PathBuf::new();
+    for part in root.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                key.pop();
+            }
+            part => key.push(part.as_os_str().to_string_lossy().to_lowercase()),
+        }
+    }
+    key
+}
+
+/// The lock of the sync folder picked at `folder`, while no copy into it
+/// holds it, for a settle that may not wait, see `key::Wait`.
+fn publishing_now(folder: &Path) -> Option<parking_lot::MutexGuard<'static, ()>> {
+    publishing_lock(folder).try_lock()
+}
+
+/// Takes the lock of the sync folder picked at `folder` for a copy into
+/// it, see `PUBLISHING`. A copy the player started waits for a pick, Stop,
+/// a change of the key or another copy into that folder at most what is
+/// left of its step's wait, see `within_wait`, and past that fails and says
+/// so, one in the background as long as it takes.
+fn copying(folder: &Path, player: bool) -> Result<parking_lot::MutexGuard<'static, ()>> {
+    let lock = publishing_lock(folder);
+    if let Some(held) = lock.try_lock() {
+        return Ok(held);
+    }
+    waits_for_publishing();
+    if !player {
+        return Ok(lock.lock());
+    }
+    lock.try_lock_for(copy_wait()).ok_or_else(|| {
+        VaultimeError::Invalid(format!(
+            "Another backup is still on its way into the sync folder {}, so this one did not start. When the drive or share of the sync folder does not answer, connect it, then try again.",
+            folder.display()
+        ))
+    })
+}
+
+/// Takes the lock of the sync folder picked at `folder` for a pick, Stop or
+/// a change of the key, waiting at most what is left of its step's wait,
+/// see `within_wait`, for a copy into it, which may not answer. Past that
+/// it fails, and says that `folder` stays as it is.
+fn publishing_within(folder: &Path) -> Result<parking_lot::MutexGuard<'static, ()>> {
+    let lock = publishing_lock(folder);
+    if let Some(held) = lock.try_lock() {
+        return Ok(held);
+    }
+    waits_for_publishing();
+    lock.try_lock_for(copy_wait()).ok_or_else(|| {
+        VaultimeError::Invalid(format!(
+            "A backup is still on its way into the sync folder, so Vaultime leaves {} as it is for now. When the drive or share of the sync folder does not answer, connect it, then try again.",
+            folder.display()
+        ))
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Told how long a copy, a pick, Stop or a change of the key on this
+    /// thread waits when it finds the lock of its folder taken, for tests of
+    /// what waits.
+    static WAITS_FOR_PUBLISHING: std::cell::RefCell<Option<std::sync::mpsc::Sender<Duration>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Tells a test that asked that this thread waits for the lock of a folder.
+fn waits_for_publishing() {
+    #[cfg(test)]
+    WAITS_FOR_PUBLISHING.with(|told| {
+        if let Some(told) = told.borrow().as_ref() {
+            let _ = told.send(copy_wait());
+        }
+    });
+}
+
+thread_local! {
+    /// Until when the step of the player on this thread waits, see
+    /// `within_wait`.
+    static STEP_ENDS: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// The databases a step of the player on the sync folder runs for, see
+/// `one_step`.
+static STEPS: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
+
+/// What a step of the player on the sync folder says while another runs.
+const STEP_RUNS: &str = "Another sync folder step is still running. Try again once it is done.";
+
+#[cfg(test)]
+thread_local! {
+    /// How long a step of the player on this thread waits in all, for tests
+    /// of what comes past that.
+    static COPY_WAIT: Cell<Duration> = const { Cell::new(Duration::from_secs(SYNC_FOLDER_WAIT_SECS)) };
+}
+
+/// How long a step of the player waits in all.
+fn whole_wait() -> Duration {
+    #[cfg(test)]
+    return COPY_WAIT.get();
+    #[cfg(not(test))]
+    Duration::from_secs(SYNC_FOLDER_WAIT_SECS)
+}
+
+/// Runs `step`, a step of the player on the sync folder, so that its waits
+/// for copies and for folders that do not answer, see `answered`, end
+/// together at most `SYNC_FOLDER_WAIT_SECS` after it began, its own copy
+/// included, and never add up past that. A step inside another keeps the
+/// end of the outer one.
+pub(super) fn within_wait<T>(step: impl FnOnce() -> T) -> T {
+    struct Back(Option<Instant>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            STEP_ENDS.set(self.0);
+        }
+    }
+    let outer = STEP_ENDS.get();
+    let _back = Back(outer);
+    STEP_ENDS.set(Some(outer.unwrap_or_else(|| Instant::now() + whole_wait())));
+    step()
+}
+
+/// Runs `step`, a step of the player on the sync folder, as the only one
+/// for `db`, to its end, its own copy and undo included: one that starts
+/// while another runs is refused at once, never queued, so no two of them
+/// change the folder, its keys, the note or the mark together. Copies and
+/// settles in the background take no part in it and keep the lock of the
+/// folder, see `publishing_within`. Its waits end together, see
+/// `within_wait`.
+pub(super) fn one_step<T>(db: &Database, step: impl FnOnce() -> Result<T>) -> Result<T> {
+    struct Ends(PathBuf);
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            steps().remove(&self.0);
+        }
+    }
+    let place = db.path().map_or_else(PathBuf::new, Path::to_path_buf);
+    if !steps().insert(place.clone()) {
+        return Err(VaultimeError::Invalid(STEP_RUNS.into()));
+    }
+    let _ends = Ends(place);
+    within_wait(step)
+}
+
+/// Whether a step of the player on the sync folder runs for `db`, see
+/// `one_step`, which the section shows, also once it is shown again.
+pub fn step_runs(db: &Database) -> bool {
+    steps().contains(&db.path().map_or_else(PathBuf::new, Path::to_path_buf))
+}
+
+fn steps() -> MutexGuard<'static, HashSet<PathBuf>> {
+    STEPS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How long a wait of this thread may still take: what is left of its
+/// step's, see `within_wait`, else a whole one.
+fn copy_wait() -> Duration {
+    STEP_ENDS.get().map_or_else(whole_wait, |ends| {
+        ends.saturating_duration_since(Instant::now())
+    })
+}
+
+/// Makes a step of the player on this test thread wait at most `wait` in
+/// all.
+#[cfg(test)]
+fn wait_for_copies(wait: Duration) {
+    COPY_WAIT.set(wait);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How long `answers` on this thread waits, for tests of a folder that
+    /// never answers.
+    static PROBE_WAIT: Cell<Duration> =
+        const { Cell::new(Duration::from_secs(SYNC_FOLDER_PROBE_SECS)) };
+}
+
+/// How long a step's look at its folder waits, see `answers`.
+fn probe_wait() -> Duration {
+    #[cfg(test)]
+    return PROBE_WAIT.get();
+    #[cfg(not(test))]
+    Duration::from_secs(SYNC_FOLDER_PROBE_SECS)
+}
+
+/// Makes the look of `answers` on this test thread wait at most `wait`.
+#[cfg(test)]
+fn probe_for(wait: Duration) {
+    PROBE_WAIT.set(wait);
+}
+
+/// What `look` found, which looks at a folder that may not answer, as one
+/// a pick left on a share that dropped, run on a helper thread and waited
+/// for at most `SYNC_FOLDER_PROBE_SECS` or what is left of the step's
+/// wait, see `within_wait`. None when it did not answer in that time, and
+/// the helper then ends alone once the system answers it.
+pub(super) fn answered<T: Send + 'static>(look: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    answered_within(
+        copy_wait().min(Duration::from_secs(SYNC_FOLDER_PROBE_SECS)),
+        look,
+    )
+}
+
+/// What `look` found on a helper thread within `limit`, see `answered`.
+fn answered_within<T: Send + 'static>(
+    limit: Duration,
+    look: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (told, answer) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("sync-folder-look".into())
+        .spawn(move || {
+            let _ = told.send(look());
+        })
+        .ok()?;
+    answer.recv_timeout(limit).ok()
+}
+
+/// Whether the folder at `folder` answers within `SYNC_FOLDER_PROBE_SECS`,
+/// which a step of the player looks at first, well within its wait, see
+/// `within_wait`, before it works there, as one on a drive or share that
+/// dropped may never answer: then the step ends with a message and lets go
+/// of its lock, see `one_step`. A folder that is not there answers too,
+/// which the step then says. What a step writes once its folder answered is
+/// never left halfway, so a folder that stops answering after that holds
+/// the step, which the section says once `SYNC_FOLDER_WAIT_SECS` passed.
+pub(super) fn answers(folder: &Path) -> Result<()> {
+    let looked = folder.to_path_buf();
+    let answer = answered_within(probe_wait(), move || {
+        #[cfg(test)]
+        tests::wait_while_stalled(&looked);
+        fs::read_dir(&looked).map(|mut entries| entries.next().is_some())
+    });
+    match answer {
+        Some(_) => Ok(()),
+        None => Err(VaultimeError::Invalid(format!(
+            "The sync folder {} does not answer. When its drive or share is away, connect it, then try again.",
+            folder.display()
+        ))),
+    }
+}
 
 fn staging() -> MutexGuard<'static, ()> {
     STAGING.lock().unwrap_or_else(PoisonError::into_inner)
@@ -240,29 +526,76 @@ pub fn take_and_publish(db: &Database, backup: &Path) -> Result<()> {
 }
 
 fn publish_taking(db: &Database, backup: &Path, name: Option<&str>, take: bool) -> Result<()> {
-    let _publishing = PUBLISHING.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(picked) = picked(db) else {
         return Ok(());
     };
-    let published = copy_into(db, &picked, backup, name, take);
-    let mut problems = PUBLISH_PROBLEMS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    match &published {
-        Ok(()) => problems.remove(&picked),
-        Err(error) => problems.insert(picked, error.user_message()),
+    // A copy the player started waits for the lock of its folder only so
+    // long, see `copying`, and says on the page that it waits.
+    let _publishing = match copying(&picked, take) {
+        Ok(publishing) => publishing,
+        Err(error) => {
+            note_problem(&picked, &error);
+            return Err(error);
+        }
     };
+    // A pick or Stop that a copy in the background waited for may have
+    // changed the folder, which then takes no copy read for the one before.
+    // A step's own copy (`take`) meets none, see `one_step`.
+    if self::picked(db).as_ref() != Some(&picked) {
+        log::info!(
+            "the sync folder changed while a copy into {} waited",
+            picked.display()
+        );
+        return if take {
+            Err(VaultimeError::Invalid(
+                "The sync folder changed meanwhile, so this backup did not go in.".into(),
+            ))
+        } else {
+            Ok(())
+        };
+    }
+    let published = copy_into(db, &picked, backup, name, take);
+    match &published {
+        Ok(()) => {
+            PUBLISH_PROBLEMS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&picked);
+        }
+        Err(error) => note_problem(&picked, error),
+    }
     published
+}
+
+/// Keeps why a copy into the sync folder as picked at `picked` failed with
+/// `error`, for `publish_problem`.
+fn note_problem(picked: &Path, error: &VaultimeError) {
+    PUBLISH_PROBLEMS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(picked.to_path_buf(), error.user_message());
 }
 
 /// Takes this PC's folder in the sync folder back for this copy, as picking
 /// the folder does, while no backup can go there yet, and says `why` until
-/// one does, see `publish_problem`.
+/// one does, see `publish_problem`. A step's copy comes this way, which no
+/// pick or Stop meets, see `one_step`.
 pub fn take_while_waiting(db: &Database, why: &str) -> Result<()> {
-    let _publishing = PUBLISHING.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(picked) = picked(db) else {
         return Ok(());
     };
+    let _publishing = match copying(&picked, true) {
+        Ok(publishing) => publishing,
+        Err(error) => {
+            note_problem(&picked, &error);
+            return Err(error);
+        }
+    };
+    // Read again under the lock of the folder, as every copy does, so a
+    // caller outside a step takes back nothing of a folder left meanwhile.
+    if self::picked(db).as_ref() != Some(&picked) {
+        return Ok(());
+    }
     PUBLISH_PROBLEMS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -276,7 +609,7 @@ pub fn take_while_waiting(db: &Database, why: &str) -> Result<()> {
         ledger::this_device()?
     };
     let root = root_in(&picked);
-    let mut there = match key::access(db, &root, key::Reading::Player)? {
+    let mut there = match key::access_at(db, &picked, &root, key::Reading::Player)? {
         key::Access::Plain => names(&backups_in(&pc_folder(&root, &device)?)),
         key::Access::Open(ring) => {
             let tag = ring.newest().tag(&device);
@@ -355,8 +688,8 @@ fn copy_into(
     let record = db
         .path()
         .map(|path| path.with_file_name(SYNC_PUBLISHED_FILE));
-    match key::access(db, &root, reading)? {
-        key::Access::Plain => copy_plain(db, &root, backup, name, &manifest, take),
+    match key::access_at(db, picked, &root, reading)? {
+        key::Access::Plain => copy_plain(db, (picked, &root), backup, name, &manifest, reading),
         key::Access::Open(ring) => {
             sealed::copy(db, &root, &ring, backup, &manifest, record.as_deref(), take)
         }
@@ -384,16 +717,26 @@ fn copy_into(
 const KEYRING_LOCKED: &str =
     "Vaultime reads the sync folder's key once the system's keyring is unlocked.";
 
-/// `copy_into` for a folder that is not encrypted, under `name` in place of
-/// the backup's own, see `publish_as`.
+/// `copy_into` for a folder that is not encrypted, the sync folder as
+/// picked at `at` with its folder `root`, under `name` in place of the
+/// backup's own, see `publish_as`. A pick of that folder by another
+/// spelling, which takes another lock, may encrypt it meanwhile, so the
+/// copy reads the sync folder again before each file, and the key of the
+/// folder before the backup goes in whole, the way `reading` allows, and
+/// drops what it began otherwise. Plain images it copied before go with
+/// this PC's plain folder once a sealed backup is in, see
+/// `signpost::settle`.
 fn copy_plain(
     db: &Database,
-    root: &Path,
+    at: (&Path, &Path),
     backup: &Path,
     name: Option<&str>,
     manifest: &LocalBackupManifest,
-    take: bool,
+    reading: key::Reading,
 ) -> Result<()> {
+    let root = at.1;
+    let take = reading == key::Reading::Player;
+    let still = || still_plain(db, at, reading, false);
     let own = pc_folder(root, &manifest.source_device_id)?;
     let name = name
         .or_else(|| backup.file_name().and_then(|name| name.to_str()))
@@ -426,6 +769,8 @@ fn copy_plain(
     // as older versions copied images in unchecked, is replaced.
     let artwork = own.join(SYNC_ARTWORK_DIR);
     create_dir(&artwork)?;
+    #[cfg(test)]
+    plain_copying(db);
     for file in manifest
         .files
         .iter()
@@ -439,6 +784,7 @@ fn copy_plain(
             is_intact(&stored, file)
         };
         if !sound {
+            still()?;
             copy_in(backup, &stored, file)?;
         }
     }
@@ -454,6 +800,7 @@ fn copy_plain(
             .find(|file| file.path == DATABASE_FILE)
             .ok_or_else(|| VaultimeError::Backup("the backup lists no database".into()))?;
         let source = backup.join(DATABASE_FILE);
+        still().inspect_err(|_| remove(&partial))?;
         let copied = super::copy_hashed(&source, &partial.join(DATABASE_FILE))
             .inspect_err(|_| remove(&partial))?;
         if copied != (database.bytes, database.sha256.clone()) {
@@ -465,12 +812,14 @@ fn copy_plain(
             ));
         }
         // The manifest goes last, so a backup that has one is whole.
+        still().inspect_err(|_| remove(&partial))?;
         super::copy_hashed(
             &backup.join(BACKUP_MANIFEST_FILE),
             &partial.join(BACKUP_MANIFEST_FILE),
         )
         .inspect_err(|_| remove(&partial))?;
         sync_folder(&partial)?;
+        still_plain(db, at, reading, true).inspect_err(|_| remove(&partial))?;
         remove(&target);
         fs::rename(&partial, &target).map_err(|error| {
             VaultimeError::Backup(format!("could not finish the sync folder backup: {error}"))
@@ -481,6 +830,51 @@ fn copy_plain(
     write_pc_file(db, &own, manifest);
     prune(&own, SYNC_BACKUP_KEEP);
     Ok(())
+}
+
+/// Whether a plain copy goes on into the sync folder as picked at `at.0`,
+/// whose folder is `at.1`, see `copy_plain`: that is still the sync folder,
+/// and once its backup is about to go in whole, `finishing`, the key of the
+/// folder, read the way `reading` allows, still leaves it plain.
+fn still_plain(
+    db: &Database,
+    at: (&Path, &Path),
+    reading: key::Reading,
+    finishing: bool,
+) -> Result<()> {
+    if picked(db).as_deref() != Some(at.0) {
+        return Err(VaultimeError::Backup(
+            "the sync folder changed while the backup went in".into(),
+        ));
+    }
+    if finishing
+        && !matches!(
+            key::access_at(db, at.0, at.1, reading),
+            Ok(key::Access::Plain)
+        )
+    {
+        return Err(VaultimeError::Backup(
+            "the sync folder was encrypted while the backup went in".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Runs what a test asked for while a plain copy runs, see `PLAIN_COPYING`.
+#[cfg(test)]
+fn plain_copying(db: &Database) {
+    if let Some(meanwhile) = PLAIN_COPYING.with(std::cell::RefCell::take) {
+        meanwhile(db);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs on this thread once a plain copy into the sync folder began and
+    /// before its images go in, for tests of a pick, Stop or another PC
+    /// meanwhile.
+    static PLAIN_COPYING: std::cell::RefCell<Option<key::Taking>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -971,16 +1365,13 @@ fn ring_of(db: &Database, root: &Path, reading: key::Reading) -> Result<Option<k
 }
 
 /// The newest backup of every PC in the sync folder, this one's too. A
-/// folder counts only with the backups of the PC it is named after.
+/// folder counts only with the backups of the PC it is named after. Sealed
+/// ones count while the key reads without asking the player.
 pub fn list_pcs(db: &Database) -> Result<Vec<FolderPc>> {
-    list_pcs_by(db, key::Reading::Player)
-}
-
-fn list_pcs_by(db: &Database, reading: key::Reading) -> Result<Vec<FolderPc>> {
     let Some(root) = root(db) else {
         return Ok(Vec::new());
     };
-    let ring = ring_of(db, &root, reading)?;
+    let ring = ring_of(db, &root, key::Reading::Background)?;
     let this = ledger::this_device()?;
     let merged = merge::merged(db)?;
     let trusted = db.with_conn(ledger::trusted_devices)?;
@@ -1472,7 +1863,7 @@ pub fn merge_due(
         return Ok(Vec::new());
     }
     let _staging = staging();
-    let pcs = list_pcs_by(db, key::Reading::Background)?;
+    let pcs = list_pcs(db)?;
     let here = merge::db_key(db);
     let mut waiting = WAITING.lock().unwrap_or_else(PoisonError::into_inner);
     let mut done = Vec::new();
@@ -1672,6 +2063,29 @@ mod tests {
         fs::write(folder.join(name), content).unwrap();
     }
 
+    /// The folders whose look in `answers` waits, as on a share that does
+    /// not answer, see `stalled`.
+    static STALLED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
+
+    /// Has every look of `answers` at `folder` wait until the guard goes.
+    pub(super) fn stalled(folder: &Path) -> impl Drop + use<> {
+        struct Answers(PathBuf);
+        impl Drop for Answers {
+            fn drop(&mut self) {
+                STALLED.lock().unwrap().remove(&self.0);
+            }
+        }
+        STALLED.lock().unwrap().insert(folder.to_path_buf());
+        Answers(folder.to_path_buf())
+    }
+
+    /// Waits while `folder` is stalled, see `stalled`.
+    pub(super) fn wait_while_stalled(folder: &Path) {
+        while STALLED.lock().unwrap().contains(folder) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     pub(super) fn back_up(pc: &Pc) -> PathBuf {
         pc.act();
         PathBuf::from(
@@ -1792,11 +2206,88 @@ mod tests {
         played(&laptop);
         let backup = back_up(&laptop);
         // This PC never kept a key, and its keyring stays locked.
+        key::forget_held(&laptop.db);
         crate::secure_storage::lock_quietly(true);
         let published = publish(&laptop.db, &backup);
         crate::secure_storage::lock_quietly(false);
         published.unwrap();
         assert_eq!(backups_in(&root.join("laptop")).len(), 1);
+    }
+
+    /// The folder at `path` by another spelling, which takes another lock.
+    pub(super) fn other_spelling(path: &Path) -> PathBuf {
+        #[cfg(windows)]
+        return PathBuf::from(format!(r"\\?\{}", path.display()));
+        #[cfg(unix)]
+        {
+            let link = path.with_extension("link");
+            std::os::unix::fs::symlink(path, &link).unwrap();
+            link
+        }
+    }
+
+    #[test]
+    fn other_spelling_pick_stops_copy() {
+        // A pick of the same folder by another spelling encrypts it while a
+        // plain copy into it runs, whichever spelling the copy has.
+        for swapped in [false, true] {
+            let laptop = Pc::new("laptop");
+            let dropbox = laptop.context.app_dir.join("Dropbox");
+            fs::create_dir_all(&dropbox).unwrap();
+            let other = other_spelling(&dropbox);
+            let (copied, picked) = if swapped {
+                (other, dropbox)
+            } else {
+                (dropbox, other)
+            };
+            let root = sync_folder(&laptop, &copied);
+            played(&laptop);
+            let backup = back_up(&laptop);
+            PLAIN_COPYING.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |db: &Database| {
+                    let chosen = picking::choose(db, &picked, || Ok(())).unwrap();
+                    assert!(chosen.recovery_key.is_some());
+                }));
+            });
+            assert!(publish(&laptop.db, &backup).is_err());
+            assert!(backups_in(&root.join("laptop")).is_empty());
+            assert_eq!(key::key_files(&root).files.len(), 1);
+        }
+    }
+
+    #[test]
+    fn stop_mid_copy_stops_plain() {
+        let laptop = Pc::new("laptop");
+        let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
+        let game = played(&laptop);
+        art(&laptop, &game, "cover.jpg", b"cover");
+        let backup = back_up(&laptop);
+        PLAIN_COPYING.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|db: &Database| {
+                picking::leave(db).unwrap();
+            }));
+        });
+        assert!(publish(&laptop.db, &backup).is_err());
+        let own = root.join("laptop");
+        assert!(backups_in(&own).is_empty());
+        assert_eq!(images(&own), 0);
+    }
+
+    #[test]
+    fn key_file_mid_copy_stops_plain() {
+        let laptop = Pc::new("laptop");
+        let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
+        played(&laptop);
+        let backup = back_up(&laptop);
+        // Another PC encrypts the folder while a plain copy into it runs.
+        let folder = root.clone();
+        PLAIN_COPYING.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |_: &Database| {
+                key::make(&folder).unwrap();
+            }));
+        });
+        assert!(publish(&laptop.db, &backup).is_err());
+        assert!(backups_in(&root.join("laptop")).is_empty());
     }
 
     #[test]
@@ -1839,7 +2330,7 @@ mod tests {
             .join(crate::constants::AUTO_BACKUP_DIR);
         std::thread::scope(|scope| {
             // A share that stops answering holds the copy up.
-            let stuck = PUBLISHING.lock().unwrap_or_else(PoisonError::into_inner);
+            let stuck = publishing_lock(&laptop.context.app_dir.join("Dropbox")).lock();
             let laptop = &laptop;
             let daily = scope.spawn(move || {
                 laptop.act();

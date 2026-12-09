@@ -6114,6 +6114,7 @@ dependencies = [
  "x11rb",
  "x25519-dalek",
  "zbus",
+ "zbus-secret-service-keyring-store",
  "zeroize",
  "zip",
 ]

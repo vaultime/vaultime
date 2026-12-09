@@ -14,13 +14,35 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { CAN, saveFile } from "@/lib/platform";
-import { cloudSaveRecoveryKey } from "@/lib/tauri";
+import { CAN, DEVICE, saveFile } from "@/lib/platform";
+import { cloudSaveRecoveryKey, syncFolderSaveRecoveryKey } from "@/lib/tauri";
 import { describeError } from "@/lib/utils";
 import { useCloudSession } from "./cloud-context";
 
-/** The name the save dialog offers for the recovery key. */
-const RECOVERY_KEY_FILE = "Vaultime recovery key.txt";
+/** What a recovery key opens: a cloud account or a sync folder. */
+export type RecoveryKind = "account" | "sync-folder";
+
+/** What each kind of recovery key says, the name its save dialog offers and how the core saves it. */
+const KINDS: Record<
+  RecoveryKind,
+  { title: string; opens: string; replaced: string; file: string; save: (path: string, key: string) => Promise<string> }
+> = {
+  account: {
+    title: "Your recovery key",
+    opens:
+      "It sets a new password if you forget yours. Without the password, this key or a device signed in to the account nobody can open your backups, whoever runs the server included.",
+    replaced: "Your earlier recovery key no longer works.",
+    file: "Vaultime recovery key.txt",
+    save: (path, key) => cloudSaveRecoveryKey(path, key),
+  },
+  "sync-folder": {
+    title: "Recovery key of the sync folder",
+    opens: `It opens the backups in the sync folder on a new ${DEVICE} when none of yours that use the folder is at hand. Without this key or a ${DEVICE} that has the folder's key nobody can open these backups, Vaultime included.`,
+    replaced: "The earlier recovery key opens no new backups.",
+    file: "Vaultime sync folder recovery key.txt",
+    save: (path, key) => syncFolderSaveRecoveryKey(path, key),
+  },
+};
 
 /**
  * A new recovery key, shown this once. It closes only once the player says
@@ -48,17 +70,21 @@ export function RecoveryKeyDialog() {
   );
 }
 
-function RecoveryKeyContent({
+/** A recovery key of `kind` shown once, with the tick that closes it. */
+export function RecoveryKeyContent({
   recoveryKey,
   replaced,
   exposed,
   onDone,
+  kind = "account",
 }: {
   recoveryKey: string;
   replaced: boolean;
   exposed: string | null;
   onDone: () => void;
+  kind?: RecoveryKind;
 }) {
+  const text = KINDS[kind];
   const [saved, setSaved] = useState(false);
   const [shownAnyway, setShownAnyway] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -79,8 +105,8 @@ function RecoveryKeyContent({
     setError(null);
     try {
       const savedTo = await saveFile(
-        { defaultPath: RECOVERY_KEY_FILE, filters: [{ name: "Text", extensions: ["txt"] }] },
-        (path) => cloudSaveRecoveryKey(path, recoveryKey),
+        { defaultPath: text.file, filters: [{ name: "Text", extensions: ["txt"] }] },
+        (path) => text.save(path, recoveryKey),
       );
       if (savedTo) setSavedTo(savedTo);
     } catch (saveError) {
@@ -91,12 +117,10 @@ function RecoveryKeyContent({
   return (
     <>
       <DialogHeader>
-        <DialogTitle>Your recovery key</DialogTitle>
+        <DialogTitle>{text.title}</DialogTitle>
         <DialogDescription>
-          It sets a new password if you forget yours. Without the password, this key or a device signed in to
-          the account nobody can open your backups, whoever runs the server included. Vaultime shows it only this
-          once.
-          {replaced && " Your earlier recovery key no longer works."}
+          {text.opens} Vaultime shows it only this once.
+          {replaced && ` ${text.replaced}`}
         </DialogDescription>
       </DialogHeader>
       {exposed && !shownAnyway ? (

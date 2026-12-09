@@ -126,6 +126,29 @@ fn is_hex(text: &str, bytes: usize) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Whether the folder `own` holds a file of a sealed backup.
+pub(super) fn holds_files(own: &Path) -> bool {
+    fs::read_dir(own)
+        .into_iter()
+        .flatten()
+        .filter_map(std::result::Result::ok)
+        .any(|entry| kind_of(&entry.file_name().to_string_lossy()).is_some())
+}
+
+/// Whether the sync folder at `root` holds sealed files of any PC, so it is
+/// encrypted even while its key file has not come.
+pub(super) fn holds_sealed(root: &Path) -> bool {
+    fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .filter_map(std::result::Result::ok)
+        .filter(|entry| {
+            entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && is_tag(&entry.file_name().to_string_lossy())
+        })
+        .any(|entry| holds_files(&entry.path()))
+}
+
 /// How `note_published` and the record of this copy's backups name a head:
 /// the time its backup started, then its file, so they sort by time as the
 /// names of plain backups do.
@@ -1458,12 +1481,25 @@ mod tests {
                 .map(|name| fs::metadata(own.join(name)).unwrap().len())
                 .sum::<u64>()
         );
-        let plain = laptop.context.app_dir.join("Plain").join("Vaultime");
-        fs::create_dir_all(&plain).unwrap();
+        // A plain folder picked for the comparison, and the sealed one again
+        // after it.
+        let sealed_at = super::super::picked(&laptop.db).unwrap();
+        let plain_at = laptop.context.app_dir.join("Plain");
+        let plain = sync_folder(&laptop, &plain_at);
         timed("plain copy, for comparison", &mut || {
-            super::super::copy_plain(&laptop.db, &plain, &backup, None, &manifest, false).unwrap();
+            let at = (plain_at.as_path(), plain.as_path());
+            super::super::copy_plain(
+                &laptop.db,
+                at,
+                &backup,
+                None,
+                &manifest,
+                Reading::Background,
+            )
+            .unwrap();
         });
         println!("plain folder: {} bytes", bytes_in(&plain));
+        sync_folder(&laptop, &sealed_at);
 
         evenings(&laptop, &games[..1], 1, 90);
         timed("next sealed copy, no new image", &mut || {

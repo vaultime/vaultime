@@ -88,6 +88,11 @@ impl FolderKey {
         crate::hex::encode(&self.check())
     }
 
+    /// The name of its key file, as `KeyFile::name` gives it.
+    pub(super) fn file_name(&self) -> String {
+        format!("{:06}-{}.json", self.generation, self.check_hex())
+    }
+
     /// The key that seals the files of this generation.
     pub(super) fn seal_key(&self) -> SealKey {
         SealKey {
@@ -152,38 +157,56 @@ pub(super) enum Access {
 /// way `reading` allows. A key it holds for a folder whose key file went
 /// still seals, so a PC with the key never writes plain again.
 pub(super) fn access(db: &Database, root: &Path, reading: Reading) -> Result<Access> {
+    access_in(db, root, picked_now(db).as_deref(), reading)
+}
+
+/// `access` for a copy into the sync folder as picked at `picked`, whose
+/// folder is `root`, both read once at the copy's start: it reads only the
+/// keys of that folder, so a pick meanwhile never has it seal one folder
+/// with the keys of another.
+pub(super) fn access_at(
+    db: &Database,
+    picked: &Path,
+    root: &Path,
+    reading: Reading,
+) -> Result<Access> {
+    access_in(db, root, Some(&picked.to_string_lossy()), reading)
+}
+
+/// `access` with the sync folder as picked `now`.
+fn access_in(db: &Database, root: &Path, now: Option<&str>, reading: Reading) -> Result<Access> {
     let found = key_files(root);
     if found.newer {
         return Ok(Access::Newer);
     }
-    let held = match held(db, reading) {
-        Ok(held) => held,
-        // A store that does not work holds no key of a folder this PC never
-        // kept a key for, which stays plain without a key file, as on a
-        // system without a keyring.
-        Err(error) if found.files.is_empty() => {
+    // Sealed backups whose key file has not come make no plain folder.
+    let plain = || found.files.is_empty() && !super::sealed::holds_sealed(root);
+    let held = held_in(db, reading, now);
+    // A store that gives no key, as it keeps none or does not answer, locked,
+    // failing or not there, holds no key only of a plain folder that no note
+    // names, see `unsealed_now`, which stays plain, as on a system without a
+    // keyring. A folder this PC kept a key for never goes plain without it.
+    if !matches!(held, Ok(Held::Keys(_))) && plain() && unsealed_now(db, now)? {
+        if let Err(error) = &held {
             log::info!("the key of the sync folder did not read: {error}");
-            Held::Missing
+        }
+        return Ok(Access::Plain);
+    }
+    Ok(match held {
+        Ok(Held::Missing) => Access::Locked,
+        Ok(Held::Locked) | Err(VaultimeError::Locked(_)) => Access::KeyringLocked,
+        // One that fails or is not there leaves a plain folder a note names
+        // locked, and says why for one that holds key files or sealed files.
+        Err(error) if plain() => {
+            log::info!("the key of the sync folder did not read: {error}");
+            Access::Locked
         }
         Err(error) => return Err(error),
-    };
-    Ok(match held {
-        // A store that keeps no key, or keeps it locked, holds none of a
-        // plain folder this PC never kept a key for, which stays plain. A
-        // folder this PC kept a key for never goes plain without it.
-        Held::Missing | Held::Locked if found.files.is_empty() && !sealed_here(db)? => {
-            Access::Plain
-        }
-        Held::Locked => Access::KeyringLocked,
-        Held::Missing => Access::Locked,
-        Held::Keys(keys) => {
+        Ok(Held::Keys(keys)) => {
             let ours = |file: &KeyFile| file.folder == keys[0].folder;
             if found.files.is_empty() || found.files.iter().any(ours) {
-                // Keys without their note, as after a restore of older
-                // settings, bring it back, so the folder never goes plain.
-                if !sealed_here(db)? {
-                    let noted = note_of(&keys[0].folder, &keys[0].check_hex(), &picked_text(db));
-                    settings::set_setting(db, SYNC_FOLDER_SEALED_SETTING, &noted)?;
+                if !sealed_here(db, now)? {
+                    note_kept(db, now, &keys[0])?;
                 }
                 Access::Open(Ring { keys })
             } else {
@@ -193,39 +216,131 @@ pub(super) fn access(db: &Database, root: &Path, reading: Reading) -> Result<Acc
     })
 }
 
-/// Whether this PC kept a key for the sync folder as picked now, as
+/// Whether this PC kept no key for the sync folder as picked `now`, see
+/// `sealed_here`, while that is still the folder picked now, both read
+/// under the lock of the keys, under which a pick sets the folder with its
+/// note, so a copy that read the folder before a pick never writes plain
+/// by a note the pick replaced.
+fn unsealed_now(db: &Database, now: Option<&str>) -> Result<bool> {
+    let _held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    Ok(picked_now(db).as_deref() == now && !sealed_here(db, now)?)
+}
+
+/// Whether this PC kept a key for the sync folder as picked `now`, as
 /// `SYNC_FOLDER_SEALED_SETTING` notes. A note that does not read names any
-/// folder.
-fn sealed_here(db: &Database) -> Result<bool> {
-    let noted = settings::get_setting(db, SYNC_FOLDER_SEALED_SETTING)?.unwrap_or_default();
-    let now = picked_text(db);
+/// folder, and no folder has none, so Stop clears such a note.
+pub(super) fn sealed_here(db: &Database, now: Option<&str>) -> Result<bool> {
+    let Some(now) = now else {
+        return Ok(false);
+    };
+    let noted = noted(db)?;
     Ok(!noted.is_empty() && note_parts(&noted).is_none_or(|(_, _, picked)| picked == now))
+}
+
+/// Notes `newest`, a key the store gave for the sync folder as picked `now`
+/// while no note names that folder, as after a restore of older settings,
+/// so the folder never goes plain. Only keys of the sync folder come here,
+/// never those of a pick under way, whose note is its commit, see
+/// `Keys::fold`. Under the lock of the keys, which a pick sets the folder
+/// under, see `holding_keys`, so a copy that read the folder before a pick
+/// never notes the folder before.
+fn note_kept(db: &Database, now: Option<&str>, newest: &FolderKey) -> Result<()> {
+    let _held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    match now {
+        Some(now) if picked_now(db).as_deref() == Some(now) && !sealed_here(db, Some(now))? => {
+            settings::set_setting(
+                db,
+                SYNC_FOLDER_SEALED_SETTING,
+                &note_of(&newest.folder, &newest.check_hex(), now),
+            )
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Runs `change`, which sets the sync folder, under the lock of the keys,
+/// so no key written meanwhile notes the folder before, see `write_in`.
+pub(super) fn holding_keys<T>(change: impl FnOnce() -> T) -> T {
+    let _held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    change()
+}
+
+/// What `SYNC_FOLDER_SEALED_SETTING` notes, empty for no folder.
+pub(super) fn noted(db: &Database) -> Result<String> {
+    Ok(settings::get_setting(db, SYNC_FOLDER_SEALED_SETTING)?.unwrap_or_default())
 }
 
 /// The note of the key whose check is `check`, of the folder id `folder`,
 /// kept for the sync folder as picked at `picked`.
-fn note_of(folder: &str, check: &str, picked: &str) -> String {
+pub(super) fn note_of(folder: &str, check: &str, picked: &str) -> String {
     format!("{check} {folder} {picked}")
 }
 
 /// The check, the folder id and the folder as picked that `noted` names,
 /// see `note_of`, none for a note that does not read, as one whose check or
 /// folder id is not lowercase hex of its length.
-fn note_parts(noted: &str) -> Option<(&str, &str, &str)> {
+pub(super) fn note_parts(noted: &str) -> Option<(&str, &str, &str)> {
     let (check, rest) = noted.split_once(' ')?;
     let (folder, picked) = rest.split_once(' ')?;
     (is_hex(check, KEY_CHECK_BYTES) && is_hex(folder, FOLDER_ID_BYTES))
         .then_some((check, folder, picked))
 }
 
-/// The sync folder as picked, as `SYNC_FOLDER_SEALED_SETTING` names it,
-/// empty without one.
-fn picked_text(db: &Database) -> String {
-    super::picked(db).map_or_else(String::new, |picked| picked.to_string_lossy().into_owned())
+/// The note for a pick of `picked` that makes no key: the one before, at
+/// `picked` where that is the same folder, as a key file there has the
+/// check it names or the keys of the sync folder this PC read are its, see
+/// `belongs`, as the same folder at another path keeps its keys, see
+/// `held`.
+pub(super) fn note_for(db: &Database, picked: &Path) -> Result<String> {
+    let noted = noted(db)?;
+    let Some((check, folder, _)) = note_parts(&noted) else {
+        return Ok(noted);
+    };
+    let root = super::root_in(picked);
+    let kept = HELD
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&place(db))
+        .map_or_else(Vec::new, |keys| keys.folder.clone());
+    let same = key_files(&root)
+        .files
+        .iter()
+        .any(|file| file.key_check == check)
+        || (!kept.is_empty() && belongs(&root, &kept)?);
+    Ok(if same {
+        note_of(folder, check, &picked.to_string_lossy())
+    } else {
+        noted
+    })
 }
 
-/// Notes `noted` in `SYNC_FOLDER_SEALED_SETTING`, as what a keep that failed
-/// found there.
+/// Whether the folder at `picked` is the sync folder before, picked at
+/// `before`, told by what it holds, never by paths and without a look at
+/// `before`, which may not answer: a key file of the key the note names for
+/// `before`, or of the folder id of the keys this PC holds for it, see
+/// `belongs`. A folder that holds none tells nothing.
+pub(super) fn same_folder(db: &Database, before: &str, picked: &Path) -> Result<bool> {
+    let noted = noted(db)?;
+    let check = note_parts(&noted)
+        .filter(|(_, _, folder)| !before.is_empty() && *folder == before)
+        .map(|(check, _, _)| check);
+    let kept = HELD
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&place(db))
+        .filter(|keys| !before.is_empty() && keys.folder_at.as_deref() == Some(before))
+        .map_or_else(Vec::new, |keys| keys.folder.clone());
+    let root = super::root_in(picked);
+    Ok(check.is_some_and(|check| {
+        key_files(&root)
+            .files
+            .iter()
+            .any(|file| file.key_check == check)
+    }) || (!kept.is_empty() && belongs(&root, &kept)?))
+}
+
+/// Notes `noted` in `SYNC_FOLDER_SEALED_SETTING`, as what a write that
+/// failed found there, or no folder once no key stays.
 fn put_sealed(db: &Database, noted: &str) {
     if let Err(error) = settings::set_setting(db, SYNC_FOLDER_SEALED_SETTING, noted) {
         log::warn!("could not note the sync folder this PC keeps a key for: {error}");
@@ -319,7 +434,16 @@ fn is_hex(text: &str, bytes: usize) -> bool {
 
 /// Makes the key of a new folder at `root` and writes its key file, with
 /// the key sealed with a new recovery key, which the player sees once.
+#[cfg(test)]
 pub(super) fn make(root: &Path) -> Result<(FolderKey, RecoveryKey)> {
+    let (key, recovery, file) = first_key()?;
+    write_key_file(root, &file)?;
+    Ok((key, recovery))
+}
+
+/// The key of a new folder, its recovery key and its key file, not written
+/// yet.
+pub(super) fn first_key() -> Result<(FolderKey, RecoveryKey, KeyFile)> {
     let key = FolderKey::first()?;
     let recovery = RecoveryKey::new()?;
     let file = KeyFile {
@@ -334,13 +458,14 @@ pub(super) fn make(root: &Path) -> Result<(FolderKey, RecoveryKey)> {
         )?,
         previous: None,
     };
-    write_key_file(root, &file)?;
-    Ok((key, recovery))
+    Ok((key, recovery, file))
 }
 
 /// Writes `file` into the folder of key files under its name, unless one
 /// of that name, which holds the same key, is there already.
-fn write_key_file(root: &Path, file: &KeyFile) -> Result<()> {
+pub(super) fn write_key_file(root: &Path, file: &KeyFile) -> Result<()> {
+    #[cfg(test)]
+    super::tests::wait_while_stalled(root);
     let keys = root.join(SYNC_KEYS_DIR);
     super::super::create_dir(&keys)?;
     if super::is_link(&keys) {
@@ -419,11 +544,26 @@ fn unwrap(text: &str, key: &[u8; BACKUP_KEY_BYTES], aad: &str) -> Option<Zeroizi
         .map(Zeroizing::new)
 }
 
-/// How the credential store keeps the key: the newest generation and the
-/// one before, so files of a PC that has not moved to the newest still
-/// open.
+/// How the credential store keeps the keys: those of the sync folder, the
+/// newest generation and the one before, so files of a PC that has not
+/// moved to the newest still open, and while the player picks a folder that
+/// the pick encrypts, its key beside them until the pick is done, so a pick
+/// that fails or stops halfway leaves the folder before open. That key
+/// counts only once the pick is committed, see `Keys::fold`. Each names the
+/// folder as picked, as only that one is offered its keys.
 #[derive(Serialize, Deserialize)]
 struct Stored {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<StoredFolder>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    picked: Option<StoredFolder>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredFolder {
+    /// The folder as picked when the keys were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    picked: Option<String>,
     folder: String,
     keys: Vec<StoredKey>,
 }
@@ -456,8 +596,91 @@ pub(super) enum Held {
     Locked,
 }
 
-/// The keys read once, by the database they belong to, held for the run.
-static HELD: LazyLock<Mutex<HashMap<PathBuf, Vec<FolderKey>>>> = LazyLock::new(Mutex::default);
+/// What the store keeps for a PC, as `Stored` says.
+#[derive(Clone, Default)]
+struct Keys {
+    folder: Vec<FolderKey>,
+    /// The sync folder as picked when those were kept, which alone is
+    /// offered them.
+    folder_at: Option<String>,
+    /// The folder a pick under way encrypts, as picked, and its key, which
+    /// counts only once the pick is committed, see `fold`.
+    picked: Option<(String, Vec<FolderKey>)>,
+    /// Whether what the store keeps does not read, which the next keep
+    /// writes over.
+    damaged: bool,
+}
+
+impl Keys {
+    fn is_empty(&self) -> bool {
+        self.folder.is_empty() && self.picked.is_none()
+    }
+
+    /// Whether the pick under way is committed: `noted`, the note
+    /// `set_folder` writes with the folder in one transaction, names the
+    /// check of its key for its folder. Until then its key counts for
+    /// nothing but its removal, see `settled`, also where its folder is the
+    /// one picked now, and no note but the commit names it, see `write_in`.
+    fn committed(&self, noted: &str) -> bool {
+        self.picked.as_ref().is_some_and(|(picked, keys)| {
+            keys.first()
+                .is_some_and(|newest| noted == note_of(&newest.folder, &newest.check_hex(), picked))
+        })
+    }
+
+    /// Makes the key of a pick that is committed, see `committed`, that of
+    /// the sync folder, as every write does. Whether it moved.
+    fn fold(&mut self, noted: &str) -> bool {
+        let committed = self.committed(noted);
+        if committed && let Some((picked, keys)) = self.picked.take() {
+            self.folder = keys;
+            self.folder_at = Some(picked);
+        }
+        committed
+    }
+
+    /// The keys of the folder now picked as `now`, with the note `noted`:
+    /// those of a pick that is committed, see `committed`, once its folder
+    /// is the one picked, else those of the sync folder while it is the one
+    /// they were kept for, so a copy that read the folder before a pick
+    /// still seals it with its own keys. A pick of another folder never
+    /// seals it with them, unless its key files name their folder, see
+    /// `held`.
+    fn current(&self, now: Option<&str>, noted: &str) -> &[FolderKey] {
+        match &self.picked {
+            Some((picked, keys)) if now == Some(picked.as_str()) && self.committed(noted) => keys,
+            _ if self.folder_at.as_deref() == now => &self.folder,
+            _ => &[],
+        }
+    }
+
+    /// Whether `other` keeps the same keys for the same folders.
+    fn same(&self, other: &Self) -> bool {
+        let checks = |keys: &[FolderKey]| keys.iter().map(FolderKey::check_hex).collect::<Vec<_>>();
+        let picked = |keys: &Self| {
+            keys.picked
+                .as_ref()
+                .map(|(picked, kept)| (picked.clone(), checks(kept)))
+        };
+        self.folder_at == other.folder_at
+            && checks(&self.folder) == checks(&other.folder)
+            && picked(self) == picked(other)
+            && self.damaged == other.damaged
+    }
+}
+
+/// The keys read once, by the database they belong to, held for the run,
+/// and held while a pick sets the sync folder, see `holding_keys`.
+static HELD: LazyLock<Mutex<HashMap<PathBuf, Keys>>> = LazyLock::new(Mutex::default);
+
+/// Whether what the store keeps for `db` did not read when it was read
+/// last, which holds no key.
+pub(super) fn damaged(db: &Database) -> bool {
+    HELD.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&place(db))
+        .is_some_and(|keys| keys.damaged)
+}
 
 fn place(db: &Database) -> PathBuf {
     db.path().map_or_else(PathBuf::new, Path::to_path_buf)
@@ -473,39 +696,103 @@ fn scope(db: &Database) -> String {
     }
 }
 
-/// The keys this PC holds for its sync folder, read from the store the way
-/// `reading` allows and held for the run.
-pub(super) fn held(db: &Database, reading: Reading) -> Result<Held> {
-    let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+/// The sync folder as picked, as `Keys` names a picked one.
+fn picked_now(db: &Database) -> Option<String> {
+    super::picked(db).map(|picked| picked.to_string_lossy().into_owned())
+}
+
+/// What the store keeps for `db`, read the way `reading` allows and held
+/// for the run, None while the store keeps it locked.
+fn read_in(
+    held: &mut HashMap<PathBuf, Keys>,
+    db: &Database,
+    reading: Reading,
+) -> Result<Option<Keys>> {
     if let Some(keys) = held.get(&place(db)) {
-        return Ok(Held::Keys(keys.clone()));
+        return Ok(Some(keys.clone()));
     }
     let stored = match reading {
         Reading::Background => match secure_storage::load_sync_folder_key_quietly(&scope(db))? {
             Quiet::Found(stored) => Some(stored),
             Quiet::Missing => None,
-            Quiet::Locked => return Ok(Held::Locked),
+            Quiet::Locked => return Ok(None),
         },
         Reading::Player => secure_storage::load_sync_folder_key(&scope(db))?,
     };
-    let Some(stored) = stored else {
-        return Ok(Held::Missing);
-    };
     // A damaged entry holds no key, so the ways in stay open, and the next
     // keep writes over it.
-    let Some(keys) = decoded(&stored) else {
-        log::warn!("the key of the sync folder in the credential store is damaged");
-        return Ok(Held::Missing);
-    };
+    let keys = stored.map_or_else(Keys::default, |stored| {
+        decoded(&stored).unwrap_or_else(|| {
+            log::warn!("the key of the sync folder in the credential store is damaged");
+            Keys {
+                damaged: true,
+                ..Keys::default()
+            }
+        })
+    });
     held.insert(place(db), keys.clone());
-    Ok(Held::Keys(keys))
+    Ok(Some(keys))
 }
 
-fn decoded(stored: &str) -> Option<Vec<FolderKey>> {
+/// The keys this PC holds for its sync folder, read from the store the way
+/// `reading` allows and held for the run.
+pub(super) fn held(db: &Database, reading: Reading) -> Result<Held> {
+    held_in(db, reading, picked_now(db).as_deref())
+}
+
+/// `held` for the sync folder as picked at `picked`, see `access_at`.
+pub(super) fn held_at(db: &Database, picked: &Path, reading: Reading) -> Result<Held> {
+    held_in(db, reading, Some(&picked.to_string_lossy()))
+}
+
+/// `held` with the sync folder as picked `now`.
+fn held_in(db: &Database, reading: Reading, now: Option<&str>) -> Result<Held> {
+    let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(keys) = read_in(&mut held, db, reading)? else {
+        return Ok(Held::Locked);
+    };
+    let noted = noted(db)?;
+    drop(held);
+    let mut current = keys.current(now, &noted);
+    // The same folder picked at another path keeps its keys, which `settle`
+    // then notes for that path.
+    if current.is_empty()
+        && !keys.folder.is_empty()
+        && now.is_some_and(|now| {
+            belongs(&super::root_in(Path::new(now)), &keys.folder).unwrap_or(false)
+        })
+    {
+        current = &keys.folder;
+    }
+    Ok(if current.is_empty() {
+        Held::Missing
+    } else {
+        Held::Keys(current.to_vec())
+    })
+}
+
+fn decoded(stored: &str) -> Option<Keys> {
     let stored: Stored = serde_json::from_str(stored).ok()?;
+    let (folder, folder_at) = match &stored.folder {
+        Some(folder) => (keys_of(folder)?, folder.picked.clone()),
+        None => (Vec::new(), None),
+    };
+    let picked = match &stored.picked {
+        Some(pick) => Some((pick.picked.clone()?, keys_of(pick)?)),
+        None => None,
+    };
+    (!folder.is_empty() || picked.is_some()).then_some(Keys {
+        folder,
+        folder_at,
+        picked,
+        damaged: false,
+    })
+}
+
+fn keys_of(stored: &StoredFolder) -> Option<Vec<FolderKey>> {
     let keys = stored
         .keys
-        .into_iter()
+        .iter()
         .map(|key| {
             let secret = Zeroizing::new(crate::hex::decode(&key.key)?);
             Some(FolderKey {
@@ -518,55 +805,473 @@ fn decoded(stored: &str) -> Option<Vec<FolderKey>> {
     (!keys.is_empty() && is_hex(&stored.folder, FOLDER_ID_BYTES)).then_some(keys)
 }
 
-/// Keeps `keys`, newest first, of which the store takes the newest two,
-/// and holds them for the run. Fails while the store takes no key, and
-/// then holds none, so a folder never goes on without its key kept. The
-/// sync folder as picked is noted first, see `sealed_here`, so no crash
-/// leaves a key kept without that note.
-pub(super) fn keep(db: &Database, mut keys: Vec<FolderKey>) -> Result<()> {
+fn stored_folder(picked: Option<&str>, keys: &[FolderKey]) -> Option<StoredFolder> {
+    Some(StoredFolder {
+        picked: picked.map(str::to_owned),
+        folder: keys.first()?.folder.clone(),
+        keys: keys
+            .iter()
+            .map(|key| StoredKey {
+                generation: key.generation,
+                key: crate::hex::encode(key.key.as_slice()),
+            })
+            .collect(),
+    })
+}
+
+/// The newest two of `keys`, newest first, which the store keeps.
+fn newest_two(mut keys: Vec<FolderKey>) -> Vec<FolderKey> {
     keys.sort_by_key(|key| std::cmp::Reverse(key.generation));
     keys.truncate(2);
-    let before = settings::get_setting(db, SYNC_FOLDER_SEALED_SETTING)?.unwrap_or_default();
-    if let Some(newest) = keys.first() {
-        let noted = note_of(&newest.folder, &newest.check_hex(), &picked_text(db));
-        settings::set_setting(db, SYNC_FOLDER_SEALED_SETTING, &noted)?;
-    }
-    let folder = keys
+    keys
+}
+
+/// What the store keeps for `db`, for a change to write back: read as the
+/// player, nothing where it does not read, and a pick that is committed
+/// folded in, see `Keys::fold`.
+fn to_change(held: &mut HashMap<PathBuf, Keys>, db: &Database) -> Result<Keys> {
+    let mut keys = as_found(held, db)?;
+    keys.fold(&noted(db)?);
+    Ok(keys)
+}
+
+/// What the store keeps for `db`, read as the player, nothing where it does
+/// not read.
+fn as_found(held: &mut HashMap<PathBuf, Keys>, db: &Database) -> Result<Keys> {
+    let keys = read_in(held, db, Reading::Player)?.unwrap_or_default();
+    Ok(if keys.damaged { Keys::default() } else { keys })
+}
+
+/// Writes `keys` to the store and holds them for the run. While the store
+/// takes them not, it keeps what it kept, which the next read takes again.
+/// The keys of the sync folder as picked now are noted first, see
+/// `sealed_here`, so no crash leaves them kept without that note, which
+/// goes once no key of a sync folder stays and it names a folder that is
+/// not the one picked now, as after Stop. A note of the folder picked now
+/// stays, as when the store lost its keys, so a pick of another folder that
+/// fails never makes that one plain. The note comes from the keys of the
+/// sync folder only, never from those of a pick under way, as a note that
+/// names those commits the pick, see `Keys::fold`.
+fn write_in(held: &mut HashMap<PathBuf, Keys>, db: &Database, keys: Keys) -> Result<()> {
+    let now = picked_now(db);
+    let before = noted(db)?;
+    let noted = keys
+        .folder
         .first()
-        .map_or_else(String::new, |key| key.folder.clone());
-    let stored = Zeroizing::new(
-        serde_json::to_string(&Stored {
-            folder,
-            keys: keys
-                .iter()
-                .map(|key| StoredKey {
-                    generation: key.generation,
-                    key: crate::hex::encode(key.key.as_slice()),
-                })
-                .collect(),
-        })
-        .map_err(|error| VaultimeError::Backup(error.to_string()))?,
-    );
-    let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+        .filter(|_| keys.folder_at == now)
+        .map(|newest| {
+            note_of(
+                &newest.folder,
+                &newest.check_hex(),
+                now.as_deref().unwrap_or_default(),
+            )
+        });
+    let clears = noted.is_none() && keys.folder.is_empty() && !sealed_here(db, now.as_deref())?;
+    if let Some(noted) = &noted {
+        settings::set_setting(db, SYNC_FOLDER_SEALED_SETTING, noted)?;
+    }
     held.remove(&place(db));
-    if let Err(error) = secure_storage::store_sync_folder_key(&scope(db), &stored) {
-        put_sealed(db, &before);
-        return Err(VaultimeError::Invalid(format!(
-            "Vaultime cannot keep the key of the sync folder in the system's credential store, so the folder stays as it was: {}",
-            error.user_message()
-        )));
+    if let Err(error) = store(db, &keys) {
+        if noted.is_some() {
+            put_sealed(db, &before);
+        }
+        return Err(error);
+    }
+    if clears {
+        put_sealed(db, "");
     }
     held.insert(place(db), keys);
     Ok(())
 }
 
-/// Forgets the key on this PC, as when it leaves the folder, and then its
-/// note, see `sealed_here`.
-pub(super) fn forget(db: &Database) -> Result<()> {
+/// Writes `keys` to the store, see `write_in`.
+fn store(db: &Database, keys: &Keys) -> Result<()> {
+    if keys.is_empty() {
+        secure_storage::clear_sync_folder_key(&scope(db))?;
+    } else {
+        let stored = Zeroizing::new(
+            serde_json::to_string(&Stored {
+                folder: stored_folder(keys.folder_at.as_deref(), &keys.folder),
+                picked: keys
+                    .picked
+                    .as_ref()
+                    .and_then(|(picked, keys)| stored_folder(Some(picked), keys)),
+            })
+            .map_err(|error| VaultimeError::Backup(error.to_string()))?,
+        );
+        secure_storage::store_sync_folder_key(&scope(db), &stored).map_err(|error| match error {
+            // One that would ask waits for the player's Unlock.
+            VaultimeError::Locked(_) => error,
+            _ => VaultimeError::Invalid(format!(
+                "Vaultime cannot keep the key of the sync folder in the system's credential store, so the folder stays as it was: {}",
+                error.user_message()
+            )),
+        })?;
+    }
+    Ok(())
+}
+
+/// Keeps `keys`, newest first, as those of the sync folder as picked now,
+/// of which the store takes the newest two, and holds them for the run. No
+/// keys forget them. Fails while the store takes no key, and then the store
+/// keeps what it kept, so a folder never goes on without its key kept.
+/// The key of a pick that is not committed stays beside them for its
+/// removal, see `settled`.
+pub(super) fn keep(db: &Database, keys: Vec<FolderKey>) -> Result<()> {
+    let keys = newest_two(keys);
     let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
-    held.remove(&place(db));
-    secure_storage::clear_sync_folder_key(&scope(db))?;
-    settings::set_setting(db, SYNC_FOLDER_SEALED_SETTING, "")
+    // Read under the lock, as a pick sets the folder under it.
+    let now = picked_now(db);
+    let mut all = to_change(&mut held, db)?;
+    all.folder = keys;
+    all.folder_at = now;
+    write_in(&mut held, db, all)
+}
+
+/// Keeps `keys` as those of the folder `picked`, which a pick encrypts,
+/// beside the keys of the sync folder until `settle` takes them in or
+/// drops them. Refuses while the key of an earlier pick stays, see
+/// `settle_pick`, until the player lets it go, so no key of a folder that
+/// holds what it sealed is lost.
+pub(super) fn keep_picked(db: &Database, picked: &Path, keys: Vec<FolderKey>) -> Result<()> {
+    let keys = newest_two(keys);
+    let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut all = to_change(&mut held, db)?;
+    if let Some((earlier, _)) = &all.picked {
+        return Err(left_pick(earlier));
+    }
+    all.picked = Some((picked.to_string_lossy().into_owned(), keys));
+    write_in(&mut held, db, all)
+}
+
+/// Refuses a pick of `picked` while it holds the key file of an earlier
+/// pick that stays, see `settle_pick`, as that key file would open with a
+/// key whose recovery key the player never saw. Told by that key file in
+/// the folder picked, never by paths, and without a look at the earlier
+/// pick's own folder, which may not answer. A store that is not there
+/// holds no earlier pick to read, and one it keeps once back goes at the
+/// next settle, see `Keys::fold`.
+pub(super) fn refuse_left_pick_of(db: &Database, picked: &Path) -> Result<()> {
+    let left = {
+        let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+        match to_change(&mut held, db) {
+            Ok(all) => all.picked,
+            Err(VaultimeError::NoStore(_)) => return Ok(()),
+            Err(error) => return Err(error),
+        }
+    };
+    let Some((earlier, keys)) = left else {
+        return Ok(());
+    };
+    let named = |file: &KeyFile| {
+        keys.iter()
+            .any(|key| file.folder == key.folder && file.key_check == key.check_hex())
+    };
+    if key_files(&super::root_in(picked)).files.iter().any(named) {
+        return Err(left_pick(&earlier));
+    }
+    Ok(())
+}
+
+/// What a pick says while the key of an earlier one at `earlier` stays,
+/// for a new folder to encrypt or one that holds its key file.
+fn left_pick(earlier: &str) -> VaultimeError {
+    VaultimeError::PickLeft(format!(
+        "Vaultime still keeps the key of an earlier pick of the sync folder that stopped halfway, {earlier}, until it can remove what that pick wrote, once that folder is back at that path. Choose again then, or let that pick go: what it wrote then stays unreadable, for you to delete."
+    ))
+}
+
+/// What a step that changes the keys says while the credential store fails
+/// with `error` and keeps the key of the sync folder this PC kept, so the
+/// folder stays as it is until the store answers, or, for a store that is
+/// not there, which no unlock or restart brings back, until it is set up
+/// again.
+pub(super) fn store_fails(error: &VaultimeError) -> VaultimeError {
+    VaultimeError::Invalid(match error {
+        VaultimeError::NoStore(_) => format!(
+            concat!(
+                "The system's credential store is not there, as when no keyring is set up or none runs for this session, and this ",
+                device!(),
+                " kept the key of the sync folder in it, so Vaultime keeps the folder as it is until the store is back. Set up a keyring, or have one start with your session, then try again. The store said: {}"
+            ),
+            error.user_message()
+        ),
+        _ => format!(
+            concat!(
+                "The system's credential store does not answer, and it keeps the key of the sync folder this ",
+                device!(),
+                " kept, so Vaultime keeps the folder as it is until the store answers. When the keyring is locked, unlock it. When it does not run, start it or restart this ",
+                device!(),
+                ". Then try again. The store said: {}"
+            ),
+            error.user_message()
+        ),
+    })
+}
+
+/// Lets go of the key of an earlier pick that stays, see `settle_pick`, as
+/// the player asked, without looking at its folder, which may be on a
+/// share that does not answer: what that pick wrote there stays and opens
+/// nowhere, for the player to delete. A folder that came back is cleaned
+/// up by the settle of the pick that refused, before it asks.
+pub(super) fn let_go_of_pick(db: &Database) -> Result<()> {
+    let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut all = to_change(&mut held, db)?;
+    // A pick that is committed is the sync folder's key now, see
+    // `Keys::fold`, and only one that is not stays here.
+    if all.picked.take().is_some() {
+        write_in(&mut held, db, all)
+    } else {
+        Ok(())
+    }
+}
+
+/// Whether the folder at `root` holds the key file of a pick on this PC
+/// that was never committed and whose key the store still keeps, as read
+/// last, which the next settle removes, see `settle_pick`, so the section
+/// offers no way in for a key nobody else has.
+pub(super) fn left_here(db: &Database, root: &Path) -> Result<bool> {
+    let noted = noted(db)?;
+    let left = HELD
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&place(db))
+        .cloned()
+        .and_then(|mut keys| {
+            keys.fold(&noted);
+            keys.picked
+        });
+    Ok(left.is_some_and(|(_, keys)| {
+        key_files(root).files.iter().any(|file| {
+            keys.iter()
+                .any(|key| file.folder == key.folder && file.key_check == key.check_hex())
+        })
+    }))
+}
+
+/// Ends a pick of the sync folder: the key of a pick that is committed
+/// becomes the key of the sync folder, see `settle_pick`, and the keys of
+/// the folder before go unless they are those of the sync folder now, as at
+/// another path, as this PC left that one. Without a sync folder every key
+/// goes.
+pub(super) fn settle(db: &Database, wait: Wait) -> Result<()> {
+    settle_with(db, true, Reading::Player, wait)
+}
+
+/// Whether a settle waits for a copy into a folder it removes from, at most
+/// what is left of its step's wait, see `super::within_wait`, or leaves
+/// that folder for a later settle at once, as one more settle of a command
+/// that settled before does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Wait {
+    Bounded,
+    Never,
+}
+
+/// Settles a pick that failed or stopped halfway, as in a crash, read the
+/// way `reading` allows: its key becomes that of the sync folder once the
+/// pick is committed, see `Keys::fold`, and goes otherwise, also where its
+/// folder is the one picked now, with its key file and what this PC sealed
+/// with it, once no copy into that folder runs, see `publishing_within`.
+/// While its folder is away or does not answer, as on a drive that
+/// dropped, or one macOS guards before the window showed, or a copy holds
+/// it past that wait, or one of them does not go, all stay until they can,
+/// so nothing of it stays there without its key. The keys of the sync
+/// folder stay.
+pub(super) fn settle_pick(db: &Database, reading: Reading, wait: Wait) -> Result<()> {
+    settle_with(db, false, reading, wait)
+}
+
+/// What a test runs at a seam, see `picking::SWAPPING` and `super::PLAIN_COPYING`.
+#[cfg(test)]
+pub(super) type Taking = Box<dyn FnOnce(&Database)>;
+
+fn settle_with(db: &Database, ended: bool, reading: Reading, wait: Wait) -> Result<()> {
+    let lock = || HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    loop {
+        // The folder is read under the lock, as a pick sets it under it.
+        let (seen, folded, now) = {
+            let mut held = lock();
+            let Some((seen, folded)) = to_settle(&mut held, db, reading)? else {
+                return Ok(());
+            };
+            (seen, folded, picked_now(db))
+        };
+        // The folders are looked at without the lock, so one on a share that
+        // hangs holds up no read of the key.
+        let settled = settled(db, seen.clone(), now.as_deref(), ended, wait)?;
+        let mut held = lock();
+        match to_settle(&mut held, db, reading)? {
+            // The keys or the sync folder changed meanwhile, which is
+            // settled anew.
+            Some((keys, _)) if !keys.same(&seen) || picked_now(db) != now => continue,
+            Some(_) => {}
+            None => return Ok(()),
+        }
+        return match settled {
+            Some(keys) => write_in(&mut held, db, keys),
+            None if folded => write_in(&mut held, db, seen),
+            None => Ok(()),
+        };
+    }
+}
+
+/// What the store keeps for `db`, for `settle_with` to change, with a pick
+/// that is committed folded in, see `Keys::fold`, and whether one was. None
+/// where work in the background leaves it: a store that is locked or an
+/// entry that is damaged.
+fn to_settle(
+    held: &mut HashMap<PathBuf, Keys>,
+    db: &Database,
+    reading: Reading,
+) -> Result<Option<(Keys, bool)>> {
+    let keys = match reading {
+        Reading::Player => Some(as_found(held, db)?),
+        Reading::Background => read_in(held, db, reading)?.filter(|keys| !keys.damaged),
+    };
+    let noted = noted(db)?;
+    Ok(keys.map(|mut keys| {
+        let folded = keys.fold(&noted);
+        (keys, folded)
+    }))
+}
+
+/// `all` settled with the sync folder as picked `now`, see `settle_with`,
+/// none where nothing changes.
+fn settled(
+    db: &Database,
+    mut all: Keys,
+    now: Option<&str>,
+    ended: bool,
+    wait: Wait,
+) -> Result<Option<Keys>> {
+    let mut changed = false;
+    // A pick that is committed is folded in already, see `Keys::fold`, so
+    // only one that is not stays here, which goes.
+    if let Some((picked, keys)) = all.picked.take() {
+        let folder = PathBuf::from(&picked);
+        let there = {
+            let folder = folder.clone();
+            move || folder.is_dir()
+        };
+        if crate::backup::guarded::may_reach(&folder)
+            && super::answered(there) == Some(true)
+            && removed(db, &folder, &keys, wait)?
+        {
+            changed = true;
+        } else {
+            // Away or not answering, or one macOS guards until the window
+            // showed, as looking at it would have macOS ask out of nowhere,
+            // or one where not all of it went.
+            all.picked = Some((picked, keys));
+        }
+    }
+    if ended && !all.folder.is_empty() && all.folder_at.as_deref() != now {
+        if let Some(now) = now
+            && belongs(&super::root_in(Path::new(now)), &all.folder)?
+        {
+            all.folder_at = Some(now.to_owned());
+        } else {
+            all.folder.clear();
+            all.folder_at = None;
+        }
+        changed = true;
+    }
+    Ok(changed.then_some(all))
+}
+
+/// Removes what a pick that was never committed wrote in `folder` with
+/// `keys`, and whether all of it went. Its key file went in only once the
+/// pick was committed, which a failed pick undid, so no other PC holds its
+/// key, and what this PC sealed with it, as in a first copy that failed,
+/// opens nowhere once it goes. Its key file goes last, so nothing sealed
+/// stays without it. A copy into that folder that began while the pick was
+/// committed may be writing there, which goes first, and one that holds it
+/// past `publishing_within`, or at all where a settle may not `wait`,
+/// leaves it all for a later settle. That the pick is still not committed
+/// is read with the folder's lock held, under which a pick keeps its key
+/// and commits, see `picking::choose`. The folder is looked at on a helper
+/// thread, see `super::answered`, so one that stops answering leaves it all
+/// for a later settle too.
+fn removed(db: &Database, folder: &Path, keys: &[FolderKey], wait: Wait) -> Result<bool> {
+    let publishing = match wait {
+        Wait::Bounded => super::publishing_within(folder).ok(),
+        Wait::Never => super::publishing_now(folder),
+    };
+    let Some(_publishing) = publishing else {
+        log::info!(
+            "a copy into {} holds what a pick left there",
+            folder.display()
+        );
+        return Ok(false);
+    };
+    if !left_uncommitted(db, folder, keys)? {
+        return Ok(false);
+    }
+    let device = crate::integrity::ledger::this_device()?;
+    let tags: Vec<String> = keys.iter().map(|key| key.tag(&device)).collect();
+    let file = keys[0].file_name();
+    let folder = folder.to_path_buf();
+    Ok(super::answered(move || remove_left(&folder, &tags, &file)).unwrap_or(false))
+}
+
+/// Whether the store, as read last, still keeps `keys` for a pick of
+/// `folder` that is not committed, see `Keys::fold`, read under the lock
+/// of the keys.
+fn left_uncommitted(db: &Database, folder: &Path, keys: &[FolderKey]) -> Result<bool> {
+    let held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    let noted = noted(db)?;
+    let checks = |keys: &[FolderKey]| keys.iter().map(FolderKey::check_hex).collect::<Vec<_>>();
+    Ok(held
+        .get(&place(db))
+        .and_then(|kept| kept.picked.as_ref())
+        .is_some_and(|(picked, kept)| {
+            Path::new(picked) == folder
+                && checks(kept) == checks(keys)
+                && noted != note_of(&kept[0].folder, &kept[0].check_hex(), picked)
+        }))
+}
+
+/// Removes the folders this PC sealed with the keys of `tags` from the
+/// sync folder picked at `folder`, then the key file `file`, and whether
+/// each reads as gone while the folder is there.
+fn remove_left(folder: &Path, tags: &[String], file: &str) -> bool {
+    let root = super::root_in(folder);
+    let sealed = tags.iter().map(|tag| root.join(tag));
+    let file = root.join(SYNC_KEYS_DIR).join(file);
+    // Gone only once each reads as missing, or as under a file, which Linux
+    // and macOS report in place of missing. One that cannot be looked at
+    // may still be there, and one in a folder that went away meanwhile only
+    // reads as missing.
+    sealed.chain([file]).all(|path| {
+        super::remove(&path);
+        fs::symlink_metadata(&path).is_err_and(|error| {
+            matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            )
+        })
+    }) && folder.is_dir()
+}
+
+/// Whether `keys` are those of the folder at `root`: one of its key files
+/// names their folder, or it has none and holds what this PC sealed with
+/// them.
+fn belongs(root: &Path, keys: &[FolderKey]) -> Result<bool> {
+    let files = key_files(root).files;
+    if files.iter().any(|file| file.folder == keys[0].folder) {
+        return Ok(true);
+    }
+    let device = crate::integrity::ledger::this_device()?;
+    Ok(files.is_empty() && keys.iter().any(|key| root.join(key.tag(&device)).is_dir()))
+}
+
+/// Lets go of the keys read for `db`, as a new run of the app would.
+#[cfg(test)]
+pub(super) fn forget_held(db: &Database) {
+    HELD.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&place(db));
 }
 
 fn mac(key: &[u8]) -> Hmac<Sha256> {
@@ -598,6 +1303,19 @@ pub(super) mod tests {
     /// A recovery key with fixed bytes, for outputs that must stay the same.
     pub(in crate::backup::folder) fn fixed_recovery() -> RecoveryKey {
         RecoveryKey::parse("0000-0000-0000-0000-0000-0000-00E3").unwrap()
+    }
+
+    /// Damages what the store keeps for `db`, and lets go of what was read.
+    pub(in crate::backup::folder) fn damage(db: &Database) {
+        secure_storage::store_sync_folder_key(&scope(db), "{").unwrap();
+        forget_held(db);
+    }
+
+    /// Clears what the store keeps for `db`, as a keyring that lost its
+    /// keys, and lets go of what was read.
+    pub(in crate::backup::folder) fn clear_store(db: &Database) {
+        secure_storage::clear_sync_folder_key(&scope(db)).unwrap();
+        forget_held(db);
     }
 
     /// A key with fixed bytes, for outputs that must stay the same.
@@ -753,7 +1471,7 @@ pub(super) mod tests {
         ));
 
         // A store that takes no key keeps none, and nothing is held.
-        forget(&pc.db).unwrap();
+        keep(&pc.db, Vec::new()).unwrap();
         secure_storage::fail_next(1, false);
         let refused = keep(&pc.db, vec![fixed(1)]).unwrap_err();
         assert!(
@@ -766,6 +1484,7 @@ pub(super) mod tests {
         ));
         // A damaged entry holds no key.
         secure_storage::store_sync_folder_key(&scope(&pc.db), "{}").unwrap();
+        forget_held(&pc.db);
         assert!(matches!(
             held(&pc.db, Reading::Player).unwrap(),
             Held::Missing
@@ -797,11 +1516,11 @@ pub(super) mod tests {
         let root = pc.context.app_dir.join("Vaultime");
         fs::create_dir_all(&root).unwrap();
         // A system without a keyring, where this PC never kept a key.
-        secure_storage::fail_next(usize::MAX, true);
+        secure_storage::without_store(true);
         let plain = access(&pc.db, &root, Reading::Background);
         make(&root).unwrap();
         let encrypted = access(&pc.db, &root, Reading::Background);
-        secure_storage::fail_next(0, false);
+        secure_storage::without_store(false);
         assert!(matches!(plain.unwrap(), Access::Plain));
         assert!(
             encrypted.is_err(),
@@ -822,7 +1541,7 @@ pub(super) mod tests {
         keep(&pc.db, vec![key]).unwrap();
         fs::remove_dir_all(root).unwrap();
         fs::create_dir_all(root).unwrap();
-        HELD.lock().unwrap().remove(&place(&pc.db));
+        forget_held(&pc.db);
     }
 
     #[test]
@@ -851,7 +1570,7 @@ pub(super) mod tests {
             Access::Locked
         ));
         // Leaving forgets the note with the key.
-        forget(&pc.db).unwrap();
+        super::super::picking::leave(&pc.db).unwrap();
         assert!(matches!(
             access(&pc.db, &root, Reading::Background).unwrap(),
             Access::Plain
@@ -891,5 +1610,16 @@ pub(super) mod tests {
             access(&pc.db, &root, Reading::Background).unwrap(),
             Access::Locked
         ));
+    }
+
+    #[test]
+    fn locked_write_stays_locked() {
+        let pc = Pc::new("laptop");
+        held(&pc.db, Reading::Player).unwrap();
+        // The keyring locked after the key was read.
+        secure_storage::lock_quietly(true);
+        let kept = secure_storage::quietly(|| keep(&pc.db, vec![fixed(1)]));
+        secure_storage::lock_quietly(false);
+        assert!(matches!(kept, Err(VaultimeError::Locked(_))), "{kept:?}");
     }
 }

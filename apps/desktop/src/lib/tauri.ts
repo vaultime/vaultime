@@ -6,6 +6,7 @@ import type {
   ActiveSessions,
   ArtworkSource,
   AutoMerge,
+  ChosenFolder,
   BackupSnapshot,
   ClaimStatus,
   CloudAccount,
@@ -16,6 +17,7 @@ import type {
   CloudPc,
   CloudServerInfo,
   CloudStorage,
+  FolderKeyState,
   FolderPc,
   AwayTimer,
   SeenGame,
@@ -865,9 +867,42 @@ export async function getSyncFolder(): Promise<string | null> {
   return invoke<string | null>("get_sync_folder");
 }
 
-/** Keeps backups in sync in `path`, or stops with null. A new folder gets a backup of this PC right away. */
-export async function setSyncFolder(path: string | null): Promise<string | null> {
-  return invoke<string | null>("set_sync_folder", { path });
+/**
+ * Keeps backups in sync in `path`, or stops with null, which forgets the folder's key on this PC. A folder
+ * with no key file and no backups is encrypted, with its recovery key to show once.
+ */
+export async function setSyncFolder(path: string | null): Promise<ChosenFolder> {
+  return invoke<ChosenFolder>("set_sync_folder", { path });
+}
+
+/** How the sync folder is encrypted, as this PC sees it, read without asking the player. */
+export async function syncFolderKeyState(): Promise<FolderKeyState | null> {
+  return invoke<FolderKeyState | null>("sync_folder_key_state");
+}
+
+/** Whether a step on the sync folder still runs, as one started before the section was shown again. */
+export async function syncFolderStepRuns(): Promise<boolean> {
+  return invoke<boolean>("sync_folder_step_runs");
+}
+
+/** Reads the sync folder's key as the player asked, which may have the system ask to unlock its keyring. */
+export async function unlockSyncFolderKey(): Promise<void> {
+  return invoke<void>("unlock_sync_folder_key");
+}
+
+/** Lets go of the key of an earlier pick of the sync folder that stopped halfway, so a new folder can be chosen. */
+export async function letGoOfSyncFolderPick(): Promise<void> {
+  return invoke<void>("let_go_of_sync_folder_pick");
+}
+
+/** Notes that the player keeps the recovery key of the sync folder's key whose check is `check`. */
+export async function confirmSyncFolderRecoveryKey(check: string): Promise<void> {
+  return invoke<void>("confirm_sync_folder_recovery_key", { check });
+}
+
+/** Saves the recovery key of the sync folder to a text file, and returns where it went. */
+export async function syncFolderSaveRecoveryKey(path: string, recoveryKey: string): Promise<string> {
+  return invoke<string>("save_sync_folder_recovery_key", { path, recoveryKey });
 }
 
 /** The newest backup of every PC in the sync folder, this one's too. */

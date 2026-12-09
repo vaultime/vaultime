@@ -681,7 +681,7 @@ fn lock_of(locks: &FolderLocks, folder: &Path) -> &'static Mutex<()> {
 /// `folder` as `fs::canonicalize` spells it, one not there yet by its
 /// parent's, else as it is. Only folders the caller reads anyway come here,
 /// never one the player picked while quitting.
-fn canonical(folder: &Path) -> PathBuf {
+pub(super) fn canonical(folder: &Path) -> PathBuf {
     fs::canonicalize(folder)
         .ok()
         .or_else(|| {

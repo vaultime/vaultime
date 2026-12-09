@@ -536,7 +536,72 @@ mod keyring_store {
         }
 
         pub fn failed(error: secret_service::Error) -> VaultimeError {
-            VaultimeError::Cloud(format!("secure storage error: {error}"))
+            super::classified(&error, missing(&error))
+        }
+
+        /// Whether `error` says that no Secret Service runs: none serves its
+        /// name, the session bus could not start one, or there is no session
+        /// bus, see `no_session`, the one meaning of missing that both ways
+        /// to the store share.
+        pub fn missing(error: &secret_service::Error) -> bool {
+            match error {
+                secret_service::Error::Unavailable => true,
+                secret_service::Error::ZbusFdo(error) => bus_missing(error),
+                secret_service::Error::Zbus(zbus::Error::FDO(error)) => bus_missing(error),
+                secret_service::Error::Zbus(zbus::Error::MethodError(name, ..)) => {
+                    missing_name(name.as_str())
+                }
+                secret_service::Error::Zbus(error) => no_session(error),
+                _ => false,
+            }
+        }
+
+        /// Whether the session bus says with `error` that no program serves
+        /// a name or none could start for it.
+        fn bus_missing(error: &zbus::fdo::Error) -> bool {
+            use zbus::fdo::Error as Bus;
+            matches!(
+                error,
+                Bus::ServiceUnknown(_)
+                    | Bus::SpawnExecFailed(_)
+                    | Bus::SpawnForkFailed(_)
+                    | Bus::SpawnChildExited(_)
+                    | Bus::SpawnChildSignaled(_)
+                    | Bus::SpawnFailed(_)
+                    | Bus::SpawnFailedToSetup(_)
+                    | Bus::SpawnConfigInvalid(_)
+                    | Bus::SpawnServiceNotValid(_)
+                    | Bus::SpawnServiceNotFound(_)
+                    | Bus::SpawnPermissionsInvalid(_)
+                    | Bus::SpawnFileInvalid(_)
+                    | Bus::SpawnNoMemory(_)
+            )
+        }
+
+        /// Whether the session bus names with `name` an error that says no
+        /// program serves a name or none could start for it.
+        pub fn missing_name(name: &str) -> bool {
+            /// What the session bus says of a name no program serves.
+            const SERVICE_UNKNOWN: &str = "org.freedesktop.DBus.Error.ServiceUnknown";
+            /// How the names of the errors start that say the session bus
+            /// could not start a program for a name.
+            const SPAWN: &str = "org.freedesktop.DBus.Error.Spawn.";
+            name == SERVICE_UNKNOWN || name.starts_with(SPAWN)
+        }
+
+        /// Whether `error`, of a connection to the session bus, says that
+        /// there is none, as the Secret Service crate reads it.
+        pub fn no_session(error: &zbus::Error) -> bool {
+            use std::io::ErrorKind;
+            match error {
+                zbus::Error::InterfaceNotFound | zbus::Error::Address(_) => true,
+                zbus::Error::InputOutput(error) => error.kind() == ErrorKind::NotFound,
+                zbus::Error::Connection(error, _) => matches!(
+                    error.kind(),
+                    ErrorKind::NotFound | ErrorKind::ConnectionRefused
+                ),
+                _ => false,
+            }
         }
 
         /// The attributes the keyring's store finds an entry by.
@@ -549,7 +614,7 @@ mod keyring_store {
         pub fn with_item<T>(account: &str, call: impl FnOnce(Item) -> Result<T>) -> Result<T> {
             let connection = zbus::blocking::connection::Builder::session()
                 .and_then(|builder| builder.method_timeout(QUIET_STORE_CALL_TIMEOUT).build())
-                .map_err(|error| VaultimeError::Cloud(format!("secure storage error: {error}")))?;
+                .map_err(|error| super::classified(&error, no_session(&error)))?;
             let secrets = SecretService::connect_with_existing(EncryptionType::Dh, connection)
                 .map_err(failed)?;
             let found = secrets.search_items(attributes(account)).map_err(failed)?;
@@ -627,13 +692,29 @@ mod keyring_store {
     }
 
     fn entry(account: &str) -> Result<Entry> {
-        let failed =
-            |error| VaultimeError::Cloud(format!("failed to access secure storage: {error}"));
         #[cfg(windows)]
         if is_data_folder_key(account) {
             return local_entry(account).map_err(failed);
         }
+        #[cfg(target_os = "linux")]
+        if Entry::store_status().is_err() {
+            return set_up_again(account).map_err(failed);
+        }
         Entry::new(service(account), account).map_err(failed)
+    }
+
+    /// An entry of the Secret Service set up anew, as keyring sets its store
+    /// up once a run and fails every call after a first that found no
+    /// Secret Service, as when the app started before the keyring at login.
+    /// Each call tries again until one sets it up, and one that fails says
+    /// why, so only a Secret Service that is still missing counts as no
+    /// store, see `missing`.
+    #[cfg(target_os = "linux")]
+    fn set_up_again(account: &str) -> keyring_core::Result<Entry> {
+        if keyring_core::get_default_store().is_none() {
+            keyring_core::set_default_store(zbus_secret_service_keyring_store::Store::new()?);
+        }
+        keyring_core::Entry::new(service(account), account).map(|inner| Entry { inner })
     }
 
     /// An entry Windows keeps on this PC alone, as the keys of the data
@@ -650,12 +731,146 @@ mod keyring_store {
     }
 
     fn failed(error: Error) -> VaultimeError {
-        VaultimeError::Cloud(format!("secure storage error: {error}"))
+        classified(&error, missing(&error))
+    }
+
+    /// `error` as the store failed with it, as missing where no store is
+    /// there, which trying again never changes, apart from one that is there
+    /// but fails, like one whose prompt was dismissed or that timed out.
+    fn classified(error: &impl std::fmt::Display, missing: bool) -> VaultimeError {
+        let message = format!("secure storage error: {error}");
+        if missing {
+            VaultimeError::NoStore(message)
+        } else {
+            VaultimeError::Cloud(message)
+        }
+    }
+
+    /// Whether `error` says that no credential store is there: on Windows
+    /// none in this logon session, as for a service, on macOS no keychain,
+    /// and on Linux no Secret Service, see `secrets::missing`. One that is
+    /// locked or turned the call down is there, and so is one that keyring
+    /// did not set up, as on Linux `entry` sets it up again and says why
+    /// that fails.
+    fn missing(error: &Error) -> bool {
+        /// The keychain's answer where no keychain is available.
+        #[cfg(target_os = "macos")]
+        const NOT_AVAILABLE: i32 = -25_291;
+        /// The keychain's answer where the keychain it was asked for is not
+        /// there.
+        #[cfg(target_os = "macos")]
+        const NO_SUCH_KEYCHAIN: i32 = -25_294;
+        #[cfg(windows)]
+        return matches!(error, Error::NoStorageAccess(_));
+        #[cfg(target_os = "macos")]
+        return matches!(error, Error::NoStorageAccess(inner) if inner
+            .downcast_ref::<security_framework::base::Error>()
+            .is_some_and(|error| matches!(error.code(), NOT_AVAILABLE | NO_SUCH_KEYCHAIN)));
+        #[cfg(target_os = "linux")]
+        return matches!(error, Error::PlatformFailure(inner) if inner
+            .downcast_ref::<secret_service::Error>()
+            .is_some_and(secrets::missing));
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        {
+            let _ = error;
+            false
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn unset_store_counts_as_failing() {
+            assert!(!missing(&Error::NoDefaultStore));
+            let failed = failed(Error::NoDefaultStore);
+            assert!(matches!(failed, VaultimeError::Cloud(_)), "{failed:?}");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn no_logon_session_is_missing() {
+            let inner: Box<dyn std::error::Error + Send + Sync> = "no logon session".into();
+            assert!(missing(&Error::NoStorageAccess(inner)));
+            let inner: Box<dyn std::error::Error + Send + Sync> = "access denied".into();
+            assert!(!missing(&Error::PlatformFailure(inner)));
+        }
+
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn missing_keychain_is_missing() {
+            let code = |code| {
+                Error::NoStorageAccess(Box::new(security_framework::base::Error::from_code(code)))
+            };
+            assert!(missing(&code(-25_291)));
+            assert!(missing(&code(-25_294)));
+            assert!(!missing(&code(-25_308)));
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn missing_secret_service_is_missing() {
+            use zbus::fdo::Error as Bus;
+            let platform = |error: secret_service::Error| Error::PlatformFailure(Box::new(error));
+            assert!(missing(&platform(secret_service::Error::Unavailable)));
+            assert!(missing(&platform(secret_service::Error::ZbusFdo(
+                Bus::ServiceUnknown(String::new())
+            ))));
+            assert!(missing(&platform(secret_service::Error::ZbusFdo(
+                Bus::SpawnChildExited(String::new())
+            ))));
+            assert!(!missing(&platform(secret_service::Error::Prompt)));
+            assert!(!missing(&platform(secret_service::Error::ZbusFdo(
+                Bus::AccessDenied(String::new())
+            ))));
+            assert!(!missing(&Error::NoStorageAccess(Box::new(
+                secret_service::Error::Locked
+            ))));
+            let gone = std::sync::Arc::new(std::io::Error::from(std::io::ErrorKind::NotFound));
+            let address = "unix:path=/nowhere".parse().unwrap();
+            assert!(missing(&platform(secret_service::Error::Zbus(
+                zbus::Error::Connection(gone, address)
+            ))));
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn bus_names_tell_missing() {
+            assert!(secrets::missing_name(
+                "org.freedesktop.DBus.Error.ServiceUnknown"
+            ));
+            assert!(secrets::missing_name(
+                "org.freedesktop.DBus.Error.Spawn.ServiceNotFound"
+            ));
+            assert!(!secrets::missing_name(
+                "org.freedesktop.DBus.Error.AccessDenied"
+            ));
+            assert!(!secrets::missing_name(
+                "org.freedesktop.Secret.Error.IsLocked"
+            ));
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn no_session_bus_is_missing() {
+            use std::io::{Error as Io, ErrorKind};
+            let io = |kind| zbus::Error::InputOutput(std::sync::Arc::new(Io::from(kind)));
+            assert!(secrets::no_session(&io(ErrorKind::NotFound)));
+            assert!(!secrets::no_session(&io(ErrorKind::PermissionDenied)));
+            assert!(secrets::no_session(&zbus::Error::Address("none".into())));
+            assert!(!secrets::no_session(&zbus::Error::Unsupported));
+            let gone = std::sync::Arc::new(Io::from(ErrorKind::ConnectionRefused));
+            let address = "unix:path=/nowhere".parse().unwrap();
+            assert!(secrets::no_session(&zbus::Error::Connection(gone, address)));
+        }
     }
 }
 
 #[cfg(test)]
-pub use memory_store::{fail_next, lock_quietly, share, shared};
+pub use memory_store::{
+    fail_next, lock_quietly, share, shared, without_store, without_store_for_player,
+};
 
 /// Secrets of the test thread, so tests never touch the system's store. A
 /// test that runs on more threads hands them on with `shared` and `share`.
@@ -675,6 +890,32 @@ mod memory_store {
         static FAILING: Cell<(usize, bool)> = const { Cell::new((0, false)) };
         /// Whether reads that never ask find the store locked.
         static LOCKED: Cell<bool> = const { Cell::new(false) };
+        /// Whether every call of this thread finds no store.
+        static MISSING: Cell<bool> = const { Cell::new(false) };
+        /// Whether the calls of this thread that may ask find no store.
+        static MISSING_FOR_PLAYER: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Makes every call of this thread find no store, as on a system
+    /// without a keyring.
+    pub fn without_store(missing: bool) {
+        MISSING.set(missing);
+    }
+
+    /// Makes the calls of this thread that may ask find no store, while
+    /// those that never ask work, as when the one and the other reach the
+    /// store each their own way and only one of them finds it.
+    pub fn without_store_for_player(missing: bool) {
+        MISSING_FOR_PLAYER.set(missing);
+    }
+
+    fn answers_player(read: bool) -> Result<()> {
+        if MISSING_FOR_PLAYER.get() {
+            return Err(VaultimeError::NoStore(
+                "secure storage error: no credential store".into(),
+            ));
+        }
+        answers(read)
     }
 
     /// Makes reads of this thread that never ask find the store locked, as
@@ -690,6 +931,11 @@ mod memory_store {
     }
 
     fn answers(read: bool) -> Result<()> {
+        if MISSING.get() {
+            return Err(VaultimeError::NoStore(
+                "secure storage error: no credential store".into(),
+            ));
+        }
         let (count, reads) = FAILING.get();
         if count == 0 || (read && !reads) {
             return Ok(());
@@ -717,39 +963,48 @@ mod memory_store {
     }
 
     pub(super) fn get(account: &str) -> Result<Option<String>> {
-        answers(true)?;
-        Ok(with(|secrets| secrets.get(account).cloned()))
+        answers_player(true)?;
+        Ok(fetch(account))
+    }
+
+    fn fetch(account: &str) -> Option<String> {
+        with(|secrets| secrets.get(account).cloned())
     }
 
     pub(super) fn get_quietly(account: &str) -> Result<super::Quiet> {
         if LOCKED.get() {
             return Ok(super::Quiet::Locked);
         }
-        Ok(get(account)?.map_or(super::Quiet::Missing, super::Quiet::Found))
+        answers(true)?;
+        Ok(fetch(account).map_or(super::Quiet::Missing, super::Quiet::Found))
     }
 
     pub(super) fn set_quietly(account: &str, value: &str) -> Result<bool> {
         if LOCKED.get() {
             return Ok(false);
         }
-        set(account, value).map(|()| true)
+        answers(false)?;
+        with(|secrets| secrets.insert(account.into(), value.into()));
+        Ok(true)
     }
 
     pub(super) fn delete_quietly(account: &str) -> Result<bool> {
         if LOCKED.get() {
             return Ok(false);
         }
-        delete(account).map(|()| true)
+        answers(false)?;
+        with(|secrets| secrets.remove(account));
+        Ok(true)
     }
 
     pub(super) fn set(account: &str, value: &str) -> Result<()> {
-        answers(false)?;
+        answers_player(false)?;
         with(|secrets| secrets.insert(account.into(), value.into()));
         Ok(())
     }
 
     pub(super) fn delete(account: &str) -> Result<()> {
-        answers(false)?;
+        answers_player(false)?;
         with(|secrets| secrets.remove(account));
         Ok(())
     }

@@ -128,6 +128,11 @@ import type {
 // The state only the commands change stays here, as a module cannot assign a
 // binding it imports.
 let syncFolder: string | null = params.has("sync") ? "D:\\Dropbox\\Vaultime" : null;
+/** The recovery key a sync folder picked in the sample data shows. */
+const MOCK_FOLDER_RECOVERY_KEY = "R4QZ-8JNM-2WXT-C6PD-H9KV-3FBG-M7AE";
+const MOCK_NEW_RECOVERY_KEY = { key: MOCK_FOLDER_RECOVERY_KEY, check: "5e".repeat(16) };
+// ?recoverykey=unconfirmed: the recovery key of ?sync=1 showed, but the player did not say they keep it.
+let recoveryKept = params.get("recoverykey") !== "unconfirmed";
 let awayTimer: AwayTimer | null = params.has("away")
   ? { game_id: games[1].id, started_at: iso(Date.now() - 42 * MINUTE_MS), length_known: true }
   : null;
@@ -330,9 +335,28 @@ mockIPC((cmd, payload) => {
     // ?sync=1: a sync folder with this PC, the laptop merged before and the Steam Deck not yet.
     case "get_sync_folder":
       return syncFolder;
+    // A folder picked anew is encrypted. ?folderkey=locked|keyring_locked|newer gives the key of ?sync=1.
     case "set_sync_folder":
       syncFolder = args.path ? `${String(args.path)}\\Vaultime` : null;
-      return syncFolder;
+      recoveryKept = !args.path;
+      return { folder: syncFolder, recovery_key: args.path ? MOCK_NEW_RECOVERY_KEY : null, no_keyring: false };
+    case "sync_folder_step_runs":
+      return false;
+    case "sync_folder_key_state":
+      return syncFolder
+        ? {
+            encryption: params.get("folderkey") ?? "open",
+            key_file_gone: false,
+            key_damaged: false,
+            kept_key: "never",
+            recovery_key: recoveryKept ? "kept" : "unconfirmed",
+          }
+        : null;
+    case "confirm_sync_folder_recovery_key":
+      recoveryKept = true;
+      return null;
+    case "save_sync_folder_recovery_key":
+      return String(args.path);
     case "list_sync_folder_pcs":
       return syncFolder ? syncPcs : [];
     case "preview_sync_merge":
