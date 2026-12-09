@@ -1574,7 +1574,38 @@ mod tests {
             expires_at: Utc::now() + TimeDelta::minutes(15),
             refresh_expires_at: Utc::now() + TimeDelta::days(30),
         };
-        session::keep(&stored, key).unwrap();
+        session::keep_over(&stored, key).unwrap();
+    }
+
+    #[test]
+    fn sign_in_keeps_earlier_sign_in() {
+        let key = AccountKey::new().unwrap();
+        let settings = KdfSettings::new().unwrap();
+        let keys = stretch(PASSWORD, &settings).unwrap();
+        let login = json!({
+            "account_id": "account-1",
+            "challenge": "c7",
+            "password_wrap": key.wrap_with_password(&keys, &settings).unwrap(),
+            "key_id": key.key_id(),
+        });
+        let (address, served) = serve(vec![
+            ("200 OK", serde_json::to_string(&settings.wire()).unwrap()),
+            ("200 OK", login.to_string()),
+            ("200 OK", session_reply("anna")),
+            ("200 OK", r#"{"success":true}"#.into()),
+        ]);
+        // A claim kept a sign-in while this one was asked.
+        let earlier = AccountKey::new().unwrap();
+        signed_in(&address, &earlier);
+        let refused = sign_in(&address, "anna", PASSWORD, &device()).unwrap_err();
+        assert!(
+            refused.to_string().contains("signed in already"),
+            "{refused}"
+        );
+        assert!(session::Online::open().unwrap().key == earlier);
+        // The session the server handed out for this sign-in ends.
+        let requests = served.join().unwrap();
+        assert!(requests[3].head.starts_with("POST /v2/auth/logout "));
     }
 
     #[test]
@@ -2302,6 +2333,8 @@ mod tests {
         let (address, served) = serve_fn(6, made_account(0, before, 1));
         let pending = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
         sign_up_shown(&address, "bob", PASSWORD, None, &device()).unwrap();
+        // Bob signs out before Anna's sign-up goes on.
+        session::forget().unwrap();
         let shown = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
         assert_eq!(shown.key, pending.key);
         signed_up_with(&shown, &served.join().unwrap());

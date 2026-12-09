@@ -126,14 +126,21 @@ struct Challenge {
     challenge: String,
 }
 
-/// Keeps a new sign-in, replacing any before it and its key. The sign-in
-/// goes first and goes again when the store does not take its key, so the
-/// store never keeps a key while the page shows this device signed out.
+/// Keeps a new sign-in and its key, unless this device keeps a sign-in that
+/// reads, as a claim or another sign-in may have kept one meanwhile, which a
+/// new one never takes the place of. One that no longer reads goes with its
+/// key, as nothing could end it. The sign-in goes first and goes again when
+/// the store does not take its key, so the store never keeps a key while the
+/// page shows this device signed out.
 pub fn keep(stored: &Stored, key: &AccountKey) -> Result<()> {
     let _writes = writes();
-    *unsaved_sign_in() = None;
+    if unsaved_sign_in().is_some() || kept_one_that_reads()? {
+        return Err(VaultimeError::Invalid(
+            "This device is signed in already. Sign out first to sign in again.".into(),
+        ));
+    }
     secure_storage::store_account_session(&to_json(stored)?)?;
-    // The key of a sign-in this one replaced goes with it.
+    // The key of a sign-in that no longer read goes with it.
     secure_storage::store_account_key(&stored.account_id, &key.stored()).inspect_err(|_| {
         if let Err(error) = secure_storage::clear_account_session() {
             log::warn!("could not forget the sign-in whose key was not kept: {error}");
@@ -144,6 +151,24 @@ pub fn keep(stored: &Stored, key: &AccountKey) -> Result<()> {
     })?;
     crate::backup::folder::forget_shared();
     Ok(())
+}
+
+/// Keeps `stored` in place of any sign-in kept before, as a test sets up a
+/// sign-out and a new sign-in in one step.
+#[cfg(test)]
+pub fn keep_over(stored: &Stored, key: &AccountKey) -> Result<()> {
+    {
+        let _writes = writes();
+        *unsaved_sign_in() = None;
+        secure_storage::clear_account_session()?;
+    }
+    keep(stored, key)
+}
+
+/// Whether the store keeps a sign-in that reads.
+fn kept_one_that_reads() -> Result<bool> {
+    Ok(secure_storage::load_account_session()?
+        .is_some_and(|json| serde_json::from_str::<Stored>(&json).is_ok()))
 }
 
 /// The sign-in as kept, None while signed out.
@@ -891,7 +916,7 @@ mod tests {
             refresh_expires_at: Utc::now() + TimeDelta::days(30),
         };
         let key = AccountKey::new().unwrap();
-        keep(&stored, &key).unwrap();
+        keep_over(&stored, &key).unwrap();
         (stored, key)
     }
 
@@ -932,13 +957,10 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
-        // The same account keeps its key.
-        keep(&other, &AccountKey::new().unwrap()).unwrap();
-        assert!(
-            secure_storage::load_account_key("account-2")
-                .unwrap()
-                .is_some()
-        );
+        // One that reads stays, as a claim or another sign-in may have kept
+        // it meanwhile.
+        keep(&stored, &AccountKey::new().unwrap()).unwrap_err();
+        assert_eq!(kept().unwrap(), Some(other));
     }
 
     #[test]
@@ -986,7 +1008,7 @@ mod tests {
             refresh_expires_at: Utc::now() - TimeDelta::days(1),
             ..stored
         };
-        keep(&ahead, &key).unwrap();
+        keep_over(&ahead, &key).unwrap();
         assert_eq!(Online::open().unwrap().tokens().access_token, "new-access");
         assert_eq!(kept().unwrap().unwrap().refresh_token, "new-refresh");
         served.join().unwrap();
@@ -1150,7 +1172,7 @@ mod tests {
             let key = AccountKey::new().unwrap();
             let signed_in_again = (other.clone(), key.clone());
             let (opened, _) = renewed_while(answers, move || {
-                keep(&signed_in_again.0, &signed_in_again.1).unwrap();
+                keep_over(&signed_in_again.0, &signed_in_again.1).unwrap();
             });
             assert_eq!(opened.err().map(|error| error.kind()), Some("signed_out"));
             assert_eq!(kept().unwrap(), Some(other));
@@ -1171,7 +1193,7 @@ mod tests {
             refresh_token: "renewed-refresh".into(),
             ..stored
         };
-        keep(&renewed, &key).unwrap();
+        keep_over(&renewed, &key).unwrap();
         let storage: Value = online
             .call(Method::GET, "/v2/storage", None::<&()>)
             .unwrap();
@@ -1482,7 +1504,9 @@ mod tests {
             account_id: "account-2".into(),
             ..stored
         };
-        // The store takes the other sign-in but not its key.
+        // The sign-in before no longer reads, and the store takes the other
+        // sign-in but not its key.
+        secure_storage::store_account_session("not a sign-in").unwrap();
         secure_storage::fail_after(1, 1, false);
         keep(&other, &AccountKey::new().unwrap()).unwrap_err();
         assert_eq!(kept().unwrap(), None);

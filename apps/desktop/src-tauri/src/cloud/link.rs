@@ -8,7 +8,7 @@
 //! compares before the PC lets the phone in.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -733,6 +733,12 @@ fn joining() -> MutexGuard<'static, Option<PhoneLink>> {
     JOINING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Held over the whole of a claim, so two never overlap: the server ends
+/// the session it handed out before at each claim, and a claim that came
+/// first could keep the session the later one ended. One that comes while
+/// another runs waits for the page's next poll.
+static CLAIMING: Mutex<()> = Mutex::new(());
+
 #[derive(Deserialize)]
 struct Claimed {
     session: SessionReply,
@@ -866,17 +872,41 @@ fn start_join(code: LinkCode, text: &str, me: &OwnLedger, name: &str) -> Result<
 /// then keeps it and records with `trust` the keys of the PC that let it in,
 /// or ends a sign-in it refuses on the server and forgets the code.
 pub fn claim(me: &OwnLedger, known: Known<'_>, trust: Trust<'_>) -> Result<ClaimStatus> {
-    let mut guard = joining();
-    let Some(PhoneLink::Joined(joining)) = guard.as_ref() else {
-        return Err(no_code());
+    let _claiming = match CLAIMING.try_lock() {
+        Ok(claiming) => claiming,
+        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => return Ok(ClaimStatus::Waiting),
     };
-    let server = Server::with_pin(&joining.code.server, Some(joining.code.pin()))?;
-    let body = json!({ "token": joining.body["token"], "claim": hex::encode(&joining.claim) });
-    let response = match server.exchange(
+    // A claim before may have kept its sign-in while the player scanned a
+    // new code, which then takes none over it.
+    refuse_while_signed_in()?;
+    // The code stays where the player's Cancel and a new code find it while
+    // the server is asked.
+    let (server, sent) = {
+        let guard = joining();
+        let Some(PhoneLink::Joined(joining)) = guard.as_ref() else {
+            return Err(no_code());
+        };
+        let server = Server::with_pin(&joining.code.server, Some(joining.code.pin()))?;
+        let body = json!({ "token": joining.body["token"], "claim": hex::encode(&joining.claim) });
+        (server, Sent(body))
+    };
+    let answer = server.exchange(
         server
             .request(Method::POST, "/v2/links/claim", None)
-            .json(&body),
-    )? {
+            .json(&sent.0),
+    )?;
+    let mut guard = joining();
+    let still = matches!(
+        guard.as_ref(),
+        Some(PhoneLink::Joined(joining)) if joining.body["token"] == sent.0["token"]
+    );
+    if !still {
+        drop(guard);
+        end_unwanted(&server, answer);
+        return Ok(ClaimStatus::Ended);
+    }
+    let response = match answer {
         Err(refusal) if refusal.status == StatusCode::NOT_FOUND => {
             *guard = None;
             return Ok(ClaimStatus::Ended);
@@ -888,9 +918,15 @@ pub fn claim(me: &OwnLedger, known: Known<'_>, trust: Trust<'_>) -> Result<Claim
         Ok(response) => response,
     };
     let claimed: Claimed = read_json(response)?;
+    // The link is spent either way. Claims never overlap, so it goes now,
+    // and a new code or Cancel waits for none of the steps that follow.
+    let Some(PhoneLink::Joined(joining)) = guard.take() else {
+        return Ok(ClaimStatus::Ended);
+    };
+    drop(guard);
     let tokens = &claimed.session.tokens;
     let handed_out = (tokens.refresh_token.clone(), tokens.refresh_expires_at);
-    let joined = take_grant(joining, &claimed, me, known)
+    let joined = take_grant(&joining, &claimed, me, known)
         .and_then(|taken| taken)
         .and_then(|(key, grant, stands)| {
             // Only a certificate this device's own checks refuse as no
@@ -909,13 +945,44 @@ pub fn claim(me: &OwnLedger, known: Known<'_>, trust: Trust<'_>) -> Result<Claim
             }
             keep_session(&server, claimed.session, &key)
         });
-    // The link is spent either way.
-    *guard = None;
     if let Err(error) = joined {
         session::end_through(&server, &handed_out.0, handed_out.1);
         return Err(error);
     }
     Ok(ClaimStatus::Joined)
+}
+
+/// A copy of what a claim sends, wiped as it drops like `Joining`.
+struct Sent(Value);
+
+impl Drop for Sent {
+    fn drop(&mut self) {
+        for value in self
+            .0
+            .as_object_mut()
+            .into_iter()
+            .flat_map(|map| map.values_mut())
+        {
+            if let Value::String(text) = value {
+                text.zeroize();
+            }
+        }
+    }
+}
+
+/// Ends the sign-in the `answer` to a claim handed out for a code the
+/// player let go of meanwhile.
+fn end_unwanted(
+    server: &Server,
+    answer: std::result::Result<reqwest::blocking::Response, Refusal>,
+) {
+    if let Ok(response) = answer
+        && response.status() == StatusCode::OK
+        && let Ok(claimed) = read_json::<Claimed>(response)
+    {
+        let tokens = &claimed.session.tokens;
+        session::end_through(server, &tokens.refresh_token, tokens.refresh_expires_at);
+    }
 }
 
 /// The account key and the grant of a claim with how the PC's claim to its
@@ -987,10 +1054,13 @@ fn refused_link(refusal: Refusal) -> VaultimeError {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use chrono::TimeDelta;
 
     use super::super::certificate;
-    use super::super::fake::{TestCertificate, serve, serve_tls_for};
+    use super::super::fake::{TestCertificate, serve, serve_tls_for, serve_tls_with};
     use super::*;
     use crate::error::PinnedBy;
 
@@ -1438,12 +1508,6 @@ mod tests {
 
     /// The answer to a claim: the session the server hands out and the
     /// grant sealed with `agreement`.
-    fn claim_answer(agreement: &Agreement, grant: &Grant, session: &Value) -> String {
-        json!({ "session": session, "grant": agreement.seal_grant(grant).unwrap() }).to_string()
-    }
-
-    /// How the claim of a phone that joined the account of a PC goes, when
-    /// `answer` makes the server's answer of the grant the PC sealed and the
     /// The session a server hands out for the claim of `phone-1` to the
     /// account of `key`.
     fn handed_out(key: &AccountKey) -> Value {
@@ -1457,6 +1521,12 @@ mod tests {
         })
     }
 
+    fn claim_answer(agreement: &Agreement, grant: &Grant, session: &Value) -> String {
+        json!({ "session": session, "grant": agreement.seal_grant(grant).unwrap() }).to_string()
+    }
+
+    /// How the claim of a phone that joined the account of a PC goes, when
+    /// `answer` makes the server's answer of the grant the PC sealed and the
     /// session the server hands out, at a server that shows `certificate`.
     /// A phone that `refuses` the grant, or whose ledger does not take its
     /// keys as with `trust_fails`, ends that session on the server and
@@ -1548,6 +1618,153 @@ mod tests {
             secure_storage::load_server_certificate(&address).unwrap(),
             Some(pin)
         );
+    }
+
+    #[test]
+    fn claim_frees_code_meanwhile() {
+        let _turn = turn();
+        let certificate = TestCertificate::own();
+        let pin = certificate.fingerprint.clone();
+        let (phone, key) = (device("phone-1", "b"), AccountKey::new().unwrap());
+        let free = Arc::new(AtomicBool::new(true));
+        let waited = Arc::new(AtomicBool::new(false));
+        let (seen, waiting) = (Arc::clone(&free), Arc::clone(&waited));
+        let (_, served) = serve_tls_with(
+            certificate,
+            |address| {
+                let link = opened_link(address, &key, &pin);
+                let (started, _) = joined_by(&link, &phone);
+                *joining() = Some(PhoneLink::Joined(Box::new(started)));
+                let session = json!({ "session": handed_out(&key), "grant": "never opened" });
+                vec![
+                    ("202 Accepted", "{}".into()),
+                    ("200 OK", session.to_string()),
+                    ("200 OK", r#"{"success":true}"#.into()),
+                ]
+            },
+            move |turn| {
+                // Tried only, as a claim that held the code would wait for
+                // this answer.
+                let Ok(mut code) = JOINING.try_lock() else {
+                    seen.store(false, Ordering::SeqCst);
+                    return;
+                };
+                if turn == 1 {
+                    // A poll meanwhile finds no code, unless it waits for
+                    // the next one, as a claim runs.
+                    let link = code.take();
+                    drop(code);
+                    let mut trust =
+                        |_: &str, _: &HashSet<String>| -> Result<()> { panic!("trusted") };
+                    let polled = claim(&device("phone-1", "b"), &nobody, &mut trust);
+                    waiting.store(matches!(polled, Ok(ClaimStatus::Waiting)), Ordering::SeqCst);
+                    *joining() = link;
+                } else {
+                    // The player lets go of the code while the second asks.
+                    *code = None;
+                }
+            },
+        );
+        let mut trust = |_: &str, _: &HashSet<String>| -> Result<()> { panic!("trusted") };
+        assert_eq!(
+            claim(&phone, &nobody, &mut trust).unwrap(),
+            ClaimStatus::Waiting
+        );
+        assert!(waited.load(Ordering::SeqCst), "claims overlapped");
+        assert_eq!(
+            claim(&phone, &nobody, &mut trust).unwrap(),
+            ClaimStatus::Ended
+        );
+        assert!(
+            free.load(Ordering::SeqCst),
+            "the code stayed locked while asking"
+        );
+        assert!(joining().is_none());
+        // The session handed out for the code let go of ends.
+        let requests = served.join().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[2].head.starts_with("POST /v2/auth/logout "));
+        assert_eq!(requests[2].json()["refresh_token"], "refresh");
+        assert_eq!(session::kept().unwrap(), None);
+    }
+
+    #[test]
+    fn scan_waits_for_no_logout() {
+        let _turn = turn();
+        let certificate = TestCertificate::own();
+        let pin = certificate.fingerprint.clone();
+        let (phone, key) = (device("phone-1", "b"), AccountKey::new().unwrap());
+        let other = opened_link(
+            "https://vaultime.example.com:8443",
+            &AccountKey::new().unwrap(),
+            &any_pin(),
+        );
+        let scanned = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&scanned);
+        let (_, served) = serve_tls_with(
+            certificate,
+            |address| {
+                let link = opened_link(address, &key, &pin);
+                let (started, _) = joined_by(&link, &phone);
+                *joining() = Some(PhoneLink::Joined(Box::new(started)));
+                // A grant that never opens, so the phone ends the session.
+                let session = json!({ "session": handed_out(&key), "grant": "never opened" });
+                vec![
+                    ("200 OK", session.to_string()),
+                    ("200 OK", r#"{"success":true}"#.into()),
+                ]
+            },
+            move |turn| {
+                // The player scans another code while the logout hangs.
+                // Tried only, as a claim that held the code would wait for
+                // this answer.
+                if turn == 2 && JOINING.try_lock().is_ok() {
+                    seen.store(read(&other.text).is_ok(), Ordering::SeqCst);
+                }
+            },
+        );
+        let mut trust = |_: &str, _: &HashSet<String>| -> Result<()> { panic!("trusted") };
+        claim(&phone, &nobody, &mut trust).unwrap_err();
+        assert!(scanned.load(Ordering::SeqCst), "the scan waited");
+        // The claim leaves the new code alone.
+        assert!(matches!(*joining(), Some(PhoneLink::Read { .. })));
+        *joining() = None;
+        let requests = served.join().unwrap();
+        assert!(requests[1].head.starts_with("POST /v2/auth/logout "));
+    }
+
+    #[test]
+    fn signed_in_claims_nothing() {
+        let _turn = turn();
+        let certificate = TestCertificate::own();
+        let pin = certificate.fingerprint.clone();
+        let (phone, key) = (device("phone-1", "b"), AccountKey::new().unwrap());
+        let (address, served) = serve_tls_for(certificate, |address| {
+            let link = opened_link(address, &key, &pin);
+            let (started, _) = joined_by(&link, &phone);
+            *joining() = Some(PhoneLink::Joined(Box::new(started)));
+            Vec::new()
+        });
+        // A claim of a code scanned before kept its sign-in meanwhile.
+        let stored = session::Stored {
+            server: address,
+            account_id: "account-1".into(),
+            username: "anna".into(),
+            device_id: "device-9".into(),
+            access_token: "access".into(),
+            refresh_token: "refresh".into(),
+            expires_at: Utc::now() + TimeDelta::minutes(15),
+            refresh_expires_at: Utc::now() + TimeDelta::days(30),
+        };
+        session::keep(&stored, &key).unwrap();
+        let mut trust = |_: &str, _: &HashSet<String>| -> Result<()> { panic!("trusted") };
+        let refused = claim(&phone, &nobody, &mut trust).unwrap_err();
+        assert!(
+            refused.to_string().contains("signed in already"),
+            "{refused}"
+        );
+        *joining() = None;
+        assert!(served.join().unwrap().is_empty());
     }
 
     #[test]

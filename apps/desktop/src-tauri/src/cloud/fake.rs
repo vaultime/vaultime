@@ -208,6 +208,16 @@ pub fn serve_tls_for(
     certificate: TestCertificate,
     answers: impl FnOnce(&str) -> Vec<(&'static str, String)>,
 ) -> (String, thread::JoinHandle<Vec<Request>>) {
+    serve_tls_with(certificate, answers, |_| {})
+}
+
+/// Like `serve_tls_for`, running `meanwhile` with the number of each
+/// request once it came and before its answer goes, as `serve_with` does.
+pub fn serve_tls_with(
+    certificate: TestCertificate,
+    answers: impl FnOnce(&str) -> Vec<(&'static str, String)>,
+    mut meanwhile: impl FnMut(usize) + Send + 'static,
+) -> (String, thread::JoinHandle<Vec<Request>>) {
     let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
     ))
@@ -235,6 +245,7 @@ pub fn serve_tls_for(
             let Some(request) = try_read_request(&mut tls) else {
                 continue;
             };
+            meanwhile(requests.len() + 1);
             write!(
                 tls,
                 "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -315,6 +326,6 @@ pub fn signed_in(
         expires_at: Utc::now() + TimeDelta::minutes(15),
         refresh_expires_at: Utc::now() + TimeDelta::days(30),
     };
-    super::session::keep(&stored, key).unwrap();
+    super::session::keep_over(&stored, key).unwrap();
     super::session::Online::open().unwrap()
 }

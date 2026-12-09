@@ -415,7 +415,10 @@ mod tests {
         }
     }
 
+    /// This device signs in to `address` anew, as after a sign-out, since
+    /// a sign-in never takes the place of one kept.
     fn signed_in(address: &str, key: &AccountKey) {
+        session::forget().unwrap();
         session::keep(&sign_in_to(address, "account-1"), key).unwrap();
     }
 

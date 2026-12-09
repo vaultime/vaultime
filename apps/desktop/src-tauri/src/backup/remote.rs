@@ -2569,7 +2569,7 @@ mod tests {
             expires_at: Utc::now() + TimeDelta::minutes(15),
             refresh_expires_at: Utc::now() + TimeDelta::days(30),
         };
-        session::keep(&stored, &AccountKey::new().unwrap()).unwrap();
+        session::keep_over(&stored, &AccountKey::new().unwrap()).unwrap();
         Online::open().unwrap()
     }
 
@@ -3276,7 +3276,7 @@ mod tests {
         }
 
         // The same sign-in with a key of another account opens nothing.
-        session::keep(&online.tokens(), &AccountKey::new().unwrap()).unwrap();
+        session::keep_over(&online.tokens(), &AccountKey::new().unwrap()).unwrap();
         let wrong_key = restore_remote_backup(
             &other_db,
             &other_assets,
