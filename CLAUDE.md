@@ -132,12 +132,13 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   metadata to recalculate. Time counts on the day it happened. Time a
   launcher set aside for another game stays in the record but counts nowhere.
   Time added by hand is set aside where another device recorded active
-  play of the same shown game (`slices::recorded_elsewhere`), and is placed
-  after the recorded sessions it may step aside for. Two games at once
-  both count. Every count of sessions, in the journal, the stats and the
-  library, takes those that add time to the totals and open ones all of
-  whose time is their own (`games::counts_as_play`, `countsAsPlay`), and
-  lengths and the longest session go by the time counted.
+  play of the same shown game, or any device's read of a phone's usage
+  history read it, its own included (`slices::recorded_elsewhere`), and is
+  placed after the recorded sessions it may step aside for. Two games at
+  once both count. Every count of sessions, in the journal, the stats and
+  the library, takes those that add time to the totals and open ones all
+  of whose time is their own (`games::counts_as_play`, `countsAsPlay`),
+  and lengths and the longest session go by the time counted.
 - A game's share of the time played comes from its part of it, the split
   (`totals::split_by_game`): in each quarter hour the active time counted
   once goes to the games by their own active time and the idle time by

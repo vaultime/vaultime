@@ -28,6 +28,7 @@ use crate::db::repo::sessions::stored_session;
 use crate::error::Result;
 use crate::integrity;
 use crate::tracking::live::LiveCounters;
+use crate::tracking::usage::USAGE_SOURCE;
 use crate::tracking::usage::copies::{self, Cuts};
 
 /// A session's time in one quarter hour.
@@ -801,7 +802,8 @@ fn added_by_hand(conn: &Connection, session_id: &str) -> Result<bool> {
 }
 
 /// The stretches of `session`, added by hand, in which another device than
-/// the one it was added on recorded active play of the game it shows as:
+/// the one it was added on recorded active play of the game it shows as,
+/// or a phone's usage read on any device read it, this one's own included:
 /// where the active time of its sessions of that game and the games linked
 /// with it fell, those of games that step aside and those added by hand
 /// left out. Two games at once can both be real play. That play was seen, so time added by hand counts only
@@ -834,7 +836,10 @@ fn recorded_elsewhere(
         "SELECT sessions.id, sessions.device_id, sessions.started_at_wall,
                 sessions.ended_at_wall
              FROM sessions JOIN games ON games.id = sessions.game_id
-             WHERE sessions.device_id != ?1 AND NOT ({STEPS_ASIDE})
+             WHERE (sessions.device_id != ?1 OR EXISTS (SELECT 1 FROM session_events read
+                       WHERE read.session_id = sessions.id AND read.sequence = 1
+                         AND json_extract(read.payload_json, '$.source') = '{USAGE_SOURCE}'))
+               AND NOT ({STEPS_ASIDE})
                AND (sessions.ended_at_wall IS NULL OR sessions.runtime_ms > 0)
                AND sessions.started_at_wall < ?3
                AND (sessions.ended_at_wall IS NULL OR sessions.ended_at_wall > ?2)
@@ -1032,8 +1037,9 @@ impl OpenEnds {
 
 /// Closed sessions whose time set aside depends on play on `device` between
 /// `from` and `to`: those of games that step aside on that PC, as only
-/// those on the same PC step aside, and those added by hand on another
-/// device, see `recorded_elsewhere`.
+/// those on the same PC step aside, and those added by hand on any device,
+/// as they step aside for play read on their own too, see
+/// `recorded_elsewhere`.
 fn aside_sessions_around(
     conn: &Connection,
     from: &str,
@@ -1056,10 +1062,10 @@ fn aside_sessions_around(
         "SELECT sessions.id FROM session_events first
              JOIN sessions ON sessions.id = first.session_id
              WHERE first.event_type = 'added_manually'
-               AND sessions.device_id != ?3 AND sessions.ended_at_wall IS NOT NULL
+               AND sessions.ended_at_wall IS NOT NULL
                AND sessions.started_at_wall < ?2 AND sessions.ended_at_wall > ?1",
     )?;
-    for row in by_hand.query_map([from, to, device], |row| row.get::<_, String>(0))? {
+    for row in by_hand.query_map([from, to], |row| row.get::<_, String>(0))? {
         let id = row?;
         if !ids.contains(&id) {
             ids.push(id);
@@ -2113,7 +2119,6 @@ mod tests {
     fn held_read_spans_beside() {
         use crate::integrity::ledger;
         use crate::playtime::testing::{database, game};
-        use crate::tracking::usage::USAGE_SOURCE;
 
         let db = database();
         ledger::act_as(Some(&ledger::test_pc("device")));

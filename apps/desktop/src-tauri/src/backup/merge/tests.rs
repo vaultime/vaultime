@@ -1137,6 +1137,37 @@ fn corrected_copy_ranks_first() {
 }
 
 #[test]
+fn hand_play_steps_aside_for_own_read() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    // Noted by hand from 18:10 to 18:20, then read from the usage history
+    // from 18:00 to 18:30 on the same phone.
+    let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+    let phone = Pc::phone("phone");
+    let game = phone.pick(SET_BACK_GAME);
+    phone.act();
+    let by_hand = corrections::add_manual_session(
+        &phone.db,
+        &game,
+        &phone.context.device_id,
+        &crate::integrity::format_timestamp(
+            chrono::DateTime::from_timestamp_millis(at(10)).unwrap(),
+        ),
+        10 * MINUTE,
+        "Couch",
+        None,
+    )
+    .unwrap()
+    .id;
+    let evening = [resumed(at(0), SET_BACK_GAME), paused(at(30), SET_BACK_GAME)];
+    assert_eq!(phone.read_usage(&evening, at(45)).sessions, 1);
+    assert_eq!(slice_time(&phone)[&by_hand], 0);
+    assert_eq!(played_that_day(&phone, HELD_EVENING), 30 * MINUTE);
+    // And so it stays when every slice is built again.
+    crate::playtime::slices::rebuild_all(&phone.db).unwrap();
+    assert_eq!(slice_time(&phone)[&by_hand], 0);
+}
+
+#[test]
 fn hand_play_beside_open_copy_tail() {
     use crate::tracking::usage::testing::{paused, resumed};
     let (old, new) = two_installs();
