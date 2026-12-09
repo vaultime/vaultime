@@ -761,6 +761,9 @@ pub const SYNC_PACK_REPACK_SHARE: u64 = 4;
 /// Folder in Vaultime's data folder where the database a sealed sync folder
 /// backup takes is deflated, so nothing plain of it reaches the folder.
 pub const SYNC_OUTGOING_DIR: &str = ".sync-outgoing";
+/// Folder in the sync folder with the files a code to let a PC in runs its
+/// handshake through.
+pub const SYNC_JOIN_DIR: &str = "join";
 /// Setting with the check of the sync folder's key whose recovery key
 /// showed and that the player has not yet said they keep, so the section
 /// offers a new key after a crash or a quit before the tick.
@@ -778,6 +781,12 @@ pub const SYNC_FOLDER_WAIT_SECS: u64 = 30;
 /// in, waits for an answer, as one on a share that dropped, before it counts
 /// as away.
 pub const SYNC_FOLDER_PROBE_SECS: u64 = 10;
+/// How long a code that lets a PC into the sync folder works, twice
+/// pairing's, as a sync service may take a minute each way.
+pub const SYNC_JOIN_CODE: Duration = Duration::from_mins(10);
+/// Age at which a file of a code in the sync folder goes at any PC's next
+/// look, as one a PC that went away left.
+pub const SYNC_JOIN_STALE: Duration = Duration::from_hours(24);
 /// File in a PC's part of the sync folder that names the PC.
 pub const SYNC_PC_FILE: &str = "pc.json";
 /// File next to the database with the backups this copy of Vaultime put

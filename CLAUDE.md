@@ -538,6 +538,13 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   a new key for one whose recovery key nobody kept. Where the window cannot
   be kept out of screenshots, the key stays hidden until the player picks
   Show anyway.
+- A PC joins through the folder by a code from one that holds the key
+  (`join.rs`): Noise NNpsk0 through files, a key that only counts when a key
+  file in the folder names it, and kept before the requests go. Its `.taken`
+  word, sealed with the handshake, tells the other PC it kept the key, and
+  only that word ends the code there as done. Each side keeps the folder its
+  files went in, which ending the code cleans. Letting in a code past its
+  request leaves it as it is.
 
 ## UX
 

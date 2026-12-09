@@ -13,13 +13,7 @@
 //! merges through the player and its newer ones by themselves, as long as
 //! they need no choice of the player.
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "opening a folder and changing its key use the rest"
-    )
-)]
+mod join;
 mod key;
 mod picking;
 #[cfg_attr(
@@ -39,6 +33,10 @@ use std::time::{Duration, Instant};
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
 
+pub use join::{
+    JoinOffer, JoinStep, cancel_code, cancel_offer, let_in, look_at_offer, look_for_answer, offer,
+    take_code,
+};
 pub use picking::{
     ChosenFolder, Encryption, FolderKeyState, RecoveryKeyState, choose, confirm_recovery_key,
     key_state, leave, let_go_of_pick, open_with_recovery, save_recovery_key, settle_left_pick,
@@ -352,6 +350,11 @@ pub(super) fn answers(folder: &Path) -> Result<()> {
             folder.display()
         ))),
     }
+}
+
+/// `answers` for the sync folder picked now, if one is.
+pub(super) fn picked_answers(db: &Database) -> Result<()> {
+    picked(db).map_or(Ok(()), |picked| answers(&picked))
 }
 
 fn staging() -> MutexGuard<'static, ()> {
@@ -694,6 +697,7 @@ fn copy_into(
         return Ok(());
     }
     let root = root_in(picked);
+    join::sweep(&root);
     // The player's pick may have the credential store ask, work in the
     // background never.
     let reading = if take {

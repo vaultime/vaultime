@@ -1700,6 +1700,10 @@ pub(super) mod tests {
                 leave(db),
                 let_go_of_pick(db),
                 open_with_recovery(db, "typed", || Ok(())),
+                super::super::take_code(db, "typed").map(|_| ()),
+                super::super::look_for_answer(db, || Ok(())).map(|_| ()),
+                super::super::offer(db).map(|_| ()),
+                super::super::let_in(db).map(|_| ()),
             ];
             for result in refused {
                 let error = result.unwrap_err().to_string();
@@ -1724,6 +1728,10 @@ pub(super) mod tests {
         let ended = [
             choose(db, &picked, || Ok(())).map(|_| ()),
             open_with_recovery(db, "typed", || Ok(())),
+            super::super::take_code(db, "typed").map(|_| ()),
+            super::super::look_for_answer(db, || Ok(())).map(|_| ()),
+            super::super::offer(db).map(|_| ()),
+            super::super::let_in(db).map(|_| ()),
         ];
         for result in ended {
             let error = result.unwrap_err().to_string();

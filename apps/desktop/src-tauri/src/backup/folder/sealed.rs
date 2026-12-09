@@ -883,7 +883,7 @@ impl<W: Write> Write for Capped<W> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::time::Duration;
 
     use super::super::key::{self, Access, Reading};

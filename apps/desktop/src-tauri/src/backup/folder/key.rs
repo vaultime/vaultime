@@ -57,6 +57,25 @@ pub(crate) struct FolderKey {
 }
 
 impl FolderKey {
+    /// The key of generation `generation` of `folder`, as another PC handed
+    /// it on.
+    pub(super) fn from_parts(
+        folder: &str,
+        generation: u32,
+        key: Zeroizing<[u8; BACKUP_KEY_BYTES]>,
+    ) -> Self {
+        Self {
+            folder: folder.to_owned(),
+            generation,
+            key,
+        }
+    }
+
+    /// The key itself, only for handing it on to another PC.
+    pub(super) fn secret(&self) -> &[u8; BACKUP_KEY_BYTES] {
+        &self.key
+    }
+
     /// The first key of a new folder, with a new folder id.
     pub(super) fn first() -> Result<Self> {
         Ok(Self {
