@@ -15,6 +15,7 @@ export const mergePreview: MergePreview = {
   device_id: "laptop",
   device_name: "Laptop",
   new_sessions: 14,
+  copies_here: 0,
   grown_sessions: 1,
   already_here: 37,
   newer_here: 0,

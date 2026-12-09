@@ -12,6 +12,7 @@ const preview: MergePreview = {
   device_id: "laptop-id",
   device_name: "Laptop",
   new_sessions: 312,
+  copies_here: 0,
   grown_sessions: 0,
   already_here: 0,
   newer_here: 0,
@@ -34,6 +35,12 @@ describe("merge text", () => {
       "312 sessions that are not here yet and 1 session that went on there",
     );
     expect(mergeHeadline({ ...preview, new_sessions: 0 })).toMatch(/^Nothing new to merge from Laptop's backup/);
+    expect(mergeHeadline({ ...preview, new_sessions: 0, copies_here: 2 })).toMatch(
+      /come 2 copies of play here, which count once with it\.$/,
+    );
+    expect(mergeHeadline({ ...preview, copies_here: 1 })).toContain(
+      "312 sessions that are not here yet and 1 copy of play here, which counts once with it",
+    );
   });
 
   it("notes trust after an empty first merge", () => {
@@ -60,6 +67,7 @@ describe("merge text", () => {
       /come 312 sessions that are not here yet\. 1 session here passes its check now\.$/,
     );
     expect(mergeChangesSomething({ ...preview, new_sessions: 0 })).toBe(false);
+    expect(mergeChangesSomething({ ...preview, new_sessions: 0, copies_here: 1 })).toBe(true);
     expect(mergeChangesSomething({ ...preview, new_sessions: 0, vouched_now: 1 })).toBe(true);
   });
 

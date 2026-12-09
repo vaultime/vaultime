@@ -11,6 +11,11 @@ export type MergePreview = { backup_path: string, backup_created_at: string, dev
  */
 new_sessions: number, 
 /**
+ * Copies of a phone's play here that come in, which count once with
+ * the copies here, see `usage::copies::Rank`.
+ */
+copies_here: number, 
+/**
  * Sessions here that went on there.
  */
 grown_sessions: number, already_here: number, 

@@ -258,13 +258,14 @@ fn two_installs_play_merges_once() {
         desktop.merge(&first.back_up(), &[]);
         let backup = second.back_up();
         let preview = desktop.preview(&backup).unwrap();
-        assert_eq!((preview.new_sessions, preview.already_here), (new_after, 1));
+        assert_eq!((preview.new_sessions, preview.copies_here), (new_after, 1));
         desktop.merge(&backup, &[]);
+        assert_eq!(played_that_day(&desktop, EVENING), 50 * MINUTE);
         desktop.act();
         assert_eq!(
             sessions::list_all_sessions(&desktop.db).unwrap().len(),
-            2,
-            "the evening once and the later stretch"
+            3,
+            "the evening twice, counted once, and the later stretch"
         );
         let phone_of = |device: &str| -> Option<String> {
             desktop
@@ -316,26 +317,20 @@ fn earlier_open_copy_counts_once() {
     let desktop = Pc::new("desktop");
     desktop.merge(&old.back_up(), &[]);
     let preview = desktop.preview(&new.back_up()).unwrap();
-    assert_eq!((preview.new_sessions, preview.already_here), (1, 0));
+    assert_eq!((preview.new_sessions, preview.copies_here), (0, 1));
     desktop.merge(&new.back_up(), &[]);
     assert_eq!(played_that_day(&desktop, EVENING), 50 * MINUTE);
 
-    // The new install takes in nothing of the open copy either.
-    let preview = new.preview(&old.back_up()).unwrap();
-    assert_eq!((preview.new_sessions, preview.already_here), (0, 1));
-    new.merge(&old.back_up(), &[]);
-    new.act();
-    let [kept] = sessions::list_all_sessions(&new.db)
-        .unwrap()
-        .try_into()
-        .unwrap();
-    assert_eq!(kept.runtime_ms, 50 * MINUTE);
-
-    // A PC that got the later copy first keeps it whole.
+    // The new install takes in the open copy, which counts nothing there
+    // either, and so does a PC that got the later copy first.
     let laptop = Pc::new("laptop");
     laptop.merge(&new.back_up(), &[]);
-    let preview = laptop.preview(&old.back_up()).unwrap();
-    assert_eq!((preview.new_sessions, preview.already_here), (0, 1));
+    for pc in [&new, &laptop] {
+        let preview = pc.preview(&old.back_up()).unwrap();
+        assert_eq!((preview.new_sessions, preview.copies_here), (0, 1));
+        pc.merge(&old.back_up(), &[]);
+        assert_eq!(played_that_day(pc, EVENING), 50 * MINUTE);
+    }
 }
 
 /// The time played on the UTC day of `at_ms`, every game together.
@@ -590,20 +585,19 @@ fn two_installs_set_back_once() {
     let (noted, unnoted) = two_installs();
     assert_eq!(read_set_back(&noted, 60 * MINUTE, 65).sessions, 2);
     assert_eq!(read_set_back_unnoted(&unnoted, 60 * MINUTE, 65).sessions, 1);
-    for (first, second, kept) in [(&noted, &unnoted, 2), (&unnoted, &noted, 1)] {
+    let mut counted = Vec::new();
+    for (first, second, copies) in [(&noted, &unnoted, 1), (&unnoted, &noted, 2)] {
         let desktop = Pc::new("desktop");
         desktop.merge(&first.back_up(), &[]);
         let preview = desktop.preview(&second.back_up()).unwrap();
-        assert_eq!(preview.new_sessions, 0);
+        assert_eq!((preview.new_sessions, preview.copies_here), (0, copies));
         desktop.merge(&second.back_up(), &[]);
         assert_eq!(played_that_day(&desktop, HELD_EVENING), 50 * MINUTE);
-        desktop.act();
-        assert_eq!(
-            sessions::list_all_sessions(&desktop.db).unwrap().len(),
-            kept
-        );
+        counted.push(slice_time(&desktop));
     }
-    // Each install takes in nothing of the other's play.
+    // Both orders count the same copy.
+    assert_eq!(counted[0], counted[1]);
+    // Each install takes in the other's play and counts it once.
     for (phone, other) in [(&noted, &unnoted), (&unnoted, &noted)] {
         phone.merge(&other.back_up(), &[]);
         assert_eq!(played_that_day(phone, HELD_EVENING), 50 * MINUTE);
@@ -611,9 +605,9 @@ fn two_installs_set_back_once() {
 }
 
 #[test]
-fn failing_copy_lets_sound_in() {
+fn failing_copy_ranks_below_sound() {
     // The backup of one install was changed outside Vaultime, so its copies
-    // of the evening fail their check here and keep no sound copy out.
+    // of the evening fail their check here and rank below the sound one.
     let (old, new) = two_installs();
     assert_eq!(read_set_back(&old, 60 * MINUTE, 65).sessions, 2);
     assert_eq!(read_set_back_unnoted(&new, 60 * MINUTE, 65).sessions, 1);
@@ -634,7 +628,14 @@ fn failing_copy_lets_sound_in() {
     assert_eq!(desktop.preview(&changed).unwrap().failing, 2);
     desktop.merge(&changed, &[]);
     let preview = desktop.preview(&new.back_up()).unwrap();
-    assert_eq!((preview.new_sessions, preview.already_here), (1, 0));
+    assert_eq!((preview.new_sessions, preview.copies_here), (0, 1));
+    desktop.merge(&new.back_up(), &[]);
+    new.act();
+    let [sound] = sessions::list_all_sessions(&new.db)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(slice_time(&desktop)[&sound.id], sound.runtime_ms);
 }
 
 #[test]
@@ -651,11 +652,11 @@ fn open_copy_yields_to_longer_ended() {
         paused(at(35 * 60 + 30), SET_BACK_GAME),
     ];
     assert_eq!(ended.read_usage(&evening, at(60 * 60)).sessions, 1);
-    for (first, second, new_after) in [(&held, &ended, 1), (&ended, &held, 0)] {
+    for (first, second) in [(&held, &ended), (&ended, &held)] {
         let desktop = Pc::new("desktop");
         desktop.merge(&first.back_up(), &[]);
         let preview = desktop.preview(&second.back_up()).unwrap();
-        assert_eq!(preview.new_sessions, new_after);
+        assert_eq!((preview.new_sessions, preview.copies_here), (0, 1));
         desktop.merge(&second.back_up(), &[]);
         assert_eq!(
             played_that_day(&desktop, HELD_EVENING),
@@ -722,6 +723,35 @@ fn later_copy_cuts_copy_here() {
     // Built again whole, each app at a time, the same.
     crate::playtime::slices::rebuild_all(&desktop.db).unwrap();
     assert_eq!(kept(&desktop), (0, 50 * MINUTE));
+}
+
+#[test]
+fn other_phone_play_no_copy() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    // Two phones played the app at the same time.
+    let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+    let evening = [resumed(at(0), SET_BACK_GAME), paused(at(30), SET_BACK_GAME)];
+    let phones = [
+        ("pixel", "0123456789abcdef0123456789abcdef"),
+        ("tablet", "fedcba9876543210fedcba9876543210"),
+    ]
+    .map(|(device, phone_id)| {
+        let phone = Pc::phone(device);
+        devices::note_phone_id(&phone.db, device, phone_id).unwrap();
+        phone.pick(SET_BACK_GAME);
+        assert_eq!(phone.read_usage(&evening, at(45)).sessions, 1);
+        phone
+    });
+    let desktop = Pc::new("desktop");
+    desktop.merge(&phones[0].back_up(), &[]);
+    let preview = desktop.preview(&phones[1].back_up()).unwrap();
+    assert_eq!((preview.new_sessions, preview.copies_here), (1, 0));
+    desktop.merge(&phones[1].back_up(), &[]);
+    assert!(
+        slice_time(&desktop)
+            .values()
+            .all(|&kept| kept == 30 * MINUTE)
+    );
 }
 
 #[test]
@@ -1001,11 +1031,11 @@ fn deleted_game_frees_its_copies() {
 }
 
 #[test]
-fn trimmed_copy_keeps_reread_out() {
+fn trimmed_copy_wins_every_order() {
     use crate::tracking::usage::testing::{paused, resumed};
     // Played from 18:00 to 18:50 and trimmed to 18:20 on the phone, which
     // then went back to its backup from before it read the evening and read
-    // it again.
+    // it again. The laptop took in the trimmed copy before.
     let phone = Pc::phone("phone");
     phone.pick(SET_BACK_GAME);
     let picked = phone.back_up();
@@ -1021,14 +1051,182 @@ fn trimmed_copy_keeps_reread_out() {
         chrono::DateTime::from_timestamp_millis(at(20)).unwrap(),
     );
     corrections::trim_session(&phone.db, &read.id, &cut, "Fell asleep").unwrap();
-    let desktop = Pc::new("desktop");
-    desktop.merge(&phone.back_up(), &[]);
+    let laptop = Pc::new("laptop");
+    laptop.merge(&phone.back_up(), &[]);
     restore_own(&phone, &picked);
     assert_eq!(phone.read_usage(&evening, at(75)).sessions, 1);
-    let preview = desktop.preview(&phone.back_up()).unwrap();
-    assert_eq!((preview.new_sessions, preview.already_here), (0, 1));
-    desktop.merge(&phone.back_up(), &[]);
-    assert_eq!(played_that_day(&desktop, HELD_EVENING), 20 * MINUTE);
+    let backups = [laptop.back_up(), phone.back_up()];
+    let (played, counted) = same_in_every_order(&backups);
+    assert_eq!(played, 20 * MINUTE);
+    assert_eq!(counted[&read.id], 20 * MINUTE);
+    let preview = laptop.preview(&backups[1]).unwrap();
+    assert_eq!((preview.new_sessions, preview.copies_here), (0, 1));
+    laptop.merge(&backups[1], &[]);
+    assert_eq!(played_that_day(&laptop, HELD_EVENING), 20 * MINUTE);
+}
+
+#[test]
+fn copies_count_alike_every_order() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    const PIXEL: &str = "0123456789abcdef0123456789abcdef";
+    // Four installs on one phone read one evening from 18:00: one ended at
+    // 18:35, one at 18:36 and three seconds later all along, as its clock
+    // was off, one held it open at 18:30, and one read it to 18:50 in a
+    // backup changed outside Vaultime, which fails its check.
+    let installs = ["pixel-a", "pixel-b", "pixel-c", "pixel-d"].map(|device| {
+        let phone = Pc::phone(device);
+        devices::note_phone_id(&phone.db, device, PIXEL).unwrap();
+        phone.pick(SET_BACK_GAME);
+        phone
+    });
+    let at = |seconds: i64| HELD_EVENING + seconds * 1_000;
+    let reads: [(&[i64], i64); 4] = [
+        (&[0, 35 * 60], 50 * 60),
+        (&[3, 36 * 60 + 3], 50 * 60),
+        (&[0], 30 * 60),
+        (&[0, 50 * 60], 70 * 60),
+    ];
+    let mut ids = Vec::new();
+    for (phone, (times, read_at)) in installs.iter().zip(reads) {
+        let mut events = vec![resumed(at(times[0]), SET_BACK_GAME)];
+        events.extend(times.get(1).map(|&end| paused(at(end), SET_BACK_GAME)));
+        assert_eq!(phone.read_usage(&events, at(read_at)).sessions, 1);
+        phone.act();
+        let [read] = sessions::list_all_sessions(&phone.db)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        ids.push(read.id);
+    }
+    let mut backups: Vec<_> = installs.iter().map(Pc::back_up).collect();
+    rewrite(&backups[3], |conn| lengthen(conn, &ids[3]));
+    let (played, counted) = same_in_every_order(&backups);
+    // The longest sound copy counts whole, those it covers nothing, also the
+    // open one, and the failing one only what lies past it, where its made
+    // up time shares the quarter hour with the sound one.
+    assert_eq!((counted[&ids[0]], counted[&ids[2]]), (0, 0));
+    assert!(counted[&ids[1]] > 34 * MINUTE && counted[&ids[3]] > 0);
+    assert_eq!(played, counted.values().sum::<i64>());
+    backups.clear();
+}
+
+/// The time of the evening and the time each session adds to it, by id.
+type Evening = (i64, BTreeMap<String, i64>);
+
+/// The time of the evening on `pc` and the time each of its sessions adds
+/// to it.
+fn evening_counted(pc: &Pc) -> Evening {
+    pc.act();
+    // What counts needs no check of the chains, which the choice does itself.
+    let (mut shown, _) =
+        sessions::list_sessions_checked(&pc.db, sessions::Checks::Remembered).unwrap();
+    let evening_after = HELD_EVENING + TimeDelta::days(1).num_milliseconds();
+    totals::as_shown(&pc.db, &LiveSessions::default(), &mut shown, evening_after).unwrap();
+    let counted = shown
+        .into_iter()
+        .map(|session| (session.id, session.counted_runtime_ms))
+        .collect();
+    (played_that_day(pc, HELD_EVENING), counted)
+}
+
+/// Merges `backups` into a new PC first to last and last to first, and
+/// checks both count the evening alike, which it returns as
+/// `evening_counted` does. On the first PC it then takes in what each
+/// backup brought once more in every order, through the rebuild a merge
+/// runs, and checks every order counts alike too, so neither the merge nor
+/// the choice of the copy that counts follows the order they came in.
+fn same_in_every_order(backups: &[std::path::PathBuf]) -> Evening {
+    fn orders(count: usize) -> Vec<Vec<usize>> {
+        if count == 0 {
+            return vec![Vec::new()];
+        }
+        let mut all = Vec::new();
+        for order in orders(count - 1) {
+            for at in 0..=order.len() {
+                let mut order = order.clone();
+                order.insert(at, count - 1);
+                all.push(order);
+            }
+        }
+        all
+    }
+    let ids = |pc: &Pc| -> Vec<String> {
+        pc.act();
+        let mut ids: Vec<String> = sessions::list_all_sessions(&pc.db)
+            .unwrap()
+            .into_iter()
+            .map(|session| session.id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    let forward: Vec<usize> = (0..backups.len()).collect();
+    let reverse: Vec<usize> = forward.iter().rev().copied().collect();
+    let mut first: Option<(Pc, Vec<Vec<String>>, Evening)> = None;
+    for order in [forward, reverse] {
+        let desktop = Pc::new("desktop");
+        let mut brought = vec![Vec::new(); backups.len()];
+        for &index in &order {
+            let before = ids(&desktop);
+            desktop.merge(&backups[index], &[]);
+            brought[index] = ids(&desktop)
+                .into_iter()
+                .filter(|id| !before.contains(id))
+                .collect();
+        }
+        let counted = evening_counted(&desktop);
+        match &first {
+            None => first = Some((desktop, brought, counted)),
+            Some((_, _, first)) => assert_eq!(&counted, first, "{order:?}"),
+        }
+    }
+    let (desktop, brought, counted) = first.unwrap();
+    desktop.act();
+    desktop
+        .db
+        .with_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TEMP TABLE held_sessions AS SELECT * FROM sessions;
+                 CREATE TEMP TABLE held_events AS SELECT * FROM session_events;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let list = |ids: &[String]| serde_json::to_string(ids).unwrap();
+    let all: Vec<String> = brought.concat();
+    for order in orders(backups.len()) {
+        desktop
+            .db
+            .with_conn(|conn| {
+                conn.execute(
+                    "DELETE FROM sessions WHERE id IN (SELECT value FROM json_each(?1))",
+                    [list(&all)],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        for &index in &order {
+            desktop
+                .db
+                .with_transaction(|conn| {
+                    conn.execute(
+                        "INSERT INTO sessions SELECT * FROM held_sessions
+                             WHERE id IN (SELECT value FROM json_each(?1))",
+                        [list(&brought[index])],
+                    )?;
+                    conn.execute(
+                        "INSERT INTO session_events SELECT * FROM held_events
+                             WHERE session_id IN (SELECT value FROM json_each(?1))",
+                        [list(&brought[index])],
+                    )?;
+                    let ids: Vec<&str> = brought[index].iter().map(String::as_str).collect();
+                    crate::playtime::slices::rebuild_merged_in(conn, &ids, &[], &[])
+                })
+                .unwrap();
+        }
+        assert_eq!(evening_counted(&desktop), counted, "{order:?}");
+    }
+    counted
 }
 
 #[test]
@@ -1082,9 +1280,15 @@ fn restore_reread_set_back_once() {
     restore_own(&phone, &picked);
     assert_eq!(read_set_back(&phone, 60 * MINUTE, 70).sessions, 2);
     let preview = desktop.preview(&phone.back_up()).unwrap();
-    assert_eq!((preview.new_sessions, preview.already_here), (0, 2));
+    assert_eq!((preview.new_sessions, preview.copies_here), (0, 2));
     desktop.merge(&phone.back_up(), &[]);
     assert_eq!(played_that_day(&desktop, HELD_EVENING), 50 * MINUTE);
+    // Both copies, alike to the second, come on together in its backup.
+    let laptop = Pc::new("laptop");
+    let preview = laptop.preview(&desktop.back_up()).unwrap();
+    assert_eq!((preview.new_sessions, preview.copies_here), (4, 0));
+    laptop.merge(&desktop.back_up(), &[]);
+    assert_eq!(played_that_day(&laptop, HELD_EVENING), 50 * MINUTE);
 }
 
 #[test]
@@ -1217,7 +1421,7 @@ fn short_plays_read_twice_once() {
         let desktop = Pc::new("desktop");
         desktop.merge(&first.back_up(), &[]);
         let preview = desktop.preview(&second.back_up()).unwrap();
-        assert_eq!((preview.new_sessions, preview.already_here), (0, 2));
+        assert_eq!((preview.new_sessions, preview.copies_here), (0, 2));
         desktop.merge(&second.back_up(), &[]);
         assert_eq!(played_that_day(&desktop, HELD_EVENING), MINUTE);
     }
@@ -1231,7 +1435,14 @@ fn open_long_copy_cut_at_follower() {
     desktop.merge(&longer, &[]);
     let restored = held.restore_and_read();
     let preview = desktop.preview(&restored).unwrap();
-    assert_eq!((preview.new_sessions, preview.conflicts.len()), (1, 0));
+    assert_eq!(
+        (
+            preview.new_sessions,
+            preview.copies_here,
+            preview.conflicts.len()
+        ),
+        (0, 1, 0)
+    );
     desktop.merge(&restored, &[]);
     assert_eq!(played_that_day(&desktop, HELD_EVENING), 62 * MINUTE);
 
@@ -1262,7 +1473,7 @@ fn open_long_copy_cut_at_follower() {
 }
 
 #[test]
-fn late_long_copy_never_grows() {
+fn late_long_copy_grows_counted_once() {
     for minutes in [50, 85] {
         let held = HeldThenRestored::new();
         // The laptop keeps the longer copy, open at 18:50 or ended at 19:25.
@@ -1271,10 +1482,9 @@ fn late_long_copy_never_grows() {
         let desktop = Pc::new("desktop");
         desktop.merge(&held.restore_and_read(), &[]);
         let preview = desktop.preview(&laptop.back_up()).unwrap();
-        // It would only add time the later session holds, ended counting it
-        // twice, so it stays out, also from the conflicts.
+        // It grows, and the time the later session holds counts once.
         assert_eq!(preview.conflicts.len(), 0, "{:?}", preview.conflicts);
-        assert_eq!((preview.grown_sessions, preview.failing), (0, 0));
+        assert_eq!((preview.grown_sessions, preview.failing), (1, 0));
         desktop.merge(&laptop.back_up(), &[]);
         assert_eq!(
             played_that_day(&desktop, HELD_EVENING),
@@ -1321,14 +1531,14 @@ fn correction_merges_after_later_play() {
 }
 
 #[test]
-fn ended_long_copy_keeps_follower_out() {
+fn ended_long_copy_counts_follower_once() {
     let held = HeldThenRestored::new();
     let longer = held.longer_copy(85);
     let desktop = Pc::new("desktop");
     desktop.merge(&longer, &[]);
     let restored = held.restore_and_read();
     let preview = desktop.preview(&restored).unwrap();
-    assert_eq!((preview.new_sessions, preview.already_here), (0, 1));
+    assert_eq!((preview.new_sessions, preview.copies_here), (0, 1));
     assert_eq!(preview.conflicts.len(), 0);
     desktop.merge(&restored, &[]);
     assert_eq!(played_that_day(&desktop, HELD_EVENING), 62 * MINUTE);

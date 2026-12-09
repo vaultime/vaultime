@@ -96,6 +96,7 @@ pub(super) fn plan(
         device_id: source.clone(),
         device_name,
         new_sessions: 0,
+        copies_here: 0,
         grown_sessions: 0,
         already_here: 0,
         newer_here: 0,
@@ -129,6 +130,7 @@ pub(super) fn plan(
         &mut preview,
     )?;
     drop_doubles(&mut sessions, &reads, &mut preview);
+    count_copies(db, &sessions, &reads, &mut preview)?;
     let Coming {
         games,
         new_games,
@@ -242,8 +244,6 @@ fn sort_candidates(
                 } else {
                     preview.already_here += 1;
                 }
-            } else if theirs.starts_with(&ours) && grows_over_a_copy(conn, &session, reads)? {
-                preview.already_here += 1;
             } else if theirs.starts_with(&ours) {
                 let from_sequence = i64::try_from(ours.len()).unwrap_or(i64::MAX) + 1;
                 wanted.push((session, Take::Grown { from_sequence }, theirs));
@@ -256,28 +256,6 @@ fn sort_candidates(
         Ok(())
     })?;
     Ok((wanted, staying))
-}
-
-/// Whether the backup's longer copy of a session a phone read would grow
-/// over another copy of its play here, which holds that time already: one
-/// its phone wrote later, once it could no longer go on with the session, as
-/// after a restore brought it back open, or an ended copy the longer one
-/// would end over, both on the phone's timeline, see `copies::PlayCopy`. The
-/// shorter copy stays then, and an open one counts only up to where another
-/// copy takes over, see `copies::counts_until`. Play the longer copy does
-/// not reach, like the phone's later sessions of the game, never keeps a
-/// correction out, and neither does a copy here that fails its check.
-fn grows_over_a_copy(conn: &Connection, session: &Session, reads: &Reads) -> Result<bool> {
-    let Some((grown, of)) = reads.copy(session) else {
-        return Ok(false);
-    };
-    for here in copies::copies_in(conn, &of, &session.id)? {
-        let over = grown.overlaps(&here) && (grown.followed_by(&here) || !grown.open && !here.open);
-        if over && copies::sound(conn, &here.id)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// What tells apart the sessions of the backup a phone read from its usage
@@ -337,19 +315,8 @@ impl Reads {
         })
     }
 
-    /// The package the backup's session `session_id` was read for, None for
-    /// one no phone read.
-    fn package(&self, session_id: &str) -> Option<&str> {
-        self.reads.get(session_id).map(|read| read.package.as_str())
-    }
-
     fn contains(&self, session_id: &str) -> bool {
         self.reads.contains_key(session_id)
-    }
-
-    /// The phone the start of the backup's session `session_id` names.
-    fn phone(&self, session_id: &str) -> Option<&str> {
-        self.reads.get(session_id)?.phone_id.as_deref()
     }
 
     /// The backup's session as a copy of a phone's play, with what it was
@@ -394,32 +361,13 @@ fn same_play(one: &Session, other: &Session) -> bool {
 }
 
 /// Whether a session not here by its id is play here already under another
-/// id, in copies here that pass their check. A copy here that fails its
-/// check never keeps a sound one out. Of a phone's play, the sound copies
-/// here of one app on one phone, under one device id or the ids of two
-/// installs on it, keep out one they cover on the phone's timeline, but for
-/// less than its slack, see `copies::PlayCopy::covered_by`, each as
-/// `copies::PlayCopy::keeps_out` says, so a copy that ranks higher comes in
-/// where the one here yields to it: a phone that reads its history
-/// again after it restored an older backup of its own writes such a copy,
-/// and so does one set up again that reads the days its earlier install
-/// read. They cover it also part by part, as the parts of one play lie one
-/// after another where the copy that holds it whole lies. A later copy of
-/// play held open here comes in, as the open copy counts only up to its
-/// start. Of other play, a sound session here that is the same, see
-/// `same_play`.
+/// id, a sound session here that is the same, see `same_play`. A copy here
+/// that fails its check never keeps a sound one out. Every copy of a phone's
+/// play comes in byte for byte, and which counts where they meet follows
+/// from the copies a device holds, see `copies::Rank`.
 fn recorded_again(conn: &Connection, session: &Session, reads: &Reads) -> Result<bool> {
-    if session.integrity_status == integrity::STATUS_MANUAL {
+    if session.integrity_status == integrity::STATUS_MANUAL || reads.contains(&session.id) {
         return Ok(false);
-    }
-    if let Some((copy, of)) = reads.copy(session) {
-        let mut keeping = Vec::new();
-        for here in copies::copies_in(conn, &of, &session.id)? {
-            if copy.overlaps(&here) && here.keeps_out(&copy) && copies::sound(conn, &here.id)? {
-                keeping.push(here);
-            }
-        }
-        return Ok(copy.covered_by(&keeping));
     }
     let Some(ended) = session.ended_at_wall.as_deref() else {
         return Ok(false);
@@ -450,66 +398,25 @@ fn recorded_again(conn: &Connection, session: &Session, reads: &Reads) -> Result
 }
 
 /// Leaves out new sessions of the backup that another of its new sessions
-/// holds already. Of a phone's play, read by one phone for one app, it
-/// ranks the copies: sound ones first, then ended ones over ones held open,
-/// then longer ones, then by device and id, so every device keeps the same
-/// whatever order they come in. It keeps each unless those kept before
-/// cover it on the phone's timeline, but for less than its slack, see
-/// `copies::PlayCopy::covered_by`, so it leaves out nothing a kept copy
-/// does not hold, and a failing copy, ranked after every sound one, never
-/// keeps a sound one out. Of other play, of two sessions that are the same,
-/// see `same_play`, it keeps the sound one, else the one with the smaller
-/// id.
+/// holds already: of two sessions no phone read that are the same, see
+/// `same_play`, it keeps the sound one, else the one with the smaller id.
+/// Copies of a phone's play all come in, see `recorded_again`.
 fn drop_doubles(sessions: &mut Vec<Planned>, reads: &Reads, preview: &mut MergePreview) {
-    // Read play by its phone and app, as two installs on one phone keep
-    // games of their own, other play by its device and game.
-    let mut read_play: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
     let mut other_play: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
     for (index, planned) in sessions.iter().enumerate() {
         let session = &planned.session;
         if !matches!(planned.take, Take::New)
             || session.integrity_status == integrity::STATUS_MANUAL
+            || reads.contains(&session.id)
         {
             continue;
         }
-        match reads.package(&session.id) {
-            Some(package) => read_play
-                .entry((
-                    reads.phone(&session.id).unwrap_or(&session.device_id),
-                    package,
-                ))
-                .or_default()
-                .push(index),
-            None => other_play
-                .entry((&session.device_id, &session.game_id))
-                .or_default()
-                .push(index),
-        }
+        other_play
+            .entry((&session.device_id, &session.game_id))
+            .or_default()
+            .push(index);
     }
     let mut dropped = HashSet::new();
-    for indexes in read_play.values() {
-        let mut ranked: Vec<(usize, PlayCopy)> = indexes
-            .iter()
-            .filter_map(|&index| Some((index, reads.copy(&sessions[index].session)?.0)))
-            .collect();
-        ranked.sort_by_cached_key(|(index, copy)| {
-            (
-                std::cmp::Reverse(sessions[*index].vouched),
-                copy.open,
-                std::cmp::Reverse(copy.length_ms()),
-                copy.device_id.clone(),
-                copy.id.clone(),
-            )
-        });
-        let mut kept: Vec<PlayCopy> = Vec::new();
-        for (index, copy) in ranked {
-            if copy.covered_by(&kept) {
-                dropped.insert(index);
-            } else {
-                kept.push(copy);
-            }
-        }
-    }
     for indexes in other_play.values() {
         for (at, &one) in indexes.iter().enumerate() {
             for &other in &indexes[at + 1..] {
@@ -536,6 +443,29 @@ fn drop_doubles(sessions: &mut Vec<Planned>, reads: &Reads, preview: &mut MergeP
         index += 1;
         !dropped.contains(&(index - 1))
     });
+}
+
+/// Counts the new sessions that are copies of a phone's play here apart from
+/// the new ones, as they count once with the copies here, see
+/// `copies::met_here`.
+fn count_copies(
+    db: &Database,
+    sessions: &[Planned],
+    reads: &Reads,
+    preview: &mut MergePreview,
+) -> Result<()> {
+    let incoming: Vec<(PlayCopy, ReadOf)> = sessions
+        .iter()
+        .filter(|planned| matches!(planned.take, Take::New))
+        .filter_map(|planned| reads.copy(&planned.session))
+        .collect();
+    if incoming.is_empty() {
+        return Ok(());
+    }
+    let met = db.with_conn(|conn| copies::met_here(conn, &incoming))?;
+    preview.new_sessions -= met.len();
+    preview.copies_here += met.len();
+    Ok(())
 }
 
 /// Whether this PC's copy of a session is sound but no pin of this PC
@@ -859,58 +789,20 @@ mod tests {
     }
 
     #[test]
-    fn copied_play_dropped_once() {
+    fn read_copies_all_come_in() {
         // Two installs on one phone read one play with the clock set back
-        // five minutes at 20:30, X1 and X2 on one, Y1 and Y2 on the other,
-        // their ids in the order Y1 < X2 < X1 < Y2.
-        let parts = || {
-            vec![
-                part("b", "x", (25, 45), 30),
-                part("d", "y", (25, 45), 30),
-                part("c", "x", (0, 30), 0),
-                part("a", "y", (0, 30), 0),
-            ]
-        };
-        for order in orders(4) {
-            assert_eq!(kept(&parts(), &order), ["b", "c"], "{order:?}");
-        }
-        // A third install read it as one session before its log began,
-        // which covers the parts and comes first as the longest.
-        let mut more = parts();
-        more.push(part("e", "z", (0, 50), 0));
-        for order in orders(more.len()) {
-            assert_eq!(kept(&more, &order), ["e"], "{order:?}");
-        }
-    }
-
-    #[test]
-    fn failing_copy_covers_no_sound() {
-        let failing = |(mut planned, read): (Planned, Read)| {
-            planned.vouched = false;
-            (planned, read)
-        };
-        // The sound copy stays and the failing one goes, also where the
-        // failing one has the smaller id or reaches further.
+        // five minutes at 20:30, and a third read it as one session. Which
+        // copy counts follows from the copies a device holds.
         let parts = [
-            failing(part("a", "x", (0, 30), 0)),
-            part("b", "y", (0, 30), 0),
+            part("b", "x", (25, 45), 30),
+            part("d", "y", (25, 45), 30),
+            part("c", "x", (0, 30), 0),
+            part("a", "y", (0, 30), 0),
+            part("e", "z", (0, 50), 0),
         ];
         for order in orders(parts.len()) {
-            assert_eq!(kept(&parts, &order), ["b"], "{order:?}");
+            assert_eq!(kept(&parts, &order), ["a", "b", "c", "d", "e"], "{order:?}");
         }
-        let longer = [
-            failing(part("a", "x", (0, 40), 0)),
-            part("b", "y", (0, 30), 0),
-        ];
-        for order in orders(longer.len()) {
-            assert_eq!(kept(&longer, &order), ["a", "b"], "{order:?}");
-        }
-        // Two failing copies count once.
-        let both = [
-            failing(part("a", "x", (0, 30), 0)),
-            failing(part("b", "y", (0, 30), 0)),
-        ];
-        assert_eq!(kept(&both, &[0, 1]), ["a"]);
     }
 
     #[test]
@@ -935,24 +827,5 @@ mod tests {
         let reads = Reads::of(&phone.db).unwrap();
         let (copy, _) = reads.copy(&trimmed).unwrap();
         assert_eq!((copy.start_ms, copy.end_ms), (at(0), at(50)));
-    }
-
-    #[test]
-    fn skip_part_beside_next_day() {
-        // A play from 20:00 to 20:10 whose clock showed a day on from 20:05,
-        // and play of the next day at the hours that part showed, read on
-        // two installs.
-        const DAY: i64 = 24 * 60;
-        let parts = [
-            part("a", "x", (0, 5), 0),
-            part("b", "x", (DAY + 5, DAY + 10), 5),
-            part("c", "x", (DAY + 5, DAY + 10), DAY + 5),
-            part("d", "y", (0, 5), 0),
-            part("e", "y", (DAY + 5, DAY + 10), 5),
-            part("f", "y", (DAY + 5, DAY + 10), DAY + 5),
-        ];
-        for order in [[0, 1, 2, 3, 4, 5], [5, 4, 3, 2, 1, 0], [2, 4, 0, 5, 1, 3]] {
-            assert_eq!(kept(&parts, &order), ["a", "b", "c"], "{order:?}");
-        }
     }
 }

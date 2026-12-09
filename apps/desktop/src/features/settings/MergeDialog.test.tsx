@@ -14,6 +14,7 @@ const PREVIEW: MergePreview = {
   device_id: "laptop",
   device_name: "Laptop",
   new_sessions: 2,
+  copies_here: 0,
   grown_sessions: 0,
   already_here: 0,
   newer_here: 0,

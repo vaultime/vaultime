@@ -255,6 +255,9 @@ pub struct MergePreview {
     pub device_name: Option<String>,
     /// Sessions that are not here yet.
     pub new_sessions: usize,
+    /// Copies of a phone's play here that come in, which count once with
+    /// the copies here, see `usage::copies::Rank`.
+    pub copies_here: usize,
     /// Sessions here that went on there.
     pub grown_sessions: usize,
     pub already_here: usize,

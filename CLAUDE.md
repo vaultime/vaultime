@@ -290,18 +290,17 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   from its `read_clock`, and a pair with one whose place is unknown
   compares by what the clocks showed. A copy spans what was read, from its
   start to its first end, so a correction changes nothing of it as a copy
-  (`copies::read_end_column`). A merge ranks a backup's copies sound,
-  ended, longer, then by device and id, and keeps each that those kept
-  before do not cover but for less than that slack. A sound copy here
-  keeps out one it covers so (`copies::PlayCopy::keeps_out`): an ended one
-  any copy, an open one only an open one no longer, so a copy that ranks
-  higher comes in and counts where it lies (`copies::Rank`). A copy that
-  fails its check never keeps out, cuts or ends a sound one. Where copies
-  of one shown game that two games recorded ran in one quarter hour, the
-  time their stretches overlap on the clock counts once, and it holds no
-  more than it lasts or than the game with the most put in it, as a clock
-  set back shows a quarter hour twice, but for time without a stretch of
-  clock (`totals::counted_once`).
+  (`copies::read_end_column`). A merge takes every copy byte for byte,
+  also the newer version of a copy here, and which counts where they meet
+  follows from the copies a device holds (see Sessions and stats), so
+  devices that hold the same copies and trust alike count alike, in any
+  order they came. The preview counts the copies of play here apart
+  (`copies_here`). A copy that fails its check never cuts or ends a sound
+  one. Where copies of one shown game that two games recorded ran in one
+  quarter hour, the time their stretches overlap on the clock counts once,
+  and it holds no more than it lasts or than the game with the most put in
+  it, as a clock set back shows a quarter hour twice, but for time without
+  a stretch of clock (`totals::counted_once`).
 - A backup has to come after the newest entry of each of its PC's keys
   merged here by any way (`ledger::comes_after`), so no older copy brings
   back play removed there. A restore keeps these records true to the

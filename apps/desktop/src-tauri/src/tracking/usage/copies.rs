@@ -123,16 +123,6 @@ impl PlayCopy {
         covered > 0 && length - covered <= USAGE_TIMELINE_SLACK_MS.min(length / 2)
     }
 
-    /// Whether it, a sound copy here, keeps out `other`, a copy that comes
-    /// in, where it covers it, see `covered_by`. An ended copy keeps out any
-    /// copy, also a longer one. An open copy ranks below an ended one and a
-    /// longer open one, see `Rank`, so it keeps out only an open copy no
-    /// longer than itself, and one that ranks higher comes in and counts
-    /// where it lies.
-    pub(crate) fn keeps_out(&self, other: &Self) -> bool {
-        !self.open || other.open && self.length_ms() >= other.length_ms()
-    }
-
     /// Whether `other` begins at or after it, but for their slack, see
     /// `slack`: a later start of the phone, or a later place in its start.
     pub(crate) fn followed_by(&self, other: &Self) -> bool {
@@ -512,10 +502,7 @@ impl Plays {
 fn beside_of(members: &[Member]) -> Vec<Vec<usize>> {
     fn link(members: &[Member], beside: &mut [Vec<usize>], one: usize, other: usize) {
         let (first, second) = (&members[one], &members[other]);
-        let same_phone = first.of.device_id == second.of.device_id
-            || first.of.phone_id.is_some() && first.of.phone_id == second.of.phone_id;
-        if first.of.package == second.of.package && same_phone && first.copy.overlaps(&second.copy)
-        {
+        if first.of.reads_alike(&second.of) && first.copy.overlaps(&second.copy) {
             beside[one].push(other);
             beside[other].push(one);
         }
@@ -700,6 +687,39 @@ pub(crate) struct ReadOf {
     pub(crate) package: String,
     pub(crate) device_id: String,
     pub(crate) phone_id: Option<String>,
+}
+
+impl ReadOf {
+    /// Whether what it names may hold copies of play `other` names: the
+    /// same app, read on the same device or on the same phone.
+    fn reads_alike(&self, other: &Self) -> bool {
+        let same_phone = self.device_id == other.device_id
+            || self.phone_id.is_some() && self.phone_id == other.phone_id;
+        self.package == other.package && same_phone
+    }
+}
+
+/// Those of `incoming`, copies of phone play that a merge brings, that a
+/// copy here meets, see `PlayCopy::overlaps`, so they count once with it.
+/// Each app's copies here are read once.
+pub(crate) fn met_here(
+    conn: &Connection,
+    incoming: &[(PlayCopy, ReadOf)],
+) -> Result<HashSet<String>> {
+    let mut met = HashSet::new();
+    let packages: BTreeSet<&str> = incoming.iter().map(|(_, of)| of.package.as_str()).collect();
+    for package in packages {
+        let plays = Plays::load(conn, Some(package))?;
+        for (copy, of) in incoming.iter().filter(|(_, of)| of.package == package) {
+            let meets = plays.members.iter().any(|here| {
+                here.copy.id != copy.id && of.reads_alike(&here.of) && copy.overlaps(&here.copy)
+            });
+            if meets {
+                met.insert(copy.id.clone());
+            }
+        }
+    }
+    Ok(met)
 }
 
 /// The session `session_id` as a copy of a phone's play, with what it was
@@ -922,6 +942,8 @@ pub(crate) fn left_by_a_restore(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
 
     const MINUTE: i64 = 60_000;
@@ -1024,19 +1046,6 @@ mod tests {
         // Also by what the clocks showed.
         let (first, second) = (unplaced(first), unplaced(second));
         assert!(!first.overlaps(&second) && !second.covered_by([&first]));
-    }
-
-    #[test]
-    fn rank_decides_what_keeps_out() {
-        let open = copy("a", 0, 35, true);
-        let ended = copy("b", 0, 35, false);
-        // An ended copy keeps out every copy, also a longer one, as it never
-        // yields.
-        assert!(ended.keeps_out(&open) && ended.keeps_out(&copy("c", 0, 50, false)));
-        // An open one only an open one no longer than itself.
-        assert!(!open.keeps_out(&ended) && !open.keeps_out(&copy("d", 0, 34, false)));
-        assert!(!open.keeps_out(&copy("e", 0, 36, true)));
-        assert!(open.keeps_out(&copy("f", 1, 35, true)));
     }
 
     #[test]
@@ -1254,6 +1263,117 @@ mod tests {
                 vec![4]
             ]
         );
+    }
+
+    /// A copy one install on the phone read of one app, shown from `start`
+    /// to `end` minutes past 20:00 and placed `since` minutes after 20:00 of
+    /// its clock.
+    fn part(id: &str, install: &str, (start, end): (i64, i64), since: i64) -> Member {
+        Member {
+            copy: PlayCopy {
+                device_id: install.into(),
+                place: Some(Place {
+                    boot: 4,
+                    since_boot_ms: EVENING_SINCE + since * MINUTE,
+                }),
+                ..copy(id, start, end, false)
+            },
+            of: ReadOf {
+                package: "drift".into(),
+                device_id: install.into(),
+                phone_id: Some("pixel".into()),
+            },
+        }
+    }
+
+    /// What each of `members` yields to the copies of its play ranked
+    /// above it, with those of `failing` failing their check, by id, of
+    /// those that yield.
+    fn yields(members: &[Member], failing: &[&str]) -> BTreeMap<String, Vec<(i64, i64)>> {
+        let rank = |copy: &PlayCopy| Rank {
+            standing: if failing.contains(&copy.id.as_str()) {
+                Standing::Failing
+            } else {
+                Standing::Sound
+            },
+            corrected_ms: None,
+            ended: !copy.open,
+            read_ms: copy.length_ms(),
+            device_id: copy.device_id.clone(),
+            id: copy.id.clone(),
+        };
+        let beside = beside_of(members);
+        let mut yields = BTreeMap::new();
+        for (at, member) in members.iter().enumerate() {
+            let own = rank(&member.copy);
+            let above: Vec<&PlayCopy> = beside[at]
+                .iter()
+                .map(|&other| &members[other].copy)
+                .filter(|other| rank(other) > own)
+                .collect();
+            let cut = cut(&member.copy, &above);
+            if !cut.is_empty() {
+                yields.insert(member.copy.id.clone(), cut);
+            }
+        }
+        yields
+    }
+
+    const WHOLE: (i64, i64) = (i64::MIN, i64::MAX);
+
+    #[test]
+    fn parts_and_whole_counted_once() {
+        // Two installs read one play with the clock set back five minutes at
+        // 20:30, the parts of one tied with the other's, which the device
+        // ids decide.
+        let mut parts = vec![
+            part("b", "x", (25, 45), 30),
+            part("d", "y", (25, 45), 30),
+            part("c", "x", (0, 30), 0),
+            part("a", "y", (0, 30), 0),
+        ];
+        let whole = |ids: &[&str]| -> BTreeMap<String, Vec<(i64, i64)>> {
+            ids.iter()
+                .map(|id| ((*id).to_owned(), vec![WHOLE]))
+                .collect()
+        };
+        assert_eq!(yields(&parts, &[]), whole(&["b", "c"]));
+        // A third read it as one session, which covers the parts.
+        parts.push(part("e", "z", (0, 50), 0));
+        assert_eq!(yields(&parts, &[]), whole(&["a", "b", "c", "d"]));
+    }
+
+    #[test]
+    fn failing_copy_ranks_last() {
+        let pair = [part("a", "x", (0, 30), 0), part("b", "y", (0, 30), 0)];
+        assert_eq!(yields(&pair, &["b"]).keys().collect::<Vec<_>>(), ["b"]);
+        // Two failing copies count once.
+        assert_eq!(yields(&pair, &["a", "b"]).keys().collect::<Vec<_>>(), ["a"]);
+        // A failing one that reaches further counts only the rest.
+        let longer = [part("a", "x", (0, 40), 0), part("b", "y", (0, 30), 0)];
+        let read = vec![(EVENING, EVENING + 30 * MINUTE)];
+        assert_eq!(
+            yields(&longer, &["a"]),
+            BTreeMap::from([("a".to_owned(), read)])
+        );
+    }
+
+    #[test]
+    fn skip_part_apart_from_next_day() {
+        // A play from 20:00 to 20:10 whose clock showed a day on from 20:05,
+        // and play of the next day at the hours that part showed, read on
+        // two installs. Each copy meets only its twin.
+        const DAY: i64 = 24 * 60;
+        let parts = [
+            part("a", "x", (0, 5), 0),
+            part("b", "x", (DAY + 5, DAY + 10), 5),
+            part("c", "x", (DAY + 5, DAY + 10), DAY + 5),
+            part("d", "y", (0, 5), 0),
+            part("e", "y", (DAY + 5, DAY + 10), 5),
+            part("f", "y", (DAY + 5, DAY + 10), DAY + 5),
+        ];
+        let yielded: Vec<String> = yields(&parts, &[]).into_keys().collect();
+        assert_eq!(yielded, ["a", "b", "c"]);
     }
 
     #[test]

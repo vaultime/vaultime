@@ -751,6 +751,32 @@ fn phone_copies() {
         format!("{} sessions in", summary.sessions_added)
     });
     desktop.act();
+    timed("weigh every copy", &mut || {
+        let cuts = desktop
+            .db
+            .with_conn(|conn| crate::tracking::usage::copies::cuts_for(conn, None))
+            .unwrap();
+        format!("{cuts:?}").len().to_string() + " bytes of cuts"
+    });
+    timed("check every read session", &mut || {
+        let ids: Vec<String> = desktop
+            .db
+            .with_conn(|conn| {
+                let mut stmt = conn.prepare("SELECT id FROM sessions")?;
+                let rows = stmt.query_map([], |row| row.get(0))?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            })
+            .unwrap();
+        let sound = desktop
+            .db
+            .with_conn(|conn| {
+                ids.iter().try_fold(0, |sound, id| {
+                    Ok(sound + usize::from(crate::tracking::usage::copies::sound(conn, id)?))
+                })
+            })
+            .unwrap();
+        format!("{sound} of {} sound", ids.len())
+    });
     timed("rebuild all slices", &mut || {
         format!("{} sessions", slices::rebuild_all(&desktop.db).unwrap())
     });

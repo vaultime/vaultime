@@ -33,7 +33,7 @@ export function sourceName(preview: Pick<MergePreview, "device_name" | "device_i
 /** Whether a merge would change anything. */
 export function mergeChangesSomething(preview: MergePreview): boolean {
   return (
-    preview.new_sessions + preview.grown_sessions + preview.vouched_now > 0 ||
+    preview.new_sessions + preview.copies_here + preview.grown_sessions + preview.vouched_now > 0 ||
     Boolean(preview.vouches_keys) ||
     Boolean(preview.records_trust)
   );
@@ -45,6 +45,10 @@ export function mergeHeadline(preview: MergePreview): string {
   const when = formatLongDate(preview.backup_created_at);
   const parts = [];
   if (preview.new_sessions > 0) parts.push(`${plural(preview.new_sessions, "session")} that are not here yet`);
+  if (preview.copies_here > 0) {
+    const one = preview.copies_here === 1;
+    parts.push(`${preview.copies_here} ${one ? "copy" : "copies"} of play here, which ${one ? "counts" : "count"} once with it`);
+  }
   if (preview.grown_sessions > 0) {
     parts.push(`${plural(preview.grown_sessions, "session")} that went on there`);
   }
