@@ -246,12 +246,12 @@ impl Timed {
         self.stream.local_addr()
     }
 
-    /// The limits it is held to, which the side that holds them may move.
     /// A copy of the connection, which another thread may shut.
     pub fn try_clone(&self) -> io::Result<TcpStream> {
         self.stream.try_clone()
     }
 
+    /// The limits it is held to, which the side that holds them may move.
     pub fn limits(&self) -> Limits {
         self.limits.clone()
     }
