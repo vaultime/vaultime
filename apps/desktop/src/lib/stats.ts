@@ -59,8 +59,12 @@ export interface PlayStats {
   currentStreak: number;
   /** Active time by weekday, Monday first, then by hour of the day, games side by side counted once. */
   weekClock: number[][];
-  /** Most runtime first. */
+  /** Each game's own time, most runtime first. */
   games: GameYear[];
+  /** Each game's part of the time played, which adds up to it, the game played most first. */
+  split: GamePlay[];
+  /** The game played most, the first of `split`, hidden or not. */
+  topGame: { gameId: string; hidden: boolean } | null;
   shapes: Record<SessionShape, number>;
   longest: Session | null;
 }
@@ -173,6 +177,13 @@ function playStats(sessions: Session[], play: YearPlay): PlayStats {
     currentStreak: play.current_streak,
     weekClock,
     games,
+    split: play.split.map((game) => ({
+      gameId: game.game_id,
+      runtimeMs: game.runtime_ms,
+      activeMs: game.active_ms,
+      idleMs: game.idle_ms,
+    })),
+    topGame: play.top_game ? { gameId: play.top_game.game_id, hidden: play.top_game.hidden } : null,
     shapes,
     longest: sessions.find((session) => session.id === play.longest_session_id) ?? null,
   };

@@ -700,7 +700,7 @@ class Painter {
     const countSize = scale.year * 0.42;
     const barHeight = Math.max(6, scale.caption * 0.5);
     this.font(GEIST, scale.small, 400);
-    const note = topGameNote(card);
+    const note = topGameNote(card, games);
     const noteLines = wrapWords(ctx, note, width, 2);
     const height = scale.statLabel * 2 + countSize * 0.74 + scale.gap + barHeight + scale.gap * 0.8 + noteLines.length * scale.small * 1.45;
     return {

@@ -5,17 +5,30 @@
 
 import { MINUTE_MS, SHARE_QUIET_MAX_DAYS, WEEKEND_DAYS_PER_WEEK, WORKING_DAYS_PER_WEEK } from "@/lib/constants";
 import type { Phrase } from "@/lib/sentences";
+import { mostlyIn } from "@/lib/shares";
 import type { SessionShape, Streak } from "@/lib/stats";
 import { dayPartOf, formatDate, formatDayRange, type DayPart } from "@/lib/time";
 import { stableHash } from "@/lib/utils";
 import { amountWords, capitalize, countWords, numberWords } from "@/lib/words";
 
-/** "Two hundred twelve hours on ninety days. *Elden Ring* led with sixty-one hours." */
+/** The part the top game led with, as `rankedPart` gives it: its active part, or its part of the time played where no game was active. */
+export interface TopPart {
+  partMs: number;
+  active: boolean;
+}
+
+/** " led with sixty-one hours of active play." */
+function ledWith({ partMs, active }: TopPart): string {
+  const amount = partMs < MINUTE_MS ? "less than a minute" : amountWords(partMs);
+  return ` led with ${amount}${active ? " of active play" : ""}.`;
+}
+
+/** "Two hundred twelve hours on ninety days. *Elden Ring* led with sixty-one hours of active play." */
 export function yearSentence({
   playedMs,
   daysPlayed,
   topTitle,
-  topMs,
+  top,
   gamesCount,
   year,
   current,
@@ -23,7 +36,7 @@ export function yearSentence({
   playedMs: number;
   daysPlayed: number;
   topTitle: string | null;
-  topMs: number;
+  top: TopPart;
   gamesCount: number;
   year: number;
   current: boolean;
@@ -33,22 +46,22 @@ export function yearSentence({
   }
   const lead = `${capitalize(amountWords(playedMs))} on ${countWords(daysPlayed, "day")}.`;
   if (gamesCount === 1) return { before: `${lead} All of it in `, em: topTitle, after: "." };
-  return { before: `${lead} `, em: topTitle, after: ` led with ${amountWords(topMs)}.` };
+  return { before: `${lead} `, em: topTitle, after: ledWith(top) };
 }
 
-/** "Four hundred hours on two hundred ten days since March 2024. *Elden Ring* led with ninety hours." */
+/** "Four hundred hours on two hundred ten days since March 2024. *Elden Ring* led with ninety hours of active play." */
 export function allTimeSentence({
   playedMs,
   daysPlayed,
   topTitle,
-  topMs,
+  top,
   gamesCount,
   since,
 }: {
   playedMs: number;
   daysPlayed: number;
   topTitle: string | null;
-  topMs: number;
+  top: TopPart;
   gamesCount: number;
   /** The first day with play. */
   since: Date | null;
@@ -56,7 +69,7 @@ export function allTimeSentence({
   if (playedMs < MINUTE_MS || !topTitle || !since) return { before: "Nothing played yet." };
   const lead = `${capitalize(amountWords(playedMs))} on ${countWords(daysPlayed, "day")} since ${formatDate(since, { month: "long", year: "numeric" })}.`;
   if (gamesCount === 1) return { before: `${lead} All of it in `, em: topTitle, after: "." };
-  return { before: `${lead} `, em: topTitle, after: ` led with ${amountWords(topMs)}.` };
+  return { before: `${lead} `, em: topTitle, after: ledWith(top) };
 }
 
 /**
@@ -111,6 +124,7 @@ function rhythmOf(weekClock: number[][]): string | null {
 export function shareSentence({
   year,
   topTitle,
+  topShare,
   gamesCount,
   daysPlayed,
   weekClock,
@@ -118,6 +132,8 @@ export function shareSentence({
   year: number;
   /** The game played most, null when titles stay off the card. */
   topTitle: string | null;
+  /** Its part of the year's active time, from 0 to 1. */
+  topShare: number;
   gamesCount: number;
   daysPlayed: number;
   weekClock: number[][];
@@ -127,7 +143,9 @@ export function shareSentence({
   const rhythm = rhythmOf(weekClock);
   if (daysPlayed < SHARE_QUIET_MAX_DAYS || !rhythm) {
     if (!topTitle) return { before: `A quiet year of ${days} across ${games}.` };
-    return { before: `A quiet year of ${days}, ${gamesCount === 1 ? "all" : "most"} of it in `, em: topTitle, after: "." };
+    if (gamesCount === 1) return { before: `A quiet year of ${days}, all of it in `, em: topTitle, after: "." };
+    if (mostlyIn(topShare, 1)) return { before: `A quiet year of ${days}, most of it in `, em: topTitle, after: "." };
+    return { before: `A quiet year of ${days} across ${games}, led by `, em: topTitle, after: "." };
   }
   const pick = stableHash(String(year));
   if (!topTitle) {
@@ -136,11 +154,13 @@ export function shareSentence({
       : { before: `${capitalize(games)} on ${days}, most often on `, em: rhythm, after: "." };
   }
   if (gamesCount === 1) return { before: `A year of ${rhythm}, all of it in `, em: topTitle, after: "." };
-  const wordings: Phrase[] = [
-    { before: `${capitalize(rhythm)}, mostly in `, em: topTitle, after: "." },
+  const led: Phrase[] = [
     { before: "", em: topTitle, after: ` led a year of ${rhythm}.` },
     { before: `A year of ${rhythm} across ${games}, led by `, em: topTitle, after: "." },
   ];
+  const wordings: Phrase[] = mostlyIn(topShare, 1)
+    ? [{ before: `${capitalize(rhythm)}, mostly in `, em: topTitle, after: "." }, ...led]
+    : led;
   return wordings[pick % wordings.length];
 }
 

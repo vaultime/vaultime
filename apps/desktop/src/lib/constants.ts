@@ -365,6 +365,8 @@ export const SESSION_PAST_MIDNIGHT_MIN_MS = 30 * MINUTE_MS;
 export const SESSION_WORDS_MINUTE_STEP_MS = 5 * MINUTE_MS;
 /** Share of a week's playtime one game needs to be named in the week sentence. */
 export const WEEK_TOP_GAME_MIN_SHARE = 0.6;
+/** Share of a year's active time its top game needs to pass for "mostly in" on the year card. */
+export const MOSTLY_IN_MIN_SHARE = 0.5;
 
 /** Days back the first "Last played" group of All games reaches. */
 export const PLAYED_GROUP_WEEK_DAYS = 7;

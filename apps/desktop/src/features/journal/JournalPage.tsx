@@ -300,7 +300,7 @@ export function JournalPage() {
     });
   };
   const now = new Date();
-  const [top] = play.game_times;
+  const top = play.top_game;
   const title =
     shownOffset === 0
       ? "This week"
@@ -417,7 +417,7 @@ export function JournalPage() {
           <div className="mt-6">{failed}</div>
         ) : earliest === null ? null : (
           <WeekGames
-            games={play.game_times}
+            games={play.split.filter((time) => time.runtime_ms > 0)}
             byGame={byGame}
             fillOf={fillOf}
             longestDay={longestDay}

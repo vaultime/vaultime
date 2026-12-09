@@ -13,8 +13,9 @@ import {
   YEAR_STORY_WEEK_GAMES,
 } from "@/lib/constants";
 import { launcherKey } from "@/lib/launchers";
-import { mostActiveFirst } from "@/lib/play-totals";
-import type { GameYear, YearStats } from "@/lib/stats";
+import type { GamePlay } from "@/lib/play-totals";
+import { shareOf } from "@/lib/shares";
+import type { YearStats } from "@/lib/stats";
 import { compareTimes, dayPartOf, parseVaultimeDate, startOfWeek, toDayKey } from "@/lib/time";
 import type { GameStatusChange, LauncherPlay, Session } from "@/lib/types";
 import { numberWords } from "@/lib/words";
@@ -25,8 +26,9 @@ export type YearChapter = (typeof YEAR_CHAPTERS)[number];
 /** A game's part of a stretch of play, by active time as on the share card. */
 export interface StoryGame {
   gameId: string;
+  /** Its part of the stretch's active time. */
   activeMs: number;
-  /** Share of the stretch's active time, from 0 to 1. */
+  /** That part of the stretch's active time, from 0 to 1. */
   share: number;
 }
 
@@ -40,13 +42,13 @@ export interface YearStory {
   longestStreakDays: number;
   firstDay: Date | null;
   lastDay: Date | null;
-  /** The most active game that may be named. */
+  /** The game played most, as the core picks it, null when it may not be named. */
   game: GameOfYear | null;
-  /** The most active games that may be named, the most first. */
+  /** The games with the largest part of the active time that may be named, the most first. */
   top: StoryGame[];
   longest: LongestSession | null;
-  /** The week with the most time played. */
-  week: { start: Date; playedMs: number; daysPlayed: number; games: StoryGame[] } | null;
+  /** The week with the most time played, and each game's own active time in it. */
+  week: { start: Date; playedMs: number; daysPlayed: number; games: { gameId: string; activeMs: number }[] } | null;
   /** Active time by hour of the day, midnight first. */
   hours: number[];
   /** Each launcher's time by its key, the most first. */
@@ -58,6 +60,7 @@ export interface YearStory {
 }
 
 export interface GameOfYear extends StoryGame {
+  /** The time it ran, its own, as a fact beside its part. */
   runtimeMs: number;
   /** Days it was played on. */
   days: number;
@@ -103,10 +106,12 @@ export function yearStory({
   named: (gameId: string) => boolean;
 }): YearStory {
   const { year } = stats;
-  const share = (ms: number) => (stats.activeMs > 0 ? ms / stats.activeMs : 0);
+  const share = (ms: number) => shareOf(ms, stats.activeMs);
   // A game left running while the player was away does not win.
-  const shown = stats.games.filter((game) => game.activeMs >= MINUTE_MS && named(game.gameId)).sort(mostActiveFirst);
+  const shown = stats.split.filter((game) => game.activeMs >= MINUTE_MS && named(game.gameId));
   const top = shown.slice(0, YEAR_STORY_TOP_GAMES).map((game) => storyGame(game, share(game.activeMs)));
+  // A hidden game played most leaves the chapter out, so no other is said to be it.
+  const first = stats.split[0];
   const days = [...stats.played]
     .filter(([, ms]) => ms > 0)
     .map(([day]) => day)
@@ -118,7 +123,7 @@ export function yearStory({
   );
   const byLauncher = storyLaunchers(launchers);
   const finished = finishedIn(year, statusChanges, named);
-  const game = shown[0] ? gameOfYear(stats, sessions, shown[0], share(shown[0].activeMs)) : null;
+  const game = first === shown[0] && first ? gameOfYear(stats, sessions, first, share(first.activeMs)) : null;
   const tells: Record<YearChapter, boolean> = {
     numbers: stats.playedMs >= MINUTE_MS,
     game: game !== null,
@@ -176,7 +181,7 @@ function storyGame(game: { gameId: string; activeMs: number }, share: number): S
   return { gameId: game.gameId, activeMs: game.activeMs, share };
 }
 
-function gameOfYear(stats: YearStats, sessions: Session[], first: GameYear, share: number): GameOfYear {
+function gameOfYear(stats: YearStats, sessions: Session[], first: GamePlay, share: number): GameOfYear {
   const months = Array<number>(MONTHS_PER_YEAR).fill(0);
   let days = 0;
   for (const [day, play] of stats.days) {
@@ -193,7 +198,7 @@ function gameOfYear(stats: YearStats, sessions: Session[], first: GameYear, shar
     .reduce((most, session) => Math.max(most, session.runtime_ms), 0);
   return {
     ...storyGame(first, share),
-    runtimeMs: first.runtimeMs,
+    runtimeMs: stats.games.find((game) => game.gameId === first.gameId)?.runtimeMs ?? first.runtimeMs,
     days,
     bestMonth: months.indexOf(Math.max(...months)),
     longestSessionMs,
@@ -228,11 +233,8 @@ function busiestWeek(stats: YearStats, named: (gameId: string) => boolean): Year
   const best = [...weeks.values()].sort((a, b) => b.playedMs - a.playedMs || a.start.getTime() - b.start.getTime())[0];
   if (!best) return null;
   const byGame = new Map<string, number>();
-  // Time some game was active, games side by side once, as the top games share it.
-  let activeMs = 0;
   for (const day of best.days) {
     const play = stats.days.get(day);
-    activeMs += play?.activeMs ?? 0;
     for (const game of play?.games ?? []) {
       byGame.set(game.gameId, (byGame.get(game.gameId) ?? 0) + game.activeMs);
     }
@@ -241,7 +243,7 @@ function busiestWeek(stats: YearStats, named: (gameId: string) => boolean): Year
     .filter(([gameId, ms]) => ms >= MINUTE_MS && named(gameId))
     .sort((a, b) => b[1] - a[1])
     .slice(0, YEAR_STORY_WEEK_GAMES)
-    .map(([gameId, ms]) => storyGame({ gameId, activeMs: ms }, activeMs > 0 ? ms / activeMs : 0));
+    .map(([gameId, activeMs]) => ({ gameId, activeMs }));
   return { start: best.start, playedMs: best.playedMs, daysPlayed: best.days.length, games };
 }
 

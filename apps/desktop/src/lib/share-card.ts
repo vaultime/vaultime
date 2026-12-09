@@ -8,8 +8,8 @@
 import { parseOklchList, type Oklch } from "@/lib/color";
 import { DAYS_PER_WEEK, MINUTE_MS, SHARE_CALENDAR_CELL_SHARE, SHARE_FORMATS, SHARE_TOP_GAMES } from "@/lib/constants";
 import { markColors, tintForTitle, type ArtColor } from "@/lib/game-tint";
-import { mostActiveFirst } from "@/lib/play-totals";
 import type { Phrase } from "@/lib/sentences";
+import { shareOf, tookPercent } from "@/lib/shares";
 import { daysSoFar, heatLevel, type YearStats } from "@/lib/stats";
 import type { ThemeMode } from "@/lib/theme";
 import { startOfDay, toDayKey, weekdayOf } from "@/lib/time";
@@ -43,10 +43,11 @@ export interface ShareGame {
   /** Null when titles and covers stay off the card. */
   title: string | null;
   cover: string | null;
+  /** Its part of the year's active time, as the core splits it. */
   activeMs: number;
   /**
-   * Share of the active time of all games added up, from 0 to 1, so the
-   * shares of games played side by side never add up to more than the bar.
+   * That part of the year's active time, from 0 to 1, so the parts of all
+   * games add up to the bar and those played side by side never to more.
    */
   share: number;
   /** Its journal mark, one color or two for art with two. */
@@ -73,10 +74,13 @@ export interface ShareCard {
   longestSession: { runtimeMs: number; title: string | null } | null;
   /** January is 0. */
   busiestMonth: { month: number; activeMs: number } | null;
-  /** The most active games first, as many as the largest format names, never a hidden one. */
+  /** The games with the largest part of the active time first, as many as the largest format names, never a hidden one. */
   games: ShareGame[];
-  /** Share of the year's active time of the game played most, hidden or not. */
-  topShare: number;
+  /**
+   * The part of the year's active time the game played most took, null when
+   * it is hidden or left off, so the card never speaks of it.
+   */
+  topShare: number | null;
   /** Heat level of every day from 1 January, -1 for days still to come. */
   days: number[];
   sentence: Phrase;
@@ -86,12 +90,15 @@ export interface ShareCard {
 const MOST_GAMES = Math.max(...Object.values(SHARE_TOP_GAMES));
 
 /**
- * What a card without titles says under the bar of its games: how long the
- * game played most was active, games side by side counted once. It never
- * says the game took that share, as the bar splits the time between games.
+ * What a card without titles says under the bar of `games`: the part the
+ * game played most took, or with that game hidden or left off, the part
+ * of the games in color, so the note never speaks of a game the bar leaves
+ * out.
  */
-export function topGameNote(card: Pick<ShareCard, "topShare">): string {
-  return `The game you played most was active for ${Math.round(card.topShare * 100)} % of your active time.`;
+export function topGameNote(card: Pick<ShareCard, "topShare">, games: Pick<ShareGame, "share">[]): string {
+  if (card.topShare !== null) return `The game you played most took ${tookPercent(card.topShare, 1)} % of your active time.`;
+  const shown = games.reduce((sum, game) => sum + game.share, 0);
+  return `The games in color took ${tookPercent(shown, 1)} % of your active time.`;
 }
 
 /** A game the card may name, for the player to leave off or put back. */
@@ -102,11 +109,6 @@ export interface ShareChoice {
   activeMs: number;
   /** Left off the card by the player. */
   left: boolean;
-}
-
-/** The year's games, the most active first, the order the card names them in. */
-function byActivity(stats: YearStats) {
-  return [...stats.games].sort(mostActiveFirst);
 }
 
 /**
@@ -121,7 +123,7 @@ export function shareChoices(
 ): ShareChoice[] {
   const choices: ShareChoice[] = [];
   let named = 0;
-  for (const game of byActivity(stats)) {
+  for (const game of stats.split) {
     if (named >= count) break;
     const info = gameInfo(game.gameId);
     if (!info || info.hidden || game.activeMs <= 0) continue;
@@ -163,8 +165,7 @@ export function buildShareCard({
   );
   const markOf = new Map(stats.games.map((game, index) => [game.gameId, parseOklchList(marks[index].fill)]));
 
-  const byActive = byActivity(stats);
-  const gamesActiveMs = stats.games.reduce((sum, game) => sum + game.activeMs, 0);
+  const byActive = stats.split;
   const shown = (gameId: string) => {
     const info = gameInfo(gameId);
     return info !== undefined && !info.hidden;
@@ -179,14 +180,17 @@ export function buildShareCard({
         title: options.showGames ? info.title : null,
         cover: options.showGames ? info.cover : null,
         activeMs: game.activeMs,
-        share: gamesActiveMs > 0 ? game.activeMs / gamesActiveMs : 0,
+        share: shareOf(game.activeMs, stats.activeMs),
         marks: markOf.get(game.gameId) ?? [],
         hue: info.colors[0]?.hue ?? (info.cover ? null : stableHash(info.title) % 360),
       };
     });
 
+  // The game played most, hidden or not, which the card names only when shown.
   const top = byActive[0];
-  const topShown = top && options.showGames && shown(top.gameId) ? gameInfo(top.gameId)!.title : null;
+  const topOnCard = top !== undefined && stats.topGame?.hidden !== true && shown(top.gameId);
+  const topShare = topOnCard ? shareOf(top.activeMs, stats.activeMs) : null;
+  const topShown = topOnCard && options.showGames ? gameInfo(top.gameId)!.title : null;
   const longest = stats.longest;
   const longestTitle =
     longest && options.showGames && shown(longest.game_id) ? gameInfo(longest.game_id)!.title : null;
@@ -209,13 +213,14 @@ export function buildShareCard({
     longestSession: longest ? { runtimeMs: longest.runtime_ms, title: longestTitle } : null,
     busiestMonth: busiest && busiest.activeMs >= MINUTE_MS ? busiest : null,
     games,
-    topShare: top && stats.activeMs > 0 ? top.activeMs / stats.activeMs : 0,
+    topShare,
     days: yearDays(year).map((day) =>
       day > now ? -1 : heatLevel(stats.played.get(toDayKey(day)) ?? 0),
     ),
     sentence: shareSentence({
       year,
       topTitle: topShown,
+      topShare: topShare ?? 0,
       gamesCount: stats.games.length,
       daysPlayed: stats.daysPlayed,
       weekClock: stats.weekClock,

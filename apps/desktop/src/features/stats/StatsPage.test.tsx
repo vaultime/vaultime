@@ -3,6 +3,8 @@
 
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { HOUR_MS } from "@/lib/constants";
+import type { Game, YearPlay } from "@/lib/types";
 import { failing, loadSampleData, openApp } from "@/test/app";
 import { settle } from "@/test/waits";
 
@@ -37,10 +39,49 @@ describe("the stats page", () => {
     await heading("Last year");
   });
 
-  it("says how long the top game ran", { timeout: 20_000 }, async () => {
+  it("says the top game's part", { timeout: 20_000 }, async () => {
     await openStats();
-    // Each game's share counts the time it ran, which games side by side share.
-    expect(await screen.findByText(/^.+ ran for \d+ % of your playtime\.$/)).toBeTruthy();
+    // Its part of the active time, which the core ranks it by.
+    expect(await screen.findByText(/^.+ took \d+ % of your active time\.$/)).toBeTruthy();
+  });
+
+  it("quotes the top game's active part", { timeout: 20_000 }, async () => {
+    type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+    const answer = internals.invoke;
+    let title: string | undefined;
+    // A game left open for 100 hours with 10 active, and one played 30 hours of its 32.
+    internals.invoke = async (cmd, args) => {
+      const result = await answer(cmd, args);
+      if (cmd !== "get_year_play") return result;
+      const play = result as YearPlay;
+      const [first, second] = play.split;
+      const games = (await answer("list_games")) as Game[];
+      title = games.find((game) => game.id === first.game_id)?.title;
+      const part = (gameId: string, hours: number, active: number) => ({
+        game_id: gameId,
+        runtime_ms: hours * HOUR_MS,
+        active_ms: active * HOUR_MS,
+        idle_ms: (hours - active) * HOUR_MS,
+      });
+      const split = [part(first.game_id, 32, 30), part(second.game_id, 100, 10)];
+      return {
+        ...play,
+        played_ms: 132 * HOUR_MS,
+        active_ms: 40 * HOUR_MS,
+        idle_ms: 92 * HOUR_MS,
+        games: split,
+        split,
+        top_game: { game_id: first.game_id, hidden: false },
+      };
+    };
+    try {
+      await openStats();
+      expect(await screen.findByText(`${title} took 75 % of your active time.`)).toBeTruthy();
+      expect(screen.getByText(/ led with thirty hours of active play\.$/)).toBeTruthy();
+    } finally {
+      internals.invoke = answer;
+    }
   });
 
   it("ignores a late year", { timeout: 20_000 }, async () => {
@@ -89,5 +130,57 @@ describe("the stats page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Year" }));
     expect(screen.getByRole("button", { name: "Previous year" })).toBeTruthy();
     await waitFor(() => expect(screen.queryByText(/could not be read/)).toBeNull());
+  });
+
+  it("leaves out games without a part", { timeout: 20_000 }, async () => {
+    type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+    const answer = internals.invoke;
+    // A game that only sat idle beside one played has no part of the time.
+    internals.invoke = async (cmd, args) => {
+      const result = await answer(cmd, args);
+      if (cmd !== "get_year_play") return result;
+      const play = result as { split: object[] };
+      const [first, ...rest] = play.split;
+      const idle = { game_id: "idle-beside", runtime_ms: 0, active_ms: 0, idle_ms: 0 };
+      return { ...play, split: [first, idle, ...rest] };
+    };
+    try {
+      await openStats();
+      await screen.findByText(/took \d+ % of your active time\.$/);
+      expect(screen.queryByText("a removed game")).toBeNull();
+    } finally {
+      internals.invoke = answer;
+    }
+  });
+
+  it("keeps bars in their rows", { timeout: 20_000 }, async () => {
+    type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+    const answer = internals.invoke;
+    // The game played most was active longer, the second ran twice as long.
+    internals.invoke = async (cmd, args) => {
+      const result = await answer(cmd, args);
+      if (cmd !== "get_year_play") return result;
+      const play = result as { split: object[] };
+      const [first, second, ...rest] = play.split;
+      const part = (minutes: number, active: number) => ({
+        runtime_ms: minutes * 60_000,
+        active_ms: active * 60_000,
+        idle_ms: (minutes - active) * 60_000,
+      });
+      return { ...play, split: [{ ...first, ...part(60, 50) }, { ...second, ...part(120, 40) }, ...rest] };
+    };
+    try {
+      await openStats();
+      await screen.findByText(/took \d+ % of your active time\.$/);
+      const widths = [...document.querySelectorAll<HTMLElement>("ol li [title$=' idle']")].map((bar) =>
+        Number.parseFloat(bar.style.width),
+      );
+      expect(widths.length).toBeGreaterThan(1);
+      expect(Math.max(...widths)).toBe(100);
+    } finally {
+      internals.invoke = answer;
+    }
   });
 });

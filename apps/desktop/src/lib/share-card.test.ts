@@ -110,7 +110,8 @@ describe("buildShareCard", () => {
     expect(card.activeMs).toBe(37 * HOUR_MS);
     expect(card.playedMs).toBe(37 * HOUR_MS);
     expect(card.gamesCount).toBe(7);
-    expect(card.topShare).toBeCloseTo(9 / 37);
+    // The hidden game played most, so the card never speaks of its part.
+    expect(card.topShare).toBeNull();
     expect(JSON.stringify(card)).not.toContain("Secret Game");
     for (const format of SHARE_FORMAT_IDS) {
       expect(gamesFor(card, format)).toHaveLength(SHARE_TOP_GAMES[format]);
@@ -125,9 +126,31 @@ describe("buildShareCard", () => {
     const card = cardFor(sessions)!;
     expect(card.activeMs).toBe(2 * HOUR_MS);
     expect(card.games.map((game) => game.share)).toEqual([0.5, 0.5]);
-    // The note counts that time once, and says nothing the bar's halves deny.
-    expect(card.topShare).toBe(1);
-    expect(topGameNote(card)).toBe("The game you played most was active for 100 % of your active time.");
+    // The note says the part its half of the bar shows.
+    expect(card.topShare).toBe(0.5);
+    expect(topGameNote(card, card.games)).toBe("The game you played most took 50 % of your active time.");
+  });
+
+  it("speaks of no hidden top game", () => {
+    // The hidden game played most, so the note reads only the games in color.
+    const card = cardFor(year, { showGames: false })!;
+    expect(card.topShare).toBeNull();
+    const shown = card.games.reduce((sum, game) => sum + game.share, 0);
+    expect(topGameNote(card, card.games)).toBe(
+      `The games in color took ${Math.round(shown * 100)} % of your active time.`,
+    );
+  });
+
+  it("names the stats page's top game", () => {
+    // Elden Ring ran longest, but Hades took more of the active time beside it.
+    const sessions = [
+      session(at(2026, 3, 1, 20), 180, { id: "elden", game_id: "a", active_ms: 60 * MINUTE_MS, idle_ms: 120 * MINUTE_MS }),
+      session(at(2026, 3, 1, 20), 120, { id: "hades", game_id: "b" }),
+    ];
+    const stats = yearStats(sessions, 2026, estimateYearPlay(sessions, 2026, now.getTime()));
+    expect(stats.games[0].gameId).toBe("a");
+    expect(stats.topGame?.gameId).toBe("b");
+    expect(cardFor(sessions)!.games[0].gameId).toBe("b");
   });
 
   it("gives each game its mark and a hue for a typeset cover", () => {

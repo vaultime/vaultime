@@ -109,8 +109,6 @@ pub struct JournalWeek {
     pub games: Vec<String>,
     /// Clock time with a game running, games side by side counted once.
     pub played_ms: i64,
-    /// Each game's time in the week, the most first.
-    pub game_times: Vec<GameTime>,
     /// Each game's part of the week's time played, which adds up to it, the
     /// game played most first.
     pub split: Vec<GameTime>,
@@ -662,7 +660,6 @@ pub fn journal_week<Tz: TimeZone>(
         longest_day: longest_day.map(|day| day.day.clone()),
         days_played: days_played.len(),
         played_ms: totals.played_ms(),
-        game_times: game_times(&totals),
         split,
         top_game,
         days,
@@ -783,7 +780,7 @@ mod tests {
             "2026-10-07T10:00:00Z",
         );
         assert_eq!(week.games, [a.clone(), b]);
-        assert_eq!(week.game_times[0].game_id, a);
+        assert_eq!(week.split[0].game_id, a);
         assert_eq!(week.longest_day.as_deref(), Some("2026-10-06"));
     }
 
@@ -1019,14 +1016,18 @@ mod tests {
             now_ms,
         )
         .unwrap();
-        for time in &week.game_times {
+        // Each game's part of the week is at most its own time in the
+        // stats' days, and the parts add up to the week's time played.
+        for part in &week.split {
             let summed: i64 = days
                 .iter()
-                .filter(|total| total.game_id == time.game_id)
+                .filter(|total| total.game_id == part.game_id)
                 .map(|total| total.runtime_ms)
                 .sum();
-            assert_eq!(time.runtime_ms, summed);
+            assert!(part.runtime_ms <= summed, "{}", part.game_id);
         }
+        let parts: i64 = week.split.iter().map(|part| part.runtime_ms).sum();
+        assert_eq!(parts, week.played_ms);
     }
     #[test]
     fn week_splits_side_by_side_play() {

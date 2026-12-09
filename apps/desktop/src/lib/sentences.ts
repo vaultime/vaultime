@@ -11,10 +11,10 @@ import {
   LAUNCHER_TOP_GAME_MIN_SHARE,
   MILESTONE_NEAR_PROGRESS,
   MINUTE_MS,
-  WEEK_TOP_GAME_MIN_SHARE,
 } from "@/lib/constants";
 import { markWords, type NextMark } from "@/lib/milestones";
 import { CAN, DEVICE } from "@/lib/platform";
+import { mostWentTo } from "@/lib/shares";
 import { dayPartOfHour, formatHoursMinutes, formatRelativeDay, type DayPart } from "@/lib/time";
 import type { GameStatus, LedgerReport, SideBySideGroup } from "@/lib/types";
 import { amountWords, capitalize, countWords, DAY_PART_WORDS, durationWords, numberWords } from "@/lib/words";
@@ -160,7 +160,7 @@ export function weekSentence({
   runtimeMs: number;
   longestDay: string | null;
   daysPlayed: number;
-  /** The game played most that week, and its share of the time all games ran. */
+  /** The game played most that week, and its part of the time played. */
   topTitle?: string | null;
   topShare?: number;
   gamesCount?: number;
@@ -187,7 +187,7 @@ export function weekSentence({
         : `${capitalize(durationWords(runtimeMs))} ${sessionsCount === 1 ? "in one session" : `over ${sessions}`}${fromBefore}.`;
   if (daysPlayed === 1) return { before: `${lead} All of it on `, em: longestDay, after: "." };
   if (topTitle && gamesCount === 1) return { before: `${lead} All of it in `, em: topTitle, after: "." };
-  const leading = topTitle && topShare >= WEEK_TOP_GAME_MIN_SHARE;
+  const leading = topTitle && mostWentTo(topShare, 1);
   if (leading && Math.floor(weekNumber / 2) % 2 === 1) {
     return { before: `${lead} Most of it went to `, em: topTitle, after: "." };
   }

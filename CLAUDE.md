@@ -140,7 +140,11 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   once goes to the games by their own active time and the idle time by
   their own idle time, so the parts add up to the time played exactly. The
   game played most has the most of the active part, then of the time part,
-  then the smaller id (`TopGame`), hidden games included.
+  then the smaller id (`TopGame`), hidden games included, and pages
+  quote it by the part it ranks by (`rankedPart`). Pages put a
+  game's part beside a bar and in every share or "most of it", through
+  `lib/shares.ts`, a game's own time only where they say how long it ran,
+  and name no hidden top game where hidden games stay out.
 - Android sessions are read from the usage history after the fact, so they
   keep the `Local` label with a note on where they came from.
 

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { DAY_MS, DAYS_PER_WEEK, JOURNAL_RECORD_MIN_SESSIONS } from "@/lib/constants";
+import { shareOf } from "@/lib/shares";
 import { compareTimes, parseVaultimeDate, startOfDay, startOfWeek, toDayKey } from "@/lib/time";
 import type { JournalWeekPlay, PlayRun, Session, SideBySideGroup, StripPart, WeekStatusChange } from "@/lib/types";
 
@@ -103,10 +104,10 @@ export function journalDays(week: JournalWeekPlay): JournalDay[] {
 }
 
 /**
- * The share of the week's time played that its leading game took, games
- * side by side counted once, as the stats count it.
+ * The share of the week's time played that its top game took, its part as
+ * the core splits the time between games side by side.
  */
-export function leadingShare(play: Pick<JournalWeekPlay, "game_times" | "played_ms">): number {
-  const [top] = play.game_times;
-  return top && play.played_ms > 0 ? top.runtime_ms / play.played_ms : 0;
+export function leadingShare(play: Pick<JournalWeekPlay, "split" | "played_ms">): number {
+  const [top] = play.split;
+  return top ? shareOf(top.runtime_ms, play.played_ms) : 0;
 }

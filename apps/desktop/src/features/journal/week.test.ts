@@ -20,7 +20,6 @@ const EMPTY_WEEK: JournalWeekPlay = {
   shares: {},
   games: [],
   played_ms: 0,
-  game_times: [],
   split: [],
   top_game: null,
   sessions_count: 0,
@@ -102,15 +101,15 @@ describe("weeksBack", () => {
 });
 
 describe("leadingShare", () => {
-  it("counts games side by side once", () => {
+  it("reads the top game's part", () => {
     const game = (id: string, minutes: number) => ({
       game_id: id,
       runtime_ms: minutes * 60_000,
       active_ms: minutes * 60_000,
       idle_ms: 0,
     });
-    // Two games through the same hour: the first took all of it.
-    expect(leadingShare({ game_times: [game("a", 60), game("b", 60)], played_ms: 60 * 60_000 })).toBe(1);
-    expect(leadingShare({ game_times: [], played_ms: 0 })).toBe(0);
+    // Two games through the same hour: each took half of it.
+    expect(leadingShare({ split: [game("a", 30), game("b", 30)], played_ms: 60 * 60_000 })).toBe(0.5);
+    expect(leadingShare({ split: [], played_ms: 0 })).toBe(0);
   });
 });

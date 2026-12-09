@@ -8,7 +8,7 @@ The journal tells your play week by week in plain sentences. The stats page look
 
 Before your first session, the journal and the stats say what will fill them and offer **Discover games**.
 
-The journal opens on this week. **Previous week** and **Next week** move through your history, and **Go to a day** jumps to any date and scrolls to it. A sentence at the top sums up the week and names the game that took most of it, when one did. Below it the week's games stand with their covers and hours, the most played first, each with a bar in its color, and its longest day, which jumps to that day.
+The journal opens on this week. **Previous week** and **Next week** move through your history, and **Go to a day** jumps to any date and scrolls to it. A sentence at the top sums up the week and names the game that took most of it, when one did. Below it the week's games stand with their covers and their part of the week's time, the game played most first, each with a bar in its color, and its longest day, which jumps to that day.
 
 Each day shows its total and a strip of 24 hours in the colors of the games you played. Below it every session is a sentence beside the game's cover, with its start and end time and how much of it was active and idle:
 
@@ -78,7 +78,7 @@ When you play
 : Your week by hour, so you can see whether you are a weekday evening or a weekend afternoon player. Point at an hour, tap it, or move to it with the arrow keys to see its active time.
 
 Games
-: The eight games you played most that year, or of all time.
+: The eight games you played most that year, or of all time, each with its part of your playtime. Time two games shared is split between them, so the parts add up to your playtime. The game played most is the one with the largest part of your active time, and the line above the games and the sentence at the top of the page quote that part, so a game left running while you were away does not lead.
 
 Month by month
 : Each month's hours, active below and idle above. Point at a month to see its games.
@@ -94,7 +94,7 @@ Left running
 
 ### Year in games
 
-**Year in games**, at the top of the stats page for a year with play or in the command palette, tells a year in chapters, one card at a time: the year in numbers, your game of the year, your top five, the longest session, the week you played most, when in the day you play, the launchers your hours came from and the games you finished. A chapter with nothing to tell is left out. Games are ranked by active time, as on the picture you share, so a game left running while you were away does not win. Space or the arrow keys move on, and **Share your year** on the page makes a picture of the year to post.
+**Year in games**, at the top of the stats page for a year with play or in the command palette, tells a year in chapters, one card at a time: the year in numbers, your game of the year, your top five, the longest session, the week you played most, when in the day you play, the launchers your hours came from and the games you finished. A chapter with nothing to tell is left out. Games are ranked by their part of your active time, as on the picture you share and the stats page, so a game left running while you were away does not win. When the game you played most is hidden, the story has no game of the year. Space or the arrow keys move on, and **Share your year** on the page makes a picture of the year to post.
 
 Like the stats page, it counts every PC whose sessions you merged, the time each launcher's copy of a game recorded and play while offline. Hidden games count in the hours but never show. Vaultime works it out on your PC from your journal and uploads nothing.
 
@@ -112,10 +112,10 @@ Games on the card
 : The games the card names, each with an eye to leave it off. The next game moves up in its place, and a game left off still counts in the hours.
 
 Look
-: Dark or light, always in your ground and accent. Behind it lies the cover of the game you played most, blurred, or without a cover that game's colors, and the colors of your accent on a card that names no game.
+: Dark or light, always in your ground and accent. Behind it lies the cover of the first game the card names, blurred, or without a cover that game's colors, and the colors of your accent on a card that names no game.
 
 **Save as PNG** saves the picture, and **Copy image** puts it on the clipboard to paste into a post, where your system allows it. When the clipboard turns it down, Vaultime says why and you can try again. On a phone, **Save as PNG** saves it where you pick in Android's file picker, and there is no **Copy image**. Vaultime draws the picture on your device and uploads nothing.
 
 ### What the stats count
 
-Stats are worked out in quarter hours from each session's record, so time lands on the day and hour it happened. Two games side by side count their shared time once in every time played, the hours at the top, each day, month and year, the hours of the week and the share each game took, while each game's own hours count all of its time. A stretch you played one game while another sat idle counts as active. Time a launcher [set aside](counting.md#launchers-that-step-aside) counts nowhere, a session whose time you took out counts nowhere, and playtime imported from Steam stays out because Steam does not say when you played.
+Stats are worked out in quarter hours from each session's record, so time lands on the day and hour it happened. Two games side by side count their shared time once in every time played, the hours at the top, each day, month and year and the hours of the week. Each game's part of the time played splits that time between them, the active time by how long each was active and the idle time by how long each sat idle, so the parts add up to the time played. The bars of the games and every share use those parts, while each game's own hours, as on its page, count all of its time. A stretch you played one game while another sat idle counts as active. Time a launcher [set aside](counting.md#launchers-that-step-aside) counts nowhere, a session whose time you took out counts nowhere, and playtime imported from Steam stays out because Steam does not say when you played.

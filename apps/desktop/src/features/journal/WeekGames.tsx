@@ -9,7 +9,7 @@ import { formatDate, formatHoursMinutes, parseVaultimeDate } from "@/lib/time";
 import type { GameTime } from "@/lib/types";
 import { numberWords } from "@/lib/words";
 
-/** The games of a week with their covers and hours, the most played first, then its longest day. */
+/** The games of a week with their covers and their parts of its time played, the game played most first, then its longest day. */
 export function WeekGames({
   games,
   byGame,
@@ -26,7 +26,8 @@ export function WeekGames({
 }) {
   const shown = games.slice(0, JOURNAL_WEEK_GAMES);
   if (shown.length === 0) return null;
-  const most = shown[0].runtime_ms;
+  // The games rank by active time, so the longest bar may be another game's.
+  const most = Math.max(...shown.map((time) => time.runtime_ms));
   const more = games.length - shown.length;
   return (
     // In a narrow box the covers take the width and the longest day goes under them.

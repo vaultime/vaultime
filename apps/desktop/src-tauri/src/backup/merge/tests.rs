@@ -4722,7 +4722,7 @@ fn counted(pc: &Pc) -> (BTreeMap<String, usize>, Vec<String>) {
     let monday = NaiveDate::from_ymd_opt(2026, 10, 5).unwrap();
     let device = &pc.context.device_id;
     let week = journal::journal_week(&pc.db, &live, &Berlin, monday, device, now).unwrap();
-    let listed = week.game_times.into_iter().map(|time| time.game_id);
+    let listed = week.split.into_iter().map(|part| part.game_id);
     (year.sessions_by_game, listed.collect())
 }
 

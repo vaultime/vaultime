@@ -27,10 +27,6 @@ games: Array<string>,
  */
 played_ms: number, 
 /**
- * Each game's time in the week, the most first.
- */
-game_times: Array<GameTime>, 
-/**
  * Each game's part of the week's time played, which adds up to it, the
  * game played most first.
  */

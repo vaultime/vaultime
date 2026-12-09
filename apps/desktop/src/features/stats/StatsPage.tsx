@@ -30,6 +30,8 @@ import {
   STATS_TOP_GAMES,
 } from "@/lib/constants";
 import { markColors, tintForTitle } from "@/lib/game-tint";
+import type { GamePlay } from "@/lib/play-totals";
+import { rankedPart, tookPercent } from "@/lib/shares";
 import { useRefreshWhile } from "@/lib/use-refresh-while";
 import { countsAsPlay } from "@/lib/sessions";
 import {
@@ -38,7 +40,6 @@ import {
   SESSION_SHAPES,
   yearStats,
   type AllTimeStats,
-  type GameYear,
   type SessionShape,
   type YearStats,
 } from "@/lib/stats";
@@ -210,13 +211,18 @@ export function StatsPage() {
   const allHeaded = failed ? view === "all" : all !== null;
   const year = failed ? askedYear : (yearShown?.year ?? askedYear);
   const current = year === thisYear;
-  const top = stats.games[0];
+  // The game played most, as the core picks it, quoted by the part it ranks by.
+  const top = stats.split[0];
+  const ranked = rankedPart(top ?? { activeMs: 0, runtimeMs: 0 }, stats);
+  // The rows rank by active time, so the longest bar may be another game's.
+  const rows = stats.split.filter((game) => game.runtimeMs > 0).slice(0, STATS_TOP_GAMES);
+  const longestRowMs = Math.max(0, ...rows.map((game) => game.runtimeMs));
   const sentence = all
     ? allTimeSentence({
         playedMs: all.playedMs,
         daysPlayed: all.daysPlayed,
         topTitle: top ? titleOf(top.gameId) : null,
-        topMs: top?.runtimeMs ?? 0,
+        top: ranked,
         gamesCount: all.games.length,
         since: all.firstDay,
       })
@@ -224,7 +230,7 @@ export function StatsPage() {
         playedMs: stats.playedMs,
         daysPlayed: stats.daysPlayed,
         topTitle: top ? titleOf(top.gameId) : null,
-        topMs: top?.runtimeMs ?? 0,
+        top: ranked,
         gamesCount: stats.games.length,
         year,
         current,
@@ -384,22 +390,24 @@ export function StatsPage() {
             <PageSection
               title="Games"
               description={
-                // Ran, not took, as a game beside it ran through the same time.
-                top ? `${titleOf(top.gameId)} ran for ${percent(top.runtimeMs, stats.playedMs)} % of your playtime.` : undefined
+                // The part it ranks by, as the core splits the time between the games.
+                top
+                  ? `${titleOf(top.gameId)} took ${tookPercent(ranked.partMs, ranked.wholeMs)} % of your ${ranked.active ? "active time" : "playtime"}.`
+                  : undefined
               }
             >
               <div className="mb-3 flex justify-end">
                 <ActiveIdleLegend />
               </div>
               <ol>
-                {stats.games.slice(0, STATS_TOP_GAMES).map((game) => (
+                {rows.map((game) => (
                   <GameRow
                     key={game.gameId}
                     game={game}
                     summary={byGame.get(game.gameId)}
                     cover={covers[game.gameId] ?? null}
-                    topMs={top?.runtimeMs ?? 0}
-                    share={percent(game.runtimeMs, stats.playedMs)}
+                    topMs={longestRowMs}
+                    share={tookPercent(game.runtimeMs, stats.playedMs)}
                   />
                 ))}
               </ol>
@@ -456,6 +464,7 @@ function GameLink({ gameId, title, known }: { gameId: string; title: string; kno
   );
 }
 
+/** A game's part of the time played, as a bar beside the others' and its share. */
 function GameRow({
   game,
   summary,
@@ -463,7 +472,7 @@ function GameRow({
   topMs,
   share,
 }: {
-  game: GameYear;
+  game: GamePlay;
   summary: GameSummary | undefined;
   cover: string | null;
   topMs: number;

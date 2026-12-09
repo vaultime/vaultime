@@ -38,6 +38,20 @@ describe("WeekGames", () => {
     expect(screen.getByText("and two more")).toBeTruthy();
   });
 
+  it("keeps every bar in its box", () => {
+    // The game played most was active longer, the second ran twice as long.
+    const { container } = show({
+      games: [
+        { game_id: "0", runtime_ms: HOUR_MS, active_ms: HOUR_MS, idle_ms: 0 },
+        { game_id: "1", runtime_ms: 2 * HOUR_MS, active_ms: 30 * MINUTE_MS, idle_ms: 90 * MINUTE_MS },
+      ],
+    });
+    const widths = [...container.querySelectorAll<HTMLElement>("li span[aria-hidden]")]
+      .filter((bar) => bar.style.width)
+      .map((bar) => Number.parseFloat(bar.style.width));
+    expect(widths).toEqual([50, 100]);
+  });
+
   it("goes to the longest day", () => {
     const onDay = vi.fn();
     show({

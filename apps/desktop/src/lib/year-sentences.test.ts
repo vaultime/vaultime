@@ -16,24 +16,32 @@ import {
 } from "./year-sentences";
 
 describe("stats sentences", () => {
-  const year = { daysPlayed: 90, topMs: 61 * HOUR_MS, gamesCount: 7, year: 2026, current: true };
+  const year = { daysPlayed: 90, top: { partMs: 61 * HOUR_MS, active: true }, gamesCount: 7, year: 2026, current: true };
 
   it("sums up a year and names the game that led", () => {
     expect(yearSentence({ ...year, playedMs: 212 * HOUR_MS, topTitle: "Elden Ring" })).toEqual({
       before: "Two hundred twelve hours on ninety days. ",
       em: "Elden Ring",
-      after: " led with sixty-one hours.",
+      after: " led with sixty-one hours of active play.",
     });
     expect(yearSentence({ ...year, playedMs: 0, topTitle: null }).before).toBe("Nothing played this year yet.");
     expect(yearSentence({ ...year, playedMs: 0, topTitle: null, current: false }).before).toBe("Nothing played in 2026.");
   });
 
+  it("quotes the ranked part", () => {
+    const led = (top: { partMs: number; active: boolean }) =>
+      yearSentence({ ...year, top, playedMs: 212 * HOUR_MS, topTitle: "Elden Ring" }).after;
+    // Without active play the games rank by their part of the time played.
+    expect(led({ partMs: 61 * HOUR_MS, active: false })).toBe(" led with sixty-one hours.");
+    expect(led({ partMs: 30_000, active: true })).toBe(" led with less than a minute of active play.");
+  });
+
   it("sums up all time from the first month with play", () => {
-    const all = { daysPlayed: 210, topMs: 90 * HOUR_MS, gamesCount: 7, since: new Date(2024, 2, 3) };
+    const all = { daysPlayed: 210, top: { partMs: 90 * HOUR_MS, active: true }, gamesCount: 7, since: new Date(2024, 2, 3) };
     expect(allTimeSentence({ ...all, playedMs: 400 * HOUR_MS, topTitle: "Elden Ring" })).toEqual({
       before: "Four hundred hours on two hundred ten days since March 2024. ",
       em: "Elden Ring",
-      after: " led with ninety hours.",
+      after: " led with ninety hours of active play.",
     });
     expect(allTimeSentence({ ...all, playedMs: 3 * HOUR_MS, topTitle: "Celeste", gamesCount: 1 })).toEqual({
       before: "Three hours on two hundred ten days since March 2024. All of it in ",
@@ -91,7 +99,7 @@ describe("stats sentences", () => {
   it("sums up a year for the card, the same way each time", () => {
     const clock = Array.from({ length: 7 }, () => Array<number>(24).fill(0));
     clock[5][14] = 2 * HOUR_MS;
-    const base = { topTitle: "Elden Ring", gamesCount: 4, daysPlayed: 90, weekClock: clock };
+    const base = { topTitle: "Elden Ring", topShare: 0.6, gamesCount: 4, daysPlayed: 90, weekClock: clock };
     const lines = new Set([2024, 2025, 2026, 2027, 2028, 2029].map((year) => phraseString(shareSentence({ ...base, year }))));
     expect(lines.size).toBeGreaterThan(1);
     for (const line of lines) expect(line).toMatch(/Elden Ring/);
@@ -106,6 +114,23 @@ describe("stats sentences", () => {
     expect(untitled).toMatch(/four games/i);
     expect(phraseString(shareSentence({ ...base, topTitle: null, daysPlayed: 3, year: 2026 }))).toBe(
       "A quiet year of three days across four games.",
+    );
+  });
+
+  it("says mostly in past half", () => {
+    const clock = Array.from({ length: 7 }, () => Array<number>(24).fill(0));
+    clock[5][14] = 2 * HOUR_MS;
+    const base = { topTitle: "Elden Ring", gamesCount: 4, daysPlayed: 90, weekClock: clock };
+    const lines = (topShare: number) =>
+      [2024, 2025, 2026, 2027, 2028, 2029].map((year) => phraseString(shareSentence({ ...base, topShare, year })));
+    // Half of it is a tie, not most of it.
+    expect(lines(0.5).some((line) => line.includes("mostly in"))).toBe(false);
+    expect(lines(0.6).some((line) => line.includes("mostly in"))).toBe(true);
+    expect(phraseString(shareSentence({ ...base, topShare: 0.5, daysPlayed: 3, year: 2026 }))).toBe(
+      "A quiet year of three days across four games, led by Elden Ring.",
+    );
+    expect(phraseString(shareSentence({ ...base, topShare: 0.6, daysPlayed: 3, year: 2026 }))).toBe(
+      "A quiet year of three days, most of it in Elden Ring.",
     );
   });
 

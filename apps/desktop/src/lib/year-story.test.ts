@@ -71,6 +71,22 @@ describe("yearStory", () => {
     expect(game?.share).toBeCloseTo(420 / 1015);
   });
 
+  it("leaves out a hidden top game", () => {
+    // The hidden game was active longest, so no other is the game of the year.
+    const story = storyOf([...year, played("secret", 6, 2, 13, 100)], { hidden: ["secret"] });
+    expect(story.game).toBeNull();
+    expect(story.chapters).not.toContain("game");
+    expect(story.top[0].gameId).toBe("elden");
+  });
+
+  it("gives the top game its part", () => {
+    // Hades beside Elden Ring for the hour both ran: half of that hour each,
+    // while Hades ran two hours of its own.
+    const story = storyOf([played("elden", 3, 2, 20, 60), played("hades", 3, 2, 20, 60), played("hades", 3, 3, 20, 60)]);
+    expect(story.game).toMatchObject({ gameId: "hades", activeMs: 90 * MINUTE_MS, runtimeMs: 120 * MINUTE_MS });
+    expect(story.game?.share).toBeCloseTo(0.75);
+  });
+
   it("ranks games by active time, so a game left running idle does not win", () => {
     const idle = session(at(2026, 4, 1, 12), 600, {
       id: "idle-4-1",
@@ -111,14 +127,6 @@ describe("yearStory", () => {
     expect(week?.games.map((game) => [game.gameId, game.activeMs / MINUTE_MS])).toEqual([
       ["elden", 360],
       ["hades", 90],
-    ]);
-  });
-
-  it("shares the week's active time with games side by side once", () => {
-    const { week } = storyOf([played("elden", 3, 2, 20, 120), played("hades", 3, 2, 20, 60)]);
-    expect(week?.games.map((game) => [game.gameId, game.share])).toEqual([
-      ["elden", 1],
-      ["hades", 0.5],
     ]);
   });
 

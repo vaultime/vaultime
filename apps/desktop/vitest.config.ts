@@ -35,6 +35,7 @@ const ZONE_FREE = [
   "src/lib/report.test.ts",
   "src/lib/search.test.ts",
   "src/lib/settings.test.ts",
+  "src/lib/shares.test.ts",
   "src/lib/still-blur.test.ts",
   "src/lib/tauri.test.ts",
   "src/lib/theme-boot.test.ts",

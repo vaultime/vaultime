@@ -392,7 +392,6 @@ export function estimateJournalWeek(
     shares: Object.fromEntries(counting.map((span) => [span.session.id, sharesOf(span)])),
     games: [...new Set([...days].reverse().flatMap((day) => day.parts.map((part) => part.game_id)))],
     played_ms: days.reduce((sum, day) => sum + day.played_ms, 0),
-    game_times: gameTimes(counting.map((span) => span.session), start, end, now),
     split,
     top_game: topGameOf(split, games),
     sessions_count: counting.filter((span) => span.start >= start.getTime()).length,
