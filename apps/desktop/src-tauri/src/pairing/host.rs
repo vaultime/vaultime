@@ -122,10 +122,19 @@ pub fn handshake_place(local: &Local, sender: IpAddr) -> Option<Shaking> {
     })
 }
 
-/// Gives the ticket of the answer a test's guest `guest` finds this host by
-/// at `to` (`look::TestFind::At`), as the listener would once it answered.
+/// Gives the ticket of the answer that led a test's guest `guest` to
+/// `stream` (`look::TestFind::At`), once it dialed, as the listener answers
+/// only a look a guest makes in its turn of syncs. Given before, the ticket
+/// could run out while the guest waits for that turn.
 #[cfg(test)]
-pub(super) fn give_test_ticket(local: &Local, to: std::net::SocketAddrV4, guest: &Key) {
+pub(super) fn answer_dialed(local: &Local, stream: &TcpStream, guest: &Key) {
+    if let Ok(SocketAddr::V4(to)) = stream.local_addr() {
+        give_test_ticket(local, to, guest);
+    }
+}
+
+#[cfg(test)]
+fn give_test_ticket(local: &Local, to: std::net::SocketAddrV4, guest: &Key) {
     let own = own_key(Reading::Background).expect("a test's key");
     let key = super::find::FindKey::new(&wire::public_of(&own), guest);
     let until = Instant::now() + Duration::from_secs(crate::constants::PAIRING_ANSWERED_SECS);
@@ -148,9 +157,7 @@ pub(super) fn test_sender() -> IpAddr {
 /// of `guest`.
 #[cfg(test)]
 pub(crate) fn serve_one(stream: TcpStream, local: &Local, guest: &Key) -> Result<()> {
-    if let Ok(SocketAddr::V4(to)) = stream.local_addr() {
-        give_test_ticket(local, to, guest);
-    }
+    answer_dialed(local, &stream, guest);
     let place = handshake_place(local, test_sender()).expect("a free place");
     serve(stream, local, place)
 }

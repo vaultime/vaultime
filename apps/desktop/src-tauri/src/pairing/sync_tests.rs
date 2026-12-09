@@ -734,12 +734,8 @@ fn serve_locked(
 ) -> crate::error::Result<()> {
     host.act();
     let (stream, _) = listener.accept().unwrap();
-    // The guest whose look it answered gets its ticket once it dialed, as
-    // the listener answers only a look the guest makes in its turn of syncs.
-    // Given before, the turn could wait behind other tests' syncs with a
-    // host of the same name until the ticket ran out.
-    if let (Some(guest), Ok(SocketAddr::V4(to))) = (answered, stream.local_addr()) {
-        host::give_test_ticket(&host.local, to, guest);
+    if let Some(guest) = answered {
+        host::answer_dialed(&host.local, &stream, guest);
     }
     TEST_KEY.set(None);
     secure_storage::lock_quietly(true);
@@ -782,14 +778,13 @@ fn unproven_connection_leaves_pin() {
     })
     .unwrap();
     let before = pins::load(&host.local.app.app_dir).unwrap();
-    host.act();
-    host::give_test_ticket(&host.local, at, &guest.public());
     let key = super::find::FindKey::new(&host.public(), &guest.public());
     let gate = key.gate(&look::test_answered(at));
     thread::scope(|scope| {
         let served = scope.spawn(|| {
             host.act();
             let (stream, _) = listener.accept().unwrap();
+            host::answer_dialed(&host.local, &stream, &guest.public());
             let place = host::handshake_place(&host.local, host::test_sender()).unwrap();
             host::serve(stream, &host.local, place)
         });
@@ -1114,8 +1109,6 @@ fn an_answer_lets_in_only_the_guest_it_answered_and_only_once() {
     let SocketAddr::V4(at) = address else {
         unreachable!("a loopback address of IPv4");
     };
-    host.act();
-    host::give_test_ticket(&host.local, at, &guest.public());
     let key = super::find::FindKey::new(&host.public(), &guest.public());
     let gate = key.gate(&look::test_answered(at));
     let dial = |device: &Device| {
@@ -1123,19 +1116,24 @@ fn an_answer_lets_in_only_the_guest_it_answered_and_only_once() {
         let opening = Opening::sync(gate);
         wire::dial(stream, &opening, &device.key, Some(&host.public()), None).map(drop)
     };
-    let serve = || {
+    // The host answered the guest once, so only the first dial finds a
+    // ticket.
+    let serve = |answered: bool| {
         host.act();
         let (stream, _) = listener.accept().unwrap();
+        if answered {
+            host::answer_dialed(&host.local, &stream, &guest.public());
+        }
         let place = host::handshake_place(&host.local, host::test_sender()).unwrap();
         host::serve(stream, &host.local, place)
     };
     thread::scope(|scope| {
         // Another paired device that came by the guest's gate.
-        let served = scope.spawn(serve);
+        let served = scope.spawn(|| serve(true));
         assert!(dial(&other).is_err());
         assert!(served.join().unwrap().is_err());
         // The ticket went with it, so the gate is spent.
-        let served = scope.spawn(serve);
+        let served = scope.spawn(|| serve(false));
         assert!(dial(&guest).is_err());
         let refused = served.join().unwrap().unwrap_err();
         assert_eq!(refused.user_message(), host::UNANSWERED);
