@@ -13,9 +13,15 @@ export function shareOf(part: number, whole: number): number {
   return whole > 0 ? Math.min(1, Math.max(0, part / whole)) : 0;
 }
 
+/** `part` of `whole` as a whole percent, 100 only for all of it, so a part never reads as the whole. */
+export function percentOf(part: number, whole: number): number {
+  const share = shareOf(part, whole);
+  return share >= 1 ? 100 : Math.min(99, Math.round(share * 100));
+}
+
 /** A game's part of `whole` as a whole percent, for "took 42 %" beside a bar of parts. */
 export function tookPercent(part: number, whole: number): number {
-  return Math.round(shareOf(part, whole) * 100);
+  return percentOf(part, whole);
 }
 
 /**

@@ -32,7 +32,7 @@ import {
 } from "@/lib/constants";
 import { markColors, tintForTitle } from "@/lib/game-tint";
 import type { GamePlay } from "@/lib/play-totals";
-import { rankedPart, tookPercent } from "@/lib/shares";
+import { percentOf, rankedPart, tookPercent } from "@/lib/shares";
 import { useRefreshWhile } from "@/lib/use-refresh-while";
 import { countsAsPlay } from "@/lib/sessions";
 import {
@@ -79,6 +79,7 @@ const SHAPES: Record<SessionShape, { label: string; range: string }> = {
   marathon: { label: "Marathons", range: `${formatHoursShort(SESSION_LONG_MAX_MS)} and more` },
 };
 
+/** A bar's width as a percent of `whole`, for styles, as text reads `percentOf`. */
 function percent(part: number, whole: number): number {
   return whole > 0 ? Math.round((part / whole) * 100) : 0;
 }
@@ -440,7 +441,7 @@ export function StatsPage() {
                       <div className="min-w-0">
                         <GameLink gameId={game.gameId} title={titleOf(game.gameId)} known={byGame.has(game.gameId)} />
                         <div className="mt-0.5 text-ui text-faint">
-                          Idle for {percent(game.idleMs, game.runtimeMs)} % of its {formatHoursShort(game.runtimeMs)}
+                          Idle for {percentOf(game.idleMs, game.runtimeMs)} % of its {formatHoursShort(game.runtimeMs)}
                         </div>
                       </div>
                     </li>

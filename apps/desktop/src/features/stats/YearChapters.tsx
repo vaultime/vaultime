@@ -33,6 +33,7 @@ import {
 import { cn } from "@/lib/utils";
 import { rhythmSentence } from "@/lib/year-sentences";
 import { chapterTitle, type YearChapter, type YearStory } from "@/lib/year-story";
+import { percentOf } from "@/lib/shares";
 import { capitalize, countWords, plural, shareWords } from "@/lib/words";
 
 interface ChapterProps {
@@ -286,7 +287,7 @@ function LongestChapter({ story, game, animate }: ChapterProps) {
       </p>
       {longest.runtimeMs > 0 && (
         <p className="mt-1 text-ui text-faint">
-          {Math.round((longest.activeMs / longest.runtimeMs) * 100)} % of it active
+          {percentOf(longest.activeMs, longest.runtimeMs)} % of it active
         </p>
       )}
     </>
@@ -385,7 +386,7 @@ function LaunchersChapter({ story }: ChapterProps) {
             <div className="flex items-center gap-2.5 text-sm">
               <LauncherMark launcher={entry.launcher} className="size-[15px] shrink-0 text-soft" />
               <span className="min-w-0 flex-1 truncate">{launcherTitle(entry.launcher)}</span>
-              <span className="shrink-0 text-ui text-soft tabular-nums">{Math.round(entry.share * 100)} %</span>
+              <span className="shrink-0 text-ui text-soft tabular-nums">{percentOf(entry.share, 1)} %</span>
             </div>
             <div className="mt-1.5 h-[3px] rounded-full bg-glint/10">
               <div className="h-full rounded-full bg-accent" style={{ width: `${entry.share * 100}%` }} />
