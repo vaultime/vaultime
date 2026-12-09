@@ -405,6 +405,9 @@ export function estimateJournalWeek(
       start.getTime(),
       end.getTime(),
     ),
+    // The sample data holds no phone play read twice.
+    copies: {},
+    own_copies: {},
   };
 }
 

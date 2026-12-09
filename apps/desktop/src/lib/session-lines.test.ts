@@ -12,6 +12,7 @@ import {
   continuedAmounts,
   continuedPhrase,
   type ContinuedPhrase,
+  copiesNote,
   describeSession,
   sessionAmounts,
   type SessionContext,
@@ -301,5 +302,28 @@ describe("sessionTrustNote", () => {
     // A short reason never reads like part of a time.
     const short = [event(edited.id, "corrected", { reason: "123", runtime_ms: HOUR_MS, previous: { runtime_ms: 2 * HOUR_MS } })];
     expect(sessionTrustNote(edited, short)).toBe("Cut short by you from 2h 00m (“123”).");
+  });
+});
+
+describe("copiesNote", () => {
+  const names: Record<string, string> = { "pixel-old": "Pixel 9", "pixel-new": "Pixel 9", tablet: "Tablet" };
+  const nameOf = (deviceId: string) => (deviceId === "desktop" ? null : (names[deviceId] ?? deviceId));
+  const read = (device: string) => session(at(2026, 11, 2, 18), 50, { device_id: device });
+  const counting = read("pixel-new");
+
+  it("names where else the play was read", () => {
+    expect(copiesNote(counting, [], nameOf)).toBeNull();
+    expect(copiesNote(counting, [read("tablet")], nameOf)).toBe("Also read on Tablet, counted once.");
+    expect(copiesNote(counting, [read("pixel-old"), read("tablet"), read("tablet")], nameOf)).toBe(
+      "Also read by another install on Pixel 9 and on Tablet, counted once.",
+    );
+    expect(copiesNote(counting, [read("desktop")], nameOf)).toBe("Also read on this PC, counted once.");
+  });
+
+  it("says a restore read it again", () => {
+    expect(copiesNote(counting, [read("pixel-new")], nameOf)).toBe("Read again after a restore, counted once.");
+    expect(copiesNote(counting, [read("pixel-new"), read("tablet")], nameOf)).toBe(
+      "Also read on Tablet and again after a restore, counted once.",
+    );
   });
 });

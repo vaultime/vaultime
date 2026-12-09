@@ -754,6 +754,244 @@ fn other_phone_play_no_copy() {
     );
 }
 
+/// The journal week of `pc` that holds `HELD_EVENING`, a Monday.
+fn held_week(pc: &Pc) -> crate::playtime::journal::JournalWeek {
+    week_from(pc, HELD_EVENING)
+}
+
+/// The journal week of `pc` from the Monday of `at_ms`.
+fn week_from(pc: &Pc, at_ms: i64) -> crate::playtime::journal::JournalWeek {
+    pc.act();
+    let monday = chrono::DateTime::from_timestamp_millis(at_ms)
+        .unwrap()
+        .date_naive();
+    let now = HELD_EVENING + TimeDelta::days(1).num_milliseconds();
+    crate::playtime::journal::journal_week(
+        &pc.db,
+        &LiveSessions::default(),
+        &Utc,
+        monday,
+        &pc.context.device_id,
+        now,
+    )
+    .unwrap()
+}
+
+#[test]
+fn journal_folds_copy_counting_nothing() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    // One install read play from 18:00 to 18:30, another the whole of it to
+    // 18:50, which counts it all, and a third from 18:20 to 19:00, which
+    // counts what lies past 18:50.
+    const PIXEL: &str = "0123456789abcdef0123456789abcdef";
+    let (old, new) = two_installs();
+    let mid = Pc::phone("pixel-mid");
+    devices::note_phone_id(&mid.db, "pixel-mid", PIXEL).unwrap();
+    mid.pick(SET_BACK_GAME);
+    let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+    for (phone, from, to) in [(&old, 0, 30), (&new, 0, 50), (&mid, 20, 60)] {
+        let play = [
+            resumed(at(from), SET_BACK_GAME),
+            paused(at(to), SET_BACK_GAME),
+        ];
+        assert_eq!(phone.read_usage(&play, at(to + 15)).sessions, 1);
+    }
+    let ids = [&old, &new, &mid].map(|phone| {
+        phone.act();
+        let [read] = sessions::list_all_sessions(&phone.db)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        read.id
+    });
+    let desktop = Pc::new("desktop");
+    for phone in [&old, &new, &mid] {
+        desktop.merge(&phone.back_up(), &[]);
+    }
+    let week = held_week(&desktop);
+    let [short, long, late] = ids;
+    // The short one folds into the line of the copy ranked highest.
+    assert_eq!(
+        week.copies,
+        BTreeMap::from([(long.clone(), vec![short.clone()])])
+    );
+    let day = &week.days[0];
+    assert_eq!(day.session_ids, [long.clone(), late.clone()]);
+    let drawn: Vec<(&str, i64, i64)> = day
+        .parts
+        .iter()
+        .map(|part| (part.session_id.as_str(), part.start_ms, part.end_ms))
+        .collect();
+    assert_eq!(
+        drawn,
+        [
+            (long.as_str(), at(0), at(50)),
+            (late.as_str(), at(50), at(60))
+        ]
+    );
+    assert_eq!((week.sessions_count, week.shares.len()), (2, 2));
+}
+
+/// Two installs' copies of one evening's play, the other's read from
+/// `first` to `last` after 18:00, this one's from `from` to `to`, in
+/// milliseconds: this install once it merged the other's, with the ids of
+/// the other's copy and its own.
+fn own_copy_of((first, last): (i64, i64), (from, to): (i64, i64)) -> (Pc, String, String) {
+    use crate::tracking::usage::testing::{paused, resumed};
+    let (other, own) = two_installs();
+    for (phone, from, to) in [(&other, first, last), (&own, from, to)] {
+        let play = [
+            resumed(HELD_EVENING + from, SET_BACK_GAME),
+            paused(HELD_EVENING + to, SET_BACK_GAME),
+        ];
+        let read = phone.read_usage(&play, HELD_EVENING + to + 15 * MINUTE);
+        assert_eq!(read.sessions, 1);
+    }
+    let [line, copy] = [&other, &own].map(|phone| {
+        phone.act();
+        let [read] = sessions::list_all_sessions(&phone.db)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        read.id
+    });
+    own.merge(&other.back_up(), &[]);
+    (own, line, copy)
+}
+
+#[test]
+fn own_copy_covering_line_corrects_it() {
+    const SECOND: i64 = 1000;
+    // This install read the play but for the last 30 seconds.
+    let (own, line, copy) = own_copy_of((0, 50 * MINUTE), (0, 50 * MINUTE - 30 * SECOND));
+    let week = held_week(&own);
+    assert_eq!(
+        week.copies,
+        BTreeMap::from([(line.clone(), vec![copy.clone()])])
+    );
+    let corrected = crate::tracking::usage::copies::OwnCopy {
+        session_id: copy.clone(),
+        counts_first: true,
+    };
+    assert_eq!(week.own_copies, BTreeMap::from([(line.clone(), corrected)]));
+    // Changed outside Vaultime, it fails its check, so the line's copy
+    // still ranks above it once corrected.
+    own.db
+        .with_conn(|conn| {
+            conn.execute(
+                "UPDATE sessions SET runtime_ms = runtime_ms + 1 WHERE id = ?1",
+                [&copy],
+            )
+            .map_err(crate::db::repo::map_db)
+        })
+        .unwrap();
+    assert!(!held_week(&own).own_copies[&line].counts_first);
+}
+
+#[test]
+fn own_copy_short_of_line_corrects_nothing() {
+    const SECOND: i64 = 1000;
+    // 50 seconds short at each end, more than the slack of two copies.
+    let span = (50 * SECOND, 50 * MINUTE - 50 * SECOND);
+    let (own, line, copy) = own_copy_of((0, 50 * MINUTE), span);
+    let week = held_week(&own);
+    assert_eq!(week.copies, BTreeMap::from([(line, vec![copy])]));
+    assert!(week.own_copies.is_empty());
+}
+
+#[test]
+fn journal_hides_copy_counted_elsewhere() {
+    // A week back at 18:30. One install noted it and wrote the play in two
+    // parts, the other came after it and wrote it whole a week back, as
+    // Android lists it, which counts it all as the longer copy.
+    let (noted, unnoted) = two_installs();
+    assert_eq!(read_set_back(&noted, 7 * DAY_MS, 65).sessions, 2);
+    assert_eq!(read_set_back_unnoted(&unnoted, 7 * DAY_MS, 65).sessions, 1);
+    let desktop = Pc::new("desktop");
+    desktop.merge(&noted.back_up(), &[]);
+    desktop.merge(&unnoted.back_up(), &[]);
+    // The part this week counts nothing, and the copy that holds its time
+    // lies a week back, so it has no line.
+    let week = held_week(&desktop);
+    assert!(week.days.is_empty() && week.copies.is_empty());
+    assert_eq!((week.sessions_count, week.shares.len()), (0, 0));
+    let earlier = week_from(&desktop, HELD_EVENING - 7 * DAY_MS);
+    let [whole] = earlier.days[0].session_ids.clone().try_into().unwrap();
+    assert_eq!(earlier.copies[&whole].len(), 1);
+    assert_eq!(earlier.sessions_count, 1);
+}
+
+#[test]
+fn copy_counts_in_week_it_adds() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    // One install read Sunday 23:00 to 00:10, the other 23:30 to 00:30,
+    // which yields to the longer one up to 00:10 and counts the rest.
+    let (old, new) = two_installs();
+    let sunday = HELD_EVENING - 19 * 60 * MINUTE;
+    let at = |minutes: i64| sunday + minutes * MINUTE;
+    for (phone, from, to) in [(&old, 0, 70), (&new, 30, 90)] {
+        let play = [
+            resumed(at(from), SET_BACK_GAME),
+            paused(at(to), SET_BACK_GAME),
+        ];
+        assert_eq!(phone.read_usage(&play, at(to + 15)).sessions, 1);
+    }
+    let desktop = Pc::new("desktop");
+    desktop.merge(&old.back_up(), &[]);
+    desktop.merge(&new.back_up(), &[]);
+    // Its week folds it into the longer one's line, the next counts it.
+    let earlier = week_from(&desktop, HELD_EVENING - 7 * DAY_MS);
+    assert_eq!(earlier.sessions_count, 1);
+    assert_eq!(earlier.copies.values().flatten().count(), 1);
+    let week = held_week(&desktop);
+    assert_eq!((week.sessions_count, week.carried_over), (1, 1));
+}
+
+#[test]
+fn journal_draws_what_copy_keeps() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    // The longer copy fails its check, so it ranks below and keeps only
+    // what lies past 18:30.
+    let (old, new) = two_installs();
+    let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+    let read = old.read_usage(
+        &[resumed(at(0), SET_BACK_GAME), paused(at(30), SET_BACK_GAME)],
+        at(40),
+    );
+    assert_eq!(read.sessions, 1);
+    let evening = [resumed(at(0), SET_BACK_GAME), paused(at(50), SET_BACK_GAME)];
+    assert_eq!(new.read_usage(&evening, at(60)).sessions, 1);
+    let changed = new.back_up();
+    rewrite(&changed, |conn| {
+        let id: String = conn
+            .query_row("SELECT id FROM sessions", [], |row| row.get(0))
+            .unwrap();
+        lengthen(conn, &id);
+    });
+    let desktop = Pc::new("desktop");
+    desktop.merge(&old.back_up(), &[]);
+    desktop.merge(&changed, &[]);
+    let week = held_week(&desktop);
+    assert!(week.copies.is_empty());
+    let day = &week.days[0];
+    assert_eq!(day.session_ids.len(), 2);
+    let new_id = {
+        new.act();
+        let [read] = sessions::list_all_sessions(&new.db)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        read.id
+    };
+    let drawn: Vec<(i64, i64)> = day
+        .parts
+        .iter()
+        .filter(|part| part.session_id == new_id)
+        .map(|part| (part.start_ms, part.end_ms))
+        .collect();
+    assert_eq!(drawn, [(at(30), at(50))]);
+}
+
 #[test]
 fn corrected_copy_ranks_first() {
     use crate::tracking::usage::testing::{paused, resumed};
@@ -991,9 +1229,36 @@ fn broken_earlier_ledger_ranks_anew() {
             [&first_key],
         )
         .unwrap();
+    // Until then the journal follows the slices, as the stats do.
+    let long = slice_time(&old)
+        .into_keys()
+        .find(|id| *id != short.id)
+        .unwrap();
+    let drawn = |week: &crate::playtime::journal::JournalWeek| -> Vec<(String, i64, i64)> {
+        week.days[0]
+            .parts
+            .iter()
+            .map(|part| (part.session_id.clone(), part.start_ms, part.end_ms))
+            .collect()
+    };
+    let week = held_week(&old);
+    assert!(week.copies.is_empty());
+    assert_eq!(
+        drawn(&week),
+        [
+            (short.id.clone(), at(0), at(20)),
+            (long.clone(), at(30), at(50))
+        ]
+    );
     old.act();
     crate::playtime::slices::notice_outside_writes(&old.db).unwrap();
     assert_eq!(kept(), (0, 50 * MINUTE));
+    let week = held_week(&old);
+    assert_eq!(
+        week.copies,
+        BTreeMap::from([(long.clone(), vec![short.id.clone()])])
+    );
+    assert_eq!(drawn(&week), [(long, at(0), at(50))]);
     // A start finds it current.
     assert_eq!(crate::playtime::slices::ensure_current(&old.db).unwrap(), 0);
 }

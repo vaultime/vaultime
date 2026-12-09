@@ -42,6 +42,7 @@ import {
   startOfDay,
   weekdayOf,
 } from "@/lib/time";
+import { DEVICE } from "@/lib/platform";
 import type { Session, SessionEvent } from "@/lib/types";
 import { markWords, marksPassedBy } from "@/lib/milestones";
 import { stableHash } from "@/lib/utils";
@@ -365,6 +366,35 @@ function clockSetNote(setMs: number): string {
   if (Math.round(by / SECOND_MS) < MINUTE_MS / SECOND_MS) amount = `${Math.round(by / SECOND_MS)}s`;
   else if (Number.isInteger(days)) amount = `${days} ${days === 1 ? "day" : "days"}`;
   return `Goes on from the session before, after the phone's clock was set ${amount} ${setMs > 0 ? "ahead" : "back"}.`;
+}
+
+/**
+ * What the line of a session says of the copies of its play that count
+ * nothing and fold into it, `copies`: where else Vaultime read that play.
+ * `nameOf` names a device, null for this one.
+ */
+export function copiesNote(
+  session: Session,
+  copies: Session[],
+  nameOf: (deviceId: string) => string | null,
+): string | null {
+  if (copies.length === 0) return null;
+  const own = nameOf(session.device_id);
+  const places = [
+    ...new Set(
+      copies
+        .filter((copy) => copy.device_id !== session.device_id)
+        .map((copy) => {
+          const name = nameOf(copy.device_id);
+          if (name === null) return `on this ${DEVICE}`;
+          return name === own ? `by another install on ${name}` : `on ${name}`;
+        }),
+    ),
+  ];
+  const listed = places.length > 1 ? `${places.slice(0, -1).join(", ")} and ${places.at(-1)}` : places[0];
+  const again = copies.some((copy) => copy.device_id === session.device_id);
+  if (!listed) return "Read again after a restore, counted once.";
+  return `Also read ${listed}${again ? " and again after a restore" : ""}, counted once.`;
 }
 
 /** Why a session is flagged or rebuilt, and time left out, in plain words. Null when all is normal. */

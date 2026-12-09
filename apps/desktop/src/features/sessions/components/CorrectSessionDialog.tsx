@@ -37,12 +37,15 @@ type Mode = "trim" | "discard";
 export function CorrectSessionDialog({
   session,
   gameTitle,
+  copyNote,
   open,
   onOpenChange,
   onCorrected,
 }: {
   session: Session;
   gameTitle?: string;
+  /** Says which copy of a phone's play it corrects, where the line shows another one. */
+  copyNote?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCorrected: () => void;
@@ -115,7 +118,8 @@ export function CorrectSessionDialog({
           <DialogHeader>
             <DialogTitle>Correct this session</DialogTitle>
             <DialogDescription>
-              {gameTitle ? `${gameTitle}. ` : ""}A correction only takes time out, it never adds any. The old times
+              {gameTitle ? `${gameTitle}. ` : ""}
+              {copyNote ? `${copyNote} ` : ""}A correction only takes time out, it never adds any. The old times
               and your reason stay in its history
               {session.integrity_status === "suspicious"
                 ? ", and it stays labeled Suspicious."

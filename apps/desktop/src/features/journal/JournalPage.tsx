@@ -26,18 +26,23 @@ import { describeError } from "@/lib/utils";
 import { DaySection } from "./DaySection";
 import { ScreenshotViewer } from "./ScreenshotViewer";
 import { WeekGames } from "./WeekGames";
-import { dayId, entryId, journalDays, leadingShare, longestSession, weekStart, weeksBack, type JournalDay } from "./week";
+import {
+  dayId,
+  entryId,
+  hasSession,
+  journalDays,
+  jumpEntry,
+  leadingShare,
+  longestSession,
+  weekStart,
+  weeksBack,
+} from "./week";
 
 /**
  * Chromium, which WebView2 runs on, opens a date picker for a date field.
  * WebKitGTK may not, so there the field itself shows up to type a day.
  */
 const HAS_DATE_PICKER = typeof navigator !== "undefined" && /Chrome\//.test(navigator.userAgent);
-
-/** Whether a session has an entry or a part on the day. */
-function hasSession(day: JournalDay, sessionId: string): boolean {
-  return day.parts.some((part) => part.session_id === sessionId) || day.sessionIds.includes(sessionId);
-}
 
 const NO_SHARES: DayShare[] = [];
 
@@ -118,6 +123,15 @@ export function JournalPage() {
   const sessionsById = useMemo(() => new Map(sessions.map((session) => [session.id, session])), [sessions]);
   const days = useMemo(() => (shown ? journalDays(shown.play) : []), [shown]);
   const sharesOf = useCallback((sessionId: string) => shown?.play.shares[sessionId] ?? NO_SHARES, [shown]);
+  const copiesOf = useCallback(
+    (sessionId: string) =>
+      (shown?.play.copies[sessionId] ?? []).flatMap((id) => {
+        const copy = sessionsById.get(id);
+        return copy ? [copy] : [];
+      }),
+    [shown, sessionsById],
+  );
+  const ownCopyOf = useCallback((sessionId: string) => shown?.play.own_copies[sessionId], [shown]);
   const weekGames = shown?.play.games;
 
   // The session whose parts are marked on every day, while one of them is
@@ -125,6 +139,9 @@ export function JournalPage() {
   const [linked, setLinked] = useState<string | null>(null);
   // The line or day a jump goes to, scrolled to once its week is on the page.
   const jumpTarget = useRef<string | null>(askedDay ? dayId(askedDay) : null);
+  // The session and day a jump to a line goes to, worked out once its week
+  // is on the page, which knows the line a copy of phone play folded into.
+  const jumpLine = useRef<{ sessionId: string; dayKey: string } | null>(null);
   const flashTimer = useRef<number | undefined>(undefined);
   // The day whose name is marked for a moment after a jump to it.
   const [flashedDay, setFlashedDay] = useState<string | null>(askedDay);
@@ -132,16 +149,15 @@ export function JournalPage() {
   const goToDay = useCallback(
     (dayKey: string) => {
       jumpTarget.current = dayId(dayKey);
+      jumpLine.current = null;
       setPickedWeek(keptWeek(dayKey));
       setFlashedDay(dayKey);
     },
     [setPickedWeek],
   );
-  const jumpTo = useCallback(
-    (sessionId: string, day: Date) => {
-      const dayKey = toDayKey(day);
-      jumpTarget.current = entryId(sessionId, dayKey);
-      setPickedWeek(keptWeek(dayKey));
+  /** Marks the parts of a session on every day for a moment. */
+  const flashLine = useCallback(
+    (sessionId: string) => {
       setLinked(sessionId);
       window.clearTimeout(flashTimer.current);
       flashTimer.current = window.setTimeout(
@@ -149,13 +165,29 @@ export function JournalPage() {
         JOURNAL_LINK_FLASH_MS,
       );
     },
-    [setPickedWeek, setLinked],
+    [setLinked],
+  );
+  const jumpTo = useCallback(
+    (sessionId: string, day: Date) => {
+      const dayKey = toDayKey(day);
+      jumpTarget.current = entryId(sessionId, dayKey);
+      jumpLine.current = { sessionId, dayKey };
+      setPickedWeek(keptWeek(dayKey));
+      flashLine(sessionId);
+    },
+    [setPickedWeek, flashLine],
   );
   useEffect(() => {
-    if (!jumpTarget.current || shown?.monday !== monday) return;
+    if (!jumpTarget.current || !shown || shown.monday !== monday) return;
     const day = jumpTarget.current.startsWith(dayId(""));
+    if (jumpLine.current) {
+      const entry = jumpEntry(shown.play, days, jumpLine.current.sessionId, jumpLine.current.dayKey);
+      jumpTarget.current = entry.id;
+      if (entry.sessionId !== jumpLine.current.sessionId) flashLine(entry.sessionId);
+    }
     const target = document.getElementById(jumpTarget.current);
     jumpTarget.current = null;
+    jumpLine.current = null;
     if (day) {
       window.clearTimeout(dayFlashTimer.current);
       dayFlashTimer.current = window.setTimeout(() => setFlashedDay(null), JOURNAL_LINK_FLASH_MS);
@@ -432,6 +464,8 @@ export function JournalPage() {
             sessionsByGame={sessionsByGame}
             sessionsById={sessionsById}
             sharesOf={sharesOf}
+            copiesOf={copiesOf}
+            ownCopyOf={ownCopyOf}
             markOf={markOf}
             fillOf={fillOf}
             events={events}

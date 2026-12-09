@@ -16,10 +16,11 @@
 //! time, so neither are copies. A session whose place is unknown compares
 //! by what the clocks showed.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::DateTime;
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::clock::PhoneClock;
@@ -373,59 +374,11 @@ impl Plays {
     /// starts by app finds those of one app.
     fn load(conn: &Connection, package: Option<&str>) -> Result<Self> {
         let of_app = if package.is_some() {
-            "AND json_extract(started.payload_json, '$.package') = ?1".to_owned()
+            "AND json_extract(started.payload_json, '$.package') = ?1"
         } else {
-            String::new()
+            ""
         };
-        let mut stmt = conn.prepare_cached(&format!(
-            "SELECT sessions.id, sessions.started_at_wall, {},
-                    sessions.ended_at_wall IS NULL, sessions.device_id,
-                    COALESCE(json_extract(started.payload_json, '$.package'), ''),
-                    json_extract(started.payload_json, '$.{PHONE_ID_FIELD}'),
-                    {}
-               FROM session_events AS started
-               JOIN sessions ON sessions.id = started.session_id
-              WHERE started.sequence = 1
-                AND json_extract(started.payload_json, '$.source') = '{USAGE_SOURCE}'
-                {of_app}
-                AND sessions.integrity_status != '{STATUS_MANUAL}'",
-            read_end_column(),
-            place_columns()
-        ))?;
-        let read = |row: &rusqlite::Row<'_>| {
-            Ok((
-                [row.get::<_, String>(0)?, row.get(1)?, row.get(2)?],
-                row.get::<_, bool>(3)?,
-                ReadOf {
-                    device_id: row.get(4)?,
-                    package: row.get(5)?,
-                    phone_id: row.get(6)?,
-                },
-                [row.get::<_, Option<String>>(7)?, row.get(8)?],
-            ))
-        };
-        let rows = match package {
-            Some(package) => stmt.query_map([package], read)?,
-            None => stmt.query_map([], read)?,
-        };
-        let mut members = Vec::new();
-        for row in rows {
-            let ([id, start, end], open, of, [pinned, read_clock]) = row?;
-            let (Some(start_ms), Some(end_ms)) = (wall_ms(&start), wall_ms(&end)) else {
-                continue;
-            };
-            members.push(Member {
-                copy: PlayCopy {
-                    id,
-                    device_id: of.device_id.clone(),
-                    start_ms,
-                    end_ms,
-                    open,
-                    place: place_of(pinned.as_deref(), read_clock.as_deref(), start_ms),
-                },
-                of,
-            });
-        }
+        let members = members_where(conn, of_app, package)?;
         let index = members
             .iter()
             .enumerate()
@@ -491,6 +444,172 @@ impl Plays {
             .collect();
         Ok(cut(&self.members[at].copy, &above))
     }
+}
+
+/// The copies of the play of each read session among `ids` here, by id, of
+/// those that have any, see `beside_of`. Each app's copies are read once.
+pub(crate) fn copies_of(conn: &Connection, ids: &[String]) -> Result<HashMap<String, Vec<String>>> {
+    let mut by_package: BTreeMap<String, Vec<&String>> = BTreeMap::new();
+    for id in ids {
+        if let Some(package) = read_package(conn, id)? {
+            by_package.entry(package).or_default().push(id);
+        }
+    }
+    let mut found = HashMap::new();
+    for (package, ids) in by_package {
+        let plays = Plays::load(conn, Some(&package))?;
+        for id in ids {
+            let Some(&at) = plays.index.get(id) else {
+                continue;
+            };
+            if !plays.beside[at].is_empty() {
+                let beside = plays.beside[at]
+                    .iter()
+                    .map(|&other| plays.members[other].copy.id.clone())
+                    .collect();
+                found.insert(id.clone(), beside);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The sessions here a phone's usage read wrote, but those the player
+/// added by hand, that `filter` picks, an SQL condition on `sessions` and
+/// the first event, `started`, which takes `param` as its one parameter.
+fn members_where(conn: &Connection, filter: &str, param: Option<&str>) -> Result<Vec<Member>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT sessions.id, sessions.started_at_wall, {},
+                sessions.ended_at_wall IS NULL, sessions.device_id,
+                COALESCE(json_extract(started.payload_json, '$.package'), ''),
+                json_extract(started.payload_json, '$.{PHONE_ID_FIELD}'),
+                {}
+           FROM session_events AS started
+           JOIN sessions ON sessions.id = started.session_id
+          WHERE started.sequence = 1
+            AND json_extract(started.payload_json, '$.source') = '{USAGE_SOURCE}'
+            {filter}
+            AND sessions.integrity_status != '{STATUS_MANUAL}'",
+        read_end_column(),
+        place_columns()
+    ))?;
+    let read = |row: &rusqlite::Row<'_>| {
+        Ok((
+            [row.get::<_, String>(0)?, row.get(1)?, row.get(2)?],
+            row.get::<_, bool>(3)?,
+            ReadOf {
+                device_id: row.get(4)?,
+                package: row.get(5)?,
+                phone_id: row.get(6)?,
+            },
+            [row.get::<_, Option<String>>(7)?, row.get(8)?],
+        ))
+    };
+    let rows = match param {
+        Some(param) => stmt.query_map([param], read)?,
+        None => stmt.query_map([], read)?,
+    };
+    let mut members = Vec::new();
+    for row in rows {
+        let ([id, start, end], open, of, [pinned, read_clock]) = row?;
+        let (Some(start_ms), Some(end_ms)) = (wall_ms(&start), wall_ms(&end)) else {
+            continue;
+        };
+        members.push(Member {
+            copy: PlayCopy {
+                id,
+                device_id: of.device_id.clone(),
+                start_ms,
+                end_ms,
+                open,
+                place: place_of(pinned.as_deref(), read_clock.as_deref(), start_ms),
+            },
+            of,
+        });
+    }
+    Ok(members)
+}
+
+/// The copy this device read of the play whose line another device's copy
+/// holds, which a correction from that line corrects, see `own_copies`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct OwnCopy {
+    pub session_id: String,
+    /// Whether it counts first once corrected: a correction ranks it above
+    /// the copies of its play that stand as well with their check here, and
+    /// none of them stands better, see `Rank`.
+    pub counts_first: bool,
+}
+
+/// For each line of `lines`, the copies of phone play folded into the line
+/// of another copy of their play, the copy among them this device,
+/// `this_device`, read and that ended, whose read span covers the line's
+/// whole, see `PlayCopy::covered_by`. A correction of it then reaches all
+/// the line shows, as the line's copy yields to it all where it ranks
+/// above, see `cut`. `beside` holds the copies of the play of each folded
+/// copy, as `copies_of` gives them. Of two such copies the one that stands
+/// best with its check counts.
+pub(crate) fn own_copies(
+    conn: &Connection,
+    lines: &BTreeMap<String, Vec<String>>,
+    beside: &HashMap<String, Vec<String>>,
+    this_device: &str,
+) -> Result<BTreeMap<String, OwnCopy>> {
+    let ids: BTreeSet<&str> = lines
+        .iter()
+        .flat_map(|(line, folded)| std::iter::once(line).chain(folded))
+        .map(String::as_str)
+        .collect();
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let json = serde_json::to_string(&ids).unwrap_or_default();
+    let read: HashMap<String, PlayCopy> = members_where(
+        conn,
+        "AND sessions.id IN (SELECT value FROM json_each(?1))",
+        Some(&json),
+    )?
+    .into_iter()
+    .map(|member| (member.copy.id.clone(), member.copy))
+    .collect();
+    let mut found = BTreeMap::new();
+    for (line, folded) in lines {
+        let Some(shown) = read.get(line) else {
+            continue;
+        };
+        let mut best: Option<(Standing, &String)> = None;
+        for id in folded {
+            let Some(own) = read.get(id) else {
+                continue;
+            };
+            if own.device_id != this_device || own.open || !shown.covered_by([own]) {
+                continue;
+            }
+            let standing = standing(conn, id)?;
+            if best.is_none_or(|(kept, _)| standing > kept) {
+                best = Some((standing, id));
+            }
+        }
+        let Some((own, id)) = best else {
+            continue;
+        };
+        let mut counts_first = true;
+        for other in beside.get(id).into_iter().flatten() {
+            if standing(conn, other)? > own {
+                counts_first = false;
+                break;
+            }
+        }
+        found.insert(
+            line.clone(),
+            OwnCopy {
+                session_id: id.clone(),
+                counts_first,
+            },
+        );
+    }
+    Ok(found)
 }
 
 /// For each of `members`, the others that are copies of its play: of the

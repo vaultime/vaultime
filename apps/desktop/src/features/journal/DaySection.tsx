@@ -21,7 +21,7 @@ import {
   parseVaultimeDate,
   toDayKey,
 } from "@/lib/time";
-import type { DayShare, PlayRun, Session, SessionEvent, SessionScreenshots } from "@/lib/types";
+import type { DayShare, OwnCopy, PlayRun, Session, SessionEvent, SessionScreenshots } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { PlayBlock } from "./PlayBlock";
 import { ScreenshotStrip } from "./ScreenshotStrip";
@@ -160,6 +160,8 @@ export const DaySection = memo(function DaySection({
   sessionsByGame,
   sessionsById,
   sharesOf,
+  copiesOf,
+  ownCopyOf,
   markOf,
   fillOf,
   events,
@@ -180,6 +182,10 @@ export const DaySection = memo(function DaySection({
   sessionsById: Map<string, Session>;
   /** A session cut at midnight by its id, each day with the time it counts there. */
   sharesOf: (sessionId: string) => DayShare[];
+  /** The copies of a session's play that fold into its line, see `JournalWeekPlay.copies`. */
+  copiesOf: (sessionId: string) => Session[];
+  /** The copy this device read that a line corrects, see `JournalWeekPlay.own_copies`. */
+  ownCopyOf: (sessionId: string) => OwnCopy | undefined;
   /** The game's color in this week. */
   markOf: (gameId: string) => string;
   /** What a game's time bars are filled with. */
@@ -465,6 +471,8 @@ export const DaySection = memo(function DaySection({
                       />
                     )
                   }
+                  copies={copiesOf(session.id)}
+                  ownCopy={ownCopyOf(session.id)}
                   amountsNote={
                     later.length > 0 && (
                       <>

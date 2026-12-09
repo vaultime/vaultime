@@ -26,6 +26,29 @@ export function entryId(sessionId: string, dayKey: string): string {
   return `journal-${sessionId}-${dayKey}`;
 }
 
+/**
+ * The entry a jump to `sessionId` on `dayKey` finds in a week of `play`, as
+ * `days` lay it out, with the session it marks: its own, or for a copy of
+ * phone play folded into the line of another copy that week, that line on
+ * the first day it shows, as the copy has no line of its own there.
+ */
+export function jumpEntry(
+  play: JournalWeekPlay,
+  days: JournalDay[],
+  sessionId: string,
+  dayKey: string,
+): { id: string; sessionId: string } {
+  const line = Object.entries(play.copies).find(([, folded]) => folded.includes(sessionId))?.[0];
+  const shown = line && (days.find((day) => day.sessionIds.includes(line)) ?? days.find((day) => hasSession(day, line)));
+  if (!line || !shown) return { id: entryId(sessionId, dayKey), sessionId };
+  return { id: entryId(line, toDayKey(shown.start)), sessionId: line };
+}
+
+/** Whether a session has an entry or a part on the day. */
+export function hasSession(day: JournalDay, sessionId: string): boolean {
+  return day.parts.some((part) => part.session_id === sessionId) || day.sessionIds.includes(sessionId);
+}
+
 /** The element of a day, for jumps to it. */
 export function dayId(dayKey: string): string {
   return `journal-day-${dayKey}`;

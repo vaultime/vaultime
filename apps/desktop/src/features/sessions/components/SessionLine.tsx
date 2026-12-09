@@ -12,11 +12,12 @@ import { Input } from "@/components/ui/input";
 import { useLibrary, useRunningSession } from "@/features/library/library-context";
 import { CorrectSessionDialog } from "@/features/sessions/components/CorrectSessionDialog";
 import { MINUTE_MS, SESSION_NOTE_MAX_CHARS, USAGE_JOIN_GAP_MS } from "@/lib/constants";
-import { isMergedPc, recordedElsewhere } from "@/lib/devices";
+import { isMergedPc, pcName, recordedElsewhere } from "@/lib/devices";
 import { recordedThrough } from "@/lib/links";
-import { describeSession, sessionAmounts, sessionTrustNote } from "@/lib/session-lines";
+import { copiesNote, describeSession, sessionAmounts, sessionTrustNote } from "@/lib/session-lines";
 import { formatClockTime, formatHoursMinutes, formatSessionStart, parseVaultimeDate } from "@/lib/time";
-import type { Session, SessionEvent } from "@/lib/types";
+import type { OwnCopy, Session, SessionEvent } from "@/lib/types";
+import { DEVICE } from "@/lib/platform";
 import { cn, describeError } from "@/lib/utils";
 
 /**
@@ -41,6 +42,15 @@ function heldLine(session: Session, elsewhere: string | null): string | null {
   return `Played on ${elsewhere} up to ${until}. The phone adds the end once Vaultime opens there.`;
 }
 
+/**
+ * Which copy a line of another device's copy corrects: the one this device
+ * read, which counts first once corrected where the core says so.
+ */
+function ownCopyNote(copy: Session, countsFirst: boolean): string {
+  const from = formatClockTime(parseVaultimeDate(copy.started_at_wall));
+  return `It corrects the copy this ${DEVICE} read, from ${from}${countsFirst ? ", which then counts first" : ""}.`;
+}
+
 /** One session as a sentence, with its numbers, a note of its own and the trust label. */
 export function SessionLine({
   session: stored,
@@ -56,6 +66,8 @@ export function SessionLine({
   record,
   pictures,
   amountsNote,
+  copies = [],
+  ownCopy,
   bordered = true,
   note,
   onSaveNote,
@@ -86,6 +98,10 @@ export function SessionLine({
   pictures?: ReactNode;
   /** Said after the amounts, like how much of the session counts on a later day. */
   amountsNote?: ReactNode;
+  /** Copies of its play, read elsewhere or again, that count nothing and fold into this line. */
+  copies?: Session[];
+  /** The copy among `copies` this device read that covers all the line shows, as the core finds it. */
+  ownCopy?: OwnCopy;
   bordered?: boolean;
   note?: string;
   /** Lets the player write a note. An empty note removes it. */
@@ -109,14 +125,22 @@ export function SessionLine({
   const through = recordedThrough(session, links, thisDeviceId);
   // Only the PC that recorded a merged session may change its history.
   const merged = isMergedPc(devices, session.device_id);
-  const correctable =
+  const correctable = (shown: Session) =>
     Boolean(onCorrected) &&
-    !live &&
-    !merged &&
-    !session.still_running_on &&
-    !session.held_on &&
-    !session.left_open_on;
+    Boolean(shown.ended_at_wall) &&
+    !isMergedPc(devices, shown.device_id) &&
+    !shown.still_running_on &&
+    !shown.held_on &&
+    !shown.left_open_on;
+  // The line of another device's copy corrects this device's own copy of
+  // the play folded into it, where the core found that copy covers all the
+  // line shows, so the correction reaches all of it.
+  const own = ownCopy && copies.find((copy) => copy.id === ownCopy.session_id);
+  const corrects = correctable(session) ? session : own && correctable(own) ? own : undefined;
   const held = heldLine(session, elsewhere);
+  const copied = copiesNote(session, copies, (deviceId) =>
+    deviceId === thisDeviceId ? null : pcName(devices, deviceId),
+  );
   const [editing, setEditing] = useState(false);
   const noteButton = useRef<HTMLButtonElement>(null);
   const [draft, setDraft] = useState("");
@@ -159,7 +183,7 @@ export function SessionLine({
       aside={
         <>
           <IntegrityBadge status={session.integrity_status} checking={unchecked.has(session.id)} />
-          {!editing && (onSaveNote || correctable) && (
+          {!editing && (onSaveNote || corrects) && (
             // Shown on pointing, or always where nothing points, as on a touch screen.
             <span className="flex opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
               {onSaveNote && (
@@ -175,7 +199,7 @@ export function SessionLine({
                   <NotebookPen className="size-3.5" />
                 </Button>
               )}
-              {correctable && (
+              {corrects && (
                 <Button
                   variant="ghost"
                   size="icon-sm"
@@ -205,10 +229,11 @@ export function SessionLine({
         {elsewhere && !held && (
           <span>
             {" "}
-            Played on {elsewhere}.{merged && ` Only ${elsewhere} can correct it.`}
+            Played on {elsewhere}.{merged && !corrects && ` Only ${elsewhere} can correct it.`}
           </span>
         )}
         {held && <span> {held}</span>}
+        {copied && <span> {copied}</span>}
         {through && <span> Played through {through}.</span>}
         {session.still_running_on && (
           <span>
@@ -252,10 +277,11 @@ export function SessionLine({
         note && <p className="font-prose mt-1.5 text-lead leading-snug text-soft italic">“{note}”</p>
       )}
       {pictures}
-      {onCorrected && correcting && (
+      {onCorrected && correcting && corrects && (
         <CorrectSessionDialog
-          session={session}
+          session={corrects}
           gameTitle={gameTitle}
+          copyNote={corrects === session ? undefined : ownCopyNote(corrects, ownCopy?.counts_first ?? false)}
           open={correcting}
           onOpenChange={setCorrecting}
           onCorrected={onCorrected}

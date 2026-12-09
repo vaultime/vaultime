@@ -19,12 +19,15 @@ use crate::db::repo::sessions::row_to_session;
 use crate::earlier::shown_earlier_playtime;
 use crate::error::Result;
 use crate::integrity;
-use crate::playtime::slices::{STEPS_ASIDE, Span, apportion, aside_stretches, wall_ms};
+use crate::playtime::slices::{
+    STEPS_ASIDE, Span, apportion, aside_stretches, join_stretches, wall_ms,
+};
 use crate::playtime::strip::{PlayRun, SideBySideGroup, StripPart, play_runs, side_by_side};
 use crate::playtime::totals::{
     DayTotals, counted_until, day_start_ms, day_totals, open_session_spans,
 };
 use crate::tracking::live::LiveSessions;
+use crate::tracking::usage::copies::OwnCopy;
 
 /// The part of a session that ran on one local day.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -121,6 +124,16 @@ pub struct JournalWeek {
     pub longest_day: Option<String>,
     /// Sessions that began before the week and ran on into it.
     pub carried_over: usize,
+    /// Copies of a phone's play that count nothing in the week, by the
+    /// session whose line they fold into, the copy of their play that holds
+    /// the most of their time there, see `usage::copies::cut`. They have no
+    /// line of their own, and one whose time no copy in the week holds has
+    /// none at all.
+    pub copies: BTreeMap<String, Vec<String>>,
+    /// By line, the copy this device read among those folded into it that
+    /// covers all the line shows, which a correction from the line
+    /// corrects, see `usage::copies::own_copies`.
+    pub own_copies: BTreeMap<String, OwnCopy>,
     /// Statuses given in the week, oldest first, without cleared ones.
     pub status_changes: Vec<WeekStatusChange>,
 }
@@ -137,7 +150,8 @@ struct Placed {
     running_here: bool,
     counts: bool,
     /// Where the strip draws it: its span on the clock, without the stretches
-    /// a game that steps aside set aside.
+    /// a game that steps aside set aside and those a copy of a phone's play
+    /// yields to another copy.
     parts: Vec<(i64, i64)>,
     /// Where its counted time fell.
     spans: Vec<Span>,
@@ -309,6 +323,152 @@ fn placed_between(
         }
     }
     Ok(placed)
+}
+
+/// Leaves out of the strip the stretches the copies of a phone's play among
+/// `placed` yield to other copies, as their slices hold them, or for an
+/// open one as the stats place it, and folds each that counts nothing in
+/// the week `(from_ms, to_ms)` into the line of the copy of its play there
+/// that holds the most of its time, see `JournalWeek::copies`. One whose
+/// time no copy in the week holds has no line at all. Only a session that
+/// keeps less than its record may yield, which spares the others the look.
+fn fold_copies(
+    conn: &Connection,
+    placed: &mut [Placed],
+    week: (i64, i64),
+    this_device: &str,
+) -> Result<Folded> {
+    let short: Vec<String> = placed
+        .iter()
+        .filter(|each| {
+            each.counts
+                && each.spans.iter().map(|span| span.runtime_ms).sum::<i64>()
+                    < each.session.runtime_ms
+        })
+        .map(|each| each.session.id.clone())
+        .collect();
+    let mut folded = Folded::default();
+    if short.is_empty() {
+        return Ok(folded);
+    }
+    let copies = crate::tracking::usage::copies::copies_of(conn, &short)?;
+    let index: HashMap<String, usize> = placed
+        .iter()
+        .enumerate()
+        .map(|(at, each)| (each.session.id.clone(), at))
+        .collect();
+    let mut empty = Vec::new();
+    for id in copies.keys() {
+        let each = &mut placed[index[id]];
+        let kept = join_stretches(
+            each.spans
+                .iter()
+                .filter(|span| span.runtime_ms > 0)
+                .map(|span| (span.start_ms, span.end_ms))
+                .collect(),
+        );
+        each.parts = within(&each.parts, &kept);
+        if counted_within(&each.spans, week) == 0 {
+            empty.push(id.clone());
+        } else if each.start_ms < week.0 && counted_within(&each.spans, (i64::MIN, week.0)) == 0 {
+            // Every week before folded it, so it counts as a session here.
+            folded.first_counting.insert(id.clone());
+        }
+    }
+    empty.sort();
+    for id in &empty {
+        let this = &placed[index[id]];
+        let range = (this.start_ms, this.end_ms);
+        // The copy that holds the most of its time, then the most of the
+        // week, then by id.
+        let line = copies[id]
+            .iter()
+            .filter(|other| !empty.contains(other))
+            .filter_map(|other| Some((other, &placed[*index.get(other)?])))
+            .filter(|(_, other)| other.counts && counted_within(&other.spans, week) > 0)
+            .max_by(|(one, first), (two, second)| {
+                let weight = |each: &Placed| {
+                    (
+                        counted_within(&each.spans, range),
+                        counted_within(&each.spans, week),
+                    )
+                };
+                weight(first)
+                    .cmp(&weight(second))
+                    .then_with(|| two.cmp(one))
+            })
+            .map(|(other, _)| other.clone());
+        placed[index[id]].counts = false;
+        match line {
+            Some(line) => folded.lines.entry(line).or_default().push(id.clone()),
+            None => {
+                folded.unshown.insert(id.clone());
+            }
+        }
+    }
+    folded.own =
+        crate::tracking::usage::copies::own_copies(conn, &folded.lines, &copies, this_device)?;
+    Ok(folded)
+}
+
+/// The copies of a phone's play the journal shows no line of, see
+/// `fold_copies`.
+#[derive(Debug, Default)]
+struct Folded {
+    /// By the session whose line they fold into.
+    lines: BTreeMap<String, Vec<String>>,
+    /// Those whose time no copy in the week holds.
+    unshown: HashSet<String>,
+    /// Those that began before the week and count time first in it.
+    first_counting: HashSet<String>,
+    /// The copy this device read that covers each line whole, see
+    /// `JournalWeek::own_copies`.
+    own: BTreeMap<String, OwnCopy>,
+}
+
+impl Folded {
+    fn contains(&self, id: &String) -> bool {
+        self.unshown.contains(id) || self.lines.values().any(|folded| folded.contains(id))
+    }
+}
+
+/// The parts of `parts` that lie in `kept`, both in order and apart.
+fn within(parts: &[(i64, i64)], kept: &[(i64, i64)]) -> Vec<(i64, i64)> {
+    let mut found = Vec::new();
+    for &(from, to) in parts {
+        for &(start, end) in kept {
+            let (start, end) = (start.max(from), end.min(to));
+            if start < end {
+                found.push((start, end));
+            }
+        }
+    }
+    found
+}
+
+/// The time `spans` count from `from_ms` to `to_ms`, each by the share of
+/// its stretch of the clock that lies there.
+fn counted_within(spans: &[Span], (from_ms, to_ms): (i64, i64)) -> i64 {
+    spans
+        .iter()
+        .filter(|span| span.runtime_ms > 0)
+        .map(|span| {
+            if span.length_ms() == 0 {
+                return if (from_ms..to_ms).contains(&span.start_ms) {
+                    span.runtime_ms
+                } else {
+                    0
+                };
+            }
+            let overlap = span.end_ms.min(to_ms) - span.start_ms.max(from_ms);
+            if overlap <= 0 {
+                return 0;
+            }
+            let share =
+                i128::from(span.runtime_ms) * i128::from(overlap) / i128::from(span.length_ms());
+            i64::try_from(share).unwrap_or(span.runtime_ms)
+        })
+        .sum()
 }
 
 /// The stretches kept for the closed sessions `ids`, by session.
@@ -588,15 +748,17 @@ pub fn journal_week<Tz: TimeZone>(
     let bounds: Vec<i64> = dates.iter().map(|date| day_start_ms(tz, *date)).collect();
     let (week_start, week_end) = (bounds[0], bounds[bounds.len() - 1]);
     let links = games::links(db)?;
-    let placed = db.with_transaction(|conn| {
-        placed_between(
+    let (placed, copies) = db.with_transaction(|conn| {
+        let mut placed = placed_between(
             conn,
             live,
             &links,
             this_device,
             (week_start, week_end),
             now_ms,
-        )
+        )?;
+        let copies = fold_copies(conn, &mut placed, (week_start, week_end), this_device)?;
+        Ok((placed, copies))
     })?;
     let totals = day_totals(db, live, tz, dates[0], dates[dates.len() - 1], now_ms)?;
     let days_played = totals.days_played();
@@ -610,6 +772,7 @@ pub fn journal_week<Tz: TimeZone>(
             .iter()
             .filter(|each| each.start_ms >= from_ms && each.start_ms < to_ms)
             .map(|each| each.session.id.clone())
+            .filter(|id| !copies.contains(id))
             .collect();
         let parts = parts_on_day(&placed, from_ms, to_ms);
         if parts.is_empty() && session_ids.is_empty() {
@@ -632,15 +795,20 @@ pub fn journal_week<Tz: TimeZone>(
             games.push(part.game_id.clone());
         }
     }
-    let starts_in_week = |each: &&Placed| each.start_ms >= week_start && each.start_ms < week_end;
+    // A copy of phone play counts as a session in the first week it counts
+    // time, which may come after the week it began in.
+    let first_here = |each: &&Placed| {
+        each.start_ms >= week_start && each.start_ms < week_end
+            || copies.first_counting.contains(&each.session.id)
+    };
     let sessions_count = placed
         .iter()
-        .filter(starts_in_week)
+        .filter(first_here)
         .filter(|each| each.counts)
         .count();
     let carried_over = placed
         .iter()
-        .filter(|each| each.counts && each.start_ms < week_start)
+        .filter(|each| each.counts && each.start_ms < week_start && !first_here(each))
         .count();
     days.reverse();
     let mut longest_day: Option<&JournalDay> = None;
@@ -668,6 +836,8 @@ pub fn journal_week<Tz: TimeZone>(
         sessions_count,
         carried_over,
         status_changes,
+        copies: copies.lines,
+        own_copies: copies.own,
     })
 }
 

@@ -2,6 +2,7 @@
 import type { DayShare } from "./DayShare";
 import type { GameTime } from "./GameTime";
 import type { JournalDayPlay } from "./JournalDayPlay";
+import type { OwnCopy } from "./OwnCopy";
 import type { TopGame } from "./TopGame";
 import type { WeekStatusChange } from "./WeekStatusChange";
 
@@ -47,6 +48,20 @@ longest_day: string | null,
  * Sessions that began before the week and ran on into it.
  */
 carried_over: number, 
+/**
+ * Copies of a phone's play that count nothing in the week, by the
+ * session whose line they fold into, the copy of their play that holds
+ * the most of their time there, see `usage::copies::cut`. They have no
+ * line of their own, and one whose time no copy in the week holds has
+ * none at all.
+ */
+copies: { [key in string]: Array<string> }, 
+/**
+ * By line, the copy this device read among those folded into it that
+ * covers all the line shows, which a correction from the line
+ * corrects, see `usage::copies::own_copies`.
+ */
+own_copies: { [key in string]: OwnCopy }, 
 /**
  * Statuses given in the week, oldest first, without cleared ones.
  */

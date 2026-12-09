@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { ContextType } from "react";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { LibraryContext } from "@/features/library/library-context";
 import { MINUTE_MS, USAGE_JOIN_GAP_MS } from "@/lib/constants";
 import { formatClockTime } from "@/lib/time";
-import type { Device } from "@/lib/types";
+import type { Device, OwnCopy } from "@/lib/types";
 import { at, session } from "@/test/sessions";
 import { SessionLine } from "./SessionLine";
 
@@ -21,8 +21,16 @@ const PIXEL: Device = {
   merged_at: "2026-11-30T20:00:00Z",
 };
 
-/** The line of `shown` on the device `thisDeviceId`. */
-function line(shown: ReturnType<typeof session>, thisDeviceId: string) {
+/**
+ * The line of `shown` on the device `thisDeviceId`, with the copies of its
+ * play that fold into it and the one of this device the core says it corrects.
+ */
+function line(
+  shown: ReturnType<typeof session>,
+  thisDeviceId: string,
+  copies: ReturnType<typeof session>[] = [],
+  ownCopy?: OwnCopy,
+) {
   const value = {
     devices: [PIXEL],
     thisDeviceId,
@@ -31,10 +39,55 @@ function line(shown: ReturnType<typeof session>, thisDeviceId: string) {
   } as unknown as NonNullable<ContextType<typeof LibraryContext>>;
   render(
     <LibraryContext.Provider value={value}>
-      <SessionLine session={shown} events={[]} gameTitle="Hades" onCorrected={() => {}} />
+      <SessionLine
+        session={shown}
+        events={[]}
+        gameTitle="Hades"
+        copies={copies}
+        ownCopy={ownCopy}
+        onCorrected={() => {}}
+      />
     </LibraryContext.Provider>,
   );
 }
+
+describe("a copy that counts nothing", () => {
+  it("folds into the line that counts", () => {
+    const counting = session(at(2026, 11, 30, 18, 0), 50, { device_id: "desktop" });
+    line(counting, "desktop", [session(at(2026, 11, 30, 18, 0), 30, { device_id: "pixel" })]);
+    expect(screen.getByText("Also read on Pixel 9, counted once.")).toBeTruthy();
+  });
+
+  it("corrects the copy of this device", () => {
+    const counting = session(at(2026, 11, 30, 18, 0), 50, { device_id: "pixel" });
+    const own = session(at(2026, 11, 30, 18, 1), 49, { id: "own", device_id: "phone" });
+    line(counting, "phone", [own], { session_id: "own", counts_first: true });
+    fireEvent.click(screen.getByRole("button", { name: "Correct the time" }));
+    expect(screen.getByText(/It corrects the copy this PC read, from 18:01, which then counts first\./)).toBeTruthy();
+  });
+
+  it("corrects no copy the core names not", () => {
+    // Its span looks close to the line's, but the core found it short.
+    const counting = session(at(2026, 11, 30, 18, 0), 50, { device_id: "pixel" });
+    line(counting, "phone", [session(at(2026, 11, 30, 18, 1), 49, { id: "own", device_id: "phone" })]);
+    expect(screen.queryByRole("button", { name: "Correct the time" })).toBeNull();
+  });
+
+  it("promises the rank the core gives", () => {
+    const counting = session(at(2026, 11, 30, 18, 0), 50, { device_id: "pixel" });
+    // Its label as stored reads well, yet it would not count first.
+    const own = session(at(2026, 11, 30, 18, 0), 50, { id: "own", device_id: "phone" });
+    line(counting, "phone", [own], { session_id: "own", counts_first: false });
+    fireEvent.click(screen.getByRole("button", { name: "Correct the time" }));
+    expect(screen.getByText(/It corrects the copy this PC read, from 18:00\. A correction/)).toBeTruthy();
+  });
+
+  it("corrects nothing of another device", () => {
+    const counting = session(at(2026, 11, 30, 18, 0), 50, { device_id: "pixel" });
+    line(counting, "phone", [session(at(2026, 11, 30, 18, 5), 30, { device_id: "pixel" })]);
+    expect(screen.queryByRole("button", { name: "Correct the time" })).toBeNull();
+  });
+});
 
 describe("a held phone session", () => {
   // Shown up to its last checkpoint, as the core hands it over.

@@ -6,7 +6,16 @@ import { DAYS_PER_WEEK } from "@/lib/constants";
 import { toDayKey } from "@/lib/time";
 import { at, session } from "@/test/sessions";
 import type { JournalWeekPlay, WeekStatusChange } from "@/lib/types";
-import { journalDays, leadingShare, longestSession, weekStart, weeksBack, type JournalDay } from "./week";
+import {
+  entryId,
+  journalDays,
+  jumpEntry,
+  leadingShare,
+  longestSession,
+  weekStart,
+  weeksBack,
+  type JournalDay,
+} from "./week";
 
 // A Wednesday. The week runs from Monday 5 October.
 const NOW = new Date(2026, 9, 7, 12, 0);
@@ -27,6 +36,8 @@ const EMPTY_WEEK: JournalWeekPlay = {
   longest_day: null,
   carried_over: 0,
   status_changes: [],
+  copies: {},
+  own_copies: {},
 };
 
 describe("longestSession", () => {
@@ -80,6 +91,29 @@ describe("journalDays", () => {
     expect(days[1].changes.map((each) => each.status)).toEqual(["finished"]);
     expect(days[2].sessionIds).toEqual(["late"]);
     expect(days[2].start).toEqual(new Date(2026, 9, 5));
+  });
+});
+
+describe("jumpEntry", () => {
+  const week: JournalWeekPlay = {
+    ...EMPTY_WEEK,
+    days: [{ day: "2026-10-05", played_ms: 1, session_ids: ["line"], parts: [], runs: [], side_by_side: [] }],
+    copies: { line: ["copy"] },
+  };
+
+  it("finds the line a copy folded into", () => {
+    // The copy began on Sunday, a day before the line it folds into.
+    expect(jumpEntry(week, journalDays(week), "copy", "2026-10-04")).toEqual({
+      id: entryId("line", "2026-10-05"),
+      sessionId: "line",
+    });
+  });
+
+  it("keeps a line's own entry", () => {
+    expect(jumpEntry(week, journalDays(week), "line", "2026-10-05")).toEqual({
+      id: entryId("line", "2026-10-05"),
+      sessionId: "line",
+    });
   });
 });
 

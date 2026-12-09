@@ -158,8 +158,15 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   cover it but for the slack (`copies::cut`), so the choice follows from
   the copies a device holds, in any order they came. What it yields stays
   in its record, counts nowhere and shows as time counted once with a
-  copy. The slices of a copy that comes in, grows, takes a correction or
-  is vouched for are built again with those of the copies beside it, each
+  copy. The journal reads the same slices: it leaves what a copy yields
+  off the strip and folds a copy that counts nothing in the week into the
+  line of the copy beside it that holds the most of its time there, or
+  shows no line for it where none does, and counts it as a session in the
+  first week it counts time. That line corrects this device's own copy
+  folded into it where that copy's read span covers the line's but for the
+  slack of two copies (`usage::copies::own_copies`). The slices of
+  a copy that comes in, grows, takes a correction or is vouched for are
+  built again with those of the copies beside it, each
   app's copies weighed at once (`copies::cuts_for`), and so are the copies
   beside a deleted game's. The settings keep how each copy that meets
   another and fails its check stands (`copies::trust_fingerprint`), and a
