@@ -82,6 +82,8 @@ function PairWith({
   const [address, setAddress] = useState("");
   const [typed, setTyped] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // While Android is asked, so a second tap on Pair neither asks nor pairs twice.
+  const asking = useRef(false);
 
   /**
    * Pairs once Android lets Vaultime into the network at home, where it
@@ -89,9 +91,11 @@ function PairWith({
    * step it came from.
    */
   async function pair(at: string | null, join: () => Promise<PairedDevice>, resume = () => {}) {
+    if (asking.current) return;
     setError(null);
     let allowed = true;
     if (PHONE && at) {
+      asking.current = true;
       try {
         allowed = await allowServer(`http://${at}`);
       } catch (askError) {
@@ -99,6 +103,8 @@ function PairWith({
         setError(describeError(askError));
         resume();
         return;
+      } finally {
+        asking.current = false;
       }
     }
     if (!allowed) {
