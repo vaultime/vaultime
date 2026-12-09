@@ -782,6 +782,7 @@ fn heard_removed(local: &Local, pin: &Pin, channel: &mut wire::Channel<Timed>) -
 /// One sync with the host `pin` names, as this device with the key `own`.
 fn sync_once(local: &Local, pin: &Pin, own: &wire::Key) -> Result<Once> {
     // Before the dial, as the database may make this device wait.
+    local.pairing.reached(super::Step::ReadsBeforeDial);
     let since = paired::since(&local.db, &local.app.app_dir, &pin.device_id);
     let (mut channel, found, limits) = reach(local, pin, own)?;
     let dialed = found.answered.at;

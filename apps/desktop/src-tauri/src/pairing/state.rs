@@ -12,7 +12,7 @@ use std::net::{IpAddr, TcpListener};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex};
 #[cfg(test)]
-use std::{net::SocketAddrV4, sync::PoisonError};
+use std::{net::SocketAddrV4, sync::PoisonError, sync::mpsc};
 
 use super::pair::Codes;
 use super::tickets::Tickets;
@@ -37,6 +37,9 @@ pub struct Pairing {
     pub(super) code: Mutex<Option<TcpListener>>,
     /// Whether the listener runs.
     pub(super) listening: AtomicBool,
+    /// Where a test hears of the steps this pairing reaches.
+    #[cfg(test)]
+    steps: Mutex<Option<mpsc::Sender<Step>>>,
     /// Where the listener takes connections now, and every place it took
     /// any, for a test to check that it held a port and let go of it
     /// without binding the port.
@@ -44,9 +47,48 @@ pub struct Pairing {
     bound: Mutex<(Vec<SocketAddrV4>, Vec<SocketAddrV4>)>,
 }
 
-#[cfg(test)]
+/// A step a test holds a device back at, which it waits for the device to
+/// reach before it checks what the device does there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Step {
+    /// A guest reads its database before it dials.
+    ReadsBeforeDial,
+    /// A host asks for the turn of a guest's sync.
+    AsksForTurn,
+    /// A host got the turn of a guest's sync.
+    TookTurn,
+}
+
 impl Pairing {
+    /// Tells a test that watches that this pairing reached `step`.
+    #[cfg_attr(
+        not(test),
+        expect(clippy::unused_self, reason = "a test hook, empty in the app")
+    )]
+    pub(super) fn reached(&self, step: Step) {
+        #[cfg(test)]
+        if let Some(sent) = self
+            .steps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            let _ = sent.send(step);
+        }
+        #[cfg(not(test))]
+        let _ = step;
+    }
+
+    /// The steps this pairing reaches from now on.
+    #[cfg(test)]
+    pub(super) fn watch(&self) -> mpsc::Receiver<Step> {
+        let (sent, steps) = mpsc::channel();
+        *self.steps.lock().unwrap_or_else(PoisonError::into_inner) = Some(sent);
+        steps
+    }
+
     /// Notes where the listener takes connections now.
+    #[cfg(test)]
     pub(super) fn note_bound(&self, at: impl IntoIterator<Item = SocketAddrV4>) {
         let mut bound = self.bound.lock().unwrap_or_else(PoisonError::into_inner);
         bound.0 = at.into_iter().collect();
@@ -60,6 +102,7 @@ impl Pairing {
     }
 
     /// Whether the listener takes connections at `at` now.
+    #[cfg(test)]
     pub(super) fn binds(&self, at: SocketAddrV4) -> bool {
         self.bound
             .lock()

@@ -36,6 +36,7 @@ mod turns;
 pub mod wire;
 
 pub use state::Pairing;
+use state::Step;
 
 #[cfg(test)]
 mod sync_tests;

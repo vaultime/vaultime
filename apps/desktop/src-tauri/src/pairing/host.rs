@@ -312,11 +312,14 @@ const REMOVED_MEANWHILE: &str = "That device was removed meanwhile.";
 /// The turn of the guest with `key`, which lasts through its merge and
 /// its note.
 pub(super) fn turn_of(local: &Local, key: Key) -> Result<Turn<Key>> {
-    local
+    local.pairing.reached(super::Step::AsksForTurn);
+    let turn = local
         .pairing
         .of_guests
         .take(key, queue_wait())
-        .ok_or_else(|| VaultimeError::Busy("That device syncs already.".into()))
+        .ok_or_else(|| VaultimeError::Busy("That device syncs already.".into()))?;
+    local.pairing.reached(super::Step::TookTurn);
+    Ok(turn)
 }
 
 fn serve_sync(

@@ -19,7 +19,7 @@ use super::pair::Ledger;
 use super::pins::{self, KnownNet, Pin, Removal, Removed, Role, key_text};
 use super::tests::TEST_KEY;
 use super::wire::{self, Key, Opening};
-use super::{KEY_LOCKED, Reading};
+use super::{KEY_LOCKED, Reading, Step};
 use crate::assets::AssetManager;
 use crate::backup::paired;
 use crate::backup::testing::Pc;
@@ -144,6 +144,14 @@ fn host_id() -> String {
     format!("host-{}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
+/// How long a test waits for a device to reach the step it holds it back
+/// at, far longer than it takes.
+const REACHED: Duration = Duration::from_secs(10);
+
+/// How long a test holds a step back to see that a device waits there, long
+/// enough for one that does not to go on.
+const HOLD_BACK: Duration = Duration::from_millis(200);
+
 /// Lets `host` serve one connection on a loopback port and has `guest` sync
 /// with it.
 fn sync(host: &Device, guest: &Device, listener: &TcpListener) -> device::Synced {
@@ -251,16 +259,22 @@ fn a_guest_reads_its_database_before_it_dials() {
     );
     listener.set_nonblocking(true).unwrap();
     let (held, holding) = mpsc::channel();
+    let steps = guest.local.pairing.watch();
 
     thread::scope(|scope| {
+        let (guest, listener) = (&guest, &listener);
         // Holds the guest's database as an upkeep at start does, and takes
-        // a dial that comes meanwhile.
-        let holder = scope.spawn(|| {
+        // a dial that comes meanwhile, once the guest reached that read.
+        let holder = scope.spawn(move || {
             guest
                 .local
                 .db
                 .with_conn(|_| {
                     held.send(()).unwrap();
+                    assert_eq!(
+                        steps.recv_timeout(REACHED).ok(),
+                        Some(Step::ReadsBeforeDial)
+                    );
                     let until = Instant::now() + HELD;
                     while Instant::now() < until {
                         if let Ok((stream, _)) = listener.accept() {
@@ -354,20 +368,23 @@ fn paired(key: Key) -> (Device, Device, TcpListener) {
 
 #[test]
 fn a_sync_right_behind_another_of_the_same_guest_waits_for_its_turn() {
-    // Long enough for the wait to show, far below the host's.
-    const HELD: Duration = Duration::from_millis(300);
     let (host, guest, listener) = paired([9; 32]);
     // The turn of the sync before, which still merges.
     let merging = host::hold_turn(&host.local, wire::public_of(&guest.key));
-    let started = Instant::now();
+    let steps = host.local.pairing.watch();
     let synced = thread::scope(|scope| {
+        // Ends once the guest's sync asked for its turn and did not get it.
         scope.spawn(move || {
-            thread::sleep(HELD);
+            assert_eq!(steps.recv_timeout(REACHED).ok(), Some(Step::AsksForTurn));
+            assert!(
+                steps.recv_timeout(HOLD_BACK).is_err(),
+                "took a turn still held"
+            );
             drop(merging);
+            assert_eq!(steps.recv_timeout(REACHED).ok(), Some(Step::TookTurn));
         });
         sync(&host, &guest, &listener)
     });
-    assert!(started.elapsed() >= HELD);
     let merged = synced.merged.expect("the host handed over its play");
     assert_eq!(merged.sessions_added, 1);
     let kept = pins::load(&guest.local.app.app_dir).unwrap();
