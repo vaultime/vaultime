@@ -17,8 +17,10 @@ export type JournalWeekPlay = {
  */
 days: Array<JournalDayPlay>, 
 /**
- * Each session with time in the week, cut at local midnights, the day it
- * started first and later days only where it ran.
+ * Each session with time in the week, cut at local midnights, a share
+ * for each day it counts time on and for the day it started, in the
+ * order of the days, so after a step back of its clock a day before the
+ * one it started on may come first.
  */
 shares: { [key in string]: Array<DayShare> }, 
 /**
@@ -47,7 +49,8 @@ sessions_count: number, days_played: number,
  */
 longest_day: string | null, 
 /**
- * Sessions that began before the week and ran on into it.
+ * Sessions that began in another week and counted in it: before it, or
+ * after it where their clock was set back into it.
  */
 carried_over: number, 
 /**

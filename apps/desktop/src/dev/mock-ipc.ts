@@ -235,6 +235,17 @@ const mockPresets = [
 ] as const;
 const [mockScreenWidth, mockScreenHeight] = (params.get("screen") ?? "1920x1032").split("x").map(Number);
 let mockWindowChoice = (params.get("window") ?? "standard") as WindowSizeChoice;
+/** How far the clock was set back in each session whose log notes it. */
+function setBackMs(): Record<string, number> {
+  const back: Record<string, number> = {};
+  for (const event of events) {
+    if (event.event_type !== "clock_step") continue;
+    const offset = (JSON.parse(event.payload_json) as { offset_ms?: number }).offset_ms ?? 0;
+    if (offset < 0) back[event.session_id] = -offset;
+  }
+  return back;
+}
+
 function mockWindowSize(): WindowSizeState {
   const presets = mockPresets.map((preset) => ({
     ...preset,
@@ -673,6 +684,7 @@ mockIPC((cmd, payload) => {
         statusChanges,
         Object.fromEntries(earlierPlaytime.map((entry) => [entry.game_id, entry.earlier_ms])),
         allGames,
+        setBackMs(),
       );
     case "get_year_play":
       return estimateYearPlay(sessionsNow(), Number(args.year), Date.now(), allGames);

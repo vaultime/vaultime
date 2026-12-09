@@ -139,7 +139,8 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   and a moment the clock showed twice counts as the last time it did, so a
   session's play may lie past its start and end, and what depends on where
   play lies reads the play spans and finds sessions by their slices, and the
-  tracker's running sessions through `running_here`. Time a launcher set
+  tracker's running sessions through `running_here`, as the journal does for
+  its strip, its days and the sessions of its week. Time a launcher set
   aside for another game, where that game's spans on the same PC lie, stays
   in the record but counts nowhere, and launchers are placed after the games
   beside them, those added by hand included, and built again when those

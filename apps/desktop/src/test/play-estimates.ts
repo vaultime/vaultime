@@ -4,7 +4,8 @@
 // What the core's journal, year and recent play commands answer, estimated
 // from sessions alone for tests and the browser preview. The core places
 // time by the session events, this spreads each session evenly over its
-// span instead, and nothing steps aside here.
+// span instead, and nothing steps aside here. A session whose clock was set
+// back starts its span that much before it began, as its play lies there.
 
 import {
   DAY_MS,
@@ -46,14 +47,18 @@ import { estimatePlayTotals } from "@/test/play-totals";
 
 interface Span {
   session: Session;
+  /** Where its play lies. */
   start: number;
   end: number;
+  /** When it began. */
+  began: number;
 }
 
-function spanOf(session: Session, now: number): Span {
-  const start = parseVaultimeDate(session.started_at_wall).getTime();
+/** Where `session` played, `setBackMs` before it began once its clock was set back that far. */
+function spanOf(session: Session, now: number, setBackMs = 0): Span {
+  const began = parseVaultimeDate(session.started_at_wall).getTime();
   const end = session.ended_at_wall ? parseVaultimeDate(session.ended_at_wall).getTime() : now;
-  return { session, start, end };
+  return { session, start: began - setBackMs, end, began };
 }
 
 function touches({ start, end }: Span, from: number, to: number): boolean {
@@ -200,7 +205,7 @@ function sideBySide(runs: PlayRun[]): SideBySideGroup[] {
   });
 }
 
-/** A session cut at local midnights, the day it started first. */
+/** A session cut at local midnights, in the order of the days, the first where its play lies. */
 function sharesOf(span: Span): DayShare[] {
   const shares: DayShare[] = [];
   let day = startOfDay(new Date(span.start));
@@ -333,18 +338,21 @@ export function estimateJournalWeek(
   changes: GameStatusChange[] = [],
   earlierMs: Record<string, number> = {},
   games: Game[] = [],
+  setBackMs: Record<string, number> = {},
 ): JournalWeekPlay {
   const start = parseVaultimeDate(from);
   const end = startOfDay(start, DAYS_PER_WEEK);
   const spans = sessions
-    .map((session) => spanOf(session, now))
-    .filter((span) => touches(span, start.getTime(), end.getTime()));
+    .map((session) => spanOf(session, now, setBackMs[session.id]))
+    .filter(
+      (span) => touches(span, start.getTime(), end.getTime()) || (span.began >= start.getTime() && span.began < end.getTime()),
+    );
   const counting = spans.filter((span) => countsAsPlay(span.session));
   const days: JournalDayPlay[] = [];
   for (let day = start; day < end; day = startOfDay(day, 1)) {
     const [from, to] = [day.getTime(), startOfDay(day, 1).getTime()];
     const sessionIds = spans
-      .filter((span) => span.start >= from && span.start < to)
+      .filter((span) => span.began >= from && span.began < to)
       .sort((a, b) => a.session.started_at_wall.localeCompare(b.session.started_at_wall))
       .map((span) => span.session.id);
     const parts: StripPart[] = counting
@@ -395,10 +403,10 @@ export function estimateJournalWeek(
     played_ms: days.reduce((sum, day) => sum + day.played_ms, 0),
     split,
     top_game: topGameOf(split, games),
-    sessions_count: counting.filter((span) => span.start >= start.getTime()).length,
+    sessions_count: counting.filter((span) => span.began >= start.getTime() && span.began < end.getTime()).length,
     days_played: days.filter((day) => day.played_ms > 0).length,
     longest_day: longest?.day ?? null,
-    carried_over: counting.filter((span) => span.start < start.getTime()).length,
+    carried_over: counting.filter((span) => span.began < start.getTime() || span.began >= end.getTime()).length,
     status_changes: statusChangesBetween(
       changes,
       sessions.filter(countsAsPlay).map((session) => spanOf(session, now)),

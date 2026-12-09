@@ -189,16 +189,16 @@ describe("weekSentence", () => {
     );
   });
 
-  it("counts the end of a session from the week before apart from the week's own", () => {
+  it("counts another week's session apart", () => {
     const week = { runtimeMs: 5 * HOUR_MS, longestDay: "Monday", daysPlayed: 2, carriedOver: 1, current: false };
     expect(phraseString(weekSentence({ ...week, sessionsCount: 2, weekNumber: 2 }))).toBe(
-      "Two sessions and the end of one from the week before, five hours in all. Monday was the longest day.",
+      "Two sessions and part of one from another week, five hours in all. Monday was the longest day.",
     );
     expect(phraseString(weekSentence({ ...week, sessionsCount: 2, weekNumber: 1 }))).toBe(
-      "Five hours over two sessions and the end of one from the week before. Monday was the longest day.",
+      "Five hours over two sessions and part of one from another week. Monday was the longest day.",
     );
     expect(phraseString(weekSentence({ ...week, sessionsCount: 0, runtimeMs: 110 * MINUTE_MS, daysPlayed: 1 }))).toBe(
-      "One hour and fifty minutes from the end of a session that began the week before. All of it on Monday.",
+      "One hour and fifty minutes from part of a session that began in another week. All of it on Monday.",
     );
   });
 });

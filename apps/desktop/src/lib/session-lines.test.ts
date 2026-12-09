@@ -19,6 +19,7 @@ import {
   sessionAmounts,
   type SessionContext,
   sessionTrustNote,
+  setBackLead,
 } from "./session-lines";
 
 /** Every way a session can be put, found by giving it other ids. */
@@ -247,6 +248,16 @@ describe("play past midnight", () => {
       "Still playing Elden Ring from [Saturday night]",
       "Elden Ring has been running since [Saturday night]",
     ]).toContain(text(continuedPhrase({ ...late, ended_at_wall: null }, "Elden Ring", sunday)));
+  });
+
+  it("says why it counts before it began", () => {
+    const text = (phrase: ContinuedPhrase) =>
+      `${phrase.before}${phrase.em}${phrase.middle}[${phrase.link}]${phrase.after}`;
+    expect([
+      "Part of Elden Ring from [Saturday night] counts here, as the clock was set back",
+      "Elden Ring from [Saturday night] counts here in part, as the clock was set back",
+    ]).toContain(text(continuedPhrase(late, "Elden Ring", sunday, { earlier: true })));
+    expect(setBackLead(20 * MINUTE_MS)).toBe("The clock was set back, so 20m of it counted on ");
   });
 
   it("gives the part after midnight and the part on a later day with the whole", () => {

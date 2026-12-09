@@ -230,6 +230,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Legacy Games has its mark.** Games from Legacy Games show its mark wherever Vaultime names their launcher, instead of a plain shop.
 - **The taskbar and the shortcuts keep the Vaultime logo.** They no longer take your accent, as Windows and Linux desktops show them from the installed files and often kept an old color. Shortcuts and the Linux app menu that wore an accent get the installed logo back. The tray icon still takes the accent.
 - **The journal and stats keep their week and year.** Back and forward return to the week or year you looked at.
+- **The journal shows play where it counted.** A day's strip draws a session where its time counts, so a stretch the PC slept through shows as a gap, as in the hours of the stats. A session whose clock was set back while it ran shows on every day its play counts, also a day before the one it started on or in another week, where it was missing or drawn backwards, and its entry stays under the day it started and says how much of it counted on an earlier day.
 - **Dates follow your region.** Ranges of days read in the order your region writes dates.
 - **A scan that finds no image keeps the cover.** Scan folder on a game whose folder holds no image leaves its cover as it was.
 - **Faster stats and tray.** A year of stats loads up to three times faster, and the tray answers a click at once even while Vaultime merges, restores or tidies its database.

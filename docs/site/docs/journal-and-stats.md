@@ -10,7 +10,7 @@ Before your first session, the journal and the stats say what will fill them and
 
 The journal opens on this week. **Previous week** and **Next week** move through your history, and **Go to a day** jumps to any date and scrolls to it. A sentence at the top sums up the week and names the game that took most of it, when one did. Below it the week's games stand with their covers and their part of the week's time, the game played most first, each with a bar in its color, and its longest day, which jumps to that day.
 
-Each day shows its total and a strip of 24 hours in the colors of the games you played. Below it every session is a sentence beside the game's cover, with its start and end time and how much of it was active and idle:
+Each day shows its total and a strip of 24 hours in the colors of the games you played, where their time counted, so a stretch the PC slept through shows as a gap. Below it every session is a sentence beside the game's cover, with its start and end time and how much of it was active and idle:
 
 > A long evening in Elden Ring
 >
@@ -39,7 +39,7 @@ Time counts on the day it happened, so a session from 22:40 to 02:15 adds 1h 20m
 - The next day shows no second entry, only a quiet line such as *Still in Elden Ring from Saturday night*, with how much of the whole counts on that day.
 - Each part links to the other, also across weeks, and pointing at either marks both. Pointing at the bar shows each day's part and the whole.
 
-A session that ran for more than a day reads the same way, with every day it touched.
+A session that ran for more than a day reads the same way, with every day it touched. After the system clock was set back while a game ran, its play shows on the days the clock showed, also before the day it started, and its entry stays under the day it started and says how much of it counted on an earlier day.
 
 ## Notes
 

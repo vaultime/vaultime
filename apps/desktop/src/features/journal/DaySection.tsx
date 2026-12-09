@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { memo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, memo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { CARD_WIDTH_PX, cardPosition } from "@/components/charts/play-card";
 import { EntryRow } from "@/components/layout/EntryRow";
 import { Cover } from "@/components/media/Cover";
@@ -11,14 +11,16 @@ import { useRunningSession, type GameSummary } from "@/features/library/library-
 import { SessionLine } from "@/features/sessions/components/SessionLine";
 import { DAYS_PER_WEEK } from "@/lib/constants";
 import { sideBySideSentence, statusSentence } from "@/lib/sentences";
-import { afterMidnightLead, continuedAmounts, continuedPhrase, sessionAmounts } from "@/lib/session-lines";
+import { afterMidnightLead, continuedAmounts, continuedPhrase, sessionAmounts, setBackLead } from "@/lib/session-lines";
 import {
+  calendarDaysAgo,
   compareTimes,
   formatClockTime,
   formatDate,
   formatHoursMinutes,
   formatSpanOnDay,
   parseVaultimeDate,
+  startOfDay,
   toDayKey,
 } from "@/lib/time";
 import type { DayShare, OwnCopy, PlayBefore, PlayRun, Session, SessionEvent, SessionScreenshots } from "@/lib/types";
@@ -77,7 +79,7 @@ export function SessionCard({
         <span className="min-w-0 flex-1 truncate">{title}</span>
       </div>
       <div className="mt-1 font-mono text-xs text-faint">
-        {formatSpanOnDay(started, ended, shares[0] ? dayOf(shares[0]) : day)}
+        {formatSpanOnDay(started, ended, startOfDay(started))}
       </div>
       {shares.length > 1 ? (
         <>
@@ -131,24 +133,46 @@ function JumpLink({ label, onClick, children }: { label: string; onClick: () => 
   );
 }
 
-/** "Thursday", "Thursday and Friday" or "Thursday to Sunday", each day a link to that day. */
-function DayLinks({ shares, onJump }: { shares: DayShare[]; onJump: (day: Date) => void }) {
+/**
+ * "Thursday", "Thursday and Saturday" or "Thursday to Sunday", each day a link
+ * to that day, "to" only for days next to each other. A day a week or more
+ * from `day`, the one the line is on, goes by its date.
+ */
+function DayLinks({ shares, day, onJump }: { shares: DayShare[]; day: Date; onJump: (day: Date) => void }) {
   const link = (share: DayShare) => {
-    const name = formatDate(dayOf(share), { weekday: "long" });
+    const far = Math.abs(calendarDaysAgo(dayOf(share), day)) >= DAYS_PER_WEEK;
+    const name = formatDate(dayOf(share), far ? { day: "numeric", month: "long" } : { weekday: "long" });
     return (
-      <JumpLink label={`${name}, where this session went on`} onClick={() => onJump(dayOf(share))}>
+      <JumpLink key={share.day} label={`${name}, where part of this session counts`} onClick={() => onJump(dayOf(share))}>
         {name}
       </JumpLink>
     );
   };
-  const first = shares[0];
-  const last = shares[shares.length - 1];
-  if (shares.length === 1) return link(first);
+  // Runs of days next to each other, three or more read as one stretch.
+  const runs: DayShare[][] = [];
+  for (const share of shares) {
+    const run = runs[runs.length - 1];
+    const previous = run?.[run.length - 1];
+    if (previous && calendarDaysAgo(dayOf(previous), dayOf(share)) === 1) run.push(share);
+    else runs.push([share]);
+  }
+  const items: ReactNode[] = runs.flatMap((run) =>
+    run.length > 2
+      ? [
+          <span key={run[0].day}>
+            {link(run[0])} to {link(run[run.length - 1])}
+          </span>,
+        ]
+      : run.map(link),
+  );
   return (
     <>
-      {link(first)}
-      {shares.length === 2 ? " and " : " to "}
-      {link(last)}
+      {items.map((item, index) => (
+        <Fragment key={index}>
+          {index === 0 ? "" : index === items.length - 1 ? " and " : ", "}
+          {item}
+        </Fragment>
+      ))}
     </>
   );
 }
@@ -375,10 +399,17 @@ export const DaySection = memo(function DaySection({
           const shares = sharesOf(session.id);
           const share = shares.find((each) => each.day === dayKey);
           if (!share) return null;
-          const phrase = continuedPhrase(session, titleOf(session.game_id), day.start, { throughDay: share.into_next });
-          const mark = markOf(session.game_id);
           const started = parseVaultimeDate(session.started_at_wall);
+          const phrase = continuedPhrase(session, titleOf(session.game_id), day.start, {
+            throughDay: share.into_next,
+            earlier: dayKey < toDayKey(started),
+          });
+          const mark = markOf(session.game_id);
           const ended = session.ended_at_wall ? parseVaultimeDate(session.ended_at_wall) : null;
+          // Its part of this day, from where it began or to where it ended
+          // when that lies on another day, as with play past midnight.
+          const partStart = share.from_before && started < day.start ? started : new Date(share.start_ms);
+          const partEnd = ended && !(share.into_next && ended >= startOfDay(day.start, 1)) ? new Date(share.end_ms) : ended;
           return (
             <EntryRow
               key={`continued-${session.id}`}
@@ -386,7 +417,7 @@ export const DaySection = memo(function DaySection({
               tabIndex={-1}
               {...linkProps(session.id)}
               className="outline-none"
-              when={formatSpanOnDay(started, ended, day.start)}
+              when={formatSpanOnDay(partStart, partEnd, day.start)}
               whenStyle={linked === session.id ? { color: mark } : undefined}
               lead={<EntryCover summary={byGame.get(session.game_id)} title={titleOf(session.game_id)} />}
             >
@@ -397,7 +428,7 @@ export const DaySection = memo(function DaySection({
                 <span className="whitespace-nowrap">
                   <JumpLink
                     label={`${phrase.link}, where this session began`}
-                    onClick={() => onJump(session.id, dayOf(shares[0]))}
+                    onClick={() => onJump(session.id, startOfDay(started))}
                   >
                     {phrase.link}
                   </JumpLink>
@@ -439,8 +470,12 @@ export const DaySection = memo(function DaySection({
               );
             }
             if (!session) return null;
-            const later = sharesOf(session.id).slice(1);
-            const laterMs = later.reduce((sum, share) => sum + share.runtime_ms, 0);
+            // Listed on the day it began, it names the other days it counts on,
+            // those before only once the clock was set back.
+            const shares = sharesOf(session.id);
+            const earlier = shares.filter((share) => share.day < dayKey);
+            const later = shares.filter((share) => share.day > dayKey);
+            const msOf = (some: DayShare[]) => some.reduce((sum, share) => sum + share.runtime_ms, 0);
 
             const ended = session.ended_at_wall ? parseVaultimeDate(session.ended_at_wall) : null;
             const screenshots = screenshotsOf(session.id);
@@ -474,12 +509,25 @@ export const DaySection = memo(function DaySection({
                   copies={copiesOf(session.id)}
                   ownCopy={ownCopyOf(session.id)}
                   amountsNote={
-                    later.length > 0 && (
+                    (earlier.length > 0 || later.length > 0) && (
                       <>
-                        {afterMidnightLead(laterMs)}
-                        <span className="whitespace-nowrap">
-                          <DayLinks shares={later} onJump={(target) => onJump(session.id, target)} />.
-                        </span>
+                        {earlier.length > 0 && (
+                          <>
+                            {setBackLead(msOf(earlier))}
+                            <span className="whitespace-nowrap">
+                              <DayLinks shares={earlier} day={day.start} onJump={(target) => onJump(session.id, target)} />.
+                            </span>
+                            {later.length > 0 && " "}
+                          </>
+                        )}
+                        {later.length > 0 && (
+                          <>
+                            {afterMidnightLead(msOf(later))}
+                            <span className="whitespace-nowrap">
+                              <DayLinks shares={later} day={day.start} onJump={(target) => onJump(session.id, target)} />.
+                            </span>
+                          </>
+                        )}
                       </>
                     )
                   }

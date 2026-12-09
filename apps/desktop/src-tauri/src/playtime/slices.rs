@@ -806,6 +806,7 @@ fn clock_extent(session: &Session, points: &[Point], end_ms: i64) -> Option<(i64
 
 /// The stretch of the clock `session`'s `events` cover up to `end_ms`, see
 /// `clock_extent`.
+#[cfg(test)]
 pub(crate) fn extent_of(
     session: &Session,
     events: &[impl TimedEvent],

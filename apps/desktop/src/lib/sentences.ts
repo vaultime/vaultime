@@ -165,7 +165,7 @@ export function weekSentence({
   gamesCount?: number;
   /** Picks the wording, so weeks read differently. */
   weekNumber?: number;
-  /** Sessions from the week before that went on past its last midnight. */
+  /** Sessions that began in another week and counted in this one. */
   carriedOver?: number;
   /** This week, which may still get more play. */
   current: boolean;
@@ -174,13 +174,14 @@ export function weekSentence({
     return { before: current ? "Nothing played yet this week." : "Nothing played that week." };
   }
   const sessions = countWords(sessionsCount, "session");
-  // A session that began the week before counts only its part in this week.
-  const ends = carriedOver === 1 ? "the end of one" : `the ends of ${numberWords(carriedOver)}`;
-  const fromBefore = carriedOver > 0 ? ` and ${ends} from the week before` : "";
-  const onlyCarried = carriedOver === 1 ? "the end of a session" : `${ends} sessions`;
+  // A session that began in another week, before this one or after it where its clock was set back, counts
+  // only its part in this one.
+  const parts = carriedOver === 1 ? "part of one" : `parts of ${numberWords(carriedOver)}`;
+  const fromBefore = carriedOver > 0 ? ` and ${parts} from another week` : "";
+  const onlyCarried = carriedOver === 1 ? "part of a session" : `${parts} sessions`;
   const lead =
     sessionsCount === 0
-      ? `${capitalize(durationWords(runtimeMs))} from ${onlyCarried} that began the week before.`
+      ? `${capitalize(durationWords(runtimeMs))} from ${onlyCarried} that began in another week.`
       : weekNumber % 2 === 0
         ? `${capitalize(sessions)}${fromBefore}, ${durationWords(runtimeMs)} in all.`
         : `${capitalize(durationWords(runtimeMs))} ${sessionsCount === 1 ? "in one session" : `over ${sessions}`}${fromBefore}.`;

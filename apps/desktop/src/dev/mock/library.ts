@@ -236,9 +236,19 @@ if (params.get("midnight") === "1") {
   }
 }
 
-// A recent clock jump, so one card in the grid shows its badge.
+// A recent clock jump, so one card in the grid shows its badge. It began
+// just after midnight, today or before one yesterday, and the clock set
+// back half an hour puts part of its play on the day before.
 const recentJump = sessions.findLast((session) => session.game_id === games[2].id);
-if (recentJump) recentJump.integrity_status = "suspicious";
+if (recentJump) {
+  const midnight = new Date(now);
+  midnight.setHours(0, 0, 0, 0);
+  const start = midnight.getTime() + 10 * MINUTE_MS;
+  const began = start + recentJump.record_runtime_ms < now ? start : start - DAY_MS;
+  recentJump.integrity_status = "suspicious";
+  recentJump.started_at_wall = iso(began);
+  recentJump.ended_at_wall = iso(began + recentJump.record_runtime_ms);
+}
 
 const liveRuntime = 84 * MINUTE_MS + 10 * SECOND_MS;
 const live: Recorded = {

@@ -19,10 +19,7 @@ use crate::db::repo::sessions::row_to_session;
 use crate::earlier::shown_earlier_playtime_in;
 use crate::error::Result;
 use crate::integrity;
-use crate::playtime::slices::{
-    STEPS_ASIDE, Span, apportion, aside_stretches, extent_of, join_stretches, placing_events,
-    wall_ms,
-};
+use crate::playtime::slices::{Span, apportion, slice_of, wall_ms};
 use crate::playtime::strip::{PlayRun, SideBySideGroup, StripPart, play_runs, side_by_side};
 use crate::playtime::totals::{
     DayTotals, Sharing, counted_until, day_start_ms, day_totals_in, name_holders_among,
@@ -107,8 +104,10 @@ pub struct JournalDay {
 pub struct JournalWeek {
     /// Days with play or with sessions that started on them, newest first.
     pub days: Vec<JournalDay>,
-    /// Each session with time in the week, cut at local midnights, the day it
-    /// started first and later days only where it ran.
+    /// Each session with time in the week, cut at local midnights, a share
+    /// for each day it counts time on and for the day it started, in the
+    /// order of the days, so after a step back of its clock a day before the
+    /// one it started on may come first.
     pub shares: BTreeMap<String, Vec<DayShare>>,
     /// Games that played in the week, in the order they first showed up.
     pub games: Vec<String>,
@@ -124,7 +123,8 @@ pub struct JournalWeek {
     pub days_played: usize,
     /// The day with the most time played, the latest on a tie.
     pub longest_day: Option<String>,
-    /// Sessions that began before the week and ran on into it.
+    /// Sessions that began in another week and counted in it: before it, or
+    /// after it where their clock was set back into it.
     pub carried_over: usize,
     /// Copies of a phone's play that count nothing in the week, by the
     /// session whose line they fold into, the copy of their play that holds
@@ -198,11 +198,11 @@ struct Placed {
     end_ms: i64,
     running_here: bool,
     counts: bool,
-    /// Where the strip draws it: its span on the clock where its stored
-    /// stretches count time, so without what a game that steps aside set
-    /// aside and what a copy of a phone's play yields to another copy, and
-    /// for a session the tracker here runs its span without the time its
-    /// game set aside.
+    /// Where the strip draws it: where its counted time fell, see
+    /// `parts_of`, from its stored stretches, or for a session the tracker
+    /// here runs from those placed now, so without what a game that steps
+    /// aside set aside and what a copy of a phone's play yields to another
+    /// copy.
     parts: Vec<(i64, i64)>,
     /// Where its counted time fell.
     spans: Vec<Span>,
@@ -226,25 +226,23 @@ fn touches(start: i64, end: i64, from: i64, to: i64) -> bool {
     start.max(from) < end.min(to)
 }
 
-/// `span` without the stretches of `aside`, sorted and apart.
-fn without(span: (i64, i64), aside: &[(i64, i64)]) -> Vec<(i64, i64)> {
-    let (start, end) = span;
-    if end <= start || aside.is_empty() {
-        return vec![span];
-    }
-    let mut parts = Vec::new();
-    let mut cursor = start;
-    for &(from, to) in aside {
-        if to <= cursor || from >= end {
-            continue;
+/// Where the strip draws a session with the stretches `spans`: those that
+/// counted time, sorted, with those that overlap or touch as one. So a sleep
+/// inside a session shows as a gap, as it counts nowhere, and after a step
+/// back of the clock the session lies where the clock showed.
+fn parts_of(spans: &[Span]) -> Vec<(i64, i64)> {
+    let mut stretches: Vec<(i64, i64)> = spans
+        .iter()
+        .filter(|span| span.runtime_ms > 0)
+        .map(|span| (span.start_ms, span.end_ms))
+        .collect();
+    stretches.sort_unstable();
+    let mut parts: Vec<(i64, i64)> = Vec::with_capacity(stretches.len());
+    for (start, end) in stretches {
+        match parts.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => parts.push((start, end)),
         }
-        if from > cursor {
-            parts.push((cursor, from));
-        }
-        cursor = cursor.max(to);
-    }
-    if cursor < end {
-        parts.push((cursor, end));
     }
     parts
 }
@@ -253,8 +251,9 @@ fn format_ms(ms: i64) -> String {
     DateTime::from_timestamp_millis(ms).map_or_else(String::new, integrity::format_timestamp)
 }
 
-/// Sessions with time on the clock between `from_ms` and `to_ms`, placed up
-/// to `now_ms`, with their parts and stretches.
+/// Sessions that started between `from_ms` and `to_ms` or counted time on
+/// the clock there, placed up to `now_ms`, with their parts and stretches,
+/// and what counts of each.
 fn placed_between(
     conn: &Connection,
     live: &LiveSessions,
@@ -262,21 +261,7 @@ fn placed_between(
     (from_ms, to_ms): (i64, i64),
     now_ms: i64,
 ) -> Result<(Vec<Placed>, Sharing)> {
-    // Read with a day to spare, as stored times may differ in form, then
-    // checked on the clock. The end picks the sessions, as the weeks looked
-    // at are mostly recent, and the start would pick nearly all of them.
-    let margin = TimeDelta::days(1).num_milliseconds();
-    let mut stmt = conn.prepare_cached(
-        "SELECT * FROM sessions INDEXED BY idx_sessions_ended_at
-             WHERE started_at_wall < ?2 AND (ended_at_wall IS NULL OR ended_at_wall >= ?1)
-             ORDER BY started_at_wall, id",
-    )?;
-    let mut stored = stmt
-        .query_map(
-            params![format_ms(from_ms - margin), format_ms(to_ms + margin)],
-            row_to_session,
-        )?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut stored = sessions_around(conn, (from_ms, to_ms))?;
     // Checked as stored, before the latest tick moves a running one.
     crate::db::repo::sessions::show_checks_in(conn, &mut stored)?;
     for session in &mut stored {
@@ -284,11 +269,6 @@ fn placed_between(
     }
     // What counts of each, as every page counts sessions.
     let sharing = show_counted_in(conn, live, &mut stored, now_ms)?;
-    let stepping: HashSet<String> = {
-        let mut stmt = conn.prepare_cached(&format!("SELECT id FROM games WHERE {STEPS_ASIDE}"))?;
-        let rows = stmt.query_map([], |row| row.get(0))?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
     let running = running_ids(conn)?;
     let mut last_event = conn.prepare_cached(
         "SELECT event_time_wall FROM session_events
@@ -312,26 +292,13 @@ fn placed_between(
                 .and_then(wall_ms)
                 .unwrap_or(start_ms),
         };
-        if !touches(start_ms, end_ms, from_ms, to_ms) {
-            continue;
-        }
         let counts = session.counts_as_play;
-        // The tracker's running sessions are placed now. Every other one is
-        // drawn below from the stretches it keeps.
-        let (parts, spans) = if !counts {
-            (Vec::new(), Vec::new())
-        } else if running_here {
-            let aside = if stepping.contains(&session.game_id) {
-                let events = placing_events(conn, &session.id)?;
-                let extent = extent_of(&session, &events, end_ms);
-                aside_stretches(conn, &session, extent, now_ms, &stepping)?
-            } else {
-                Vec::new()
-            };
-            let spans = running_spans(conn, live, &session, now_ms)?;
-            (without((start_ms, end_ms), &aside), spans)
+        // The tracker's running sessions are placed now. Every other one
+        // reads below the stretches it keeps.
+        let spans = if counts && running_here {
+            running_spans(conn, live, &session, now_ms)?
         } else {
-            (vec![(start_ms, end_ms)], Vec::new())
+            Vec::new()
         };
         placed.push(Placed {
             game_id: links
@@ -343,7 +310,7 @@ fn placed_between(
             end_ms,
             running_here,
             counts,
-            parts,
+            parts: Vec::new(),
             spans,
         });
     }
@@ -355,29 +322,76 @@ fn placed_between(
         .filter(|placed| placed.counts && !placed.running_here)
         .map(|placed| placed.session.id.as_str())
         .collect();
-    let mut stored = stored_spans(conn, &closed)?;
-    for each in placed
-        .iter_mut()
-        .filter(|each| each.counts && !each.running_here)
-    {
-        each.spans = stored.remove(&each.session.id).unwrap_or_default();
-        // A record whose clock went back has no stretch to draw within.
-        if each.end_ms > each.start_ms {
-            each.parts = within(&each.parts, &kept_stretches(&each.spans));
+    let mut kept = stored_spans(conn, &closed)?;
+    for each in placed.iter_mut().filter(|each| each.counts) {
+        if !each.running_here {
+            each.spans = kept.remove(&each.session.id).unwrap_or_default();
         }
+        each.parts = parts_of(&each.spans);
     }
+    // A session is in the week where it started and where it counted time,
+    // and where its record lies, so a copy of a phone's play that counts
+    // nothing in the week folds into the line of the copy beside it.
+    placed.retain(|each| {
+        (each.start_ms >= from_ms && each.start_ms < to_ms)
+            || touches(each.start_ms, each.end_ms, from_ms, to_ms)
+            || each
+                .parts
+                .iter()
+                .any(|&(start, end)| touches(start, end, from_ms, to_ms))
+    });
     Ok((placed, sharing))
 }
 
-/// The stretches of the clock where `spans` count time, joined.
-fn kept_stretches(spans: &[Span]) -> Vec<(i64, i64)> {
-    join_stretches(
-        spans
-            .iter()
-            .filter(|span| span.runtime_ms > 0)
-            .map(|span| (span.start_ms, span.end_ms))
-            .collect(),
-    )
+/// Sessions that started between `from_ms` and `to_ms`, and those that may
+/// have counted time on the clock there, in the order they started.
+fn sessions_around(conn: &Connection, (from_ms, to_ms): (i64, i64)) -> Result<Vec<Session>> {
+    // Read with a day to spare, as stored times may differ in form, then
+    // checked on the clock. The end picks the sessions, as the weeks looked
+    // at are mostly recent, and the start would pick nearly all of them.
+    let margin = TimeDelta::days(1).num_milliseconds();
+    let mut stmt = conn.prepare_cached(
+        "SELECT * FROM sessions INDEXED BY idx_sessions_ended_at
+             WHERE started_at_wall < ?2 AND (ended_at_wall IS NULL OR ended_at_wall >= ?1)",
+    )?;
+    let mut stored = stmt
+        .query_map(
+            params![format_ms(from_ms - margin), format_ms(to_ms + margin)],
+            row_to_session,
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    // Play lies where the clock showed it, which past a step of the clock is
+    // outside a session's start and end, so the sessions that counted time
+    // in the week come by their slices too, and the tracker's running ones,
+    // which keep none. Those are few.
+    let mut known: HashSet<String> = stored.iter().map(|session| session.id.clone()).collect();
+    for running in crate::db::repo::sessions::running_here(conn)? {
+        if known.insert(running.id.clone()) {
+            stored.push(running);
+        }
+    }
+    let mut by_slices = conn.prepare_cached(
+        "SELECT DISTINCT session_id FROM play_slices
+             WHERE slice_start >= ?1 AND slice_start < ?2",
+    )?;
+    let mut ids: Vec<String> = by_slices
+        .query_map(params![slice_of(from_ms), to_ms], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    ids.retain(|id| known.insert(id.clone()));
+    if !ids.is_empty() {
+        let mut more = conn.prepare_cached(
+            "SELECT * FROM sessions WHERE id IN (SELECT value FROM json_each(?1))",
+        )?;
+        let rows = more.query_map(
+            [serde_json::to_string(&ids).unwrap_or_default()],
+            row_to_session,
+        )?;
+        for row in rows {
+            stored.push(row?);
+        }
+    }
+    stored.sort_by(|a, b| (&a.started_at_wall, &a.id).cmp(&(&b.started_at_wall, &b.id)));
+    Ok(stored)
 }
 
 /// The copies of phone play among `placed` folded as `fold_copies` folds
@@ -583,20 +597,6 @@ impl Folded {
     }
 }
 
-/// The parts of `parts` that lie in `kept`, both in order and apart.
-fn within(parts: &[(i64, i64)], kept: &[(i64, i64)]) -> Vec<(i64, i64)> {
-    let mut found = Vec::new();
-    for &(from, to) in parts {
-        for &(start, end) in kept {
-            let (start, end) = (start.max(from), end.min(to));
-            if start < end {
-                found.push((start, end));
-            }
-        }
-    }
-    found
-}
-
 /// The time `spans` count from `from_ms` to `to_ms`, each by the share of
 /// its stretch of the clock that lies there.
 fn counted_within(spans: &[Span], (from_ms, to_ms): (i64, i64)) -> i64 {
@@ -705,13 +705,14 @@ fn shares_by_session<Tz: TimeZone>(
         .collect()
 }
 
-/// A session cut at local midnights, first day first. The day it started is
-/// always there, a later day only where the strip draws it or where it
-/// counted time. Each day leaves out what it counted there with another
-/// copy of its game, `elsewhere` as `Sharing::shared_at` gives it, so the
-/// days add up to what the session counts.
+/// A session cut at local midnights, first day first: the day it started,
+/// and each day where the strip draws it or where it counted time, which
+/// after a step back of the clock may come before the day it started. Each
+/// day leaves out what it counted there with another copy of its game,
+/// `elsewhere` as `Sharing::shared_at` gives it, so the days add up to what
+/// the session counts.
 fn shares_of<Tz: TimeZone>(tz: &Tz, placed: &Placed, elsewhere: &[(i64, i64)]) -> Vec<DayShare> {
-    let Some(mut day) = local_day(tz, placed.start_ms) else {
+    let Some(started) = local_day(tz, placed.start_ms) else {
         return Vec::new();
     };
     let mut by_day = runtime_by_day(tz, &placed.spans);
@@ -720,54 +721,60 @@ fn shares_of<Tz: TimeZone>(tz: &Tz, placed: &Placed, elsewhere: &[(i64, i64)]) -
             *on = (*on - runtime_ms).max(0);
         }
     }
-    // A damaged record can span years, its time is never spread wider.
-    let reach = placed
-        .end_ms
-        .min(placed.start_ms.saturating_add(SESSION_SPREAD_MAX_MS));
-    let mut shares: Vec<DayShare> = Vec::new();
-    let share = |day: NaiveDate, runtime_ms: i64, shares: &mut Vec<DayShare>| {
-        let (from, to) = (
-            day_start_ms(tz, day),
-            day_start_ms(tz, day + TimeDelta::days(1)),
-        );
-        let start_ms = placed.start_ms.max(from);
-        shares.push(DayShare {
-            day: day.format("%Y-%m-%d").to_string(),
-            start_ms,
-            end_ms: start_ms.max(placed.end_ms.min(to)),
-            runtime_ms,
-            from_before: !shares.is_empty(),
-            into_next: false,
-        });
-        to
-    };
-    loop {
-        let (from, to) = (
-            day_start_ms(tz, day),
-            day_start_ms(tz, day + TimeDelta::days(1)),
-        );
-        let runtime_ms = by_day.get(&day).copied().unwrap_or(0);
-        let drawn = placed
-            .parts
-            .iter()
-            .any(|&(start, end)| touches(start, end, from, to));
-        if drawn || runtime_ms > 0 || shares.is_empty() {
-            share(day, runtime_ms, &mut shares);
+    let mut days: BTreeSet<NaiveDate> = by_day.keys().copied().collect();
+    days.insert(started);
+    for &(start, end) in &placed.parts {
+        // A damaged record can span years, its time is never spread wider.
+        let end = end.min(start.saturating_add(SESSION_SPREAD_MAX_MS));
+        let Some(mut day) = local_day(tz, start) else {
+            continue;
+        };
+        loop {
+            let (from, to) = (
+                day_start_ms(tz, day),
+                day_start_ms(tz, day + TimeDelta::days(1)),
+            );
+            if touches(start, end, from, to) {
+                days.insert(day);
+            }
+            if to >= end {
+                break;
+            }
+            day += TimeDelta::days(1);
         }
-        if to >= reach {
-            break;
-        }
-        day += TimeDelta::days(1);
     }
-    // Time placed past the reach, where such a record ended.
-    for (&later, &runtime_ms) in by_day.range(day + TimeDelta::days(1)..) {
-        share(later, runtime_ms, &mut shares);
-    }
-    let last = shares.len().saturating_sub(1);
-    for share in &mut shares[..last] {
-        share.into_next = true;
-    }
-    shares
+    let last = days.len().saturating_sub(1);
+    days.into_iter()
+        .enumerate()
+        .map(|(index, day)| {
+            let (from, to) = (
+                day_start_ms(tz, day),
+                day_start_ms(tz, day + TimeDelta::days(1)),
+            );
+            let on_day: Vec<(i64, i64)> = placed
+                .parts
+                .iter()
+                .filter(|&&(start, end)| touches(start, end, from, to))
+                .map(|&(start, end)| (start.max(from), end.min(to).max(start.max(from))))
+                .collect();
+            let last_end = on_day.iter().map(|part| part.1).max();
+            let (start_ms, end_ms) =
+                if let (Some(&(start_ms, _)), Some(end_ms)) = (on_day.first(), last_end) {
+                    (start_ms, end_ms)
+                } else {
+                    let start_ms = placed.start_ms.clamp(from, to);
+                    (start_ms, start_ms.max(placed.end_ms.min(to)))
+                };
+            DayShare {
+                day: day.format("%Y-%m-%d").to_string(),
+                start_ms,
+                end_ms,
+                runtime_ms: by_day.get(&day).copied().unwrap_or(0),
+                from_before: index > 0,
+                into_next: index < last,
+            }
+        })
+        .collect()
 }
 
 /// The parts of every session that counts on the day from `from` to `to`,
@@ -784,6 +791,7 @@ fn parts_on_day(placed: &[Placed], from: i64, to: i64) -> Vec<StripPart> {
             } else {
                 (start.max(from), end.min(to))
             };
+            // A part that runs on past midnight, either way.
             parts.push((
                 each.start_ms,
                 StripPart {
@@ -791,8 +799,8 @@ fn parts_on_day(placed: &[Placed], from: i64, to: i64) -> Vec<StripPart> {
                     game_id: each.game_id.clone(),
                     start_ms,
                     end_ms,
-                    open_start: start_ms == from && each.start_ms < from,
-                    open_end: end_ms == to && (each.running_here || each.end_ms > to),
+                    open_start: start < from,
+                    open_end: end > to,
                 },
             ));
         }
@@ -1041,9 +1049,16 @@ pub fn journal_week<Tz: TimeZone>(
         .filter(first_here)
         .filter(|each| each.counts)
         .count();
+    // Every other session with parts here is carried over, also one that
+    // began after the week where its clock was set back into it.
     let carried_over = placed
         .iter()
-        .filter(|each| each.counts && each.start_ms < week_start && !first_here(each))
+        .filter(|each| each.counts && !first_here(each))
+        .filter(|each| {
+            each.parts
+                .iter()
+                .any(|&(start, end)| touches(start, end, week_start, week_end))
+        })
         .count();
     days.reverse();
     let mut longest_day: Option<&JournalDay> = None;
@@ -1634,6 +1649,207 @@ mod tests {
         assert_eq!(minutes(&week.shares[&running.id]), [60, 30]);
         assert_eq!(week.days[0].parts[0].end_ms, now);
         assert!(!week.days[0].parts[0].open_end);
+    }
+
+    /// Each day of `week`, oldest first, with the minutes it played and the
+    /// minutes its strip draws.
+    fn drawn(week: &JournalWeek) -> Vec<(String, i64, i64)> {
+        week.days
+            .iter()
+            .rev()
+            .map(|day| {
+                let length: i64 = day
+                    .parts
+                    .iter()
+                    .map(|part| part.end_ms - part.start_ms)
+                    .sum();
+                (day.day.clone(), day.played_ms / MINUTE, length / MINUTE)
+            })
+            .collect()
+    }
+
+    /// Checks `week` against the stats: each day's shares, its strip, which
+    /// draws a stretch the clock showed twice once, `doubled` of it on each
+    /// day, and its time played.
+    fn agrees_with_stats(db: &Database, week: &JournalWeek, now: &str, doubled: &[(&str, i64)]) {
+        let live = LiveSessions::default();
+        let now_ms = utc(now).timestamp_millis();
+        let stats = crate::playtime::totals::day_totals(
+            db,
+            &live,
+            &Berlin,
+            date("2026-01-01"),
+            date("2027-01-01"),
+            now_ms,
+        )
+        .unwrap();
+        // Each day's shares add up to the time the stats count that day.
+        let mut shared: BTreeMap<&str, i64> = BTreeMap::new();
+        for share in week.shares.values().flatten() {
+            *shared.entry(share.day.as_str()).or_default() += share.runtime_ms;
+        }
+        let mut counted: BTreeMap<&str, i64> = BTreeMap::new();
+        for total in &stats.games {
+            *counted.entry(total.bucket.as_str()).or_default() += total.runtime_ms;
+        }
+        for (day, runtime_ms) in &shared {
+            let stats_ms = counted.get(day).copied().unwrap_or(0);
+            assert_eq!(*runtime_ms, stats_ms, "shares of {day}");
+        }
+        // And the strip draws as much clock time as the stats count played.
+        for day in &week.days {
+            let mut parts: Vec<(i64, i64)> = day
+                .parts
+                .iter()
+                .map(|part| (part.start_ms, part.end_ms))
+                .collect();
+            parts.sort_unstable();
+            let mut drawn = 0;
+            let mut reach = i64::MIN;
+            for (start, end) in parts {
+                let from = start.max(reach);
+                drawn += (end - from).max(0);
+                reach = reach.max(end);
+            }
+            let played = stats.played.get(&day.day).copied().unwrap_or(0);
+            let twice = doubled
+                .iter()
+                .find(|(doubled_day, _)| *doubled_day == day.day)
+                .map_or(0, |(_, ms)| *ms);
+            assert_eq!(drawn + twice, played, "strip of {}", day.day);
+            assert_eq!(day.played_ms, played, "{}", day.day);
+        }
+    }
+
+    #[test]
+    fn set_back_counts_where_shown() {
+        use Mark::{Check, Step};
+        let db = database();
+        let (one, two) = (game(&db, "One"), game(&db, "Two"));
+        // Monday 23:40 in Berlin, set back an hour at Tuesday 00:20, ended
+        // Monday 23:30, before it began.
+        let back = recorded(
+            &db,
+            &one,
+            "device",
+            "2026-10-05T21:40:00Z",
+            &[Check(40, 40, 40), Step(40, -60), Check(50, 50, 50)],
+        );
+        // Wednesday 00:05, set back an hour at 00:10, ended Tuesday 23:30.
+        let before = recorded(
+            &db,
+            &two,
+            "device",
+            "2026-10-06T22:05:00Z",
+            &[Check(5, 5, 5), Step(5, -60), Check(25, 25, 25)],
+        );
+        let now = "2026-10-08T10:00:00Z";
+        let week = week_of(&db, &Berlin, "2026-10-05", now);
+        assert_eq!(minutes(&week.shares[&back]), [30, 20]);
+        assert_eq!(minutes(&week.shares[&before]), [20, 5]);
+        assert_eq!(
+            drawn(&week),
+            [
+                ("2026-10-05".to_owned(), 30, 30),
+                ("2026-10-06".to_owned(), 40, 40),
+                ("2026-10-07".to_owned(), 5, 5),
+            ]
+        );
+        // Each is listed on the day it began.
+        assert!(
+            week.days
+                .iter()
+                .any(|day| day.day == "2026-10-07" && day.session_ids == [before.clone()])
+        );
+        agrees_with_stats(&db, &week, now, &[]);
+    }
+
+    #[test]
+    fn set_back_shows_both_weeks() {
+        use Mark::{Check, Step};
+        let db = database();
+        let one = game(&db, "One");
+        // Monday the 12th at 10:00 in Berlin, set back five days at 10:30,
+        // ended Wednesday the 7th at 11:00.
+        let session = recorded(
+            &db,
+            &one,
+            "device",
+            "2026-10-12T08:00:00Z",
+            &[Check(30, 30, 30), Step(30, -5 * 24 * 60), Check(60, 60, 60)],
+        );
+        let now = "2026-10-14T10:00:00Z";
+        let earlier = week_of(&db, &Berlin, "2026-10-05", now);
+        assert_eq!(drawn(&earlier), [("2026-10-07".to_owned(), 30, 30)]);
+        // Counted where it began and carried over into the week it showed.
+        assert_eq!((earlier.sessions_count, earlier.carried_over), (0, 1));
+        agrees_with_stats(&db, &earlier, now, &[]);
+        let later = week_of(&db, &Berlin, "2026-10-12", now);
+        assert_eq!(drawn(&later), [("2026-10-12".to_owned(), 30, 30)]);
+        assert_eq!(later.days[0].session_ids, [session]);
+        assert_eq!((later.sessions_count, later.carried_over), (1, 0));
+        agrees_with_stats(&db, &later, now, &[]);
+    }
+
+    #[test]
+    fn small_step_draws_next_day() {
+        use Mark::{Check, Step};
+        let db = database();
+        let one = game(&db, "One");
+        // Monday 23:55 in Berlin, set back two minutes at Tuesday 00:01,
+        // ended at midnight on the dot.
+        recorded(
+            &db,
+            &one,
+            "device",
+            "2026-10-05T21:55:00Z",
+            &[Check(6, 6, 6), Step(6, -2), Check(7, 7, 7)],
+        );
+        let now = "2026-10-08T10:00:00Z";
+        let week = week_of(&db, &Berlin, "2026-10-05", now);
+        assert_eq!(
+            drawn(&week),
+            [
+                ("2026-10-05".to_owned(), 6, 5),
+                ("2026-10-06".to_owned(), 1, 1),
+            ]
+        );
+        // The minute before midnight the clock showed twice.
+        agrees_with_stats(&db, &week, now, &[("2026-10-05", MINUTE)]);
+    }
+
+    #[test]
+    fn sleep_shows_as_gap() {
+        let db = database();
+        let one = game(&db, "One");
+        // Wednesday 18:00 in Berlin, asleep from 18:30 to 19:30.
+        recorded(
+            &db,
+            &one,
+            "device",
+            "2026-10-07T16:00:00Z",
+            &[
+                Mark::Check(30, 30, 20),
+                Mark::Gap(90),
+                Mark::Check(120, 60, 50),
+            ],
+        );
+        let now = "2026-10-08T10:00:00Z";
+        let week = week_of(&db, &Berlin, "2026-10-05", now);
+        let parts: Vec<(i64, i64)> = week.days[0]
+            .parts
+            .iter()
+            .map(|part| (part.start_ms, part.end_ms))
+            .collect();
+        let at = |text: &str| utc(text).timestamp_millis();
+        assert_eq!(
+            parts,
+            [
+                (at("2026-10-07T16:00:00Z"), at("2026-10-07T16:30:00Z")),
+                (at("2026-10-07T17:30:00Z"), at("2026-10-07T18:00:00Z")),
+            ]
+        );
+        agrees_with_stats(&db, &week, now, &[]);
     }
 
     #[test]

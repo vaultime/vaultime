@@ -1,14 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import type { ReactNode } from "react";
+import type { ContextType, ReactNode } from "react";
 import { act, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { RunningStore, RunningStoreContext } from "@/features/library/library-context";
+import { LibraryContext, RunningStore, RunningStoreContext } from "@/features/library/library-context";
 import { HOUR_MS, MINUTE_MS } from "@/lib/constants";
 import { continuedAmounts } from "@/lib/session-lines";
+import { formatSpanOnDay, startOfDay, toDayKey } from "@/lib/time";
 import type { DayShare, Session } from "@/lib/types";
-import { ContinuedAmounts, SessionCard } from "./DaySection";
+import { ContinuedAmounts, DaySection, SessionCard } from "./DaySection";
 
 /** A session that began late on the 17th and runs on past midnight. */
 const evening = {
@@ -32,6 +33,103 @@ function running(store: RunningStore, children: ReactNode) {
   return render(<RunningStoreContext.Provider value={store}>{children}</RunningStoreContext.Provider>);
 }
 
+/** The day `day` of the journal with `played`, which counts on the days of `shares`. */
+function dayOf(day: Date, played: Session, shares: DayShare[], startedHere: boolean) {
+  const library = { devices: [], thisDeviceId: "desktop", links: [], unchecked: new Set<string>() };
+  const here = shares.find((each) => each.day === toDayKey(day));
+  const start = day.getTime() + 23 * HOUR_MS;
+  const part = { session_id: played.id, game_id: played.game_id, start_ms: start, open_start: false, open_end: false };
+  return render(
+    <LibraryContext.Provider value={library as unknown as NonNullable<ContextType<typeof LibraryContext>>}>
+      <RunningStoreContext.Provider value={new RunningStore()}>
+        <DaySection
+          day={{
+            start: day,
+            sessionIds: startedHere ? [played.id] : [],
+            parts: [{ ...part, end_ms: start + (here?.runtime_ms ?? 0) }],
+            runs: [],
+            groups: [],
+            changes: [],
+            playedMs: 0,
+          }}
+          byGame={new Map()}
+          beforeOf={() => undefined}
+          sessionsById={new Map([[played.id, played]])}
+          sharesOf={() => shares}
+          copiesOf={() => []}
+          ownCopyOf={() => undefined}
+          markOf={() => "red"}
+          fillOf={() => "red"}
+          events={[]}
+          notes={{}}
+          onSaveNote={async () => {}}
+          onCorrected={() => {}}
+          longestId={null}
+          screenshotsOf={() => undefined}
+          onOpenScreenshot={() => {}}
+          flashed={false}
+          linked={null}
+          onLink={() => {}}
+          onJump={() => {}}
+        />
+      </RunningStoreContext.Provider>
+    </LibraryContext.Provider>,
+  );
+}
+
+describe("a session the clock was set back in", () => {
+  // Begun at 00:05 on the 18th, the clock set back half an hour, played to 00:30.
+  const back = {
+    ...evening,
+    started_at_wall: new Date(2026, 10, 18, 0, 5).toISOString(),
+    ended_at_wall: new Date(2026, 10, 18, 0, 30).toISOString(),
+  };
+  // Its play from 23:40 to midnight on the 17th and from midnight to 00:30.
+  const backShares = [
+    { ...share("2026-11-17", 20 * MINUTE_MS, false), start_ms: +new Date(2026, 10, 17, 23, 40), end_ms: +new Date(2026, 10, 18) },
+    { ...share("2026-11-18", 30 * MINUTE_MS, true), start_ms: +new Date(2026, 10, 18), end_ms: +new Date(2026, 10, 18, 0, 30) },
+  ];
+  const text = (element: HTMLElement) => element.textContent?.replace(/\s+/g, " ") ?? "";
+
+  it("names the day before it began", () => {
+    const { container } = dayOf(new Date(2026, 10, 18), back, backShares, true);
+    expect(text(container)).toContain("The clock was set back, so 20m of it counted on Tuesday.");
+    expect(text(container)).not.toContain("after midnight");
+  });
+
+  it("says why it counts a day early", () => {
+    const { container } = dayOf(new Date(2026, 10, 17), back, backShares, false);
+    expect(text(container)).toMatch(/counts here( in part)?, as the clock was set back\./);
+    expect(text(container)).not.toContain("Still in");
+    const day = new Date(2026, 10, 17);
+    expect(text(container)).toContain(formatSpanOnDay(new Date(2026, 10, 17, 23, 40), new Date(2026, 10, 18, 0, 30), day));
+  });
+
+  it("joins only adjoining days", () => {
+    // Shares on the 4th to the 6th and the 10th, set back over a week, and on the 17th.
+    const apart = ["2026-11-04", "2026-11-05", "2026-11-06", "2026-11-10", "2026-11-17"].map((day) =>
+      share(day, 5 * MINUTE_MS, false),
+    );
+    const { container } = dayOf(new Date(2026, 10, 18), back, [...apart, backShares[1]], true);
+    expect(text(container)).toContain("so 25m of it counted on 4 November to 6 November, 10 November and Tuesday.");
+  });
+});
+
+describe("the line on a later day", () => {
+  it("runs from where it began", () => {
+    // From 23:20 on the 17th to 00:20, its part of the 18th from midnight.
+    const late = { ...evening, ended_at_wall: new Date(2026, 10, 18, 0, 20).toISOString() };
+    const parts = [
+      { ...share("2026-11-17", 40 * MINUTE_MS, false), start_ms: +new Date(2026, 10, 17, 23, 20), end_ms: +new Date(2026, 10, 18) },
+      { ...share("2026-11-18", 20 * MINUTE_MS, true), start_ms: +new Date(2026, 10, 18), end_ms: +new Date(2026, 10, 18, 0, 20) },
+    ];
+    const day = new Date(2026, 10, 18);
+    const { container } = dayOf(day, late, parts, false);
+    const shown = container.textContent ?? "";
+    expect(shown).toContain(formatSpanOnDay(new Date(2026, 10, 17, 23, 20), new Date(2026, 10, 18, 0, 20), day));
+  });
+});
+
 describe("a session past midnight in the journal", () => {
   it("shows in its card the whole of it as of the latest poll while it runs", () => {
     const store = new RunningStore();
@@ -45,6 +143,18 @@ describe("a session past midnight in the journal", () => {
     act(() => store.set([{ ...evening, counted_runtime_ms: 2 * HOUR_MS }]));
     expect(screen.getByText("2h 00m")).toBeTruthy();
     expect(screen.queryByText("1h 00m")).toBeNull();
+  });
+
+  it("dates from its first day", () => {
+    // Begun at 00:05 on the 18th, the clock set back an hour, ended at 23:30 the day before.
+    const start = new Date(2026, 10, 18, 0, 5);
+    const end = new Date(2026, 10, 17, 23, 30);
+    const back = { ...evening, started_at_wall: start.toISOString(), ended_at_wall: end.toISOString() };
+    running(
+      new RunningStore(),
+      <SessionCard session={back} shares={shares} day={new Date(2026, 10, 17)} title="Hades" mark="red" style={{}} />,
+    );
+    expect(screen.getByText(formatSpanOnDay(start, end, startOfDay(start)))).toBeTruthy();
   });
 
   it("counts its part after midnight against the whole as of the latest poll", () => {

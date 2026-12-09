@@ -319,23 +319,29 @@ export function continuedPhrase(
   session: Session,
   title: string,
   day: Date,
-  { throughDay = false }: { throughDay?: boolean } = {},
+  { throughDay = false, earlier = false }: { throughDay?: boolean; earlier?: boolean } = {},
 ): ContinuedPhrase {
   const link = beganWords(parseVaultimeDate(session.started_at_wall), day);
-  const options: [before: string, middle: string, after: string][] = !session.ended_at_wall
+  // A day before it began holds play only once the clock was set back.
+  const options: [before: string, middle: string, after: string][] = earlier
     ? [
-        ["Still playing ", " from ", ""],
-        ["", " has been running since ", ""],
+        ["Part of ", " from ", " counts here, as the clock was set back"],
+        ["", " from ", " counts here in part, as the clock was set back"],
       ]
-    : throughDay
+    : !session.ended_at_wall
       ? [
-          ["Still in ", " from ", ", all through the day"],
-          ["", " ran on all day, open since ", ""],
+          ["Still playing ", " from ", ""],
+          ["", " has been running since ", ""],
         ]
-      : [
-          ["Still in ", " from ", ""],
-          ["", ", carried on from ", ""],
-        ];
+      : throughDay
+        ? [
+            ["Still in ", " from ", ", all through the day"],
+            ["", " ran on all day, open since ", ""],
+          ]
+        : [
+            ["Still in ", " from ", ""],
+            ["", ", carried on from ", ""],
+          ];
   const [before, middle, after] = options[stableHash(session.id) % options.length];
   return { before, em: title, middle, link, after };
 }
@@ -349,6 +355,11 @@ function partAmount(ms: number, start: boolean): string {
 /** "2h 15m of it after midnight, counted on ", followed by the days. */
 export function afterMidnightLead(laterMs: number): string {
   return `${partAmount(laterMs, true)} of it after midnight, counted on `;
+}
+
+/** "The clock was set back, so 20m of it counted on ", followed by the days before it began. */
+export function setBackLead(earlierMs: number): string {
+  return `The clock was set back, so ${partAmount(earlierMs, false)} of it counted on `;
 }
 
 /** "2h 15m of its 3h 35m count on this day." for a day a session went on to. */
