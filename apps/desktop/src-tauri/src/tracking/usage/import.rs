@@ -1150,7 +1150,8 @@ enum Cover {
 /// back open. It covers the span it was read with, from its
 /// start to its first end, or to its newest event while a read holds it
 /// open, so a correction that shortened it brings none of its time back,
-/// and a session the player added or timed keeps no read play out. The span
+/// and a session the player added or timed keeps no read play out. Only one
+/// that passes its check covers, see `copies::sound`. The span
 /// moves as far as Android moved its history since the clock each end of it
 /// counts in, see `ReadStart::moved_since`, which is the same for both, as
 /// a read session lies in one clock, and for a clock the log follows that is
@@ -1225,6 +1226,12 @@ fn covered(
             None => from,
         };
         if from < end_ms && to > start_ms {
+            // Only a session that passes its check covers, so a read writes
+            // its own copy beside one that does not, and the copy that
+            // ranks higher counts, see `copies::Rank`.
+            if !super::copies::sound(conn, id)? {
+                continue;
+            }
             if !left_open {
                 return Ok((Cover::Whole, blind));
             }

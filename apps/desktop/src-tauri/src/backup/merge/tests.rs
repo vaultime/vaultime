@@ -1188,6 +1188,31 @@ fn unvouched_copy_outranks_failing() {
 }
 
 #[test]
+fn unvouched_copy_lets_read_in() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    // The later install took in play the earlier one read under a key the
+    // player did not confirm yet, then reads the same play itself.
+    let (mut old, new) = two_installs();
+    new.merge(&old.back_up(), &[]);
+    old.me = ledger::test_pc("pixel-old");
+    let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+    let evening = [resumed(at(0), SET_BACK_GAME), paused(at(50), SET_BACK_GAME)];
+    assert_eq!(old.read_usage(&evening, at(60)).sessions, 1);
+    new.merge(&old.back_up(), &[]);
+    let [unvouched] = sessions::list_all_sessions(&new.db)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(new.status(&unvouched.id), integrity::STATUS_SUSPICIOUS);
+    // So it writes its own copy, which ranks above and counts it all.
+    assert_eq!(new.read_usage(&evening, at(60)).sessions, 1);
+    let time = slice_time(&new);
+    let own = time.keys().find(|id| **id != unvouched.id).unwrap().clone();
+    assert_eq!(new.status(&own), STATUS_LOCAL);
+    assert_eq!((time[&own], time[&unvouched.id]), (50 * MINUTE, 0));
+}
+
+#[test]
 fn broken_earlier_ledger_ranks_anew() {
     use crate::tracking::usage::testing::{paused, resumed};
     // The earlier install read play from 18:00 to 18:30 and trimmed it to
