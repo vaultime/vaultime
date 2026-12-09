@@ -801,24 +801,40 @@ pub(crate) fn is_link_code(text: &str) -> bool {
 /// returns the digits to show. A retry sends what it sent before.
 pub fn join(me: &OwnLedger, name: &str) -> Result<String> {
     refuse_while_signed_in()?;
-    let mut guard = joining();
-    let joining = match guard.take() {
-        Some(PhoneLink::Read { code, text }) => Box::new(start_join(*code, &text, me, name)?),
-        Some(PhoneLink::Joined(joining)) => joining,
-        None => return Err(no_code()),
+    // The code stays where the player's Cancel and a new code find it while
+    // the server is asked.
+    let (digits, address, pin, sent) = {
+        let mut guard = joining();
+        let joining = match guard.take() {
+            Some(PhoneLink::Read { code, text }) => Box::new(start_join(*code, &text, me, name)?),
+            Some(PhoneLink::Joined(joining)) => joining,
+            None => return Err(no_code()),
+        };
+        let taken = (
+            joining.agreement.digits.clone(),
+            joining.code.server.clone(),
+            joining.code.pin(),
+            Sent(joining.body.clone()),
+        );
+        *guard = Some(PhoneLink::Joined(joining));
+        taken
     };
-    let digits = joining.agreement.digits.clone();
-    let (address, pin, body) = (
-        joining.code.server.clone(),
-        joining.code.pin(),
-        joining.body.clone(),
-    );
-    *guard = Some(PhoneLink::Joined(joining));
     let server = Server::with_pin(&address, Some(pin))?;
-    let request = server
-        .request(Method::POST, "/v2/links/join", None)
-        .json(&body);
-    match server.send::<Value>(request)? {
+    let answer = server.send::<Value>(
+        server
+            .request(Method::POST, "/v2/links/join", None)
+            .json(&sent.0),
+    )?;
+    // A code the player let go of meanwhile is no longer this join's.
+    let mut guard = joining();
+    let still = matches!(
+        guard.as_ref(),
+        Some(PhoneLink::Joined(joining)) if joining.body["token"] == sent.0["token"]
+    );
+    if !still {
+        return Err(no_code());
+    }
+    match answer {
         Ok(_) => Ok(digits),
         Err(refusal) => {
             *guard = None;
@@ -1742,6 +1758,43 @@ mod tests {
         assert!(requests[2].head.starts_with("POST /v2/auth/logout "));
         assert_eq!(requests[2].json()["refresh_token"], "refresh");
         assert_eq!(session::kept().unwrap(), None);
+    }
+
+    #[test]
+    fn scan_waits_for_no_join() {
+        let _turn = turn();
+        let certificate = TestCertificate::own();
+        let pin = certificate.fingerprint.clone();
+        let other = opened_link(
+            "https://vaultime.example.com:8443",
+            &AccountKey::new().unwrap(),
+            &any_pin(),
+        );
+        let scanned = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&scanned);
+        let (_, served) = serve_tls_with(
+            certificate,
+            |address| {
+                let link = opened_link(address, &AccountKey::new().unwrap(), &pin);
+                read(&link.text).unwrap();
+                let gone = r#"{"error":{"message":"the code ran out"}}"#;
+                vec![("404 Not Found", gone.into())]
+            },
+            move |_| {
+                // The player scans another code while the join is asked.
+                // Tried only, as a join that held the code would wait for
+                // this answer.
+                if JOINING.try_lock().is_ok() {
+                    seen.store(read(&other.text).is_ok(), Ordering::SeqCst);
+                }
+            },
+        );
+        join(&device("phone-1", "b"), "Pixel").unwrap_err();
+        assert!(scanned.load(Ordering::SeqCst), "the scan waited");
+        // The refused join leaves the new code alone.
+        assert!(matches!(*joining(), Some(PhoneLink::Read { .. })));
+        *joining() = None;
+        assert_eq!(served.join().unwrap().len(), 1);
     }
 
     #[test]
