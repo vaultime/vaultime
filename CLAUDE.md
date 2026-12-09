@@ -140,13 +140,19 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   session's play may lie past its start and end, and what depends on where
   play lies reads the play spans and finds sessions by their slices, and the
   tracker's running sessions through `running_here`, as the journal does for
-  its strip, its days and the sessions of its week. Time a launcher set
-  aside for another game, where that game's spans on the same PC lie, stays
-  in the record but counts nowhere, and launchers are placed after the games
-  beside them, those added by hand included, and built again when those
-  change (`slices::rebuild_around`). Time added by hand is set aside where
-  another device recorded active play of the same shown game, or any
-  device's read of a phone's usage history read it, its own included
+  its strip, its days and the sessions of its week. The stretch a session's
+  play covers comes from one helper (`extent::play_extent`): its start and
+  end, an open session's up to where it ends for the sessions around it,
+  widened to its stored stretches, and for one the tracker here runs, of
+  which those that noted a step of the clock are found through the index
+  `idx_session_events_strays`, every moment its record names, as for a
+  launcher that noted one, whose pass may step aside in full. Time a
+  launcher set aside for another game, where that game's spans on the same
+  PC lie, stays in the record but counts nowhere, and launchers are placed
+  after the games beside them, those added by hand included, and built again
+  when those change (`slices::rebuild_around`). Time added by hand is set
+  aside where another device recorded active play of the same shown game, or
+  any device's read of a phone's usage history read it, its own included
   (`slices::recorded_elsewhere`), and is placed after the recorded sessions
   it may step aside for. Two games at once both count. A trim cuts at the
   last time the clock showed its new end in the record as earlier

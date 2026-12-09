@@ -60,6 +60,23 @@ pub fn game(db: &Database, title: &str) -> String {
 /// the last check its end. Sliced along with the sessions that step aside
 /// around it. Returns its id.
 pub fn recorded(db: &Database, game_id: &str, device: &str, start: &str, marks: &[Mark]) -> String {
+    record(db, game_id, device, start, marks, true)
+}
+
+/// A session of `game_id` on `device` from `start` that still runs, with
+/// `marks`, each check a checkpoint. Returns its id.
+pub fn running(db: &Database, game_id: &str, device: &str, start: &str, marks: &[Mark]) -> String {
+    record(db, game_id, device, start, marks, false)
+}
+
+fn record(
+    db: &Database,
+    game_id: &str,
+    device: &str,
+    start: &str,
+    marks: &[Mark],
+    close: bool,
+) -> String {
     let start = utc(start);
     let session = sessions::create_session_at(db, game_id, device, start).unwrap();
     let mut set = 0;
@@ -98,7 +115,7 @@ pub fn recorded(db: &Database, game_id: &str, device: &str, start: &str, marks: 
                 }
                 Mark::Check(minute, run, act) => {
                     (last, runtime, active) = (minute, run, act);
-                    let closing = index + 1 == marks.len();
+                    let closing = close && index + 1 == marks.len();
                     let mut payload = serde_json::json!({
                         "runtime_ms": run * MINUTE,
                         "active_ms": act * MINUTE,
@@ -121,14 +138,15 @@ pub fn recorded(db: &Database, game_id: &str, device: &str, start: &str, marks: 
         }
         conn.execute(
             "UPDATE sessions SET ended_at_wall = ?1, runtime_ms = ?2, elapsed_monotonic_ms = ?2,
-                 active_ms = ?3, idle_ms = ?4, closed_cleanly = 1
+                 active_ms = ?3, idle_ms = ?4, closed_cleanly = ?6
              WHERE id = ?5",
             params![
-                at(last, set),
+                close.then(|| at(last, set)),
                 runtime * MINUTE,
                 active * MINUTE,
                 (runtime - active) * MINUTE,
-                session.id
+                session.id,
+                close
             ],
         )?;
         rebuild_session_and_around(conn, &session.id)

@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Timelike, Utc};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
 use crate::constants::PLAY_SLICE_MS;
@@ -17,6 +17,7 @@ use crate::db::models::Session;
 use crate::db::repo::games;
 use crate::db::repo::map_db;
 use crate::error::Result;
+use crate::playtime::extent;
 use crate::playtime::games::counts_as_play;
 use crate::playtime::slices::{
     self as slices, STEPS_ASIDE, Slice, Span, apportion, aside_stretches, last_point,
@@ -134,27 +135,35 @@ pub(crate) fn running_spans(
     })
 }
 
+/// Where the play of a session the tracker here runs lies on the clock, in
+/// order: from its start up to its latest tick, else its last event or,
+/// without one, its start, and past the two where its clock was set back,
+/// see `extent::extent_until`. None for a start that does not read.
+fn running_extent(
+    conn: &rusqlite::Connection,
+    live: &LiveSessions,
+    session: &Session,
+) -> Result<Option<(i64, i64)>> {
+    let end = match live.counted(&session.id) {
+        Some((counted_at_ms, _)) => Some(counted_at_ms),
+        None => extent::newest_event_ms(conn, &session.id)?
+            .or_else(|| wall_ms(&session.started_at_wall)),
+    };
+    match end {
+        Some(end) => extent::extent_until(conn, session, end),
+        None => Ok(None),
+    }
+}
+
 /// The moment `running_spans` places a session the tracker here runs up
-/// to, which none of its stretches goes past: its latest tick, else its
-/// last event or, without one, its start. None when nothing is placed.
+/// to, which none of its stretches goes past, see `running_extent`. None
+/// when nothing is placed.
 pub(crate) fn placed_until(
     conn: &rusqlite::Connection,
     live: &LiveSessions,
     session: &Session,
 ) -> Result<Option<i64>> {
-    if let Some((counted_at_ms, _)) = live.counted(&session.id) {
-        return Ok(Some(counted_at_ms));
-    }
-    let last: Option<String> = conn
-        .prepare_cached(
-            "SELECT event_time_wall FROM session_events
-             WHERE session_id = ?1 ORDER BY sequence DESC LIMIT 1",
-        )
-        .and_then(|mut stmt| stmt.query_row([&session.id], |row| row.get(0)).optional())?;
-    Ok(last
-        .as_deref()
-        .and_then(wall_ms)
-        .or_else(|| wall_ms(&session.started_at_wall)))
+    Ok(running_extent(conn, live, session)?.map(|(_, until)| until))
 }
 
 /// What was played between two moments, running sessions up to the latest
@@ -1192,25 +1201,37 @@ fn stored_slices_since(
 
 /// Sessions the tracker here runs that another session of the same shown
 /// game ran beside, each with the games that count as that game, the shown
-/// one first.
-fn running_beside_copies(conn: &rusqlite::Connection) -> Result<Vec<(Session, Vec<String>)>> {
+/// one first, and where its play begins on the clock, see
+/// `running_extent`. Another session counts where its play reaches past
+/// that, by its end or its stored stretches.
+fn running_beside_copies(
+    conn: &rusqlite::Connection,
+    live: &LiveSessions,
+) -> Result<Vec<(Session, Vec<String>, i64)>> {
     let mut beside = Vec::new();
     for session in running_sessions(conn, None)? {
+        let Some((from_ms, _)) = running_extent(conn, live, &session)? else {
+            continue;
+        };
         let set = games::linked_set(conn, &session.game_id)?;
         let ids = serde_json::to_string(&set).unwrap_or_default();
+        let from = chrono::DateTime::from_timestamp_millis(from_ms).map_or_else(
+            || session.started_at_wall.clone(),
+            crate::integrity::format_timestamp,
+        );
         let other: bool = conn
             .prepare_cached(
                 "SELECT EXISTS (SELECT 1 FROM sessions
                      WHERE id != ?1 AND game_id IN (SELECT value FROM json_each(?2))
-                       AND (ended_at_wall IS NULL OR ended_at_wall > ?3))",
+                       AND (ended_at_wall IS NULL OR ended_at_wall > ?3
+                           OR EXISTS (SELECT 1 FROM play_spans
+                               WHERE play_spans.session_id = sessions.id AND span_end > ?4)))",
             )
             .and_then(|mut stmt| {
-                stmt.query_row(params![session.id, ids, session.started_at_wall], |row| {
-                    row.get(0)
-                })
+                stmt.query_row(params![session.id, ids, from, from_ms], |row| row.get(0))
             })?;
         if other {
-            beside.push((session, set));
+            beside.push((session, set, from_ms));
         }
     }
     Ok(beside)
@@ -1330,12 +1351,12 @@ fn copy_slices(
     let any_stored = sessions
         .iter()
         .any(|session| !unstored.contains(&session.id));
-    let beside = running_beside_copies(conn)?;
+    let beside = running_beside_copies(conn, live)?;
     // Only quarter hours with time of the given sessions matter, so
     // nothing before the first of them is read or placed.
     let asked: HashSet<&str> = sessions.iter().map(|session| session.id.as_str()).collect();
     let mut placed: HashMap<String, Vec<Span>> = HashMap::new();
-    for (running, _) in &beside {
+    for (running, ..) in &beside {
         if asked.contains(running.id.as_str()) {
             placed.insert(
                 running.id.clone(),
@@ -1375,9 +1396,9 @@ fn copy_slices(
                 }
             }
         }
-        for (running, set) in beside {
+        for (running, set, play_from_ms) in beside {
             let game = set[0].clone();
-            let start_ms = slice_of(wall_ms(&running.started_at_wall).unwrap_or(0));
+            let start_ms = slice_of(play_from_ms);
             for (session, recorded, slice) in
                 stored_slices_since(conn, &set, start_ms.max(from_ms))?
             {
@@ -2432,6 +2453,55 @@ mod tests {
             30
         );
         assert_eq!(minutes(&[twice[0], ("s2", "x", &[(5, 5, 10)])]), 35);
+    }
+
+    #[test]
+    fn placed_until_covers_play_set_back() {
+        use crate::playtime::testing::Mark::{Check, Step};
+        crate::integrity::ledger::act_as(Some(&crate::integrity::ledger::test_pc("device")));
+        let db = testing::database();
+        let match_game = testing::game(&db, "Match");
+        // Running here, set back an hour at 18:40, its newest event at
+        // 17:50 and its play up to 18:30 on the clock.
+        let id = testing::running(
+            &db,
+            &match_game,
+            "device",
+            "2026-10-02T18:00:00Z",
+            &[Check(30, 30, 30), Step(40, -60), Check(50, 50, 50)],
+        );
+        let session = db
+            .with_conn(|conn| sessions::stored_session(conn, &id).map_err(crate::db::repo::map_db))
+            .unwrap();
+        let until = db
+            .with_conn(|conn| placed_until(conn, &LiveSessions::default(), &session))
+            .unwrap();
+        assert_eq!(until, wall_ms("2026-10-02T18:30:00.000Z"));
+        crate::integrity::ledger::act_as(None);
+    }
+
+    #[test]
+    fn running_copy_shares_play_set_back() {
+        use crate::playtime::testing::Mark::{Check, Step};
+        crate::integrity::ledger::act_as(Some(&crate::integrity::ledger::test_pc("device")));
+        let db = testing::database();
+        let (steam, gog) = (game(&db, "Steam copy"), game(&db, "GOG copy"));
+        games::link_game(&db, &gog, Some(&steam)).unwrap();
+        // Running from 18:40, set back half an hour at 18:45 and on up to
+        // 18:25, so the other copy from 18:16 to 18:24 ran beside it.
+        testing::running(
+            &db,
+            &steam,
+            "device",
+            "2026-10-02T18:40:00Z",
+            &[Check(5, 5, 5), Step(5, -30), Check(15, 15, 15)],
+        );
+        played_game(&db, &gog, "2026-10-02T18:16:00Z", 8);
+        let mut listed = sessions::list_all_sessions(&db).unwrap();
+        fill_copy_overlap(&db, &LiveSessions::default(), &mut listed, 0).unwrap();
+        let shared: i64 = listed.iter().map(|session| session.copy_overlap_ms).sum();
+        assert_eq!(shared, 8 * MINUTE);
+        crate::integrity::ledger::act_as(None);
     }
 
     #[test]

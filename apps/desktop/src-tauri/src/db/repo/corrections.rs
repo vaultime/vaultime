@@ -7,6 +7,7 @@
 //! label that says it was changed. A suspicious session stays suspicious,
 //! and a session added by hand stays Manual, since it was never tracked.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -20,7 +21,7 @@ use crate::db::repo::games;
 use crate::db::repo::sessions::{attach_validated_status, stored_session};
 use crate::error::{Result, VaultimeError};
 use crate::integrity::{self, STATUS_EDITED, STATUS_MANUAL, STATUS_SUSPICIOUS};
-use crate::playtime::slices;
+use crate::playtime::{extent, slices};
 
 struct Timing {
     ended_at_wall: String,
@@ -304,6 +305,10 @@ fn apply_correction(
         STATUS_MANUAL => STATUS_MANUAL,
         _ => STATUS_EDITED,
     };
+    // Where its play lay before the cut, which games that step aside may
+    // share, read before the cut changes it.
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let before = slices::spans_beside_sessions(conn, &[session.id.as_str()], now_ms)?;
     conn.execute(
         "UPDATE sessions
          SET ended_at_wall = ?1, elapsed_monotonic_ms = ?2, runtime_ms = ?2,
@@ -342,10 +347,6 @@ fn apply_correction(
         })
         .to_string(),
     )?;
-    // Where its play lay before the cut, which games that step aside may
-    // share.
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    let before = slices::spans_beside_sessions(conn, &[session.id.as_str()], now_ms)?;
     slices::rebuild_session(conn, &session.id)?;
     slices::rebuild_aside_around_spans_in(conn, &before)?;
     load(conn, &session.id)
@@ -427,7 +428,32 @@ fn check_free_for_play(
             "the session's times do not read".into(),
         ));
     };
-    // Through the sessions of these games, each with the index of its spans.
+    // The sessions the tracker here runs keep no stretches, so their play
+    // is read where their record puts it, which is before their start too
+    // once their clock was set back, see `extent::extent_until`.
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let linked: HashSet<String> = games::linked_set(conn, game_id)?.into_iter().collect();
+    let mut open_overlaps = false;
+    for open in crate::db::repo::sessions::running_here(conn)? {
+        if !linked.contains(&open.game_id) || open.runtime_ms <= 0 {
+            continue;
+        }
+        let end_ms = if open.device_id == device_id && !ended.contains(&open.id) {
+            now_ms
+        } else {
+            extent::newest_event_ms(conn, &open.id)?
+                .or_else(|| slices::wall_ms(&open.started_at_wall))
+                .unwrap_or(now_ms)
+        };
+        if extent::extent_until(conn, &open, end_ms)?
+            .is_some_and(|(from, to)| from < to_ms && to > from_ms)
+        {
+            open_overlaps = true;
+            break;
+        }
+    }
+    // Where the stored play of these games lies, past a session's end after
+    // a step back of its clock too, each with the index of its spans.
     let placed: bool = conn.query_row(
         "SELECT EXISTS(
                  SELECT 1 FROM sessions s CROSS JOIN play_spans p ON p.session_id = s.id
@@ -437,7 +463,7 @@ fn check_free_for_play(
         params![same_game, from_ms, to_ms],
         |row| row.get(0),
     )?;
-    if overlaps || placed {
+    if overlaps || open_overlaps || placed {
         return Err(VaultimeError::Invalid(
             "another session of this game already covers part of that time".into(),
         ));
@@ -560,6 +586,40 @@ fn insert_manual_session(
         slices::rebuild_session_and_around(conn, &id)?;
         load(conn, &id)
     })
+}
+
+#[cfg(test)]
+mod stray_tests {
+    use crate::db::repo::corrections;
+    use crate::integrity::ledger;
+    use crate::playtime::testing::Mark::{Check, Step};
+    use crate::playtime::testing::{MINUTE, database, game, running};
+
+    #[test]
+    fn refuses_play_where_running_stray_lies() {
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        let db = database();
+        let match_game = game(&db, "Match");
+        // Running from 18:40, set back half an hour at 18:50.
+        running(
+            &db,
+            &match_game,
+            "device",
+            "2026-10-02T18:40:00Z",
+            &[Check(5, 5, 5), Step(10, -30), Check(11, 11, 11)],
+        );
+        let added = corrections::add_manual_session(
+            &db,
+            &match_game,
+            "device",
+            "2026-10-02T18:25:00.000Z",
+            10 * MINUTE,
+            "Played",
+            None,
+        );
+        assert!(added.is_err());
+        ledger::act_as(None);
+    }
 }
 
 #[cfg(test)]

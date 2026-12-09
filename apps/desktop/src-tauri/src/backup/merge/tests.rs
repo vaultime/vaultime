@@ -5125,6 +5125,38 @@ fn a_merge_drops_only_the_remembered_checks_of_the_sessions_it_vouches_for() {
 }
 
 #[test]
+fn preview_names_play_by_hand_beside_strays() {
+    use crate::playtime::testing::Mark::{Check, Step};
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let ours = desktop.game("Hades", None);
+    let theirs = laptop.game("Hades", None);
+    // From 19:00 on the laptop, set back an hour at 19:10, so its play
+    // lies from 18:10 on too.
+    laptop.act();
+    crate::playtime::testing::recorded(
+        &laptop.db,
+        &theirs,
+        "laptop",
+        "2026-10-02T19:00:00Z",
+        &[Check(10, 10, 10), Step(10, -60), Check(30, 30, 30)],
+    );
+    desktop.act();
+    corrections::add_manual_session(
+        &desktop.db,
+        &ours,
+        "desktop",
+        "2026-10-02T18:15:00.000Z",
+        10 * MINUTE,
+        "On the laptop",
+        None,
+    )
+    .unwrap();
+    let backup = laptop.back_up();
+    assert_eq!(desktop.preview(&backup).unwrap().overlapping_manual, 1);
+}
+
+#[test]
 fn play_added_by_hand_here_is_named_when_the_same_play_comes_in() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");

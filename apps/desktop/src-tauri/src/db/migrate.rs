@@ -95,6 +95,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0020_read_start_index",
         include_str!("../../migrations/0020_read_start_index.sql"),
     ),
+    (
+        "0021_stray_event_index",
+        include_str!("../../migrations/0021_stray_event_index.sql"),
+    ),
 ];
 
 /// Names of all migrations this build knows about.

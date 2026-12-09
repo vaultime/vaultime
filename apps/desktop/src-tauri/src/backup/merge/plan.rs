@@ -12,6 +12,7 @@ use crate::db::repo::map_db;
 use crate::db::repo::sessions::{row_to_session, stored_session};
 use crate::error::{Result, VaultimeError};
 use crate::integrity::{self, ledger};
+use crate::playtime::extent;
 use crate::playtime::slices::wall_ms;
 use crate::tracking::usage::copies::{self, Place, PlayCopy, ReadOf};
 use crate::tracking::usage::{PHONE_ID_FIELD, USAGE_SOURCE};
@@ -137,7 +138,7 @@ pub(super) fn plan(
         moved,
     } = games_coming(db, staged_db, &sessions)?;
     preview.games = games;
-    preview.overlapping_manual = overlapping_manual(db, &sessions)?;
+    preview.overlapping_manual = overlapping_manual(db, staged_db, &sessions)?;
     let relayed_keys = staged_db.with_conn(|conn| ledger::relayed_keys(conn, &this, &trust))?;
     let left_open =
         staged_db.with_conn(|conn| left_open(conn, &source, trust.source_keys(), &relayed_keys))?;
@@ -480,8 +481,27 @@ fn unvouched_here(conn: &Connection, session_id: &str) -> Result<bool> {
     })
 }
 
-/// Sessions added by hand here that overlap a session that comes in.
-fn overlapping_manual(db: &Database, sessions: &[Planned]) -> Result<usize> {
+/// Sessions added by hand here that overlap where the play of a session
+/// that comes in lies, see `extent::extent_until`, read from the backup's
+/// record, up to its newest event for one still running there.
+fn overlapping_manual(db: &Database, staged: &Database, sessions: &[Planned]) -> Result<usize> {
+    let incoming: Vec<(i64, i64)> = staged.with_conn(|conn| {
+        let mut extents = Vec::new();
+        for planned in sessions
+            .iter()
+            .filter(|planned| !matches!(planned.take, Take::Vouch))
+        {
+            let session = &planned.session;
+            let end = match session.ended_at_wall.as_deref() {
+                Some(end) => wall_ms(end),
+                None => extent::newest_event_ms(conn, &session.id)?,
+            };
+            if let Some(end) = end {
+                extents.extend(extent::extent_until(conn, session, end)?);
+            }
+        }
+        Ok(extents)
+    })?;
     let manual: Vec<(String, String)> = db.with_conn(|conn| {
         let mut stmt = conn.prepare(
             "SELECT started_at_wall, ended_at_wall FROM sessions
@@ -494,17 +514,8 @@ fn overlapping_manual(db: &Database, sessions: &[Planned]) -> Result<usize> {
     })?;
     Ok(manual
         .iter()
-        .filter(|(start, end)| {
-            sessions.iter().any(|planned| {
-                !matches!(planned.take, Take::Vouch)
-                    && planned.session.started_at_wall < *end
-                    && planned
-                        .session
-                        .ended_at_wall
-                        .as_ref()
-                        .is_some_and(|their_end| their_end > start)
-            })
-        })
+        .filter_map(|(start, end)| wall_ms(start).zip(wall_ms(end)))
+        .filter(|(start, end)| incoming.iter().any(|(from, to)| from < end && to > start))
         .count())
 }
 
