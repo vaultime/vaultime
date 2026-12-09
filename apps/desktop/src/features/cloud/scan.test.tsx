@@ -86,6 +86,27 @@ describe("the camera", () => {
     expect(track.stop).toHaveBeenCalled();
   });
 
+  it("stays off when left while starting", async () => {
+    const track = { stop: vi.fn() };
+    const stream = { getTracks: () => [track] } as unknown as MediaStream;
+    Object.defineProperty(navigator, "mediaDevices", {
+      value: { getUserMedia: vi.fn().mockResolvedValue(stream) },
+      configurable: true,
+    });
+    const { result, rerender } = renderHook(({ active }) => useCameraFrames(active, async () => false), {
+      initialProps: { active: true },
+    });
+    let played = () => {};
+    const play = vi.fn(() => new Promise<void>((resolve) => (played = resolve)));
+    result.current.video.current = { play, srcObject: null } as unknown as HTMLVideoElement;
+    await waitFor(() => expect(play).toHaveBeenCalledOnce());
+
+    rerender({ active: false });
+    expect(track.stop).toHaveBeenCalled();
+    await act(async () => played());
+    expect(result.current.camera).toBe("starting");
+  });
+
   it("says a device without a camera has none, and looks no second time", async () => {
     const getUserMedia = vi.fn().mockRejectedValue(new DOMException("Requested device not found", "NotFoundError"));
     Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia }, configurable: true });

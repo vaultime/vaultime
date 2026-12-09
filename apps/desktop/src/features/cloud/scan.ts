@@ -146,6 +146,8 @@ export function useCameraFrames(active: boolean, read: (luma: string, width: num
           if (!stopped) setState("failed");
           return;
         }
+        // Left while the picture started: the stream is stopped already.
+        if (stopped) return;
       }
       setState("on");
       timer = window.setTimeout(() => void tick(), SCAN_FRAME_MS);
