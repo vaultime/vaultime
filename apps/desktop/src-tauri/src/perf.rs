@@ -780,17 +780,59 @@ fn phone_copies() {
     timed("rebuild all slices", &mut || {
         format!("{} sessions", slices::rebuild_all(&desktop.db).unwrap())
     });
+    timed("look at the trust at a start", &mut || {
+        let rebuilt = slices::ensure_current(&desktop.db).unwrap();
+        format!("{rebuilt} sessions rebuilt")
+    });
+    copies_page_timings(&desktop.db, &timed);
+}
+
+/// What the pages take on a history with copies of phone play in `db`.
+fn copies_page_timings(db: &Database, timed: &dyn Fn(&str, &mut dyn FnMut() -> String)) {
     let today = Utc::now().date_naive();
+    let now_ms = Utc::now().timestamp_millis();
+    let monday = today
+        - TimeDelta::days(i64::from(
+            chrono::Datelike::weekday(&today).num_days_from_monday(),
+        ));
+    timed("journal week", &mut || {
+        let week = crate::playtime::journal::journal_week(
+            db,
+            &LiveSessions::default(),
+            &Utc,
+            monday,
+            "desktop",
+            now_ms,
+        )
+        .unwrap();
+        format!(
+            "{} sessions, {} folded",
+            week.sessions_count,
+            week.copies.len()
+        )
+    });
+    timed("year of stats", &mut || {
+        let year = crate::playtime::summaries::year_play(
+            db,
+            &LiveSessions::default(),
+            &Utc,
+            chrono::Datelike::year(&today),
+            today,
+            now_ms,
+        )
+        .unwrap();
+        format!("{} sessions", year.sessions_count)
+    });
     timed("totals for a year by day", &mut || {
         let rows = totals::play_totals(
-            &desktop.db,
+            db,
             &LiveSessions::default(),
             &Utc,
             today - TimeDelta::days(365),
             today,
             totals::Bucket::Day,
             None,
-            Utc::now().timestamp_millis(),
+            now_ms,
         )
         .unwrap();
         let minutes: i64 = rows.iter().map(|row| row.runtime_ms).sum::<i64>() / 60_000;
