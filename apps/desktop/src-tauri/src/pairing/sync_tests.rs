@@ -714,12 +714,24 @@ fn a_guest_that_finds_no_host_dials_nothing_and_says_what_to_check() {
 }
 
 /// Serves the next connection to `listener` as `host`, whose store asks
-/// before it gives the key, as a keyring the player did not unlock.
-fn serve_locked(host: &Device, listener: &TcpListener) -> crate::error::Result<()> {
+/// before it gives the key, as a keyring the player did not unlock, with
+/// the ticket of the look of `answered` if it names a guest.
+fn serve_locked(
+    host: &Device,
+    listener: &TcpListener,
+    answered: Option<&Key>,
+) -> crate::error::Result<()> {
     host.act();
+    let (stream, _) = listener.accept().unwrap();
+    // The guest whose look it answered gets its ticket once it dialed, as
+    // the listener answers only a look the guest makes in its turn of syncs.
+    // Given before, the turn could wait behind other tests' syncs with a
+    // host of the same name until the ticket ran out.
+    if let (Some(guest), Ok(SocketAddr::V4(to))) = (answered, stream.local_addr()) {
+        host::give_test_ticket(to, guest);
+    }
     TEST_KEY.set(None);
     secure_storage::lock_quietly(true);
-    let (stream, _) = listener.accept().unwrap();
     let place = host::handshake_place(host::test_sender()).unwrap();
     let served = host::serve(stream, &host.local, place);
     secure_storage::lock_quietly(false);
@@ -732,7 +744,7 @@ fn a_sync_without_the_gate_of_an_answer_ends_before_the_host_reads_its_key() {
     let address = listener.local_addr().unwrap();
     let refused = thread::scope(|scope| {
         // Had it read the key, the locked store would have ended it.
-        let served = scope.spawn(|| serve_locked(&host, &listener));
+        let served = scope.spawn(|| serve_locked(&host, &listener, None));
         // A gate this host never gave, as one made up or replayed.
         let stream = TcpStream::connect(address).unwrap();
         let opening = Opening::sync([7; GATE_BYTES]);
@@ -1039,13 +1051,8 @@ fn unheard_removal_expires() {
 #[test]
 fn a_host_whose_store_stays_locked_says_so_on_the_pin_of_the_guest_it_answered() {
     let (host, guest, listener) = paired([18; 32]);
-    let SocketAddr::V4(at) = listener.local_addr().unwrap() else {
-        unreachable!("a loopback address of IPv4");
-    };
-    host.act();
-    host::give_test_ticket(at, &guest.public());
     let failed = thread::scope(|scope| {
-        let served = scope.spawn(|| serve_locked(&host, &listener));
+        let served = scope.spawn(|| serve_locked(&host, &listener, Some(&guest.public())));
         guest.act();
         let failed = device::sync_with(&guest.local, "host", Reading::Background).unwrap_err();
         assert_eq!(
