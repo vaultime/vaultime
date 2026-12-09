@@ -106,6 +106,8 @@ function PairWith({
       } finally {
         asking.current = false;
       }
+      // Closed while Android was asked, so nothing pairs after the dialog went.
+      if (cancelled.current) return;
     }
     if (!allowed) {
       const again = () => {

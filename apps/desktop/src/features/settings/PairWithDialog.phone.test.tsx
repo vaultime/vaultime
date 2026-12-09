@@ -116,6 +116,20 @@ describe("pairing a phone with a computer", () => {
     expect(core.allowServer).toHaveBeenCalledOnce();
   });
 
+  it("pairs nothing once closed while Android asks", async () => {
+    let answer: (allowed: boolean) => void = () => {};
+    core.allowServer.mockImplementation(() => new Promise<boolean>((resolve) => (answer = resolve)));
+    const { rerender } = render(<PairWithDialog open onOpenChange={vi.fn()} onPaired={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Type the code" }));
+    fireEvent.change(screen.getByLabelText("Address"), { target: { value: "192.168.1.20:41234" } });
+    fireEvent.change(screen.getByLabelText("Code"), { target: { value: "7k2m 9qxa" } });
+    fireEvent.click(screen.getByRole("button", { name: "Pair" }));
+    await waitFor(() => expect(core.allowServer).toHaveBeenCalledOnce());
+    rerender(<PairWithDialog open={false} onOpenChange={vi.fn()} onPaired={vi.fn()} />);
+    await act(async () => answer(true));
+    expect(core.pairingJoinTyped).not.toHaveBeenCalled();
+  });
+
   it("says when Android's settings do not open", async () => {
     core.openAppSettings.mockRejectedValueOnce(new Error("no settings app"));
     await refused();
