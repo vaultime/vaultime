@@ -20,7 +20,7 @@ use crate::constants::{
     SIGN_UP_CODE_FAILURES_FORGOTTEN_SECS, SIGN_UP_CODE_FAILURES_PER_DAY,
 };
 use crate::error::{AppError, AppResult};
-use crate::requests::Connected;
+use crate::requests::{Connected, Work};
 
 #[derive(Debug, Clone)]
 pub struct AuthenticatedAccount {
@@ -282,7 +282,7 @@ impl FromRequestParts<AppState> for DeviceSession {
         if access_state != "active" {
             return Err(AppError::forbidden("this account is locked"));
         }
-        signed_in(parts);
+        signed_in(parts, state, session.account_id)?;
         Ok(session)
     }
 }
@@ -321,17 +321,28 @@ impl FromRequestParts<AppState> for AuthenticatedAccount {
         if access_state != "active" {
             return Err(AppError::forbidden("this account is locked"));
         }
-        signed_in(parts);
+        signed_in(parts, state, account_id)?;
         Ok(Self { account_id })
     }
 }
 
 /// Tells the request's connection that it carried a session that checked
-/// out, see `Connected::signed_in`.
-fn signed_in(parts: &Parts) {
+/// out, see `Connected::signed_in`, and holds a place among the requests
+/// `account_id` may have in flight until the answer went out, or refuses
+/// the request while the account has as many as it may.
+fn signed_in(parts: &Parts, state: &AppState, account_id: Uuid) -> AppResult<()> {
+    let place = state
+        .limits
+        .requests_by_account
+        .hold(account_id)
+        .ok_or_else(AppError::account_busy)?;
+    if let Some(work) = parts.extensions.get::<Work>() {
+        work.keep(place);
+    }
     if let Some(connected) = parts.extensions.get::<Connected>() {
         connected.signed_in();
     }
+    Ok(())
 }
 
 #[cfg(test)]

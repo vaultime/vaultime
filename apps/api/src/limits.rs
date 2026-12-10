@@ -8,7 +8,7 @@
 //! so the counts alone, without that key, cannot be matched against a list
 //! of addresses.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::time::{Duration, Instant};
@@ -23,7 +23,7 @@ use crate::constants::{
     FORWARDED_IPV6_PREFIX_BITS, IPV4_RUNG_PREFIX_BITS, IPV6_RUNG_PREFIX_BITS,
     LINK_REQUESTS_PER_WINDOW_PER_CLIENT, LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT,
     LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT, MAX_CONCURRENT_OLD_PASSWORD_CHECKS,
-    RATE_LIMIT_KEYS_PER_RUNG, RATE_LIMIT_OWN_KEYS, RATE_WINDOW_SECS,
+    MAX_REQUESTS_PER_ACCOUNT, RATE_LIMIT_KEYS_PER_RUNG, RATE_LIMIT_OWN_KEYS, RATE_WINDOW_SECS,
     REFRESHES_PER_WINDOW_PER_CLIENT, SIGN_IN_FAILURES_FORGOTTEN_SECS, TOP_RUNG_PREFIX_BITS,
     UPLOAD_LOCK_WAIT_SECS,
 };
@@ -51,6 +51,8 @@ pub struct Limits {
     /// apart from the passwords.
     recoveries_by_name_and_client: RateLimiter,
     pub uploads: AccountLocks,
+    /// The requests each account has in flight.
+    pub requests_by_account: AccountRequests,
     /// Checks of passwords of 0.7 that may run at once.
     pub old_password_checks: tokio::sync::Semaphore,
 }
@@ -76,6 +78,7 @@ impl Limits {
                 LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT,
             ),
             uploads: AccountLocks::default(),
+            requests_by_account: AccountRequests::default(),
             old_password_checks: tokio::sync::Semaphore::new(MAX_CONCURRENT_OLD_PASSWORD_CHECKS),
         }
     }
@@ -507,6 +510,46 @@ impl AccountLocks {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+}
+
+/// The requests each account has in flight, at most
+/// `MAX_REQUESTS_PER_ACCOUNT`.
+#[derive(Default)]
+pub struct AccountRequests(Arc<Mutex<HashMap<Uuid, usize>>>);
+
+impl AccountRequests {
+    /// A place for one more request of `account_id`, held until it drops,
+    /// or none while the account has as many in flight as it may.
+    pub fn hold(&self, account_id: Uuid) -> Option<AccountRequest> {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = held.entry(account_id).or_default();
+        if *count >= MAX_REQUESTS_PER_ACCOUNT {
+            return None;
+        }
+        *count += 1;
+        Some(AccountRequest {
+            requests: Arc::clone(&self.0),
+            account_id,
+        })
+    }
+}
+
+/// A request of an account in flight, counted until it drops.
+pub struct AccountRequest {
+    requests: Arc<Mutex<HashMap<Uuid, usize>>>,
+    account_id: Uuid,
+}
+
+impl Drop for AccountRequest {
+    fn drop(&mut self) {
+        let mut held = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
+        if let hash_map::Entry::Occupied(mut count) = held.entry(self.account_id) {
+            *count.get_mut() -= 1;
+            if *count.get() == 0 {
+                count.remove();
+            }
+        }
     }
 }
 
@@ -1041,6 +1084,23 @@ mod tests {
         ] {
             assert!(refused.parse::<AddressRange>().is_err(), "{refused:?}");
         }
+    }
+
+    #[test]
+    fn accounts_hold_few_requests() {
+        let requests = AccountRequests::default();
+        let (anna, ben) = (Uuid::new_v4(), Uuid::new_v4());
+        let held: Vec<_> = (0..MAX_REQUESTS_PER_ACCOUNT)
+            .map(|_| requests.hold(anna).unwrap())
+            .collect();
+        assert!(requests.hold(anna).is_none());
+        assert!(requests.hold(ben).is_some());
+        drop(held);
+        assert!(requests.hold(anna).is_some());
+        assert!(
+            requests.0.lock().unwrap().is_empty(),
+            "nothing stays behind"
+        );
     }
 
     #[tokio::test]

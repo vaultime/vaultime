@@ -41,6 +41,13 @@ pub enum AppError {
     },
     #[error("{0}")]
     TooManyRequests(String),
+    /// An account with as many requests in flight as it may have, with the
+    /// seconds to wait before it asks again.
+    #[error("{message}")]
+    Busy {
+        message: String,
+        retry_after_secs: i64,
+    },
     /// A route of an older app that this server no longer takes.
     #[error("{0}")]
     Gone(String),
@@ -108,6 +115,16 @@ impl AppError {
         Self::TooManyRequests(crate::requests::CLOSING.into())
     }
 
+    /// The answer of a request of an account that has as many in flight as
+    /// it may.
+    pub fn account_busy() -> Self {
+        Self::Busy {
+            message: "this account has as many requests running as it may. Try again in a moment."
+                .into(),
+            retry_after_secs: crate::constants::ACCOUNT_BUSY_RETRY_SECS,
+        }
+    }
+
     pub fn too_many_requests() -> Self {
         Self::TooManyRequests("too many attempts. Try again in a few minutes.".into())
     }
@@ -126,6 +143,9 @@ impl IntoResponse for AppError {
         let retry_after_secs = match &self {
             Self::TooSoon {
                 retry_after_secs, ..
+            }
+            | Self::Busy {
+                retry_after_secs, ..
             } => Some(*retry_after_secs),
             _ => None,
         };
@@ -139,7 +159,7 @@ impl IntoResponse for AppError {
             Self::StorageFull(message) => (StatusCode::PAYLOAD_TOO_LARGE, "storage_full", message),
             Self::WriterMoved(message) => (StatusCode::CONFLICT, "writer_moved", message),
             Self::TooSoon { message, .. } => (StatusCode::CONFLICT, "too_soon", message),
-            Self::TooManyRequests(message) => {
+            Self::TooManyRequests(message) | Self::Busy { message, .. } => {
                 (StatusCode::TOO_MANY_REQUESTS, "too_many_requests", message)
             }
             Self::WrongPassword(message) => (StatusCode::FORBIDDEN, "wrong_password", message),

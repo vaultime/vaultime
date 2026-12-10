@@ -164,6 +164,14 @@ pub const IPV4_RUNG_PREFIX_BITS: [u8; 1] = [24];
 /// each such network of either family, 1 MiB made the first time a request
 /// counts there, so nothing counts under one key for all.
 pub const TOP_RUNG_PREFIX_BITS: u8 = 16;
+/// Requests one account may have in flight at once, from the check of its
+/// session until its answer went out, so one account cannot hold every
+/// connection the server takes with slow downloads or long lists. A device
+/// makes a few at a time.
+pub const MAX_REQUESTS_PER_ACCOUNT: usize = 16;
+/// How long an account that has `MAX_REQUESTS_PER_ACCOUNT` in flight is
+/// told to wait before it asks again, in seconds.
+pub const ACCOUNT_BUSY_RETRY_SECS: i64 = 10;
 /// Longest wait for another upload of the same account to finish, in seconds.
 pub const UPLOAD_LOCK_WAIT_SECS: u64 = 60;
 /// Longest pause between two parts of an upload, of another request's

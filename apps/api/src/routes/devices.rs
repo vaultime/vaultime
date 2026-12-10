@@ -284,7 +284,9 @@ mod db_tests {
     use sqlx::PgPool;
     use uuid::Uuid;
 
-    use crate::constants::MAX_DEVICES_PER_ACCOUNT;
+    use crate::constants::{
+        ACCOUNT_BUSY_RETRY_SECS, MAX_DEVICES_PER_ACCOUNT, MAX_REQUESTS_PER_ACCOUNT,
+    };
     use crate::testing::{NewAccount, Server, error_of, tag, until_held_up};
 
     fn device(id: &str, name: &str) -> Value {
@@ -303,6 +305,28 @@ mod db_tests {
             .await;
         assert_eq!(status, StatusCode::OK, "{list}");
         list.as_array().unwrap().clone()
+    }
+
+    #[sqlx::test]
+    async fn busy_account_asked_to_wait(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let pc = server.sign_up_device(&anna).await;
+        let account = server.account_id("anna").await;
+        let requests = &server.state.limits.requests_by_account;
+        let held: Vec<_> = (0..MAX_REQUESTS_PER_ACCOUNT)
+            .map(|_| requests.hold(account).unwrap())
+            .collect();
+        let (status, answer) = server
+            .send(Method::GET, "/v2/devices", Some(&pc.access), None)
+            .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+        assert_eq!(answer["error"]["retry_after_secs"], ACCOUNT_BUSY_RETRY_SECS);
+        // Another account is not held up.
+        let ben = server.sign_up_device(&NewAccount::new("ben")).await;
+        listed(&server, &ben.access).await;
+        drop(held);
+        listed(&server, &pc.access).await;
     }
 
     #[sqlx::test]

@@ -12,6 +12,7 @@
 //! its body arrived whole or an upload holds its account's lock (`Work`),
 //! until its answer went out whole.
 
+use std::any::Any;
 use std::convert::Infallible;
 use std::future::Future;
 use std::io::{self, ErrorKind};
@@ -180,6 +181,9 @@ pub struct Work(Option<Arc<Mutex<Begun>>>);
 struct Begun {
     connection: Option<Arc<Connection>>,
     in_flight: Option<InFlight>,
+    /// What else it holds, as its account's place among the requests one
+    /// account may have in flight.
+    kept: Vec<Box<dyn Any + Send>>,
 }
 
 impl Work {
@@ -208,6 +212,13 @@ impl Work {
             Ok(())
         } else {
             Err(io::Error::new(ErrorKind::ConnectionAborted, CLOSING))
+        }
+    }
+
+    /// Holds `held` until the request's answer went out.
+    pub fn keep(&self, held: impl Any + Send) {
+        if let Some(mut begun) = self.begun() {
+            begun.kept.push(Box::new(held));
         }
     }
 
@@ -716,6 +727,31 @@ pub(crate) mod tests {
             let answer = String::from_utf8_lossy(&answer);
             assert!(answer.starts_with(wanted), "{part}: {answer}");
         }
+    }
+
+    #[tokio::test]
+    async fn kept_until_answer_out() {
+        struct Flag(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Flag {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let connection = Arc::new(Connection::default());
+        let work = Work::of(&connection);
+        assert!(work.begin());
+        work.keep(Flag(Arc::clone(&dropped)));
+        let connected = Connected {
+            connection,
+            deadlines: roomy(),
+        };
+        let answer = connected.answer(Response::new(Body::from("ok")), work.finish());
+        assert!(!dropped.load(std::sync::atomic::Ordering::SeqCst));
+        axum::body::to_bytes(answer.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[tokio::test]
