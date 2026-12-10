@@ -24,6 +24,8 @@ export type SessionShape = (typeof SESSION_SHAPES)[number];
 export interface GameYear extends GamePlay {
   /** Sessions that started in the year. */
   sessionsCount: number;
+  /** The most one of them counts. */
+  longestSessionMs: number;
 }
 
 export interface Streak {
@@ -119,19 +121,19 @@ function periodsOf(periods: PeriodPlay[], games: PlayTotal[]): Map<string, Bucke
 /**
  * Everything the stats page shows for `year`, from the core's year of play.
  * Time and streaks count on the day they happened, sessions in the year they
- * started. `sessions` holds the longest one to show.
+ * started.
  */
-export function yearStats(sessions: Session[], year: number, play: YearPlay): YearStats {
+export function yearStats(year: number, play: YearPlay): YearStats {
   const monthsByKey = periodsOf(play.periods, play.period_games);
   const months = Array.from({ length: MONTHS_PER_YEAR }, (_, index) => {
     const key = `${year}-${String(index + 1).padStart(2, "0")}`;
     return monthsByKey.get(key) ?? NO_PLAY;
   });
-  return { ...playStats(sessions, play), year, months };
+  return { ...playStats(play), year, months };
 }
 
 /** Everything the stats page shows for all time, from the core's play of every day up to `now`. */
-export function allTimeStats(sessions: Session[], play: YearPlay, now = new Date()): AllTimeStats {
+export function allTimeStats(play: YearPlay, now = new Date()): AllTimeStats {
   const keys = play.played_days.map((day) => day.bucket).sort();
   const firstDay = keys.length > 0 ? parseVaultimeDate(keys[0]) : null;
   const byYear = periodsOf(play.periods, play.period_games);
@@ -140,10 +142,10 @@ export function allTimeStats(sessions: Session[], play: YearPlay, now = new Date
     const year = firstYear + index;
     return { year, play: byYear.get(String(year)) ?? NO_PLAY };
   });
-  return { ...playStats(sessions, play), firstDay, years };
+  return { ...playStats(play), firstDay, years };
 }
 
-function playStats(sessions: Session[], play: YearPlay): PlayStats {
+function playStats(play: YearPlay): PlayStats {
   const days = periodsOf(play.played_days, play.days);
   const weekClock = Array.from({ length: DAYS_PER_WEEK }, () => Array<number>(HOURS_PER_DAY).fill(0));
   for (const hour of play.week) {
@@ -160,6 +162,7 @@ function playStats(sessions: Session[], play: YearPlay): PlayStats {
     activeMs: game.active_ms,
     idleMs: game.idle_ms,
     sessionsCount: play.sessions_by_game[game.game_id] ?? 0,
+    longestSessionMs: play.longest_by_game[game.game_id] ?? 0,
   }));
   const streak = play.longest_streak;
 
@@ -185,7 +188,8 @@ function playStats(sessions: Session[], play: YearPlay): PlayStats {
     })),
     topGame: play.top_game ? { gameId: play.top_game.game_id, hidden: play.top_game.hidden } : null,
     shapes,
-    longest: sessions.find((session) => session.id === play.longest_session_id) ?? null,
+    // Read with the year, so its time is the one it was picked by.
+    longest: play.longest_session,
   };
 }
 

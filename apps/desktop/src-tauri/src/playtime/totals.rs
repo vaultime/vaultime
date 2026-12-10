@@ -205,12 +205,12 @@ fn range_rows<T>(
 /// The slices of the quarter hours from `from_ms` up to `to_ms`, and with
 /// `spans_from` the stretches with time from then up to `to_ms`, of every
 /// game or of `game_id` and the games linked to it, the sessions the
-/// tracker here runs placed up to the latest tick. One snapshot for all
-/// reads, so a session that ends in between counts once, as running or as
-/// stored.
+/// tracker here runs placed up to the latest tick, read on `conn` in the
+/// transaction of the page that asks, so a session that ends in between
+/// counts once, as running or as stored.
 #[expect(clippy::too_many_arguments)]
 fn range_play(
-    db: &Database,
+    conn: &rusqlite::Connection,
     live: &LiveSessions,
     links: &HashMap<String, String>,
     from_ms: i64,
@@ -219,88 +219,86 @@ fn range_play(
     now_ms: i64,
     spans_from: Option<i64>,
 ) -> Result<RangePlay> {
-    db.with_transaction(|conn| {
+    let mut stmt = conn.prepare_cached(&range_sql(
+        "play_slices",
+        "play_slices.session_id, play_slices.slice_start, play_slices.runtime_ms,
+             play_slices.active_ms, play_slices.idle_ms",
+        "play_slices.slice_start >= ?1 AND play_slices.slice_start < ?2",
+        game_id.is_some(),
+    ))?;
+    let mut slices: Vec<(String, String, Slice)> =
+        range_rows(&mut stmt, (from_ms, to_ms), game_id, |row| {
+            Ok((
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(0)?,
+                Slice {
+                    start_ms: row.get(2)?,
+                    runtime_ms: row.get(3)?,
+                    active_ms: row.get(4)?,
+                    idle_ms: row.get(5)?,
+                },
+            ))
+        })?;
+    let shown = |game: String| links.get(&game).cloned().unwrap_or(game);
+    let running = running_sessions(conn, game_id)?;
+    let unstored = running_ids(conn)?;
+    slices.retain(|(session, ..)| !unstored.contains(session));
+    let mut spans = Vec::new();
+    if let Some(spans_from) = spans_from {
         let mut stmt = conn.prepare_cached(&range_sql(
-            "play_slices",
-            "play_slices.session_id, play_slices.slice_start, play_slices.runtime_ms,
-                 play_slices.active_ms, play_slices.idle_ms",
-            "play_slices.slice_start >= ?1 AND play_slices.slice_start < ?2",
+            "play_spans",
+            "play_spans.session_id, play_spans.span_start, play_spans.span_end,
+                 play_spans.runtime_ms, play_spans.active_ms, play_spans.idle_ms",
+            "play_spans.span_end >= ?1 AND play_spans.span_start < ?2",
             game_id.is_some(),
         ))?;
-        let mut slices: Vec<(String, String, Slice)> =
-            range_rows(&mut stmt, (from_ms, to_ms), game_id, |row| {
-                Ok((
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(0)?,
-                    Slice {
-                        start_ms: row.get(2)?,
-                        runtime_ms: row.get(3)?,
-                        active_ms: row.get(4)?,
-                        idle_ms: row.get(5)?,
-                    },
-                ))
-            })?;
-        let shown = |game: String| links.get(&game).cloned().unwrap_or(game);
-        let running = running_sessions(conn, game_id)?;
-        let unstored = running_ids(conn)?;
-        slices.retain(|(session, ..)| !unstored.contains(session));
-        let mut spans = Vec::new();
+        let rows = range_rows(&mut stmt, (spans_from, to_ms), game_id, |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                Span {
+                    start_ms: row.get(2)?,
+                    end_ms: row.get(3)?,
+                    runtime_ms: row.get(4)?,
+                    active_ms: row.get(5)?,
+                    idle_ms: row.get(6)?,
+                },
+            ))
+        })?;
+        spans.extend(
+            rows.into_iter()
+                .filter(|(_, session, _)| !unstored.contains(session))
+                .map(|(game, _, span)| (shown(game), span)),
+        );
+    }
+    let mut open = HashMap::new();
+    for session in running {
+        if placed_until(conn, live, &session)?.is_none_or(|until| until < from_ms) {
+            continue;
+        }
+        let placed = running_spans(conn, live, &session, now_ms)?;
+        slices.extend(
+            slices_from(&placed)
+                .into_iter()
+                .filter(|slice| slice.start_ms >= from_ms && slice.start_ms < to_ms)
+                .map(|slice| (session.id.clone(), session.game_id.clone(), slice)),
+        );
         if let Some(spans_from) = spans_from {
-            let mut stmt = conn.prepare_cached(&range_sql(
-                "play_spans",
-                "play_spans.session_id, play_spans.span_start, play_spans.span_end,
-                     play_spans.runtime_ms, play_spans.active_ms, play_spans.idle_ms",
-                "play_spans.span_end >= ?1 AND play_spans.span_start < ?2",
-                game_id.is_some(),
-            ))?;
-            let rows = range_rows(&mut stmt, (spans_from, to_ms), game_id, |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    Span {
-                        start_ms: row.get(2)?,
-                        end_ms: row.get(3)?,
-                        runtime_ms: row.get(4)?,
-                        active_ms: row.get(5)?,
-                        idle_ms: row.get(6)?,
-                    },
-                ))
-            })?;
+            let game = shown(session.game_id.clone());
             spans.extend(
-                rows.into_iter()
-                    .filter(|(_, session, _)| !unstored.contains(session))
-                    .map(|(game, _, span)| (shown(game), span)),
+                placed
+                    .iter()
+                    .filter(|span| span.end_ms >= spans_from && span.start_ms < to_ms)
+                    .map(|span| (game.clone(), *span)),
             );
         }
-        let mut open = HashMap::new();
-        for session in running {
-            if placed_until(conn, live, &session)?.is_none_or(|until| until < from_ms) {
-                continue;
-            }
-            let placed = running_spans(conn, live, &session, now_ms)?;
-            slices.extend(
-                slices_from(&placed)
-                    .into_iter()
-                    .filter(|slice| slice.start_ms >= from_ms && slice.start_ms < to_ms)
-                    .map(|slice| (session.id.clone(), session.game_id.clone(), slice)),
-            );
-            if let Some(spans_from) = spans_from {
-                let game = shown(session.game_id.clone());
-                spans.extend(
-                    placed
-                        .iter()
-                        .filter(|span| span.end_ms >= spans_from && span.start_ms < to_ms)
-                        .map(|span| (game.clone(), *span)),
-                );
-            }
-            open.insert(session.id, placed);
-        }
-        let copies = copy_spans(conn, &by_shown_game(&slices, links), open)?;
-        Ok(RangePlay {
-            slices,
-            spans,
-            copies,
-        })
+        open.insert(session.id, placed);
+    }
+    let copies = copy_spans(conn, &by_shown_game(&slices, links), open)?;
+    Ok(RangePlay {
+        slices,
+        spans,
+        copies,
     })
 }
 
@@ -596,6 +594,7 @@ fn periods_of<Tz: TimeZone>(
 /// others, and of sessions added by hand where another device recorded
 /// play: what the session holds minus what its slices count. Running
 /// sessions, already brought up to the latest tick, are placed up to it.
+#[cfg(test)]
 pub fn fill_set_aside(
     db: &Database,
     live: &LiveSessions,
@@ -769,8 +768,19 @@ fn counted_once(slices: &[CopyCell], spans: &HashMap<String, Vec<Span>>) -> Vec<
 
 /// Brings sessions to the tracker's latest tick and to what counts of them,
 /// each shown as the game it counts as, the way every page gets them.
+#[cfg(test)]
 pub fn as_shown(
     db: &Database,
+    live: &LiveSessions,
+    sessions: &mut [Session],
+    now_ms: i64,
+) -> Result<()> {
+    db.with_transaction(|conn| as_shown_in(conn, live, sessions, now_ms))
+}
+
+/// `as_shown` on `conn`, as in the transaction of the page that asks.
+pub(crate) fn as_shown_in(
+    conn: &rusqlite::Connection,
     live: &LiveSessions,
     sessions: &mut [Session],
     now_ms: i64,
@@ -778,16 +788,20 @@ pub fn as_shown(
     for session in sessions.iter_mut() {
         live.apply(session);
     }
-    show_counted(db, live, sessions, now_ms)?;
-    show_linked_games(db, sessions)
+    let sharing = show_counted_in(conn, live, sessions, now_ms)?;
+    name_holders(conn, sessions, &sharing)?;
+    show_linked_games(conn, sessions)
 }
 
 /// Shows a session of a linked game, another install here or a game of
 /// another PC, as one of the game it is linked to, and says which game
 /// recorded it. Only the shown game changes, the session's history keeps
 /// the game it was recorded with.
-fn show_linked_games(db: &Database, sessions: &mut [Session]) -> Result<()> {
-    let links = games::links(db)?;
+pub(crate) fn show_linked_games(
+    conn: &rusqlite::Connection,
+    sessions: &mut [Session],
+) -> Result<()> {
+    let links = games::links_in(conn)?;
     if links.is_empty() {
         return Ok(());
     }
@@ -808,6 +822,7 @@ fn show_linked_games(db: &Database, sessions: &mut [Session]) -> Result<()> {
 /// sessions, already brought up to the latest tick, are placed up to it.
 /// It reads all of it in one transaction, so a write between its parts
 /// never makes them disagree.
+#[cfg(test)]
 pub fn show_counted(
     db: &Database,
     live: &LiveSessions,
@@ -818,18 +833,17 @@ pub fn show_counted(
 }
 
 /// `show_counted` on `conn`, as in a transaction of the caller.
-/// Returns where each session's time counted with another copy fell.
+/// Returns with which sessions each one shares time, which `name_holders`
+/// turns into the device of a line's note.
 pub(crate) fn show_counted_in(
     conn: &rusqlite::Connection,
     live: &LiveSessions,
     sessions: &mut [Session],
     now_ms: i64,
-) -> Result<SharedAt> {
+) -> Result<Sharing> {
     fill_set_aside_in(conn, live, sessions, now_ms)?;
-    let (mut holders, shared_at) = fill_copy_overlap_in(conn, live, sessions, now_ms)?;
-    for (id, devices) in fill_yielded_in(conn, sessions)? {
-        holders.entry(id).or_default().extend(devices);
-    }
+    let (beside, shared_at) = fill_copy_overlap_in(conn, live, sessions, now_ms)?;
+    let yielding = fill_yielded_in(conn, sessions)?;
     for session in sessions {
         let record = [session.runtime_ms, session.active_ms, session.idle_ms].map(|ms| ms.max(0));
         let mut aside = [
@@ -865,6 +879,88 @@ pub(crate) fn show_counted_in(
             session.counted_active_ms,
             session.counted_idle_ms,
         ] = counted;
+        session.counts_as_play = counts_as_play(session);
+    }
+    Ok(Sharing {
+        beside,
+        yielding,
+        shared_at,
+    })
+}
+
+/// The sessions each session shared its quarter hours with, by session.
+type Beside = HashMap<String, BTreeSet<String>>;
+
+/// Where each session's time counted with another copy fell, see
+/// `Sharing::shared_at`.
+pub(crate) type SharedAt = HashMap<String, Vec<(i64, i64)>>;
+
+/// With which sessions each session that counts time with another copy of
+/// its game shares it, as `show_counted_in` finds them.
+#[derive(Debug, Default)]
+pub(crate) struct Sharing {
+    /// The sessions in the quarter hours each shared, by session.
+    beside: Beside,
+    /// The copies of phone play that yield time to copies above them.
+    yielding: Vec<String>,
+    /// Where the time each session counts with another copy of its game
+    /// running beside it fell: the start of each quarter hour with the
+    /// runtime it shares there. The time a copy of phone play yields its
+    /// stretches already leave out.
+    pub(crate) shared_at: SharedAt,
+}
+
+/// Names on each of `sessions` the device whose copy holds the time it
+/// counts with another copy, where one device other than its own holds it
+/// all, see `Session::copy_overlap_device`, from `sharing` as
+/// `show_counted_in` gave it. Only the pages that show a line's note ask,
+/// as finding the copies of phone play reads every copy of an app.
+pub(crate) fn name_holders(
+    conn: &rusqlite::Connection,
+    sessions: &mut [Session],
+    sharing: &Sharing,
+) -> Result<()> {
+    let copies = copies::copies_of(conn, &sharing.yielding)?;
+    name_holders_among(conn, sessions, sharing, &copies)
+}
+
+/// `name_holders` with `copies`, the copies of the play of at least each
+/// session that yields, by session, as a page that read them already
+/// holds them.
+pub(crate) fn name_holders_among(
+    conn: &rusqlite::Connection,
+    sessions: &mut [Session],
+    sharing: &Sharing,
+    copies: &HashMap<String, Vec<String>>,
+) -> Result<()> {
+    let mut holders: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let devices = devices_of(conn, sharing.beside.values().flatten().map(String::as_str))?;
+    for (id, others) in &sharing.beside {
+        holders.entry(id.clone()).or_default().extend(
+            others
+                .iter()
+                .filter_map(|other| devices.get(other).cloned()),
+        );
+    }
+    // Of the copies beside one that yields, those that hold time.
+    let copies: Vec<(&String, &Vec<String>)> = sharing
+        .yielding
+        .iter()
+        .filter_map(|id| Some((id, copies.get(id)?)))
+        .collect();
+    let holding = holding_devices(
+        conn,
+        copies
+            .iter()
+            .flat_map(|(_, beside)| beside.iter().map(String::as_str)),
+    )?;
+    for (id, beside) in copies {
+        holders
+            .entry(id.clone())
+            .or_default()
+            .extend(beside.iter().filter_map(|copy| holding.get(copy).cloned()));
+    }
+    for session in sessions {
         session.copy_overlap_device = match holders.get(&session.id) {
             Some(devices) if session.copy_overlap_ms > 0 && devices.len() == 1 => devices
                 .first()
@@ -872,20 +968,9 @@ pub(crate) fn show_counted_in(
                 .cloned(),
             _ => None,
         };
-        session.counts_as_play = counts_as_play(session);
     }
-    Ok(shared_at)
+    Ok(())
 }
-
-/// Where the time each session counts with another copy of its game
-/// running beside it fell, by session: the start of each quarter hour with
-/// the runtime it shares there. The time a copy of phone play yields its
-/// stretches already leave out.
-pub(crate) type SharedAt = HashMap<String, Vec<(i64, i64)>>;
-
-/// The devices of the copies that hold time a session counts with another
-/// copy of its game, by session.
-type Holders = HashMap<String, BTreeSet<String>>;
 
 /// The devices that recorded those of the copies of phone play `ids` that
 /// hold time in their slices, by session. No tracker runs those.
@@ -932,12 +1017,10 @@ fn devices_of<'a>(
 /// `usage::copies::cut`, which stays in its record but counts nowhere, as
 /// the copy above holds it: what its slices leave out but for the time
 /// set aside, so it agrees with the totals. No tracker runs such a session,
-/// so one held open keeps its slices too. Returns the devices of the copies
-/// of its play beside each one that yields and hold time, among which those
-/// above it are.
-fn fill_yielded_in(conn: &rusqlite::Connection, sessions: &mut [Session]) -> Result<Holders> {
+/// so one held open keeps its slices too. Returns those that yield.
+fn fill_yielded_in(conn: &rusqlite::Connection, sessions: &mut [Session]) -> Result<Vec<String>> {
     if sessions.is_empty() {
-        return Ok(Holders::new());
+        return Ok(Vec::new());
     }
     {
         let ids: Vec<&str> = sessions.iter().map(|session| session.id.as_str()).collect();
@@ -956,7 +1039,7 @@ fn fill_yielded_in(conn: &rusqlite::Connection, sessions: &mut [Session]) -> Res
             rows.collect::<rusqlite::Result<_>>()?
         };
         if read.is_empty() {
-            return Ok(Holders::new());
+            return Ok(Vec::new());
         }
         let stored: Vec<&str> = sessions
             .iter()
@@ -994,18 +1077,7 @@ fn fill_yielded_in(conn: &rusqlite::Connection, sessions: &mut [Session]) -> Res
                 yielding.push(session.id.clone());
             }
         }
-        let beside = copies::copies_of(conn, &yielding)?;
-        let devices = holding_devices(conn, beside.values().flatten().map(String::as_str))?;
-        Ok(beside
-            .into_iter()
-            .map(|(id, copies)| {
-                let holders = copies
-                    .iter()
-                    .filter_map(|copy| devices.get(copy).cloned())
-                    .collect();
-                (id, holders)
-            })
-            .collect())
+        Ok(yielding)
     }
 }
 
@@ -1145,6 +1217,7 @@ fn running_beside_copies(conn: &rusqlite::Connection) -> Result<Vec<(Session, Ve
 /// Fills in the time each session shares with another copy of its game in
 /// the same quarter hours, which the totals count once. Running sessions,
 /// already brought up to the latest tick, are placed up to it.
+#[cfg(test)]
 pub fn fill_copy_overlap(
     db: &Database,
     live: &LiveSessions,
@@ -1156,14 +1229,14 @@ pub fn fill_copy_overlap(
 }
 
 /// `fill_copy_overlap` on `conn`, as in a transaction of the caller.
-/// Returns the devices of the sessions each one that shares time shared its
-/// quarter hours with, and where its shared time fell, see `SharedAt`.
+/// Returns the sessions each one that shares time shared its quarter hours
+/// with, and where its shared time fell, see `Sharing::shared_at`.
 fn fill_copy_overlap_in(
     conn: &rusqlite::Connection,
     live: &LiveSessions,
     sessions: &mut [Session],
     now_ms: i64,
-) -> Result<(Holders, SharedAt)> {
+) -> Result<(Beside, SharedAt)> {
     if sessions.is_empty() {
         return Ok(Default::default());
     }
@@ -1217,18 +1290,14 @@ fn fill_copy_overlap_in(
             session.copy_overlap_idle_ms = *idle_ms;
         }
     }
-    let devices = devices_of(conn, beside.values().flatten().copied())?;
-    let holders = beside
+    let beside = beside
         .into_iter()
         .map(|(id, others)| {
-            let holders = others
-                .iter()
-                .filter_map(|other| devices.get(*other).cloned())
-                .collect();
-            (id.to_owned(), holders)
+            let others = others.into_iter().map(str::to_owned).collect();
+            (id.to_owned(), others)
         })
         .collect();
-    Ok((holders, shared_at))
+    Ok((beside, shared_at))
 }
 
 /// A slice with its session, its shown game and the game that recorded it.
@@ -1382,20 +1451,24 @@ pub fn play_totals<Tz: TimeZone>(
     game_id: Option<&str>,
     now_ms: i64,
 ) -> Result<Vec<PlayTotal>> {
-    // A linked game, another install here or a game of another PC, counts
-    // as the game it is linked to.
-    let links = games::links(db)?;
-    let range = range_play(
-        db,
-        live,
-        &links,
-        day_start_ms(tz, from),
-        day_start_ms(tz, to),
-        game_id,
-        now_ms,
-        None,
-    )?;
-    Ok(bucketed(tz, &once_at_a_time(&range, &links), bucket))
+    // One copy of the counters, so a tick meanwhile moves no part of it.
+    let live = &live.snapshot();
+    db.with_transaction(|conn| {
+        // A linked game, another install here or a game of another PC,
+        // counts as the game it is linked to.
+        let links = games::links_in(conn)?;
+        let range = range_play(
+            conn,
+            live,
+            &links,
+            day_start_ms(tz, from),
+            day_start_ms(tz, to),
+            game_id,
+            now_ms,
+            None,
+        )?;
+        Ok(bucketed(tz, &once_at_a_time(&range, &links), bucket))
+    })
 }
 
 /// One launcher's part of the time played in a stretch of days.
@@ -1429,12 +1502,12 @@ pub struct LauncherGame {
 /// of all launchers add up to the time played, and two games side by side
 /// count that time once for their launchers too.
 fn launchers_of(
-    db: &Database,
+    conn: &rusqlite::Connection,
     range: &RangePlay,
     links: &HashMap<String, String>,
     cells: &BTreeMap<(String, i64), [i64; 3]>,
 ) -> Result<Vec<LauncherPlay>> {
-    let launcher_of: HashMap<String, Option<String>> = games::list_all_games(db)?
+    let launcher_of: HashMap<String, Option<String>> = games::list_all_games_in(conn)?
         .into_iter()
         .map(|game| (game.id, game.launcher_source))
         .collect();
@@ -1491,7 +1564,7 @@ fn launchers_of(
 /// but not including `to`, see `launchers_of`. Running sessions count up to
 /// the tracker's latest tick, at `now_ms`.
 pub(crate) fn launcher_play<Tz: TimeZone>(
-    db: &Database,
+    conn: &rusqlite::Connection,
     live: &LiveSessions,
     tz: &Tz,
     links: &HashMap<String, String>,
@@ -1500,7 +1573,7 @@ pub(crate) fn launcher_play<Tz: TimeZone>(
 ) -> Result<Vec<LauncherPlay>> {
     let from_ms = day_start_ms(tz, from);
     let range = range_play(
-        db,
+        conn,
         live,
         links,
         from_ms,
@@ -1511,7 +1584,7 @@ pub(crate) fn launcher_play<Tz: TimeZone>(
     )?;
     let once = once_at_a_time(&range, links);
     let played = played_by_slice(&once, &range.spans);
-    launchers_of(db, &range, links, &split_by_cell(&once, &played))
+    launchers_of(conn, &range, links, &split_by_cell(&once, &played))
 }
 
 /// The runtime of `span` that falls between `from` and `to`, spread evenly.
@@ -1537,7 +1610,7 @@ fn runtime_within(span: &Span, from: i64, to: i64) -> i128 {
 /// falls in counts the share of its time placed before the moment. Running
 /// sessions count up to the tracker's latest tick, at `now_ms`.
 pub(crate) fn counted_until(
-    db: &Database,
+    conn: &rusqlite::Connection,
     live: &LiveSessions,
     links: &HashMap<String, String>,
     game_id: &str,
@@ -1548,7 +1621,7 @@ pub(crate) fn counted_until(
     let end = quarter + PLAY_SLICE_MS;
     // Only the stretches in the quarter hour of the moment are read.
     let range = range_play(
-        db,
+        conn,
         live,
         links,
         i64::MIN,
@@ -1613,6 +1686,7 @@ impl DayTotals {
 
 /// `DayTotals` from the local day `from` up to but not including `to`.
 /// Running sessions count up to the tracker's latest tick, at `now_ms`.
+#[cfg(test)]
 pub fn day_totals<Tz: TimeZone>(
     db: &Database,
     live: &LiveSessions,
@@ -1621,10 +1695,22 @@ pub fn day_totals<Tz: TimeZone>(
     to: NaiveDate,
     now_ms: i64,
 ) -> Result<DayTotals> {
-    let links = games::links(db)?;
+    db.with_transaction(|conn| day_totals_in(conn, live, tz, from, to, now_ms))
+}
+
+/// `day_totals` on `conn`, as in the transaction of the page that asks.
+pub(crate) fn day_totals_in<Tz: TimeZone>(
+    conn: &rusqlite::Connection,
+    live: &LiveSessions,
+    tz: &Tz,
+    from: NaiveDate,
+    to: NaiveDate,
+    now_ms: i64,
+) -> Result<DayTotals> {
+    let links = games::links_in(conn)?;
     let from_ms = day_start_ms(tz, from);
     let range = range_play(
-        db,
+        conn,
         live,
         &links,
         from_ms,
@@ -1760,7 +1846,7 @@ pub(crate) struct StatsTotals {
 /// with `period` the months or the years. Running sessions count up to the
 /// tracker's latest tick, at `now_ms`.
 pub(crate) fn stats_totals<Tz: TimeZone>(
-    db: &Database,
+    conn: &rusqlite::Connection,
     live: &LiveSessions,
     tz: &Tz,
     links: &HashMap<String, String>,
@@ -1770,7 +1856,7 @@ pub(crate) fn stats_totals<Tz: TimeZone>(
 ) -> Result<StatsTotals> {
     let from_ms = day_start_ms(tz, from);
     let range = range_play(
-        db,
+        conn,
         live,
         links,
         from_ms,
@@ -1784,7 +1870,7 @@ pub(crate) fn stats_totals<Tz: TimeZone>(
     let cells = split_by_cell(&once, &played);
     Ok(StatsTotals {
         days: days_split(tz, &once, &played, &cells),
-        launchers: launchers_of(db, &range, links, &cells)?,
+        launchers: launchers_of(conn, &range, links, &cells)?,
         period_games: bucketed(tz, &once, period),
         played_days: periods_of(tz, &played, Bucket::Day),
         periods: periods_of(tz, &played, period),
@@ -2633,5 +2719,74 @@ mod tests {
         let before = db.takes();
         show_counted(&db, &LiveSessions::default(), &mut listed, 0).unwrap();
         assert_eq!(db.takes() - before, 1);
+    }
+
+    #[test]
+    fn each_page_takes_database_once() {
+        use crate::playtime::{journal, summaries};
+        let db = testing::database();
+        let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
+        games::set_steps_aside(&db, &client, true).unwrap();
+        testing::played(&db, &client, "2026-10-02T18:00:00Z", 60);
+        testing::played(&db, &match_game, "2026-10-02T18:30:00Z", 60);
+        // A game the tracker here runs, at its latest tick.
+        let here = integrity::ledger::this_device().unwrap();
+        devices::ensure_device(&db, &here, "test", "0.1.0").unwrap();
+        let start = utc("2026-10-02T19:00:00Z");
+        let running = sessions::create_session_at(&db, &match_game, &here, start).unwrap();
+        let live = LiveSessions::default();
+        let tick = start + TimeDelta::minutes(20);
+        let counters = LiveCounters {
+            runtime_ms: 20 * MINUTE,
+            active_ms: 20 * MINUTE,
+            idle_ms: 0,
+        };
+        live.update(&running.id, counters, tick);
+        let now = tick.timestamp_millis();
+        let tz = FixedOffset::east_opt(0).unwrap();
+        let today = date("2026-10-02");
+        // The first full listing checks after its read the chains it found
+        // unchecked: the first on the app's connection, which works out the
+        // ledgers once for all readers, and, as a database in memory has no
+        // readers, the others there too. It remembers them for the next.
+        let quick = crate::commands::sessions::session_list(&db, &live, 7, false).unwrap();
+        assert!(!quick.unchecked.is_empty());
+        let before = db.takes();
+        crate::commands::sessions::session_list(&db, &live, 7, true).unwrap();
+        assert_eq!(db.takes() - before, 1 + quick.unchecked.len());
+        let once = |page: &str, read: &mut dyn FnMut()| {
+            let before = db.takes();
+            read();
+            assert_eq!(db.takes() - before, 1, "{page}");
+        };
+        once("journal week", &mut || {
+            journal::journal_week(&db, &live, &tz, date("2026-09-28"), now).unwrap();
+        });
+        once("year", &mut || {
+            summaries::year_play(&db, &live, &tz, 2026, today, now).unwrap();
+        });
+        once("all time", &mut || {
+            summaries::all_time_play(&db, &live, &tz, today, now).unwrap();
+        });
+        once("launchers", &mut || {
+            summaries::all_time_launchers(&db, &live, &tz, today, now).unwrap();
+        });
+        once("recent play", &mut || {
+            summaries::recent_play(&db, &live, &tz, 7, today, now).unwrap();
+        });
+        once("range of the stats", &mut || {
+            let next = date("2026-10-03");
+            play_totals(&db, &live, &tz, today, next, Bucket::Day, None, now).unwrap();
+        });
+        once("sessions", &mut || {
+            crate::commands::sessions::session_list(&db, &live, 7, true).unwrap();
+        });
+        once("live bar", &mut || {
+            crate::commands::sessions::active_sessions(&db, &live).unwrap();
+        });
+        #[cfg(desktop)]
+        once("tray", &mut || {
+            crate::tray::status_lines(&db, &live, &here, tick).unwrap();
+        });
     }
 }

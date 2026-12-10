@@ -61,6 +61,7 @@ function GamePage({ gameId }: { gameId: string }) {
     summaries,
     sessions: allSessions,
     folded,
+    before,
     loaded,
     refresh,
     notes,
@@ -340,8 +341,7 @@ function GamePage({ gameId }: { gameId: string }) {
                   key={session.id}
                   session={session}
                   events={events}
-                  gameSessions={sessions}
-                  earlierMs={summary.earlier?.earlier_ms}
+                  before={before[session.id]}
                   copies={copiesOf(session.id)}
                   ownCopy={ownCopyOf(session.id)}
                   note={notes[session.id]}
@@ -386,7 +386,12 @@ function GamePage({ gameId }: { gameId: string }) {
           {summary.earlier && <EarlierSection earlier={summary.earlier} />}
 
           {summary.totalMs >= MINUTE_MS && (
-            <HourMarksSection totalMs={summary.totalMs} sessions={sessions} earlierMs={summary.earlier?.earlier_ms} />
+            <HourMarksSection
+              totalMs={summary.totalMs}
+              sessions={sessions}
+              before={before}
+              earlierMs={summary.earlier?.earlier_ms}
+            />
           )}
 
           <CoverPicker

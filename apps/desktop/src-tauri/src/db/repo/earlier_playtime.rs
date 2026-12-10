@@ -36,18 +36,28 @@ pub fn earlier_ms(launcher_minutes: i64, tracked_before_ms: i64) -> i64 {
     (launcher_minutes.saturating_mul(MS_PER_MINUTE) - tracked_before_ms).max(0)
 }
 
+#[cfg(test)]
 pub fn list_earlier_playtime(db: &Database) -> Result<Vec<EarlierPlaytime>> {
-    db.with_conn(|conn| {
-        let mut stmt = conn.prepare("SELECT * FROM earlier_playtime ORDER BY game_id")?;
-        let rows = stmt.query_map([], row_to_earlier)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(map_db)
-    })
+    db.with_conn(list_earlier_playtime_in)
+}
+
+/// `list_earlier_playtime` on `conn`, as in a transaction of the caller.
+pub(crate) fn list_earlier_playtime_in(
+    conn: &rusqlite::Connection,
+) -> Result<Vec<EarlierPlaytime>> {
+    let mut stmt = conn.prepare("SELECT * FROM earlier_playtime ORDER BY game_id")?;
+    let rows = stmt.query_map([], row_to_earlier)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(map_db)
 }
 
 /// `entries` per game the library shows: an entry of a linked game counts
-/// for the game it is linked to, and entries that meet there add up.
-pub fn by_shown_game(db: &Database, entries: Vec<EarlierPlaytime>) -> Result<Vec<EarlierPlaytime>> {
-    let links = crate::db::repo::games::links(db)?;
+/// for the game it is linked to, and entries that meet there add up. Read
+/// on `conn`, as in a transaction of the caller.
+pub(crate) fn by_shown_game_in(
+    conn: &rusqlite::Connection,
+    entries: Vec<EarlierPlaytime>,
+) -> Result<Vec<EarlierPlaytime>> {
+    let links = crate::db::repo::games::links_in(conn)?;
     let mut shown: BTreeMap<String, EarlierPlaytime> = BTreeMap::new();
     for mut entry in entries {
         if let Some(linked) = links.get(&entry.game_id) {

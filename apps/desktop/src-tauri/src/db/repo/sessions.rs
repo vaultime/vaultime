@@ -467,12 +467,16 @@ fn wall_ms(value: &str) -> Option<i64> {
 /// their end, as only the PC that recorded a session may close it, and so do
 /// those a phone's usage read holds open, see `not_held_by_a_read`.
 pub fn get_active_sessions(db: &Database, device_id: &str) -> Result<Vec<Session>> {
-    db.with_conn(|conn| {
-        tracked_open_in(conn, device_id)?
-            .into_iter()
-            .map(|session| attach_validated_status(conn, session))
-            .collect()
-    })
+    db.with_conn(|conn| get_active_sessions_in(conn, device_id))
+}
+
+/// `get_active_sessions` on `conn`, as in the transaction of the page that
+/// asks.
+pub(crate) fn get_active_sessions_in(conn: &Connection, device_id: &str) -> Result<Vec<Session>> {
+    tracked_open_in(conn, device_id)?
+        .into_iter()
+        .map(|session| attach_validated_status(conn, session))
+        .collect()
 }
 
 /// The open sessions a tracker of `device_id` runs or ran, as stored, see
@@ -531,8 +535,18 @@ pub(crate) fn runs_here(conn: &Connection, session: &Session) -> Result<bool> {
 /// one another copy of its play took over from or that later play
 /// follows, see `usage::copies::beside_copies`. Only what is shown changes,
 /// the session stays open.
+#[cfg(test)]
 pub fn show_running_elsewhere(
     db: &Database,
+    this_device: &str,
+    sessions: &mut [Session],
+) -> Result<()> {
+    db.with_conn(|conn| show_running_elsewhere_in(conn, this_device, sessions))
+}
+
+/// `show_running_elsewhere` on `conn`, as in a transaction of the caller.
+pub(crate) fn show_running_elsewhere_in(
+    conn: &Connection,
     this_device: &str,
     sessions: &mut [Session],
 ) -> Result<()> {
@@ -542,8 +556,8 @@ pub fn show_running_elsewhere(
     {
         return Ok(());
     }
-    let left_elsewhere = crate::backup::merge::left_open_elsewhere(db)?;
-    db.with_conn(|conn| {
+    let left_elsewhere = crate::backup::merge::left_open_elsewhere(conn)?;
+    {
         let left = integrity::ledger::left_by_takeover(conn, this_device)?;
         let mut last_event = conn.prepare_cached(
             "SELECT event_time_wall FROM session_events
@@ -592,7 +606,7 @@ pub fn show_running_elsewhere(
             }
         }
         Ok(())
-    })
+    }
 }
 
 /// A session running on this PC, with the title of the game it is shown as.
@@ -610,35 +624,43 @@ pub struct RunningSession {
 /// The sessions running on `device_id`, oldest first, without those a
 /// phone's usage read holds open. It skips the integrity check, so it stays
 /// cheap to call often.
+#[cfg(test)]
 pub fn running_on(db: &Database, device_id: &str) -> Result<Vec<RunningSession>> {
-    db.with_conn(|conn| {
-        let mut stmt = conn.prepare_cached(&format!(
-            "SELECT sessions.id, games.id, games.title, games.is_hidden, sessions.runtime_ms
-                 FROM sessions INDEXED BY idx_sessions_running
-                 JOIN games ON games.id = COALESCE(
-                     (SELECT linked_game_id FROM game_links
-                      WHERE game_links.game_id = sessions.game_id),
-                     sessions.game_id)
-                 WHERE sessions.ended_at_wall IS NULL AND sessions.device_id = ?1 AND {}
-                 ORDER BY sessions.started_at_wall",
-            not_held_by_a_read()
-        ))?;
-        let rows = stmt.query_map([device_id], |row| {
-            Ok(RunningSession {
-                session_id: row.get(0)?,
-                game_id: row.get(1)?,
-                game_title: row.get(2)?,
-                hidden: row.get(3)?,
-                runtime_ms: row.get(4)?,
-            })
-        })?;
-        let mut running = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        if !running.is_empty() {
-            let left = integrity::ledger::left_by_takeover(conn, device_id)?;
-            running.retain(|session| !left.contains(&session.session_id));
-        }
-        Ok(running)
-    })
+    db.with_conn(|conn| running_on_in(conn, device_id))
+}
+
+/// `running_on` on `conn`, as in a transaction of the caller.
+#[cfg(any(desktop, test))]
+pub(crate) fn running_on_in(
+    conn: &rusqlite::Connection,
+    device_id: &str,
+) -> Result<Vec<RunningSession>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT sessions.id, games.id, games.title, games.is_hidden, sessions.runtime_ms
+             FROM sessions INDEXED BY idx_sessions_running
+             JOIN games ON games.id = COALESCE(
+                 (SELECT linked_game_id FROM game_links
+                  WHERE game_links.game_id = sessions.game_id),
+                 sessions.game_id)
+             WHERE sessions.ended_at_wall IS NULL AND sessions.device_id = ?1 AND {}
+             ORDER BY sessions.started_at_wall",
+        not_held_by_a_read()
+    ))?;
+    let rows = stmt.query_map([device_id], |row| {
+        Ok(RunningSession {
+            session_id: row.get(0)?,
+            game_id: row.get(1)?,
+            game_title: row.get(2)?,
+            hidden: row.get(3)?,
+            runtime_ms: row.get(4)?,
+        })
+    })?;
+    let mut running = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    if !running.is_empty() {
+        let left = integrity::ledger::left_by_takeover(conn, device_id)?;
+        running.retain(|session| !left.contains(&session.session_id));
+    }
+    Ok(running)
 }
 
 /// Runtime of one game that a launcher may have counted as well.
@@ -661,36 +683,43 @@ pub fn launcher_runtime_by_game(
     launcher: &str,
     ended_by: &str,
 ) -> Result<std::collections::HashMap<String, LauncherRuntime>> {
-    db.with_conn(|conn| {
-        let mut stmt = conn.prepare(
-            "SELECT sessions.game_id,
-                     SUM(CASE WHEN manual.id IS NULL THEN COALESCE(
-                         (SELECT json_extract(first.payload_json, '$.previous.runtime_ms')
-                          FROM session_events AS first
-                          WHERE first.session_id = sessions.id
-                            AND first.event_type = 'corrected'
-                          ORDER BY first.sequence LIMIT 1),
-                         sessions.runtime_ms) ELSE 0 END),
-                     SUM(CASE WHEN manual.id IS NOT NULL THEN sessions.runtime_ms ELSE 0 END)
-                 FROM sessions
-                 LEFT JOIN session_events AS manual
-                     ON manual.session_id = sessions.id AND manual.event_type = 'added_manually'
-                 WHERE (manual.id IS NULL
-                    OR json_extract(manual.payload_json, '$.launcher') = ?1)
-                    AND +sessions.ended_at_wall <= ?2
-                 GROUP BY sessions.game_id",
-        )?;
-        let rows = stmt.query_map([launcher, ended_by], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                LauncherRuntime {
-                    tracked_ms: row.get(1)?,
-                    manual_ms: row.get(2)?,
-                },
-            ))
-        })?;
-        rows.collect::<rusqlite::Result<_>>().map_err(map_db)
-    })
+    db.with_conn(|conn| launcher_runtime_by_game_in(conn, launcher, ended_by))
+}
+
+/// `launcher_runtime_by_game` on `conn`, as in a transaction of the caller.
+pub(crate) fn launcher_runtime_by_game_in(
+    conn: &rusqlite::Connection,
+    launcher: &str,
+    ended_by: &str,
+) -> Result<std::collections::HashMap<String, LauncherRuntime>> {
+    let mut stmt = conn.prepare(
+        "SELECT sessions.game_id,
+                 SUM(CASE WHEN manual.id IS NULL THEN COALESCE(
+                     (SELECT json_extract(first.payload_json, '$.previous.runtime_ms')
+                      FROM session_events AS first
+                      WHERE first.session_id = sessions.id
+                        AND first.event_type = 'corrected'
+                      ORDER BY first.sequence LIMIT 1),
+                     sessions.runtime_ms) ELSE 0 END),
+                 SUM(CASE WHEN manual.id IS NOT NULL THEN sessions.runtime_ms ELSE 0 END)
+             FROM sessions
+             LEFT JOIN session_events AS manual
+                 ON manual.session_id = sessions.id AND manual.event_type = 'added_manually'
+             WHERE (manual.id IS NULL
+                OR json_extract(manual.payload_json, '$.launcher') = ?1)
+                AND +sessions.ended_at_wall <= ?2
+             GROUP BY sessions.game_id",
+    )?;
+    let rows = stmt.query_map([launcher, ended_by], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            LauncherRuntime {
+                tracked_ms: row.get(1)?,
+                manual_ms: row.get(2)?,
+            },
+        ))
+    })?;
+    rows.collect::<rusqlite::Result<_>>().map_err(map_db)
 }
 
 /// Newest first.
@@ -737,63 +766,109 @@ pub fn list_sessions_checked(db: &Database, checks: Checks) -> Result<(Vec<Sessi
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     });
-    // Every row in one read with the checks remembered for them, so a row and
-    // its check are compared as of the same moment. The tracker waits for
-    // this read, tens of milliseconds even for a history of years. An open
-    // session's chain grows with every checkpoint, so it is checked every
-    // time.
-    let (mut listed, reasons, generation) = db.with_conn(|conn| {
-        let mut stmt =
-            conn.prepare_cached("SELECT * FROM sessions ORDER BY started_at_wall DESC")?;
-        let sessions = stmt
-            .query_map([], row_to_session)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut reasons = integrity::remembered_checks(conn, &sessions)?;
-        for (session, reason) in sessions.iter().zip(&mut reasons) {
-            if session.ended_at_wall.is_none() {
-                *reason = Some(integrity::validate_session_history(conn, session)?);
-            }
-        }
-        Ok((sessions, reasons, integrity::check_generation()))
-    })?;
-    let mut unchecked = Vec::new();
-    for (index, (session, reason)) in listed.iter_mut().zip(reasons).enumerate() {
-        match reason {
-            Some(reason) => {
-                let checked_now = session.ended_at_wall.is_none();
-                show_check(session, reason, checked_now);
-            }
-            None => unchecked.push(index),
-        }
+    let mut listing = db.with_conn(listed_in)?;
+    if checks == Checks::All {
+        check_listed(db, &mut listing)?;
     }
-    if checks == Checks::Remembered || unchecked.is_empty() {
-        let unchecked = unchecked
-            .iter()
-            .map(|&index| listed[index].id.clone())
-            .collect();
-        return Ok((listed, unchecked));
-    }
+    Ok((listing.sessions, listing.unchecked))
+}
 
-    let ids: Vec<&str> = unchecked
-        .iter()
-        .map(|&index| listed[index].id.as_str())
-        .collect();
-    let mut checked = check_chains(db, &ids, generation)?;
-    let mut gone = Vec::new();
-    for index in unchecked {
-        match checked.remove(&listed[index].id) {
-            Some(Some((mut session, reason))) => {
-                show_check(&mut session, reason, true);
-                listed[index] = session;
-            }
-            Some(None) => gone.push(index),
-            None => {}
+/// Every session, newest first, as `listed_in` reads them.
+pub(crate) struct Listing {
+    pub(crate) sessions: Vec<Session>,
+    /// Those whose chain is not checked yet, with their stored status.
+    pub(crate) unchecked: Vec<String>,
+    /// Their rows as the listing read them, to tell one that changed
+    /// before a reader checked it.
+    read: HashMap<String, Session>,
+    /// The generation of the checks the listing read.
+    generation: u64,
+}
+
+/// Every session, newest first, with the checks remembered for them, so a
+/// row and its check are compared as of the same moment, on `conn`, as in
+/// the transaction of the page that lists them. The tracker waits for this
+/// read, tens of milliseconds even for a history of years. An open
+/// session's chain grows with every checkpoint, so it is checked every
+/// time.
+pub(crate) fn listed_in(conn: &Connection) -> Result<Listing> {
+    let mut stmt = conn.prepare_cached("SELECT * FROM sessions ORDER BY started_at_wall DESC")?;
+    let mut sessions = stmt
+        .query_map([], row_to_session)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut reasons = integrity::remembered_checks(conn, &sessions)?;
+    for (session, reason) in sessions.iter().zip(&mut reasons) {
+        if session.ended_at_wall.is_none() {
+            *reason = Some(integrity::validate_session_history(conn, session)?);
         }
     }
-    for index in gone.into_iter().rev() {
-        listed.remove(index);
+    let mut unchecked = Vec::new();
+    let mut read = HashMap::new();
+    for (session, reason) in sessions.iter_mut().zip(reasons) {
+        if let Some(reason) = reason {
+            let checked_now = session.ended_at_wall.is_none();
+            show_check(session, reason, checked_now);
+        } else {
+            unchecked.push(session.id.clone());
+            read.insert(session.id.clone(), session.clone());
+        }
     }
-    Ok((listed, Vec::new()))
+    Ok(Listing {
+        sessions,
+        unchecked,
+        read,
+        generation: integrity::check_generation(),
+    })
+}
+
+/// Checks the chains `listing` left unchecked, on the readers of `db` side
+/// by side, see `check_chains`, after the read of the page, so the tracker
+/// never waits for them, and shows each as it came out. One whose row
+/// changed or went meanwhile keeps its stored status and stays unchecked,
+/// as the listing shows it as read, and the change moves the library's
+/// revision, which brings a new listing.
+pub(crate) fn check_listed(db: &Database, listing: &mut Listing) -> Result<()> {
+    if listing.unchecked.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<&str> = listing.unchecked.iter().map(String::as_str).collect();
+    let mut checked = check_chains(db, &ids, listing.generation)?;
+    let mut changed = Vec::new();
+    for session in &mut listing.sessions {
+        let Some(found) = checked.remove(&session.id) else {
+            continue;
+        };
+        let read = listing.read.get(&session.id);
+        match found {
+            Some((now, reason)) if read.is_some_and(|read| integrity::reads_alike(read, &now)) => {
+                show_check(session, reason, true);
+            }
+            _ => changed.push(session.id.clone()),
+        }
+    }
+    listing.unchecked = changed;
+    listing.read.clear();
+    Ok(())
+}
+
+/// Shows each of `sessions`, as stored, Suspicious where its check fails:
+/// a closed one as remembered while its row and the history stay as they
+/// were, else checked now on `conn` and remembered, as a page that shows a
+/// few sessions reads them in one transaction.
+pub(crate) fn show_checks_in(conn: &Connection, sessions: &mut [Session]) -> Result<()> {
+    let remembered = integrity::remembered_checks(conn, sessions)?;
+    let generation = integrity::check_generation();
+    for (session, remembered) in sessions.iter_mut().zip(remembered) {
+        let (reason, checked_now) = match remembered {
+            Some(reason) if session.ended_at_wall.is_some() => (reason, false),
+            _ => (
+                integrity::check_and_remember(conn, session, generation)?,
+                true,
+            ),
+        };
+        show_check(session, reason, checked_now);
+    }
+    Ok(())
 }
 
 /// Shows a failed check as Suspicious, and logs why when it was checked just now.
@@ -1345,6 +1420,31 @@ mod tests {
 
         let all = list_all_sessions(&db).unwrap();
         assert_eq!(all.len(), 3);
+    }
+
+    #[test]
+    fn row_changed_before_check_stays_unchecked() {
+        let db = test_db();
+        devices::ensure_device(&db, DEV_ID, "linux", "0.1.0").unwrap();
+        let game_id = seed_game(&db);
+        let session = create_session(&db, &game_id, DEV_ID).unwrap();
+        end_session(&db, &session.id, 60_000, 60_000, 0, integrity::STATUS_LOCAL).unwrap();
+        let mut listing = db.with_conn(listed_in).unwrap();
+        assert_eq!(listing.unchecked, std::slice::from_ref(&session.id));
+        // A write lands between the page's read and the check.
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE sessions SET runtime_ms = 1 WHERE id = ?1",
+                [&session.id],
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+        check_listed(&db, &mut listing).unwrap();
+        assert_eq!(listing.unchecked, std::slice::from_ref(&session.id));
+        let shown = &listing.sessions[0];
+        assert_eq!(shown.runtime_ms, 60_000);
+        assert_eq!(shown.integrity_status, integrity::STATUS_LOCAL);
     }
 
     #[test]

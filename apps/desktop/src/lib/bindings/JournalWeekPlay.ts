@@ -3,6 +3,8 @@ import type { DayShare } from "./DayShare";
 import type { GameTime } from "./GameTime";
 import type { JournalDayPlay } from "./JournalDayPlay";
 import type { OwnCopy } from "./OwnCopy";
+import type { PlayBefore } from "./PlayBefore";
+import type { Session } from "./Session";
 import type { TopGame } from "./TopGame";
 import type { WeekStatusChange } from "./WeekStatusChange";
 
@@ -65,4 +67,23 @@ own_copies: { [key in string]: OwnCopy },
 /**
  * Statuses given in the week, oldest first, without cleared ones.
  */
-status_changes: Array<WeekStatusChange>, };
+status_changes: Array<WeekStatusChange>, 
+/**
+ * The sessions the week shows, the copies folded into a line among
+ * them, as every page shows a session: what counts of it with the
+ * parts that count elsewhere, its game as shown, its check and where
+ * another device holds it open. Read with the rest of the week, so its
+ * lines and its numbers agree.
+ */
+sessions: Array<Session>, 
+/**
+ * For each session with a line in the week, what the play of its game
+ * before it holds, which the line's wording compares it with, read
+ * with the rest, so a line never weighs its session against play of
+ * another read.
+ */
+before: { [key in string]: PlayBefore }, 
+/**
+ * When the first session of all began, which no week before reaches.
+ */
+first_start: string | null, };

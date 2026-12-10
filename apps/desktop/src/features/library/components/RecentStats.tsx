@@ -6,23 +6,15 @@ import { useRunningSession, type GameSummary } from "@/features/library/library-
 import { RECENT_DAYS } from "@/lib/constants";
 import { percentOf } from "@/lib/shares";
 import { formatDayPart, formatHoursMinutes } from "@/lib/time";
-import type { RecentPlay, Session } from "@/lib/types";
+import type { RecentPlay } from "@/lib/types";
 import { capitalize, numberWords, runningName } from "@/lib/words";
 
 /** Four numbers for the last `RECENT_DAYS` days, separated by hairlines. */
-export function RecentStats({
-  recent,
-  summaries,
-  sessions,
-}: {
-  recent: RecentPlay;
-  summaries: GameSummary[];
-  sessions: Session[];
-}) {
+export function RecentStats({ recent, summaries }: { recent: RecentPlay; summaries: GameSummary[] }) {
   const gamesCount = recent.games.length;
-  // A running session as of the last poll, as the stored list only reloads when one starts or ends.
-  const running = useRunningSession(recent.longest_session_id ?? "");
-  const longest = running ?? sessions.find((session) => session.id === recent.longest_session_id) ?? null;
+  // A running session as of the last poll, else as the recent days read it.
+  const running = useRunningSession(recent.longest_session?.id ?? "");
+  const longest = running ?? recent.longest_session;
   // A game the player hid shows by no title, as Home leaves it out.
   const longestName = runningName(summaries.find((summary) => summary.game.id === longest?.game_id)?.game);
   const longestTitle = longestName && capitalize(longestName);

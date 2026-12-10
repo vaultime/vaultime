@@ -24,6 +24,7 @@ import type {
   GameAssetView,
   GameLink,
   GameStatus,
+  PlayBefore,
   GameStatusChange,
   GameTotals,
   LauncherTime,
@@ -85,6 +86,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const [games, setGames] = useState<Game[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [folded, setFolded] = useState<FoldedCopies>(NOTHING_FOLDED);
+  const [before, setBefore] = useState<Record<string, PlayBefore>>({});
   const [unchecked, setUnchecked] = useState<ReadonlySet<string>>(() => new Set());
   // Counts the loads, so the checked sessions of a load never replace those of a newer one.
   const loads = useRef(0);
@@ -130,6 +132,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     const showHistory = (history: SessionList) => {
       setSessions(history.sessions);
       setFolded({ lines: history.copies, unshown: new Set(history.unshown_copies), own: history.own_copies });
+      setBefore(history.before);
       setTotals(history.games);
       setLauncherTimes(history.launchers);
       setUnchecked(new Set(history.unchecked));
@@ -384,6 +387,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       games,
       sessions,
       folded,
+      before,
       unchecked,
       covers,
       idleThresholdSeconds,
@@ -407,6 +411,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       games,
       sessions,
       folded,
+      before,
       unchecked,
       covers,
       idleThresholdSeconds,

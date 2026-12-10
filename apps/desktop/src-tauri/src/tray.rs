@@ -230,30 +230,35 @@ pub(crate) fn status_lines(
     device_id: &str,
     now: DateTime<Utc>,
 ) -> Result<(StatusLines, Vec<String>)> {
-    let mut running = sessions::running_on(db, device_id)?;
+    let now_ms = now.timestamp_millis();
+    let today = summaries::today_of(&Local, now_ms);
+    // One copy of the counters, so a tick meanwhile moves no part of it.
+    let live = &live.snapshot();
+    // One read, so the running time and the play of the days agree.
+    let (running, played, recent) = db.with_transaction(|conn| {
+        let mut running = sessions::running_on_in(conn, device_id)?;
+        // The time the live bar shows, what counts.
+        let mut stored = running
+            .iter()
+            .map(|session| sessions::stored_session(conn, &session.session_id).map_err(map_db))
+            .collect::<Result<Vec<_>>>()?;
+        for session in &mut stored {
+            live.apply(session);
+        }
+        totals::show_counted_in(conn, live, &mut stored, now_ms)?;
+        for (shown, session) in running.iter_mut().zip(&stored) {
+            shown.runtime_ms = session.counted_runtime_ms;
+        }
+        let played = summaries::played_on(conn, live, &Local, today, now_ms)?;
+        let recent =
+            summaries::played_in_last(conn, live, &Local, TRAY_RECENT_DAYS, today, now_ms)?;
+        Ok((running, played, recent))
+    })?;
     let mut running_ids: Vec<String> = running
         .iter()
         .map(|session| session.session_id.clone())
         .collect();
     running_ids.sort();
-    let now_ms = now.timestamp_millis();
-    // The time the live bar shows, what counts.
-    let mut stored = db.with_conn(|conn| {
-        running
-            .iter()
-            .map(|session| sessions::stored_session(conn, &session.session_id).map_err(map_db))
-            .collect::<Result<Vec<_>>>()
-    })?;
-    for session in &mut stored {
-        live.apply(session);
-    }
-    totals::show_counted(db, live, &mut stored, now_ms)?;
-    for (shown, session) in running.iter_mut().zip(&stored) {
-        shown.runtime_ms = session.counted_runtime_ms;
-    }
-    let today = summaries::today_of(&Local, now_ms);
-    let played = summaries::played_on(db, live, &Local, today, now_ms)?;
-    let recent = summaries::played_in_last(db, live, &Local, TRAY_RECENT_DAYS, today, now_ms)?;
     Ok((describe_status(&running, played, recent), running_ids))
 }
 

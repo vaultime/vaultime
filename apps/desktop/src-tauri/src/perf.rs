@@ -403,7 +403,8 @@ fn page_timings(
         timed(&label("played today"), &mut || {
             format!(
                 "{} ms",
-                summaries::played_on(db, &live, &tz, today, now_ms).unwrap()
+                db.with_conn(|conn| summaries::played_on(conn, &live, &tz, today, now_ms))
+                    .unwrap()
             )
         });
     }
@@ -452,7 +453,9 @@ fn poll_timings(
     });
     timed("a game counted up to now", &mut || {
         let links = games::links(db).unwrap();
-        let counted = totals::counted_until(db, live, &links, &game_ids[2], now_ms, now_ms);
+        let counted = db.with_conn(|conn| {
+            totals::counted_until(conn, live, &links, &game_ids[2], now_ms, now_ms)
+        });
         format!("{} ms", counted.unwrap())
     });
 }
@@ -573,19 +576,18 @@ fn launcher_and_open_elsewhere_timings(
     let now_ms = Utc::now().timestamp_millis();
     let today = summaries::today_of(&tz, now_ms);
     timed("live bar, open elsewhere", &mut || {
-        let mut active = sessions::get_active_sessions(db, "device").unwrap();
-        for session in &mut active {
-            live.apply(session);
-        }
-        totals::show_counted(db, live, &mut active, now_ms).unwrap();
-        let played = summaries::played_on(db, live, &tz, today, now_ms).unwrap();
-        format!("{} running, {played} ms today", active.len())
+        let active = crate::commands::sessions::active_sessions(db, live).unwrap();
+        format!(
+            "{} running, {} ms today",
+            active.sessions.len(),
+            active.played_today_ms
+        )
     });
     timed("live bar, nothing running, open elsewhere", &mut || {
         let idle = LiveSessions::default();
-        let mut active = Vec::new();
-        totals::show_counted(db, &idle, &mut active, now_ms).unwrap();
-        let played = summaries::played_on(db, &idle, &tz, today, now_ms).unwrap();
+        let played = db
+            .with_conn(|conn| summaries::played_on(conn, &idle, &tz, today, now_ms))
+            .unwrap();
         format!("{played} ms today")
     });
     timed("year play, open elsewhere", &mut || {

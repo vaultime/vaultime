@@ -12,7 +12,7 @@ const now = new Date(2026, 8, 30, 21, 0);
 
 /** The stats of `year` with the totals the core would give for `sessions`. */
 function statsFor(sessions: Session[], year = 2026, play: Partial<YearPlay> = {}) {
-  return yearStats(sessions, year, { ...estimateYearPlay(sessions, year, now.getTime()), ...play });
+  return yearStats(year, { ...estimateYearPlay(sessions, year, now.getTime()), ...play });
 }
 
 describe("allTimeStats", () => {
@@ -22,7 +22,7 @@ describe("allTimeStats", () => {
       session(at(2026, 3, 2, 20, 0), 120, { game_id: "b" }),
       session(at(2026, 3, 3, 20, 0), 30, { game_id: "a" }),
     ];
-    const stats = allTimeStats(sessions, estimateAllTimePlay(sessions, now.getTime()), now);
+    const stats = allTimeStats(estimateAllTimePlay(sessions, now.getTime()), now);
     expect(stats.firstDay).toEqual(new Date(2024, 5, 1));
     expect(stats.years.map((year) => year.year)).toEqual([2024, 2025, 2026]);
     expect(stats.years.map((year) => year.play.activeMs / MINUTE_MS)).toEqual([60, 0, 150]);
@@ -34,7 +34,7 @@ describe("allTimeStats", () => {
   });
 
   it("has no first day and only this year without play", () => {
-    const stats = allTimeStats([], estimateAllTimePlay([], now.getTime()), now);
+    const stats = allTimeStats(estimateAllTimePlay([], now.getTime()), now);
     expect(stats.firstDay).toBeNull();
     expect(stats.years.map((year) => year.year)).toEqual([2026]);
     expect(stats.sessionsCount).toBe(0);
@@ -154,7 +154,7 @@ describe("yearStats", () => {
     const sessions = [10, 45, 90, 200, 300].map((minutes, index) =>
       session(at(2026, 4, 1 + index, 20, 0), minutes, { id: `s${index}` }),
     );
-    const stats = statsFor(sessions, 2026, { session_lengths: [1, 1, 1, 1, 1], longest_session_id: "s2" });
+    const stats = statsFor(sessions, 2026, { session_lengths: [1, 1, 1, 1, 1], longest_session: sessions[2] });
     expect(stats.shapes).toEqual({ quick: 1, short: 1, plain: 1, long: 1, marathon: 1 });
     expect(stats.longest?.id).toBe("s2");
   });

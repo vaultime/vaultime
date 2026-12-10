@@ -109,8 +109,8 @@ fn seen_by_steam(
         .sum()
 }
 
-fn launcher_of_each_game(db: &Database) -> Result<HashMap<String, Option<String>>> {
-    Ok(games::list_all_games(db)?
+fn launcher_of_each_game(conn: &rusqlite::Connection) -> Result<HashMap<String, Option<String>>> {
+    Ok(games::list_all_games_in(conn)?
         .into_iter()
         .map(|game| (game.id, game.launcher_source))
         .collect())
@@ -121,19 +121,25 @@ fn launcher_of_each_game(db: &Database) -> Result<HashMap<String, Option<String>
 /// session of a Steam copy that ended before the import, also one merged
 /// from another PC since, and none that ended after.
 pub fn earlier_playtime(db: &Database) -> Result<Vec<EarlierPlaytime>> {
-    let mut entries = earlier_playtime::list_earlier_playtime(db)?;
+    db.with_transaction(earlier_playtime_in)
+}
+
+/// `earlier_playtime` on `conn`, as in a transaction of the caller.
+pub(crate) fn earlier_playtime_in(conn: &rusqlite::Connection) -> Result<Vec<EarlierPlaytime>> {
+    let mut entries = earlier_playtime::list_earlier_playtime_in(conn)?;
     if !entries.iter().any(|entry| entry.source == STEAM_SOURCE) {
         return Ok(entries);
     }
-    let launchers = launcher_of_each_game(db)?;
-    let links = games::links(db)?;
+    let launchers = launcher_of_each_game(conn)?;
+    let links = games::links_in(conn)?;
     let mut runtime_at: HashMap<String, HashMap<String, LauncherRuntime>> = HashMap::new();
     for entry in entries
         .iter_mut()
         .filter(|entry| entry.source == STEAM_SOURCE)
     {
         if !runtime_at.contains_key(&entry.imported_at) {
-            let runtime = sessions::launcher_runtime_by_game(db, STEAM_SOURCE, &entry.imported_at)?;
+            let runtime =
+                sessions::launcher_runtime_by_game_in(conn, STEAM_SOURCE, &entry.imported_at)?;
             runtime_at.insert(entry.imported_at.clone(), runtime);
         }
         let runtime = &runtime_at[&entry.imported_at];
@@ -146,7 +152,14 @@ pub fn earlier_playtime(db: &Database) -> Result<Vec<EarlierPlaytime>> {
 
 /// `earlier_playtime` per game the library shows.
 pub fn shown_earlier_playtime(db: &Database) -> Result<Vec<EarlierPlaytime>> {
-    earlier_playtime::by_shown_game(db, earlier_playtime(db)?)
+    db.with_transaction(shown_earlier_playtime_in)
+}
+
+/// `shown_earlier_playtime` on `conn`, as in a transaction of the caller.
+pub(crate) fn shown_earlier_playtime_in(
+    conn: &rusqlite::Connection,
+) -> Result<Vec<EarlierPlaytime>> {
+    earlier_playtime::by_shown_game_in(conn, earlier_playtime_in(conn)?)
 }
 
 /// What Steam's number holds for each Steam game in the library, as of the
@@ -158,7 +171,7 @@ fn candidates(
     snapshot_at: &str,
 ) -> Result<SteamPlaytimePreview> {
     let runtime = sessions::launcher_runtime_by_game(db, STEAM_SOURCE, snapshot_at)?;
-    let launchers = launcher_of_each_game(db)?;
+    let launchers = db.with_conn(launcher_of_each_game)?;
     let links = games::links(db)?;
     let local = games::list_local_games(db)?;
     // Named as the library shows it, another install by the game it counts as.

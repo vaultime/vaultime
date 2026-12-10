@@ -3,6 +3,7 @@ import type { GameTime } from "./GameTime";
 import type { LauncherPlay } from "./LauncherPlay";
 import type { PeriodPlay } from "./PeriodPlay";
 import type { PlayTotal } from "./PlayTotal";
+import type { Session } from "./Session";
 import type { Streak } from "./Streak";
 import type { TopGame } from "./TopGame";
 
@@ -77,13 +78,19 @@ sessions_count: number,
  */
 sessions_by_game: { [key in string]: number }, 
 /**
+ * The most one of them counts, by the game it counts as.
+ */
+longest_by_game: { [key in string]: number }, 
+/**
  * The same by length: quick looks, short, plain, long and marathons.
  */
 session_lengths: [number, number, number, number, number], 
 /**
- * The longest session that started in the year.
+ * The longest session that started in the year, as the list of every
+ * session shows it, read with the rest, so its time is the one it was
+ * picked by.
  */
-longest_session_id: string | null, 
+longest_session: Session | null, 
 /**
  * Each launcher's time in the year, by the copy that recorded it, the
  * most first.

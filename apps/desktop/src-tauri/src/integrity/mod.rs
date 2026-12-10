@@ -578,6 +578,11 @@ fn checked_fields(session: &Session) -> CheckedFields<'_> {
     )
 }
 
+/// Whether two reads of a session's row read alike for its check.
+pub(crate) fn reads_alike(one: &Session, other: &Session) -> bool {
+    checked_fields(one) == checked_fields(other)
+}
+
 /// The newest session event and ledger entry by row number. Both tables only
 /// grow, and deleting a game, which takes events with it, forgets the checks,
 /// so a row past these is one stored since.

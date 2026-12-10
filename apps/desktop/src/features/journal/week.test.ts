@@ -38,6 +38,9 @@ const EMPTY_WEEK: JournalWeekPlay = {
   status_changes: [],
   copies: {},
   own_copies: {},
+  sessions: [],
+  before: {},
+  first_start: null,
 };
 
 describe("longestSession", () => {

@@ -20,8 +20,7 @@ function storyOf(
   }: { launchers?: LauncherPlay[]; changes?: GameStatusChange[]; hidden?: string[] } = {},
 ) {
   return yearStory({
-    stats: yearStats(sessions, 2026, estimateYearPlay(sessions, 2026, now.getTime())),
-    sessions,
+    stats: yearStats(2026, estimateYearPlay(sessions, 2026, now.getTime())),
     launchers,
     statusChanges: changes,
     named: (gameId) => !hidden.includes(gameId),

@@ -94,14 +94,11 @@ export interface StoryLauncher {
  */
 export function yearStory({
   stats,
-  sessions,
   launchers,
   statusChanges,
   named,
 }: {
   stats: YearStats;
-  /** The library's sessions, for the longest one of the game of the year. */
-  sessions: Session[];
   launchers: LauncherPlay[];
   statusChanges: GameStatusChange[];
   /** Whether a game may be named: known and not hidden. */
@@ -125,7 +122,7 @@ export function yearStory({
   );
   const byLauncher = storyLaunchers(launchers, stats.playedMs);
   const finished = finishedIn(year, statusChanges, named);
-  const game = first === shown[0] && first ? gameOfYear(stats, sessions, first, share(first.activeMs)) : null;
+  const game = first === shown[0] && first ? gameOfYear(stats, first, share(first.activeMs)) : null;
   const tells: Record<YearChapter, boolean> = {
     numbers: stats.playedMs >= MINUTE_MS,
     game: game !== null,
@@ -183,7 +180,7 @@ function storyGame(game: { gameId: string; activeMs: number }, share: number): S
   return { gameId: game.gameId, activeMs: game.activeMs, share };
 }
 
-function gameOfYear(stats: YearStats, sessions: Session[], first: GamePlay, share: number): GameOfYear {
+function gameOfYear(stats: YearStats, first: GamePlay, share: number): GameOfYear {
   const months = Array<number>(MONTHS_PER_YEAR).fill(0);
   let days = 0;
   for (const [day, play] of stats.days) {
@@ -192,18 +189,13 @@ function gameOfYear(stats: YearStats, sessions: Session[], first: GamePlay, shar
     days += 1;
     months[Number(day.slice(5, 7)) - 1] += time.activeMs;
   }
-  const longestSessionMs = sessions
-    .filter(
-      (session) =>
-        session.game_id === first.gameId && parseVaultimeDate(session.started_at_wall).getFullYear() === stats.year,
-    )
-    .reduce((most, session) => Math.max(most, session.counted_runtime_ms), 0);
+  const own = stats.games.find((game) => game.gameId === first.gameId);
   return {
     ...storyGame(first, share),
-    runtimeMs: stats.games.find((game) => game.gameId === first.gameId)?.runtimeMs ?? first.runtimeMs,
+    runtimeMs: own?.runtimeMs ?? first.runtimeMs,
     days,
     bestMonth: months.indexOf(Math.max(...months)),
-    longestSessionMs,
+    longestSessionMs: own?.longestSessionMs ?? 0,
   };
 }
 

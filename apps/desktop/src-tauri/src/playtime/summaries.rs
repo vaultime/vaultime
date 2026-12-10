@@ -25,9 +25,9 @@ use crate::integrity;
 use crate::playtime::journal::{GameTime, TopGame, game_times, local_day, split_times, top_game};
 use crate::playtime::slices::slices_from;
 use crate::playtime::totals::{
-    Bucket, LauncherPlay, PeriodPlay, PlayTotal, StatsTotals, day_start_ms, day_totals,
-    launcher_play, placed_until, running_ids, running_sessions, running_spans, show_counted,
-    stats_totals,
+    Bucket, LauncherPlay, PeriodPlay, PlayTotal, StatsTotals, day_start_ms, day_totals_in,
+    launcher_play, placed_until, running_ids, running_sessions, running_spans, show_counted_in,
+    show_linked_games, stats_totals,
 };
 use crate::tracking::live::LiveSessions;
 
@@ -43,7 +43,7 @@ pub struct Streak {
 
 /// A year of play for the stats page, or all of it. "The year" below means
 /// whichever the page asked for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct YearPlay {
     /// Each game's time per day.
@@ -82,17 +82,21 @@ pub struct YearPlay {
     pub sessions_count: usize,
     /// The same by the game each counts as.
     pub sessions_by_game: BTreeMap<String, usize>,
+    /// The most one of them counts, by the game it counts as.
+    pub longest_by_game: BTreeMap<String, i64>,
     /// The same by length: quick looks, short, plain, long and marathons.
     pub session_lengths: [usize; 5],
-    /// The longest session that started in the year.
-    pub longest_session_id: Option<String>,
+    /// The longest session that started in the year, as the list of every
+    /// session shows it, read with the rest, so its time is the one it was
+    /// picked by.
+    pub longest_session: Option<Session>,
     /// Each launcher's time in the year, by the copy that recorded it, the
     /// most first.
     pub launchers: Vec<LauncherPlay>,
 }
 
 /// The last few days of play, for the library.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct RecentPlay {
     /// Clock time with a game running, games side by side counted once.
@@ -105,8 +109,9 @@ pub struct RecentPlay {
     pub days_count: usize,
     /// Each game's time, the most first.
     pub games: Vec<GameTime>,
-    /// The longest session that started in those days.
-    pub longest_session_id: Option<String>,
+    /// The longest session that started in those days, as the list of
+    /// every session shows it, read with the rest.
+    pub longest_session: Option<Session>,
 }
 
 fn date_of(key: &str) -> Option<NaiveDate> {
@@ -192,14 +197,14 @@ fn stored_days_with_play<Tz: TimeZone>(
 /// `today` has none yet, looked for in `first_look` days first and in the
 /// whole history when it goes back further.
 fn current_streak<Tz: TimeZone>(
-    db: &Database,
+    conn: &rusqlite::Connection,
     live: &LiveSessions,
     tz: &Tz,
     (today, now_ms): (NaiveDate, i64),
     first_look: i64,
 ) -> Result<i64> {
-    let (first_play, first_open) = db.with_conn(|conn| {
-        conn.query_row(
+    let (first_play, first_open) = conn
+        .query_row(
             "SELECT MIN(started_at_wall),
                     MIN(CASE WHEN ended_at_wall IS NULL THEN started_at_wall END)
              FROM sessions",
@@ -211,8 +216,7 @@ fn current_streak<Tz: TimeZone>(
                 ))
             },
         )
-        .map_err(map_db)
-    })?;
+        .map_err(map_db)?;
     let day_of = |wall: Option<String>| {
         wall.as_deref()
             .and_then(crate::playtime::slices::wall_ms)
@@ -226,21 +230,16 @@ fn current_streak<Tz: TimeZone>(
     let mut look = first_look;
     loop {
         let from = today - TimeDelta::days(look);
-        // One snapshot, so a session that ends in between counts once.
-        let days = db.with_transaction(|conn| {
-            let mut days = stored_days_with_play(conn, tz, day_start_ms(tz, from))?;
-            // Days before `from` never decide the streak, so a session
-            // another PC left open long ago is not placed.
-            days.extend(open_days_with_play(
-                conn,
-                live,
-                tz,
-                open_from.max(from),
-                today + TimeDelta::days(1),
-                now_ms,
-            )?);
-            Ok(days)
-        })?;
+        let mut days = stored_days_with_play(conn, tz, day_start_ms(tz, from))?;
+        // Days before `from` never decide the streak.
+        days.extend(open_days_with_play(
+            conn,
+            live,
+            tz,
+            open_from.max(from),
+            today + TimeDelta::days(1),
+            now_ms,
+        )?);
         let mut day = if days.contains(&today) {
             today
         } else {
@@ -269,9 +268,13 @@ pub fn year_play<Tz: TimeZone>(
     today: NaiveDate,
     now_ms: i64,
 ) -> Result<YearPlay> {
+    // One copy of the counters, so a tick meanwhile moves no part of it.
+    let live = &live.snapshot();
     let first = NaiveDate::from_ymd_opt(year, 1, 1).unwrap_or(today);
     let next = NaiveDate::from_ymd_opt(year + 1, 1, 1).unwrap_or(today);
-    play_between(db, live, tz, (first, next), Bucket::Month, today, now_ms)
+    db.with_transaction(|conn| {
+        play_between(conn, live, tz, (first, next), Bucket::Month, today, now_ms)
+    })
 }
 
 /// Every day from the first session up to today, for the stats page's all
@@ -283,16 +286,20 @@ pub fn all_time_play<Tz: TimeZone>(
     today: NaiveDate,
     now_ms: i64,
 ) -> Result<YearPlay> {
-    let first = first_session_day(db, tz)?.map_or(today, |day| day.min(today));
-    play_between(
-        db,
-        live,
-        tz,
-        (first, today + TimeDelta::days(1)),
-        Bucket::Year,
-        today,
-        now_ms,
-    )
+    // One copy of the counters, so a tick meanwhile moves no part of it.
+    let live = &live.snapshot();
+    db.with_transaction(|conn| {
+        let first = first_session_day(conn, tz)?.map_or(today, |day| day.min(today));
+        play_between(
+            conn,
+            live,
+            tz,
+            (first, today + TimeDelta::days(1)),
+            Bucket::Year,
+            today,
+            now_ms,
+        )
+    })
 }
 
 /// Each launcher's part of all the time played up to today, with each
@@ -304,26 +311,32 @@ pub fn all_time_launchers<Tz: TimeZone>(
     today: NaiveDate,
     now_ms: i64,
 ) -> Result<Vec<LauncherPlay>> {
-    let first = first_session_day(db, tz)?.map_or(today, |day| day.min(today));
-    let links = games::links(db)?;
-    launcher_play(
-        db,
-        live,
-        tz,
-        &links,
-        (first, today + TimeDelta::days(1)),
-        now_ms,
-    )
+    // One copy of the counters, so a tick meanwhile moves no part of it.
+    let live = &live.snapshot();
+    db.with_transaction(|conn| {
+        let first = first_session_day(conn, tz)?.map_or(today, |day| day.min(today));
+        let links = games::links_in(conn)?;
+        launcher_play(
+            conn,
+            live,
+            tz,
+            &links,
+            (first, today + TimeDelta::days(1)),
+            now_ms,
+        )
+    })
 }
 
 /// The local day the earliest session started on, of any PC.
-fn first_session_day<Tz: TimeZone>(db: &Database, tz: &Tz) -> Result<Option<NaiveDate>> {
-    let earliest: Option<String> = db.with_conn(|conn| {
-        conn.query_row("SELECT MIN(started_at_wall) FROM sessions", [], |row| {
+fn first_session_day<Tz: TimeZone>(
+    conn: &rusqlite::Connection,
+    tz: &Tz,
+) -> Result<Option<NaiveDate>> {
+    let earliest: Option<String> = conn
+        .query_row("SELECT MIN(started_at_wall) FROM sessions", [], |row| {
             row.get(0)
         })
-        .map_err(map_db)
-    })?;
+        .map_err(map_db)?;
     Ok(earliest
         .and_then(|wall| chrono::DateTime::parse_from_rfc3339(&wall).ok())
         .and_then(|time| local_day(tz, time.timestamp_millis())))
@@ -332,7 +345,7 @@ fn first_session_day<Tz: TimeZone>(db: &Database, tz: &Tz) -> Result<Option<Naiv
 /// The stats page's numbers for the local days `first` up to but not
 /// including `next`, by `period`, the months or the years.
 fn play_between<Tz: TimeZone>(
-    db: &Database,
+    conn: &rusqlite::Connection,
     live: &LiveSessions,
     tz: &Tz,
     (first, next): (NaiveDate, NaiveDate),
@@ -340,7 +353,7 @@ fn play_between<Tz: TimeZone>(
     today: NaiveDate,
     now_ms: i64,
 ) -> Result<YearPlay> {
-    let links = games::links(db)?;
+    let links = games::links_in(conn)?;
     let StatsTotals {
         days: totals,
         launchers,
@@ -348,23 +361,26 @@ fn play_between<Tz: TimeZone>(
         played_days: day_play,
         periods,
         week,
-    } = stats_totals(db, live, tz, &links, (first, next), period, now_ms)?;
+    } = stats_totals(conn, live, tz, &links, (first, next), period, now_ms)?;
     let played_days: BTreeSet<NaiveDate> = totals
         .days_played()
         .into_iter()
         .filter_map(date_of)
         .collect();
-    let started = started_sessions(db, live, tz, first, Some(next), now_ms)?;
+    let started = started_sessions(conn, live, tz, first, Some(next), now_ms)?;
     let mut sessions_by_game: BTreeMap<String, usize> = BTreeMap::new();
+    let mut longest_by_game: BTreeMap<String, i64> = BTreeMap::new();
     let mut session_lengths = [0; 5];
     for session in &started {
         let shown = links.get(&session.game_id).unwrap_or(&session.game_id);
         *sessions_by_game.entry(shown.clone()).or_default() += 1;
+        let longest = longest_by_game.entry(shown.clone()).or_default();
+        *longest = (*longest).max(session.counted_runtime_ms);
         session_lengths[length_class(session.counted_runtime_ms)] += 1;
     }
     let sum = |pick: fn(&PeriodPlay) -> i64| day_play.iter().map(pick).sum();
     let split = split_times(&totals);
-    let top_game = top_game(db, &split)?;
+    let top_game = top_game(conn, &split)?;
     Ok(YearPlay {
         played_ms: totals.played_ms(),
         active_ms: sum(|day| day.active_ms),
@@ -378,12 +394,13 @@ fn play_between<Tz: TimeZone>(
         week,
         days_played: played_days.len(),
         longest_streak: longest_run(&played_days),
-        current_streak: current_streak(db, live, tz, (today, now_ms), STREAK_FIRST_LOOK_DAYS)?,
+        current_streak: current_streak(conn, live, tz, (today, now_ms), STREAK_FIRST_LOOK_DAYS)?,
         days: totals.games,
         sessions_count: started.len(),
         sessions_by_game,
+        longest_by_game,
         session_lengths,
-        longest_session_id: longest_of(&started),
+        longest_session: longest_of(conn, &started)?,
         launchers,
     })
 }
@@ -392,7 +409,7 @@ fn play_between<Tz: TimeZone>(
 /// not including `to`, see `Session::counts_as_play`, running ones as of the
 /// tracker's latest tick, each with what counts of it.
 fn started_sessions<Tz: TimeZone>(
-    db: &Database,
+    conn: &rusqlite::Connection,
     live: &LiveSessions,
     tz: &Tz,
     from: NaiveDate,
@@ -406,30 +423,36 @@ fn started_sessions<Tz: TimeZone>(
     let from_wall = wall_of(from);
     // Past every stored time, which all start with a four digit year.
     let to_wall = to.map_or_else(|| "~".to_owned(), wall_of);
-    let mut started: Vec<Session> = db.with_conn(|conn| {
-        let mut stmt = conn.prepare_cached(
-            "SELECT * FROM sessions
-                 WHERE started_at_wall >= ?1 AND started_at_wall < ?2
-                   AND (ended_at_wall IS NULL OR runtime_ms > 0)",
-        )?;
-        stmt.query_map(params![from_wall, to_wall], row_to_session)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(map_db)
-    })?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT * FROM sessions
+             WHERE started_at_wall >= ?1 AND started_at_wall < ?2
+               AND (ended_at_wall IS NULL OR runtime_ms > 0)",
+    )?;
+    let mut started: Vec<Session> = stmt
+        .query_map(params![from_wall, to_wall], row_to_session)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(map_db)?;
     for session in &mut started {
         live.apply(session);
     }
-    show_counted(db, live, &mut started, now_ms)?;
+    show_counted_in(conn, live, &mut started, now_ms)?;
     started.retain(|session| session.counts_as_play);
     Ok(started)
 }
 
-/// The session that counts the most time of `sessions`.
-fn longest_of(sessions: &[Session]) -> Option<String> {
-    sessions
+/// The session that counts the most time of `sessions`, by the game it
+/// counts as.
+fn longest_of(conn: &rusqlite::Connection, sessions: &[Session]) -> Result<Option<Session>> {
+    let Some(longest) = sessions
         .iter()
         .max_by_key(|session| session.counted_runtime_ms)
-        .map(|session| session.id.clone())
+    else {
+        return Ok(None);
+    };
+    let mut shown = [longest.clone()];
+    show_linked_games(conn, &mut shown)?;
+    let [shown] = shown;
+    Ok(Some(shown))
 }
 
 /// Which of `YearPlay::session_lengths` a session of `runtime_ms` counts in.
@@ -454,10 +477,15 @@ pub fn recent_play<Tz: TimeZone>(
     today: NaiveDate,
     now_ms: i64,
 ) -> Result<RecentPlay> {
+    // One copy of the counters, so a tick meanwhile moves no part of it.
+    let live = &live.snapshot();
     let from = recent_start(today, days);
-    let totals = day_totals(db, live, tz, from, today + TimeDelta::days(1), now_ms)?;
-    let started = started_sessions(db, live, tz, from, None, now_ms)?;
-    let longest = longest_of(&started);
+    let (totals, started, longest) = db.with_transaction(|conn| {
+        let totals = day_totals_in(conn, live, tz, from, today + TimeDelta::days(1), now_ms)?;
+        let started = started_sessions(conn, live, tz, from, None, now_ms)?;
+        let longest = longest_of(conn, &started)?;
+        Ok((totals, started, longest))
+    })?;
     let games = game_times(&totals);
     Ok(RecentPlay {
         played_ms: totals.played_ms(),
@@ -466,26 +494,26 @@ pub fn recent_play<Tz: TimeZone>(
         sessions_count: started.len(),
         days_count: totals.days_played().len(),
         games,
-        longest_session_id: longest,
+        longest_session: longest,
     })
 }
 
 /// Clock time with a game running on the local day `today`, games side by
 /// side counted once and time set aside left out, as the journal counts it.
 pub fn played_on<Tz: TimeZone>(
-    db: &Database,
+    conn: &rusqlite::Connection,
     live: &LiveSessions,
     tz: &Tz,
     today: NaiveDate,
     now_ms: i64,
 ) -> Result<i64> {
-    Ok(day_totals(db, live, tz, today, today + TimeDelta::days(1), now_ms)?.played_ms())
+    Ok(day_totals_in(conn, live, tz, today, today + TimeDelta::days(1), now_ms)?.played_ms())
 }
 
 /// Clock time with a game running in the last `days` local days, today
 /// included, as `recent_play` counts it.
 pub fn played_in_last<Tz: TimeZone>(
-    db: &Database,
+    conn: &rusqlite::Connection,
     live: &LiveSessions,
     tz: &Tz,
     days: u32,
@@ -493,7 +521,7 @@ pub fn played_in_last<Tz: TimeZone>(
     now_ms: i64,
 ) -> Result<i64> {
     let from = recent_start(today, days);
-    Ok(day_totals(db, live, tz, from, today + TimeDelta::days(1), now_ms)?.played_ms())
+    Ok(day_totals_in(conn, live, tz, from, today + TimeDelta::days(1), now_ms)?.played_ms())
 }
 
 /// The first of the last `days` local days up to `today`.
@@ -556,7 +584,7 @@ mod tests {
             by_game,
             [(b.as_str(), 240), (a.as_str(), 90), (c.as_str(), 30)]
         );
-        assert_eq!(recent.longest_session_id, Some(long));
+        assert_eq!(recent.longest_session.map(|each| each.id), Some(long));
     }
 
     #[test]
@@ -579,17 +607,32 @@ mod tests {
         // Half of it on the day before the seven.
         played(&db, &b, "2026-09-22T21:30:00Z", 60);
         let now = utc("2026-09-29T19:30:00Z").timestamp_millis();
-        let tray = played_in_last(
-            &db,
-            &LiveSessions::default(),
-            &Berlin,
-            7,
-            date("2026-09-29"),
-            now,
-        )
-        .unwrap();
+        let tray = db
+            .with_conn(|conn| {
+                played_in_last(
+                    conn,
+                    &LiveSessions::default(),
+                    &Berlin,
+                    7,
+                    date("2026-09-29"),
+                    now,
+                )
+            })
+            .unwrap();
         assert_eq!(tray, recent(&db).played_ms);
         assert_eq!(tray, 370 * MINUTE);
+    }
+
+    #[test]
+    fn the_longest_shows_its_linked_game() {
+        let db = database();
+        let (steam, gog) = (game(&db, "Steam"), game(&db, "GOG"));
+        games::link_game(&db, &gog, Some(&steam)).unwrap();
+        let long = played(&db, &gog, "2026-09-28T16:00:00Z", 150);
+        let longest = recent(&db).longest_session.unwrap();
+        assert_eq!(longest.id, long);
+        assert_eq!(longest.game_id, steam);
+        assert_eq!(longest.counted_runtime_ms, 150 * MINUTE);
     }
 
     #[test]
@@ -599,7 +642,10 @@ mod tests {
         games::set_steps_aside(&db, &client, true).unwrap();
         played(&db, &client, "2026-09-28T16:00:00Z", 180);
         let inside = played(&db, &match_game, "2026-09-28T16:30:00Z", 150);
-        assert_eq!(recent(&db).longest_session_id, Some(inside));
+        assert_eq!(
+            recent(&db).longest_session.map(|each| each.id),
+            Some(inside)
+        );
     }
 
     #[test]
@@ -878,10 +924,14 @@ mod tests {
         assert_eq!(this.sessions_count, 3);
         assert_eq!(
             this.sessions_by_game,
-            BTreeMap::from([(one.clone(), 1), (two, 2)])
+            BTreeMap::from([(one.clone(), 1), (two.clone(), 2)])
+        );
+        assert_eq!(
+            this.longest_by_game,
+            BTreeMap::from([(one.clone(), 10 * MINUTE), (two, 300 * MINUTE)])
         );
         assert_eq!(this.session_lengths, [1, 0, 1, 0, 1]);
-        assert_eq!(this.longest_session_id, Some(long));
+        assert_eq!(this.longest_session.map(|each| each.id), Some(long));
         let before = year(2025);
         assert_eq!(before.sessions_count, 1);
         assert_eq!(before.sessions_by_game, BTreeMap::from([(one, 1)]));
@@ -936,7 +986,7 @@ mod tests {
             all.sessions_by_game,
             BTreeMap::from([(one.clone(), 2), (two, 2)])
         );
-        assert_eq!(all.longest_session_id, Some(long));
+        assert_eq!(all.longest_session.map(|each| each.id), Some(long));
         assert_eq!(
             all.longest_streak,
             Some(Streak {
@@ -993,11 +1043,13 @@ mod tests {
         let now = utc("2026-10-10T19:00:00Z").timestamp_millis();
         let live = LiveSessions::default();
         assert_eq!(
-            current_streak(&db, &live, &Berlin, (today, now), 2).unwrap(),
+            db.with_conn(|conn| current_streak(conn, &live, &Berlin, (today, now), 2))
+                .unwrap(),
             5
         );
         assert_eq!(
-            current_streak(&db, &live, &Berlin, (today, now), 400).unwrap(),
+            db.with_conn(|conn| current_streak(conn, &live, &Berlin, (today, now), 400))
+                .unwrap(),
             5
         );
     }
@@ -1028,7 +1080,8 @@ mod tests {
         );
         let now = utc("2026-10-10T18:30:00Z").timestamp_millis();
         assert_eq!(
-            current_streak(&db, &live, &Berlin, (date("2026-10-10"), now), 2).unwrap(),
+            db.with_conn(|conn| current_streak(conn, &live, &Berlin, (date("2026-10-10"), now), 2))
+                .unwrap(),
             2
         );
         ledger::act_as(None);
@@ -1084,7 +1137,10 @@ mod tests {
         .unwrap();
         let now = utc("2026-10-03T10:00:00Z").timestamp_millis();
         let day = date("2026-10-02");
-        let played = || played_on(&db, &LiveSessions::default(), &Berlin, day, now).unwrap();
+        let played = || {
+            db.with_conn(|conn| played_on(conn, &LiveSessions::default(), &Berlin, day, now))
+                .unwrap()
+        };
         assert_eq!(played(), 0);
         // What a start runs before anything reads.
         assert_eq!(crate::playtime::slices::ensure_version(&db).unwrap(), 1);
@@ -1133,17 +1189,32 @@ mod tests {
         let now = utc("2026-03-03T19:00:00Z").timestamp_millis();
         for first_look in [1, 400] {
             assert_eq!(
-                current_streak(&db, &live, &Berlin, (date("2026-03-03"), now), first_look).unwrap(),
+                db.with_conn(|conn| current_streak(
+                    conn,
+                    &live,
+                    &Berlin,
+                    (date("2026-03-03"), now),
+                    first_look
+                ))
+                .unwrap(),
                 3
             );
         }
         let now = utc("2026-09-30T10:00:00Z").timestamp_millis();
         assert_eq!(
-            current_streak(&db, &live, &Berlin, (date("2026-09-30"), now), 400).unwrap(),
+            db.with_conn(|conn| current_streak(
+                conn,
+                &live,
+                &Berlin,
+                (date("2026-09-30"), now),
+                400
+            ))
+            .unwrap(),
             1
         );
         assert_eq!(
-            played_on(&db, &live, &Berlin, date("2026-09-30"), now).unwrap(),
+            db.with_conn(|conn| played_on(conn, &live, &Berlin, date("2026-09-30"), now))
+                .unwrap(),
             0
         );
     }
@@ -1161,7 +1232,8 @@ mod tests {
         let today = today_of(&Berlin, now);
         assert_eq!(today, date("2026-10-02"));
         assert_eq!(
-            played_on(&db, &LiveSessions::default(), &Berlin, today, now).unwrap(),
+            db.with_conn(|conn| played_on(conn, &LiveSessions::default(), &Berlin, today, now))
+                .unwrap(),
             120 * MINUTE
         );
     }

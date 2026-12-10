@@ -1555,6 +1555,15 @@ pub fn notice_outside_writes(db: &Database) -> Result<()> {
     Ok(())
 }
 
+/// `notice_outside_writes` on `conn`, the app's own connection of `db`, as
+/// in the transaction of the page that looks.
+pub fn notice_outside_writes_in(db: &Database, conn: &Connection) -> Result<()> {
+    if db.notice_outside_writes_in(conn)? {
+        db.ask_look();
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::Value;

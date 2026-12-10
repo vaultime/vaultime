@@ -19,6 +19,7 @@ use crate::error::VaultimeError;
 use crate::integrity::ledger;
 use crate::playtime;
 use crate::playtime::games::{GameTotals, LauncherTime};
+use crate::playtime::journal::PlayBefore;
 use crate::screenshots::{self, SessionScreenshots};
 use crate::tracking::away::{self, AwayTimer};
 use crate::tracking::live::LiveSessions;
@@ -43,6 +44,10 @@ pub struct SessionList {
     /// covers all the line shows, which a correction from the line
     /// corrects, see `usage::copies::own_copies`.
     pub own_copies: BTreeMap<String, OwnCopy>,
+    /// By line, what the play of its game held before it, which its
+    /// wording and the game's hour marks weigh it against, see
+    /// `journal::before_lines`.
+    pub before: BTreeMap<String, PlayBefore>,
 }
 
 /// Every session, running ones as of the tracker's latest tick, each with
@@ -57,27 +62,64 @@ pub fn list_sessions(
     recent_days: u32,
     checked: bool,
 ) -> Result<SessionList, VaultimeError> {
-    let checks = if checked {
-        sessions::Checks::All
-    } else {
-        sessions::Checks::Remembered
-    };
-    let (mut all, unchecked) = sessions::list_sessions_checked(&db, checks)?;
+    session_list(&db, &live, recent_days, checked)
+}
+
+/// `list_sessions` on `db`. The rows and what counts of them are read in
+/// one transaction, so they agree, and the chains it left unchecked are
+/// checked after it on readers, so the tracker never waits for them.
+pub(crate) fn session_list(
+    db: &Database,
+    live: &LiveSessions,
+    recent_days: u32,
+    checked: bool,
+) -> Result<SessionList, VaultimeError> {
+    let this_device = ledger::this_device()?;
+    // One full listing at a time, so a second one waits for the checks of
+    // the first and takes them as remembered.
+    let _full = checked.then(|| {
+        db.listing_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    });
     let now = chrono::Utc::now();
-    playtime::totals::as_shown(&db, &live, &mut all, now.timestamp_millis())?;
-    let folded = db.with_conn(|conn| playtime::journal::fold_listed(conn, &all))?;
-    sessions::show_running_elsewhere(&db, &ledger::this_device()?, &mut all)?;
+    // One copy of the counters, so a tick meanwhile moves no part of it.
+    let live = &live.snapshot();
+    let (mut listing, folded, before, launcher_of) = db.with_transaction(|conn| {
+        let mut listing = sessions::listed_in(conn)?;
+        playtime::totals::as_shown_in(conn, live, &mut listing.sessions, now.timestamp_millis())?;
+        let folded = playtime::journal::fold_listed(conn, &listing.sessions)?;
+        // Weighed as the journal weighs its lines, before an open session
+        // held elsewhere ends at its last event for the pages.
+        let lines: Vec<&Session> = listing
+            .sessions
+            .iter()
+            .filter(|session| !folded.contains(&session.id))
+            .collect();
+        let before = playtime::journal::before_lines(
+            &lines,
+            &listing.sessions,
+            &games::links_in(conn)?,
+            &playtime::journal::earlier_by_game(conn)?,
+        );
+        sessions::show_running_elsewhere_in(conn, &this_device, &mut listing.sessions)?;
+        let launcher_of: HashMap<_, _> = games::list_all_games_in(conn)?
+            .into_iter()
+            .map(|game| (game.id, game.launcher_source))
+            .collect();
+        Ok((listing, folded, before, launcher_of))
+    })?;
+    if checked {
+        sessions::check_listed(db, &mut listing)?;
+    }
     let recent_since =
         now - chrono::TimeDelta::days(i64::from(recent_days.min(RECENT_PLAY_MAX_DAYS)));
-    let launcher_of: HashMap<_, _> = games::list_all_games(&db)?
-        .into_iter()
-        .map(|game| (game.id, game.launcher_source))
-        .collect();
+    let all = listing.sessions;
     Ok(SessionList {
         games: playtime::games::game_totals(&all, recent_since, now),
         launchers: playtime::games::launcher_times(&all, &launcher_of),
         sessions: all,
-        unchecked,
+        unchecked: listing.unchecked,
         copies: folded.lines,
         unshown_copies: {
             let mut unshown: Vec<String> = folded.unshown.into_iter().collect();
@@ -85,6 +127,7 @@ pub fn list_sessions(
             unshown
         },
         own_copies: folded.own,
+        before,
     })
 }
 
@@ -108,22 +151,29 @@ pub fn get_active_sessions(
     db: State<'_, Arc<Database>>,
     live: State<'_, Arc<LiveSessions>>,
 ) -> Result<ActiveSessions, VaultimeError> {
-    // Read first, so a change that lands meanwhile moves it again.
-    playtime::slices::notice_outside_writes(&db)?;
-    let revision = db.revision();
+    active_sessions(&db, &live)
+}
+
+/// `get_active_sessions` on `db`, read in one transaction.
+pub(crate) fn active_sessions(
+    db: &Database,
+    live: &LiveSessions,
+) -> Result<ActiveSessions, VaultimeError> {
+    let this_device = ledger::this_device()?;
     // One copy of the counters, so the times, the sessions and today's play
     // all come from the same ticks.
     let live = live.snapshot();
-    let mut active = sessions::get_active_sessions(&db, &ledger::this_device()?)?;
     let now_ms = chrono::Utc::now().timestamp_millis();
-    playtime::totals::as_shown(&db, &live, &mut active, now_ms)?;
-    let played_today_ms = playtime::summaries::played_on(
-        &db,
-        &live,
-        &chrono::Local,
-        playtime::summaries::today_of(&chrono::Local, now_ms),
-        now_ms,
-    )?;
+    let today = playtime::summaries::today_of(&chrono::Local, now_ms);
+    let (active, played_today_ms, revision) = db.with_transaction(|conn| {
+        // Read first, so a change that lands meanwhile moves it again.
+        playtime::slices::notice_outside_writes_in(db, conn)?;
+        let revision = db.revision();
+        let mut active = sessions::get_active_sessions_in(conn, &this_device)?;
+        playtime::totals::as_shown_in(conn, &live, &mut active, now_ms)?;
+        let played = playtime::summaries::played_on(conn, &live, &chrono::Local, today, now_ms)?;
+        Ok((active, played, revision))
+    })?;
     // A session the tracker has not counted yet runs on from now.
     let counted_at_ms = active
         .iter()

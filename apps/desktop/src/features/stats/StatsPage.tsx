@@ -161,10 +161,10 @@ export function StatsPage() {
     if (!play) return null;
     const at = new Date();
     return play.key === "all"
-      ? { all: allTimeStats(sessions, play.play, at), year: null, now: at }
-      : { all: null, year: yearStats(sessions, Number(play.key), play.play), now: at };
+      ? { all: allTimeStats(play.play, at), year: null, now: at }
+      : { all: null, year: yearStats(Number(play.key), play.play), now: at };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- a new day changes the year so far
-  }, [sessions, play, today]);
+  }, [play, today]);
   // A color per game for what is shown, the main color of its art, nudged
   // only where two of its games would look alike.
   const labelOf = useMemo(() => {

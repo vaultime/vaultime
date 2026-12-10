@@ -65,10 +65,9 @@ function YearStory() {
   const byGame = useMemo(() => new Map(summaries.map((summary) => [summary.game.id, summary])), [summaries]);
   const told = useMemo(() => {
     if (!play || play.year !== year) return null;
-    const stats = yearStats(sessions, year, play.play);
+    const stats = yearStats(year, play.play);
     const story = yearStory({
       stats,
-      sessions,
       launchers: play.play.launchers,
       statusChanges,
       named: (gameId) => {
@@ -78,7 +77,7 @@ function YearStory() {
     });
     // The share card counts "so far" up to when the story was told.
     return { stats, story, now: new Date() };
-  }, [play, year, sessions, statusChanges, byGame]);
+  }, [play, year, statusChanges, byGame]);
 
   const chapters = useMemo(() => told?.story.chapters ?? [], [told]);
   const at = Math.max(0, shown === null ? 0 : chapters.indexOf(shown));

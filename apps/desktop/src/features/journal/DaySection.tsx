@@ -21,7 +21,7 @@ import {
   parseVaultimeDate,
   toDayKey,
 } from "@/lib/time";
-import type { DayShare, OwnCopy, PlayRun, Session, SessionEvent, SessionScreenshots } from "@/lib/types";
+import type { DayShare, OwnCopy, PlayBefore, PlayRun, Session, SessionEvent, SessionScreenshots } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { PlayBlock } from "./PlayBlock";
 import { ScreenshotStrip } from "./ScreenshotStrip";
@@ -157,7 +157,7 @@ function DayLinks({ shares, onJump }: { shares: DayShare[]; onJump: (day: Date) 
 export const DaySection = memo(function DaySection({
   day,
   byGame,
-  sessionsByGame,
+  beforeOf,
   sessionsById,
   sharesOf,
   copiesOf,
@@ -178,7 +178,8 @@ export const DaySection = memo(function DaySection({
 }: {
   day: JournalDay;
   byGame: Map<string, GameSummary>;
-  sessionsByGame: Map<string, Session[]>;
+  /** What the play of a line's game held before it, as the core read it with the week. */
+  beforeOf: (sessionId: string) => PlayBefore | undefined;
   sessionsById: Map<string, Session>;
   /** A session cut at midnight by its id, each day with the time it counts there. */
   sharesOf: (sessionId: string) => DayShare[];
@@ -457,8 +458,7 @@ export const DaySection = memo(function DaySection({
                   gameTitle={titleOf(session.game_id)}
                   titleColor={markOf(session.game_id)}
                   titleFill={fillFor(session.game_id)}
-                  gameSessions={sessionsByGame.get(session.game_id)}
-                  earlierMs={byGame.get(session.game_id)?.earlier?.earlier_ms}
+                  before={beforeOf(session.id)}
                   when={formatSpanOnDay(parseVaultimeDate(session.started_at_wall), ended, day.start)}
                   cover={<EntryCover summary={byGame.get(session.game_id)} title={titleOf(session.game_id)} />}
                   highlighted={linked === session.id}

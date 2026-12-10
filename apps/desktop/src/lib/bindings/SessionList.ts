@@ -2,6 +2,7 @@
 import type { GameTotals } from "./GameTotals";
 import type { LauncherTime } from "./LauncherTime";
 import type { OwnCopy } from "./OwnCopy";
+import type { PlayBefore } from "./PlayBefore";
 import type { Session } from "./Session";
 
 /**
@@ -27,4 +28,10 @@ unshown_copies: Array<string>,
  * covers all the line shows, which a correction from the line
  * corrects, see `usage::copies::own_copies`.
  */
-own_copies: { [key in string]: OwnCopy }, };
+own_copies: { [key in string]: OwnCopy }, 
+/**
+ * By line, what the play of its game held before it, which its
+ * wording and the game's hour marks weigh it against, see
+ * `journal::before_lines`.
+ */
+before: { [key in string]: PlayBefore }, };

@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { describe, expect, it } from "vitest";
-import { HOUR_MS, MINUTE_MS } from "@/lib/constants";
+import { HOUR_MS } from "@/lib/constants";
 import { at, session } from "@/test/sessions";
-import { markAfter, markBefore, marksBetween, marksPassedBy, markWords, nextMark, reachedMarks } from "./milestones";
+import { estimatePlayBefore } from "@/test/play-estimates";
+import { markAfter, markBefore, marksBetween, markWords, nextMark, reachedMarks } from "./milestones";
 
 describe("hour marks", () => {
   it("go through the listed marks, then one every thousand hours", () => {
@@ -43,26 +44,11 @@ describe("reachedMarks", () => {
   it("gives each mark the session that passed it, and none to play before Vaultime", () => {
     const first = session(at(2026, 3, 1, 20, 0), 5 * 60, { id: "first" });
     const second = session(at(2026, 3, 2, 20, 0), 20 * 60, { id: "second" });
-    const reached = reachedMarks([second, first], 12 * HOUR_MS);
+    const before = estimatePlayBefore([second, first], [second, first], { [first.game_id]: 12 * HOUR_MS });
+    const reached = reachedMarks([second, first], before, 12 * HOUR_MS);
     expect(reached.map(({ mark, session }) => [mark, session?.id ?? null])).toEqual([
       [10, null],
       [25, "second"],
     ]);
-  });
-});
-
-describe("marksPassedBy", () => {
-  const before = session(at(2026, 3, 1, 20, 0), 9 * 60, { id: "before" });
-  const past = session(at(2026, 3, 2, 20, 0), 2 * 60, { id: "past" });
-
-  it("counts the sessions that started before it", () => {
-    expect(marksPassedBy(past, [past, before])).toEqual([10]);
-    expect(marksPassedBy(before, [past, before])).toEqual([]);
-    expect(marksPassedBy(past, undefined)).toEqual([]);
-  });
-
-  it("leaves out sessions that count as no play", () => {
-    const nothing = session(at(2026, 3, 1, 10, 0), 0, { id: "nothing", record_runtime_ms: 0, counted_runtime_ms: 0 });
-    expect(marksPassedBy(past, [before, nothing, past], 30 * MINUTE_MS)).toEqual([10]);
   });
 });

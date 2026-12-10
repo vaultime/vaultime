@@ -22,7 +22,7 @@ import {
   sessionTrustNote,
 } from "@/lib/session-lines";
 import { formatClockTime, formatHoursMinutes, formatSessionStart, parseVaultimeDate } from "@/lib/time";
-import type { OwnCopy, Session, SessionEvent } from "@/lib/types";
+import type { OwnCopy, PlayBefore, Session, SessionEvent } from "@/lib/types";
 import { DEVICE } from "@/lib/platform";
 import { cn, describeError } from "@/lib/utils";
 
@@ -64,8 +64,7 @@ export function SessionLine({
   gameTitle,
   titleColor,
   titleFill,
-  gameSessions,
-  earlierMs,
+  before,
   when,
   cover,
   highlighted = false,
@@ -88,10 +87,11 @@ export function SessionLine({
   titleColor?: string;
   /** A blend painted into the title, for a game shown in two colors. */
   titleFill?: string;
-  /** All sessions of the game, so the line can tell a first session, a return or a record. */
-  gameSessions?: Session[];
-  /** The game's playtime from before Vaultime. */
-  earlierMs?: number;
+  /**
+   * What the game's play before it holds, as the core read it with the
+   * session, so the line can tell a first session, a return or a record.
+   */
+  before?: PlayBefore;
   /** Replaces the start day and time in the left column. */
   when?: string;
   /** The game's cover beside the sentence, for a list that mixes games. */
@@ -122,8 +122,8 @@ export function SessionLine({
   // The game's history can be long, and a running session's line draws
   // again with every poll.
   const line = useMemo(
-    () => describeSession(session, { gameTitle, gameSessions, earlierMs }),
-    [session, gameTitle, gameSessions, earlierMs],
+    () => describeSession(session, { gameTitle, before }),
+    [session, gameTitle, before],
   );
   const live = !session.ended_at_wall;
   const { devices, thisDeviceId, links, unchecked } = useLibrary();

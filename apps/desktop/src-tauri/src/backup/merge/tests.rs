@@ -542,7 +542,10 @@ fn launchers_add_up_after_set_back() {
     let now = HELD_EVENING + DAY_MS;
     let live = LiveSessions::default();
     let links = games::links(&desktop.db).unwrap();
-    let launchers = totals::launcher_play(&desktop.db, &live, &Utc, &links, days, now).unwrap();
+    let launchers = desktop
+        .db
+        .with_conn(|conn| totals::launcher_play(conn, &live, &Utc, &links, days, now))
+        .unwrap();
     let parts: i64 = launchers.iter().map(|play| play.runtime_ms).sum();
     let played = totals::day_totals(&desktop.db, &live, &Utc, days.0, days.1, now)
         .unwrap()
@@ -992,7 +995,7 @@ fn sessions_seen(pc: &Pc) -> ([usize; 4], i64, [Option<String>; 2], [usize; 5]) 
             held_week(pc).sessions_count,
         ],
         longest,
-        [recent.longest_session_id, year.longest_session_id],
+        [recent.longest_session, year.longest_session].map(|longest| longest.map(|each| each.id)),
         year.session_lengths,
     )
 }

@@ -25,7 +25,7 @@ const NO_RECENT_PLAY: RecentPlay = {
   sessions_count: 0,
   days_count: 0,
   games: [],
-  longest_session_id: null,
+  longest_session: null,
 };
 
 /** The game you play now or last, the last days in numbers and the games to go back to. */
@@ -105,7 +105,7 @@ export function HomePage() {
 
       {PHONE && <ReadStatus className="border-b border-rule px-(--gutter) py-3" />}
 
-      {featured && recent && <RecentStats recent={recent} summaries={summaries} sessions={sessions} />}
+      {featured && recent && <RecentStats recent={recent} summaries={summaries} />}
 
       {shelf.length > 0 && (
         <Shelf games={shelf} playing={playing} totalCount={visible.length} onShowAll={() => void navigate("/library")} />

@@ -275,13 +275,16 @@ pub(crate) fn create_game_in(conn: &rusqlite::Connection, input: &CreateGame) ->
 
 /// Hidden games included, ordered by title.
 pub fn list_all_games(db: &Database) -> Result<Vec<Game>> {
-    db.with_conn(|conn| {
-        let mut stmt = conn.prepare("SELECT * FROM games ORDER BY title COLLATE NOCASE")?;
+    db.with_conn(list_all_games_in)
+}
 
-        let rows = stmt.query_map([], row_to_game)?;
+/// `list_all_games` on `conn`, as in a transaction of the caller.
+pub(crate) fn list_all_games_in(conn: &rusqlite::Connection) -> Result<Vec<Game>> {
+    let mut stmt = conn.prepare("SELECT * FROM games ORDER BY title COLLATE NOCASE")?;
 
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(map_db)
-    })
+    let rows = stmt.query_map([], row_to_game)?;
+
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(map_db)
 }
 
 pub fn get_game(db: &Database, id: &str) -> Result<Game> {

@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { HOUR_MS, MINUTE_MS, SECOND_MS } from "@/lib/constants";
 import type { Session } from "@/lib/types";
 import { phraseString } from "@/test/phrases";
+import { estimatePlayBefore } from "@/test/play-estimates";
 import { at, event, session } from "@/test/sessions";
 import {
   afterMidnightLead,
@@ -21,9 +22,27 @@ import {
 } from "./session-lines";
 
 /** Every way a session can be put, found by giving it other ids. */
-function wordings(base: Session, context: SessionContext = {}): Set<string> {
+/**
+ * The wordings of `base` under ids that vary, with what its game's play held
+ * before it worked out from `gameSessions` as the core sends it.
+ */
+function wordings(
+  base: Session,
+  { gameSessions, earlierMs, ...context }: SessionContext & { gameSessions?: Session[]; earlierMs?: number } = {},
+): Set<string> {
   return new Set(
-    Array.from({ length: 40 }, (_, index) => phraseString(describeSession({ ...base, id: `variant-${index}` }, context))),
+    Array.from({ length: 40 }, (_, index) => {
+      const variant = { ...base, id: `variant-${index}` };
+      const before =
+        context.before ??
+        (gameSessions &&
+          estimatePlayBefore(
+            [variant],
+            gameSessions.map((other) => (other.id === base.id ? variant : other)),
+            { [base.game_id]: earlierMs ?? 0 },
+          )[variant.id]);
+      return phraseString(describeSession(variant, { ...context, before }));
+    }),
   );
 }
 
@@ -156,6 +175,23 @@ describe("describeSession", () => {
       expect(wordings(again, { gameTitle, gameSessions: [earlier, afternoon, again] })).toEqual(
         new Set(["Another round of Hades II", "Back to Hades II for another go"]),
       );
+    });
+
+    it("words a line from the core's read alone", () => {
+      const long = session(at(2026, 9, 29, 19, 0), 150);
+      const read = {
+        sessions_count: 5,
+        counted_ms: 5 * HOUR_MS,
+        longest_ms: HOUR_MS,
+        previous_start: at(2026, 9, 25, 20, 0),
+        previous_end: at(2026, 9, 25, 21, 0),
+        earlier_ms: 0,
+      };
+      expect(wordings(long, { gameTitle, before: read })).toEqual(
+        new Set(["Your longest session of Hades II yet", "Two and a half hours of Hades II, your longest yet"]),
+      );
+      // Without it the line words only the session.
+      expect(wordings(long, { gameTitle })).toContain("A long evening in Hades II");
     });
   });
 });

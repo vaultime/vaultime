@@ -52,7 +52,7 @@ function evenings(plan: [gameId: string, hours: number][]): Session[] {
 
 function cardFor(sessions: Session[], options: Partial<ShareOptions> = {}, pcName: string | null = "Desktop") {
   return buildShareCard({
-    stats: yearStats(sessions, 2026, estimateYearPlay(sessions, 2026, now.getTime())),
+    stats: yearStats(2026, estimateYearPlay(sessions, 2026, now.getTime())),
 
     gameInfo: (gameId) => GAMES[gameId],
     pcName,
@@ -64,7 +64,6 @@ function cardFor(sessions: Session[], options: Partial<ShareOptions> = {}, pcNam
 
 describe("shareChoices", () => {
   const stats = yearStats(
-    evenings([["a", 5], ["d", 4], ["b", 3], ["c", 2], ["e", 1]]),
     2026,
     estimateYearPlay(evenings([["a", 5], ["d", 4], ["b", 3], ["c", 2], ["e", 1]]), 2026, now.getTime()),
   );
@@ -173,7 +172,7 @@ describe("buildShareCard", () => {
       session(at(2026, 3, 1, 20), 180, { id: "elden", game_id: "a", record_active_ms: 60 * MINUTE_MS, record_idle_ms: 120 * MINUTE_MS }),
       session(at(2026, 3, 1, 20), 120, { id: "hades", game_id: "b" }),
     ];
-    const stats = yearStats(sessions, 2026, estimateYearPlay(sessions, 2026, now.getTime()));
+    const stats = yearStats(2026, estimateYearPlay(sessions, 2026, now.getTime()));
     expect(stats.games[0].gameId).toBe("a");
     expect(stats.topGame?.gameId).toBe("b");
     expect(cardFor(sessions)!.games[0].gameId).toBe("b");
@@ -193,7 +192,7 @@ describe("buildShareCard", () => {
     // A game no longer in the library takes the colors the stats page gives it.
     const sessions = evenings([["a", 5], ["gone", 3], ["b", 2]]);
     const card = buildShareCard({
-      stats: yearStats(sessions, 2026, estimateYearPlay(sessions, 2026, now.getTime())),
+      stats: yearStats(2026, estimateYearPlay(sessions, 2026, now.getTime())),
       gameInfo: (gameId) => GAMES[gameId],
       pcName: null,
       accentHues: [293],

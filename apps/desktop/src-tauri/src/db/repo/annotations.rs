@@ -44,7 +44,8 @@ pub fn list_status_changes(db: &Database) -> Result<Vec<GameStatusChange>> {
     db.with_conn(counted_changes)
 }
 
-fn counted_changes(conn: &rusqlite::Connection) -> Result<Vec<GameStatusChange>> {
+/// `list_status_changes` on `conn`, as in a transaction of the caller.
+pub(crate) fn counted_changes(conn: &rusqlite::Connection) -> Result<Vec<GameStatusChange>> {
     let this = integrity::ledger::this_device().ok();
     let links = games::links_in(conn)?;
     let mut stmt = conn.prepare_cached(

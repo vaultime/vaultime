@@ -41,7 +41,8 @@ pub struct Database {
     /// Held while the ledger moves, see `backup::ledger_moves`.
     ledger_moves: parking_lot::Mutex<()>,
     /// Held by a full listing of the sessions, see
-    /// `sessions::list_sessions_checked`.
+    /// `sessions::list_sessions_checked` and the page's own,
+    /// `commands::sessions::session_list`.
     full_listing: Mutex<()>,
     /// Whether a write may have moved what decides which copy of phone play
     /// counts since the upkeep looked last, see `ask_look`.
@@ -240,12 +241,17 @@ impl Database {
     /// with commits of other connections. The pages and the tracker look
     /// through `playtime::slices::notice_outside_writes`.
     pub fn notice_outside_writes(&self) -> Result<bool> {
-        let version: i64 = self.with_conn(|conn| {
-            conn.query_row("PRAGMA data_version", [], |row| row.get(0))
-                .map_err(|error| {
-                    VaultimeError::Database(format!("failed to read the data version: {error}"))
-                })
-        })?;
+        self.with_conn(|conn| self.notice_outside_writes_in(conn))
+    }
+
+    /// `notice_outside_writes` on `conn`, the app's own connection, as in
+    /// the transaction of the page that looks.
+    pub fn notice_outside_writes_in(&self, conn: &Connection) -> Result<bool> {
+        let version: i64 = conn
+            .query_row("PRAGMA data_version", [], |row| row.get(0))
+            .map_err(|error| {
+                VaultimeError::Database(format!("failed to read the data version: {error}"))
+            })?;
         let seen = self.data_version.swap(version, Ordering::AcqRel);
         let written = seen != i64::MIN && seen != version;
         if written {

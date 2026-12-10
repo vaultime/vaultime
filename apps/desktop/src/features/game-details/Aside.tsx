@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { MINUTE_MS } from "@/lib/constants";
 import { markWords, nextMark, reachedMarks } from "@/lib/milestones";
 import { formatCalendarDay, formatHoursMinutes } from "@/lib/time";
-import type { EarlierPlaytime, Session } from "@/lib/types";
+import type { EarlierPlaytime, PlayBefore, Session } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { capitalize } from "@/lib/words";
 
@@ -45,14 +45,17 @@ export function EarlierSection({ earlier }: { earlier: EarlierPlaytime }) {
 export function HourMarksSection({
   totalMs,
   sessions,
+  before,
   earlierMs,
 }: {
   totalMs: number;
   sessions: Session[];
+  /** What the play before each of `sessions` held, as the core read it with them. */
+  before: Record<string, PlayBefore>;
   earlierMs?: number;
 }) {
   const next = nextMark(totalMs);
-  const reached = reachedMarks(sessions, earlierMs).reverse();
+  const reached = reachedMarks(sessions, before, earlierMs).reverse();
   const radius = 19;
   const around = 2 * Math.PI * radius;
   return (

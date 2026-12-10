@@ -43,8 +43,8 @@ import {
   weekdayOf,
 } from "@/lib/time";
 import { DEVICE } from "@/lib/platform";
-import type { Session, SessionEvent } from "@/lib/types";
-import { markWords, marksPassedBy } from "@/lib/milestones";
+import type { PlayBefore, Session, SessionEvent } from "@/lib/types";
+import { markWords, marksBetween } from "@/lib/milestones";
 import { stableHash } from "@/lib/utils";
 import { capitalize, DAY_PART_WORDS, numberWords } from "@/lib/words";
 
@@ -66,12 +66,11 @@ export interface SessionContext {
   /** Names the game, for lists that mix games. */
   gameTitle?: string;
   /**
-   * Sessions of the same game in any order, this one may be among them. They
-   * tell a first session, an hour mark, a return or a record from a plain one.
+   * What the game's play before it holds, as the core read it with the
+   * session. It tells a first session, an hour mark, a return or a record
+   * from a plain one.
    */
-  gameSessions?: Session[];
-  /** Playtime from before Vaultime, so the first tracked session is no first look. */
-  earlierMs?: number;
+  before?: PlayBefore;
 }
 
 /** The words a session line is built from. */
@@ -172,19 +171,14 @@ function lineWords(session: Session): LineWords {
 
 /** Ways to put a session that stands out: a first one, a return, a record, a late night. Null for others. */
 function standoutWordings(session: Session, context: SessionContext, words: LineWords): Wording[] | null {
-  if (!context.gameSessions) return null;
+  const { before } = context;
+  if (!before) return null;
   const started = parseVaultimeDate(session.started_at_wall);
   const shape = shapeOf(session);
   const brief = shape === "quick" || shape === "short";
-  const earlier = context.gameSessions.filter(
-    (other) => other.id !== session.id && countsAsPlay(other) && other.started_at_wall < session.started_at_wall,
-  );
-  const previous = earlier.reduce<Session | null>(
-    (latest, other) => (!latest || other.started_at_wall > latest.started_at_wall ? other : latest),
-    null,
-  );
+  const counted = session.counted_runtime_ms;
 
-  if (!previous && (context.earlierMs ?? 0) < MINUTE_MS) {
+  if (before.sessions_count === 0 && before.earlier_ms < MINUTE_MS) {
     return brief
       ? [
           [["A first look at ", ""], "A first look"],
@@ -193,7 +187,8 @@ function standoutWordings(session: Session, context: SessionContext, words: Line
       : [[[`A first ${words.noun} in `, ""], `The first ${words.noun}`]];
   }
 
-  const mark = marksPassedBy(session, context.gameSessions, context.earlierMs).at(-1);
+  const playedBefore = before.counted_ms + before.earlier_ms;
+  const mark = marksBetween(playedBefore, playedBefore + counted).at(-1);
   if (mark !== undefined) {
     const hours = markWords(mark);
     return [
@@ -202,7 +197,7 @@ function standoutWordings(session: Session, context: SessionContext, words: Line
     ];
   }
 
-  const previousEnd = previous?.ended_at_wall ? parseVaultimeDate(previous.ended_at_wall) : null;
+  const previousEnd = before.previous_end ? parseVaultimeDate(before.previous_end) : null;
   if (previousEnd && started.getTime() - previousEnd.getTime() >= SESSION_RETURN_MIN_MS) {
     const away = awayWords(previousEnd, started);
     return [
@@ -211,7 +206,6 @@ function standoutWordings(session: Session, context: SessionContext, words: Line
     ];
   }
 
-  const counted = session.counted_runtime_ms;
   const idleShare = counted > 0 ? session.counted_idle_ms / counted : 0;
   if (counted >= SESSION_LEFT_RUNNING_MIN_MS && idleShare >= SESSION_LEFT_RUNNING_MIN_SHARE) {
     const mostly: Wording = [["", " ran mostly on its own"], "Mostly left running"];
@@ -223,10 +217,10 @@ function standoutWordings(session: Session, context: SessionContext, words: Line
 
   // Play from before Vaultime may hold a longer session, so only tracked history can set a record.
   const record =
-    (context.earlierMs ?? 0) < MINUTE_MS &&
-    earlier.length >= SESSION_RECORD_MIN_EARLIER &&
+    before.earlier_ms < MINUTE_MS &&
+    before.sessions_count >= SESSION_RECORD_MIN_EARLIER &&
     counted >= SESSION_RECORD_MIN_MS &&
-    earlier.every((other) => other.counted_runtime_ms < counted);
+    before.longest_ms < counted;
   if (record) {
     return [
       [["Your longest session of ", " yet"], "Your longest session yet"],
@@ -246,7 +240,8 @@ function standoutWordings(session: Session, context: SessionContext, words: Line
     ];
   }
 
-  const sameDay = previous && parseVaultimeDate(previous.started_at_wall).toDateString() === started.toDateString();
+  const sameDay =
+    before.previous_start !== null && parseVaultimeDate(before.previous_start).toDateString() === started.toDateString();
   if (sameDay && shape !== "long" && shape !== "marathon") {
     return [
       [["Another round of ", ""], "Another round"],

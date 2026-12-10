@@ -28,6 +28,7 @@ import type {
   LauncherPlay,
   LauncherTime,
   PeriodPlay,
+  PlayBefore,
   PlayRun,
   PlayTotal,
   RecentPlay,
@@ -408,7 +409,51 @@ export function estimateJournalWeek(
     // The sample data holds no phone play read twice.
     copies: {},
     own_copies: {},
+    sessions: spans.map((span) => span.session),
+    before: estimatePlayBefore(
+      days.flatMap((day) =>
+        day.session_ids.flatMap((id) => spans.filter((span) => span.session.id === id).map((span) => span.session)),
+      ),
+      sessions,
+      earlierMs,
+    ),
+    first_start: sessions.reduce<string | null>(
+      (first, session) => (!first || session.started_at_wall < first ? session.started_at_wall : first),
+      null,
+    ),
   };
+}
+
+/**
+ * What `before_lines` in the core sends for each of `lines`: what the play
+ * of its game among `sessions` held before it, in the order sessions began,
+ * of two that began at once the smaller id first, with the game's playtime
+ * from before Vaultime in `earlierMs`.
+ */
+export function estimatePlayBefore(
+  lines: Session[],
+  sessions: Session[],
+  earlierMs: Record<string, number> = {},
+): Record<string, PlayBefore> {
+  const startOf = (session: Session) => parseVaultimeDate(session.started_at_wall).getTime();
+  const comesBefore = (a: Session, b: Session) => startOf(a) < startOf(b) || (startOf(a) === startOf(b) && a.id < b.id);
+  return Object.fromEntries(
+    lines.map((line) => {
+      const earlier = sessions
+        .filter((other) => other.game_id === line.game_id && countsAsPlay(other) && comesBefore(other, line))
+        .sort((a, b) => (comesBefore(a, b) ? -1 : 1));
+      const previous = earlier.at(-1);
+      const before: PlayBefore = {
+        sessions_count: earlier.length,
+        counted_ms: earlier.reduce((sum, other) => sum + other.counted_runtime_ms, 0),
+        longest_ms: earlier.reduce((most, other) => Math.max(most, other.counted_runtime_ms), 0),
+        previous_start: previous?.started_at_wall ?? null,
+        previous_end: previous?.ended_at_wall ?? null,
+        earlier_ms: earlierMs[line.game_id] ?? 0,
+      };
+      return [line.id, before];
+    }),
+  );
 }
 
 /** Days with play among `sessions`, by local day. */
@@ -553,7 +598,7 @@ function estimatePlayBetween(
 export function estimateYearSessions(
   sessions: Session[],
   year: number,
-): Pick<YearPlay, "sessions_count" | "sessions_by_game" | "session_lengths" | "longest_session_id"> {
+): Pick<YearPlay, "sessions_count" | "sessions_by_game" | "longest_by_game" | "session_lengths" | "longest_session"> {
   return estimateSessionsBetween(sessions, new Date(year, 0, 1), new Date(year + 1, 0, 1));
 }
 
@@ -561,16 +606,18 @@ function estimateSessionsBetween(
   sessions: Session[],
   from: Date,
   to: Date,
-): Pick<YearPlay, "sessions_count" | "sessions_by_game" | "session_lengths" | "longest_session_id"> {
+): Pick<YearPlay, "sessions_count" | "sessions_by_game" | "longest_by_game" | "session_lengths" | "longest_session"> {
   const started = sessions.filter(countsAsPlay).filter((session) => {
     const at = parseVaultimeDate(session.started_at_wall);
     return at >= from && at < to;
   });
   const byGame: Record<string, number> = {};
+  const longestByGame: Record<string, number> = {};
   const lengths: YearPlay["session_lengths"] = [0, 0, 0, 0, 0];
   let longest: Session | null = null;
   for (const session of started) {
     byGame[session.game_id] = (byGame[session.game_id] ?? 0) + 1;
+    longestByGame[session.game_id] = Math.max(longestByGame[session.game_id] ?? 0, session.counted_runtime_ms);
     const limits = [SESSION_QUICK_MAX_MS, SESSION_SHORT_MAX_MS, SESSION_PLAIN_MAX_MS, SESSION_LONG_MAX_MS];
     lengths[limits.filter((max) => session.counted_runtime_ms >= max).length] += 1;
     if (!longest || session.counted_runtime_ms > longest.counted_runtime_ms) longest = session;
@@ -578,8 +625,9 @@ function estimateSessionsBetween(
   return {
     sessions_count: started.length,
     sessions_by_game: byGame,
+    longest_by_game: longestByGame,
     session_lengths: lengths,
-    longest_session_id: longest?.id ?? null,
+    longest_session: longest,
   };
 }
 
@@ -657,7 +705,7 @@ export function estimateRecentPlay(sessions: Session[], days: number, now = Date
     sessions_count: started.length,
     days_count: [...playedDays(counting, now)].filter((day) => day >= toDayKey(from)).length,
     games,
-    longest_session_id: longest?.id ?? null,
+    longest_session: longest,
   };
 }
 

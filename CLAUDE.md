@@ -141,7 +141,18 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   history read it, its own included (`slices::recorded_elsewhere`), and is
   placed after the recorded sessions it may step aside for. Two games at
   once both count.
-- A session keeps its record, and `totals::show_counted` works out its
+- What a session counts has one form, the stored result of every session
+  no tracker here runs plus the tracker's running sessions placed at a
+  read, and each page reads it in one transaction with the rows it shows
+  and what it weighs them against, as a line its game's play before it,
+  worked out by one rule for the journal and the list of every session,
+  which a game's page words its lines and counts its hour marks from
+  (`journal::before_lines`), and the year story its game's longest session
+  (`each_page_takes_database_once`), the list of every session checking
+  the chains it found unchecked after it on readers
+  (`sessions::check_listed`), the first of them on the app's connection,
+  as it works out the ledgers once for all readers.
+- A session keeps its record, and `totals::show_counted_in` works out its
   parts, which add up to it: the time set aside (`set_aside_*`), the time
   counted with another copy of its game (`copy_overlap_*`, with
   `copy_overlap_device` where one other device holds it all) and the time

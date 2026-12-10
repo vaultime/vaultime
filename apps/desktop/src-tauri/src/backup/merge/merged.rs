@@ -246,10 +246,15 @@ impl From<StoredHeads> for Vec<Head> {
 /// does not read, so the lists still show and lead to a restore. A merge
 /// reads its device's record again with `merged_of`, which stops then.
 pub(crate) fn merged(db: &Database) -> crate::error::Result<HashMap<String, Merged>> {
-    let map = db.with_conn(|conn| match stored_map(conn, MERGED_BACKUPS_SETTING) {
-        Err(VaultimeError::Refused(_)) => Ok(Map::new()),
-        read => read,
-    })?;
+    db.with_conn(merged_in)
+}
+
+/// `merged` on `conn`, as in a transaction of the caller.
+fn merged_in(conn: &Connection) -> crate::error::Result<HashMap<String, Merged>> {
+    let map = match stored_map(conn, MERGED_BACKUPS_SETTING) {
+        Err(VaultimeError::Refused(_)) => Map::new(),
+        read => read?,
+    };
     Ok(records(each_entry(map, MERGED_BACKUPS_SETTING)))
 }
 
@@ -277,8 +282,8 @@ pub(crate) fn merged_heads_of(conn: &Connection, device: &str) -> crate::error::
 /// The sessions of a phone's usage read that a restore brought back open
 /// on their device, as the merged backups told, see `Merged::left_open`.
 /// A record that does not read tells none, as `merged` reads them.
-pub(crate) fn left_open_elsewhere(db: &Database) -> crate::error::Result<HashSet<String>> {
-    Ok(merged(db)?
+pub(crate) fn left_open_elsewhere(conn: &Connection) -> crate::error::Result<HashSet<String>> {
+    Ok(merged_in(conn)?
         .into_values()
         .flat_map(|record| record.left_open)
         .collect())

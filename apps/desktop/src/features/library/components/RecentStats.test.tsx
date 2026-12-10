@@ -8,6 +8,7 @@ import { HOUR_MS } from "@/lib/constants";
 import type { RecentPlay, Session } from "@/lib/types";
 import { RecentStats } from "./RecentStats";
 
+const session = { id: "s1", game_id: "g1", started_at_wall: "2026-11-25 20:10:00", counted_runtime_ms: 3 * HOUR_MS } as Session;
 const recent: RecentPlay = {
   played_ms: 3 * HOUR_MS,
   runtime_ms: 3 * HOUR_MS,
@@ -15,15 +16,14 @@ const recent: RecentPlay = {
   sessions_count: 1,
   days_count: 1,
   games: [],
-  longest_session_id: "s1",
+  longest_session: session,
 };
-const session = { id: "s1", game_id: "g1", started_at_wall: "2026-11-25 20:10:00", counted_runtime_ms: 3 * HOUR_MS } as Session;
 const summary = { game: { id: "g1", title: "Velvet Static" } } as GameSummary;
 
 describe("RecentStats", () => {
   it("hides a hidden game's name", () => {
     const hidden = { game: { id: "g1", title: "Velvet Static", is_hidden: true } } as GameSummary;
-    render(<RecentStats recent={recent} summaries={[hidden]} sessions={[session]} />);
+    render(<RecentStats recent={recent} summaries={[hidden]} />);
     expect(screen.getByText(/^A hidden game, \w+/)).toBeTruthy();
     expect(screen.queryByText(/Velvet/)).toBeNull();
   });
@@ -31,12 +31,12 @@ describe("RecentStats", () => {
   it("reads 100 % only for all", () => {
     // Active for all but 40 seconds of three hours.
     const busy = { ...recent, active_ms: 3 * HOUR_MS - 40_000 };
-    const { container } = render(<RecentStats recent={busy} summaries={[summary]} sessions={[session]} />);
+    const { container } = render(<RecentStats recent={busy} summaries={[summary]} />);
     expect(container.textContent).toContain("Active share99%");
   });
 
   it("names the longest game first", () => {
-    render(<RecentStats recent={recent} summaries={[summary]} sessions={[session]} />);
+    render(<RecentStats recent={recent} summaries={[summary]} />);
     expect(screen.getByText(/^Velvet Static, \w+/)).toBeTruthy();
   });
 });

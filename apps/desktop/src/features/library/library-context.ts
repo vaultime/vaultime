@@ -5,7 +5,16 @@ import { createContext, useContext, useMemo, useSyncExternalStore } from "react"
 import type { GameTint } from "@/lib/game-tint";
 import { stepsAside } from "@/lib/game-metadata";
 import type { FoldedCopies } from "@/lib/sessions";
-import type { Device, EarlierPlaytime, Game, GameLink, GameStatus, GameStatusChange, Session } from "@/lib/types";
+import type {
+  Device,
+  EarlierPlaytime,
+  Game,
+  GameLink,
+  GameStatus,
+  GameStatusChange,
+  PlayBefore,
+  Session,
+} from "@/lib/types";
 
 export interface GameSummary {
   game: Game;
@@ -58,6 +67,8 @@ interface LibraryState {
   sessions: Session[];
   /** The copies the lists of every session fold into other lines or leave out, as the journal does. */
   folded: FoldedCopies;
+  /** By line, what the play of its game held before it, as the core read it with the sessions. */
+  before: Record<string, PlayBefore>;
   /** Sessions whose chain is not checked yet, as after a start. Their trust label waits for it. */
   unchecked: ReadonlySet<string>;
   /** Cover thumbnails by game. */

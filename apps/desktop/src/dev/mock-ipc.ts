@@ -99,6 +99,7 @@ import "@/dev/mock/drivers";
 import {
   estimateGameTotals,
   estimateLauncherTimes,
+  estimatePlayBefore,
   estimateJournalWeek,
   estimatePlayedToday,
   estimateRecentPlay,
@@ -546,6 +547,11 @@ mockIPC((cmd, payload) => {
         copies: {},
         unshown_copies: [],
         own_copies: {},
+        before: estimatePlayBefore(
+          sessions,
+          sessions,
+          Object.fromEntries(earlierPlaytime.map((entry) => [entry.game_id, entry.earlier_ms])),
+        ),
       };
       // ?checking shows the first look after a start, with the chains checked seconds later.
       if (!params.has("checking")) return list;

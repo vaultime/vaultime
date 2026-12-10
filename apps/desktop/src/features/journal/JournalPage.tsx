@@ -19,7 +19,7 @@ import { weekSentence } from "@/lib/sentences";
 import { SETTINGS } from "@/lib/settings";
 import * as api from "@/lib/tauri";
 import { formatDate, isoWeekNumber, isoWeekYear, parseVaultimeDate, startOfDay, startOfWeek, toDayKey } from "@/lib/time";
-import type { DayShare, JournalWeekPlay, Session, SessionEvent, SessionScreenshots } from "@/lib/types";
+import type { DayShare, JournalWeekPlay, SessionEvent, SessionScreenshots } from "@/lib/types";
 import { useRefreshWhile } from "@/lib/use-refresh-while";
 import { scrollMotion } from "@/lib/anchors";
 import { describeError } from "@/lib/utils";
@@ -110,17 +110,13 @@ export function JournalPage() {
   }, [monday, sessions, statusChanges, today, refreshed, attempt]);
 
   const byGame = useMemo(() => new Map(summaries.map((summary) => [summary.game.id, summary])), [summaries]);
-  // Kept between polls, so session lines can reuse their sentences.
-  const sessionsByGame = useMemo(() => {
-    const byId = new Map<string, Session[]>();
-    for (const session of sessions) {
-      const list = byId.get(session.game_id);
-      if (list) list.push(session);
-      else byId.set(session.game_id, [session]);
-    }
-    return byId;
-  }, [sessions]);
-  const sessionsById = useMemo(() => new Map(sessions.map((session) => [session.id, session])), [sessions]);
+  // What each line's wording weighs it against, read with the week, so a line never compares it with another read.
+  const beforeOf = useCallback((sessionId: string) => shown?.play.before[sessionId], [shown]);
+  // The week's sessions as the core read them with the week, so its lines and its numbers agree.
+  const sessionsById = useMemo(
+    () => new Map((shown?.play.sessions ?? []).map((session) => [session.id, session])),
+    [shown],
+  );
   const days = useMemo(() => (shown ? journalDays(shown.play) : []), [shown]);
   const sharesOf = useCallback((sessionId: string) => shown?.play.shares[sessionId] ?? NO_SHARES, [shown]);
   const copiesOf = useCallback(
@@ -279,14 +275,8 @@ export function JournalPage() {
   const screenshotsOf = useCallback((sessionId: string) => screenshots.get(sessionId), [screenshots]);
   const openScreenshot = useCallback((sessionId: string, index: number) => setViewing({ sessionId, index }), []);
 
-  const earliest = useMemo(
-    () =>
-      sessions.reduce<Date | null>((min, session) => {
-        const started = parseVaultimeDate(session.started_at_wall);
-        return !min || started < min ? started : min;
-      }, null),
-    [sessions],
-  );
+  const firstStart = shown?.play.first_start;
+  const earliest = useMemo(() => (firstStart ? parseVaultimeDate(firstStart) : null), [firstStart]);
   const asked = parseVaultimeDate(monday);
   const canGoBack = earliest !== null && startOfWeek(earliest) < asked;
   const stepWeek = (by: -1 | 1) => {
@@ -461,7 +451,7 @@ export function JournalPage() {
             key={day.start.getTime()}
             day={day}
             byGame={byGame}
-            sessionsByGame={sessionsByGame}
+            beforeOf={beforeOf}
             sessionsById={sessionsById}
             sharesOf={sharesOf}
             copiesOf={copiesOf}

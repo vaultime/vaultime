@@ -96,6 +96,36 @@ describe("the journal", () => {
     }
   });
 
+  it("draws its lines from the week's own rows", { timeout: 20_000 }, async () => {
+    // The week counts a session other than the library does, as when a
+    // write landed between the two reads.
+    type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+    const answer = internals.invoke;
+    internals.invoke = async (cmd, args) => {
+      const answered = await answer(cmd, args);
+      if (cmd !== "get_journal_week") return answered;
+      const week = answered as JournalWeekPlay;
+      // One that ended, as a running one takes its times from the live bar's poll.
+      const lines = new Set(week.days.flatMap((day) => day.session_ids));
+      const first = week.sessions.find((session) => session.ended_at_wall && lines.has(session.id))?.id;
+      return {
+        ...week,
+        sessions: week.sessions.map((session) =>
+          session.id === first
+            ? { ...session, counted_runtime_ms: 83 * 60_000, counted_active_ms: 83 * 60_000, counted_idle_ms: 0 }
+            : session,
+        ),
+      };
+    };
+    try {
+      await openJournal();
+      expect(await screen.findByText(/^1h 23m, all of it active/)).toBeTruthy();
+    } finally {
+      internals.invoke = answer;
+    }
+  });
+
   it("reads a failed first week again", { timeout: 20_000 }, async () => {
     const { navigate } = openApp("/home");
     failing.add("get_journal_week");

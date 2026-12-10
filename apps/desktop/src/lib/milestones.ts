@@ -7,8 +7,7 @@
 
 import { HOUR_MS, MILESTONE_HOURS, MILESTONE_STEP_HOURS } from "@/lib/constants";
 import { countsAsPlay } from "@/lib/sessions";
-import { compareTimes } from "@/lib/time";
-import type { Session } from "@/lib/types";
+import type { PlayBefore, Session } from "@/lib/types";
 import { numberWords } from "@/lib/words";
 
 /** The first hour mark past `hours`. */
@@ -47,25 +46,24 @@ export function nextMark(totalMs: number): NextMark {
   return { mark, progress: (totalMs - from) / (mark * HOUR_MS - from), leftMs: mark * HOUR_MS - totalMs };
 }
 
-/** The hour marks a game passed, the smallest first, each with the session that took it past, none for play before Vaultime. */
-export function reachedMarks(sessions: Session[], earlierMs = 0): { mark: number; session: Session | null }[] {
+/**
+ * The hour marks a game passed, the smallest first, each with the session of
+ * `sessions` that took it past, none for play before Vaultime. What the play
+ * before each held comes from the core in `before`, as for the session's line.
+ */
+export function reachedMarks(
+  sessions: Session[],
+  before: Record<string, PlayBefore>,
+  earlierMs = 0,
+): { mark: number; session: Session | null }[] {
   const reached = marksBetween(0, earlierMs).map((mark) => ({ mark, session: null as Session | null }));
-  let total = earlierMs;
-  for (const session of inOrder(sessions)) {
-    const after = total + session.counted_runtime_ms;
-    for (const mark of marksBetween(total, after)) reached.push({ mark, session });
-    total = after;
+  for (const session of sessions.filter(countsAsPlay)) {
+    const held = before[session.id];
+    if (!held) continue;
+    const from = held.counted_ms + held.earlier_ms;
+    for (const mark of marksBetween(from, from + session.counted_runtime_ms)) reached.push({ mark, session });
   }
-  return reached;
-}
-
-/** The hour marks `session` took its game past, given the game's `sessions`. */
-export function marksPassedBy(session: Session, sessions: Session[] | undefined, earlierMs = 0): number[] {
-  if (!sessions || !countsAsPlay(session)) return [];
-  const before = inOrder(sessions)
-    .filter((other) => other.id !== session.id && other.started_at_wall < session.started_at_wall)
-    .reduce((total, other) => total + other.counted_runtime_ms, earlierMs);
-  return marksBetween(before, before + session.counted_runtime_ms);
+  return reached.sort((a, b) => a.mark - b.mark);
 }
 
 /** "ten hours", "a hundred hours", "two thousand hours". */
@@ -74,8 +72,4 @@ export function markWords(mark: number): string {
   const HUNDRED = 100;
   if (mark % THOUSAND === 0) return `${mark === THOUSAND ? "a" : numberWords(mark / THOUSAND)} thousand hours`;
   return `${mark === HUNDRED ? "a hundred" : numberWords(mark)} hours`;
-}
-
-function inOrder(sessions: Session[]): Session[] {
-  return sessions.filter(countsAsPlay).sort((a, b) => compareTimes(a.started_at_wall, b.started_at_wall));
 }
