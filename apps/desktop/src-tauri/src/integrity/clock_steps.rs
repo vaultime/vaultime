@@ -374,6 +374,7 @@ mod tests {
             since_boot_ms: Some(5_000),
             slept_ms: Some(0),
             offset_ms: -30 * MINUTE,
+            place: None,
         };
         let flag = Flag {
             reason: "clock_set_back",

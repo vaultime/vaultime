@@ -175,14 +175,14 @@ pub(crate) fn act_on_machine(id: Option<&str>) {
 }
 
 #[cfg(test)]
-fn machine_id() -> Option<String> {
+pub(crate) fn machine_id() -> Option<String> {
     TEST_MACHINE.with_borrow(Clone::clone)
 }
 
 /// The id the system gives this machine at its install: systemd's or
 /// D-Bus's machine id.
 #[cfg(all(not(test), target_os = "linux"))]
-fn machine_id() -> Option<String> {
+pub(crate) fn machine_id() -> Option<String> {
     ["/etc/machine-id", "/var/lib/dbus/machine-id"]
         .iter()
         .filter_map(|path| std::fs::read_to_string(path).ok())
@@ -192,7 +192,7 @@ fn machine_id() -> Option<String> {
 
 /// The id Windows gives this machine at its install.
 #[cfg(all(not(test), windows))]
-fn machine_id() -> Option<String> {
+pub(crate) fn machine_id() -> Option<String> {
     windows_registry::LOCAL_MACHINE
         .open(r"SOFTWARE\Microsoft\Cryptography")
         .and_then(|key| key.get_string("MachineGuid"))
@@ -203,7 +203,7 @@ fn machine_id() -> Option<String> {
 
 /// The hardware UUID of this Mac.
 #[cfg(all(not(test), target_os = "macos"))]
-fn machine_id() -> Option<String> {
+pub(crate) fn machine_id() -> Option<String> {
     let mut id = [0_u8; 16];
     let wait = libc::timespec {
         tv_sec: crate::constants::MACHINE_ID_WAIT_SECS,
@@ -218,7 +218,7 @@ fn machine_id() -> Option<String> {
 /// A phone keeps its data out of Android's backups and transfers, so its
 /// folder never comes from another phone and needs no id to tell.
 #[cfg(all(not(test), not(any(target_os = "linux", windows, target_os = "macos"))))]
-fn machine_id() -> Option<String> {
+pub(crate) fn machine_id() -> Option<String> {
     Some(String::new())
 }
 

@@ -4,6 +4,7 @@
 use super::*;
 use crate::db::models::CreateGame;
 use crate::db::repo::{devices, session_events};
+use std::cell::OnceCell;
 
 /// The PC a thread of its own acts as in tests, as the tracker's does.
 const ENGINE_PC: &str = "test-pc";
@@ -627,6 +628,8 @@ fn tick_waited(f: &Fixture, session: &mut ActiveSession, asleep_ms: Option<i64>,
             since_boot_ms: None,
             asleep_ms,
             waited_ms,
+            boot: OnceCell::from(None),
+            device_id: None,
         },
     )
     .unwrap();
@@ -797,6 +800,8 @@ fn clocks_at(wall: DateTime<Utc>) -> Clocks {
         since_boot_ms: Some(wall.timestamp_millis()),
         asleep_ms: None,
         waited_ms: 0,
+        boot: OnceCell::from(None),
+        device_id: None,
     }
 }
 
@@ -879,6 +884,8 @@ fn a_game_gone_at_the_first_tick_after_a_sleep_ends_at_its_last_counted_tick() {
             since_boot_ms: None,
             asleep_ms: Some(1_000 + slept_ms),
             waited_ms: 0,
+            boot: OnceCell::from(None),
+            device_id: None,
         };
 
         for _ in 0..MISSED_TICKS_BEFORE_END {
@@ -950,6 +957,8 @@ fn end_by_monotonic_without_boot_clock() {
         since_boot_ms: None,
         asleep_ms: None,
         waited_ms: 0,
+        boot: OnceCell::from(None),
+        device_id: None,
     };
     let poll = chrono::Duration::from_std(POLL_INTERVAL).unwrap();
     assert_eq!(session.end_at(&gone), last + poll);
@@ -1135,6 +1144,85 @@ fn a_new_session_counts_from_its_start() {
     );
 }
 
+/// Where the start of `session_id` lies on the PC's timeline.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn started_place(db: &Database, session_id: &str) -> Option<crate::tracking::timeline::Place> {
+    let payload = db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT payload_json FROM session_events
+                 WHERE session_id = ?1 AND event_type = 'started'",
+                [session_id],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(crate::db::repo::map_db)
+        })
+        .unwrap();
+    let payload: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    serde_json::from_value(payload[crate::tracking::timeline::PLACE_FIELD].clone()).ok()
+}
+
+/// Whether `value` or a value inside it is the text `name`.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn holds(value: &serde_json::Value, name: &str) -> bool {
+    match value {
+        serde_json::Value::String(text) => text == name,
+        serde_json::Value::Array(values) => values.iter().any(|value| holds(value, name)),
+        serde_json::Value::Object(fields) => fields.values().any(|value| holds(value, name)),
+        _ => false,
+    }
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn restart_keeps_place() {
+    integrity::ledger::act_as(Some(&integrity::ledger::test_pc("device")));
+    let (db, game_id) = library_with("Long Game");
+    let running = HashMap::from([(game_id.clone(), PLAYING)]);
+    let live = LiveSessions::default();
+    let mut active = HashMap::new();
+    start_sessions(&db, "device", &HashSet::new(), &live, &mut active, &running);
+    let first = active[&game_id].session_id.clone();
+    let before = started_place(&db, &first).unwrap();
+    std::thread::sleep(Duration::from_millis(30));
+
+    // Vaultime starts again while the game runs: the session it left open
+    // closes, and the game goes on in a new one of the same start.
+    let still_open = close_orphaned_sessions(&db, "device", &HashMap::new()).unwrap();
+    assert!(still_open.is_empty());
+    let mut active = HashMap::new();
+    start_sessions(&db, "device", &HashSet::new(), &live, &mut active, &running);
+    let second = active[&game_id].session_id.clone();
+    assert_ne!(second, first);
+    let after = started_place(&db, &second).unwrap();
+    assert_eq!(after.boot, before.boot);
+    assert_eq!(after.machine, before.machine);
+    assert!(after.ms >= before.ms + 30, "{after:?} after {before:?}");
+    assert_eq!(started_place(&db, &first), Some(before.clone()));
+
+    // The key stands for the start the system names, which stays on the PC.
+    let name = crate::platform::clock::boot_id().unwrap();
+    assert_eq!(
+        crate::tracking::timeline::boot_key(&name, "device"),
+        Some(before.boot.clone())
+    );
+    // Windows names it by a count, so no text of the events may be it,
+    // while numbers like the runtime may match it by chance. Nor the id of
+    // the machine, which its key stands for.
+    assert_ne!(before.boot, name);
+    let machine = integrity::ledger::machine_id().unwrap();
+    assert_eq!(
+        crate::tracking::timeline::machine_key("device"),
+        Some(before.machine.clone())
+    );
+    let written = session_events::list_events_for_game(&db, &game_id).unwrap();
+    assert!(written.iter().all(|event| {
+        let payload: serde_json::Value = serde_json::from_str(&event.payload_json).unwrap();
+        !holds(&payload, &name) && !holds(&payload, &machine)
+    }));
+    integrity::ledger::act_as(None);
+}
+
 #[test]
 fn checkpoints_leave_the_library_revision_and_a_start_and_an_end_move_it() {
     let (db, game_id) = library_with("Long Game");
@@ -1156,6 +1244,8 @@ fn checkpoints_leave_the_library_revision_and_a_start_and_an_end_move_it() {
         since_boot_ms: None,
         asleep_ms: None,
         waited_ms: 0,
+        boot: OnceCell::from(None),
+        device_id: None,
     };
     let events = || {
         db.with_conn(|conn| {
@@ -1219,6 +1309,8 @@ fn a_missed_tick_keeps_what_the_tick_before_counted() {
         since_boot_ms: None,
         asleep_ms: None,
         waited_ms: 0,
+        boot: OnceCell::from(None),
+        device_id: None,
     };
     let running = HashMap::from([(f.game_id.clone(), PLAYING)]);
     let missing = HashMap::from([(f.game_id.clone(), GameObservation::default())]);
@@ -1609,6 +1701,8 @@ fn a_standby_that_froze_the_tracker_inside_a_tick_is_skipped() {
         since_boot_ms: None,
         asleep_ms: Some(1_000),
         waited_ms: 1_000,
+        boot: OnceCell::from(None),
+        device_id: None,
     };
     let playing = desktop(Duration::ZERO);
     apply_observation(&f.db, &mut session, PLAYING, &settings(), &playing, &clocks).unwrap();
@@ -1650,6 +1744,8 @@ fn a_game_gone_after_a_tick_that_waited_ends_at_its_last_counted_tick() {
         since_boot_ms: Some(last.timestamp_millis() + 180_000),
         asleep_ms: Some(1_000),
         waited_ms: 175_000,
+        boot: OnceCell::from(None),
+        device_id: None,
     };
 
     for _ in 0..MISSED_TICKS_BEFORE_END {
@@ -1691,16 +1787,26 @@ struct Driven {
 
 /// Where the clock that counts through sleep stands at a session's start.
 const BOOT_MS: i64 = 3_600_000;
+/// The key of the start of the PC that clock counts in.
+const BOOT: &str = "00112233aabbccdd";
+/// The key of the machine that start ran on.
+const MACHINE: &str = "8899aabbccddeeff";
 
 fn driven() -> Driven {
     driven_at("2026-10-02T18:00:00.000Z")
 }
 
-/// `driven` with a session that started at `started`.
+/// `driven` with a session that started at `started`, at `BOOT_MS` on the
+/// PC's timeline, where `with_boot_clock` starts that clock.
 fn driven_at(started: &str) -> Driven {
     let (db, game_id) = library_with("Checkpoint Game");
     let wall = parse_wall_timestamp(started);
-    let row = sessions::create_session_at(&db, &game_id, "device", wall).unwrap();
+    let place = crate::tracking::timeline::Place {
+        boot: BOOT.to_owned(),
+        machine: MACHINE.to_owned(),
+        ms: BOOT_MS,
+    };
+    let row = sessions::start_session(&db, &game_id, "device", wall, Some(&place)).unwrap();
     let now = Instant::now();
     let session = ActiveSession::new(
         row.id.clone(),
@@ -1762,6 +1868,11 @@ impl Driven {
                 since_boot_ms: self.since_boot_ms,
                 asleep_ms: self.asleep_ms,
                 waited_ms: self.waited_ms,
+                boot: OnceCell::from(self.since_boot_ms.map(|_| crate::tracking::timeline::Keys {
+                    boot: BOOT.to_owned(),
+                    machine: MACHINE.to_owned(),
+                })),
+                device_id: None,
             },
         )
     }
@@ -1845,6 +1956,8 @@ impl Driven {
                 since_boot_ms: None,
                 asleep_ms,
                 waited_ms: self.waited_ms,
+                boot: OnceCell::from(None),
+                device_id: None,
             },
         )
     }
@@ -2030,6 +2143,8 @@ fn idle_after_a_wait(seen: impl Fn(Instant) -> ActivitySnapshot, after: GameObse
             since_boot_ms: None,
             asleep_ms: Some(1_000),
             waited_ms: d.waited_ms,
+            boot: OnceCell::from(None),
+            device_id: None,
         };
         apply_observation(
             &d.f.db,

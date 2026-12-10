@@ -18,6 +18,7 @@ use crate::db::repo::map_db;
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
 use crate::playtime::slices;
+use crate::tracking::timeline::{PLACE_FIELD, Place};
 use crate::tracking::usage::USAGE_SOURCE;
 
 /// The condition on `sessions` that leaves out a session a phone's read of
@@ -98,14 +99,28 @@ pub fn create_session(db: &Database, game_id: &str, device_id: &str) -> Result<S
     create_session_at(db, game_id, device_id, chrono::Utc::now())
 }
 
-/// Creates a new open session that started at `started_at`. The tracker
-/// reads that time together with its monotonic clock, before the database
-/// lock, which a backup can hold for a while.
+/// Creates a new open session that started at `started_at`, at no place
+/// on the PC's timeline, as a session of an older version.
+#[cfg(test)]
 pub fn create_session_at(
     db: &Database,
     game_id: &str,
     device_id: &str,
     started_at: chrono::DateTime<chrono::Utc>,
+) -> Result<Session> {
+    start_session(db, game_id, device_id, started_at, None)
+}
+
+/// Creates a new open session that started at `started_at`, at `place` on
+/// the PC's own timeline, see `timeline::Place`, None where the clock does
+/// not read. The tracker reads both together with its monotonic clock,
+/// before the database lock, which a backup can hold for a while.
+pub fn start_session(
+    db: &Database,
+    game_id: &str,
+    device_id: &str,
+    started_at: chrono::DateTime<chrono::Utc>,
+    place: Option<&Place>,
 ) -> Result<Session> {
     let id = uuid::Uuid::new_v4().to_string();
     let started_at_wall = integrity::format_timestamp(started_at);
@@ -127,13 +142,17 @@ pub fn create_session_at(
         )?;
 
         // The start names how often its checkpoints are pinned and how far
-        // its clock may step, so the rules it was recorded under stay known.
+        // its clock may step, so the rules it was recorded under stay known,
+        // and where it began on the PC's timeline.
         let mut payload = json!({
             "game_id": game_id,
             "device_id": device_id,
             "integrity_status": integrity::STATUS_LOCAL,
             (integrity::CLOCK_OFFSET_MAX_FIELD): CLOCK_OFFSET_MAX_MS / 1_000,
         });
+        if let Some(place) = place {
+            payload[PLACE_FIELD] = json!(place);
+        }
         integrity::ledger::note_start(&mut payload)?;
         integrity::append_session_event(
             conn,
@@ -237,8 +256,9 @@ pub struct Checkpoint {
 }
 
 /// Stores the counters of an open session as they were at `at`, with a
-/// `heartbeat` event. The tracker writes one whenever the time switches
-/// between active and idle and at least every `CHECKPOINT_INTERVAL`.
+/// `heartbeat` event, at no place on the PC's timeline, as a checkpoint of
+/// an older version.
+#[cfg(test)]
 pub fn record_checkpoint(
     db: &Database,
     session_id: &str,
@@ -246,16 +266,35 @@ pub fn record_checkpoint(
     integrity_status: &str,
     at: DateTime<Utc>,
 ) -> Result<()> {
-    db.with_transaction(|conn| store_checkpoint(conn, session_id, checkpoint, integrity_status, at))
+    record_placed_checkpoint(db, session_id, checkpoint, integrity_status, at, None)
 }
 
-/// `record_checkpoint` inside the caller's transaction.
+/// Stores the counters of an open session as they were at `at`, with a
+/// `heartbeat` event, at `place` on the PC's own timeline, see
+/// `timeline::Place`, None where the clock does not read. The tracker
+/// writes one whenever the time switches between active and idle and at
+/// least every `CHECKPOINT_INTERVAL`.
+pub fn record_placed_checkpoint(
+    db: &Database,
+    session_id: &str,
+    checkpoint: &Checkpoint,
+    integrity_status: &str,
+    at: DateTime<Utc>,
+    place: Option<&Place>,
+) -> Result<()> {
+    db.with_transaction(|conn| {
+        store_checkpoint(conn, session_id, checkpoint, integrity_status, at, place)
+    })
+}
+
+/// `record_placed_checkpoint` inside the caller's transaction.
 fn store_checkpoint(
     conn: &Connection,
     session_id: &str,
     checkpoint: &Checkpoint,
     integrity_status: &str,
     at: DateTime<Utc>,
+    place: Option<&Place>,
 ) -> Result<()> {
     let Checkpoint {
         runtime_ms,
@@ -289,6 +328,9 @@ fn store_checkpoint(
         "drift_ms": drift_ms,
         "integrity_status": integrity_status,
     });
+    if let Some(place) = place {
+        payload[PLACE_FIELD] = json!(place);
+    }
     integrity::ledger::note_checkpoint(conn, session_id, &mut payload)?;
     integrity::append_session_event(
         conn,
@@ -374,12 +416,15 @@ fn store_flag(conn: &Connection, session_id: &str, runtime_ms: i64, flag: &Flag)
 }
 
 /// A pause between two ticks, as each clock measured it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Pause {
     pub wall_ms: i64,
     pub monotonic_ms: i64,
     /// By the clock that counts through sleep, None where it does not read.
     pub since_boot_ms: Option<i64>,
+    /// Where the tick after it lies on the PC's timeline, None where the
+    /// clock does not read.
+    pub place: Option<Place>,
     /// The step of the wall clock inside it that the session notes, the
     /// wall clock's part of the pause beyond the clock that counts through
     /// sleep. None where that clock did not measure it or it lies within
@@ -406,6 +451,9 @@ pub fn record_tracking_gap(
     if let Some(since_boot_ms) = pause.since_boot_ms {
         payload["since_boot_gap_ms"] = json!(since_boot_ms);
     }
+    if let Some(place) = &pause.place {
+        payload[PLACE_FIELD] = json!(place);
+    }
     if let Some(step_ms) = pause.clock_step_ms {
         payload["clock_step_ms"] = json!(step_ms);
     }
@@ -429,7 +477,7 @@ pub fn record_tracking_gap(
 }
 
 /// A step of the wall clock that a running session notes.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ClockStep {
     /// The moment of the last counted tick on the clock after the step.
     pub wall_after: DateTime<Utc>,
@@ -444,11 +492,15 @@ pub struct ClockStep {
     pub slept_ms: Option<i64>,
     /// How far the steps the session noted moved its clock with this one.
     pub offset_ms: i64,
+    /// Where the last counted tick lies on the PC's timeline, None where the
+    /// clock does not read.
+    pub place: Option<Place>,
 }
 
 /// Notes a step of the wall clock in a running session with `runtime_ms`,
 /// in one write with the checkpoint `before` it, as of the last counted
-/// tick on the clock before the step, and with the `flag` it raised. It
+/// tick on the clock before the step and so at the step's place, and with
+/// the `flag` it raised. It
 /// states no counters and no status, so the session's totals keep matching
 /// its newest checkpoint. Refuses a session that is gone or closed.
 pub fn record_clock_step(
@@ -461,7 +513,7 @@ pub fn record_clock_step(
 ) -> Result<()> {
     let wall_before = step.wall_after - chrono::Duration::milliseconds(step.step_ms);
     let wall_after = integrity::format_timestamp(step.wall_after);
-    let payload = json!({
+    let mut payload = json!({
         "wall_before": integrity::format_timestamp(wall_before),
         "wall_after": wall_after,
         "step_ms": step.step_ms,
@@ -470,10 +522,20 @@ pub fn record_clock_step(
         "slept_ms": step.slept_ms,
         "offset_ms": step.offset_ms,
     });
+    if let Some(place) = &step.place {
+        payload[PLACE_FIELD] = json!(place);
+    }
     db.with_transaction(|conn| {
         ensure_open(conn, session_id)?;
         if let Some((checkpoint, status, at)) = before {
-            store_checkpoint(conn, session_id, checkpoint, status, at)?;
+            store_checkpoint(
+                conn,
+                session_id,
+                checkpoint,
+                status,
+                at,
+                step.place.as_ref(),
+            )?;
         }
         integrity::append_session_event(
             conn,
@@ -1419,6 +1481,7 @@ mod tests {
             wall_ms: 60_000,
             monotonic_ms: 60_000,
             since_boot_ms: None,
+            place: None,
             clock_step_ms: None,
         };
         let paused = record_tracking_gap(&db, &session.id, 0, &pause, Utc::now(), None);

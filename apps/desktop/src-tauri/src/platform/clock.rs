@@ -43,7 +43,7 @@ pub const BOOT_ID_VOUCHES: bool = !cfg!(windows);
 
 /// What the kernel calls this start of the device.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn boot_id() -> Option<String> {
+pub(crate) fn boot_id() -> Option<String> {
     let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
     Some(id.trim().to_owned()).filter(|id| !id.is_empty())
 }
@@ -58,7 +58,7 @@ pub fn since_boot_ms() -> Option<i64> {
 
 /// What macOS calls this start of the Mac.
 #[cfg(target_os = "macos")]
-fn boot_id() -> Option<String> {
+pub(crate) fn boot_id() -> Option<String> {
     let mut id = [0_u8; 64];
     let mut length = id.len();
     // SAFETY: sysctlbyname writes at most `length` bytes into `id` and the
@@ -87,7 +87,7 @@ pub fn since_boot_ms() -> Option<i64> {
 
 /// The number of this start of Windows, which it counts up at each start.
 #[cfg(windows)]
-fn boot_id() -> Option<String> {
+pub(crate) fn boot_id() -> Option<String> {
     windows_registry::LOCAL_MACHINE
         .open(r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters")
         .and_then(|key| key.get_u32("BootId"))
@@ -113,7 +113,7 @@ pub fn since_boot_ms() -> Option<i64> {
     target_os = "macos",
     windows
 )))]
-fn boot_id() -> Option<String> {
+pub(crate) fn boot_id() -> Option<String> {
     None
 }
 

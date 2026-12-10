@@ -15,6 +15,7 @@ use crate::platform::activity::{ActivitySnapshot, capture_activity_snapshot};
 use crate::platform::process::RunningProcess;
 use crate::tracking::live::LiveSessions;
 use crate::tracking::seen::SeenPrograms;
+use crate::tracking::timeline;
 use chrono::{DateTime, Utc};
 use log::{debug, error, info};
 use std::collections::{HashMap, HashSet};
@@ -71,7 +72,7 @@ pub(super) fn poll_tick(
     // All clocks are read together after the work above, which can wait on
     // the database while a backup runs. Reading them apart would look like a
     // clock change.
-    let clocks = Clocks::read();
+    let clocks = Clocks::read().on_pc(device_id);
     count_running_sessions(
         db,
         live,
@@ -113,9 +114,10 @@ pub(super) fn start_sessions(
         if observation.is_running && !active.contains_key(game_id) && !withheld.contains(game_id) {
             let (started, started_wall) = (Instant::now(), Utc::now());
             let since_boot = crate::platform::clock::since_boot_ms();
+            let place = timeline::place(timeline::keys_now(device_id), since_boot);
             // As of its start, so its first tick leaves out a wait to create it.
             let waited_ms = waited_for_database_ms();
-            match sessions::create_session_at(db, game_id, device_id, started_wall) {
+            match sessions::start_session(db, game_id, device_id, started_wall, place.as_ref()) {
                 Ok(session) => {
                     info!("session started for game {game_id}: {}", session.id);
                     let mut active_session = ActiveSession::new(

@@ -464,6 +464,15 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   of a session whose start names the limit (`integrity/clock_steps.rs`).
   A flag of an older clock check stays, and the core works out from the
   checkpoints how far the clock moved there (`EarlierClockCheck`).
+- A PC session pins where it began on the PC's own timeline in its start
+  (`timeline::Place`): the start of the PC, the machine it ran on and the
+  time since by the clock that counts through sleep. The start is a keyed
+  hash of the name its system gives it with the ids of the PC and of the
+  machine (`timeline::boot_key`), so that name never leaves the PC, not
+  even one that only counts the starts, and the machine a keyed hash of
+  those ids (`timeline::machine_key`). Its checkpoints, `clock_step` and
+  `tracking_gap` events carry the reading too, each as of its tick, and
+  where the clock or the id of the machine does not read, there is none.
 - Expect suspend and resume, crashes and unclear process exits.
 - Keep debug visibility high. Tracking correctness is the biggest product
   risk.

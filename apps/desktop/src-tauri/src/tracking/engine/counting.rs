@@ -13,8 +13,10 @@ use crate::db::repo::sessions::{Checkpoint, ClockStep, Flag, Pause};
 use crate::integrity;
 use crate::platform;
 use crate::platform::activity::{ActivitySnapshot, IdleTime};
+use crate::tracking::timeline::{self, Place};
 use chrono::{DateTime, Utc};
 use log::{error, warn};
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -30,6 +32,13 @@ pub(super) struct Clocks {
     pub(super) asleep_ms: Option<i64>,
     /// How long the tracker's thread had waited for the database in all.
     pub(super) waited_ms: i64,
+    /// The keys of this start of the PC and of its machine, see
+    /// `timeline::Keys`, worked out once an event of the tick asks for
+    /// them, None where the system does not name its start, the id of the
+    /// machine does not read or the clocks are of no PC.
+    pub(super) boot: OnceCell<Option<timeline::Keys>>,
+    /// The PC whose start `boot` names, see `on_pc`.
+    pub(super) device_id: Option<String>,
 }
 
 impl Clocks {
@@ -40,7 +49,25 @@ impl Clocks {
             since_boot_ms: platform::clock::since_boot_ms(),
             asleep_ms: platform::clock::asleep_ms(),
             waited_ms: waited_for_database_ms(),
+            boot: OnceCell::new(),
+            device_id: None,
         }
+    }
+
+    /// The clocks of the PC `device_id`, so the events a tick writes say
+    /// where they lie on its timeline.
+    pub(super) fn on_pc(mut self, device_id: &str) -> Self {
+        self.device_id = Some(device_id.to_owned());
+        self
+    }
+
+    /// Where `since_boot_ms`, a reading of the clock that counts through
+    /// sleep in this start, lies on the PC's timeline.
+    fn place(&self, since_boot_ms: Option<i64>) -> Option<Place> {
+        let keys = self
+            .boot
+            .get_or_init(|| self.device_id.as_deref().and_then(timeline::keys_now));
+        timeline::place(keys.clone(), since_boot_ms)
     }
 }
 
@@ -199,7 +226,7 @@ fn leave_out_pause(
     clocks: &Clocks,
 ) -> crate::error::Result<()> {
     let previous_wall = session.last_wall_at;
-    save_checkpoint(db, session, previous_wall, clocks.now)?;
+    save_checkpoint(db, session, previous_wall, clocks.now, clocks)?;
     let measured = elapsed
         .since_boot
         .map(|since_boot| (elapsed.wall - since_boot, since_boot));
@@ -216,6 +243,7 @@ fn leave_out_pause(
         wall_ms: elapsed.wall,
         monotonic_ms: elapsed.mono,
         since_boot_ms: elapsed.since_boot,
+        place: clocks.place(clocks.since_boot_ms),
         clock_step_ms: step_ms,
     };
     sessions::record_tracking_gap(
@@ -286,6 +314,7 @@ fn note_clock_step(
     let before = session
         .has_unsaved_time()
         .then_some(session.last_checkpoint_fields);
+    // Where the last counted tick lies, as the step goes in as of it.
     let step = ClockStep {
         wall_after,
         step_ms: noted_ms,
@@ -293,6 +322,7 @@ fn note_clock_step(
         since_boot_ms: elapsed.since_boot,
         slept_ms: elapsed.slept,
         offset_ms,
+        place: clocks.place(session.last_since_boot_ms),
     };
     sessions::record_clock_step(
         db,
@@ -409,7 +439,7 @@ fn count_part(
         .is_some_and(|was_active| was_active != active)
     {
         let previous_wall = session.last_wall_at;
-        save_checkpoint(db, session, previous_wall, now)?;
+        save_checkpoint(db, session, previous_wall, now, clocks)?;
     }
     let runtime_ms = session.runtime_ms + part_ms;
     let wall_elapsed_ms = current_wall
@@ -460,7 +490,7 @@ fn count_part(
     };
 
     if flagged || now.saturating_duration_since(session.stored_at) >= CHECKPOINT_INTERVAL {
-        save_checkpoint(db, session, current_wall, now)?;
+        save_checkpoint(db, session, current_wall, now, clocks)?;
     }
     Ok(())
 }
@@ -579,23 +609,26 @@ fn mark_flagged(db: &Database, session: &mut ActiveSession) {
 }
 
 /// Stores the counters as of the last counted tick, which happened at
-/// `wall`, unless the database has them already.
+/// `wall`, and where it lies on the PC's timeline in the start of
+/// `clocks`, unless the database has them already, as of `now`.
 fn save_checkpoint(
     db: &Database,
     session: &mut ActiveSession,
     wall: DateTime<Utc>,
     now: Instant,
+    clocks: &Clocks,
 ) -> crate::error::Result<()> {
     if !session.has_unsaved_time() {
         return Ok(());
     }
     let checkpoint = session.last_checkpoint_fields;
-    sessions::record_checkpoint(
+    sessions::record_placed_checkpoint(
         db,
         &session.session_id,
         &checkpoint,
         &session.integrity_status,
         wall,
+        clocks.place(session.last_since_boot_ms).as_ref(),
     )?;
     session.stored = checkpoint;
     session.stored_at = now;

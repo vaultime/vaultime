@@ -56,6 +56,38 @@ fn sleep_notes_step_inside() {
 }
 
 #[test]
+fn sleep_moves_timeline() {
+    let mut d = driven().with_boot_clock();
+    d.awake_ticks(2);
+    // Two hours asleep, then the clock set back a minute.
+    let slept = Duration::from_hours(2);
+    let wall = chrono::Duration::from_std(slept + POLL_INTERVAL).unwrap();
+    d.clock_tick(POLL_INTERVAL, slept + POLL_INTERVAL, slept, wall)
+        .unwrap();
+    d.awake_ticks(2);
+    d.set_clock(seconds(-60)).unwrap();
+
+    let poll_ms = POLL_INTERVAL.as_millis() as i64;
+    let slept_ms = slept.as_millis() as i64;
+    // Two ticks after the start, then the pause as long as it lasted.
+    let woke = BOOT_MS + 2 * poll_ms + slept_ms + poll_ms;
+    let [gap] = &d.payloads("tracking_gap")[..] else {
+        panic!("one pause");
+    };
+    let place = |ms: i64| serde_json::json!({ "boot": BOOT, "machine": MACHINE, "ms": ms });
+    assert_eq!(gap["place"], place(woke));
+    // The step goes in as of the last tick before it, two after the pause.
+    let [step] = &d.payloads("clock_step")[..] else {
+        panic!("one step");
+    };
+    assert_eq!(step["place"], place(woke + 2 * poll_ms));
+    // So does the checkpoint before each, as of the same tick.
+    let checkpoints = d.payloads("heartbeat");
+    assert_eq!(checkpoints[0]["place"], place(BOOT_MS + 2 * poll_ms));
+    assert_eq!(checkpoints[1]["place"], place(woke + 2 * poll_ms));
+}
+
+#[test]
 fn sleep_drift_stays_unnoted() {
     let mut d = driven().with_boot_clock();
     d.awake_ticks(2);
@@ -369,6 +401,8 @@ fn missing_after_step_ends_on_new_clock() {
         since_boot_ms: d.since_boot_ms.map(|ms| ms + 5_000),
         asleep_ms: d.asleep_ms,
         waited_ms: d.waited_ms,
+        boot: OnceCell::from(None),
+        device_id: None,
     };
     let live = LiveSessions::default();
     let mut active = HashMap::from([(d.f.game_id.clone(), d.session)]);

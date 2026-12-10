@@ -232,6 +232,7 @@ fn capped_recovery_ends_after_sleep() {
             wall_ms: asleep * 1_000,
             monotonic_ms: asleep * 1_000,
             since_boot_ms: Some(asleep * 1_000),
+            place: None,
             clock_step_ms: None,
         };
         sessions::record_tracking_gap(

@@ -11,7 +11,7 @@ The controller responsible for this data under the GDPR is Dominik Schwimmbeck, 
 Everything below stays on your device unless you choose to back it up to a sync folder, a paired device or a cloud server:
 
 - **Game library.** Titles, executable paths and install folders.
-- **Session history.** Start and end times, runtime, active and idle time, and integrity records.
+- **Session history.** Start and end times, runtime, active and idle time, and integrity records. A session on a PC also notes how long after the PC started it began and each of its saved notes was made, counted through sleep, so the sessions of one start of the PC compare by when they ran whatever the clock showed. With the session's times, this also tells when the PC was turned on. It names that start by a keyed hash of what your system calls it with the ids of the PC and of its system's install, and that install by a keyed hash of both ids. The hashes cannot be turned back into either and tell only which sessions began in one start of the PC and which ran on one install.
 - **What you write down.** The status you give each game, notes on sessions, sessions you add by hand and the reasons you give for corrections.
 - **Earlier playtime.** If you import it, the playtime Steam counted for the games in your library and when you last played them there.
 - **Artwork.** Images found in your game folders or imported by you, plus cached thumbnails.

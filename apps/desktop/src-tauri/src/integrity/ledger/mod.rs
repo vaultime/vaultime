@@ -44,6 +44,7 @@ pub(crate) use binding::CopiedFrom;
 #[cfg(test)]
 pub(crate) use binding::act_on_machine;
 pub(crate) use binding::bound_keys;
+pub(crate) use binding::machine_id;
 #[cfg(test)]
 use checks::ENTRY_COLUMNS;
 #[cfg(test)]

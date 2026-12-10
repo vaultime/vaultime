@@ -439,6 +439,16 @@ pub const PHONE_ID_KEY: &[u8] = b"vaultime phone id 1";
 /// Bytes of that hash a phone's id keeps, enough that two phones never
 /// share one.
 pub const PHONE_ID_BYTES: usize = 16;
+/// Key of the hash that makes the key of a start of a PC from the name its
+/// system gives that start, see `tracking::timeline::boot_key`, which keeps
+/// the name on the PC.
+pub const BOOT_KEY_KEY: &[u8] = b"vaultime boot key 1";
+/// Key of the hash that makes the key of a machine from the id its system
+/// gave it, see `tracking::timeline::machine_key`, which keeps the id on it.
+pub const MACHINE_KEY_KEY: &[u8] = b"vaultime machine key 1";
+/// Bytes of those hashes the key of a start and the key of a machine keep,
+/// enough that two starts of one PC, or two machines, never share one.
+pub const BOOT_KEY_BYTES: usize = 8;
 /// Folder of the usage journal in the data folder, which the phone's daily
 /// worker writes. Same as `JOURNAL_DIR` in `UsageJournalWorker.kt`.
 pub const USAGE_JOURNAL_DIR: &str = "usage-journal";
