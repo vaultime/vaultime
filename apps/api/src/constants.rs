@@ -220,12 +220,12 @@ pub const DEVICE_TAG_HEX_CHARS: usize = 64;
 /// keys of an account.
 pub const MAX_TAG_MOVES_PER_REQUEST: usize =
     (MAX_DEVICES_PER_ACCOUNT + MAX_LEDGER_PCS_PER_ACCOUNT) as usize;
-/// Largest metadata of a backup, as JSON, in bytes. The app sends about
-/// 1.8 KiB, its PC's tag, its sealed summary and its sealed name, so this
-/// leaves room for four times that. It counts toward no storage, and every
-/// list of backups carries it, so it stays small. Same as
-/// `CLOUD_BACKUP_METADATA_MAX_BYTES` in the desktop core's `constants.rs`,
-/// whose test builds the largest the app sends.
+/// Largest metadata of a backup, as every list writes it, in bytes. The
+/// app sends about 1.8 KiB, its PC's tag, its sealed summary and its sealed
+/// name, so this leaves room for four times that. It counts toward no
+/// storage, and every list of backups carries it, so it stays small. Same
+/// as `CLOUD_BACKUP_METADATA_MAX_BYTES` in the desktop core's
+/// `constants.rs`, whose test builds the largest the app sends.
 pub const MAX_BACKUP_METADATA_BYTES: usize = 8 * 1024;
 /// Longest sealed PC name, in hex characters: the longest name in UTF-8,
 /// which the app pads every name to, sealed.
@@ -523,3 +523,138 @@ pub const ACCEPT_RETRY_MS: u64 = 1000;
 /// interval the listener says how many came since, so no device fills the
 /// disk and no count waits for one more.
 pub const LOG_REPEAT_INTERVAL_SECS: u64 = 60;
+
+// Largest answers
+//
+// The app waits for an answer as long as its largest takes at
+// `LEAST_TRANSFER_BYTES_PER_SEC` and reads no more, so each is worked out
+// from the caps of what it holds, and `answers_fit` in `routes/mod.rs`
+// builds it. The desktop core keeps the same values in its `constants.rs`,
+// so a later server that raises a cap behind one keeps its answers to older
+// apps within it. Only the tests read them here, so only they build them.
+
+#[cfg(test)]
+pub use answers::*;
+
+#[cfg(test)]
+mod answers {
+    use super::*;
+
+    /// A UUID in its text form, fixed by its format.
+    pub const UUID_CHARS: usize = 36;
+    /// Longest time an answer names: the widest chrono reads, with the
+    /// microseconds PostgreSQL keeps, as in `+262142-12-31T23:59:59.999999Z`.
+    pub const TIMESTAMP_MAX_CHARS: usize = 30;
+    /// Most digits of a size, an age or a sequence an answer names, each a
+    /// count from 0 within an `i64`.
+    pub const COUNT_MAX_DIGITS: usize = i64::MAX.ilog10() as usize + 1;
+    /// Most digits of a time in seconds as an access token's claims hold it.
+    pub const TOKEN_TIME_MAX_DIGITS: usize = usize::MAX.ilog10() as usize + 1;
+    /// Longest text of a device or a backup the server takes, as JSON.
+    pub const DEVICE_FIELD_MAX_BYTES: usize = MAX_DEVICE_FIELD_CHARS * JSON_CHAR_MAX_BYTES;
+    /// A backup's storage key, its account and its id, as `insert_backup`
+    /// names it.
+    pub const BACKUP_STORAGE_KEY_CHARS: usize = 2 * UUID_CHARS + "/.vaultime.enc".len();
+    /// Longest state of a backup: `pending` or `complete`.
+    pub const BACKUP_STATUS_MAX_CHARS: usize = "complete".len();
+
+    /// Characters of `bytes` in base64url without padding.
+    pub const fn base64_chars(bytes: usize) -> usize {
+        (bytes * 4).div_ceil(3)
+    }
+
+    /// Bytes of a JSON list of `items`, each `item_bytes` long.
+    pub const fn json_list_bytes(items: usize, item_bytes: usize) -> usize {
+        "[]".len() + items * item_bytes + items.saturating_sub(1)
+    }
+
+    /// Largest device a list names, every field at its longest. A device of
+    /// 0.7 may still go by an id in the clear.
+    pub const MAX_DEVICE_BYTES: usize = r#"{"id":"","client_device_id":"","device_name":"","platform":"","app_version":"","sealed_name":"","registered_at":"","last_seen_at":""}"#.len()
+        + UUID_CHARS
+        + 4 * DEVICE_FIELD_MAX_BYTES
+        + MAX_SEALED_NAME_CHARS
+        + 2 * TIMESTAMP_MAX_CHARS;
+    /// Largest list of an account's devices, in bytes. Same as
+    /// `CLOUD_DEVICE_LIST_MAX_BYTES` in the desktop core's `constants.rs`.
+    pub const MAX_DEVICE_LIST_BYTES: usize =
+        json_list_bytes(MAX_DEVICES_PER_ACCOUNT as usize, MAX_DEVICE_BYTES);
+    /// Largest list of the writers of an account's PCs, one for each PC with
+    /// keys, in bytes. Same as `CLOUD_WRITER_LIST_MAX_BYTES` in the desktop
+    /// core's `constants.rs`.
+    pub const MAX_WRITER_LIST_BYTES: usize = json_list_bytes(
+        MAX_LEDGER_PCS_PER_ACCOUNT as usize,
+        r#"{"ledger_device_id":"","writer_key":"","head_sequence":,"head_hash":"","updated_at":""}"#
+            .len()
+            + DEVICE_TAG_HEX_CHARS
+            + LEDGER_KEY_HEX_CHARS
+            + COUNT_MAX_DIGITS
+            + SHA256_HEX_CHARS + TIMESTAMP_MAX_CHARS,
+    );
+    /// Largest list of the keys of an account's PCs, in bytes: as many PCs and
+    /// keys as it keeps, each PC by an id of 0.7 at its longest. Same as
+    /// `CLOUD_LEDGER_KEY_LIST_MAX_BYTES` in the desktop core's `constants.rs`.
+    pub const MAX_LEDGER_KEY_LIST_BYTES: usize = json_list_bytes(
+        MAX_LEDGER_PCS_PER_ACCOUNT as usize,
+        r#"{"ledger_device_id":"","public_keys":}"#.len()
+            + DEVICE_FIELD_MAX_BYTES
+            + json_list_bytes(
+                MAX_LEDGER_KEYS_PER_PC as usize,
+                r#""""#.len() + LEDGER_KEY_HEX_CHARS,
+            ),
+    );
+    /// Largest backup an answer names, every field at its longest. Same as
+    /// `CLOUD_BACKUP_RECORD_MAX_BYTES` in the desktop core's `constants.rs`.
+    pub const MAX_BACKUP_RECORD_BYTES: usize = r#"{"id":"","label":"","storage_key":"","checksum":"","size_bytes":,"backup_created_at":"","uploaded_at":"","age_secs":,"status":"","client_device_id":"","metadata_json":,"writer_key":"","head_sequence":,"head_hash":""}"#.len()
+        + UUID_CHARS
+        + 2 * DEVICE_FIELD_MAX_BYTES
+        + BACKUP_STORAGE_KEY_CHARS
+        + 2 * SHA256_HEX_CHARS
+        + 3 * COUNT_MAX_DIGITS
+        + 2 * TIMESTAMP_MAX_CHARS
+        + BACKUP_STATUS_MAX_CHARS
+        + MAX_BACKUP_METADATA_BYTES
+        + LEDGER_KEY_HEX_CHARS;
+    /// Largest list of an account's backups, in bytes. Same as
+    /// `CLOUD_BACKUP_LIST_MAX_BYTES` in the desktop core's `constants.rs`.
+    pub const MAX_BACKUP_LIST_BYTES: usize =
+        json_list_bytes(MAX_LISTED_BACKUPS as usize, MAX_BACKUP_RECORD_BYTES);
+    /// Largest answer to a new backup, in bytes: the backup and every image it
+    /// may name, which the account lacks. One that names fewer takes 67 bytes
+    /// less for each.
+    pub const MAX_CREATED_BACKUP_BYTES: usize = MAX_BACKUP_RECORD_BYTES
+        + r#","missing_blob_ids":"#.len()
+        + json_list_bytes(MAX_BLOB_IDS_PER_BACKUP, r#""""#.len() + SHA256_HEX_CHARS);
+    /// Largest page of the ids of an account's images, in bytes. Same as
+    /// `CLOUD_IMAGE_PAGE_MAX_BYTES` in the desktop core's `constants.rs`.
+    pub const MAX_BLOB_PAGE_BYTES: usize =
+        json_list_bytes(BLOB_PAGE_IDS, r#""""#.len() + SHA256_HEX_CHARS);
+    /// An HS256 signature, fixed by its format.
+    pub const HS256_SIGNATURE_BYTES: usize = 32;
+    /// Longest access token of a device: the head jsonwebtoken writes, the
+    /// claims with its account, session and device and two times, and the
+    /// signature, each in base64url, apart by dots.
+    pub const ACCESS_TOKEN_MAX_CHARS: usize = base64_chars(r#"{"typ":"JWT","alg":"HS256"}"#.len())
+        + ".".len()
+        + base64_chars(
+            r#"{"sub":"","exp":,"iat":,"sid":"","did":""}"#.len()
+                + 3 * UUID_CHARS
+                + 2 * TOKEN_TIME_MAX_DIGITS,
+        )
+        + ".".len()
+        + base64_chars(HS256_SIGNATURE_BYTES);
+    /// Largest session of a device, in bytes: its tokens and their ends, its
+    /// account by a name of 0.7 at its longest, and the device.
+    pub const MAX_SESSION_BYTES: usize = r#"{"access_token":"","refresh_token":"","expires_at":"","refresh_expires_at":"","account":{"id":"","username":""},"device":}"#.len()
+        + ACCESS_TOKEN_MAX_CHARS
+        + base64_chars(REFRESH_TOKEN_BYTES)
+        + 2 * TIMESTAMP_MAX_CHARS
+        + UUID_CHARS
+        + SIGN_IN_NAME_MAX_CHARS * JSON_CHAR_MAX_BYTES
+        + MAX_DEVICE_BYTES;
+    /// Largest answer that lists nothing, in bytes: a phone's claim, with its
+    /// session and the grant a PC sealed for it. Same as
+    /// `CLOUD_ANSWER_MAX_BYTES` in the desktop core's `constants.rs`.
+    pub const MAX_SINGLE_ANSWER_BYTES: usize =
+        r#"{"session":,"grant":""}"#.len() + MAX_SESSION_BYTES + MAX_LINK_GRANT_HEX_CHARS;
+}

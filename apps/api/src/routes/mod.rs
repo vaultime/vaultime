@@ -365,6 +365,229 @@ mod tests {
         serde_json::from_value::<CreateDeviceBackupRequest>(backup).unwrap();
     }
 
+    #[test]
+    fn answers_fit() {
+        use chrono::{DateTime, NaiveDate, Utc};
+        use serde::Serialize;
+        use serde_json::json;
+        use uuid::Uuid;
+
+        use crate::constants::{
+            ACCESS_TOKEN_MAX_CHARS, BLOB_PAGE_IDS, CHALLENGE_BYTES, DEVICE_TAG_HEX_CHARS,
+            FOLDER_ID_HEX_CHARS, FOLDER_KEY_CHECK_HEX_CHARS, KDF_SALT_BYTES, KEY_ID_BYTES,
+            LEDGER_KEY_HEX_CHARS, MAX_BACKUP_LIST_BYTES, MAX_BACKUP_METADATA_BYTES,
+            MAX_BACKUP_RECORD_BYTES, MAX_BLOB_IDS_PER_BACKUP, MAX_BLOB_PAGE_BYTES,
+            MAX_CREATED_BACKUP_BYTES, MAX_DEVICE_BYTES, MAX_DEVICE_FIELD_CHARS,
+            MAX_DEVICE_LIST_BYTES, MAX_DEVICES_PER_ACCOUNT, MAX_LEDGER_KEY_LIST_BYTES,
+            MAX_LEDGER_KEYS_PER_PC, MAX_LEDGER_PCS_PER_ACCOUNT, MAX_LINK_GRANT_HEX_CHARS,
+            MAX_LINK_REQUEST_HEX_CHARS, MAX_LISTED_BACKUPS, MAX_SEALED_FOLDER_KEY_HEX_CHARS,
+            MAX_SEALED_NAME_CHARS, MAX_SESSION_BYTES, MAX_SINGLE_ANSWER_BYTES, MAX_WRAP_HEX_CHARS,
+            MAX_WRITER_LIST_BYTES, REFRESH_TOKEN_BYTES, SHA256_HEX_CHARS, SIGN_IN_NAME_MAX_CHARS,
+            base64_chars,
+        };
+        use crate::keys::KdfSettings;
+        use crate::models::{
+            AccountResponse, AuthResponse, AuthUserResponse, BackupRecordResponse,
+            ChallengeResponse, CreatedBackupResponse, DeviceResponse, FolderKeyResponse,
+            LedgerKeysResponse, LinkClaimedResponse, LinkOpenedResponse, LinkResponse,
+            LinkStateResponse, LogoutResponse, RecoveryResponse, SessionResponse, SignInResponse,
+            StorageResponse, TokensResponse, WriterResponse,
+        };
+
+        fn bytes(answer: &impl Serialize) -> usize {
+            serde_json::to_vec(answer).unwrap().len()
+        }
+        fn times<T>(count: i64, make: impl Fn() -> T) -> Vec<T> {
+            (0..count).map(|_| make()).collect()
+        }
+        // A control character, which JSON writes as six bytes, the most.
+        let widest = |chars: usize| "\u{1f}".repeat(chars);
+        let hex = |chars: usize| "a".repeat(chars);
+        // The widest time chrono reads, with the microseconds PostgreSQL keeps.
+        let latest: DateTime<Utc> = NaiveDate::MAX
+            .and_hms_micro_opt(23, 59, 59, 999_999)
+            .unwrap()
+            .and_utc();
+        let device = || DeviceResponse {
+            id: Uuid::nil(),
+            client_device_id: widest(MAX_DEVICE_FIELD_CHARS),
+            device_name: widest(MAX_DEVICE_FIELD_CHARS),
+            platform: widest(MAX_DEVICE_FIELD_CHARS),
+            app_version: widest(MAX_DEVICE_FIELD_CHARS),
+            sealed_name: Some(hex(MAX_SEALED_NAME_CHARS)),
+            registered_at: latest,
+            last_seen_at: latest,
+        };
+        let writer = || WriterResponse {
+            ledger_device_id: hex(DEVICE_TAG_HEX_CHARS),
+            writer_key: hex(LEDGER_KEY_HEX_CHARS),
+            head_sequence: i64::MAX,
+            head_hash: hex(SHA256_HEX_CHARS),
+            updated_at: latest,
+        };
+        let keys = || LedgerKeysResponse {
+            ledger_device_id: widest(MAX_DEVICE_FIELD_CHARS),
+            public_keys: vec![hex(LEDGER_KEY_HEX_CHARS); MAX_LEDGER_KEYS_PER_PC as usize],
+        };
+        let record = || BackupRecordResponse {
+            id: Uuid::nil(),
+            label: Some(widest(MAX_DEVICE_FIELD_CHARS)),
+            storage_key: format!("{}/{}.vaultime.enc", Uuid::nil(), Uuid::nil()),
+            checksum: hex(SHA256_HEX_CHARS),
+            size_bytes: i64::MAX,
+            backup_created_at: latest,
+            uploaded_at: latest,
+            age_secs: i64::MAX,
+            status: "complete".into(),
+            client_device_id: Some(widest(MAX_DEVICE_FIELD_CHARS)),
+            metadata_json: Some(json!({
+                "summary": hex(MAX_BACKUP_METADATA_BYTES - r#"{"summary":""}"#.len()),
+            })),
+            writer_key: Some(hex(LEDGER_KEY_HEX_CHARS)),
+            head_sequence: Some(i64::MAX),
+            head_hash: Some(hex(SHA256_HEX_CHARS)),
+        };
+        let session = || SessionResponse {
+            access_token: hex(ACCESS_TOKEN_MAX_CHARS),
+            refresh_token: hex(base64_chars(REFRESH_TOKEN_BYTES)),
+            expires_at: latest,
+            refresh_expires_at: latest,
+            account: AccountResponse {
+                id: Uuid::nil(),
+                username: widest(SIGN_IN_NAME_MAX_CHARS),
+            },
+            device: device(),
+        };
+
+        // Each list is worked out from its longest item and as many of them
+        // as the caps let an account hold.
+        assert_eq!(bytes(&device()), MAX_DEVICE_BYTES);
+        assert_eq!(
+            bytes(&times(MAX_DEVICES_PER_ACCOUNT, device)),
+            MAX_DEVICE_LIST_BYTES
+        );
+        assert_eq!(
+            bytes(&times(MAX_LEDGER_PCS_PER_ACCOUNT, writer)),
+            MAX_WRITER_LIST_BYTES
+        );
+        assert_eq!(
+            bytes(&times(MAX_LEDGER_PCS_PER_ACCOUNT, keys)),
+            MAX_LEDGER_KEY_LIST_BYTES
+        );
+        assert_eq!(bytes(&record()), MAX_BACKUP_RECORD_BYTES);
+        assert_eq!(
+            bytes(&times(MAX_LISTED_BACKUPS, record)),
+            MAX_BACKUP_LIST_BYTES
+        );
+        let created = CreatedBackupResponse {
+            backup: record(),
+            missing_blob_ids: vec![hex(SHA256_HEX_CHARS); MAX_BLOB_IDS_PER_BACKUP],
+        };
+        assert_eq!(bytes(&created), MAX_CREATED_BACKUP_BYTES);
+        assert_eq!(
+            bytes(&vec![hex(SHA256_HEX_CHARS); BLOB_PAGE_IDS]),
+            MAX_BLOB_PAGE_BYTES
+        );
+
+        // The answers that list nothing fit the largest of them, a claim.
+        assert_eq!(bytes(&session()), MAX_SESSION_BYTES);
+        let claim = LinkClaimedResponse {
+            session: session(),
+            grant: hex(MAX_LINK_GRANT_HEX_CHARS),
+        };
+        assert_eq!(bytes(&claim), MAX_SINGLE_ANSWER_BYTES);
+        let link = LinkResponse {
+            state: "approved".into(),
+            request: Some(hex(MAX_LINK_REQUEST_HEX_CHARS)),
+            expires_at: latest,
+        };
+        let email = widest(SIGN_IN_NAME_MAX_CHARS);
+        let (old_token, _) =
+            crate::auth::create_access_token(&Config::for_tests(), Uuid::nil(), &email).unwrap();
+        let old = AuthResponse {
+            access_token: old_token,
+            refresh_token: hex(base64_chars(REFRESH_TOKEN_BYTES)),
+            expires_at: latest,
+            refresh_expires_at: latest,
+            user: AuthUserResponse {
+                id: Uuid::nil(),
+                email,
+            },
+        };
+        let challenge = || hex(2 * CHALLENGE_BYTES);
+        let sign_in = SignInResponse {
+            account_id: Uuid::nil(),
+            challenge: challenge(),
+            password_wrap: hex(MAX_WRAP_HEX_CHARS),
+            key_id: hex(2 * KEY_ID_BYTES),
+        };
+        let recovery = RecoveryResponse {
+            account_id: Uuid::nil(),
+            challenge: challenge(),
+            recovery_wrap: hex(MAX_WRAP_HEX_CHARS),
+            key_id: hex(2 * KEY_ID_BYTES),
+        };
+        let tokens = TokensResponse {
+            access_token: hex(ACCESS_TOKEN_MAX_CHARS),
+            refresh_token: hex(base64_chars(REFRESH_TOKEN_BYTES)),
+            expires_at: latest,
+            refresh_expires_at: latest,
+        };
+        let folder_key = FolderKeyResponse {
+            folder_id: hex(FOLDER_ID_HEX_CHARS),
+            generation: i64::MIN,
+            key_check: hex(FOLDER_KEY_CHECK_HEX_CHARS),
+            sealed_key: hex(MAX_SEALED_FOLDER_KEY_HEX_CHARS),
+            changed_at: latest,
+        };
+        let storage = StorageResponse {
+            backup_bytes: i64::MIN,
+            artwork_bytes: i64::MIN,
+            limit_bytes: i64::MIN,
+            cleanup_failing_secs: Some(i64::MIN),
+        };
+        let health = HealthResponse {
+            status: "ok",
+            service: "vaultime-api",
+            signups_open: false,
+            signup_code_required: false,
+            sign_in: u32::MAX,
+            version: env!("CARGO_PKG_VERSION"),
+        };
+        let kdf = KdfSettings {
+            salt: hex(2 * KDF_SALT_BYTES),
+            memory_kib: i32::MIN,
+            passes: i32::MIN,
+            lanes: i32::MIN,
+        };
+        // The longest state a link names.
+        let state = LinkStateResponse {
+            state: "approved".into(),
+        };
+        let opened = LinkOpenedResponse { expires_at: latest };
+        let logout = LogoutResponse { success: false };
+        for size in [
+            bytes(&link),
+            bytes(&record()),
+            bytes(&old),
+            bytes(&sign_in),
+            bytes(&recovery),
+            bytes(&ChallengeResponse {
+                challenge: challenge(),
+            }),
+            bytes(&tokens),
+            bytes(&folder_key),
+            bytes(&storage),
+            bytes(&health),
+            bytes(&kdf),
+            bytes(&state),
+            bytes(&opened),
+            bytes(&logout),
+        ] {
+            assert!(size < MAX_SINGLE_ANSWER_BYTES, "{size} bytes");
+        }
+    }
+
     #[tokio::test]
     async fn large_public_body_refused() {
         let address = serve_with(Config::for_tests()).await;

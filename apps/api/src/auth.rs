@@ -376,6 +376,20 @@ mod tests {
     }
 
     #[test]
+    fn widest_device_token_fits() {
+        let claims = AccessClaims {
+            sub: Uuid::nil().to_string(),
+            email: None,
+            exp: usize::MAX,
+            iat: usize::MAX,
+            sid: Some(Uuid::nil()),
+            did: Some(Uuid::nil()),
+        };
+        let (token, _) = sign_claims(&test_config(), &claims, Utc::now()).unwrap();
+        assert_eq!(token.len(), crate::constants::ACCESS_TOKEN_MAX_CHARS);
+    }
+
+    #[test]
     fn refresh_token_hash_matches_pinned_vector() {
         assert_eq!(
             hash_refresh_token("test-refresh-token", "test-pepper"),

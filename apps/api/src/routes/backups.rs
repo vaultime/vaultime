@@ -44,6 +44,9 @@ use crate::requests::{Work, paced_body};
 /// The field of a backup's metadata that names the PC it is of.
 pub(super) const SOURCE_PC_FIELD: &str = "source_device_id";
 
+/// Why a backup's metadata is refused.
+const METADATA_TOO_LARGE: &str = "metadata_json is too large";
+
 /// Whether a backup's `metadata` fits its cap as every list writes it.
 pub(super) fn metadata_fits(metadata: &Value) -> bool {
     serde_json::to_vec(metadata).is_ok_and(|json| json.len() <= MAX_BACKUP_METADATA_BYTES)
@@ -142,8 +145,8 @@ impl NewBackup {
             ));
         }
         let metadata_json = payload.metadata_json.clone().unwrap_or_default();
-        if metadata_json.to_string().len() > MAX_BACKUP_METADATA_BYTES {
-            return Err(AppError::bad_request("metadata_json is too large"));
+        if !metadata_fits(&metadata_json) {
+            return Err(AppError::bad_request(METADATA_TOO_LARGE));
         }
         let source_pc = metadata_json
             .get(SOURCE_PC_FIELD)
@@ -235,6 +238,11 @@ async fn insert_backup(
     .bind(head_hash)
     .fetch_one(&mut **transaction)
     .await?;
+    // A number may come back longer than it came, as 1e19 comes back with
+    // all its digits, so the cap holds the metadata as every list writes it.
+    if !row.metadata_json.as_ref().is_none_or(metadata_fits) {
+        return Err(AppError::bad_request(METADATA_TOO_LARGE));
+    }
     let missing_blob_ids =
         attach_blobs(transaction, account_id, backup_id, &backup.blob_ids).await?;
     Ok(CreatedBackupResponse {
@@ -1185,8 +1193,8 @@ mod db_tests {
     use uuid::Uuid;
 
     use crate::constants::{
-        MAINTENANCE_INTERVAL_SECS, MAX_DEVICES_PER_ACCOUNT, MAX_LISTED_BACKUPS,
-        UNSTARTED_UPLOAD_SECS,
+        MAINTENANCE_INTERVAL_SECS, MAX_BACKUP_METADATA_BYTES, MAX_DEVICES_PER_ACCOUNT,
+        MAX_LISTED_BACKUPS, UNSTARTED_UPLOAD_SECS,
     };
     use crate::testing::{
         NewAccount, Pc, Server, Session, error_of, held_body, refuse_deletes, tag,
@@ -1764,6 +1772,60 @@ mod db_tests {
             .await
             .unwrap();
         server.back_up(&anna, &token, &mut new, b"new").await;
+    }
+
+    #[sqlx::test]
+    async fn metadata_comes_back_as_long(db: PgPool) {
+        let server = Server::new(db);
+        let (anna, desk) = anna(&server).await;
+        let token = desk.access;
+        let pc = registered(&server, &anna, &token, "pc-a").await;
+        // Numbers and characters JSONB writes in other forms, and numbers it
+        // gives back with all their digits, as a list then writes them.
+        let sent = json!({
+            "source_device_id": tag("pc-a"),
+            "large": 1e300, "small": 5e-324, "inexact": 0.1 + 0.2,
+            "count": u64::MAX, "below": i64::MIN, "text": "\u{1f}\u{e9}\u{1F3AE}",
+            "whole": 1e16, "wider": 1e19, "negative": -1e18,
+        });
+        let mut back = sent.clone();
+        back["whole"] = json!(10_000_000_000_000_000_u64);
+        back["wider"] = json!(10_000_000_000_000_000_000_u64);
+        back["negative"] = json!(-1_000_000_000_000_000_000_i64);
+        let room = MAX_BACKUP_METADATA_BYTES
+            - serde_json::to_vec(&back).unwrap().len()
+            - r#","summary":"""#.len();
+        let with_summary = |chars: usize| {
+            let mut body = pc.backup(b"one", &[]);
+            body["metadata_json"] = sent.clone();
+            body["metadata_json"]["summary"] = json!("a".repeat(chars));
+            body
+        };
+
+        // Within the cap as it came, past it as a list writes it.
+        let (status, refused) = server
+            .send(
+                Method::POST,
+                "/v2/backups",
+                Some(&token),
+                Some(with_summary(room + 1)),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(error_of(&refused).1, super::METADATA_TOO_LARGE);
+        let (status, created) = server
+            .send(
+                Method::POST,
+                "/v2/backups",
+                Some(&token),
+                Some(with_summary(room)),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+
+        let list = listed(&server, &token).await;
+        let written = serde_json::to_vec(&list[0]["metadata_json"]).unwrap();
+        assert_eq!(written.len(), MAX_BACKUP_METADATA_BYTES);
     }
 
     #[sqlx::test]
