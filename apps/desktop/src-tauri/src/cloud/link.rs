@@ -827,7 +827,17 @@ pub fn join(me: &OwnLedger, name: &str) -> Result<String> {
     let (digits, address, pin, sent) = {
         let mut guard = joining();
         let joining = match guard.take() {
-            Some(PhoneLink::Read { code, text }) => Box::new(start_join(*code, &text, me, name)?),
+            Some(PhoneLink::Read { code, text }) => {
+                match start_join((*code).clone(), &text, me, name) {
+                    Ok(joining) => Box::new(joining),
+                    Err(error) => {
+                        // The player tries again once what failed is back,
+                        // as a ledger key that waits for its store.
+                        *guard = Some(PhoneLink::Read { code, text });
+                        return Err(error);
+                    }
+                }
+            }
             Some(PhoneLink::Joined(joining)) => joining,
             None => return Err(no_code()),
         };
@@ -1316,6 +1326,29 @@ mod tests {
             current: key.repeat(64),
             keys: HashSet::from([key.repeat(64)]),
         }
+    }
+
+    #[test]
+    fn failed_join_keeps_the_code() {
+        let _turn = turn();
+        let link = opened_link(
+            "https://vaultime.example",
+            &AccountKey::new().unwrap(),
+            &any_pin(),
+        );
+        read(&link.text).unwrap();
+        // The ledger key waits for its store, so the join proves nothing.
+        ledger::act_as(Some(&ledger::test_pc("phone-1")));
+        ledger::let_key_wait();
+        let phone = OwnLedger {
+            device_id: "phone-1".into(),
+            current: ledger::key_id().unwrap(),
+            keys: ledger::own_keys().unwrap(),
+        };
+        assert_eq!(join(&phone, "Pixel").unwrap_err().kind(), "locked");
+        ledger::act_as(None);
+        assert!(matches!(*joining(), Some(PhoneLink::Read { .. })));
+        *joining() = None;
     }
 
     /// `device` that signs with the test's ledger key, which it sends first.
