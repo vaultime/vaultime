@@ -13,6 +13,7 @@ import { ANDROID_LAUNCHER } from "@/lib/constants";
 import { pcName } from "@/lib/devices";
 import { COUNTED_ON_ANDROID } from "@/lib/launchers";
 import { linkTargets, linkedTo, whereFrom } from "@/lib/links";
+import { percentOf } from "@/lib/shares";
 import * as api from "@/lib/tauri";
 import { formatHoursMinutes } from "@/lib/time";
 import type { Game, GameLink, Session, StepsAsideHint } from "@/lib/types";
@@ -91,7 +92,7 @@ export function StepsAsideRow({
       {suggest && (
         <p className="mt-2 text-xs leading-relaxed text-soft">
           Games started while it was open and ran beside it for {formatHoursMinutes(suggest.beside_ms)},{" "}
-          {Math.round(suggest.share * 100)} % of its time. If it is a launcher, this stops that time from counting for it.
+          {percentOf(suggest.share, 1)} % of its time. If it is a launcher, this stops that time from counting for it.
         </p>
       )}
       <RowError error={error} />

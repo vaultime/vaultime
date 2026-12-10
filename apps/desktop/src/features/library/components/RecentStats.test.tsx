@@ -28,6 +28,13 @@ describe("RecentStats", () => {
     expect(screen.queryByText(/Velvet/)).toBeNull();
   });
 
+  it("reads 100 % only for all", () => {
+    // Active for all but 40 seconds of three hours.
+    const busy = { ...recent, active_ms: 3 * HOUR_MS - 40_000 };
+    const { container } = render(<RecentStats recent={busy} summaries={[summary]} sessions={[session]} />);
+    expect(container.textContent).toContain("Active share99%");
+  });
+
   it("names the longest game first", () => {
     render(<RecentStats recent={recent} summaries={[summary]} sessions={[session]} />);
     expect(screen.getByText(/^Velvet Static, \w+/)).toBeTruthy();

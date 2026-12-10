@@ -4,6 +4,7 @@
 import { StatTiles, type StatTile } from "@/components/layout/StatTiles";
 import { useRunningSession, type GameSummary } from "@/features/library/library-context";
 import { RECENT_DAYS } from "@/lib/constants";
+import { percentOf } from "@/lib/shares";
 import { formatDayPart, formatHoursMinutes } from "@/lib/time";
 import type { RecentPlay, Session } from "@/lib/types";
 import { capitalize, numberWords, runningName } from "@/lib/words";
@@ -25,7 +26,7 @@ export function RecentStats({
   // A game the player hid shows by no title, as Home leaves it out.
   const longestName = runningName(summaries.find((summary) => summary.game.id === longest?.game_id)?.game);
   const longestTitle = longestName && capitalize(longestName);
-  const activeShare = recent.runtime_ms > 0 ? Math.round((recent.active_ms / recent.runtime_ms) * 100) : 0;
+  const activeShare = percentOf(recent.active_ms, recent.runtime_ms);
 
   const stats: StatTile[] = [
     {
