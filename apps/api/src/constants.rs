@@ -220,9 +220,13 @@ pub const DEVICE_TAG_HEX_CHARS: usize = 64;
 /// keys of an account.
 pub const MAX_TAG_MOVES_PER_REQUEST: usize =
     (MAX_DEVICES_PER_ACCOUNT + MAX_LEDGER_PCS_PER_ACCOUNT) as usize;
-/// Largest metadata of a backup, as JSON, in bytes. The app sends well
-/// under 1 KiB, and it counts toward no storage, so it stays small.
-pub const MAX_BACKUP_METADATA_BYTES: usize = 64 * 1024;
+/// Largest metadata of a backup, as JSON, in bytes. The app sends about
+/// 1.8 KiB, its PC's tag, its sealed summary and its sealed name, so this
+/// leaves room for four times that. It counts toward no storage, and every
+/// list of backups carries it, so it stays small. Same as
+/// `CLOUD_BACKUP_METADATA_MAX_BYTES` in the desktop core's `constants.rs`,
+/// whose test builds the largest the app sends.
+pub const MAX_BACKUP_METADATA_BYTES: usize = 8 * 1024;
 /// Longest sealed PC name, in hex characters: the longest name in UTF-8,
 /// which the app pads every name to, sealed.
 pub const MAX_SEALED_NAME_CHARS: usize =

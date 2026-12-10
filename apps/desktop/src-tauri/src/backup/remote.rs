@@ -1876,18 +1876,24 @@ struct UploadRequest<'a> {
     ledger: &'a LedgerMove,
 }
 
+/// The metadata of a new backup, which the server lists readable: its
+/// PC's tag, its sealed summary and the PC's sealed name.
+fn backup_metadata(pc_tag: &str, summary: &str, pc_name: Option<&str>) -> Value {
+    let mut metadata = json!({
+        SOURCE_PC_FIELD: pc_tag,
+        SUMMARY_FIELD: summary,
+    });
+    if let Some(pc_name) = pc_name {
+        metadata[PC_NAME_FIELD] = pc_name.into();
+    }
+    metadata
+}
+
 /// Creates the backup, which waits for its artwork and its archive.
 fn create_backup(api: &Api, upload: &UploadRequest) -> Result<CreatedBackup> {
-    let mut metadata_json = json!({
-        SOURCE_PC_FIELD: upload.pc_tag,
-        SUMMARY_FIELD: upload.summary,
-    });
-    if let Some(pc_name) = upload.pc_name {
-        metadata_json[PC_NAME_FIELD] = pc_name.into();
-    }
     let request = CreateBackupRequest {
         checksum: upload.checksum,
-        metadata_json,
+        metadata_json: backup_metadata(upload.pc_tag, upload.summary, upload.pc_name),
         blob_ids: upload.blob_ids,
         ledger: upload.ledger,
     };
@@ -2008,6 +2014,44 @@ mod tests {
         assert!(wait <= Duration::from_secs(600) && wait > Duration::from_secs(590));
         note_pace("paced-account", -5);
         ledger::act_as(None);
+    }
+
+    #[test]
+    fn widest_metadata_fits() {
+        use crate::constants::{
+            CLOUD_BACKUP_METADATA_MAX_BYTES, DEVICE_NAME_MAX_CHARS, DEVICE_TAG_HEX_CHARS,
+        };
+
+        let key = [3; BACKUP_KEY_BYTES];
+        // A character at its widest in UTF-8 and a digest.
+        let widest = |chars: usize| "\u{1F3AE}".repeat(chars);
+        let hex = "a".repeat(64);
+        // Every field at its longest, the PC by an id as long as the server
+        // took one in the clear.
+        let payload = RemoteBackupPayloadSummary {
+            local_backup_id: uuid::Uuid::nil().to_string(),
+            backup_version: u32::MAX,
+            created_at: crate::integrity::format_timestamp(DateTime::<Utc>::MAX_UTC),
+            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            source_device_id: widest(200),
+            overall_checksum: hex.clone(),
+            games_count: i64::MAX,
+            sessions_count: i64::MAX,
+            assets_count: i64::MAX,
+            asset_file_count: usize::MAX,
+            archive_format: ARCHIVE_FORMAT.to_owned(),
+            encryption: crypto::SCHEME_PADDED.to_owned(),
+            archive_checksum: hex,
+            archive_size_bytes: u64::MAX,
+            artwork_bytes: u64::MAX,
+        };
+        // The longest label Vaultime gives a backup.
+        let summary = seal_summary(&payload, Some(AUTOMATIC_LABEL), &key).unwrap();
+        let name = crypto::seal_pc_name(&widest(DEVICE_NAME_MAX_CHARS), &key).unwrap();
+        let tag = "a".repeat(DEVICE_TAG_HEX_CHARS);
+        let metadata = backup_metadata(&tag, &summary, Some(&name));
+        let bytes = serde_json::to_vec(&metadata).unwrap().len();
+        assert!(bytes <= CLOUD_BACKUP_METADATA_MAX_BYTES, "{bytes} bytes");
     }
 
     #[test]

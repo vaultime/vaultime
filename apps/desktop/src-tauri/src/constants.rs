@@ -706,6 +706,9 @@ pub const PHONE_CLOUD_BACKUP_INTERVAL_SECS: i64 = 20 * 60;
 /// The longest wait for its next backup that this device takes from a
 /// server, as a server may name any.
 pub const CLOUD_PACE_MAX_SECS: i64 = 24 * 60 * 60;
+/// Largest metadata of a cloud backup the server takes, as JSON, in bytes.
+/// Same as `MAX_BACKUP_METADATA_BYTES` in the API's `constants.rs`.
+pub const CLOUD_BACKUP_METADATA_MAX_BYTES: usize = 8_192;
 /// Setting with the id and fingerprint of this PC's last cloud backup, as
 /// JSON, so the automatic one waits until something changed.
 pub const CLOUD_UPLOADED_SETTING: &str = "cloud_uploaded";
