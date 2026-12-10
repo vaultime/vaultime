@@ -390,7 +390,8 @@ export function CommandPalette({
                 aria-expanded="true"
                 aria-controls="command-results"
                 aria-activedescendant={results[active] ? `command-${results[active].id}` : undefined}
-                className="min-w-0 flex-1 bg-transparent text-base text-text outline-none placeholder:text-faint"
+                // As wide as the popup at most, also where the search fills a wide window.
+                className="min-w-0 max-w-[640px] flex-1 bg-transparent text-base text-text outline-none placeholder:text-faint"
               />
               {!fullScreen && (
                 <kbd className="rounded-[5px] border border-hairline px-1.5 py-0.5 font-mono text-fine pointer-coarse:hidden">Esc</kbd>
