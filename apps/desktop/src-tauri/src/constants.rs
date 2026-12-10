@@ -764,6 +764,9 @@ pub const SEEN_RUNNING_FLUSH: Duration = Duration::from_mins(1);
 pub const SEEN_ROOTS_REFRESH: Duration = Duration::from_hours(1);
 /// How often the running app checks whether the daily backup is due.
 pub const AUTO_BACKUP_CHECK_INTERVAL: Duration = Duration::from_hours(1);
+/// How long after a session ended, with no other running, its play waits
+/// before it goes to the other devices, so a game that restarts joins it.
+pub const AFTER_PLAY_SETTLE: Duration = Duration::from_mins(2);
 /// Setting with the folder the player picked to keep backups in sync between
 /// PCs. A restore keeps this PC's own, and only a command that checks the
 /// folder sets it.

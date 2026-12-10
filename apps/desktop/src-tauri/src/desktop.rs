@@ -10,6 +10,7 @@ use log::info;
 use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use tauri::{Manager, WindowEvent};
 
+use crate::backup::after_play::{AfterPlay, Hands};
 use crate::boot;
 use crate::recovery::{self, Stop};
 use crate::tracking::engine::TrackingEngine;
@@ -128,7 +129,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(tray::CloseToTray::load(&database));
 
     let live = Arc::new(LiveSessions::default());
-    let engine = TrackingEngine::start(Arc::clone(&database), Arc::clone(&live));
+    let engine = TrackingEngine::start(
+        Arc::clone(&database),
+        Arc::clone(&live),
+        after_play(app.handle()),
+    );
     #[cfg(target_os = "macos")]
     {
         keep_out_of_app_nap();
@@ -188,6 +193,22 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     boot::start_upkeep(app.handle().clone(), database);
 
     Ok(())
+}
+
+/// What hands this PC's play over once a session ended, see `after_play`.
+fn after_play(app: &tauri::AppHandle) -> Arc<AfterPlay> {
+    let guest = app.clone();
+    AfterPlay::new(Hands {
+        guest: Box::new(move || {
+            // The setup makes it right after the tracker starts.
+            let Some(local) = guest.try_state::<Arc<crate::pairing::device::Local>>() else {
+                return;
+            };
+            if let Err(error) = crate::pairing::device::sync_all(&local) {
+                log::warn!("could not sync with the paired devices after play: {error}");
+            }
+        }),
+    })
 }
 
 /// Launches a start from the login item as a background app, which macOS

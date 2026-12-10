@@ -390,7 +390,7 @@ fn tracks_a_real_game() {
         },
     )
     .unwrap();
-    let engine = TrackingEngine::start(Arc::clone(&db), Arc::default());
+    let engine = TrackingEngine::start(Arc::clone(&db), Arc::default(), Arc::default());
 
     let mut child = std::process::Command::new(&exe)
         .current_dir(std::path::Path::new(&exe).parent().unwrap())
@@ -548,7 +548,7 @@ fn shutdown_closes_running_sessions_without_waiting_for_a_tick() {
     )
     .unwrap();
 
-    let engine = TrackingEngine::start(Arc::clone(&db), Arc::default());
+    let engine = TrackingEngine::start(Arc::clone(&db), Arc::default(), Arc::default());
     let deadline = Instant::now() + POLL_INTERVAL;
     while sessions::get_active_sessions(&db, ENGINE_PC)
         .unwrap()
@@ -637,7 +637,7 @@ fn a_restore_waits_for_running_games_and_tracking_goes_on_after() {
     let (db, game_id) = library_with("Restored Game");
     let db = Arc::new(db);
     // The engine's thread acts as a PC of its own, so it leaves the session alone.
-    let engine = TrackingEngine::start(Arc::clone(&db), Arc::default());
+    let engine = TrackingEngine::start(Arc::clone(&db), Arc::default(), Arc::default());
     let open = sessions::create_session(&db, &game_id, "device").unwrap();
 
     let refused = engine.while_paused(&db, || Ok(()));

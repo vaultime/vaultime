@@ -3,6 +3,7 @@
 
 //! Local backup export, inspection and restore.
 
+pub mod after_play;
 pub mod auto;
 pub mod cloud_merge;
 pub mod copied;

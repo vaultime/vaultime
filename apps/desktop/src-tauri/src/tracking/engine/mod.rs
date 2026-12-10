@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use log::{error, info};
 
+use crate::backup::after_play::AfterPlay;
 use crate::constants::{
     BACKGROUND_ACTIVE_SETTING, DEFAULT_IDLE_THRESHOLD_SECS, IDLE_THRESHOLD_SETTING,
     MIN_IDLE_THRESHOLD_SECS, POLL_INTERVAL,
@@ -304,9 +305,10 @@ pub struct TrackingEngine {
 
 impl TrackingEngine {
     /// Spawns the tracker on a background thread. It keeps `live` up to date
-    /// with the counters of the running sessions, and tracks as the PC the
-    /// ledger names at each tick.
-    pub fn start(db: Arc<Database>, live: Arc<LiveSessions>) -> Self {
+    /// with the counters of the running sessions, tells `after_play` at each
+    /// tick whether one runs, and tracks as the PC the ledger names at each
+    /// tick.
+    pub fn start(db: Arc<Database>, live: Arc<LiveSessions>, after_play: Arc<AfterPlay>) -> Self {
         let running = Arc::new(AtomicBool::new(true));
         let paused = Arc::new(AtomicBool::new(false));
         let tick_lock = Arc::new(Mutex::new(()));
@@ -322,7 +324,7 @@ impl TrackingEngine {
                 .spawn(move || {
                     crate::secure_storage::quietly(|| {
                         crate::integrity::ledger::recording(|| {
-                            poll_loop(&db, &live, &running, &paused, &tick_lock);
+                            poll_loop(&db, &live, &after_play, &running, &paused, &tick_lock);
                         });
                     });
                 })
@@ -444,6 +446,7 @@ fn wait_for_next_tick(running: &AtomicBool) {
 fn poll_loop(
     db: &Database,
     live: &LiveSessions,
+    after_play: &Arc<AfterPlay>,
     running: &AtomicBool,
     paused: &AtomicBool,
     tick_lock: &Mutex<()>,
@@ -455,6 +458,7 @@ fn poll_loop(
             // Checked again because `pause` may have won the race for the lock.
             if !paused.load(Ordering::SeqCst) {
                 tracker.tick(db, live);
+                after_play.tick(!tracker.active.is_empty());
             }
         }
 

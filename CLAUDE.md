@@ -456,6 +456,10 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   until the player allows Nearby devices, so a phone asks on Connect for a
   server there (`cloud/home.rs`), and while it may not, its checks wait and
   the Cloud page asks.
+- A PC hands its play over once a session ended and `AFTER_PLAY_SETTLE`
+  passed with none running (`backup/after_play.rs`, told by each tick of
+  the tracker), so a game that restarts joins it and nothing goes out while
+  a game runs: a guest syncs with its hosts.
 - A phone syncs while Vaultime is in front, at once each time it comes back
   and every 15 minutes, and backs up once something changed and its newest
   backup is 20 minutes old, past the server's 15 minutes between two with
