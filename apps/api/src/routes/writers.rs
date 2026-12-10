@@ -380,8 +380,8 @@ async fn make_room_for_pc(
 /// Makes room for `keys` of a PC that keeps as many as it may, by forgetting
 /// its oldest keys but `keys` and those that signed a backup kept here. The
 /// writer key they replace may go too. Called under the account's writers
-/// lock.
-async fn make_room_for_keys(
+/// lock, also with keys a PC holds already, to bring it back within its cap.
+pub(super) async fn make_room_for_keys(
     tx: &mut Transaction<'_, Postgres>,
     account_id: Uuid,
     pc: &str,

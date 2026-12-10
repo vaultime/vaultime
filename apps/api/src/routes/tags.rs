@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use super::backups::{SOURCE_PC_FIELD, metadata_fits};
 use super::devices::lock_account;
+use super::writers::make_room_for_keys;
 use crate::AppState;
 use crate::auth::DeviceSession;
 use crate::challenges::{Lock, signed_by_session};
@@ -129,6 +130,7 @@ pub async fn move_to_tags(
     for each in &moves {
         move_ledger(&mut tx, account_id, each).await?;
         move_backups(&mut tx, account_id, each).await?;
+        keys_within_cap(&mut tx, account_id, &each.tag).await?;
         move_device(&mut tx, account_id, session.device_id, each).await?;
     }
     tx.commit().await?;
@@ -178,6 +180,25 @@ async fn move_ledger(
         .await?;
     }
     Ok(())
+}
+
+/// Keeps the keys of the PC `tag` names within its cap once an id's keys
+/// joined the tag's, as a registration does: its oldest keys go, never its
+/// writer's or one that signed a backup kept here, whose rows moved first.
+async fn keys_within_cap(
+    tx: &mut Transaction<'_, Postgres>,
+    account_id: Uuid,
+    tag: &str,
+) -> AppResult<()> {
+    let writer = sqlx::query_scalar::<_, String>(
+        "SELECT writer_key FROM cloud_writers WHERE account_id = $1 AND ledger_device_id = $2",
+    )
+    .bind(account_id)
+    .bind(tag)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let kept: Vec<&str> = writer.iter().map(String::as_str).collect();
+    make_room_for_keys(tx, account_id, tag, &kept).await
 }
 
 /// Names the tag in the backups of the id. A tag may be longer than the id,
@@ -309,7 +330,7 @@ mod db_tests {
     use serde_json::{Value, json};
     use sqlx::PgPool;
 
-    use crate::constants::MAX_BACKUP_METADATA_BYTES;
+    use crate::constants::{MAX_BACKUP_METADATA_BYTES, MAX_LEDGER_KEYS_PER_PC};
     use crate::testing::{NewAccount, Server, error_of, tag as tag_of};
 
     fn tag(n: u8) -> String {
@@ -470,6 +491,52 @@ mod db_tests {
             .send(Method::POST, "/v2/auth/refresh", None, Some(body))
             .await;
         assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+
+    #[sqlx::test]
+    async fn moved_keys_keep_cap(db: PgPool) {
+        let server = Server::with(db, |config| config.min_backup_interval_secs = 0);
+        let anna = NewAccount::new("anna");
+        let first = server.sign_up_device(&anna).await.access;
+        let mut clear = server.pc(&anna, "pc-anna").await;
+        server.back_up(&anna, &first, &mut clear, b"old").await;
+        in_the_clear(&server, "pc-anna").await;
+        let again = server.add_device(&anna, "pc-anna").await.access;
+        let mut tagged = server.pc(&anna, "pc-anna set up again").await;
+        tagged.names_itself(&tag_of("pc-anna"));
+        server.register_pc(&anna, &again, &mut tagged).await;
+        // Keys of earlier installs on both sides, older than the two above,
+        // which together pass the cap by the two keys above.
+        let on_tag = 30;
+        for (pc, count) in [
+            ("pc-anna".to_owned(), MAX_LEDGER_KEYS_PER_PC - on_tag),
+            (tag_of("pc-anna"), on_tag),
+        ] {
+            sqlx::query(
+                "INSERT INTO cloud_ledger_keys (account_id, ledger_device_id, public_key, first_seen_at)
+                 SELECT a.id, $1, encode(sha256(convert_to($1 || n, 'UTF8')), 'hex'),
+                     NOW() - n * INTERVAL '1 day'
+                 FROM cloud_accounts a, generate_series(1, $2) AS n",
+            )
+            .bind(&pc)
+            .bind(count)
+            .execute(&server.db)
+            .await
+            .unwrap();
+        }
+
+        let body = moves(&[("pc-anna", tag_of("pc-anna"))]);
+        let (status, answer) = server
+            .change(&anna, &again, Method::POST, "/v2/tags", &body)
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+
+        let keys = get(&server, &again, "/v2/ledger-keys").await;
+        let held: Vec<String> = serde_json::from_value(keys[0]["public_keys"].clone()).unwrap();
+        assert_eq!(held.len(), usize::try_from(MAX_LEDGER_KEYS_PER_PC).unwrap());
+        // The writer and the key of the backup kept here stay.
+        assert!(held.contains(&tagged.writer_key()));
+        assert!(held.contains(&clear.writer_key()));
     }
 
     #[sqlx::test]
