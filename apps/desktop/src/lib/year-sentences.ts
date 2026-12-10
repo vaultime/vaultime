@@ -9,7 +9,7 @@ import { mostlyIn } from "@/lib/shares";
 import type { SessionShape, Streak } from "@/lib/stats";
 import { dayPartOf, formatDate, formatDayRange, type DayPart } from "@/lib/time";
 import { stableHash } from "@/lib/utils";
-import { amountWords, capitalize, countWords, numberWords } from "@/lib/words";
+import { amountWords, capitalize, countWords, numberWords, type GameName } from "@/lib/words";
 
 /** The part the top game led with, as `rankedPart` gives it: its active part, or its part of the time played where no game was active. */
 export interface TopPart {
@@ -35,7 +35,7 @@ export function yearSentence({
 }: {
   playedMs: number;
   daysPlayed: number;
-  topTitle: string | null;
+  topTitle: GameName | null;
   top: TopPart;
   gamesCount: number;
   year: number;
@@ -45,8 +45,8 @@ export function yearSentence({
     return { before: current ? "Nothing played this year yet." : `Nothing played in ${year}.` };
   }
   const lead = `${capitalize(amountWords(playedMs))} on ${countWords(daysPlayed, "day")}.`;
-  if (gamesCount === 1) return { before: `${lead} All of it in `, em: topTitle, after: "." };
-  return { before: `${lead} `, em: topTitle, after: ledWith(top) };
+  if (gamesCount === 1) return { before: `${lead} All of it in `, em: topTitle.within, after: "." };
+  return { before: `${lead} `, em: topTitle.start, after: ledWith(top) };
 }
 
 /** "Four hundred hours on two hundred ten days since March 2024. *Elden Ring* led with ninety hours of active play." */
@@ -60,7 +60,7 @@ export function allTimeSentence({
 }: {
   playedMs: number;
   daysPlayed: number;
-  topTitle: string | null;
+  topTitle: GameName | null;
   top: TopPart;
   gamesCount: number;
   /** The first day with play. */
@@ -68,8 +68,8 @@ export function allTimeSentence({
 }): Phrase {
   if (playedMs < MINUTE_MS || !topTitle || !since) return { before: "Nothing played yet." };
   const lead = `${capitalize(amountWords(playedMs))} on ${countWords(daysPlayed, "day")} since ${formatDate(since, { month: "long", year: "numeric" })}.`;
-  if (gamesCount === 1) return { before: `${lead} All of it in `, em: topTitle, after: "." };
-  return { before: `${lead} `, em: topTitle, after: ledWith(top) };
+  if (gamesCount === 1) return { before: `${lead} All of it in `, em: topTitle.within, after: "." };
+  return { before: `${lead} `, em: topTitle.start, after: ledWith(top) };
 }
 
 /**

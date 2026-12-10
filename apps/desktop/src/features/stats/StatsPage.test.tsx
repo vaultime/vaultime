@@ -128,6 +128,9 @@ describe("the stats page", () => {
     try {
       await openStats();
       expect(await screen.findByText(/^A removed game took \d+ % of your active time\.$/)).toBeTruthy();
+      // At the start of the sentence on top and as its row's label.
+      expect(screen.getByText("A removed game", { selector: "em" })).toBeTruthy();
+      expect(screen.getByText("A removed game", { selector: "ol li span" })).toBeTruthy();
     } finally {
       internals.invoke = answer;
     }

@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { HOUR_MS } from "@/lib/constants";
+import { gameName } from "@/lib/words";
 import { phraseString } from "@/test/phrases";
 import {
   allTimeSentence,
@@ -19,7 +20,7 @@ describe("stats sentences", () => {
   const year = { daysPlayed: 90, top: { partMs: 61 * HOUR_MS, active: true }, gamesCount: 7, year: 2026, current: true };
 
   it("sums up a year and names the game that led", () => {
-    expect(yearSentence({ ...year, playedMs: 212 * HOUR_MS, topTitle: "Elden Ring" })).toEqual({
+    expect(yearSentence({ ...year, playedMs: 212 * HOUR_MS, topTitle: gameName("Elden Ring") })).toEqual({
       before: "Two hundred twelve hours on ninety days. ",
       em: "Elden Ring",
       after: " led with sixty-one hours of active play.",
@@ -28,9 +29,15 @@ describe("stats sentences", () => {
     expect(yearSentence({ ...year, playedMs: 0, topTitle: null, current: false }).before).toBe("Nothing played in 2026.");
   });
 
+  it("capitalizes only at the start", () => {
+    const removed = gameName(undefined);
+    expect(yearSentence({ ...year, playedMs: 212 * HOUR_MS, topTitle: removed }).em).toBe("A removed game");
+    expect(yearSentence({ ...year, playedMs: 212 * HOUR_MS, topTitle: removed, gamesCount: 1 }).em).toBe("a removed game");
+  });
+
   it("quotes the ranked part", () => {
     const led = (top: { partMs: number; active: boolean }) =>
-      yearSentence({ ...year, top, playedMs: 212 * HOUR_MS, topTitle: "Elden Ring" }).after;
+      yearSentence({ ...year, top, playedMs: 212 * HOUR_MS, topTitle: gameName("Elden Ring") }).after;
     // Without active play the games rank by their part of the time played.
     expect(led({ partMs: 61 * HOUR_MS, active: false })).toBe(" led with sixty-one hours.");
     expect(led({ partMs: 30_000, active: true })).toBe(" led with less than a minute of active play.");
@@ -38,12 +45,12 @@ describe("stats sentences", () => {
 
   it("sums up all time from the first month with play", () => {
     const all = { daysPlayed: 210, top: { partMs: 90 * HOUR_MS, active: true }, gamesCount: 7, since: new Date(2024, 2, 3) };
-    expect(allTimeSentence({ ...all, playedMs: 400 * HOUR_MS, topTitle: "Elden Ring" })).toEqual({
+    expect(allTimeSentence({ ...all, playedMs: 400 * HOUR_MS, topTitle: gameName("Elden Ring") })).toEqual({
       before: "Four hundred hours on two hundred ten days since March 2024. ",
       em: "Elden Ring",
       after: " led with ninety hours of active play.",
     });
-    expect(allTimeSentence({ ...all, playedMs: 3 * HOUR_MS, topTitle: "Celeste", gamesCount: 1 })).toEqual({
+    expect(allTimeSentence({ ...all, playedMs: 3 * HOUR_MS, topTitle: gameName("Celeste"), gamesCount: 1 })).toEqual({
       before: "Three hours on two hundred ten days since March 2024. All of it in ",
       em: "Celeste",
       after: ".",

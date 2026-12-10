@@ -59,7 +59,7 @@ import {
 } from "@/lib/time";
 import type { YearPlay } from "@/lib/types";
 import { describeError } from "@/lib/utils";
-import { numberWords } from "@/lib/words";
+import { gameName, numberWords } from "@/lib/words";
 import {
   allTimeSentence,
   busiestMonthSentence,
@@ -152,7 +152,9 @@ export function StatsPage() {
   }, [key, sessions, refreshed, attempt]);
 
   const byGame = useMemo(() => new Map(summaries.map((summary) => [summary.game.id, summary])), [summaries]);
-  const titleOf = useCallback((gameId: string) => byGame.get(gameId)?.game.title ?? "a removed game", [byGame]);
+  const nameOf = useCallback((gameId: string) => gameName(byGame.get(gameId)?.game.title), [byGame]);
+  // As a label or at the start of a sentence.
+  const titleOf = useCallback((gameId: string) => nameOf(gameId).start, [nameOf]);
   // Worked out again when the play or the day changes, not each time the
   // share dialog opens or closes.
   const shown = useMemo(() => {
@@ -223,7 +225,7 @@ export function StatsPage() {
     ? allTimeSentence({
         playedMs: all.playedMs,
         daysPlayed: all.daysPlayed,
-        topTitle: top ? titleOf(top.gameId) : null,
+        topTitle: top ? nameOf(top.gameId) : null,
         top: ranked,
         gamesCount: all.games.length,
         since: all.firstDay,
@@ -231,7 +233,7 @@ export function StatsPage() {
     : yearSentence({
         playedMs: stats.playedMs,
         daysPlayed: stats.daysPlayed,
-        topTitle: top ? titleOf(top.gameId) : null,
+        topTitle: top ? nameOf(top.gameId) : null,
         top: ranked,
         gamesCount: stats.games.length,
         year,
@@ -396,8 +398,8 @@ export function StatsPage() {
                 !top
                   ? undefined
                   : stats.games.length === 1
-                    ? `All of your playtime was in ${titleOf(top.gameId)}.`
-                    : `${byGame.get(top.gameId)?.game.title ?? "A removed game"} took ${tookPercent(ranked.partMs, ranked.wholeMs)} % of your ${ranked.active ? "active time" : "playtime"}.`
+                    ? `All of your playtime was in ${nameOf(top.gameId).within}.`
+                    : `${titleOf(top.gameId)} took ${tookPercent(ranked.partMs, ranked.wholeMs)} % of your ${ranked.active ? "active time" : "playtime"}.`
               }
             >
               <div className="mb-3 flex justify-end">
@@ -482,7 +484,7 @@ function GameRow({
   topMs: number;
   share: number;
 }) {
-  const title = summary?.game.title ?? "a removed game";
+  const title = gameName(summary?.game.title).start;
   return (
     <li className="grid grid-cols-[36px_minmax(0,1fr)_auto] items-center gap-x-4 border-b border-rule py-3 last:border-b-0">
       <Cover title={title} src={cover} variant="tile" className="size-9 text-lg" />

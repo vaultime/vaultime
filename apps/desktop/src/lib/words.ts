@@ -83,6 +83,17 @@ export function capitalize(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+/** A game as pages name it, at the start of a sentence or as a label, and within a sentence, which differ only for a removed game. */
+export interface GameName {
+  start: string;
+  within: string;
+}
+
+/** The name of a game titled `title`, or of a game no longer in the library without one. */
+export function gameName(title: string | undefined): GameName {
+  return title === undefined ? { start: "A removed game", within: "a removed game" } : { start: title, within: title };
+}
+
 /** What a game the player hid shows as where it runs, by no title or cover. The tray says the same. */
 export const HIDDEN_GAME = "a hidden game";
 
