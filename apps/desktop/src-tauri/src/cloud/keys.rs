@@ -538,6 +538,15 @@ mod tests {
     }
 
     #[test]
+    fn largest_wrap_fits_the_server() {
+        // A key with the key of 0.7 beside it, the longest the app wraps.
+        let moved = AccountKey::from_stored(&"7".repeat(4 * ACCOUNT_KEY_BYTES)).unwrap();
+        let recovery = RecoveryKey::new().unwrap();
+        // The server's `MAX_WRAP_HEX_CHARS`, worked out from this.
+        assert_eq!(moved.wrap_with_recovery(&recovery).unwrap().len(), 210);
+    }
+
+    #[test]
     fn the_password_wrap_opens_only_with_that_password_and_those_settings() {
         let settings = settings();
         let keys = stretch("correct horse battery staple", &settings).unwrap();

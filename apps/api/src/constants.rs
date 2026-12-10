@@ -59,8 +59,15 @@ pub const MAX_KDF_LANES: i32 = 16;
 pub const LOGIN_KEY_BYTES: usize = 32;
 /// Bytes of the id an account key is known by.
 pub const KEY_ID_BYTES: usize = 16;
-/// Longest wrapped account key, in hex characters. A wrap of today is 144.
-pub const MAX_WRAP_HEX_CHARS: usize = 512;
+/// Bytes of the account key the app makes. Same as `ACCOUNT_KEY_BYTES` in
+/// the desktop core's `constants.rs`.
+pub const ACCOUNT_KEY_BYTES: usize = 32;
+/// The version byte the app puts before what it wraps, fixed by its format.
+pub const WRAP_VERSION_BYTES: usize = 1;
+/// Longest wrapped account key, in hex characters: the version byte, and
+/// the account key with the key of 0.7 beside it, sealed.
+pub const MAX_WRAP_HEX_CHARS: usize =
+    2 * (WRAP_VERSION_BYTES + 2 * ACCOUNT_KEY_BYTES + SEAL_OVERHEAD_BYTES);
 /// The sign-in the health check says this server speaks, where 2 is the
 /// one with keys made on the device. Same as `SIGN_IN_VERSION` in the
 /// desktop core's `constants.rs`.
@@ -232,9 +239,13 @@ pub const MAX_FOLDER_KEYS_PER_ACCOUNT: i64 = 16;
 pub const FOLDER_ID_HEX_CHARS: usize = 32;
 /// The check of a sync folder's key as hex: 16 bytes.
 pub const FOLDER_KEY_CHECK_HEX_CHARS: usize = 32;
-/// Longest sealed key of a sync folder, in hex characters. A version byte,
-/// a nonce, the key and a tag come to 146.
-pub const MAX_SEALED_FOLDER_KEY_HEX_CHARS: usize = 512;
+/// Bytes of a sync folder's key. Same as `BACKUP_KEY_BYTES` in the desktop
+/// core's `constants.rs`.
+pub const FOLDER_KEY_BYTES: usize = 32;
+/// Longest sealed key of a sync folder, in hex characters: the version
+/// byte, and the key, sealed.
+pub const MAX_SEALED_FOLDER_KEY_HEX_CHARS: usize =
+    2 * (WRAP_VERSION_BYTES + FOLDER_KEY_BYTES + SEAL_OVERHEAD_BYTES);
 /// How long a link for a phone to join by QR code stays open, in seconds.
 /// The app takes it from the link's `expires_at`, so only the server sets it.
 pub const LINK_LIFETIME_SECS: i64 = 5 * 60;
@@ -265,9 +276,7 @@ pub const DEVICE_NAME_MAX_CHARS: usize = 40;
 /// its format.
 pub const LINK_EPHEMERAL_CHARS: usize = 43;
 /// The account key as a grant carries it, the key of 0.7 beside it, as hex.
-/// Same as `ACCOUNT_KEY_BYTES` in the desktop core's `constants.rs`, twice
-/// and as hex.
-pub const LINK_ACCOUNT_KEY_HEX_CHARS: usize = 2 * 2 * 32;
+pub const LINK_ACCOUNT_KEY_HEX_CHARS: usize = 2 * 2 * ACCOUNT_KEY_BYTES;
 /// Bytes each ledger key adds to a phone's request or a PC's grant before
 /// sealing: the key in the list and its proof, the key with its signature.
 pub const LINK_KEY_BYTES: usize = r#""","#.len()
