@@ -6,6 +6,7 @@
 //! server handed out once, the request's path and its body.
 
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use ed25519_dalek::{Signer, SigningKey};
 use log::warn;
@@ -18,7 +19,9 @@ use sha2::{Digest, Sha256};
 
 use crate::backup::remote::{USER_AGENT, checked_base_url};
 use crate::cloud::certificate::{self, Refused, Seen};
-use crate::constants::{CLOUD_IDLE_CONNECTION_TIMEOUT, CLOUD_REQUEST_TIMEOUT};
+use crate::constants::{
+    CLOUD_IDLE_CONNECTION_TIMEOUT, CLOUD_LEAST_TRANSFER_BYTES_PER_SEC, CLOUD_REQUEST_TIMEOUT,
+};
 use crate::error::{PinnedBy, Result, VaultimeError};
 use crate::hex;
 
@@ -342,7 +345,10 @@ impl Server {
             .request(method, path, token)
             .header(SIGNATURE_HEADER, signature);
         if body.is_some() {
-            request = request.header(CONTENT_TYPE, "application/json").body(bytes);
+            request = request
+                .timeout(body_wait(bytes.len()))
+                .header(CONTENT_TYPE, "application/json")
+                .body(bytes);
         }
         Ok(request)
     }
@@ -361,10 +367,31 @@ impl Server {
             .map_err(|error| VaultimeError::Cloud(format!("failed to write a request: {error}")))?;
         let request = self
             .request(Method::POST, path, token)
+            .timeout(body_wait(bytes.len()))
             .header(SIGNATURE_HEADER, body_signature(signer, label, &bytes))
             .header(CONTENT_TYPE, "application/json")
             .body(bytes);
         self.send_once(request)
+    }
+}
+
+/// How long a request with a body of `bytes` may take: what the body takes
+/// at the server's least rate beside the time of an answer, so Vaultime
+/// never gives up on a body that a line keeping that rate still sends.
+pub fn body_wait(bytes: usize) -> Duration {
+    let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+    CLOUD_REQUEST_TIMEOUT + Duration::from_secs(bytes.div_ceil(CLOUD_LEAST_TRANSFER_BYTES_PER_SEC))
+}
+
+/// `request` with `body` as JSON, waited for as `body_wait` says.
+pub fn json_body(request: RequestBuilder, body: &impl Serialize) -> RequestBuilder {
+    match serde_json::to_vec(body) {
+        Ok(bytes) => request
+            .timeout(body_wait(bytes.len()))
+            .header(CONTENT_TYPE, "application/json")
+            .body(bytes),
+        // Reqwest keeps the error, which sending the request reports.
+        Err(_) => request.json(body),
     }
 }
 
@@ -444,6 +471,21 @@ mod tests {
 
     use super::super::fake::serve;
     use super::*;
+
+    #[test]
+    fn json_body_waits_by_size() {
+        assert_eq!(body_wait(0), CLOUD_REQUEST_TIMEOUT);
+        // About a MB, as a new backup's request names 15,000 images.
+        let large = vec!["a".repeat(1000); 1000];
+        let bytes = serde_json::to_vec(&large).unwrap().len();
+        let request = json_body(Client::new().post("http://127.0.0.1/"), &large)
+            .build()
+            .unwrap();
+        assert_eq!(request.timeout(), Some(&body_wait(bytes)));
+        let paced =
+            Duration::from_secs(u64::try_from(bytes).unwrap() / CLOUD_LEAST_TRANSFER_BYTES_PER_SEC);
+        assert!(body_wait(bytes) >= CLOUD_REQUEST_TIMEOUT + paced);
+    }
 
     #[test]
     fn a_change_is_signed_as_the_server_checks_it() {

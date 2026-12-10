@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use zeroize::Zeroizing;
 
-use super::client::{Answer, Once, Refusal, Server, read_answer};
+use super::client::{Answer, Once, Refusal, Server, json_body, read_answer};
 use super::keys::AccountKey;
 use crate::backup::remote::checked_base_url;
 use crate::constants::{SIGN_OUT_RETRY_DAYS, TOKEN_RENEWAL_MARGIN_SECS};
@@ -364,7 +364,7 @@ impl Online {
         self.send(|server, token| {
             let request = server.request(method.clone(), path, Some(token));
             match body {
-                Some(body) => request.json(body),
+                Some(body) => json_body(request, body),
                 None => request,
             }
         })?

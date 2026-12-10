@@ -44,7 +44,7 @@ use crate::assets::AssetManager;
 use crate::backup::{
     BackupFileEntry, LocalBackupSummary, cleanup_staging_dir, export_local_backup, hash_file,
 };
-use crate::cloud::client::{Answer, Refusal, TOO_SOON, read, read_answer};
+use crate::cloud::client::{Answer, Refusal, TOO_SOON, json_body, read, read_answer};
 use crate::cloud::session::Online;
 use crate::cloud::tags::{self, Known, Tags};
 use crate::constants::{
@@ -286,7 +286,7 @@ impl<'a> Api<'a> {
     ) -> Result<Answer<T>> {
         read_answer(self.exchange(&method, route, |request| {
             Ok(match body {
-                Some(body) => request.json(body),
+                Some(body) => json_body(request, body),
                 None => request,
             })
         })?)
