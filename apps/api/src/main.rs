@@ -291,6 +291,10 @@ mod tests {
             29,
             "0e663ee24c5b5362c285488636e8f7908cb4f055b4eae2a21cee7e1f6a6f5875a724875686b734440abdcb59220047c6",
         ),
+        (
+            30,
+            "3c6a1baa1a8e2db5f1b69c6769e46a399fd3c00ca2844948aa41379275741141fe56904a531f18af3c84848c9c26cb5b",
+        ),
     ];
 
     #[test]
@@ -316,5 +320,140 @@ mod tests {
                 migration.version
             );
         }
+    }
+}
+
+#[cfg(all(test, feature = "db-tests"))]
+mod db_tests {
+    use serde_json::{Value, json};
+    use sqlx::PgPool;
+    use uuid::Uuid;
+
+    use crate::constants::{
+        MAX_BACKUP_METADATA_BYTES, MAX_DEVICE_FIELD_CHARS, MAX_SEALED_NAME_CHARS,
+    };
+
+    /// The migration that holds rows to the caps the server checks now.
+    const WITHIN_CAPS: i64 = 30;
+
+    /// Adds a backup of 0.7 to `account` and returns its id.
+    async fn old_backup(db: &PgPool, account: Uuid, label: &str, metadata: &Value) -> Uuid {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO cloud_backups (id, account_id, storage_key, checksum, size_bytes,
+                 backup_created_at, status, label, metadata_json)
+             VALUES ($1, $2, $2::TEXT || '/' || $1::TEXT || '.vaultime.enc', repeat('a', 64), 0,
+                 NOW(), 'complete', $3, $4)",
+        )
+        .bind(id)
+        .bind(account)
+        .bind(label)
+        .bind(metadata)
+        .execute(db)
+        .await
+        .unwrap();
+        id
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn rows_of_0_7_held_to_caps(db: PgPool) {
+        let migrator = sqlx::migrate!();
+        migrator.run_to(WITHIN_CAPS - 1, &db).await.unwrap();
+        let account: Uuid = sqlx::query_scalar(
+            "INSERT INTO cloud_accounts (username, last_login_at)
+             VALUES ('old@example.com', NOW()) RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        // 0.7 took sealed names of up to 512 hex.
+        let longest = i32::try_from(MAX_SEALED_NAME_CHARS).unwrap();
+        sqlx::query(
+            "INSERT INTO cloud_devices (account_id, client_device_id, device_name, platform,
+                 app_version, sealed_name)
+             VALUES ($1, 'short', 'PC', 'windows', '0.7.1', repeat('a', $2)),
+                    ($1, 'long', 'PC', 'windows', '0.7.1', repeat('a', 512))",
+        )
+        .bind(account)
+        .bind(longest)
+        .execute(&db)
+        .await
+        .unwrap();
+        // Text past the cap by a little, and a note whose JSONB text is the
+        // cap: `{"note": ""}` takes 12 bytes.
+        let over = "x".repeat(MAX_BACKUP_METADATA_BYTES);
+        let at_cap = json!({ "note": "x".repeat(MAX_BACKUP_METADATA_BYTES - 12) });
+        // Numbers a list writes longer than their JSONB text, here at the cap
+        // with a note: `{"n": [], "note": ""}` takes 21 bytes.
+        let wide = vec!["12345678901234567.5"; 300].join(", ");
+        let note = "x".repeat(MAX_BACKUP_METADATA_BYTES - wide.len() - 21);
+        let numbers = format!(r#"{{"n": [{wide}], "note": "{note}"}}"#);
+        let long_label = "\u{e9}".repeat(MAX_DEVICE_FIELD_CHARS + 1);
+        let named = old_backup(
+            &db,
+            account,
+            &long_label,
+            &json!({ "source_device_id": "desk", "summary": over }),
+        )
+        .await;
+        let unnamed = old_backup(&db, account, "Evening", &json!({ "summary": over })).await;
+        let long_name = old_backup(
+            &db,
+            account,
+            "Evening",
+            &json!({ "source_device_id": "d".repeat(MAX_DEVICE_FIELD_CHARS + 1), "summary": over }),
+        )
+        .await;
+        let kept = old_backup(&db, account, "Evening", &at_cap).await;
+        // As text, as a number of JSON in Rust would lose its fraction.
+        let wider = old_backup(&db, account, "Evening", &json!({})).await;
+        let text: i32 = sqlx::query_scalar(
+            "UPDATE cloud_backups SET metadata_json = $1::TEXT::JSONB WHERE id = $2
+             RETURNING octet_length(metadata_json::TEXT)",
+        )
+        .bind(&numbers)
+        .bind(wider)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(usize::try_from(text).unwrap(), MAX_BACKUP_METADATA_BYTES);
+
+        migrator.run(&db).await.unwrap();
+
+        let row = |id: Uuid| {
+            sqlx::query_as::<_, (Option<String>, Value)>(
+                "SELECT label, metadata_json FROM cloud_backups WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_one(&db)
+        };
+        let (label, metadata) = row(named).await.unwrap();
+        assert_eq!(label, Some("\u{e9}".repeat(MAX_DEVICE_FIELD_CHARS)));
+        assert_eq!(metadata, json!({ "source_device_id": "desk" }));
+        assert_eq!(row(unnamed).await.unwrap().1, json!({}));
+        assert_eq!(row(long_name).await.unwrap().1, json!({}));
+        assert_eq!(row(kept).await.unwrap(), (Some("Evening".into()), at_cap));
+        assert_eq!(row(wider).await.unwrap().1, json!({}));
+        // Every list writes each row within the cap.
+        let listed: Vec<Value> = sqlx::query_scalar("SELECT metadata_json FROM cloud_backups")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        for metadata in listed {
+            assert!(serde_json::to_vec(&metadata).unwrap().len() <= MAX_BACKUP_METADATA_BYTES);
+        }
+        let names: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT client_device_id, sealed_name FROM cloud_devices ORDER BY client_device_id",
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(
+            names,
+            [
+                ("long".to_owned(), None),
+                ("short".to_owned(), Some("a".repeat(MAX_SEALED_NAME_CHARS)))
+            ]
+        );
     }
 }

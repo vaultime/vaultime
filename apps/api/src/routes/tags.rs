@@ -14,10 +14,11 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use serde::Deserialize;
+use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use super::backups::SOURCE_PC_FIELD;
+use super::backups::{SOURCE_PC_FIELD, metadata_fits};
 use super::devices::lock_account;
 use crate::AppState;
 use crate::auth::DeviceSession;
@@ -179,22 +180,42 @@ async fn move_ledger(
     Ok(())
 }
 
+/// Names the tag in the backups of the id. A tag may be longer than the id,
+/// so metadata the move takes past its cap keeps only the PC, as migration
+/// 0030 holds the rows of 0.7.
 async fn move_backups(
     tx: &mut Transaction<'_, Postgres>,
     account_id: Uuid,
     each: &Move,
 ) -> AppResult<()> {
-    sqlx::query(
+    let moved = sqlx::query_as::<_, (Uuid, Value)>(
         "UPDATE cloud_backups
          SET metadata_json = jsonb_set(metadata_json, ARRAY[$4], to_jsonb($3::TEXT))
-         WHERE account_id = $1 AND metadata_json->>$4 = $2",
+         WHERE account_id = $1 AND metadata_json->>$4 = $2
+         RETURNING id, metadata_json",
     )
     .bind(account_id)
     .bind(&each.device_id)
     .bind(&each.tag)
     .bind(SOURCE_PC_FIELD)
-    .execute(&mut **tx)
+    .fetch_all(&mut **tx)
     .await?;
+    let past: Vec<Uuid> = moved
+        .into_iter()
+        .filter(|(_, metadata)| !metadata_fits(metadata))
+        .map(|(id, _)| id)
+        .collect();
+    if !past.is_empty() {
+        sqlx::query(
+            "UPDATE cloud_backups SET metadata_json = jsonb_build_object($2::TEXT, $3::TEXT)
+             WHERE id = ANY($1)",
+        )
+        .bind(&past)
+        .bind(SOURCE_PC_FIELD)
+        .bind(&each.tag)
+        .execute(&mut **tx)
+        .await?;
+    }
     Ok(())
 }
 
@@ -288,6 +309,7 @@ mod db_tests {
     use serde_json::{Value, json};
     use sqlx::PgPool;
 
+    use crate::constants::MAX_BACKUP_METADATA_BYTES;
     use crate::testing::{NewAccount, Server, error_of, tag as tag_of};
 
     fn tag(n: u8) -> String {
@@ -448,5 +470,50 @@ mod db_tests {
             .send(Method::POST, "/v2/auth/refresh", None, Some(body))
             .await;
         assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+
+    #[sqlx::test]
+    async fn moved_metadata_keeps_cap(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let desk = server.sign_up_device(&anna).await.access;
+        // Backups of 0.7 by an id in the clear, one with metadata at its cap,
+        // which the longer tag takes past it.
+        let named =
+            |summary: usize| json!({ "source_device_id": "d", "summary": "a".repeat(summary) });
+        let room = MAX_BACKUP_METADATA_BYTES - serde_json::to_vec(&named(0)).unwrap().len();
+        let mut ids = Vec::new();
+        for (n, metadata) in [named(room), named(1)].iter().enumerate() {
+            let id: uuid::Uuid = sqlx::query_scalar(
+                "INSERT INTO cloud_backups (account_id, storage_key, checksum, size_bytes,
+                     backup_created_at, status, metadata_json)
+                 SELECT a.id, a.id::text || '/' || $2::TEXT || '.vaultime.enc', repeat('a', 64),
+                     0, NOW(), 'complete', $1
+                 FROM cloud_accounts a
+                 RETURNING id",
+            )
+            .bind(metadata)
+            .bind(n.to_string())
+            .fetch_one(&server.db)
+            .await
+            .unwrap();
+            ids.push(id);
+        }
+
+        let body = moves(&[("d", tag(1))]);
+        let (status, answer) = server
+            .change(&anna, &desk, Method::POST, "/v2/tags", &body)
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+
+        let path = |id: &uuid::Uuid| format!("/v2/backups/{id}");
+        assert_eq!(
+            get(&server, &desk, &path(&ids[0])).await["metadata_json"],
+            json!({ "source_device_id": tag(1) })
+        );
+        assert_eq!(
+            get(&server, &desk, &path(&ids[1])).await["metadata_json"],
+            json!({ "source_device_id": tag(1), "summary": "a" })
+        );
     }
 }

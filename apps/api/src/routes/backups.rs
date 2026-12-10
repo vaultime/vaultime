@@ -44,6 +44,11 @@ use crate::requests::{Work, paced_body};
 /// The field of a backup's metadata that names the PC it is of.
 pub(super) const SOURCE_PC_FIELD: &str = "source_device_id";
 
+/// Whether a backup's `metadata` fits its cap as every list writes it.
+pub(super) fn metadata_fits(metadata: &Value) -> bool {
+    serde_json::to_vec(metadata).is_ok_and(|json| json.len() <= MAX_BACKUP_METADATA_BYTES)
+}
+
 /// Turns `b`, a CTE of `cloud_backups` rows, into `BackupRecordResponse` rows.
 const BACKUP_RECORD_SELECT: &str = "
     SELECT b.id, b.label, b.storage_key, b.checksum, b.size_bytes, b.backup_created_at,
