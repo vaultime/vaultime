@@ -197,9 +197,11 @@ struct Placed {
     end_ms: i64,
     running_here: bool,
     counts: bool,
-    /// Where the strip draws it: its span on the clock, without the stretches
-    /// a game that steps aside set aside and those a copy of a phone's play
-    /// yields to another copy.
+    /// Where the strip draws it: its span on the clock where its stored
+    /// stretches count time, so without what a game that steps aside set
+    /// aside and what a copy of a phone's play yields to another copy, and
+    /// for a session the tracker here runs its span without the time its
+    /// game set aside.
     parts: Vec<(i64, i64)>,
     /// Where its counted time fell.
     spans: Vec<Span>,
@@ -313,20 +315,20 @@ fn placed_between(
             continue;
         }
         let counts = session.counts_as_play;
-        let (parts, spans) = if counts {
+        // The tracker's running sessions are placed now. Every other one is
+        // drawn below from the stretches it keeps.
+        let (parts, spans) = if !counts {
+            (Vec::new(), Vec::new())
+        } else if running_here {
             let aside = if stepping.contains(&session.game_id) {
                 aside_stretches(conn, &session, now_ms)?
             } else {
                 Vec::new()
             };
-            let spans = if running_here {
-                running_spans(conn, live, &session, now_ms)?
-            } else {
-                Vec::new()
-            };
+            let spans = running_spans(conn, live, &session, now_ms)?;
             (without((start_ms, end_ms), &aside), spans)
         } else {
-            (Vec::new(), Vec::new())
+            (vec![(start_ms, end_ms)], Vec::new())
         };
         placed.push(Placed {
             game_id: links
@@ -343,19 +345,36 @@ fn placed_between(
         });
     }
     // Every session the tracker here does not run reads the stretches it
-    // keeps.
+    // keeps, and its strip shows only those, so it never works out again
+    // what a launcher sets aside or a copy of phone play yields.
     let closed: Vec<&str> = placed
         .iter()
         .filter(|placed| placed.counts && !placed.running_here)
         .map(|placed| placed.session.id.as_str())
         .collect();
     let mut stored = stored_spans(conn, &closed)?;
-    for each in &mut placed {
-        if let Some(spans) = stored.remove(&each.session.id) {
-            each.spans = spans;
+    for each in placed
+        .iter_mut()
+        .filter(|each| each.counts && !each.running_here)
+    {
+        each.spans = stored.remove(&each.session.id).unwrap_or_default();
+        // A record whose clock went back has no stretch to draw within.
+        if each.end_ms > each.start_ms {
+            each.parts = within(&each.parts, &kept_stretches(&each.spans));
         }
     }
     Ok((placed, sharing))
+}
+
+/// The stretches of the clock where `spans` count time, joined.
+fn kept_stretches(spans: &[Span]) -> Vec<(i64, i64)> {
+    join_stretches(
+        spans
+            .iter()
+            .filter(|span| span.runtime_ms > 0)
+            .map(|span| (span.start_ms, span.end_ms))
+            .collect(),
+    )
 }
 
 /// The copies of phone play among `placed` folded as `fold_copies` folds
@@ -415,15 +434,7 @@ fn fold_copies(
         .collect();
     let mut empty = Vec::new();
     for id in copies.keys() {
-        let each = &mut placed[index[id]];
-        let kept = join_stretches(
-            each.spans
-                .iter()
-                .filter(|span| span.runtime_ms > 0)
-                .map(|span| (span.start_ms, span.end_ms))
-                .collect(),
-        );
-        each.parts = within(&each.parts, &kept);
+        let each = &placed[index[id]];
         if counted_within(&each.spans, week) == 0 {
             empty.push(id.clone());
         } else if each.start_ms < week.0 && counted_within(&each.spans, (i64::MIN, week.0)) == 0 {
@@ -1496,6 +1507,54 @@ mod tests {
             .count();
         assert_eq!(parts, 1);
         assert_eq!(minutes(&week.shares[&launcher]), [180]);
+    }
+
+    #[test]
+    fn strip_draws_stored_stretches() {
+        use crate::db::repo::corrections;
+        use crate::integrity::ledger;
+        let db = database();
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        let one = game(&db, "One");
+        let added = corrections::add_manual_session(
+            &db,
+            &one,
+            "device",
+            "2026-10-05T18:00:00.000Z",
+            60 * MINUTE,
+            "",
+            None,
+        )
+        .unwrap()
+        .id;
+        // The laptop played the half hour from 18:30, which a merge brings,
+        // and the hour added here by hand steps aside for it.
+        recorded(
+            &db,
+            &one,
+            "laptop",
+            "2026-10-05T18:30:00Z",
+            &[Mark::Check(30, 30, 30)],
+        );
+        crate::playtime::slices::rebuild_all(&db).unwrap();
+        let week = week_of(
+            &db,
+            &FixedOffset::east_opt(0).unwrap(),
+            "2026-10-05",
+            "2026-10-07T10:00:00Z",
+        );
+        let ms = |text: &str| utc(text).timestamp_millis();
+        let parts: Vec<(i64, i64)> = week.days[0]
+            .parts
+            .iter()
+            .filter(|part| part.session_id == added)
+            .map(|part| (part.start_ms, part.end_ms))
+            .collect();
+        assert_eq!(
+            parts,
+            [(ms("2026-10-05T18:00:00Z"), ms("2026-10-05T18:30:00Z"))]
+        );
+        ledger::act_as(None);
     }
 
     #[test]
