@@ -3,4 +3,9 @@
 /**
  * A stretch of the clock, from and to a moment.
  */
-export type ShownStretch = { from: string, to: string, };
+export type ShownStretch = { from: string, to: string, 
+/**
+ * The clock offset it lies at, which `trim_session_at` takes to cut in
+ * it where the clock showed a moment in two stretches.
+ */
+offset_ms: number, };

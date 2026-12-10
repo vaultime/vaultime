@@ -583,7 +583,9 @@ mockIPC((cmd, payload) => {
       const session = allSessions.find((candidate) => candidate.id === args.sessionId);
       if (!session?.ended_at_wall) throw new Error("a running session cannot be corrected");
       const newEnd = new Date(String(args.endedAt)).getTime();
-      const removed = Math.min(Math.max(0, new Date(session.ended_at_wall).getTime() - newEnd), session.record_runtime_ms);
+      // What the preview showed, as the core keeps.
+      const kept = trimmed(session.id, String(args.endedAt), (args.offsetMs as number | null) ?? null);
+      const removed = session.record_runtime_ms - kept.runtime_ms;
       const idleCut = Math.min(removed, session.record_idle_ms);
       return correct(
         session,
@@ -929,7 +931,7 @@ mockIPC((cmd, payload) => {
       preferredCovers.set(String(args.gameId), String(args.assetId));
       return true;
     case "preview_trim":
-      return trimmed(String(args.sessionId), String(args.endedAt));
+      return trimmed(String(args.sessionId), String(args.endedAt), (args.offsetMs as number | null) ?? null);
     case "export_local_backup":
       return {
         ...laptopBackup(false),

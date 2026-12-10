@@ -92,6 +92,17 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
       await page.getByRole("button", { name: "Correct the time" }).first().click({ force: true });
     },
   },
+  {
+    // A Suspicious session of the sample data, whose clock showed its end twice.
+    name: "correct a session the clock showed twice",
+    path: "/library/game-3",
+    text: "Sessions",
+    sources: ["features/sessions/components/CorrectSessionDialog.tsx"],
+    open: async (page) => {
+      await page.getByRole("button", { name: "Correct the time" }).first().click({ force: true });
+      await page.getByText(/more than once/).waitFor();
+    },
+  },
   { name: "edit a game", path: GAME, text: "Sessions", sources: ["features/library/components/EditGameDialog.tsx"], open: click(/^Edit$/) },
   {
     name: "delete a game",

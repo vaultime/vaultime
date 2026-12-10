@@ -176,9 +176,11 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   a phone's usage history read it, its own included
   (`slices::recorded_elsewhere`), and is placed after the recorded sessions
   it may step aside for. Two games at once both count. A trim cuts at the
-  last time the clock showed its new end in the record as earlier corrections
-  left it (`slices::counters_at`, which `spans_of` cuts by too), so past a
-  step back it may end later than before, and the chain check accepts that.
+  time the clock showed its new end in the record as earlier corrections
+  left it (`slices::counters_at`, which `spans_of` cuts by too), the one at
+  the clock offset the player picked where it showed it twice
+  (`ended_at_offset_ms`), else the last, so past a step back it may end
+  later than before, and the chain check accepts that.
 - What a session counts has one form, the stored result of every session
   no tracker here runs plus the tracker's running sessions placed at a
   read, and each page reads it in one transaction with the rows it shows

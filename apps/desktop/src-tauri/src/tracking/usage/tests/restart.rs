@@ -612,7 +612,7 @@ fn skip_inside_play_splits() {
     );
     for (session, start) in [(&first, 0), (&last, 10), (&skipped, 3 * DAY + 5)] {
         assert_sound(&db, session);
-        let trimmed = corrections::preview_trim(&db, &session.id, &wall(start + 2)).unwrap();
+        let trimmed = corrections::preview_trim(&db, &session.id, &wall(start + 2), None).unwrap();
         assert_eq!(trimmed.runtime_ms, 2 * MINUTE);
     }
 }

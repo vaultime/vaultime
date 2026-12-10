@@ -748,8 +748,13 @@ export async function saveShareImage(path: string, pngBase64: string): Promise<v
 }
 
 /** Counts a closed session only up to `endedAt`, with a reason. */
-export async function trimSession(sessionId: string, endedAt: string, reason: string): Promise<Session> {
-  return invoke<Session>("trim_session", { sessionId, endedAt, reason });
+export async function trimSession(
+  sessionId: string,
+  endedAt: string,
+  reason: string,
+  offsetMs: number | null = null,
+): Promise<Session> {
+  return invoke<Session>("trim_session", { sessionId, endedAt, offsetMs, reason });
 }
 
 /** Programs the player said are no game, newest first. */
@@ -783,8 +788,8 @@ export async function setGameFavorite(gameId: string, favorite: boolean): Promis
 }
 
 /** What a closed session would keep when it counted only up to `endedAt`. */
-export async function previewTrim(sessionId: string, endedAt: string): Promise<TrimPreview> {
-  return invoke<TrimPreview>("preview_trim", { sessionId, endedAt });
+export async function previewTrim(sessionId: string, endedAt: string, offsetMs: number | null = null): Promise<TrimPreview> {
+  return invoke<TrimPreview>("preview_trim", { sessionId, endedAt, offsetMs });
 }
 
 /** Takes all time out of a closed session, with a reason. */

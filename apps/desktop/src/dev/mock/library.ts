@@ -446,18 +446,43 @@ export function addGame(input: CreateGameInput): Game {
   return game;
 }
 
-/** What a session keeps when it ends at `endedAt`, its times shared out evenly over its span. */
-export function trimmed(sessionId: string, endedAt: string) {
+/** How far the clock was set back in each Suspicious session, past what keeps a session Local. */
+export const SET_BACK_MS = 30 * MINUTE_MS + 3 * SECOND_MS;
+/** How long such a session ran on after its clock was set back, which had shown its end before. */
+const AFTER_SET_BACK_MS = 10 * MINUTE_MS;
+
+/**
+ * What a session keeps when it ends at `endedAt`, its times shared out
+ * evenly over its span, at the clock offset `offsetMs` where its clock
+ * showed that time twice, else the later one.
+ */
+export function trimmed(sessionId: string, endedAt: string, offsetMs: number | null = null) {
   const session = sessionsNow().find((each) => each.id === sessionId);
   if (!session) return { runtime_ms: 0, active_ms: 0, idle_ms: 0, shown: [] };
   const start = new Date(session.started_at_wall).getTime();
   const end = session.ended_at_wall ? new Date(session.ended_at_wall).getTime() : Date.now();
-  const share = end > start ? Math.min(1, Math.max(0, (new Date(endedAt).getTime() - start) / (end - start))) : 1;
+  // A Suspicious session's clock ran past its end and was set back, so it
+  // showed its last minutes twice.
+  const back = session.integrity_status === "suspicious" ? SET_BACK_MS : 0;
+  const stepAt = end - AFTER_SET_BACK_MS + back;
+  const shown =
+    back === 0
+      ? [{ from: iso(start), to: iso(end), offset_ms: 0 }]
+      : [
+          { from: iso(start), to: iso(stepAt), offset_ms: 0 },
+          { from: iso(stepAt - back), to: iso(end), offset_ms: -back },
+        ];
+  const cut = new Date(endedAt).getTime();
+  const showing = shown.findLast(({ from, to }) => cut >= Date.parse(from) && cut <= Date.parse(to));
+  const offset = offsetMs ?? showing?.offset_ms ?? 0;
+  // The time the session ran up to the cut, of all it ran.
+  const whole = end - start + back;
+  const share = whole > 0 ? Math.min(1, Math.max(0, (cut - start - offset) / whole)) : 1;
   return {
     runtime_ms: Math.round(session.record_runtime_ms * share),
     active_ms: Math.round(session.record_active_ms * share),
     idle_ms: Math.round(session.record_idle_ms * share),
-    shown: [{ from: session.started_at_wall, to: session.ended_at_wall ?? new Date(end).toISOString() }],
+    shown,
   };
 }
 

@@ -29,6 +29,16 @@ import { cn, describeError } from "@/lib/utils";
 
 type Mode = "trim" | "discard";
 
+/** A stretch of a session's clock, at the clock offset it lies at. */
+type Shown = { from: Date; to: Date; offset: number };
+
+/** The stretches of `shown` that hold a whole minute, the first of each, as the field picks whole minutes. */
+function offered(shown: Shown[]): Shown[] {
+  return shown
+    .map(({ from, to, offset }) => ({ from: new Date(Math.ceil(from.getTime() / MINUTE_MS) * MINUTE_MS), to, offset }))
+    .filter(({ from, to }) => from <= to);
+}
+
 /**
  * Corrects a finished session: counts it only up to a time, or takes all its
  * time out. A correction only ever takes time out, the core refuses anything
@@ -58,18 +68,26 @@ export function CorrectSessionDialog({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Where a new end may lie, from the core: the stretches the session's clock
-  // showed, which after a step of the clock reach past its start and end.
-  // Its own end is always one. The field picks whole minutes, so a stretch
-  // offers its first whole minute, and one without a whole minute none.
-  const [shown, setShown] = useState<{ from: Date; to: Date }[] | null>(null);
-  const stretches = (shown ?? [{ from: start, to: end }])
-    .map(({ from, to }) => ({
-      from: new Date(Math.ceil(from.getTime() / MINUTE_MS) * MINUTE_MS),
-      to,
-    }))
-    .filter(({ from, to }) => from <= to);
-  const earliest = stretches.at(0)?.from;
-  const latest = stretches.at(-1)?.to;
+  // showed, each at the clock offset it lies at, which after a step of the
+  // clock reach past its start and end. Its own end is always one.
+  const [shown, setShown] = useState<Shown[] | null>(null);
+  const showing = shown ?? [{ from: start, to: end, offset: 0 }];
+  const stretches = offered(showing);
+  // The hint words stretches that run on into each other as one, as across a
+  // pause whose clock was set, where no time shows twice.
+  const runs = offered(
+    showing.reduce<Shown[]>((joined, next) => {
+      const last = joined[joined.length - 1];
+      if (last && last.to.getTime() === next.from.getTime()) {
+        joined[joined.length - 1] = { ...last, to: next.to };
+      } else {
+        joined.push(next);
+      }
+      return joined;
+    }, []),
+  );
+  const earliest = stretches.reduce<Date | undefined>((first, { from }) => (first && first <= from ? first : from), undefined);
+  const latest = stretches.reduce<Date | undefined>((last, { to }) => (last && last >= to ? last : to), undefined);
 
   // The field drops seconds, so an untouched field keeps the exact end.
   const newEnd = endInput === toLocalInput(end) ? end : fromLocalInput(endInput);
@@ -77,34 +95,69 @@ export function CorrectSessionDialog({
     mode === "discard" ||
     (newEnd !== null && (newEnd === end || stretches.some(({ from, to }) => newEnd >= from && newEnd <= to)));
   const endIso = mode === "trim" && endValid && newEnd ? newEnd.toISOString() : null;
+  // A time the clock showed more than once, in the order it showed it: the
+  // clock less its offset runs on with the session.
+  const showings =
+    newEnd === null
+      ? []
+      : stretches
+          .filter(({ from, to }) => newEnd >= from && newEnd <= to)
+          .sort((a, b) => a.from.getTime() - a.offset - (b.from.getTime() - b.offset));
+  const [picked, setPicked] = useState<number | null>(null);
+  // The later time unless the player picks another, as the core cuts.
+  const offset =
+    showings.length > 1
+      ? (showings.find((showing) => showing.offset === picked) ?? showings[showings.length - 1]).offset
+      : null;
   // The core works out what a cut keeps, from the session's own record, so
   // the preview is exactly what saving does.
-  const [preview, setPreview] = useState<{ end: string; runtime_ms: number; active_ms: number } | null>(null);
-  const [previewError, setPreviewError] = useState<{ end: string; message: string } | null>(null);
+  const [preview, setPreview] = useState<{
+    end: string;
+    offset: number | null;
+    runtime_ms: number;
+    active_ms: number;
+  } | null>(null);
+  const [previewError, setPreviewError] = useState<{ end: string; offset: number | null; message: string } | null>(
+    null,
+  );
   useEffect(() => {
     if (!open || !endIso) return;
     let cancelled = false;
     api
-      .previewTrim(session.id, endIso)
+      .previewTrim(session.id, endIso, offset)
       .then((kept) => {
         if (cancelled) return;
-        setPreview({ end: endIso, ...kept });
-        setShown(kept.shown.map(({ from, to }) => ({ from: parseVaultimeDate(from), to: parseVaultimeDate(to) })));
+        setPreview({ end: endIso, offset, ...kept });
+        setShown(
+          kept.shown.map(({ from, to, offset_ms }) => ({
+            from: parseVaultimeDate(from),
+            to: parseVaultimeDate(to),
+            offset: offset_ms,
+          })),
+        );
       })
       .catch((previewFailure: unknown) => {
-        if (!cancelled) setPreviewError({ end: endIso, message: describeError(previewFailure) });
+        if (!cancelled) setPreviewError({ end: endIso, offset, message: describeError(previewFailure) });
       });
     return () => {
       cancelled = true;
     };
-  }, [open, endIso, session.id]);
+  }, [open, endIso, offset, session.id]);
   // A correction works on the session's record, with time it set aside
   // for other games and time it counts with another copy.
   const aside = session.set_aside_ms;
   const shared = session.copy_overlap_ms;
   const recorded = session.record_runtime_ms;
-  const kept = mode === "discard" ? { runtime_ms: 0, active_ms: 0 } : preview?.end === endIso ? preview : null;
-  const previewFailed = mode === "trim" && !kept && previewError?.end === endIso ? previewError.message : null;
+  const kept =
+    mode === "discard"
+      ? { runtime_ms: 0, active_ms: 0 }
+      : preview?.end === endIso && preview.offset === offset
+        ? preview
+        : null;
+  const previewFailed =
+    mode === "trim" && !kept && previewError?.end === endIso && previewError.offset === offset
+      ? previewError.message
+      : null;
   const counts = kept?.runtime_ms ?? recorded;
   const activeAfter = kept?.active_ms ?? session.record_active_ms;
   const day = (date: Date) => formatDate(date, { weekday: "long", day: "numeric", month: "long" });
@@ -115,7 +168,7 @@ export function CorrectSessionDialog({
   const hint =
     stretches.length === 0
       ? "Its clock was set back past its start, so only taking out all its time works."
-      : `Any time from ${stretches.map(({ from, to }) => `${moment(from)} to ${moment(to)}`).join(" or from ")}.`;
+      : `Any time from ${runs.map(({ from, to }) => `${moment(from)} to ${moment(to)}`).join(" or from ")}.`;
 
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -125,7 +178,7 @@ export function CorrectSessionDialog({
       if (mode === "discard") {
         await api.discardSession(session.id, reason);
       } else if (newEnd) {
-        await api.trimSession(session.id, newEnd.toISOString(), reason);
+        await api.trimSession(session.id, newEnd.toISOString(), reason, offset);
       }
       onCorrected();
       onOpenChange(false);
@@ -217,6 +270,35 @@ export function CorrectSessionDialog({
                 onChange={(event) => setEndInput(event.target.value)}
               />
             </Field>
+          )}
+
+          {mode === "trim" && showings.length > 1 && newEnd && (
+            <div role="radiogroup" aria-labelledby="correct-showing" className="grid gap-2">
+              <p id="correct-showing" className="text-sm text-soft">
+                Its clock showed {formatClockTime(newEnd)} more than once, as it was set back. Which time did you stop?
+              </p>
+              {showings.map((showing) => (
+                <label
+                  key={showing.offset}
+                  className={cn(
+                    "flex cursor-pointer items-start gap-3 rounded-lg border px-3.5 py-3 pointer-coarse:min-h-12",
+                    offset === showing.offset ? "border-accent/60 bg-raised" : "border-hairline",
+                  )}
+                >
+                  <input
+                    type="radio"
+                    name="showing"
+                    value={showing.offset}
+                    checked={offset === showing.offset}
+                    onChange={() => setPicked(showing.offset)}
+                    className="mt-1 accent-accent"
+                  />
+                  <span className="text-sm text-text">
+                    While it showed {moment(showing.from)} to {moment(showing.to)}
+                  </span>
+                </label>
+              ))}
+            </div>
           )}
 
           <Field id="correct-reason" label="Why">

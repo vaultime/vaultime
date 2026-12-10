@@ -18,7 +18,21 @@ vi.mock("@/lib/tauri", () => ({
 // Two hours from 19:00, 100 minutes of them active.
 const evening = session(at(2026, 11, 20, 19), 120, { id: "evening", record_active_ms: 100 * MINUTE_MS });
 // Where the core says a new end may lie: the session's own start and end.
-const bounds = { shown: [{ from: evening.started_at_wall, to: evening.ended_at_wall ?? "" }] };
+const bounds = { shown: [{ from: evening.started_at_wall, to: evening.ended_at_wall ?? "", offset_ms: 0 }] };
+// Set back half an hour at 20:00, so its clock showed 19:30 to 20:00 twice.
+const setBack = {
+  runtime_ms: 60 * MINUTE_MS,
+  active_ms: 50 * MINUTE_MS,
+  idle_ms: 10 * MINUTE_MS,
+  shown: [
+    { from: evening.started_at_wall, to: new Date(2026, 10, 20, 20).toISOString(), offset_ms: 0 },
+    {
+      from: new Date(2026, 10, 20, 19, 30).toISOString(),
+      to: new Date(2026, 10, 20, 20, 30).toISOString(),
+      offset_ms: -30 * MINUTE_MS,
+    },
+  ],
+};
 
 function open(played: Session = evening) {
   const onOpenChange = vi.fn();
@@ -80,11 +94,11 @@ describe("CorrectSessionDialog", () => {
     const cut = new Date(2026, 10, 20, 20).toISOString();
 
     expect(await screen.findByText("Counts 1h 00m instead of 2h 00m, 50m of it active.")).toBeTruthy();
-    expect(api.previewTrim).toHaveBeenCalledWith("evening", cut);
+    expect(api.previewTrim).toHaveBeenCalledWith("evening", cut, null);
     why("Fell asleep");
     fireEvent.click(correct());
     await waitFor(() => expect(onCorrected).toHaveBeenCalled());
-    expect(api.trimSession).toHaveBeenCalledWith("evening", cut, "Fell asleep");
+    expect(api.trimSession).toHaveBeenCalledWith("evening", cut, "Fell asleep", null);
   });
 
   it("shows the record of a copy that counts less", () => {
@@ -99,7 +113,7 @@ describe("CorrectSessionDialog", () => {
     fireEvent.change(screen.getByLabelText("Stopped playing at"), { target: { value: "2026-11-20T22:00" } });
     why("Fell asleep");
     expect(correct()).toHaveProperty("disabled", true);
-    expect(api.previewTrim).not.toHaveBeenCalledWith("evening", new Date(2026, 10, 20, 22).toISOString());
+    expect(api.previewTrim).not.toHaveBeenCalledWith("evening", new Date(2026, 10, 20, 22).toISOString(), null);
   });
 
   it("offers time past its end", async () => {
@@ -108,13 +122,13 @@ describe("CorrectSessionDialog", () => {
       runtime_ms: 120 * MINUTE_MS,
       active_ms: 100 * MINUTE_MS,
       idle_ms: 20 * MINUTE_MS,
-      shown: [{ from: evening.started_at_wall, to: new Date(2026, 10, 20, 21, 30).toISOString() }],
+      shown: [{ from: evening.started_at_wall, to: new Date(2026, 10, 20, 21, 30).toISOString(), offset_ms: 0 }],
     });
     open();
     expect(await screen.findByText(/Any time from 19:00 to 21:30/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Stopped playing at"), { target: { value: "2026-11-20T21:15" } });
     await waitFor(() =>
-      expect(api.previewTrim).toHaveBeenCalledWith("evening", new Date(2026, 10, 20, 21, 15).toISOString()),
+      expect(api.previewTrim).toHaveBeenCalledWith("evening", new Date(2026, 10, 20, 21, 15).toISOString(), null),
     );
   });
 
@@ -125,10 +139,11 @@ describe("CorrectSessionDialog", () => {
       active_ms: 100 * MINUTE_MS,
       idle_ms: 20 * MINUTE_MS,
       shown: [
-        { from: evening.started_at_wall, to: new Date(2026, 10, 20, 20).toISOString() },
+        { from: evening.started_at_wall, to: new Date(2026, 10, 20, 20).toISOString(), offset_ms: 0 },
         {
           from: new Date(2026, 10, 20, 20, 30, 30).toISOString(),
           to: new Date(2026, 10, 20, 20, 30, 50).toISOString(),
+          offset_ms: 30 * MINUTE_MS,
         },
       ],
     });
@@ -143,8 +158,12 @@ describe("CorrectSessionDialog", () => {
       active_ms: 100 * MINUTE_MS,
       idle_ms: 20 * MINUTE_MS,
       shown: [
-        { from: new Date(2026, 10, 20, 19, 0, 30).toISOString(), to: new Date(2026, 10, 20, 20).toISOString() },
-        { from: new Date(2026, 10, 20, 20, 30).toISOString(), to: evening.ended_at_wall ?? "" },
+        {
+          from: new Date(2026, 10, 20, 19, 0, 30).toISOString(),
+          to: new Date(2026, 10, 20, 20).toISOString(),
+          offset_ms: 0,
+        },
+        { from: new Date(2026, 10, 20, 20, 30).toISOString(), to: evening.ended_at_wall ?? "", offset_ms: 30 * MINUTE_MS },
       ],
     });
     open();
@@ -154,7 +173,58 @@ describe("CorrectSessionDialog", () => {
     fireEvent.change(screen.getByLabelText("Stopped playing at"), { target: { value: "2026-11-20T20:15" } });
     why("Fell asleep");
     expect(correct()).toHaveProperty("disabled", true);
-    expect(api.previewTrim).not.toHaveBeenCalledWith("evening", between);
+    expect(api.previewTrim).not.toHaveBeenCalledWith("evening", between, null);
+  });
+
+  it("words a pause as one stretch", async () => {
+    // Asleep at 20:00:20, in which the clock was set 40 seconds ahead.
+    const woke = new Date(2026, 10, 20, 20, 30, 20).toISOString();
+    vi.mocked(api.previewTrim).mockResolvedValue({
+      runtime_ms: 120 * MINUTE_MS,
+      active_ms: 100 * MINUTE_MS,
+      idle_ms: 20 * MINUTE_MS,
+      shown: [
+        { from: evening.started_at_wall, to: woke, offset_ms: 0 },
+        { from: woke, to: evening.ended_at_wall ?? "", offset_ms: 40_000 },
+      ],
+    });
+    open();
+    expect(await screen.findByText("Any time from 19:00 to 21:00.")).toBeTruthy();
+  });
+
+  it("asks which showing to cut", async () => {
+    vi.mocked(api.previewTrim).mockResolvedValue(setBack);
+    const { onCorrected } = open();
+    await screen.findByText(/Any time from 19:00 to 20:00/);
+    fireEvent.change(screen.getByLabelText("Stopped playing at"), { target: { value: "2026-11-20T19:45" } });
+    const cut = new Date(2026, 10, 20, 19, 45).toISOString();
+    // The later time unless the player picks the first.
+    expect(await screen.findByText(/showed 19:45 more than once/)).toBeTruthy();
+    await waitFor(() => expect(api.previewTrim).toHaveBeenCalledWith("evening", cut, -30 * MINUTE_MS));
+    fireEvent.click(screen.getByLabelText("While it showed 19:00 to 20:00"));
+    await waitFor(() => expect(api.previewTrim).toHaveBeenCalledWith("evening", cut, 0));
+    why("Fell asleep");
+    fireEvent.click(correct());
+    await waitFor(() => expect(onCorrected).toHaveBeenCalled());
+    expect(api.trimSession).toHaveBeenCalledWith("evening", cut, "Fell asleep", 0);
+  });
+
+  it("keeps errors to their showing", async () => {
+    // The first time fails, and the later one is still being worked out.
+    vi.mocked(api.previewTrim).mockImplementation((_, __, offsetMs) =>
+      offsetMs === 0
+        ? Promise.reject({ kind: "database", message: "Database is locked" })
+        : offsetMs === null
+          ? Promise.resolve(setBack)
+          : new Promise(() => {}),
+    );
+    open();
+    await screen.findByText(/Any time from 19:00 to 20:00/);
+    fireEvent.change(screen.getByLabelText("Stopped playing at"), { target: { value: "2026-11-20T19:45" } });
+    fireEvent.click(await screen.findByLabelText("While it showed 19:00 to 20:00"));
+    expect(await screen.findByText(/What it would leave could not be worked out/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("While it showed 19:30 to 20:30"));
+    expect(screen.queryByText(/What it would leave could not be worked out/)).toBeNull();
   });
 
   it("says when what a cut keeps cannot be worked out", async () => {

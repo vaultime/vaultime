@@ -228,27 +228,31 @@ pub fn export_sessions(
     crate::export::export_sessions(&db, Path::new(&path), format, &app_context.app_version)
 }
 
-/// Counts a closed session only up to `ended_at`, with a reason. It waits
-/// for a restore or a merge, so it runs off the main thread.
+/// Counts a closed session only up to `ended_at`, with a reason, in the
+/// stretch of its clock at `offset_ms` where its clock showed that moment
+/// twice. It waits for a restore or a merge, so it runs off the main thread.
 #[tauri::command(async)]
 pub fn trim_session(
     db: State<'_, Arc<Database>>,
     session_id: String,
     ended_at: String,
+    offset_ms: Option<i64>,
     reason: String,
 ) -> Result<Session, VaultimeError> {
     crate::integrity::ledger::read_key_for_player(&db)?;
-    corrections::trim_session(&db, &session_id, &ended_at, &reason)
+    corrections::trim_session_at(&db, &session_id, &ended_at, offset_ms, &reason)
 }
 
-/// What a closed session would keep when it counted only up to `ended_at`.
+/// What a closed session would keep when it counted only up to `ended_at`,
+/// at `offset_ms` as `trim_session` reads it.
 #[tauri::command(async)]
 pub fn preview_trim(
     db: State<'_, Arc<Database>>,
     session_id: String,
     ended_at: String,
+    offset_ms: Option<i64>,
 ) -> Result<corrections::TrimPreview, VaultimeError> {
-    corrections::preview_trim(&db, &session_id, &ended_at)
+    corrections::preview_trim(&db, &session_id, &ended_at, offset_ms)
 }
 
 /// Takes all time out of a closed session, with a reason.

@@ -54,7 +54,7 @@ Up to six screenshots you take with Steam during a session show under its entry,
 A game left running overnight should not count as a night of play. Point at the session in the journal or on the game's page and pick **Correct the time**.
 
 Count it only until a time
-: For a game you left running. Pick when you stopped playing. Exactly the active and idle time after that point comes out, read from the session's own record. After the system clock was set back while it ran, any time its clock showed counts, also one past its end, and a time it showed twice cuts at the later one. A stretch the clock skipped when it was set ahead offers no time, and the hint under the field names the stretches that do.
+: For a game you left running. Pick when you stopped playing. Exactly the active and idle time after that point comes out, read from the session's own record. After the system clock was set back while it ran, any time its clock showed counts, also one past its end, and for a time it showed more than once the dialog asks which time you stopped, the latest unless you pick an earlier one. A stretch the clock skipped when it was set ahead offers no time, and the hint under the field names the stretches that do.
 
 Take out all its time
 : For a session that was no play at all.

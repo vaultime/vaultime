@@ -6,7 +6,7 @@
 
 import { DAY_MS, HOUR_MS, MINUTE_MS } from "@/lib/constants";
 import { iso, now, scenario } from "@/dev/mock/scenario";
-import { allSessions, counted, games, type Recorded } from "@/dev/mock/library";
+import { allSessions, counted, games, type Recorded, SET_BACK_MS } from "@/dev/mock/library";
 import type { EarlierPlaytime, MergePreview, Session, SessionEvent, SteamPlaytimePreview } from "@/lib/types";
 
 export const mergePreview: MergePreview = {
@@ -119,8 +119,8 @@ export const events: SessionEvent[] = allSessions.flatMap((session, index) => {
     signature: null,
   });
   if (session.integrity_status === "suspicious") {
-    // The clock set back half an hour while it ran, past what keeps a session Local.
-    const offset_ms = -(30 * MINUTE_MS + 3000);
+    // The clock set back half an hour while it ran, see `trimmed`.
+    const offset_ms = -SET_BACK_MS;
     return [
       event("clock_step", { step_ms: offset_ms, offset_ms }),
       event("integrity_flagged", { reason: "clock_set_back", offset_ms }),

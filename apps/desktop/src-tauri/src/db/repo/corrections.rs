@@ -28,6 +28,10 @@ struct Timing {
     runtime_ms: i64,
     active_ms: i64,
     idle_ms: i64,
+    /// The clock offset the new end lies at, which names one of the times a
+    /// moment the clock showed twice, see `slices::counters_at`. None for
+    /// the last time.
+    offset_ms: Option<i64>,
 }
 
 fn parse_time(value: &str) -> Result<DateTime<Utc>> {
@@ -95,18 +99,20 @@ fn gap_ms_between(
 }
 
 /// What a session keeps when it counts only up to `new_end`. Its checkpoints
-/// tell how much active and idle time it recorded between the last time
-/// its clock showed `new_end` and its current end, so a new end may be any
-/// moment the clock showed while it ran, also past a step of the clock, and
-/// exactly that comes out, so sleep, which never counted, stays out, and a
-/// session an earlier correction lowered loses only the cut part. A session
-/// without checkpoints inside, like one added by hand, loses idle time
-/// first, then active time, and sleep in the cut part is not taken out
+/// tell how much active and idle time it recorded between the time its
+/// clock showed `new_end`, at the clock offset `offset_ms` where it showed
+/// it twice or else the last time, and its current end, so a new end may be
+/// any moment the clock showed while it ran, also past a step of the clock,
+/// and exactly that comes out, so sleep, which never counted, stays out, and
+/// a session an earlier correction lowered loses only the cut part. A
+/// session without checkpoints inside, like one added by hand, loses idle
+/// time first, then active time, and sleep in the cut part is not taken out
 /// again.
 fn trim_timing(
     conn: &rusqlite::Connection,
     session: &Session,
     new_end: DateTime<Utc>,
+    offset_ms: Option<i64>,
 ) -> Result<Timing> {
     let Some(old_end) = session.ended_at_wall.as_deref() else {
         return Err(VaultimeError::Invalid(
@@ -118,8 +124,8 @@ fn trim_timing(
     let events = integrity::load_session_events(conn, &session.id)?;
     if events.iter().any(|event| event.event_type == "heartbeat") {
         let (Some([_, active_then, idle_then]), Some([_, active_now, idle_now])) = (
-            slices::counters_at(&events, new_end.timestamp_millis()),
-            slices::counters_at(&events, old_end.timestamp_millis()),
+            slices::counters_at(&events, new_end.timestamp_millis(), offset_ms),
+            slices::counters_at(&events, old_end.timestamp_millis(), None),
         ) else {
             return Err(VaultimeError::Invalid(
                 "the new end has to be a time the session's clock showed while it ran".into(),
@@ -132,6 +138,7 @@ fn trim_timing(
             runtime_ms: active_ms + idle_ms,
             active_ms,
             idle_ms,
+            offset_ms,
         });
     }
     if new_end < start || new_end > old_end {
@@ -149,14 +156,30 @@ fn trim_timing(
         runtime_ms: session.runtime_ms - removed,
         active_ms: session.active_ms - active_cut,
         idle_ms: session.idle_ms - idle_cut,
+        offset_ms: None,
     })
 }
 
-/// Counts a session only up to `ended_at`, for a game left running after play.
+/// Counts a session only up to `ended_at`, for a game left running after play,
+/// at the last time its clock showed it.
 pub fn trim_session(
     db: &Database,
     session_id: &str,
     ended_at: &str,
+    reason: &str,
+) -> Result<Session> {
+    trim_session_at(db, session_id, ended_at, None, reason)
+}
+
+/// `trim_session` at the time the clock showed `ended_at` at the clock
+/// offset `offset_ms`, one of the stretches `preview_trim` names, which
+/// tells the times a moment the clock showed twice apart. None for the
+/// last time.
+pub fn trim_session_at(
+    db: &Database,
+    session_id: &str,
+    ended_at: &str,
+    offset_ms: Option<i64>,
     reason: &str,
 ) -> Result<Session> {
     let reason = check_text(reason, true)?;
@@ -165,19 +188,25 @@ pub fn trim_session(
     let _ledger = crate::backup::ledger_moves(db);
     db.with_transaction(|conn| {
         let session = load(conn, session_id)?;
-        let timing = trim_timing(conn, &session, new_end)?;
+        let timing = trim_timing(conn, &session, new_end, offset_ms)?;
         apply_correction(conn, &session, &timing, reason)
     })
 }
 
 /// The runtime, active and idle time a session would keep when it counted
-/// only up to `ended_at`, without changing anything, and where a new end may
-/// lie.
-pub fn preview_trim(db: &Database, session_id: &str, ended_at: &str) -> Result<TrimPreview> {
+/// only up to `ended_at`, at the clock offset `offset_ms` as
+/// `trim_session_at` reads it, without changing anything, and where a new
+/// end may lie.
+pub fn preview_trim(
+    db: &Database,
+    session_id: &str,
+    ended_at: &str,
+    offset_ms: Option<i64>,
+) -> Result<TrimPreview> {
     let new_end = parse_time(ended_at)?;
     db.with_conn(|conn| {
         let session = load(conn, session_id)?;
-        let timing = trim_timing(conn, &session, new_end)?;
+        let timing = trim_timing(conn, &session, new_end, offset_ms)?;
         let events = integrity::load_session_events(conn, &session.id)?;
         Ok(TrimPreview {
             runtime_ms: timing.runtime_ms,
@@ -189,8 +218,8 @@ pub fn preview_trim(db: &Database, session_id: &str, ended_at: &str) -> Result<T
 }
 
 /// The stretches a new end of `session` may lie in, as `trim_timing` reads
-/// them: those its clock showed while it ran, else from its start to its
-/// end, none when that runs backwards.
+/// them: those its clock showed while it ran, each with the clock offset it
+/// lies at, else from its start to its end, none when that runs backwards.
 fn shown_stretches(session: &Session, events: &[SessionEvent]) -> Vec<ShownStretch> {
     let stretches = slices::record_stretches(events).unwrap_or_else(|| {
         let start = parse_time(&session.started_at_wall).ok();
@@ -202,7 +231,7 @@ fn shown_stretches(session: &Session, events: &[SessionEvent]) -> Vec<ShownStret
         start
             .zip(end)
             .filter(|(start, end)| start <= end)
-            .map(|(start, end)| (start.timestamp_millis(), end.timestamp_millis()))
+            .map(|(start, end)| (start.timestamp_millis(), end.timestamp_millis(), 0))
             .into_iter()
             .collect()
     });
@@ -210,10 +239,11 @@ fn shown_stretches(session: &Session, events: &[SessionEvent]) -> Vec<ShownStret
         |ms: i64| chrono::DateTime::from_timestamp_millis(ms).map(integrity::format_timestamp);
     stretches
         .into_iter()
-        .filter_map(|(from, to)| {
+        .filter_map(|(from, to, offset_ms)| {
             Some(ShownStretch {
                 from: format(from)?,
                 to: format(to)?,
+                offset_ms,
             })
         })
         .collect()
@@ -238,6 +268,9 @@ pub struct TrimPreview {
 pub struct ShownStretch {
     pub from: String,
     pub to: String,
+    /// The clock offset it lies at, which `trim_session_at` takes to cut in
+    /// it where the clock showed a moment in two stretches.
+    pub offset_ms: i64,
 }
 
 /// Takes all time out of a session that was no play at all. The session
@@ -257,6 +290,7 @@ pub fn discard_session(db: &Database, session_id: &str, reason: &str) -> Result<
             runtime_ms: 0,
             active_ms: 0,
             idle_ms: 0,
+            offset_ms: None,
         };
         apply_correction(conn, &session, &timing, reason)
     })
@@ -281,7 +315,7 @@ fn apply_correction(
     let events = integrity::load_session_events(conn, &session.id)?;
     let ends_later = match session.ended_at_wall.as_deref() {
         Some(_) if events.iter().any(|event| event.event_type == "heartbeat") => {
-            slices::counters_at(&events, new_end.timestamp_millis()).is_none()
+            slices::counters_at(&events, new_end.timestamp_millis(), timing.offset_ms).is_none()
         }
         Some(old_end) => new_end > parse_time(old_end)?,
         None => true,
@@ -323,29 +357,33 @@ fn apply_correction(
             session.id
         ],
     )?;
+    let mut payload = json!({
+        "reason": reason,
+        "ended_at_wall": timing.ended_at_wall,
+        "runtime_ms": timing.runtime_ms,
+        "active_ms": timing.active_ms,
+        "idle_ms": timing.idle_ms,
+        "integrity_status": status,
+        "closed_cleanly": session.closed_cleanly,
+        "previous": {
+            "ended_at_wall": session.ended_at_wall,
+            "runtime_ms": session.runtime_ms,
+            "active_ms": session.active_ms,
+            "idle_ms": session.idle_ms,
+            "integrity_status": session.integrity_status,
+        },
+    });
+    // Which time the clock showed the new end, where the player named one.
+    if let Some(offset_ms) = timing.offset_ms {
+        payload["ended_at_offset_ms"] = offset_ms.into();
+    }
     integrity::append_session_event(
         conn,
         &session.id,
         "corrected",
         &integrity::now_timestamp(),
         Some(timing.runtime_ms),
-        &json!({
-            "reason": reason,
-            "ended_at_wall": timing.ended_at_wall,
-            "runtime_ms": timing.runtime_ms,
-            "active_ms": timing.active_ms,
-            "idle_ms": timing.idle_ms,
-            "integrity_status": status,
-            "closed_cleanly": session.closed_cleanly,
-            "previous": {
-                "ended_at_wall": session.ended_at_wall,
-                "runtime_ms": session.runtime_ms,
-                "active_ms": session.active_ms,
-                "idle_ms": session.idle_ms,
-                "integrity_status": session.integrity_status,
-            },
-        })
-        .to_string(),
+        &payload.to_string(),
     )?;
     slices::rebuild_session(conn, &session.id)?;
     slices::rebuild_aside_around_spans_in(conn, &before)?;
@@ -803,7 +841,7 @@ mod tests {
 
         // Cut at 20 minutes: ten active minutes go, and the whole idle hour.
         let new_end = integrity::format_timestamp(start + chrono::Duration::minutes(20));
-        let preview = preview_trim(&db, &session.id, &new_end).unwrap();
+        let preview = preview_trim(&db, &session.id, &new_end, None).unwrap();
         assert_eq!(
             (preview.runtime_ms, preview.active_ms, preview.idle_ms),
             (20 * MINUTE, 20 * MINUTE, 0)
@@ -875,6 +913,7 @@ mod tests {
                 runtime_ms: 60 * MINUTE,
                 active_ms: 30 * MINUTE,
                 idle_ms: 30 * MINUTE,
+                offset_ms: None,
             };
             apply_correction(conn, &ended, &older, "Older cut")
         })
@@ -914,6 +953,7 @@ mod tests {
                 runtime_ms: fresh.runtime_ms + MINUTE,
                 active_ms: fresh.active_ms,
                 idle_ms: fresh.idle_ms,
+                offset_ms: None,
             },
             Timing {
                 ended_at_wall: integrity::format_timestamp(
@@ -922,6 +962,7 @@ mod tests {
                 runtime_ms: fresh.runtime_ms - MINUTE,
                 active_ms: fresh.active_ms - MINUTE,
                 idle_ms: fresh.idle_ms,
+                offset_ms: None,
             },
         ] {
             let refused =
@@ -1019,6 +1060,53 @@ mod tests {
                 STATUS_SUSPICIOUS
             );
         }
+    }
+
+    #[test]
+    fn correction_at_unshown_offset_fails() {
+        let (db, game) = setup();
+        let session = played(&db, &game, 60, 60);
+        let end = parse_time(session.ended_at_wall.as_deref().unwrap()).unwrap();
+        let cut = integrity::format_timestamp(end - chrono::Duration::minutes(30));
+        // A time its clock showed, at an offset it never had.
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE sessions SET ended_at_wall = ?1, runtime_ms = ?2, elapsed_monotonic_ms = ?2,
+                     active_ms = ?2, integrity_status = 'edited'
+                 WHERE id = ?3",
+                params![cut, 30 * MINUTE, session.id],
+            )?;
+            integrity::append_session_event(
+                conn,
+                &session.id,
+                "corrected",
+                &integrity::now_timestamp(),
+                Some(30 * MINUTE),
+                &json!({
+                    "reason": "Less",
+                    "ended_at_wall": cut,
+                    "ended_at_offset_ms": 5 * MINUTE,
+                    "runtime_ms": 30 * MINUTE,
+                    "active_ms": 30 * MINUTE,
+                    "idle_ms": 0,
+                    "integrity_status": "edited",
+                    "closed_cleanly": true,
+                    "previous": {
+                        "ended_at_wall": session.ended_at_wall,
+                        "runtime_ms": 60 * MINUTE,
+                        "active_ms": 60 * MINUTE,
+                        "idle_ms": 0,
+                        "integrity_status": "local",
+                    },
+                })
+                .to_string(),
+            )
+        })
+        .unwrap();
+        assert_eq!(
+            validated(&db, &session.id).integrity_status,
+            STATUS_SUSPICIOUS
+        );
     }
 
     #[test]
@@ -1250,7 +1338,7 @@ mod tests {
 
         let start = parse_time(&session.started_at_wall).unwrap();
         let cut = integrity::format_timestamp(start + chrono::Duration::minutes(30));
-        let preview = preview_trim(&db, &session.id, &cut).unwrap();
+        let preview = preview_trim(&db, &session.id, &cut, None).unwrap();
         assert!((preview.runtime_ms - 30 * MINUTE).abs() < 1_000);
     }
 
@@ -1406,20 +1494,68 @@ mod tests {
                 &[Check(10, 10, 10), Step(10, -30), Check(12, 12, 12)],
             );
             let at = format!("2026-10-02T{end}:00.000Z");
-            let preview = preview_trim(&db, &session, &at).unwrap();
+            let preview = preview_trim(&db, &session, &at, None).unwrap();
             assert_eq!(preview.runtime_ms, kept * MINUTE, "{end}");
-            let shown = |from: &str, to: &str| ShownStretch {
+            let shown = |from: &str, to: &str, offset_ms: i64| ShownStretch {
                 from: format!("2026-10-02T{from}:00.000Z"),
                 to: format!("2026-10-02T{to}:00.000Z"),
+                offset_ms,
             };
             assert_eq!(
                 preview.shown,
-                [shown("18:15", "18:17"), shown("18:35", "18:45")]
+                [
+                    shown("18:15", "18:17", -30 * MINUTE),
+                    shown("18:35", "18:45", 0)
+                ]
             );
             let trimmed = trim_session(&db, &session, &at, "Left it on").unwrap();
             assert_eq!(trimmed.runtime_ms, kept * MINUTE, "{end}");
             assert_eq!(quarters(&db, &session), placed, "{end}");
         }
+    }
+
+    #[test]
+    fn trims_at_earlier_showing() {
+        use crate::playtime::testing::Mark::{Check, Step};
+        use crate::playtime::testing::{database, game, recorded};
+
+        let db = database();
+        let one = game(&db, "One");
+        // From 18:00, set back two minutes at 18:20, ended at 18:28, so the
+        // clock showed 18:19 twice.
+        let session = recorded(
+            &db,
+            &one,
+            "device",
+            "2026-10-02T18:00:00Z",
+            &[
+                Check(10, 10, 10),
+                Check(20, 20, 20),
+                Step(20, -2),
+                Check(30, 30, 30),
+            ],
+        );
+        let at = "2026-10-02T18:19:00.000Z";
+        let later = preview_trim(&db, &session, at, None).unwrap();
+        assert_eq!(later.runtime_ms, 21 * MINUTE);
+        let earlier = preview_trim(&db, &session, at, Some(0)).unwrap();
+        assert_eq!(earlier.runtime_ms, 19 * MINUTE);
+        // An offset its clock never showed the time at cuts nowhere.
+        assert!(preview_trim(&db, &session, at, Some(MINUTE)).is_err());
+        let trimmed = trim_session_at(&db, &session, at, Some(0), "Left it on").unwrap();
+        assert_eq!(trimmed.runtime_ms, 19 * MINUTE);
+        assert_eq!(
+            quarters(&db, &session),
+            [("18:00".to_owned(), 15), ("18:15".to_owned(), 4)]
+        );
+        let problem = db
+            .with_conn(|conn| {
+                let stored = crate::db::repo::sessions::stored_session(conn, &session)
+                    .map_err(crate::db::repo::map_db)?;
+                integrity::validate_session_history(conn, &stored)
+            })
+            .unwrap();
+        assert_eq!(problem, None);
     }
 
     #[test]
@@ -1438,7 +1574,7 @@ mod tests {
         );
         // Between 18:17 and 18:35 the clock never stood while it ran.
         let between = "2026-10-02T18:30:00.000Z";
-        assert!(preview_trim(&db, &session, between).is_err());
+        assert!(preview_trim(&db, &session, between, None).is_err());
         assert!(trim_session(&db, &session, between, "Left it on").is_err());
     }
 
@@ -1458,17 +1594,21 @@ mod tests {
             &[Check(10, 10, 10), Step(10, 30), Check(20, 20, 20)],
         );
         let skipped = "2026-10-02T18:20:00.000Z";
-        assert!(preview_trim(&db, &session, skipped).is_err());
+        assert!(preview_trim(&db, &session, skipped, None).is_err());
         assert!(trim_session(&db, &session, skipped, "Left it on").is_err());
-        let preview = preview_trim(&db, &session, "2026-10-02T18:45:00.000Z").unwrap();
+        let preview = preview_trim(&db, &session, "2026-10-02T18:45:00.000Z", None).unwrap();
         assert_eq!(preview.runtime_ms, 15 * MINUTE);
-        let shown = |from: &str, to: &str| ShownStretch {
+        let shown = |from: &str, to: &str, offset_ms: i64| ShownStretch {
             from: format!("2026-10-02T{from}:00.000Z"),
             to: format!("2026-10-02T{to}:00.000Z"),
+            offset_ms,
         };
         assert_eq!(
             preview.shown,
-            [shown("18:00", "18:10"), shown("18:40", "18:50")]
+            [
+                shown("18:00", "18:10", 0),
+                shown("18:40", "18:50", 30 * MINUTE)
+            ]
         );
     }
 
@@ -1544,10 +1684,11 @@ mod tests {
             "2026-10-02T18:00:00Z",
             &[Step(2, -30), Step(3, 30), Check(10, 10, 10)],
         );
-        let preview = preview_trim(&db, &session, "2026-10-02T18:05:00.000Z").unwrap();
+        let preview = preview_trim(&db, &session, "2026-10-02T18:05:00.000Z", None).unwrap();
         let own = ShownStretch {
             from: "2026-10-02T18:00:00.000Z".into(),
             to: "2026-10-02T18:10:00.000Z".into(),
+            offset_ms: 0,
         };
         assert_eq!(preview.shown, [own]);
     }

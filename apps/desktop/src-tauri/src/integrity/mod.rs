@@ -420,7 +420,8 @@ fn end_given_by(event: &SessionEvent) -> Option<String> {
 /// below zero, raises none of them and never moves the end later, unless to
 /// a moment the session's clock showed while it ran, which past a step back
 /// of the clock lies after its end, see `slices::counters_at`. One whose
-/// ends do not read cannot show that, so it fails.
+/// ends do not read cannot show that, so it fails, and so does one that
+/// names a clock offset its clock never showed its new end at.
 fn check_corrections(events: &[SessionEvent]) -> Option<&'static str> {
     if !events.iter().any(|event| event.event_type == "corrected") {
         return None;
@@ -467,10 +468,14 @@ fn check_corrections(events: &[SessionEvent]) -> Option<&'static str> {
                 {
                     return Some("correction_previous_mismatch");
                 }
+                let offset = payload_i64(&payload, "ended_at_offset_ms");
                 let showed = |events: &[SessionEvent]| {
-                    crate::playtime::slices::counters_at(events, new_end.timestamp_millis())
+                    crate::playtime::slices::counters_at(events, new_end.timestamp_millis(), offset)
                         .is_some()
                 };
+                if offset.is_some() && !showed(&events[..index]) {
+                    return Some("correction_unreadable");
+                }
                 if (new_end > old_end && !showed(&events[..index]))
                     || after
                         .iter()
