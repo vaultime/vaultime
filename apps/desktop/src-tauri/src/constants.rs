@@ -542,6 +542,10 @@ pub const PAIRING_CHANGED_EVENT: &str = "pairing-changed";
 /// Event the core sends once it read the cloud sign-in as the window came
 /// in front. Same as `CLOUD_SIGN_IN_READ_EVENT` in `lib/constants.ts`.
 pub const CLOUD_SIGN_IN_READ_EVENT: &str = "cloud-sign-in-read";
+/// Event the core sends once a PC's play settled after a session ended, or
+/// once its upload may go, so the pages run their cloud check. Same as
+/// `AFTER_PLAY_EVENT` in `lib/constants.ts`.
+pub const AFTER_PLAY_EVENT: &str = "after-play";
 /// Event the core sends when the key of this device's ledger changed where
 /// it stands, as once it read after waiting for the credential store. Same
 /// as `LEDGER_KEY_CHANGED_EVENT` in `lib/constants.ts`.
@@ -690,6 +694,10 @@ pub const CLOSE_TO_TRAY_SETTING: &str = "close_to_tray";
 pub const CLOUD_AUTO_BACKUP_SETTING: &str = "cloud_auto_backup_enabled";
 /// Age of this PC's newest cloud backup at which the automatic one is due.
 pub const CLOUD_AUTO_BACKUP_INTERVAL_SECS: i64 = 24 * 60 * 60;
+/// The same once play ended on a PC, see `backup::after_play`, so play
+/// reaches the other devices soon while the 30 backups a server keeps of an
+/// account still reach back a few days.
+pub const CLOUD_AFTER_PLAY_INTERVAL_SECS: i64 = 60 * 60;
 /// The same on a phone, which syncs through its backups: past the server's
 /// 15 minute floor between two backups of a device, with room for a clock
 /// that runs ahead. Same as `PHONE_CLOUD_BACKUP_INTERVAL_MS` in the pages.

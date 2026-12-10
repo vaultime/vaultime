@@ -12,10 +12,12 @@ use super::backups::record_snapshot;
 use super::on_blocking_pool;
 use crate::AppContext;
 use crate::assets::AssetManager;
+use crate::backup::after_play::{AfterPlay, CloudCheck};
 use crate::backup::cloud_merge::{AutoMerge, CloudPc};
 use crate::backup::merge::{GameChoice, MergePreview, MergeSummary};
 use crate::backup::remote::{
-    Cloud, CloudStorage, RemoteBackupRecord, RemoteBackupRestoreResult, RemoteBackupUploadResult,
+    Checked, Cloud, CloudStorage, Floor, RemoteBackupRecord, RemoteBackupRestoreResult,
+    RemoteBackupUploadResult,
 };
 use crate::backup::server::ServerInfo;
 use crate::backup::{self};
@@ -156,8 +158,9 @@ pub async fn cloud_merge_due(app: AppHandle) -> Result<Vec<AutoMerge>, VaultimeE
 }
 
 /// Uploads this device's automatic cloud backup when it is on, something
-/// changed since the last upload and the newest one is a day old on a PC, or
-/// past the server's floor between two backups on a phone. It runs in the
+/// changed since the last upload and the newest one is a day old on a PC, an
+/// hour once play ended there, see `backup::after_play`, or past the
+/// server's floor between two backups on a phone. It runs in the
 /// background, so it reads the credential store without asking.
 #[tauri::command]
 pub async fn cloud_back_up_if_due(
@@ -166,19 +169,49 @@ pub async fn cloud_back_up_if_due(
     on_blocking_pool(move || {
         secure_storage::quietly(|| {
             let db = app.state::<Arc<Database>>();
-            let result = backup::remote::back_up_if_due(
-                &db,
-                &app.state::<AssetManager>(),
-                &app.state::<AppContext>(),
-                &Online::open()?,
-            )?;
-            if let Some(result) = &result {
-                note_upload(&db, result);
+            // A phone hands nothing over after play.
+            let after_play = app.try_state::<Arc<AfterPlay>>();
+            let owed = after_play
+                .as_ref()
+                .map(|after_play| after_play.cloud_owed());
+            let floor = if owed.is_some_and(|owed| owed.due) {
+                Floor::AfterPlay
+            } else {
+                Floor::Usual
+            };
+            let checked = Online::open().and_then(|online| {
+                backup::remote::back_up_if_due(
+                    &db,
+                    &app.state::<AssetManager>(),
+                    &app.state::<AppContext>(),
+                    &online,
+                    floor,
+                )
+            });
+            if let (Some(after_play), Some(owed)) = (&after_play, owed) {
+                after_play.cloud_checked(owed, cloud_check(&checked));
             }
-            Ok(result)
+            match checked? {
+                Checked::Uploaded(result) => {
+                    note_upload(&db, &result);
+                    Ok(Some(*result))
+                }
+                Checked::Unneeded | Checked::Later(_) => Ok(None),
+            }
         })
     })
     .await
+}
+
+/// What a look at the automatic cloud backup came to for the play this PC
+/// owes the cloud: carried by an upload or by none being needed, held for a
+/// wait it names, or left to the pages' next check.
+fn cloud_check(checked: &Result<Checked, VaultimeError>) -> CloudCheck {
+    match checked {
+        Ok(Checked::Uploaded(_) | Checked::Unneeded) => CloudCheck::Carried,
+        Ok(Checked::Later(Some(wait))) => CloudCheck::Later(*wait),
+        Ok(Checked::Later(None)) | Err(_) => CloudCheck::Failed,
+    }
 }
 
 /// Takes this PC's place back on the server from another install that now
@@ -304,4 +337,54 @@ fn restore(
         "Cloud restore",
     );
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use serde_json::json;
+
+    use super::*;
+
+    /// An upload's result, as only its kind counts here.
+    fn uploaded() -> Checked {
+        let at = "2026-12-11T16:00:00Z";
+        Checked::Uploaded(Box::new(RemoteBackupUploadResult {
+            backup: serde_json::from_value(json!({
+                "id": "b1", "label": null, "storage_key": "k", "checksum": "c",
+                "size_bytes": 1, "backup_created_at": at, "uploaded_at": at,
+                "status": "complete", "client_device_id": null, "metadata_json": null,
+            }))
+            .unwrap(),
+            payload_summary: serde_json::from_value(json!({
+                "local_backup_id": "l1", "backup_version": 1, "created_at": at,
+                "app_version": "0.8.0", "source_device_id": "desktop",
+                "overall_checksum": "c", "games_count": 1, "sessions_count": 1,
+                "assets_count": 0, "asset_file_count": 0, "archive_format": "zip",
+                "encryption": "account", "archive_checksum": "a",
+                "archive_size_bytes": 1,
+            }))
+            .unwrap(),
+            artwork_uploaded: 0,
+        }))
+    }
+
+    #[test]
+    fn checked_maps_to_cloud_check() {
+        let wait = Duration::from_mins(20);
+        let cases = [
+            (Ok(uploaded()), CloudCheck::Carried),
+            (Ok(Checked::Unneeded), CloudCheck::Carried),
+            (Ok(Checked::Later(Some(wait))), CloudCheck::Later(wait)),
+            (Ok(Checked::Later(None)), CloudCheck::Failed),
+            (
+                Err(VaultimeError::Backup("unreachable".into())),
+                CloudCheck::Failed,
+            ),
+        ];
+        for (checked, check) in cases {
+            assert_eq!(cloud_check(&checked), check, "{checked:?}");
+        }
+    }
 }

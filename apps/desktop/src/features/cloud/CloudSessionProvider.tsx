@@ -3,7 +3,7 @@
 
 import { useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { usageReadsSettled } from "@/features/phone/usage-read";
-import { CLOUD_AUTO_BACKUP_CHECK_MS, CLOUD_SIGN_IN_READ_EVENT, PHONE_CLOUD_CHECK_MS } from "@/lib/constants";
+import { AFTER_PLAY_EVENT, CLOUD_AUTO_BACKUP_CHECK_MS, CLOUD_SIGN_IN_READ_EVENT, PHONE_CLOUD_CHECK_MS } from "@/lib/constants";
 import { CAN, listen, PHONE } from "@/lib/platform";
 import { logFailure } from "@/lib/utils";
 import { useOnShown, usePageVisible } from "@/lib/use-page-visible";
@@ -66,6 +66,19 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
   useOnShown(() => {
     if (!PHONE && !initializing && accountId) void store.checkCloud();
   });
+
+  // The core says when a PC's play settled after a game, or when its upload
+  // may go, and the check uploads it once the newest backup is an hour old.
+  const afterPlay = useEffectEvent(() => {
+    if (!initializing && accountId) void store.checkCloud();
+  });
+  useEffect(() => {
+    if (PHONE) return;
+    const stop = listen(AFTER_PLAY_EVENT, () => afterPlay());
+    return () => {
+      stop.then((unlisten) => unlisten()).catch(() => {});
+    };
+  }, []);
 
   // A restore replaces the setting, and the switch takes the restored one.
   // It also brings back an older history, so the newer play of the other

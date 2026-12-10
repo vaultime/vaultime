@@ -5,7 +5,7 @@ import { useState } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingsContext } from "@/features/settings/settings-context";
-import { CLOUD_SIGN_IN_READ_EVENT } from "@/lib/constants";
+import { AFTER_PLAY_EVENT, CLOUD_SIGN_IN_READ_EVENT } from "@/lib/constants";
 import {
   checkCloudServer,
   cloudAccount,
@@ -172,6 +172,15 @@ describe("the daily cloud backup", () => {
     await waitUntil(() => expect(cloudBackUpIfDue).toHaveBeenCalledOnce());
     await act(async () => seen.current!.setAutoBackup(false));
     await waitUntil(() => expect(cloudMergeDue).toHaveBeenCalledTimes(2));
+  });
+
+  it("checks once play settled on a PC", async () => {
+    start({ cloud_backup: "true" });
+    await waitUntil(() => expect(cloudBackUpIfDue).toHaveBeenCalledOnce());
+    await settle();
+    await act(async () => events.get(AFTER_PLAY_EVENT)?.());
+    await waitUntil(() => expect(cloudBackUpIfDue).toHaveBeenCalledTimes(2));
+    expect(cloudMergeDue).toHaveBeenCalledTimes(2);
   });
 
   it("lets a phone's read of its usage history go first, so the upload carries it", async () => {

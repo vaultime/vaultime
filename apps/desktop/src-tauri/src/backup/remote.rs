@@ -21,7 +21,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use log::warn;
 use reqwest::Method;
 use reqwest::blocking::{Body, RequestBuilder, Response};
@@ -48,10 +48,11 @@ use crate::cloud::client::{Answer, Refusal, TOO_SOON, json_body, read, read_answ
 use crate::cloud::session::Online;
 use crate::cloud::tags::{self, Known, Tags};
 use crate::constants::{
-    ASSET_CACHE_DIR, BACKUP_KEY_BYTES, CLOUD_AUTO_BACKUP_INTERVAL_SECS, CLOUD_AUTO_BACKUP_SETTING,
-    CLOUD_LEAST_TRANSFER_BYTES_PER_SEC, CLOUD_MISSED_ARTWORK_SETTING, CLOUD_PACE_MAX_SECS,
-    CLOUD_REQUEST_TIMEOUT, CLOUD_TRANSFER_GRACE, CLOUD_UPLOAD_LOCK_WAIT, CLOUD_UPLOADED_SETTING,
-    DATABASE_FILE, MAX_LEDGER_KEYS_PER_PC, PHONE_CLOUD_BACKUP_INTERVAL_SECS,
+    ASSET_CACHE_DIR, BACKUP_KEY_BYTES, CLOUD_AFTER_PLAY_INTERVAL_SECS,
+    CLOUD_AUTO_BACKUP_INTERVAL_SECS, CLOUD_AUTO_BACKUP_SETTING, CLOUD_LEAST_TRANSFER_BYTES_PER_SEC,
+    CLOUD_MISSED_ARTWORK_SETTING, CLOUD_PACE_MAX_SECS, CLOUD_REQUEST_TIMEOUT, CLOUD_TRANSFER_GRACE,
+    CLOUD_UPLOAD_LOCK_WAIT, CLOUD_UPLOADED_SETTING, DATABASE_FILE, MAX_LEDGER_KEYS_PER_PC,
+    PHONE_CLOUD_BACKUP_INTERVAL_SECS,
 };
 use crate::db::connection::Database;
 use crate::db::repo::{devices, settings};
@@ -80,13 +81,49 @@ fn note_pace(account: &str, secs: i64) {
     }
 }
 
-/// Whether the server of `account` takes no backup of this device at `now`.
-fn paced(account: &str, now: Instant) -> bool {
+/// How long after `now` the server of `account` takes the next backup of
+/// this device, none when it takes one now.
+fn paced(account: &str, now: Instant) -> Option<Duration> {
     NEXT_TAKEN
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
-        .is_some_and(|(paced, taken)| paced == account && now < *taken)
+        .filter(|(paced, taken)| paced == account && now < *taken)
+        .map(|(_, taken)| taken.saturating_duration_since(now))
+}
+
+/// How old this device's newest cloud backup must be before the automatic
+/// one goes, see `back_up_if_due`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Floor {
+    /// A day on a PC, and past the server's floor between two backups on a
+    /// phone, which syncs through its backups.
+    Usual,
+    /// An hour, once play ended on a PC, see `after_play`.
+    AfterPlay,
+}
+
+impl Floor {
+    fn secs(self) -> i64 {
+        match self {
+            _ if cfg!(mobile) => PHONE_CLOUD_BACKUP_INTERVAL_SECS,
+            Self::Usual => CLOUD_AUTO_BACKUP_INTERVAL_SECS,
+            Self::AfterPlay => CLOUD_AFTER_PLAY_INTERVAL_SECS,
+        }
+    }
+}
+
+/// What a look at the automatic cloud backup came to.
+#[derive(Debug)]
+pub enum Checked {
+    Uploaded(Box<RemoteBackupUploadResult>),
+    /// None is due: the switch is off, this device holds nothing of the
+    /// player's own, or nothing changed since its newest backup.
+    Unneeded,
+    /// One is due once the newest backup is as old as its floor asks, or
+    /// once the server's pace lets the next one in, after the wait named,
+    /// when it is known.
+    Later(Option<Duration>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -608,26 +645,27 @@ fn remember_upload(db: &Database, backup_id: &str, fingerprint: &str) {
     }
 }
 
-/// Uploads this PC's automatic cloud backup when one is due. None when none
-/// was.
+/// Uploads this device's automatic cloud backup when one is due, once its
+/// newest is as old as `floor` asks.
 pub fn back_up_if_due(
     db: &Database,
     asset_manager: &AssetManager,
     app_context: &AppContext,
     online: &Online,
-) -> Result<Option<RemoteBackupUploadResult>> {
+    floor: Floor,
+) -> Result<Checked> {
     if settings::get_setting(db, CLOUD_AUTO_BACKUP_SETTING)?.as_deref() == Some("false") {
-        return Ok(None);
+        return Ok(Checked::Unneeded);
     }
     if !super::holds_own(db)? {
-        return Ok(None);
+        return Ok(Checked::Unneeded);
     }
     // Its pins and the signature of its ledger wait for the key.
     ledger::ensure_shareable()?;
     // A server that paces backups more slowly said when it takes the next,
     // so none is made before.
-    if paced(&online.account_id, Instant::now()) {
-        return Ok(None);
+    if let Some(wait) = paced(&online.account_id, Instant::now()) {
+        return Ok(Checked::Later(Some(wait)));
     }
     let cloud = Cloud(online);
     let this = ledger::this_device()?;
@@ -643,13 +681,16 @@ pub fn back_up_if_due(
     let last: Option<Uploaded> = settings::get_setting(db, CLOUD_UPLOADED_SETTING)?
         .and_then(|stored| serde_json::from_str(&stored).ok());
     let fingerprint = fingerprint::of_upload(db, asset_manager.cache_dir(), &in_account)?;
-    let interval = if cfg!(mobile) {
-        PHONE_CLOUD_BACKUP_INTERVAL_SECS
-    } else {
-        CLOUD_AUTO_BACKUP_INTERVAL_SECS
-    };
-    if !due(newest, last.as_ref(), &fingerprint, Utc::now(), interval) {
-        return Ok(None);
+    match due(
+        newest,
+        last.as_ref(),
+        &fingerprint,
+        Utc::now(),
+        floor.secs(),
+    ) {
+        Due::Now => {}
+        Due::Unchanged => return Ok(Checked::Unneeded),
+        Due::In(wait) => return Ok(Checked::Later(Some(wait))),
     }
     let result = match upload(
         db,
@@ -660,11 +701,13 @@ pub fn back_up_if_due(
         Some(AUTOMATIC_LABEL),
     ) {
         // Too soon for the server is no failure, the next check goes on.
-        Err(VaultimeError::Busy(_)) => return Ok(None),
+        Err(VaultimeError::Busy(_)) => {
+            return Ok(Checked::Later(paced(&online.account_id, Instant::now())));
+        }
         other => other?,
     };
     remember_upload(db, &result.backup.id, &fingerprint);
-    Ok(Some(result))
+    Ok(Checked::Uploaded(Box::new(result)))
 }
 
 /// The devices `known` here with a complete backup among `listed`, the
@@ -686,28 +729,44 @@ pub(crate) fn source_of(backup: &RemoteBackupRecord) -> Option<&str> {
         .as_str()
 }
 
+/// Whether the automatic cloud backup is due.
+#[derive(Debug, PartialEq, Eq)]
+enum Due {
+    Now,
+    /// Nothing changed since the newest backup.
+    Unchanged,
+    /// Something changed, and the newest backup is old enough after this.
+    In(Duration),
+}
+
 /// Whether the automatic cloud backup is due: this PC has none on the
-/// server, or its newest is `interval_secs` old by the server's clock and it
-/// changed since `last`, its last upload. Only a server that sends no age
-/// leaves it to this device's clock, `now`.
+/// server, or it changed since `last`, its last upload, and its newest is
+/// `interval_secs` old by the server's clock. Only a server that sends no
+/// age leaves it to this device's clock, `now`.
 fn due(
     newest: Option<&RemoteBackupRecord>,
     last: Option<&Uploaded>,
     fingerprint: &str,
     now: DateTime<Utc>,
     interval_secs: i64,
-) -> bool {
+) -> Due {
     let Some(newest) = newest else {
-        return true;
+        return Due::Now;
     };
-    let fresh = match newest.age_secs {
-        Some(age) => age < interval_secs,
-        None => instant(&newest.uploaded_at)
-            .is_some_and(|at| now - at < TimeDelta::seconds(interval_secs)),
+    if last.is_some_and(|last| last.backup_id == newest.id && last.fingerprint == fingerprint) {
+        return Due::Unchanged;
+    }
+    let age = match newest.age_secs {
+        Some(age) => Some(age),
+        None => instant(&newest.uploaded_at).map(|at| (now - at).num_seconds()),
     };
-    let unchanged =
-        last.is_some_and(|last| last.backup_id == newest.id && last.fingerprint == fingerprint);
-    !(fresh || unchanged)
+    match age {
+        // A clock behind the backup waits no longer than the floor.
+        Some(age) if age < interval_secs => Due::In(Duration::from_secs(
+            (interval_secs - age).clamp(0, interval_secs).unsigned_abs(),
+        )),
+        _ => Due::Now,
+    }
 }
 
 /// Uploads a backup of this PC to the account whose backups are `listed`.
@@ -1932,13 +1991,23 @@ mod tests {
         // Accounts of its own, as other tests may back up meanwhile.
         let now = Instant::now();
         note_pace("paced-account", i64::MAX);
-        assert!(paced("paced-account", now));
-        assert!(!paced("another-account", now));
+        assert!(paced("paced-account", now).is_some());
+        assert!(paced("another-account", now).is_none());
         let day = Duration::from_secs(CLOUD_PACE_MAX_SECS.unsigned_abs());
-        assert!(paced("paced-account", now + day / 2));
-        assert!(!paced("paced-account", Instant::now() + day));
+        assert!(paced("paced-account", now + day / 2).is_some());
+        assert!(paced("paced-account", Instant::now() + day).is_none());
         note_pace("paced-account", -5);
-        assert!(!paced("paced-account", Instant::now()));
+        assert!(paced("paced-account", Instant::now()).is_none());
+
+        // The upload after play waits for it, without asking the server.
+        let pc = backed_up_pc("paced");
+        note_pace("paced-account", 600);
+        let Checked::Later(Some(wait)) = pc.check("paced-account") else {
+            panic!("the pace holds the upload");
+        };
+        assert!(wait <= Duration::from_secs(600) && wait > Duration::from_secs(590));
+        note_pace("paced-account", -5);
+        ledger::act_as(None);
     }
 
     #[test]
@@ -2502,7 +2571,7 @@ mod tests {
                 "f1",
                 noon(),
                 CLOUD_AUTO_BACKUP_INTERVAL_SECS,
-            )
+            ) == Due::Now
         };
 
         assert!(due_after(None, None));
@@ -2525,7 +2594,7 @@ mod tests {
                 "f1",
                 noon(),
                 PHONE_CLOUD_BACKUP_INTERVAL_SECS,
-            )
+            ) == Due::Now
         };
         // Within the server's 15 minutes and the room past them, then due.
         assert!(!due_after("2026-12-02T11:46:00Z"));
@@ -2545,10 +2614,97 @@ mod tests {
                 "f1",
                 noon(),
                 PHONE_CLOUD_BACKUP_INTERVAL_SECS,
-            )
+            ) == Due::Now
         };
         assert!(!due_at(PHONE_CLOUD_BACKUP_INTERVAL_SECS - 1));
         assert!(due_at(PHONE_CLOUD_BACKUP_INTERVAL_SECS));
+    }
+
+    #[test]
+    fn after_play_waits_an_hour() {
+        let after = |uploaded_at: &str, age_secs: Option<i64>| {
+            let mut newest = backup_at(uploaded_at);
+            newest.age_secs = age_secs;
+            due(Some(&newest), None, "f1", noon(), Floor::AfterPlay.secs())
+        };
+        assert_eq!(Floor::AfterPlay.secs(), CLOUD_AFTER_PLAY_INTERVAL_SECS);
+        // It names the wait, by the server's age where it sends one.
+        let half = CLOUD_AFTER_PLAY_INTERVAL_SECS / 2;
+        assert_eq!(
+            after("2026-12-02T11:30:00Z", None),
+            Due::In(Duration::from_secs(half.unsigned_abs()))
+        );
+        assert_eq!(
+            after("2026-12-01T11:30:00Z", Some(half)),
+            Due::In(Duration::from_secs(half.unsigned_abs()))
+        );
+        assert_eq!(after("2026-12-02T10:59:00Z", None), Due::Now);
+        // A clock behind the backup waits no longer than the floor.
+        assert_eq!(
+            after("2026-12-03T12:00:00Z", None),
+            Due::In(Duration::from_secs(
+                CLOUD_AFTER_PLAY_INTERVAL_SECS.unsigned_abs()
+            ))
+        );
+    }
+
+    /// A PC that holds a change of the player's own, as it acts now.
+    struct BackedUp {
+        context: AppContext,
+        db: Database,
+        assets: AssetManager,
+        /// Last, so the database has closed when the folder goes.
+        _root: crate::test_support::Scratch,
+    }
+
+    fn backed_up_pc(name: &str) -> BackedUp {
+        let (root, context, db, assets) = pc(name);
+        ledger::act_as(Some(&ledger::test_pc(name)));
+        db.with_transaction(|conn| ledger::begin_if_empty(conn, "first_start"))
+            .unwrap();
+        let game = crate::db::repo::games::create_game(
+            &db,
+            &crate::db::models::CreateGame {
+                title: "Hades".into(),
+                executable_path: None,
+                install_folder: None,
+                launcher_source: None,
+            },
+        )
+        .unwrap();
+        crate::db::repo::annotations::set_game_status(&db, &game.id, "playing").unwrap();
+        BackedUp {
+            context,
+            db,
+            assets,
+            _root: root,
+        }
+    }
+
+    impl BackedUp {
+        /// The upload after play to the server of `account`, which takes no
+        /// request, so asking it at all fails the test.
+        fn check(&self, account: &str) -> Checked {
+            let (address, served) = crate::cloud::fake::serve(Vec::new());
+            let online = signed_in(address, account);
+            let checked = back_up_if_due(
+                &self.db,
+                &self.assets,
+                &self.context,
+                &online,
+                Floor::AfterPlay,
+            );
+            assert!(served.join().unwrap().is_empty());
+            checked.unwrap()
+        }
+    }
+
+    #[test]
+    fn after_play_keeps_the_switch() {
+        let pc = backed_up_pc("switched-off");
+        settings::set_setting(&pc.db, CLOUD_AUTO_BACKUP_SETTING, "false").unwrap();
+        assert!(matches!(pc.check("switch-account"), Checked::Unneeded));
+        ledger::act_as(None);
     }
 
     #[test]
@@ -2786,18 +2942,17 @@ mod tests {
         // A server that takes no request, so asking it at all fails.
         let (address, served) = serve(Vec::new());
         let online = signed_in(address, "account-1");
-        assert!(
-            back_up_if_due(&db, &assets, &context, &online)
-                .unwrap()
-                .is_none()
-        );
+        assert!(matches!(
+            back_up_if_due(&db, &assets, &context, &online, Floor::Usual).unwrap(),
+            Checked::Unneeded
+        ));
         assert!(served.join().unwrap().is_empty());
 
         // A status the player gives a game is, so the server is asked.
         annotations::set_game_status(&db, &game.id, "playing").unwrap();
         let (address, served) = serve(vec![("500 Internal Server Error", "{}".into())]);
         let online = signed_in(address, "account-1");
-        assert!(back_up_if_due(&db, &assets, &context, &online).is_err());
+        assert!(back_up_if_due(&db, &assets, &context, &online, Floor::Usual).is_err());
         let requests = served.join().unwrap();
         assert_eq!(requests.len(), 1);
         assert!(
@@ -2867,7 +3022,13 @@ mod tests {
             let (address, served) = serve(answers);
             let online = signed_in(address, "phone-account");
             phone.act();
-            let checked = back_up_if_due(&phone.db, &phone.assets, &phone.context, &online);
+            let checked = back_up_if_due(
+                &phone.db,
+                &phone.assets,
+                &phone.context,
+                &online,
+                Floor::Usual,
+            );
             assert_eq!(checked.is_err(), expected, "{checked:?}");
             assert_eq!(served.join().unwrap().len(), asked);
         };

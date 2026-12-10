@@ -44,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Cloud backup
 
+- **Play reaches the cloud after you played.** A signed-in PC uploads two minutes after a game ended, while no other runs, once something changed and its newest backup is at least an hour old, and else once it is, besides its daily backup, so your other devices show the afternoon's play in the evening. A start of Vaultime counts too, as play may have ended right before it quit.
 - **Update the server first.** Cloud backup needs a Vaultime server of 0.8 or later. This version turns an older server away and says its owner needs to update it, so update the server before the apps. Such a server keeps the backups of Vaultime 0.7, but an app of 0.7 no longer makes an account there, backs up to it or restores from it and is told to update, so update the apps soon after.
 - **One password, which never leaves your PC.** Cloud backup no longer asks for a separate backup passphrase. Your password, at least 15 characters, opens your backups on every PC that signs in with it, and Vaultime stretches it on your PC, so the server never sees it. Accounts take a username instead of an email address, and an account made before signs in with its email once a PC moved it.
 - **A recovery key.** A new account gets a recovery key, shown once to copy or save as a file. It sets a new password when you forget yours, and a mistyped character or two swapped ones are caught before the server is asked. A signed-in PC can make a new one, and the old one stops working.

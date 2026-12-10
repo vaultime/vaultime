@@ -459,7 +459,10 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
 - A PC hands its play over once a session ended and `AFTER_PLAY_SETTLE`
   passed with none running (`backup/after_play.rs`, told by each tick of
   the tracker), so a game that restarts joins it and nothing goes out while
-  a game runs: a guest syncs with its hosts.
+  a game runs: a guest syncs with its hosts, and the pages run their cloud
+  check, whose upload goes once the PC's newest cloud backup is
+  `CLOUD_AFTER_PLAY_INTERVAL_SECS` old, else once it is. A start counts as
+  play that ended for the cloud.
 - A phone syncs while Vaultime is in front, at once each time it comes back
   and every 15 minutes, and backs up once something changed and its newest
   backup is 20 minutes old, past the server's 15 minutes between two with

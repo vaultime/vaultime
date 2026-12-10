@@ -397,7 +397,7 @@ export async function cloudRestore(backupId: string, takeOver: boolean): Promise
   return invoke<CloudBackupRestoreResult>("cloud_restore", { backupId, takeOver });
 }
 
-/** Uploads the daily backup when it is on, due and something changed. */
+/** Uploads the automatic backup when it is on, due and something changed, once a day and on a PC after play too. */
 export async function cloudBackUpIfDue(): Promise<CloudBackupUploadResult | null> {
   return invoke<CloudBackupUploadResult | null>("cloud_back_up_if_due");
 }

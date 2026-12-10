@@ -2,24 +2,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Hands this PC's play over once a session ended, so the other devices
-//! show it soon, not only at their next look of the hour. The tracker tells
-//! it at each tick whether a session of this PC runs. Once the last one
-//! ended and `AFTER_PLAY_SETTLE` passed without a new one, so a game that
-//! restarts joins the play before it, the hosts this PC paired with as a
-//! guest get a sync. Nothing goes out while a game runs.
+//! show it soon, not only at their next look of the hour or of the day. The
+//! tracker tells it at each tick whether a session of this PC runs. Once the
+//! last one ended and `AFTER_PLAY_SETTLE` passed without a new one, so a game
+//! that restarts joins the play before it, the hosts this PC paired with as
+//! a guest get a sync, and the pages run their cloud check, whose upload
+//! goes once this PC's newest cloud backup is `CLOUD_AFTER_PLAY_INTERVAL_SECS`
+//! old, and when it is younger the pages look again once it is that old.
+//! Nothing goes out while a game runs. A start counts as play that settled
+//! for the cloud, as a run may have ended before its play went up there, as
+//! the local backup at a start does, see `auto::back_up_at_start`.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use log::warn;
 
 use crate::constants::AFTER_PLAY_SETTLE;
 
-/// What hands this PC's play over once it settled, each on a thread of its
-/// own, as it may wait for the network.
+/// What hands this PC's play over once it settled.
 pub struct Hands {
-    /// Syncs with the hosts this PC paired with as a guest.
+    /// Asks the pages for their cloud check, which they run as they are.
+    pub cloud: Box<dyn Fn() + Send + Sync>,
+    /// Syncs with the hosts this PC paired with as a guest, on a thread of
+    /// its own, as it may wait for the network.
     pub guest: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -31,14 +38,49 @@ pub struct AfterPlay {
     hands: Option<Hands>,
 }
 
-#[derive(Default)]
 struct State {
+    /// Whether the tracker ticked yet, as no session is known to run before.
+    ticked: bool,
     /// Whether a session ran at the tracker's last tick.
     running: bool,
     /// When the last session ended, while its play settles.
     ended: Option<Instant>,
+    /// How many times play settled, the start counting as once.
+    settled: u64,
+    /// What `settled` stood at when the cloud last took this PC's play.
+    carried: u64,
+    /// When the pages run their cloud check again, as the hourly floor or
+    /// the server's pace held the upload, or as play settled while they
+    /// looked.
+    cloud_again: Option<Instant>,
     /// The sync with the hosts.
     guest: Work,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            ticked: false,
+            running: false,
+            ended: None,
+            settled: 1,
+            carried: 0,
+            cloud_again: None,
+            guest: Work::default(),
+        }
+    }
+}
+
+impl State {
+    /// Whether no session runs and no play settles.
+    fn quiet(&self) -> bool {
+        !self.running && self.ended.is_none()
+    }
+
+    /// Whether play settled that the cloud has not taken yet.
+    fn owes_cloud(&self) -> bool {
+        self.settled > self.carried
+    }
 }
 
 /// A hand-over on a thread of its own: whether it runs, and whether play
@@ -53,7 +95,30 @@ struct Work {
 /// What a tick hands over.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Due {
+    cloud: bool,
     guest: bool,
+}
+
+/// What the cloud owes as a cloud check reads it, which goes back with
+/// what the check came to, see `AfterPlay::cloud_checked`.
+#[derive(Debug, Clone, Copy)]
+pub struct Owed {
+    settled: u64,
+    /// Whether play settled that the cloud lacks while no session runs or
+    /// settles, so the upload goes once the newest backup is an hour old.
+    pub due: bool,
+}
+
+/// What a cloud check came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudCheck {
+    /// It carried the play, or none was needed.
+    Carried,
+    /// The upload waits this long, for the hourly floor or the server.
+    Later(Duration),
+    /// It failed, or waits for a time it cannot tell, so the next check of
+    /// the pages tries again.
+    Failed,
 }
 
 impl AfterPlay {
@@ -72,6 +137,11 @@ impl AfterPlay {
 
     fn tick_at(self: &Arc<Self>, running: bool, now: Instant) {
         let due = self.due_at(running, now);
+        if due.cloud
+            && let Some(hands) = &self.hands
+        {
+            (hands.cloud)();
+        }
         if due.guest {
             self.run(|state| &mut state.guest, |hands| (hands.guest)());
         }
@@ -80,6 +150,7 @@ impl AfterPlay {
     /// What settled by `now`, with whether a session runs then.
     fn due_at(&self, running: bool, now: Instant) -> Due {
         let mut state = self.lock();
+        let first = !std::mem::replace(&mut state.ticked, true);
         if running {
             // A game that restarted joins the play before it, which settles
             // once that session ended.
@@ -93,8 +164,52 @@ impl AfterPlay {
             .is_some_and(|ended| now.saturating_duration_since(ended) >= AFTER_PLAY_SETTLE);
         if settled {
             state.ended = None;
+            state.settled += 1;
+            state.cloud_again = None;
+            return Due {
+                cloud: true,
+                guest: true,
+            };
         }
-        Due { guest: settled }
+        let again = first || state.cloud_again.is_some_and(|again| now >= again);
+        let cloud = again && state.quiet() && state.owes_cloud();
+        if cloud {
+            state.cloud_again = None;
+        }
+        Due {
+            cloud,
+            guest: false,
+        }
+    }
+
+    /// What the cloud owes now, which a cloud check reads before it looks.
+    pub fn cloud_owed(&self) -> Owed {
+        let state = self.lock();
+        Owed {
+            settled: state.settled,
+            due: state.ticked && state.quiet() && state.owes_cloud(),
+        }
+    }
+
+    /// Notes what the cloud check that read `owed` came to.
+    pub fn cloud_checked(&self, owed: Owed, check: CloudCheck) {
+        self.cloud_checked_at(owed, check, Instant::now());
+    }
+
+    fn cloud_checked_at(&self, owed: Owed, check: CloudCheck, now: Instant) {
+        let mut state = self.lock();
+        if owed.due {
+            match check {
+                CloudCheck::Carried => state.carried = state.carried.max(owed.settled),
+                CloudCheck::Later(wait) => state.cloud_again = now.checked_add(wait),
+                CloudCheck::Failed => {}
+            }
+        }
+        // The pages' check for play that settled meanwhile joined this one,
+        // which may have read the floor before it, so they look again.
+        if state.settled > owed.settled {
+            state.cloud_again = Some(now);
+        }
     }
 
     /// Runs `hand` on a thread of its own, the `work` that `of` picks, once
@@ -145,67 +260,104 @@ impl AfterPlay {
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
-    use std::time::Duration;
 
     use super::*;
 
-    /// Play handed over with the guest syncs it started, which it tells
-    /// `synced`.
-    fn told() -> (Arc<AfterPlay>, mpsc::Receiver<()>) {
+    /// Play handed over, with what it told the pages and the guest syncs it
+    /// started.
+    struct Told {
+        after_play: Arc<AfterPlay>,
+        clouds: mpsc::Receiver<()>,
+        syncs: mpsc::Receiver<()>,
+    }
+
+    fn told() -> Told {
+        let (cloud, clouds) = mpsc::channel();
         let (synced, syncs) = mpsc::channel();
-        let synced = Mutex::new(synced);
+        let (cloud, synced) = (Mutex::new(cloud), Mutex::new(synced));
         let after_play = AfterPlay::new(Hands {
+            cloud: Box::new(move || {
+                let _ = cloud.lock().unwrap().send(());
+            }),
             guest: Box::new(move || {
                 let _ = synced.lock().unwrap().send(());
             }),
         });
-        (after_play, syncs)
+        Told {
+            after_play,
+            clouds,
+            syncs,
+        }
+    }
+
+    impl Told {
+        /// Ticks from `start` with a session that ends at once and then
+        /// settles.
+        fn settle_from(&self, start: Instant) {
+            self.after_play.tick_at(true, start);
+            self.after_play.tick_at(false, start);
+            self.after_play.tick_at(false, start + AFTER_PLAY_SETTLE);
+        }
+
+        /// How many times the pages were asked for a cloud check.
+        fn cloud_checks(&self) -> usize {
+            self.clouds.try_iter().count()
+        }
     }
 
     #[test]
     fn waits_for_play_to_settle() {
-        let (after_play, syncs) = told();
+        let told = told();
         let start = Instant::now();
         let ended = start + Duration::from_secs(60);
-        after_play.tick_at(true, start);
-        after_play.tick_at(false, ended);
-        after_play.tick_at(false, ended + AFTER_PLAY_SETTLE / 2);
-        after_play.tick_at(
+        told.after_play.tick_at(true, start);
+        told.after_play.tick_at(false, ended);
+        told.after_play
+            .tick_at(false, ended + AFTER_PLAY_SETTLE / 2);
+        told.after_play.tick_at(
             false,
             ended + AFTER_PLAY_SETTLE.saturating_sub(Duration::from_millis(1)),
         );
-        assert!(syncs.try_recv().is_err());
-        after_play.tick_at(false, ended + AFTER_PLAY_SETTLE);
-        syncs.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(told.syncs.try_recv().is_err());
+        assert_eq!(told.cloud_checks(), 0);
+        told.after_play.tick_at(false, ended + AFTER_PLAY_SETTLE);
+        told.syncs.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(told.cloud_checks(), 1);
         // Settled play goes once.
-        after_play.tick_at(false, ended + AFTER_PLAY_SETTLE * 2);
-        assert!(syncs.recv_timeout(Duration::from_millis(100)).is_err());
+        told.after_play
+            .tick_at(false, ended + AFTER_PLAY_SETTLE * 2);
+        assert!(told.syncs.recv_timeout(Duration::from_millis(100)).is_err());
+        assert_eq!(told.cloud_checks(), 0);
     }
 
     #[test]
     fn a_restart_joins_the_play() {
-        let (after_play, syncs) = told();
+        let told = told();
         let start = Instant::now();
         let at = |secs| start + Duration::from_secs(secs);
-        after_play.tick_at(true, at(0));
-        after_play.tick_at(false, at(10));
+        told.after_play.tick_at(true, at(0));
+        told.after_play.tick_at(false, at(10));
         // The game came back within the settle and ran on.
-        after_play.tick_at(true, at(40));
-        after_play.tick_at(true, at(10) + AFTER_PLAY_SETTLE);
-        after_play.tick_at(false, at(300));
-        after_play.tick_at(false, at(300) + AFTER_PLAY_SETTLE / 2);
-        assert!(syncs.try_recv().is_err());
-        after_play.tick_at(false, at(300) + AFTER_PLAY_SETTLE);
-        syncs.recv_timeout(Duration::from_secs(5)).unwrap();
+        told.after_play.tick_at(true, at(40));
+        told.after_play.tick_at(true, at(10) + AFTER_PLAY_SETTLE);
+        told.after_play.tick_at(false, at(300));
+        told.after_play
+            .tick_at(false, at(300) + AFTER_PLAY_SETTLE / 2);
+        assert!(told.syncs.try_recv().is_err());
+        assert!(!told.after_play.cloud_owed().due);
+        told.after_play.tick_at(false, at(300) + AFTER_PLAY_SETTLE);
+        told.syncs.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(told.after_play.cloud_owed().due);
     }
 
     #[test]
     fn nothing_before_play() {
-        let (after_play, syncs) = told();
+        let told = told();
         let start = Instant::now();
-        after_play.tick_at(false, start);
-        after_play.tick_at(false, start + AFTER_PLAY_SETTLE * 2);
-        assert!(syncs.recv_timeout(Duration::from_millis(100)).is_err());
+        told.after_play.tick_at(false, start);
+        told.after_play
+            .tick_at(false, start + AFTER_PLAY_SETTLE * 2);
+        assert!(told.syncs.recv_timeout(Duration::from_millis(100)).is_err());
     }
 
     #[test]
@@ -214,6 +366,7 @@ mod tests {
         let (synced, syncs) = mpsc::channel();
         let (released, synced) = (Mutex::new(released), Mutex::new(synced));
         let after_play = AfterPlay::new(Hands {
+            cloud: Box::new(|| {}),
             guest: Box::new(move || {
                 let _ = synced.lock().unwrap().send(());
                 let _ = released.lock().unwrap().recv();
@@ -236,5 +389,73 @@ mod tests {
         syncs.recv_timeout(Duration::from_secs(5)).unwrap();
         release.send(()).unwrap();
         assert!(syncs.recv_timeout(Duration::from_millis(100)).is_err());
+    }
+
+    #[test]
+    fn a_start_owes_the_cloud() {
+        let told = told();
+        let start = Instant::now();
+        assert!(!told.after_play.cloud_owed().due, "before the first tick");
+        told.after_play.tick_at(false, start);
+        assert_eq!(told.cloud_checks(), 1);
+        let owed = told.after_play.cloud_owed();
+        assert!(owed.due);
+        told.after_play
+            .cloud_checked_at(owed, CloudCheck::Carried, start);
+        assert!(!told.after_play.cloud_owed().due);
+        told.after_play.tick_at(false, start + AFTER_PLAY_SETTLE);
+        assert_eq!(told.cloud_checks(), 0);
+    }
+
+    #[test]
+    fn game_at_start_holds_cloud() {
+        let told = told();
+        let start = Instant::now();
+        told.after_play.tick_at(true, start);
+        assert_eq!(told.cloud_checks(), 0);
+        assert!(!told.after_play.cloud_owed().due);
+        told.settle_from(start + Duration::from_secs(60));
+        assert_eq!(told.cloud_checks(), 1);
+        assert!(told.after_play.cloud_owed().due);
+    }
+
+    #[test]
+    fn the_cloud_looks_again_once_due() {
+        let told = told();
+        let start = Instant::now();
+        told.after_play.tick_at(false, start);
+        let owed = told.after_play.cloud_owed();
+        told.cloud_checks();
+        let wait = Duration::from_mins(20);
+        told.after_play
+            .cloud_checked_at(owed, CloudCheck::Later(wait), start);
+        told.after_play.tick_at(false, start + wait / 2);
+        assert_eq!(told.cloud_checks(), 0);
+        told.after_play.tick_at(false, start + wait);
+        assert_eq!(told.cloud_checks(), 1);
+        // A check that failed waits for the pages' own next one.
+        let owed = told.after_play.cloud_owed();
+        told.after_play
+            .cloud_checked_at(owed, CloudCheck::Failed, start + wait);
+        told.after_play.tick_at(false, start + wait * 2);
+        assert_eq!(told.cloud_checks(), 0);
+        assert!(told.after_play.cloud_owed().due);
+    }
+
+    #[test]
+    fn play_settled_meanwhile_looks_again() {
+        let told = told();
+        let start = Instant::now();
+        told.after_play.tick_at(false, start);
+        let owed = told.after_play.cloud_owed();
+        // Play settled while the check ran, whose own check joined it.
+        told.settle_from(start + Duration::from_secs(10));
+        assert_eq!(told.cloud_checks(), 2);
+        let later = start + AFTER_PLAY_SETTLE * 2;
+        told.after_play
+            .cloud_checked_at(owed, CloudCheck::Carried, later);
+        assert!(told.after_play.cloud_owed().due);
+        told.after_play.tick_at(false, later);
+        assert_eq!(told.cloud_checks(), 1);
     }
 }

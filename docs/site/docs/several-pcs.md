@@ -29,7 +29,7 @@ With cloud backup on both PCs, Settings, Other PCs lists the newest cloud backup
 - A backup older than one the cloud gave here before never comes in either, so a server cannot pass an old copy off as the newest one.
 - Which backup is newer goes by the backup itself and how far its ledger goes, never by the clock of the device that made it, so a device whose clock was set ahead for a while still comes in, and so does a backup that only changed notes or statuses.
 
-Each device uploads its own backup when something changed, a PC at most once a day, and the server always keeps the newest backup of every device, so the others can merge it.
+Each device uploads its own backup when something changed, a PC once a day and, while Vaultime runs, within the hour after you played on it, and the server always keeps the newest backup of every device, so the others can merge it.
 
 ## Which sessions count
 

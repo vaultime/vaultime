@@ -71,6 +71,9 @@ export const PAIRING_CHANGED_EVENT = "pairing-changed";
 /** Event the core sends once it read the cloud sign-in as the window came in front. Same as CLOUD_SIGN_IN_READ_EVENT in constants.rs. */
 export const CLOUD_SIGN_IN_READ_EVENT = "cloud-sign-in-read";
 
+/** Event the core sends once a PC's play settled after a session ended, or once its upload may go. Same as AFTER_PLAY_EVENT in constants.rs. */
+export const AFTER_PLAY_EVENT = "after-play";
+
 /** Event the core sends when the key of this device's ledger changed where it stands, as once it read after waiting for the credential store. Same as LEDGER_KEY_CHANGED_EVENT in constants.rs. */
 export const LEDGER_KEY_CHANGED_EVENT = "ledger-key-changed";
 
@@ -127,7 +130,7 @@ export const REPORT_COPIED_NOTE_MS = 8_000;
 /** Copyright notice in the rail and in Settings, the holder of the SPDX headers. */
 export const COPYRIGHT_NOTICE = "© 2026 Dominik Schwimmbeck";
 
-/** How often a signed in app asks the core whether the daily cloud backup is due. */
+/** How often a signed in app asks the core whether the automatic cloud backup is due, besides when a PC's play settled. */
 export const CLOUD_AUTO_BACKUP_CHECK_MS = HOUR_MS;
 
 /** The same on a phone while Vaultime is open, which also checks each time it comes back to the front. */

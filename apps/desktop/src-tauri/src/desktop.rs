@@ -12,6 +12,7 @@ use tauri::{Manager, WindowEvent};
 
 use crate::backup::after_play::{AfterPlay, Hands};
 use crate::boot;
+use crate::constants::AFTER_PLAY_EVENT;
 use crate::recovery::{self, Stop};
 use crate::tracking::engine::TrackingEngine;
 use crate::tracking::live::LiveSessions;
@@ -129,11 +130,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(tray::CloseToTray::load(&database));
 
     let live = Arc::new(LiveSessions::default());
-    let engine = TrackingEngine::start(
-        Arc::clone(&database),
-        Arc::clone(&live),
-        after_play(app.handle()),
-    );
+    let after_play = after_play(app.handle());
+    app.manage(Arc::clone(&after_play));
+    let engine = TrackingEngine::start(Arc::clone(&database), Arc::clone(&live), after_play);
     #[cfg(target_os = "macos")]
     {
         keep_out_of_app_nap();
@@ -197,8 +196,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
 /// What hands this PC's play over once a session ended, see `after_play`.
 fn after_play(app: &tauri::AppHandle) -> Arc<AfterPlay> {
-    let guest = app.clone();
+    let (cloud, guest) = (app.clone(), app.clone());
     AfterPlay::new(Hands {
+        cloud: Box::new(move || {
+            if let Err(error) = tauri::Emitter::emit(&cloud, AFTER_PLAY_EVENT, ()) {
+                log::warn!("could not ask the pages for the cloud check after play: {error}");
+            }
+        }),
         guest: Box::new(move || {
             // The setup makes it right after the tracker starts.
             let Some(local) = guest.try_state::<Arc<crate::pairing::device::Local>>() else {

@@ -216,7 +216,7 @@ function PhoneLinkContent({ onClose, onJoined }: { onClose: () => void; onJoined
           <DialogTitle>{joined ? `${name} joined` : `Letting ${status.name || "the phone"} in`}</DialogTitle>
           <DialogDescription>
             {joined
-              ? `It backs up as a device of its own. From now on its play comes in here by itself within the hour after it backed up, which it does while Vaultime is open on it, and this ${DEVICE}'s play reaches it with the daily cloud backup.`
+              ? `It backs up as a device of its own. From now on its play comes in here by itself within the hour after it backed up, which it does while Vaultime is open on it, and this ${DEVICE}'s play reaches it with its cloud backup, once a day and, while Vaultime runs, within the hour after you played on it.`
               : "Waiting for the phone to sign in."}
           </DialogDescription>
         </DialogHeader>
