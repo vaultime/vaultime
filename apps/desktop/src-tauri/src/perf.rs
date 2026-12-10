@@ -776,6 +776,18 @@ fn phone_copies() {
         format!("{} sessions", slices::rebuild_all(&desktop.db).unwrap())
     });
     timed("look at the trust at a start", &mut || {
+        // A start remembers no check.
+        integrity::forget_checks();
+        let rebuilt = slices::ensure_current(&desktop.db).unwrap();
+        format!("{rebuilt} sessions rebuilt")
+    });
+    timed("look after a trust write moved the choice", &mut || {
+        crate::db::repo::settings::set_setting(
+            &desktop.db,
+            crate::constants::PLAY_SLICES_TRUST_SETTING,
+            "",
+        )
+        .unwrap();
         let rebuilt = slices::ensure_current(&desktop.db).unwrap();
         format!("{rebuilt} sessions rebuilt")
     });

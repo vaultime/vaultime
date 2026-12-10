@@ -27,6 +27,7 @@ use super::clock::PhoneClock;
 pub(crate) use super::clock::Place;
 use super::import::{PHONE_ID_FIELD, READ_CLOCK_FIELD, TIMELINE_FIELD, USAGE_SOURCE};
 use crate::constants::USAGE_TIMELINE_SLACK_MS;
+use crate::db::connection::Database;
 use crate::db::repo::sessions::stored_session;
 use crate::error::Result;
 use crate::hex;
@@ -406,23 +407,19 @@ impl Plays {
     /// The fingerprint of the standings of the members that meet another,
     /// see `trust_fingerprint`.
     fn fingerprint(&mut self, conn: &Connection) -> Result<String> {
-        let mut marks: Vec<(String, u8)> = Vec::new();
-        for at in 0..self.members.len() {
-            if self.beside[at].is_empty() {
-                continue;
-            }
+        let mut marks: Vec<(String, Standing)> = Vec::new();
+        for at in self.meeting() {
             let standing = self.rank(conn, at)?.standing;
-            if standing != Standing::Sound {
-                marks.push((self.members[at].copy.id.clone(), standing.mark()));
-            }
+            marks.push((self.members[at].copy.id.clone(), standing));
         }
-        marks.sort_unstable();
-        let mut hasher = Sha256::new();
-        for (id, mark) in &marks {
-            hasher.update(id.as_bytes());
-            hasher.update([b' ', *mark, b'\n']);
-        }
-        Ok(hex::encode(&hasher.finalize()))
+        Ok(fingerprint_of(marks))
+    }
+
+    /// The members that meet another copy of their play.
+    fn meeting(&self) -> Vec<usize> {
+        (0..self.members.len())
+            .filter(|&at| !self.beside[at].is_empty())
+            .collect()
     }
 
     /// What the member `at` yields to the copies of its play ranked above
@@ -657,18 +654,60 @@ fn beside_of(members: &[Member]) -> Vec<Vec<usize>> {
     beside
 }
 
-/// A fingerprint of what decides the choice of copies here beside the
-/// copies themselves: how each copy that meets another and does not pass
-/// its check stands with it, see `Standing`. That follows from this
-/// device's keys, the ledgers that fail their check and the pins, also
-/// where one of them changed outside Vaultime, as by a database tool or a
-/// ledger cut back, and moves with no pin of new play. A rebuild of every
-/// slice stores it, and a start or an outside write that finds another one
-/// builds every slice again, see `slices::ensure_current`. The writes that
-/// bring, grow or vouch for a copy build those beside it themselves.
-pub(crate) fn trust_fingerprint(conn: &Connection) -> Result<String> {
-    let mut plays = Plays::load(conn, None)?;
-    plays.fingerprint(conn)
+/// A fingerprint of the choice of copies here: each copy that meets
+/// another, by its id, with how it stands with its check, see `Standing`.
+/// That follows from the copies, this device's keys, the keys it trusts,
+/// the ledgers that fail their check and the pins, also where one of them
+/// changed outside Vaultime, as by a database tool, a ledger cut back or a
+/// copy removed while Vaultime was closed, and moves with no pin of new
+/// play. A rebuild of every slice stores it, and the look of the upkeep at
+/// a start, after an outside write and after a write of trust builds every
+/// slice again where it finds another one, see `slices::ensure_current`.
+/// The writes that bring, grow or vouch for a copy build those beside it
+/// themselves. The chains of the copies are checked on the readers of `db`
+/// side by side, see `sessions::chain_checks`, and only those that fail
+/// weighed on its connection, see `Standing`, as a rebuild weighs them one
+/// by one, see `cuts_for`. A copy removed meanwhile drops out, which only
+/// makes the look build again.
+pub(crate) fn trust_fingerprint(db: &Database) -> Result<String> {
+    let meeting: Vec<String> = db.with_conn(|conn| {
+        let plays = Plays::load(conn, None)?;
+        Ok(plays
+            .meeting()
+            .into_iter()
+            .map(|at| plays.members[at].copy.id.clone())
+            .collect())
+    })?;
+    let checked = crate::db::repo::sessions::chain_checks(db, &meeting)?;
+    db.with_conn(|conn| {
+        let mut marks = Vec::with_capacity(checked.len());
+        for (id, reason) in checked {
+            let standing = match reason {
+                None => Standing::Sound,
+                Some(_) => match stored_session(conn, &id).optional()? {
+                    Some(session) if integrity::only_unvouched(conn, &session)? => {
+                        Standing::Unvouched
+                    }
+                    Some(_) => Standing::Failing,
+                    None => continue,
+                },
+            };
+            marks.push((id, standing));
+        }
+        Ok(fingerprint_of(marks))
+    })
+}
+
+/// The fingerprint of `marks`, each copy that meets another with how it
+/// stands, in any order.
+fn fingerprint_of(mut marks: Vec<(String, Standing)>) -> String {
+    marks.sort_unstable();
+    let mut hasher = Sha256::new();
+    for (id, standing) in &marks {
+        hasher.update(id.as_bytes());
+        hasher.update([b' ', standing.mark(), b'\n']);
+    }
+    hex::encode(&hasher.finalize())
 }
 
 /// The app a phone's usage read of the session `session_id` names, None

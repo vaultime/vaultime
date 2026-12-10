@@ -108,10 +108,13 @@ pub async fn cloud_claim_link(app: AppHandle) -> Result<ClaimStatus, VaultimeErr
 }
 
 /// Notes in this device's ledger that it trusts `keys` for `device`,
-/// signed with its key, which a restore swaps.
+/// signed with its key, which a restore swaps, and asks the upkeep to look
+/// at the choice of copies of phone play, which may follow them.
 fn trust_keys(db: &Database, device: &str, keys: &HashSet<String>) -> Result<(), VaultimeError> {
     let _ledger = crate::backup::ledger_moves(db);
-    db.with_conn(|conn| ledger::trust_keys(conn, device, keys))
+    db.with_conn(|conn| ledger::trust_keys(conn, device, keys))?;
+    db.ask_look();
+    Ok(())
 }
 
 fn own_ledger() -> Result<OwnLedger, VaultimeError> {

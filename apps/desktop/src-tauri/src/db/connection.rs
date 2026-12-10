@@ -5,8 +5,8 @@
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use log::warn;
@@ -43,6 +43,9 @@ pub struct Database {
     /// Held by a full listing of the sessions, see
     /// `sessions::list_sessions_checked`.
     full_listing: Mutex<()>,
+    /// Whether a write may have moved what decides which copy of phone play
+    /// counts since the upkeep looked last, see `ask_look`.
+    look_asked: (Mutex<bool>, std::sync::Condvar),
     /// Threads waiting for the connection another one holds, for tests of
     /// what a transaction keeps out meanwhile.
     #[cfg(test)]
@@ -94,6 +97,7 @@ impl Database {
             data_version: AtomicI64::new(i64::MIN),
             ledger_moves: parking_lot::Mutex::new(()),
             full_listing: Mutex::new(()),
+            look_asked: (Mutex::new(false), std::sync::Condvar::new()),
             #[cfg(test)]
             waiting: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -121,6 +125,7 @@ impl Database {
             data_version: AtomicI64::new(i64::MIN),
             ledger_moves: parking_lot::Mutex::new(()),
             full_listing: Mutex::new(()),
+            look_asked: (Mutex::new(false), std::sync::Condvar::new()),
             #[cfg(test)]
             waiting: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -249,6 +254,51 @@ impl Database {
         Ok(written)
     }
 
+    /// Asks the upkeep to look whether the play slices still follow what
+    /// decides which copy of phone play counts, see
+    /// `playtime::slices::ensure_current`, after a write that may have moved
+    /// it: trust in a key, the ledgers a merge brought, or a write of
+    /// another program. The pages keep the slices as they are until the
+    /// look built them again.
+    pub fn ask_look(&self) {
+        let (asked, wake) = &self.look_asked;
+        *asked.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        wake.notify_all();
+    }
+
+    /// Whether a look is asked and not yet taken, see `ask_look`.
+    #[cfg(test)]
+    pub fn look_asked(&self) -> bool {
+        *self
+            .look_asked
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits until a look is asked, see `ask_look`, or `timeout` passed,
+    /// and takes the ask.
+    pub fn wait_for_look(&self, timeout: Option<Duration>) {
+        let (asked, wake) = &self.look_asked;
+        let mut held = asked.lock().unwrap_or_else(PoisonError::into_inner);
+        let deadline = timeout.map(|timeout| Instant::now() + timeout);
+        while !*held {
+            match deadline {
+                None => held = wake.wait(held).unwrap_or_else(PoisonError::into_inner),
+                Some(deadline) => {
+                    let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                        break;
+                    };
+                    held = wake
+                        .wait_timeout(held, left)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0;
+                }
+            }
+        }
+        *held = false;
+    }
+
     /// Moves the revision for a change in `live_writes` that the library
     /// shows, like a running session found suspicious.
     pub fn bump_revision(&self) {
@@ -361,6 +411,26 @@ mod tests {
         // Another thread's wait is its own.
         let other = std::thread::spawn(Database::lock_waited).join().unwrap();
         assert!(other < held_for / 2, "{other:?}");
+    }
+
+    #[test]
+    fn asked_look_wakes_upkeep() {
+        let db = std::sync::Arc::new(Database::open_in_memory().unwrap());
+        // An ask before the wait is kept for it.
+        db.ask_look();
+        db.wait_for_look(None);
+        // Nothing asked, so a wait with a time ends with it.
+        let started = Instant::now();
+        db.wait_for_look(Some(Duration::from_millis(20)));
+        assert!(started.elapsed() >= Duration::from_millis(20));
+        // An ask while it waits wakes it.
+        let asking = std::sync::Arc::clone(&db);
+        let ask = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            asking.ask_look();
+        });
+        db.wait_for_look(None);
+        ask.join().unwrap();
     }
 
     #[test]

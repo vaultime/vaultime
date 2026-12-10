@@ -290,7 +290,10 @@ impl Ledger for Database {
                 "A backup kept the ledger busy longer than the other device would wait.".into(),
             )
         })?;
-        self.with_conn(|conn| ledger::trust_keys(conn, device_id, keys))
+        self.with_conn(|conn| ledger::trust_keys(conn, device_id, keys))?;
+        // Which copy of phone play counts may follow the keys trusted now.
+        self.ask_look();
+        Ok(())
     }
 
     fn prove(&self, side: Side, me: &Introduction, transcript: &[u8]) -> Result<Vec<Proof>> {

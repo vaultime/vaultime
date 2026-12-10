@@ -809,6 +809,40 @@ fn show_check(session: &mut Session, reason: Option<String>, checked_now: bool) 
 /// A session as checked, or `None` when it was removed meanwhile.
 type CheckedSession = Option<(Session, Option<String>)>;
 
+/// Why each of the sessions `ids` fails its check, None for one that
+/// passes, by id: a closed one as remembered while its row and the history
+/// stay as they were, the others checked on the readers of `db` side by
+/// side, see `check_chains`. A session removed meanwhile is left out.
+pub(crate) fn chain_checks(
+    db: &Database,
+    ids: &[String],
+) -> Result<HashMap<String, Option<String>>> {
+    let (sessions, remembered, generation) = db.with_conn(|conn| {
+        let mut sessions = Vec::with_capacity(ids.len());
+        for id in ids {
+            sessions.extend(stored_session(conn, id).optional()?);
+        }
+        let remembered = integrity::remembered_checks(conn, &sessions)?;
+        Ok((sessions, remembered, integrity::check_generation()))
+    })?;
+    let mut reasons = HashMap::with_capacity(sessions.len());
+    let mut unchecked = Vec::new();
+    for (session, remembered) in sessions.iter().zip(remembered) {
+        match remembered {
+            Some(reason) if session.ended_at_wall.is_some() => {
+                reasons.insert(session.id.clone(), reason);
+            }
+            _ => unchecked.push(session.id.as_str()),
+        }
+    }
+    for (id, checked) in check_chains(db, &unchecked, generation)? {
+        if let Some((_, reason)) = checked {
+            reasons.insert(id, reason);
+        }
+    }
+    Ok(reasons)
+}
+
 /// Checks the chains of the sessions `ids` and remembers the results. On a
 /// database file they are shared out among read-only connections, which
 /// read the history while the app goes on writing, each session with its
@@ -860,12 +894,19 @@ fn check_chains(
         }
         return Ok(checked);
     };
+    // A test plays its PC on its own thread, which the readers play too.
+    #[cfg(test)]
+    let acting = integrity::ledger::acting();
     let parts = std::thread::scope(|scope| {
         let workers: Vec<_> = readers
             .into_iter()
             .enumerate()
             .map(|(part, conn)| {
+                #[cfg(test)]
+                let acting = acting.clone();
                 scope.spawn(move || -> Result<Vec<(String, CheckedSession)>> {
+                    #[cfg(test)]
+                    integrity::ledger::act_as(acting.as_ref());
                     rest.iter()
                         .skip(part)
                         .step_by(threads)

@@ -70,6 +70,8 @@ pub(crate) use identity::NewKey;
 #[cfg(test)]
 pub(crate) use identity::act_as;
 #[cfg(test)]
+pub(crate) use identity::acting;
+#[cfg(test)]
 pub(crate) use identity::acting_as;
 pub(crate) use identity::copied_from;
 pub(crate) use identity::drop_key_made_now;

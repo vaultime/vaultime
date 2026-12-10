@@ -1353,7 +1353,10 @@ fn owed_pins_sign_late() {
     // Nothing else signs while the key waits.
     let refused = db.with_conn(|conn| record_removed(conn, &session, "gone"));
     assert_eq!(refused.unwrap_err().kind(), "locked");
+    db.wait_for_look(Some(std::time::Duration::ZERO));
     assert_eq!(read_key(&db, false).unwrap(), KeyState::Ready);
+    // The pins that went in ask the look at the trust of copies.
+    assert!(db.look_asked());
     // A session that started while the key waited names no pin interval,
     // so its checkpoints go unpinned.
     assert_eq!(
@@ -1363,6 +1366,18 @@ fn owed_pins_sign_late() {
     assert_eq!(late_held(&db, &session), [true, true]);
     assert_eq!(problem(&db, &session), None);
     assert!(may_share().unwrap());
+    act_as(None);
+}
+
+#[test]
+fn key_owing_nothing_asks_no_look() {
+    act_as(Some(&test_pc(DEVICE)));
+    let (db, _) = setup();
+    let_key_wait();
+    db.wait_for_look(Some(std::time::Duration::ZERO));
+    assert_eq!(read_key(&db, false).unwrap(), KeyState::Ready);
+    // No pin went in, so no copy ranks anew.
+    assert!(!db.look_asked());
     act_as(None);
 }
 

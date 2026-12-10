@@ -459,22 +459,28 @@ fn settle(db: &Database, key: SigningKey) -> Result<()> {
             pins::pin_late(conn, pin, true)?;
         }
         let late = if left { pins::pin_left_late(conn)? } else { 0 };
-        if !owed.is_empty() || late > 0 {
+        let pinned = !owed.is_empty() || late > 0;
+        if pinned {
             info!(
                 "signed {} pins late, {late} of them of sessions left by an earlier run",
                 owed.len() + late
             );
         }
-        Ok(begun)
+        Ok((begun, pinned))
     });
     match settled {
-        Ok(begun) => {
+        Ok((begun, pinned)) => {
             // Its entries are in, and a start notes a begun ledger itself.
             if let Err(error) = begun.keep() {
                 warn!("the ledger of this PC's key began, which the next start notes: {error}");
             }
             with_identity(|identity| identity.owes = false)?;
             write_binding();
+            // The pins that went in rank copies of phone play, on every
+            // way the key reads: a retry, Unlock or a step of the player.
+            if pinned {
+                db.ask_look();
+            }
             Ok(())
         }
         Err(error) => {

@@ -795,21 +795,28 @@ pub(crate) fn kept_unyielded(
 
 /// Whether the stored slices follow the current counting and the trust
 /// that decides which copy of phone play counts as it stands now, see
-/// `usage::copies::trust_fingerprint`.
-pub(crate) fn current(conn: &Connection) -> Result<bool> {
-    let stored = |key: &str| -> Result<Option<String>> {
-        Ok(conn
-            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
-                row.get(0)
-            })
-            .optional()?)
-    };
-    if stored(PLAY_SLICES_VERSION_SETTING)?.as_deref()
-        != Some(PLAY_SLICES_VERSION.to_string().as_str())
-    {
-        return Ok(false);
+/// `usage::copies::trust_fingerprint`, the chains of the copies checked
+/// side by side.
+fn current(db: &Database) -> Result<bool> {
+    let built = db.with_conn(|conn| {
+        let stored = |key: &str| -> Result<Option<String>> {
+            Ok(conn
+                .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+                    row.get(0)
+                })
+                .optional()?)
+        };
+        if stored(PLAY_SLICES_VERSION_SETTING)?.as_deref()
+            != Some(PLAY_SLICES_VERSION.to_string().as_str())
+        {
+            return Ok(None);
+        }
+        stored(PLAY_SLICES_TRUST_SETTING)
+    })?;
+    match built {
+        Some(trust) => Ok(trust == copies::trust_fingerprint(db)?),
+        None => Ok(false),
     }
-    Ok(stored(PLAY_SLICES_TRUST_SETTING)? == Some(copies::trust_fingerprint(conn)?))
 }
 
 /// Whether the player added `session_id` by hand.
@@ -1500,14 +1507,16 @@ pub(crate) fn rebuild_all_in(conn: &Connection) -> Result<usize> {
     Ok(ids.len())
 }
 
-/// Builds every slice again when they were made another way or are missing,
-/// like after an update that counts another way, or when the trust that
-/// decides which copy of phone play counts changed since, as when a
-/// ledger broke or this device's keys changed, see
-/// `usage::copies::trust_fingerprint`. Returns how many sessions it went
-/// through.
+/// The look of the upkeep: builds every slice again when they were made
+/// another way or are missing, like after an update that counts another
+/// way, or when the choice of copies of phone play moved since, as when a
+/// ledger broke, a key came to be trusted or this device's keys changed,
+/// see `usage::copies::trust_fingerprint`. It runs at a start and each
+/// time a write asks for it, see `Database::ask_look`, and one that failed
+/// runs again until it succeeds, see `boot::start_upkeep`. Returns how many
+/// sessions it went through.
 pub fn ensure_current(db: &Database) -> Result<usize> {
-    if db.with_conn(current)? {
+    if current(db)? {
         return Ok(0);
     }
     rebuild_all(db)
@@ -1537,18 +1546,11 @@ pub fn ensure_version(db: &Database) -> Result<usize> {
 }
 
 /// Looks for writes of another program since the last look, see
-/// `Database::notice_outside_writes`, and builds every slice again where
-/// they changed what the slices follow, see `ensure_current`. A build that
-/// fails is tried again at the next start, which finds the same.
+/// `Database::notice_outside_writes`, and asks the upkeep to look at the
+/// slices where one wrote, see `ensure_current`.
 pub fn notice_outside_writes(db: &Database) -> Result<()> {
     if db.notice_outside_writes()? {
-        match ensure_current(db) {
-            Ok(0) => {}
-            Ok(count) => log::info!(
-                "worked out the play slices of {count} sessions after another program wrote"
-            ),
-            Err(error) => log::warn!("play slices not built after another program wrote: {error}"),
-        }
+        db.ask_look();
     }
     Ok(())
 }
@@ -2133,6 +2135,47 @@ mod tests {
         assert_eq!(stored(&db).1, 90_000);
         assert_eq!(stored_spans(&db), 90_000);
         // Current now, so the next start does nothing.
+        assert_eq!(ensure_current(&db).unwrap(), 0);
+    }
+
+    #[test]
+    fn failed_look_builds_next_time() {
+        use crate::db::repo::settings;
+        use crate::playtime::testing::{database, game, played};
+
+        let db = database();
+        let one = game(&db, "One");
+        played(&db, &one, "2026-10-01T18:00:00Z", 30);
+        ensure_current(&db).unwrap();
+        // As after a write that moved what the slices follow.
+        settings::set_setting(&db, PLAY_SLICES_VERSION_SETTING, "0").unwrap();
+        // As when the disk is full.
+        let failing = |on: bool| {
+            db.with_conn(|conn| {
+                conn.execute_batch(if on {
+                    "CREATE TEMP TRIGGER full BEFORE INSERT ON play_slices
+                     BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
+                } else {
+                    "DROP TRIGGER full;"
+                })
+                .map_err(map_db)
+            })
+            .unwrap();
+        };
+        failing(true);
+        assert!(ensure_current(&db).is_err());
+        failing(false);
+        // The slices stay as they were, and the look is still owed.
+        let kept: i64 = db
+            .with_conn(|conn| {
+                conn.query_row("SELECT SUM(runtime_ms) FROM play_slices", [], |row| {
+                    row.get(0)
+                })
+                .map_err(map_db)
+            })
+            .unwrap();
+        assert_eq!(kept, 30 * MINUTE);
+        assert_eq!(ensure_current(&db).unwrap(), 1);
         assert_eq!(ensure_current(&db).unwrap(), 0);
     }
 

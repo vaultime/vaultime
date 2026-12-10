@@ -419,10 +419,12 @@ pub fn log_panics() {
 /// play changed, or their counting where the build at the start failed,
 /// then the space of deleted rows given back. Each holds the
 /// database while it runs, so the tracker and the pages wait for it and
-/// never meet half of it. A build of the slices that failed, as on a full
-/// disk, is tried again after `PLAY_SLICES_RETRY_INTERVAL`, then after
-/// twice the wait each further time up to `PLAY_SLICES_RETRY_INTERVAL_MAX`,
-/// so one that keeps failing seldom holds the database.
+/// never meet half of it. It looks again each time a write asks for it,
+/// see `Database::ask_look`, and the pages keep the slices they have until
+/// then. A build of the slices that failed, as on a full disk, is tried
+/// again after `PLAY_SLICES_RETRY_INTERVAL`, then after twice the wait each
+/// further time up to `PLAY_SLICES_RETRY_INTERVAL_MAX`, so one that keeps
+/// failing seldom holds the database, until one succeeds.
 pub fn start_upkeep<R: Runtime>(app: AppHandle<R>, database: Arc<Database>) {
     let spawned = std::thread::Builder::new()
         .name("vaultime-upkeep".into())
@@ -443,17 +445,45 @@ pub fn start_upkeep<R: Runtime>(app: AppHandle<R>, database: Arc<Database>) {
             if let Err(error) = db::upkeep::reclaim_space(&database) {
                 log::warn!("database space not given back: {error}");
             }
-            if !built {
-                retry_doubling(
-                    current,
-                    std::thread::sleep,
-                    PLAY_SLICES_RETRY_INTERVAL,
-                    PLAY_SLICES_RETRY_INTERVAL_MAX,
-                );
-            }
+            keep_looking(
+                built,
+                current,
+                |wait| {
+                    database.wait_for_look(wait);
+                    true
+                },
+                PLAY_SLICES_RETRY_INTERVAL,
+                PLAY_SLICES_RETRY_INTERVAL_MAX,
+            );
         });
     if let Err(error) = spawned {
         log::warn!("could not start the upkeep: {error}");
+    }
+}
+
+/// Runs `look` each time `wait` returns, which waits for an ask without a
+/// time, and after a look that failed, whose `built` is false, for an ask
+/// or at most `first`, then twice the last wait each further time up to
+/// `longest`, so an ask is never used up by a look that failed. Stops when
+/// `wait` returns false, which only a test does.
+fn keep_looking(
+    mut built: bool,
+    mut look: impl FnMut() -> bool,
+    mut wait: impl FnMut(Option<Duration>) -> bool,
+    first: Duration,
+    longest: Duration,
+) {
+    let mut retry: Option<Duration> = None;
+    loop {
+        retry = if built {
+            None
+        } else {
+            Some(retry.map_or(first, |last| (last * 2).min(longest)))
+        };
+        if !wait(retry) {
+            return;
+        }
+        built = look();
     }
 }
 
@@ -483,29 +513,13 @@ pub fn retry_key<R: Runtime>(app: &AppHandle<R>, database: &Database) {
     match crate::secure_storage::quietly(|| integrity::ledger::read_key(database, false)) {
         Ok(after) if Some(after) != before => {
             info!("the ledger key of this device is {after:?} now");
+            // The pins owed went in, which copies of phone play rank by.
+            database.ask_look();
             let _ = app.emit(LEDGER_KEY_CHANGED_EVENT, ());
             let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
         }
         Ok(_) => {}
         Err(error) => log::warn!("the ledger key did not read: {error}"),
-    }
-}
-
-/// Runs `attempt` until it succeeds, first after `first`, then after twice
-/// the last wait each time, up to `longest`.
-fn retry_doubling(
-    mut attempt: impl FnMut() -> bool,
-    mut sleep: impl FnMut(Duration),
-    first: Duration,
-    longest: Duration,
-) {
-    let mut wait = first;
-    loop {
-        sleep(wait);
-        if attempt() {
-            return;
-        }
-        wait = (wait * 2).min(longest);
     }
 }
 
@@ -838,18 +852,21 @@ mod tests {
     use rusqlite::OptionalExtension;
 
     #[test]
-    fn retry_doubles_wait_up_to_longest() {
-        let (mut tries, mut waits) = (0, Vec::new());
-        retry_doubling(
-            || {
-                tries += 1;
-                tries == 4
+    fn failed_look_tried_until_built() {
+        let mut looks = [false, false, true, true].into_iter();
+        let mut waits = Vec::new();
+        keep_looking(
+            false,
+            || looks.next().unwrap(),
+            |wait| {
+                waits.push(wait.map(|wait| wait.as_secs()));
+                waits.len() < 5
             },
-            |wait| waits.push(wait.as_secs()),
             Duration::from_secs(1),
             Duration::from_secs(3),
         );
-        assert_eq!(waits, [1, 2, 3, 3]);
+        // Doubled up to the longest while it fails, then only asks wake it.
+        assert_eq!(waits, [Some(1), Some(2), Some(3), None, None]);
     }
 
     #[test]

@@ -739,6 +739,7 @@ fn apply_planned<'db>(
             }
             rebuild_slices(conn, plan, &[], &relinked)
         })?;
+        db.ask_look();
         if trusts {
             summary.trusted_new_keys = Some(true);
         }
@@ -768,6 +769,7 @@ fn apply_planned<'db>(
         rebuild_slices(conn, plan, &before, &relinked)?;
         Ok(copied)
     })?;
+    db.ask_look();
     // Checks remembered for the sessions that grew or were vouched for go by
     // themselves, as these gained events or ledger entries.
     took_in(db);
@@ -808,7 +810,10 @@ fn grown(plan: &Plan) -> Vec<&str> {
 /// took in and of the sessions that stepped aside around it and around
 /// `before`, see `slices::rebuild_merged_in`, so the stats count the play as
 /// soon as the library shows it. Sessions only vouched for keep theirs,
-/// unless they are copies of phone play, which rank anew.
+/// unless they are copies of phone play, which rank anew. The trust the
+/// merge records and the ledgers it relays may move other copies, which
+/// the look of the upkeep it asks for then ranks anew, see
+/// `slices::ensure_current`.
 /// Games that count as another one now step aside as that one does, and so
 /// do the `relinked` games, whose links the merge took from another device.
 fn rebuild_slices(

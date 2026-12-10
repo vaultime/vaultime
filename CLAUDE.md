@@ -187,11 +187,15 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   a copy that comes in, grows, takes a correction or is vouched for are
   built again with those of the copies beside it, each
   app's copies weighed at once (`copies::cuts_for`), and so are the copies
-  beside a deleted game's. The settings keep how each copy that meets
-  another and fails its check stands (`copies::trust_fingerprint`), and a
-  start or a write of another program that finds that changed, as after a
-  ledger broke or the device's keys changed, builds every slice again
-  (`slices::ensure_current`).
+  beside a deleted game's. The settings keep each copy that meets another
+  with how it stands with its check (`copies::trust_fingerprint`, its
+  chains checked on eight readers side by side). The upkeep looks at that
+  at a start and whenever a write asks (`Database::ask_look`): a write of
+  another program, trust in a key by a pairing or a phone's link, a merge,
+  which records trust and relays ledgers, and a ledger key read late. One
+  that finds it moved builds every slice again on the upkeep thread, and
+  one that fails runs again after a doubling wait until it succeeds, while
+  the pages keep the slices they have (`slices::ensure_current`).
 - Android sessions are read from the usage history after the fact, so they
   keep the `Local` label with a note on where they came from. A read ends a
   session at each set the clock log notes and at each restart, and goes on

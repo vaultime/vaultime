@@ -400,6 +400,13 @@ pub(crate) fn act_as(pc: Option<&(SigningKey, String)>) {
     TEST_PC.with(|current| *current.borrow_mut() = pc.cloned());
 }
 
+/// The PC this test thread acts as, none for the shared one, for a thread
+/// it starts to act as it too.
+#[cfg(test)]
+pub(crate) fn acting() -> Option<(SigningKey, String)> {
+    TEST_PC.with(|pc| pc.borrow().clone())
+}
+
 /// The PC this test thread acts as, for another thread to act as it too.
 #[cfg(test)]
 pub(crate) fn acting_as() -> (SigningKey, String) {
