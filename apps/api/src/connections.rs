@@ -593,8 +593,9 @@ impl Default for Table {
             next: 0,
             turned_away: Tally::new(
                 Level::WARN,
-                "a device opened more connections at once than the server takes from one \
-                 address, so it closes the new ones until some of the others end",
+                "a device, or a proxy not listed in VAULTIME_TRUSTED_PROXIES, opened more \
+                 connections at once than the server takes from one address, so it closes the \
+                 new ones until some of the others end",
             ),
             closed_for_connections: Tally::new(
                 Level::WARN,
