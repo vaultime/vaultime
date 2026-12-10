@@ -22,7 +22,7 @@ use std::future::Future;
 use std::io::{self, ErrorKind, IoSlice};
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -33,6 +33,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Instant, Interval, MissedTickBehavior, Sleep};
 use tracing::{Level, info, warn};
+use uuid::Uuid;
 
 use crate::constants::{
     ACCEPT_RETRY_MS, LOG_REPEAT_INTERVAL_SECS, MAX_OPEN_CONNECTIONS,
@@ -363,9 +364,10 @@ pub struct Connection {
     next_request: AtomicU64,
     /// The bytes the stream wrote out, by which an answer's pace counts.
     written: AtomicU64,
-    /// Whether a request on it carried a session that checked out, so the
-    /// cap closes it only once no connection of anyone else is left to close.
-    signed_in: AtomicBool,
+    /// The account of the last request on it that carried a session that
+    /// checked out, so the cap closes it only once no connection of anyone
+    /// else is left to close, and then of the account that holds the most.
+    account: Mutex<Option<Uuid>>,
 }
 
 /// In `Connection::state`, the server asked the connection to close.
@@ -455,14 +457,15 @@ impl Connection {
         self.state.load(Ordering::Acquire) == 0
     }
 
-    /// Notes that a request on the connection carried a session that
-    /// checked out.
-    pub fn signed_in(&self) {
-        self.signed_in.store(true, Ordering::Release);
+    /// Notes that a request on the connection carried a session of
+    /// `account` that checked out.
+    pub fn signed_in(&self, account: Uuid) {
+        *self.account.lock().unwrap_or_else(PoisonError::into_inner) = Some(account);
     }
 
-    fn carried_session(&self) -> bool {
-        self.signed_in.load(Ordering::Acquire)
+    /// The account of the last signed-in request on the connection.
+    fn account(&self) -> Option<Uuid> {
+        *self.account.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn asked(&self) -> bool {
@@ -718,43 +721,51 @@ impl PerAddress {
     }
 }
 
+/// A connection the cap may close: its address, its number and the account
+/// of the last signed-in request on it.
+type Candidate = (AddressRange, u64, Option<Uuid>);
+/// How the cap picks the connection to close of some candidates.
+type Pick = fn(&Table, &[Candidate]) -> Option<(AddressRange, u64)>;
+
 impl Table {
     /// Closes a handshake the ladder picks (`pick`), and says whether there
     /// was one.
     fn close_handshake(&mut self) -> bool {
         let handshakes = self.open_where(|open| open.handshaking);
-        self.close_one(handshakes)
+        self.close_one(handshakes, Self::pick)
     }
 
-    /// Closes a connection without a request in flight that the ladder
-    /// picks (`pick`), one that never carried a signed-in request while
-    /// there is one, and says whether there was one.
+    /// Closes a connection without a request in flight, one that never
+    /// carried a signed-in request while there is one, which the ladder
+    /// picks (`pick`), else one of the account that holds the most such
+    /// connections, its oldest (`pick_signed_in`), and says whether there
+    /// was one.
     fn close_idle(&mut self) -> bool {
         let (signed_in, anyone): (Vec<_>, Vec<_>) = self
             .open_where(|open| open.connection.idle())
             .into_iter()
-            .partition(|(_, _, carried_session)| *carried_session);
-        self.close_one(anyone) || self.close_one(signed_in)
+            .partition(|(_, _, account)| account.is_some());
+        self.close_one(anyone, Self::pick) || self.close_one(signed_in, Self::pick_signed_in)
     }
 
-    /// The connections that `keep` keeps, by address and number, with
-    /// whether they carried a signed-in request.
-    fn open_where(&self, keep: impl Fn(&Open) -> bool) -> Vec<(AddressRange, u64, bool)> {
+    /// The connections that `keep` keeps, by address and number, with the
+    /// account of the last signed-in request on each.
+    fn open_where(&self, keep: impl Fn(&Open) -> bool) -> Vec<Candidate> {
         self.held
             .iter()
             .flat_map(|(address, held)| {
                 held.open
                     .iter()
                     .filter(|(_, open)| keep(open))
-                    .map(|(id, open)| (*address, *id, open.connection.carried_session()))
+                    .map(|(id, open)| (*address, *id, open.connection.account()))
             })
             .collect()
     }
 
-    /// Closes the one of `candidates` the ladder picks, else, as one got a
+    /// Closes the one of `candidates` that `pick` picks, else, as one got a
     /// request meanwhile, the next, and says whether one went.
-    fn close_one(&mut self, mut candidates: Vec<(AddressRange, u64, bool)>) -> bool {
-        while let Some((address, id)) = self.pick(&candidates) {
+    fn close_one(&mut self, mut candidates: Vec<Candidate>, pick: Pick) -> bool {
+        while let Some((address, id)) = pick(self, &candidates) {
             if self.close(address, id) {
                 return true;
             }
@@ -763,11 +774,31 @@ impl Table {
         false
     }
 
+    /// Of signed-in `candidates`, the oldest connection of the account that
+    /// holds the most of them, so no account, however many networks its
+    /// connections come from, closes those of another first. Of accounts
+    /// that hold as many, the one with the oldest connection goes first.
+    fn pick_signed_in(&self, candidates: &[Candidate]) -> Option<(AddressRange, u64)> {
+        let mut accounts: HashMap<Uuid, (usize, Reverse<u64>)> = HashMap::new();
+        for (_, id, account) in candidates {
+            let Some(account) = account else { continue };
+            let (count, oldest) = accounts.entry(*account).or_insert((0, Reverse(*id)));
+            *count += 1;
+            *oldest = (*oldest).max(Reverse(*id));
+        }
+        let (chosen, _) = accounts.into_iter().max_by_key(|(_, held)| *held)?;
+        candidates
+            .iter()
+            .filter(|(_, _, account)| *account == Some(chosen))
+            .min_by_key(|(_, id, _)| *id)
+            .map(|(address, id, _)| (*address, *id))
+    }
+
     /// Of `candidates`, the network of the top rung that holds the most, in
     /// it the network of the next rung that holds the most, down to the
     /// address, and there the oldest connection. Of networks that hold as
     /// many, the one with the oldest connection goes first.
-    fn pick(&self, candidates: &[(AddressRange, u64, bool)]) -> Option<(AddressRange, u64)> {
+    fn pick(&self, candidates: &[Candidate]) -> Option<(AddressRange, u64)> {
         let mut left: Vec<(&[AddressRange], AddressRange, u64)> = candidates
             .iter()
             .filter_map(|(address, id, _)| {
@@ -1468,7 +1499,7 @@ pub(crate) mod tests {
         for address in ["192.0.2.1", "198.51.100.7"] {
             let mut slot = held.take(&at(address), ROOMY, all).unwrap();
             slot.shook_hands();
-            slot.connection.signed_in();
+            slot.connection.signed_in(Uuid::new_v4());
             devices.push(slot);
         }
         // One connection from each of many /16s.
@@ -1493,6 +1524,44 @@ pub(crate) mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn signed_in_flood_closes_its_own_account() {
+        let held = PerAddress::default();
+        let all = Caps {
+            connections: 8,
+            handshakes: 64,
+        };
+        // A home network whose devices of one account keep three.
+        let home = Uuid::new_v4();
+        let mut devices = Vec::new();
+        for last in 1..=3 {
+            let mut slot = held
+                .take(&at(&format!("192.0.2.{last}")), ROOMY, all)
+                .unwrap();
+            slot.shook_hands();
+            slot.connection.signed_in(home);
+            devices.push(slot);
+        }
+        // Another account signs in from one address in each of many /16s.
+        let flooding = Uuid::new_v4();
+        let mut flood = Vec::new();
+        for n in 1..=5 {
+            let mut slot = held.take(&at(&format!("{n}.1.0.1")), ROOMY, all).unwrap();
+            slot.shook_hands();
+            slot.connection.signed_in(flooding);
+            flood.push(slot);
+        }
+        for n in 6..=10 {
+            let mut slot = held.take(&at(&format!("{n}.1.0.1")), ROOMY, all).unwrap();
+            slot.shook_hands();
+            slot.connection.signed_in(flooding);
+            flood.push(slot);
+        }
+        assert!(!devices.iter().any(|slot| slot.connection.asked()));
+        // Its oldest went first.
+        assert!(flood[..5].iter().all(|slot| slot.connection.asked()));
     }
 
     #[test]

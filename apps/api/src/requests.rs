@@ -40,6 +40,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Instant, Sleep};
 use tower::layer::util::Stack;
 use tower::{Layer, Service, ServiceExt};
+use uuid::Uuid;
 
 use crate::connections::{Connection, InFlight, Pace, Watched, poll_until};
 use crate::constants::{
@@ -140,10 +141,10 @@ pub struct Connected {
 }
 
 impl Connected {
-    /// Notes that the request carried a session that checked out, so the
-    /// cap of connections closes its connection last.
-    pub fn signed_in(&self) {
-        self.connection.signed_in();
+    /// Notes that the request carried a session of `account` that checked
+    /// out, so the cap of connections closes its connection last.
+    pub fn signed_in(&self, account: Uuid) {
+        self.connection.signed_in(account);
     }
 
     /// `response` under the deadlines of its answer, holding its request

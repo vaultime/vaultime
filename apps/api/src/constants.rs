@@ -467,8 +467,8 @@ pub const MAX_OPEN_CONNECTIONS_PER_ADDRESS: usize = 32;
 /// only once its body arrived whole or an upload holds its account's lock
 /// (`requests::Work`), of the network that
 /// holds the most such connections, picked down the ladder of networks, and
-/// one that carried a signed-in request only once no other is left
-/// (`connections::PerAddress`). While every connection has a request in
+/// one that carried a signed-in request only once no other is left, then
+/// the oldest of the account that holds the most (`connections::PerAddress`). While every connection has a request in
 /// flight the server closes the new one, until one of them ends, which the
 /// deadlines of each request (`requests.rs`) see to. So a device with many
 /// addresses can use up neither memory nor file handles, a flood from one

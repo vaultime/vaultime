@@ -340,7 +340,7 @@ fn signed_in(parts: &Parts, state: &AppState, account_id: Uuid) -> AppResult<()>
         work.keep(place);
     }
     if let Some(connected) = parts.extensions.get::<Connected>() {
-        connected.signed_in();
+        connected.signed_in(account_id);
     }
     Ok(())
 }
