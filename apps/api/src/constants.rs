@@ -245,6 +245,10 @@ pub const UTF8_CHAR_MAX_BYTES: usize = 4;
 /// Most bytes one character takes in JSON, as an escaped control character
 /// like `\u001f`, fixed by the format.
 pub const JSON_CHAR_MAX_BYTES: usize = 6;
+/// Most digits of a ledger's sequence, which counts from 1 as an `i64`.
+pub const SEQUENCE_MAX_DIGITS: usize = i64::MAX.ilog10() as usize + 1;
+/// A SHA-256 digest as hex, fixed by its format.
+pub const SHA256_HEX_CHARS: usize = 64;
 /// What the app's sealing adds to what it seals: the nonce and the tag of
 /// XChaCha20-Poly1305, fixed by the format.
 pub const SEAL_OVERHEAD_BYTES: usize = 24 + 16;
@@ -352,10 +356,18 @@ pub const DEFAULT_STALE_PENDING_BACKUP_SECS: i64 = 60 * SECS_PER_MINUTE;
 /// its PC's artwork cache in the one request that creates it, which the app
 /// cannot split, so this lies far above the largest library.
 pub const MAX_BLOB_IDS_PER_BACKUP: usize = 100_000;
-/// Largest request that creates a backup, in bytes. An artwork id takes 67
-/// as JSON, its 64 digits, two quotes and a comma, and a MiB is left for
-/// the rest.
-pub const MAX_BACKUP_REQUEST_BYTES: usize = MAX_BLOB_IDS_PER_BACKUP * 67 + 1024 * 1024;
+/// Largest request that creates a backup, in bytes: every artwork id it
+/// may name, its label, checksum and metadata at their longest, and the
+/// move of its PC's ledger with a handover.
+pub const MAX_BACKUP_REQUEST_BYTES: usize = r#"{"label":"","checksum":"","metadata_json":,"blob_ids":[],"ledger_device_id":"","writer_key":"","base_sequence":,"base_hash":"","head_sequence":,"head_hash":"","writer_signature":"","handover_signature":""}"#.len()
+    + MAX_BLOB_IDS_PER_BACKUP * (r#""""#.len() + SHA256_HEX_CHARS)
+    + (MAX_BLOB_IDS_PER_BACKUP - 1)
+    + MAX_DEVICE_FIELD_CHARS * JSON_CHAR_MAX_BYTES
+    + SHA256_HEX_CHARS
+    + MAX_BACKUP_METADATA_BYTES
+    + DEVICE_TAG_HEX_CHARS
+    + LEDGER_KEY_HEX_CHARS
+    + 2 * (SEQUENCE_MAX_DIGITS + SHA256_HEX_CHARS + LEDGER_SIGNATURE_HEX_CHARS);
 
 // Deadlines of requests
 //
@@ -389,9 +401,22 @@ pub const LEAST_TRANSFER_BYTES_PER_SEC: u64 = 8 * 1024;
 /// for a request that moves no backup or image. Same as
 /// `CLOUD_TRANSFER_GRACE` in the desktop core's `constants.rs`.
 pub const TRANSFER_GRACE_SECS: u64 = 60;
-/// Largest body of a request other than an upload or a new backup's, in
-/// bytes, axum's default.
-pub const MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
+/// Largest move of an account's devices to their tags, in bytes: as many
+/// moves as one request takes, each id at its longest.
+pub const TAG_MOVES_MAX_BYTES: usize = r#"{"tags":[]}"#.len()
+    + MAX_TAG_MOVES_PER_REQUEST
+        * (r#"{"device_id":"","tag":""}"#.len()
+            + MAX_DEVICE_FIELD_CHARS * JSON_CHAR_MAX_BYTES
+            + DEVICE_TAG_HEX_CHARS)
+    + (MAX_TAG_MOVES_PER_REQUEST - 1);
+/// Largest body of a signed-in request other than an upload, a new backup's
+/// and the move of an account of 0.7, in bytes: the move of an account's
+/// devices to their tags, the largest, which a test builds with the others.
+pub const MAX_REQUEST_BYTES: usize = TAG_MOVES_MAX_BYTES;
+/// Largest body of the move of an account of 0.7, in bytes, which carries
+/// the password of 0.7, which that server took in a body of up to axum's
+/// default of 2 MiB.
+pub const MAX_UPGRADE_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 /// Largest body of a request to a route that takes no session, which
 /// anyone may call, in bytes, so the server buffers little for anyone: the
 /// largest such request, a phone's join with its sealed request at its

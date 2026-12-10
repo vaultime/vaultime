@@ -26,7 +26,8 @@ use tower_http::trace::TraceLayer;
 use crate::AppState;
 use crate::auth::{AuthenticatedAccount, DeviceSession};
 use crate::constants::{
-    MAX_BACKUP_REQUEST_BYTES, MAX_PUBLIC_REQUEST_BYTES, MAX_REQUEST_BYTES, SIGN_IN_VERSION,
+    MAX_BACKUP_REQUEST_BYTES, MAX_PUBLIC_REQUEST_BYTES, MAX_REQUEST_BYTES,
+    MAX_UPGRADE_REQUEST_BYTES, SIGN_IN_VERSION,
 };
 use crate::error::AppError;
 use crate::models::HealthResponse;
@@ -59,7 +60,6 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v2/links/claim", post(links::claim))
         .route_layer(body_limit(MAX_PUBLIC_REQUEST_BYTES));
     Router::new()
-        .route("/v2/auth/upgrade", post(accounts::upgrade))
         .route("/v2/account", delete(account_deletion::delete_account))
         .route("/v2/account/challenge", get(recovery::challenge))
         .route("/v2/account/password", post(recovery::new_password))
@@ -96,6 +96,10 @@ pub(crate) fn router(state: AppState) -> Router {
         )
         .route("/v1/{*rest}", any(dropped))
         .route_layer(body_limit(MAX_REQUEST_BYTES))
+        .route(
+            "/v2/auth/upgrade",
+            post(accounts::upgrade).route_layer(body_limit(MAX_UPGRADE_REQUEST_BYTES)),
+        )
         .route(
             "/v2/backups",
             get(backups::list_backups::<DeviceSession>)
@@ -240,6 +244,120 @@ mod tests {
         serde_json::from_value::<NewAccountRequest>(sign_up).unwrap();
         serde_json::from_value::<JoinLinkRequest>(join).unwrap();
         serde_json::from_value::<LoginKeyRequest>(login).unwrap();
+    }
+
+    #[test]
+    fn signed_in_bodies_fit() {
+        use crate::constants::{
+            DEVICE_TAG_HEX_CHARS, FOLDER_KEY_CHECK_HEX_CHARS, KDF_SALT_BYTES, KEY_ID_BYTES,
+            LEDGER_KEY_HEX_CHARS, LEDGER_SIGNATURE_HEX_CHARS, LINK_SECRET_HEX_CHARS,
+            LOGIN_KEY_BYTES, MAX_BACKUP_METADATA_BYTES, MAX_BLOB_IDS_PER_BACKUP,
+            MAX_DEVICE_FIELD_CHARS, MAX_LEDGER_KEYS_PER_PC, MAX_LINK_GRANT_HEX_CHARS,
+            MAX_SEALED_FOLDER_KEY_HEX_CHARS, MAX_SEALED_NAME_CHARS, MAX_TAG_MOVES_PER_REQUEST,
+            MAX_WRAP_HEX_CHARS, SHA256_HEX_CHARS,
+        };
+        use crate::models::{
+            ApproveLinkRequest, CreateDeviceBackupRequest, DeviceNewPasswordRequest,
+            FolderKeyRequest, MoveWriterRequest, NewRecoveryKeyRequest, OpenLinkRequest,
+            RegisterDeviceRequest,
+        };
+        use serde_json::{Value, json};
+
+        // A control character, which JSON writes as six bytes, the most.
+        let widest = |chars: usize| "\u{1f}".repeat(chars);
+        let hex = |chars: usize| "a".repeat(chars);
+        let bytes = |body: &Value| serde_json::to_vec(body).unwrap().len();
+        let device = json!({
+            "client_device_id": hex(DEVICE_TAG_HEX_CHARS),
+            "device_name": widest(MAX_DEVICE_FIELD_CHARS),
+            "platform": widest(MAX_DEVICE_FIELD_CHARS),
+            "app_version": widest(MAX_DEVICE_FIELD_CHARS),
+            "sealed_name": hex(MAX_SEALED_NAME_CHARS),
+        });
+        let kdf = json!({
+            "salt": hex(2 * KDF_SALT_BYTES),
+            "memory_kib": i32::MIN, "passes": i32::MIN, "lanes": i32::MIN,
+        });
+        let approve = json!({
+            "device": device,
+            "claim_hash": hex(SHA256_HEX_CHARS),
+            "grant": hex(MAX_LINK_GRANT_HEX_CHARS),
+        });
+        let password = json!({
+            "kdf": kdf,
+            "login_key": hex(2 * LOGIN_KEY_BYTES),
+            "password_wrap": hex(MAX_WRAP_HEX_CHARS),
+            "sign_out_others": false,
+            "current_login_key": hex(2 * LOGIN_KEY_BYTES),
+            "key_id": hex(2 * KEY_ID_BYTES),
+        });
+        let recovery = json!({
+            "recovery_login_key": hex(2 * LOGIN_KEY_BYTES),
+            "recovery_wrap": hex(MAX_WRAP_HEX_CHARS),
+            "current_login_key": hex(2 * LOGIN_KEY_BYTES),
+            "key_id": hex(2 * KEY_ID_BYTES),
+        });
+        let folder_key = json!({
+            "generation": u32::MAX,
+            "key_check": hex(FOLDER_KEY_CHECK_HEX_CHARS),
+            "sealed_key": hex(MAX_SEALED_FOLDER_KEY_HEX_CHARS),
+            "replaces": hex(FOLDER_KEY_CHECK_HEX_CHARS),
+        });
+        let writer = json!({
+            "ledger_device_id": hex(DEVICE_TAG_HEX_CHARS),
+            "writer_key": hex(LEDGER_KEY_HEX_CHARS),
+            "head_sequence": i64::MAX,
+            "head_hash": hex(SHA256_HEX_CHARS),
+            "other_keys": vec![hex(LEDGER_KEY_HEX_CHARS); MAX_LEDGER_KEYS_PER_PC as usize - 1],
+        });
+        let link = json!({ "id": hex(LINK_SECRET_HEX_CHARS) });
+        let moves = json!({
+            "tags": vec![
+                json!({
+                    "device_id": widest(MAX_DEVICE_FIELD_CHARS),
+                    "tag": hex(DEVICE_TAG_HEX_CHARS),
+                });
+                MAX_TAG_MOVES_PER_REQUEST
+            ],
+        });
+        for body in [
+            &device,
+            &approve,
+            &password,
+            &recovery,
+            &folder_key,
+            &writer,
+            &link,
+        ] {
+            assert!(bytes(body) <= MAX_REQUEST_BYTES, "{} bytes", bytes(body));
+        }
+        // The cap is worked out from the move to tags, the largest.
+        assert_eq!(bytes(&moves), MAX_REQUEST_BYTES);
+        let backup = json!({
+            "label": widest(MAX_DEVICE_FIELD_CHARS),
+            "checksum": hex(SHA256_HEX_CHARS),
+            "metadata_json": hex(MAX_BACKUP_METADATA_BYTES - r#""""#.len()),
+            "blob_ids": vec![hex(SHA256_HEX_CHARS); MAX_BLOB_IDS_PER_BACKUP],
+            "ledger_device_id": hex(DEVICE_TAG_HEX_CHARS),
+            "writer_key": hex(LEDGER_KEY_HEX_CHARS),
+            "base_sequence": i64::MAX,
+            "base_hash": hex(SHA256_HEX_CHARS),
+            "head_sequence": i64::MAX,
+            "head_hash": hex(SHA256_HEX_CHARS),
+            "writer_signature": hex(LEDGER_SIGNATURE_HEX_CHARS),
+            "handover_signature": hex(LEDGER_SIGNATURE_HEX_CHARS),
+        });
+        assert_eq!(bytes(&backup), MAX_BACKUP_REQUEST_BYTES);
+        // The requests the routes read, so the test follows their fields.
+        serde_json::from_value::<RegisterDeviceRequest>(device).unwrap();
+        serde_json::from_value::<ApproveLinkRequest>(approve).unwrap();
+        serde_json::from_value::<DeviceNewPasswordRequest>(password).unwrap();
+        serde_json::from_value::<NewRecoveryKeyRequest>(recovery).unwrap();
+        serde_json::from_value::<FolderKeyRequest>(folder_key).unwrap();
+        serde_json::from_value::<MoveWriterRequest>(writer).unwrap();
+        serde_json::from_value::<OpenLinkRequest>(link).unwrap();
+        serde_json::from_value::<tags::MovesRequest>(moves).unwrap();
+        serde_json::from_value::<CreateDeviceBackupRequest>(backup).unwrap();
     }
 
     #[tokio::test]

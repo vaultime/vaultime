@@ -48,7 +48,7 @@ pub(super) fn device_tag<'a>(raw: &'a str, field: &str) -> AppResult<&'a str> {
 }
 
 #[derive(Debug, Deserialize)]
-struct MovesRequest {
+pub(super) struct MovesRequest {
     tags: Vec<MoveRequest>,
 }
 
