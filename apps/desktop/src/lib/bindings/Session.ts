@@ -2,22 +2,44 @@
 
 export type Session = { id: string, game_id: string, device_id: string, started_at_wall: string, ended_at_wall: string | null, elapsed_monotonic_ms: number, 
 /**
- * Active, idle and runtime reach the pages without the time set
- * aside, which the `set_aside` times hold, so the record has both
- * added up.
+ * The record: active, idle and runtime as the session's events hold
+ * them, which the time set aside, the time counted with another copy
+ * and the time counted add up to. They reach the pages as `record_*`,
+ * so a page that sums sessions never takes them for counted time.
  */
-active_ms: number, idle_ms: number, runtime_ms: number, integrity_status: string, closed_cleanly: boolean, 
+record_active_ms: number, record_idle_ms: number, record_runtime_ms: number, integrity_status: string, closed_cleanly: boolean, 
 /**
  * Runtime, active and idle time set aside because the game steps aside
  * for others. Worked out from the play slices, never stored.
  */
 set_aside_ms: number, set_aside_active_ms: number, set_aside_idle_ms: number, 
 /**
- * Runtime, active and idle time the session adds to totals: without the
- * time set aside, and with the time it shares with another copy of its
- * game counted once. Worked out for the pages, never stored.
+ * Runtime, active and idle time that counts with another copy of the
+ * same game, like a linked install or the game on another PC. One game
+ * cannot be played twice at once, so time two copies ran through at
+ * once counts once, shared between them, and a phone's read session
+ * leaves what a copy of its play ranked above it holds to that copy,
+ * see `usage::copies::cut`. Worked out from the play slices, never
+ * stored.
+ */
+copy_overlap_ms: number, copy_overlap_active_ms: number, copy_overlap_idle_ms: number, 
+/**
+ * The device whose copy holds that time, where one device other than
+ * the session's own holds all of it. Never stored.
+ */
+copy_overlap_device?: string, 
+/**
+ * Runtime, active and idle time the session adds to totals: its record
+ * without the time set aside and the time counted with another copy.
+ * Worked out for the pages, never stored.
  */
 counted_runtime_ms: number, counted_active_ms: number, counted_idle_ms: number, 
+/**
+ * Whether it is play, as every count of sessions takes it, see
+ * `playtime::games::counts_as_play`. Worked out for the pages, never
+ * stored.
+ */
+counts_as_play: boolean, 
 /**
  * The game the session was recorded with, when it is shown as the game
  * that one is linked to. Never stored, the session keeps its own game.

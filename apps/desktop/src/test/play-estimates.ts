@@ -62,9 +62,9 @@ function touches({ start, end }: Span, from: number, to: number): boolean {
 
 /** The runtime of a span that falls between `from` and `to`, spread evenly. */
 function runtimeWithin({ session, start, end }: Span, from: number, to: number): number {
-  if (end <= start) return start >= from && start < to ? session.runtime_ms : 0;
+  if (end <= start) return start >= from && start < to ? session.counted_runtime_ms : 0;
   const overlap = Math.min(end, to) - Math.max(start, from);
-  return overlap > 0 ? Math.round((session.runtime_ms * overlap) / (end - start)) : 0;
+  return overlap > 0 ? Math.round((session.counted_runtime_ms * overlap) / (end - start)) : 0;
 }
 
 /**
@@ -75,7 +75,7 @@ function playedBetween(
   spans: Span[],
   from: number,
   to: number,
-  pick: (session: Session) => number = (session) => session.runtime_ms,
+  pick: (session: Session) => number = (session) => session.counted_runtime_ms,
 ): number {
   const inside = spans.filter((span) => touches(span, from, to));
   const untimed = inside.filter((span) => span.end <= span.start).reduce((sum, span) => sum + pick(span.session), 0);
@@ -98,7 +98,7 @@ function playedBetween(
 function periodPlay(spans: Span[], bucket: string, from: number, to: number): PeriodPlay | null {
   const played = playedBetween(spans, from, to);
   if (played <= 0) return null;
-  const active = Math.min(played, playedBetween(spans, from, to, (session) => session.active_ms));
+  const active = Math.min(played, playedBetween(spans, from, to, (session) => session.counted_active_ms));
   return { bucket, played_ms: played, active_ms: active, idle_ms: played - active };
 }
 

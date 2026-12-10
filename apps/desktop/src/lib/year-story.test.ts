@@ -91,8 +91,8 @@ describe("yearStory", () => {
     const idle = session(at(2026, 4, 1, 12), 600, {
       id: "idle-4-1",
       game_id: "idle",
-      active_ms: 60 * MINUTE_MS,
-      idle_ms: 540 * MINUTE_MS,
+      record_active_ms: 60 * MINUTE_MS,
+      record_idle_ms: 540 * MINUTE_MS,
     });
     const story = storyOf([played("hades", 3, 5, 19, 120), idle]);
     expect(story.game).toMatchObject({ gameId: "hades", activeMs: 120 * MINUTE_MS, runtimeMs: 120 * MINUTE_MS });

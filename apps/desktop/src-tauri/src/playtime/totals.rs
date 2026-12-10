@@ -18,6 +18,7 @@ use crate::db::repo::games;
 use crate::db::repo::map_db;
 use crate::db::repo::sessions::row_to_session;
 use crate::error::Result;
+use crate::playtime::games::counts_as_play;
 use crate::playtime::slices::{
     self as slices, STEPS_ASIDE, Slice, Span, TimedEvent, apportion, aside_stretches,
     join_stretches, placing_events, slice_of, slices_from, spans_of, sum_of, wall_ms,
@@ -795,55 +796,148 @@ fn show_linked_games(db: &Database, sessions: &mut [Session]) -> Result<()> {
     Ok(())
 }
 
-/// Brings sessions to what pages show, which is what counts: runtime, active
-/// and idle time without the time set aside, which `set_aside_*` keeps, and
-/// in `counted_*` what each adds to totals, time shared with another copy
-/// of its game counted once. Running sessions, already brought up to the
-/// latest tick, are placed up to it. It reads all of it in one transaction,
-/// so a write between its parts never makes them disagree.
+/// Brings sessions to what pages show: each keeps its record, and gets the
+/// parts of it that count elsewhere, the time set aside in `set_aside_*`
+/// and the time counted with another copy of its game in
+/// `copy_overlap_*`, and what it adds to totals in `counted_*`, which those
+/// parts add up to the record with, and whether it is play. Running
+/// sessions, already brought up to the latest tick, are placed up to it.
+/// It reads all of it in one transaction, so a write between its parts
+/// never makes them disagree.
 pub fn show_counted(
     db: &Database,
     live: &LiveSessions,
     sessions: &mut [Session],
     now_ms: i64,
 ) -> Result<()> {
-    db.with_transaction(|conn| show_counted_in(conn, live, sessions, now_ms))
+    db.with_transaction(|conn| show_counted_in(conn, live, sessions, now_ms).map(|_| ()))
 }
 
 /// `show_counted` on `conn`, as in a transaction of the caller.
+/// Returns where each session's time counted with another copy fell.
 pub(crate) fn show_counted_in(
     conn: &rusqlite::Connection,
     live: &LiveSessions,
     sessions: &mut [Session],
     now_ms: i64,
-) -> Result<()> {
+) -> Result<SharedAt> {
     fill_set_aside_in(conn, live, sessions, now_ms)?;
-    fill_copy_overlap_in(conn, live, sessions, now_ms)?;
-    fill_yielded_in(conn, live, sessions, now_ms)?;
-    for session in sessions {
-        session.runtime_ms = (session.runtime_ms - session.set_aside_ms).max(0);
-        session.active_ms = (session.active_ms - session.set_aside_active_ms).max(0);
-        session.idle_ms = (session.idle_ms - session.set_aside_idle_ms).max(0);
-        session.counted_runtime_ms = (session.runtime_ms - session.copy_overlap_ms).max(0);
-        session.counted_active_ms = (session.active_ms - session.copy_overlap_active_ms).max(0);
-        session.counted_idle_ms = (session.idle_ms - session.copy_overlap_idle_ms).max(0);
+    let (mut holders, shared_at) = fill_copy_overlap_in(conn, live, sessions, now_ms)?;
+    for (id, devices) in fill_yielded_in(conn, live, sessions, now_ms)? {
+        holders.entry(id).or_default().extend(devices);
     }
-    Ok(())
+    for session in sessions {
+        let record = [session.runtime_ms, session.active_ms, session.idle_ms].map(|ms| ms.max(0));
+        let mut aside = [
+            session.set_aside_ms,
+            session.set_aside_active_ms,
+            session.set_aside_idle_ms,
+        ];
+        let mut overlap = [
+            session.copy_overlap_ms,
+            session.copy_overlap_active_ms,
+            session.copy_overlap_idle_ms,
+        ];
+        // No part holds more than the record leaves it, so the parts and
+        // what counts add up to the record.
+        let mut counted = [0; 3];
+        for measure in [RUNTIME, ACTIVE, IDLE] {
+            aside[measure] = aside[measure].clamp(0, record[measure]);
+            overlap[measure] = overlap[measure].clamp(0, record[measure] - aside[measure]);
+            counted[measure] = record[measure] - aside[measure] - overlap[measure];
+        }
+        [
+            session.set_aside_ms,
+            session.set_aside_active_ms,
+            session.set_aside_idle_ms,
+        ] = aside;
+        [
+            session.copy_overlap_ms,
+            session.copy_overlap_active_ms,
+            session.copy_overlap_idle_ms,
+        ] = overlap;
+        [
+            session.counted_runtime_ms,
+            session.counted_active_ms,
+            session.counted_idle_ms,
+        ] = counted;
+        session.copy_overlap_device = match holders.get(&session.id) {
+            Some(devices) if session.copy_overlap_ms > 0 && devices.len() == 1 => devices
+                .first()
+                .filter(|device| **device != session.device_id)
+                .cloned(),
+            _ => None,
+        };
+        session.counts_as_play = counts_as_play(session);
+    }
+    Ok(shared_at)
+}
+
+/// Where the time each session counts with another copy of its game
+/// running beside it fell, by session: the start of each quarter hour with
+/// the runtime it shares there. The time a copy of phone play yields its
+/// stretches already leave out.
+pub(crate) type SharedAt = HashMap<String, Vec<(i64, i64)>>;
+
+/// The devices of the copies that hold time a session counts with another
+/// copy of its game, by session.
+type Holders = HashMap<String, BTreeSet<String>>;
+
+/// The devices that recorded those of the sessions `ids` that hold time,
+/// stored or, open, placed when asked for, by session.
+fn holding_devices<'a>(
+    conn: &rusqlite::Connection,
+    ids: impl IntoIterator<Item = &'a str>,
+) -> Result<HashMap<String, String>> {
+    let ids: BTreeSet<&str> = ids.into_iter().collect();
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, device_id FROM sessions
+             WHERE id IN (SELECT value FROM json_each(?1))
+               AND (ended_at_wall IS NULL OR EXISTS (SELECT 1 FROM play_slices
+                   WHERE play_slices.session_id = sessions.id AND play_slices.runtime_ms > 0))",
+    )?;
+    let rows = stmt.query_map([serde_json::to_string(&ids).unwrap_or_default()], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
+    rows.collect::<rusqlite::Result<_>>().map_err(map_db)
+}
+
+/// The devices that recorded the sessions `ids`, by session.
+fn devices_of<'a>(
+    conn: &rusqlite::Connection,
+    ids: impl IntoIterator<Item = &'a str>,
+) -> Result<HashMap<String, String>> {
+    let ids: BTreeSet<&str> = ids.into_iter().collect();
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, device_id FROM sessions WHERE id IN (SELECT value FROM json_each(?1))",
+    )?;
+    let rows = stmt.query_map([serde_json::to_string(&ids).unwrap_or_default()], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
+    rows.collect::<rusqlite::Result<_>>().map_err(map_db)
 }
 
 /// Adds to the time each session a phone's usage read wrote shares with
 /// copies of its play what it yields to those ranked above it, see
 /// `usage::copies::cut`, which stays in its record but counts nowhere, as
 /// the copy above holds it. A closed one yields what its slices leave out
-/// but for the time set aside, so it agrees with the totals.
+/// but for the time set aside, so it agrees with the totals. Returns the
+/// devices of the copies of its play beside each one that yields and hold
+/// time, among which those above it are.
 fn fill_yielded_in(
     conn: &rusqlite::Connection,
     live: &LiveSessions,
     sessions: &mut [Session],
     now_ms: i64,
-) -> Result<()> {
+) -> Result<Holders> {
     if sessions.is_empty() {
-        return Ok(());
+        return Ok(Holders::new());
     }
     {
         let ids: Vec<&str> = sessions.iter().map(|session| session.id.as_str()).collect();
@@ -862,7 +956,7 @@ fn fill_yielded_in(
             rows.collect::<rusqlite::Result<_>>()?
         };
         if read.is_empty() {
-            return Ok(());
+            return Ok(Holders::new());
         }
         let closed: Vec<&str> = sessions
             .iter()
@@ -884,6 +978,7 @@ fn fill_yielded_in(
             )?;
             rows.collect::<rusqlite::Result<_>>()?
         };
+        let mut yielding = Vec::new();
         for session in sessions
             .iter_mut()
             .filter(|session| read.contains(&session.id))
@@ -915,8 +1010,22 @@ fn fill_yielded_in(
             session.copy_overlap_ms += lost[0].max(0);
             session.copy_overlap_active_ms += lost[1].max(0);
             session.copy_overlap_idle_ms += lost[2].max(0);
+            if lost[0] > 0 {
+                yielding.push(session.id.clone());
+            }
         }
-        Ok(())
+        let beside = copies::copies_of(conn, &yielding)?;
+        let devices = holding_devices(conn, beside.values().flatten().map(String::as_str))?;
+        Ok(beside
+            .into_iter()
+            .map(|(id, copies)| {
+                let holders = copies
+                    .iter()
+                    .filter_map(|copy| devices.get(copy).cloned())
+                    .collect();
+                (id, holders)
+            })
+            .collect())
     }
 }
 
@@ -1067,25 +1176,30 @@ pub fn fill_copy_overlap(
     now_ms: i64,
 ) -> Result<()> {
     db.with_transaction(|conn| fill_copy_overlap_in(conn, live, sessions, now_ms))
+        .map(|_| ())
 }
 
 /// `fill_copy_overlap` on `conn`, as in a transaction of the caller.
+/// Returns the devices of the sessions each one that shares time shared its
+/// quarter hours with, and where its shared time fell, see `SharedAt`.
 fn fill_copy_overlap_in(
     conn: &rusqlite::Connection,
     live: &LiveSessions,
     sessions: &mut [Session],
     now_ms: i64,
-) -> Result<()> {
+) -> Result<(Holders, SharedAt)> {
     if sessions.is_empty() {
-        return Ok(());
+        return Ok(Default::default());
     }
     let (slices, spans) = copy_slices(conn, live, sessions, now_ms)?;
     if slices.is_empty() {
-        return Ok(());
+        return Ok(Default::default());
     }
     let cells = copy_cells(&slices);
+    let counted = counted_once(&cells, &spans);
     let mut shared: HashMap<&str, [i64; 3]> = HashMap::new();
-    for ((session, .., slice), counted) in slices.iter().zip(counted_once(&cells, &spans)) {
+    let mut shared_at = SharedAt::new();
+    for ((session, .., slice), counted) in slices.iter().zip(&counted) {
         let lost = [
             slice.runtime_ms - counted.runtime_ms,
             slice.active_ms - counted.active_ms,
@@ -1097,6 +1211,28 @@ fn fill_copy_overlap_in(
                 *total += part;
             }
         }
+        if lost[0] > 0 {
+            shared_at
+                .entry(session.clone())
+                .or_default()
+                .push((slice.start_ms, lost[0]));
+        }
+    }
+    // The sessions each that shares time ran beside in those quarter hours.
+    let mut beside: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+    for indices in shared_cells(&cells) {
+        for &index in &indices {
+            if slices[index].3 == counted[index] {
+                continue;
+            }
+            let own = cells[index].1;
+            beside.entry(own).or_default().extend(
+                indices
+                    .iter()
+                    .map(|&other| cells[other].1)
+                    .filter(|other| *other != own),
+            );
+        }
     }
     for session in sessions.iter_mut() {
         if let Some([runtime_ms, active_ms, idle_ms]) = shared.get(session.id.as_str()) {
@@ -1105,7 +1241,18 @@ fn fill_copy_overlap_in(
             session.copy_overlap_idle_ms = *idle_ms;
         }
     }
-    Ok(())
+    let devices = devices_of(conn, beside.values().flatten().copied())?;
+    let holders = beside
+        .into_iter()
+        .map(|(id, others)| {
+            let holders = others
+                .iter()
+                .filter_map(|other| devices.get(*other).cloned())
+                .collect();
+            (id.to_owned(), holders)
+        })
+        .collect();
+    Ok((holders, shared_at))
 }
 
 /// A slice with its session, its shown game and the game that recorded it.
@@ -2440,9 +2587,20 @@ mod tests {
         show_counted(&db, &LiveSessions::default(), &mut listed, 0).unwrap();
         let client_row = listed.iter().find(|row| row.id == launcher).unwrap();
         // The match and its copy ran from 19:00 to 20:30.
-        assert_eq!(client_row.runtime_ms, 90 * MINUTE);
+        assert_eq!(client_row.runtime_ms, 180 * MINUTE);
         assert_eq!(client_row.set_aside_ms, 90 * MINUTE);
         assert_eq!(client_row.counted_runtime_ms, 90 * MINUTE);
+        // Each keeps its record, which its parts add up to, and the match
+        // and its copy count their half hour together once.
+        for row in &listed {
+            let parts = row.set_aside_ms + row.copy_overlap_ms + row.counted_runtime_ms;
+            assert_eq!(parts, row.runtime_ms);
+            assert!(row.counts_as_play);
+        }
+        let shared: i64 = listed.iter().map(|row| row.copy_overlap_ms).sum();
+        assert_eq!(shared, 30 * MINUTE);
+        // Both ran on this device, so no other device holds that time.
+        assert!(listed.iter().all(|row| row.copy_overlap_device.is_none()));
         let counted: i64 = listed.iter().map(|row| row.counted_runtime_ms).sum();
         assert_eq!(counted, played_that_day(&db).1 * MINUTE);
         assert_eq!(played_that_day(&db), (180, 180));

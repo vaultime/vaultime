@@ -71,7 +71,7 @@ export const mergePreview: MergePreview = {
 // Steam's own count for three games. Balatro ran less on Steam than Vaultime
 // tracked, so it adds nothing.
 const trackedMs = (gameId: string) =>
-  allSessions.filter((session) => session.game_id === gameId).reduce((sum, session) => sum + session.runtime_ms, 0);
+  allSessions.filter((session) => session.game_id === gameId).reduce((sum, session) => sum + session.record_runtime_ms, 0);
 export const steamPreview: SteamPlaytimePreview = {
   found: true,
   account: "Player",
@@ -125,7 +125,11 @@ export const events: SessionEvent[] = allSessions.flatMap((session, index) => {
 });
 
 /** A correction as the core writes it: the event keeps the old times and the reason. */
-export function correct(session: Recorded, timing: Pick<Session, "ended_at_wall" | "runtime_ms" | "active_ms" | "idle_ms">, reason: string) {
+export function correct(
+  session: Recorded,
+  timing: Pick<Session, "ended_at_wall" | "record_runtime_ms" | "record_active_ms" | "record_idle_ms">,
+  reason: string,
+) {
   events.push({
     id: `${session.id}-corrected-${events.length}`,
     session_id: session.id,
@@ -135,15 +139,15 @@ export function correct(session: Recorded, timing: Pick<Session, "ended_at_wall"
     event_time_monotonic: null,
     payload_json: JSON.stringify({
       reason,
-      runtime_ms: timing.runtime_ms,
-      previous: { ended_at_wall: session.ended_at_wall, runtime_ms: session.runtime_ms },
+      runtime_ms: timing.record_runtime_ms,
+      previous: { ended_at_wall: session.ended_at_wall, runtime_ms: session.record_runtime_ms },
     }),
     hash_prev: "preview",
     hash_self: "preview",
     signature: null,
   });
   Object.assign(session, timing, {
-    elapsed_monotonic_ms: timing.runtime_ms,
+    elapsed_monotonic_ms: timing.record_runtime_ms,
     integrity_status: session.integrity_status === "suspicious" ? "suspicious" : "edited",
   });
   return counted(session);
@@ -158,9 +162,9 @@ export function addManual(gameId: string, startedAt: string, runtimeMs: number, 
     started_at_wall: iso(start),
     ended_at_wall: iso(start + runtimeMs),
     elapsed_monotonic_ms: runtimeMs,
-    active_ms: runtimeMs,
-    idle_ms: 0,
-    runtime_ms: runtimeMs,
+    record_active_ms: runtimeMs,
+    record_idle_ms: 0,
+    record_runtime_ms: runtimeMs,
     integrity_status: "manual",
     closed_cleanly: true,
   };
@@ -188,7 +192,7 @@ export function addManual(gameId: string, startedAt: string, runtimeMs: number, 
 
 // One session cut short and one added by hand, so both labels show.
 const leftRunning = allSessions.find(
-  (session) => session.ended_at_wall && session.integrity_status === "local" && session.runtime_ms > 3 * HOUR_MS,
+  (session) => session.ended_at_wall && session.integrity_status === "local" && session.record_runtime_ms > 3 * HOUR_MS,
 );
 if (leftRunning?.ended_at_wall) {
   const end = new Date(leftRunning.ended_at_wall).getTime() - HOUR_MS;
@@ -196,9 +200,9 @@ if (leftRunning?.ended_at_wall) {
     leftRunning,
     {
       ended_at_wall: iso(end),
-      runtime_ms: leftRunning.runtime_ms - HOUR_MS,
-      active_ms: leftRunning.active_ms - Math.max(0, HOUR_MS - leftRunning.idle_ms),
-      idle_ms: Math.max(0, leftRunning.idle_ms - HOUR_MS),
+      record_runtime_ms: leftRunning.record_runtime_ms - HOUR_MS,
+      record_active_ms: leftRunning.record_active_ms - Math.max(0, HOUR_MS - leftRunning.record_idle_ms),
+      record_idle_ms: Math.max(0, leftRunning.record_idle_ms - HOUR_MS),
     },
     "Left it running while I cooked",
   );

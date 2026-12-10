@@ -123,8 +123,8 @@ export function LiveBar() {
   const title = shown.title;
   // Two installs of one game running at once are one game here.
   const others = new Set(active.map((session) => session.game_id).filter((id) => id !== current.game_id)).size;
-  const counted = current.active_ms + current.idle_ms;
-  const activeShare = counted > 0 ? current.active_ms / counted : 1;
+  const counted = current.counted_active_ms + current.counted_idle_ms;
+  const activeShare = counted > 0 ? current.counted_active_ms / counted : 1;
   const trust = getIntegrityMeta(current.integrity_status).label;
   const startedAt = formatClockTime(parseVaultimeDate(current.started_at_wall));
 
@@ -158,13 +158,13 @@ export function LiveBar() {
       </div>
 
       <div className="flex min-w-0 flex-1 flex-col items-center gap-1.5">
-        <RunningClock runtimeMs={current.runtime_ms} since={countedAt[current.id]} maxRunOnMs={MAX_TICK_GAP_MS} />
+        <RunningClock runtimeMs={current.counted_runtime_ms} since={countedAt[current.id]} maxRunOnMs={MAX_TICK_GAP_MS} />
         <div className="flex items-center gap-2.5 text-meta text-faint tabular-nums">
-          <span className="whitespace-nowrap">Active {formatHoursMinutes(current.active_ms)}</span>
+          <span className="whitespace-nowrap">Active {formatHoursMinutes(current.counted_active_ms)}</span>
           <span aria-hidden="true" className="block h-1 w-20 overflow-hidden rounded-full bg-idle lg:w-40 xl:w-60">
             <span className="block h-full rounded-full bg-accent" style={{ width: `${Math.round(activeShare * 100)}%` }} />
           </span>
-          <span className="whitespace-nowrap">Idle {formatHoursMinutes(current.idle_ms)}</span>
+          <span className="whitespace-nowrap">Idle {formatHoursMinutes(current.counted_idle_ms)}</span>
         </div>
       </div>
 

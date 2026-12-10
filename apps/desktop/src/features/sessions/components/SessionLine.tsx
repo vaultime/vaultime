@@ -14,7 +14,13 @@ import { CorrectSessionDialog } from "@/features/sessions/components/CorrectSess
 import { MINUTE_MS, SESSION_NOTE_MAX_CHARS, USAGE_JOIN_GAP_MS } from "@/lib/constants";
 import { isMergedPc, pcName, recordedElsewhere } from "@/lib/devices";
 import { recordedThrough } from "@/lib/links";
-import { copiesNote, describeSession, sessionAmounts, sessionTrustNote } from "@/lib/session-lines";
+import {
+  copiesNote,
+  countedWithCopyNote,
+  describeSession,
+  sessionAmounts,
+  sessionTrustNote,
+} from "@/lib/session-lines";
 import { formatClockTime, formatHoursMinutes, formatSessionStart, parseVaultimeDate } from "@/lib/time";
 import type { OwnCopy, Session, SessionEvent } from "@/lib/types";
 import { DEVICE } from "@/lib/platform";
@@ -138,8 +144,10 @@ export function SessionLine({
   const own = ownCopy && copies.find((copy) => copy.id === ownCopy.session_id);
   const corrects = correctable(session) ? session : own && correctable(own) ? own : undefined;
   const held = heldLine(session, elsewhere);
-  const copied = copiesNote(session, copies, (deviceId) =>
-    deviceId === thisDeviceId ? null : pcName(devices, deviceId),
+  const nameOf = (deviceId: string) => (deviceId === thisDeviceId ? null : pcName(devices, deviceId));
+  const copied = copiesNote(session, copies, nameOf);
+  const countedWithCopy = countedWithCopyNote(session, nameOf, (deviceId) =>
+    devices.some((device) => device.id === deviceId && device.platform === "android"),
   );
   const [editing, setEditing] = useState(false);
   const noteButton = useRef<HTMLButtonElement>(null);
@@ -223,6 +231,7 @@ export function SessionLine({
         {sessionAmounts(session)}
         {live ? " so far." : "."}
         {amountsNote && <span> {amountsNote}</span>}
+        {countedWithCopy && <span> {countedWithCopy}</span>}
         {session.set_aside_ms >= MINUTE_MS && (
           <span> {formatHoursMinutes(session.set_aside_ms)} set aside for other play at the same time.</span>
         )}

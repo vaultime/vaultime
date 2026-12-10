@@ -120,6 +120,7 @@ import type {
   LedgerKeyState,
   LocalBackupSummary,
   PlayBucket,
+  SessionList,
   ThisPc,
   UpdateGameInput,
   WindowSizeChoice,
@@ -537,11 +538,14 @@ mockIPC((cmd, payload) => {
     case "list_sessions": {
       // Copies, as the real IPC sends, so corrections show up as new data.
       const sessions = shownSessions();
-      const list = {
+      const list: SessionList = {
         sessions,
         games: estimateGameTotals(sessions, Number(args.recentDays)),
         launchers: estimateLauncherTimes(sessions, allGames),
-        unchecked: [] as string[],
+        unchecked: [],
+        copies: {},
+        unshown_copies: [],
+        own_copies: {},
       };
       // ?checking shows the first look after a start, with the chains checked seconds later.
       if (!params.has("checking")) return list;
@@ -558,15 +562,15 @@ mockIPC((cmd, payload) => {
       const session = allSessions.find((candidate) => candidate.id === args.sessionId);
       if (!session?.ended_at_wall) throw new Error("a running session cannot be corrected");
       const newEnd = new Date(String(args.endedAt)).getTime();
-      const removed = Math.min(Math.max(0, new Date(session.ended_at_wall).getTime() - newEnd), session.runtime_ms);
-      const idleCut = Math.min(removed, session.idle_ms);
+      const removed = Math.min(Math.max(0, new Date(session.ended_at_wall).getTime() - newEnd), session.record_runtime_ms);
+      const idleCut = Math.min(removed, session.record_idle_ms);
       return correct(
         session,
         {
           ended_at_wall: iso(newEnd),
-          runtime_ms: session.runtime_ms - removed,
-          active_ms: session.active_ms - Math.min(removed - idleCut, session.active_ms),
-          idle_ms: session.idle_ms - idleCut,
+          record_runtime_ms: session.record_runtime_ms - removed,
+          record_active_ms: session.record_active_ms - Math.min(removed - idleCut, session.record_active_ms),
+          record_idle_ms: session.record_idle_ms - idleCut,
         },
         String(args.reason),
       );
@@ -576,7 +580,7 @@ mockIPC((cmd, payload) => {
       if (!session?.ended_at_wall) throw new Error("a running session cannot be corrected");
       return correct(
         session,
-        { ended_at_wall: session.ended_at_wall, runtime_ms: 0, active_ms: 0, idle_ms: 0 },
+        { ended_at_wall: session.ended_at_wall, record_runtime_ms: 0, record_active_ms: 0, record_idle_ms: 0 },
         String(args.reason),
       );
     }

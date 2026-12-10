@@ -22,7 +22,6 @@ use crate::db::repo::map_db;
 use crate::db::repo::sessions::row_to_session;
 use crate::error::Result;
 use crate::integrity;
-use crate::playtime::games::counts_as_play;
 use crate::playtime::journal::{GameTime, TopGame, game_times, local_day, split_times, top_game};
 use crate::playtime::slices::slices_from;
 use crate::playtime::totals::{
@@ -385,7 +384,7 @@ fn play_between<Tz: TimeZone>(
 }
 
 /// Sessions with play that started from the local day `from` on, up to but
-/// not including `to`, see `games::counts_as_play`, running ones as of the
+/// not including `to`, see `Session::counts_as_play`, running ones as of the
 /// tracker's latest tick, each with what counts of it.
 fn started_sessions<Tz: TimeZone>(
     db: &Database,
@@ -416,7 +415,7 @@ fn started_sessions<Tz: TimeZone>(
         live.apply(session);
     }
     show_counted(db, live, &mut started, now_ms)?;
-    started.retain(counts_as_play);
+    started.retain(|session| session.counts_as_play);
     Ok(started)
 }
 

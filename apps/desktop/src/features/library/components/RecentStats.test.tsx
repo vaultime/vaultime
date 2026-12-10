@@ -17,7 +17,7 @@ const recent: RecentPlay = {
   games: [],
   longest_session_id: "s1",
 };
-const session = { id: "s1", game_id: "g1", started_at_wall: "2026-11-25 20:10:00", runtime_ms: 3 * HOUR_MS } as Session;
+const session = { id: "s1", game_id: "g1", started_at_wall: "2026-11-25 20:10:00", counted_runtime_ms: 3 * HOUR_MS } as Session;
 const summary = { game: { id: "g1", title: "Velvet Static" } } as GameSummary;
 
 describe("RecentStats", () => {

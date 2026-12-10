@@ -123,9 +123,9 @@ describe("the live bar", () => {
   it("stops at most MAX_TICK_GAP_MS past the last count", () => {
     show({ active: [hades], countedAt: { [hades.id]: NOW.getTime() } });
     wait(MAX_TICK_GAP_MS - SECOND_MS);
-    expect(clocks()).toEqual([formatClock(hades.runtime_ms + MAX_TICK_GAP_MS - SECOND_MS)]);
+    expect(clocks()).toEqual([formatClock(hades.counted_runtime_ms + MAX_TICK_GAP_MS - SECOND_MS)]);
     wait(10 * MINUTE_MS);
-    expect(clocks()).toEqual([formatClock(hades.runtime_ms + MAX_TICK_GAP_MS)]);
+    expect(clocks()).toEqual([formatClock(hades.counted_runtime_ms + MAX_TICK_GAP_MS)]);
   });
 
   it("runs the timer for play away from this PC without a cap", () => {
@@ -143,7 +143,7 @@ describe("the live bar", () => {
       timer: { game_id: "launcher", started_at: NOW.toISOString(), length_known: true },
     });
     wait(10 * MINUTE_MS);
-    expect(clocks()).toEqual([formatClock(hades.runtime_ms + MAX_TICK_GAP_MS), "00:10:00"]);
+    expect(clocks()).toEqual([formatClock(hades.counted_runtime_ms + MAX_TICK_GAP_MS), "00:10:00"]);
   });
 });
 

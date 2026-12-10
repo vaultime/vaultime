@@ -135,11 +135,15 @@ pub struct Session {
     pub started_at_wall: String,
     pub ended_at_wall: Option<String>,
     pub elapsed_monotonic_ms: i64,
-    /// Active, idle and runtime reach the pages without the time set
-    /// aside, which the `set_aside` times hold, so the record has both
-    /// added up.
+    /// The record: active, idle and runtime as the session's events hold
+    /// them, which the time set aside, the time counted with another copy
+    /// and the time counted add up to. They reach the pages as `record_*`,
+    /// so a page that sums sessions never takes them for counted time.
+    #[serde(rename = "record_active_ms")]
     pub active_ms: i64,
+    #[serde(rename = "record_idle_ms")]
     pub idle_ms: i64,
+    #[serde(rename = "record_runtime_ms")]
     pub runtime_ms: i64,
     pub integrity_status: String,
     pub closed_cleanly: bool,
@@ -151,30 +155,38 @@ pub struct Session {
     pub set_aside_active_ms: i64,
     #[serde(default)]
     pub set_aside_idle_ms: i64,
-    /// Runtime, active and idle time that another copy of the same game ran
-    /// through as well, like a linked install or the game on another PC. One
-    /// game cannot be played twice at once, so that time counts once, shared
-    /// between the copies, and a phone's read session leaves what a copy of
-    /// its play ranked above it holds to that copy, see `usage::copies::cut`.
-    /// Worked out from the play slices, never stored.
-    #[serde(default, skip_serializing)]
-    #[cfg_attr(test, ts(skip))]
+    /// Runtime, active and idle time that counts with another copy of the
+    /// same game, like a linked install or the game on another PC. One game
+    /// cannot be played twice at once, so time two copies ran through at
+    /// once counts once, shared between them, and a phone's read session
+    /// leaves what a copy of its play ranked above it holds to that copy,
+    /// see `usage::copies::cut`. Worked out from the play slices, never
+    /// stored.
+    #[serde(default)]
     pub copy_overlap_ms: i64,
-    #[serde(default, skip_serializing)]
-    #[cfg_attr(test, ts(skip))]
+    #[serde(default)]
     pub copy_overlap_active_ms: i64,
-    #[serde(default, skip_serializing)]
-    #[cfg_attr(test, ts(skip))]
+    #[serde(default)]
     pub copy_overlap_idle_ms: i64,
-    /// Runtime, active and idle time the session adds to totals: without the
-    /// time set aside, and with the time it shares with another copy of its
-    /// game counted once. Worked out for the pages, never stored.
+    /// The device whose copy holds that time, where one device other than
+    /// the session's own holds all of it. Never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub copy_overlap_device: Option<String>,
+    /// Runtime, active and idle time the session adds to totals: its record
+    /// without the time set aside and the time counted with another copy.
+    /// Worked out for the pages, never stored.
     #[serde(default)]
     pub counted_runtime_ms: i64,
     #[serde(default)]
     pub counted_active_ms: i64,
     #[serde(default)]
     pub counted_idle_ms: i64,
+    /// Whether it is play, as every count of sessions takes it, see
+    /// `playtime::games::counts_as_play`. Worked out for the pages, never
+    /// stored.
+    #[serde(default)]
+    pub counts_as_play: bool,
     /// The game the session was recorded with, when it is shown as the game
     /// that one is linked to. Never stored, the session keeps its own game.
     #[serde(default, skip_serializing_if = "Option::is_none")]

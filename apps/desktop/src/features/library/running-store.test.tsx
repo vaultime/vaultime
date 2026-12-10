@@ -11,10 +11,10 @@ const draws = new Map<string, number>();
 function Line({ id }: { id: string }) {
   const running = useRunningSession(id);
   draws.set(id, (draws.get(id) ?? 0) + 1);
-  return <p>{running ? `${id} ${running.runtime_ms}` : `${id} ended`}</p>;
+  return <p>{running ? `${id} ${running.counted_runtime_ms}` : `${id} ended`}</p>;
 }
 
-const session = (id: string, runtimeMs: number) => ({ id, runtime_ms: runtimeMs }) as Session;
+const session = (id: string, runtimeMs: number) => ({ id, counted_runtime_ms: runtimeMs }) as Session;
 
 describe("the running sessions", () => {
   it("draw again only the line of a session whose times moved", () => {

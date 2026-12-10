@@ -100,7 +100,7 @@ describe("buildShareCard", () => {
   it("shows nothing for a year without play", () => {
     expect(cardFor([])).toBeNull();
     // A session whose time was all taken out is no play.
-    expect(cardFor([session(at(2026, 3, 1, 20), 60, { runtime_ms: 0, active_ms: 0 })])).toBeNull();
+    expect(cardFor([session(at(2026, 3, 1, 20), 60, { record_runtime_ms: 0, record_active_ms: 0 })])).toBeNull();
   });
 
   it("names the most active games and never a hidden one", () => {
@@ -143,7 +143,7 @@ describe("buildShareCard", () => {
   });
 
   it("no note without active play", () => {
-    const idle = session(at(2026, 3, 1, 20), 120, { id: "idle", game_id: "a", active_ms: 0, idle_ms: 120 * MINUTE_MS });
+    const idle = session(at(2026, 3, 1, 20), 120, { id: "idle", game_id: "a", record_active_ms: 0, record_idle_ms: 120 * MINUTE_MS });
     const card = cardFor([idle], { showGames: false })!;
     expect(card.activeMs).toBe(0);
     expect(topGameNote(card, card.games)).toBeNull();
@@ -170,7 +170,7 @@ describe("buildShareCard", () => {
   it("names the stats page's top game", () => {
     // Elden Ring ran longest, but Hades took more of the active time beside it.
     const sessions = [
-      session(at(2026, 3, 1, 20), 180, { id: "elden", game_id: "a", active_ms: 60 * MINUTE_MS, idle_ms: 120 * MINUTE_MS }),
+      session(at(2026, 3, 1, 20), 180, { id: "elden", game_id: "a", record_active_ms: 60 * MINUTE_MS, record_idle_ms: 120 * MINUTE_MS }),
       session(at(2026, 3, 1, 20), 120, { id: "hades", game_id: "b" }),
     ];
     const stats = yearStats(sessions, 2026, estimateYearPlay(sessions, 2026, now.getTime()));

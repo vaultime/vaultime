@@ -81,14 +81,15 @@ export function CorrectSessionDialog({
       cancelled = true;
     };
   }, [open, endIso, session.id]);
-  // A correction works on the session as recorded, with time it set aside
-  // for other games, which pages leave out.
+  // A correction works on the session's record, with time it set aside
+  // for other games and time it counts with another copy.
   const aside = session.set_aside_ms;
-  const recorded = session.runtime_ms + aside;
+  const shared = session.copy_overlap_ms;
+  const recorded = session.record_runtime_ms;
   const kept = mode === "discard" ? { runtime_ms: 0, active_ms: 0 } : preview?.end === endIso ? preview : null;
   const previewFailed = mode === "trim" && !kept && previewError?.end === endIso ? previewError.message : null;
   const counts = kept?.runtime_ms ?? recorded;
-  const activeAfter = kept?.active_ms ?? session.active_ms + session.set_aside_active_ms;
+  const activeAfter = kept?.active_ms ?? session.record_active_ms;
   const day = (date: Date) => formatDate(date, { weekday: "long", day: "numeric", month: "long" });
   const sameDay = day(start) === day(end);
 
@@ -139,9 +140,9 @@ export function CorrectSessionDialog({
               {sameDay ? "" : `${day(end)}, `}
               <span className="font-mono tabular-nums">{formatClockTime(end)}</span>
             </dd>
-            <dt className="text-faint">Counted</dt>
+            <dt className="text-faint">Recorded</dt>
             <dd className="tabular-nums">
-              {formatHoursMinutes(session.runtime_ms)}, {formatHoursMinutes(session.active_ms)} active
+              {formatHoursMinutes(session.record_runtime_ms)}, {formatHoursMinutes(session.record_active_ms)} active
               {aside >= MINUTE_MS && `, ${formatHoursMinutes(aside)} set aside`}
             </dd>
           </dl>
@@ -212,8 +213,15 @@ export function CorrectSessionDialog({
               ? `What it would leave could not be worked out. ${previewFailed}`
               : counts === recorded
               ? "Nothing changes yet."
-              : aside >= MINUTE_MS
-                ? `Keeps ${formatHoursMinutes(counts)} of its ${formatHoursMinutes(recorded)} on record. Time beside other games stays set aside.`
+              : aside >= MINUTE_MS || shared >= MINUTE_MS
+                ? // The line quotes what counts, so the record is named as such.
+                  [
+                    `Keeps ${formatHoursMinutes(counts)} of its ${formatHoursMinutes(recorded)} on record.`,
+                    aside >= MINUTE_MS && "Time beside other games stays set aside.",
+                    shared >= MINUTE_MS && "Time another copy of its play holds counts there once.",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")
                 : `Counts ${formatHoursMinutes(counts)} instead of ${formatHoursMinutes(recorded)}, ${formatHoursMinutes(activeAfter)} of it active.`}
           </p>
 

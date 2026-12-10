@@ -3,7 +3,7 @@
 
 //! Sessions: listing, correcting, notes and the export.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -22,6 +22,7 @@ use crate::playtime::games::{GameTotals, LauncherTime};
 use crate::screenshots::{self, SessionScreenshots};
 use crate::tracking::away::{self, AwayTimer};
 use crate::tracking::live::LiveSessions;
+use crate::tracking::usage::copies::OwnCopy;
 
 /// Every session, each game's totals of them and the time each launcher's
 /// copies of a game recorded.
@@ -33,6 +34,15 @@ pub struct SessionList {
     pub launchers: Vec<LauncherTime>,
     /// Sessions whose chain is not checked yet, with their stored status.
     pub unchecked: Vec<String>,
+    /// Copies of a phone's play that count nothing, by the session whose
+    /// line they fold into, as the journal folds them.
+    pub copies: BTreeMap<String, Vec<String>>,
+    /// Those whose time no copy that counts holds, which no line shows.
+    pub unshown_copies: Vec<String>,
+    /// By line, the copy this device read among those folded into it that
+    /// covers all the line shows, which a correction from the line
+    /// corrects, see `usage::copies::own_copies`.
+    pub own_copies: BTreeMap<String, OwnCopy>,
 }
 
 /// Every session, running ones as of the tracker's latest tick, each with
@@ -55,6 +65,9 @@ pub fn list_sessions(
     let (mut all, unchecked) = sessions::list_sessions_checked(&db, checks)?;
     let now = chrono::Utc::now();
     playtime::totals::as_shown(&db, &live, &mut all, now.timestamp_millis())?;
+    let folded = db.with_conn(|conn| {
+        playtime::journal::fold_listed(conn, &live, &all, now.timestamp_millis())
+    })?;
     sessions::show_running_elsewhere(&db, &ledger::this_device()?, &mut all)?;
     let recent_since =
         now - chrono::TimeDelta::days(i64::from(recent_days.min(RECENT_PLAY_MAX_DAYS)));
@@ -67,6 +80,13 @@ pub fn list_sessions(
         launchers: playtime::games::launcher_times(&all, &launcher_of),
         sessions: all,
         unchecked,
+        copies: folded.lines,
+        unshown_copies: {
+            let mut unshown: Vec<String> = folded.unshown.into_iter().collect();
+            unshown.sort();
+            unshown
+        },
+        own_copies: folded.own,
     })
 }
 

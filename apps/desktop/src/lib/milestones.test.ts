@@ -62,7 +62,7 @@ describe("marksPassedBy", () => {
   });
 
   it("leaves out sessions that count as no play", () => {
-    const nothing = session(at(2026, 3, 1, 10, 0), 0, { id: "nothing", runtime_ms: 0, counted_runtime_ms: 0 });
+    const nothing = session(at(2026, 3, 1, 10, 0), 0, { id: "nothing", record_runtime_ms: 0, counted_runtime_ms: 0 });
     expect(marksPassedBy(past, [before, nothing, past], 30 * MINUTE_MS)).toEqual([10]);
   });
 });

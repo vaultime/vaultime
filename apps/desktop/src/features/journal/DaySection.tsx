@@ -94,7 +94,7 @@ export function SessionCard({
           </ul>
           <div className="mt-2 flex items-baseline gap-2.5 border-t border-rule pt-2 text-ui text-soft">
             <span className="min-w-0 flex-1">{ended ? "In all" : "So far"}</span>
-            <span className="shrink-0 text-xs tabular-nums">{formatHoursMinutes(session.runtime_ms)}</span>
+            <span className="shrink-0 text-xs tabular-nums">{formatHoursMinutes(session.counted_runtime_ms)}</span>
           </div>
         </>
       ) : (
@@ -104,10 +104,10 @@ export function SessionCard({
   );
 }
 
-/** The part of a session on a day after its first, of all of it so far while it runs. */
+/** The part of a session on a day after its first, of all it counts so far while it runs. */
 export function ContinuedAmounts({ share, stored }: { share: DayShare; stored: Session }) {
   const session = useRunningSession(stored.id) ?? stored;
-  return <>{continuedAmounts(share.runtime_ms, session.runtime_ms, !session.ended_at_wall)}</>;
+  return <>{continuedAmounts(share.runtime_ms, session.counted_runtime_ms, !session.ended_at_wall)}</>;
 }
 
 /** A game's cover in the column between an entry's time and its sentence. */

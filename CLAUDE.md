@@ -135,10 +135,18 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   play of the same shown game, or any device's read of a phone's usage
   history read it, its own included (`slices::recorded_elsewhere`), and is
   placed after the recorded sessions it may step aside for. Two games at
-  once both count. Every count of sessions, in the journal, the stats and
-  the library, takes those that add time to the totals and open ones all
-  of whose time is their own (`games::counts_as_play`, `countsAsPlay`),
-  and lengths and the longest session go by the time counted.
+  once both count.
+- A session keeps its record, and `totals::show_counted` works out its
+  parts, which add up to it: the time set aside (`set_aside_*`), the time
+  counted with another copy of its game (`copy_overlap_*`, with
+  `copy_overlap_device` where one other device holds it all) and the time
+  counted (`counted_*`), and whether it is play (`counts_as_play`): it adds
+  time, or it is open and none of its time counts with another copy. The
+  record reaches the pages as `record_*`, which no page sums. Every count of
+  sessions, in the journal, the stats and the library, takes those that are
+  play (`countsAsPlay` reads the flag), and pages sum, pick, count and size
+  by counted time. A line shows its counted time with a note for each part
+  that counts elsewhere, and the correction dialog shows the record.
 - A game's share of the time played comes from its part of it, the split
   (`totals::split_by_game`): in each quarter hour the active time counted
   once goes to the games by their own active time and the idle time by
@@ -168,7 +176,9 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   shows no line for it where none does, and counts it as a session in the
   first week it counts time. That line corrects this device's own copy
   folded into it where that copy's read span covers the line's but for the
-  slack of two copies (`usage::copies::own_copies`). The slices of
+  slack of two copies (`usage::copies::own_copies`). A game's page folds
+  the copies that count nothing at all the same way
+  (`journal::fold_listed`). The slices of
   a copy that comes in, grows, takes a correction or is vouched for are
   built again with those of the copies beside it, each
   app's copies weighed at once (`copies::cuts_for`), and so are the copies

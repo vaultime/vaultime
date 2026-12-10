@@ -165,7 +165,7 @@ function lineWords(session: Session): LineWords {
     adverb: smallHours ? "in the small hours" : words.adverb,
     noun: words.noun,
     occasion: weekend ? `${formatDate(day, { weekday: "long" })} ${words.noun}` : words.noun,
-    length: roundedLength(session.runtime_ms),
+    length: roundedLength(session.counted_runtime_ms),
     night: part === "night",
   };
 }
@@ -211,8 +211,9 @@ function standoutWordings(session: Session, context: SessionContext, words: Line
     ];
   }
 
-  const idleShare = session.runtime_ms > 0 ? session.idle_ms / session.runtime_ms : 0;
-  if (session.runtime_ms >= SESSION_LEFT_RUNNING_MIN_MS && idleShare >= SESSION_LEFT_RUNNING_MIN_SHARE) {
+  const counted = session.counted_runtime_ms;
+  const idleShare = counted > 0 ? session.counted_idle_ms / counted : 0;
+  if (counted >= SESSION_LEFT_RUNNING_MIN_MS && idleShare >= SESSION_LEFT_RUNNING_MIN_SHARE) {
     const mostly: Wording = [["", " ran mostly on its own"], "Mostly left running"];
     // Only a long session can have stayed open through a whole part of the day.
     return brief || shape === "plain"
@@ -224,8 +225,8 @@ function standoutWordings(session: Session, context: SessionContext, words: Line
   const record =
     (context.earlierMs ?? 0) < MINUTE_MS &&
     earlier.length >= SESSION_RECORD_MIN_EARLIER &&
-    session.runtime_ms >= SESSION_RECORD_MIN_MS &&
-    earlier.every((other) => other.runtime_ms < session.runtime_ms);
+    counted >= SESSION_RECORD_MIN_MS &&
+    earlier.every((other) => other.counted_runtime_ms < counted);
   if (record) {
     return [
       [["Your longest session of ", " yet"], "Your longest session yet"],
@@ -235,7 +236,7 @@ function standoutWordings(session: Session, context: SessionContext, words: Line
 
   // The wall clock end counts sleep, the runtime does not, so a session slept through is no late night.
   const ended = session.ended_at_wall
-    ? Math.min(parseVaultimeDate(session.ended_at_wall).getTime(), started.getTime() + session.runtime_ms)
+    ? Math.min(parseVaultimeDate(session.ended_at_wall).getTime(), started.getTime() + counted)
     : null;
   const midnight = startOfDay(started, 1);
   if (ended !== null && ended - midnight.getTime() >= SESSION_PAST_MIDNIGHT_MIN_MS) {
@@ -343,18 +344,40 @@ export function continuedAmounts(partMs: number, wholeMs: number, live: boolean)
   return `${partAmount(partMs, true)} of its ${partAmount(wholeMs, false)}${live ? " so far" : ""} count on this day.`;
 }
 
-/** "1h 12m in all, 1h 05m active, 7m idle", or "1h 12m, all of it active". */
+/** What a session counts: "1h 12m in all, 1h 05m active, 7m idle", or "1h 12m, all of it active". */
 export function sessionAmounts(session: Session): string {
-  const all = formatHoursMinutes(session.runtime_ms);
-  if (session.runtime_ms >= MINUTE_MS) {
-    if (session.idle_ms < MINUTE_MS) return `${all}, all of it active`;
-    if (session.active_ms < MINUTE_MS) return `${all}, all of it idle`;
+  const all = formatHoursMinutes(session.counted_runtime_ms);
+  if (session.counted_runtime_ms >= MINUTE_MS) {
+    if (session.counted_idle_ms < MINUTE_MS) return `${all}, all of it active`;
+    if (session.counted_active_ms < MINUTE_MS) return `${all}, all of it idle`;
   }
   return [
     `${all} in all`,
-    `${formatHoursMinutes(session.active_ms)} active`,
-    `${formatHoursMinutes(session.idle_ms)} idle`,
+    `${formatHoursMinutes(session.counted_active_ms)} active`,
+    `${formatHoursMinutes(session.counted_idle_ms)} idle`,
   ].join(", ");
+}
+
+/**
+ * The part of a session's record that counts with another copy of its
+ * game, as a linked install or another device's copy of the same play:
+ * "20m counted with the copy read on Pixel 9.", naming the device where
+ * one device other than the session's own holds all of it. `nameOf` names
+ * a device, null for this one, and `reads` tells a phone, whose copies are
+ * read.
+ */
+export function countedWithCopyNote(
+  session: Session,
+  nameOf: (deviceId: string) => string | null,
+  reads: (deviceId: string) => boolean,
+): string | null {
+  if (session.copy_overlap_ms < MINUTE_MS) return null;
+  const amount = formatHoursMinutes(session.copy_overlap_ms);
+  const holder = session.copy_overlap_device;
+  if (!holder) return `${amount} counted with another copy.`;
+  const name = nameOf(holder);
+  const place = name === null ? `on this ${DEVICE}` : `on ${name}`;
+  return `${amount} counted with the copy ${reads(holder) ? "read" : "played"} ${place}.`;
 }
 
 /** How far a phone's clock was set before a session that goes on from the one before, in plain words. */

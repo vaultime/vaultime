@@ -57,9 +57,9 @@ export function estimatePlayTotals(
         active_ms: 0,
         idle_ms: 0,
       };
-      total.runtime_ms += session.runtime_ms * share;
-      total.active_ms += session.active_ms * share;
-      total.idle_ms += session.idle_ms * share;
+      total.runtime_ms += session.counted_runtime_ms * share;
+      total.active_ms += session.counted_active_ms * share;
+      total.idle_ms += session.counted_idle_ms * share;
       totals.set(key, total);
     }
   }

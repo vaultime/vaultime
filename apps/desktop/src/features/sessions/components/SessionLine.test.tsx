@@ -89,6 +89,31 @@ describe("a copy that counts nothing", () => {
   });
 });
 
+describe("a line's time", () => {
+  it("shows what counts, and where the rest counts", () => {
+    // 85 minutes on record: 20 counted with the copy the Pixel read, 10
+    // set aside beside other play.
+    const shown = session(at(2026, 11, 30, 18, 0), 85, {
+      device_id: "desktop",
+      copy_overlap_ms: 20 * MINUTE_MS,
+      copy_overlap_active_ms: 20 * MINUTE_MS,
+      copy_overlap_device: "pixel",
+      set_aside_ms: 10 * MINUTE_MS,
+      set_aside_active_ms: 10 * MINUTE_MS,
+    });
+    line(shown, "desktop");
+    expect(screen.getByText(/^55m, all of it active\./)).toBeTruthy();
+    expect(screen.getByText("20m counted with the copy read on Pixel 9.")).toBeTruthy();
+    expect(screen.getByText("10m set aside for other play at the same time.")).toBeTruthy();
+  });
+
+  it("names no device where more hold it", () => {
+    const shown = session(at(2026, 11, 30, 18, 0), 30, { copy_overlap_ms: 30 * MINUTE_MS, counts_as_play: true });
+    line(shown, "desktop");
+    expect(screen.getByText("30m counted with another copy.")).toBeTruthy();
+  });
+});
+
 describe("a held phone session", () => {
   // Shown up to its last checkpoint, as the core hands it over.
   const held = session(at(2026, 11, 30, 18, 0), 25, { device_id: "pixel", held_on: "Pixel 9" });

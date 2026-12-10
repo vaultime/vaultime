@@ -46,22 +46,53 @@ export const coverFiles_ = new Map(
   ]),
 );
 
-/** A session as stored, before the core works out what counts of it. */
-export type Recorded = Omit<
-  Session,
-  "counted_runtime_ms" | "counted_active_ms" | "counted_idle_ms" | "set_aside_ms" | "set_aside_active_ms" | "set_aside_idle_ms"
->;
+/** What the core works out of a session: the parts of its record that count elsewhere, what counts and whether it is play. */
+type Worked =
+  | "counted_runtime_ms"
+  | "counted_active_ms"
+  | "counted_idle_ms"
+  | "set_aside_ms"
+  | "set_aside_active_ms"
+  | "set_aside_idle_ms"
+  | "copy_overlap_ms"
+  | "copy_overlap_active_ms"
+  | "copy_overlap_idle_ms"
+  | "copy_overlap_device"
+  | "counts_as_play";
 
-/** A session as the core sends it. Nothing steps aside here, so all of it counts. */
+/** A session as stored, before the core works out what counts of it, with the parts that count elsewhere where it has any. */
+export type Recorded = Omit<Session, Worked> &
+  Partial<
+    Pick<
+      Session,
+      | "set_aside_ms"
+      | "set_aside_active_ms"
+      | "set_aside_idle_ms"
+      | "copy_overlap_ms"
+      | "copy_overlap_active_ms"
+      | "copy_overlap_idle_ms"
+      | "copy_overlap_device"
+    >
+  >;
+
+/** A session as the core sends it: its record less the parts that count elsewhere counts. */
 export function counted(session: Recorded): Session {
-  return {
+  const parts = {
     set_aside_ms: 0,
     set_aside_active_ms: 0,
     set_aside_idle_ms: 0,
+    copy_overlap_ms: 0,
+    copy_overlap_active_ms: 0,
+    copy_overlap_idle_ms: 0,
     ...session,
-    counted_runtime_ms: session.runtime_ms,
-    counted_active_ms: session.active_ms,
-    counted_idle_ms: session.idle_ms,
+  };
+  const countedMs = parts.record_runtime_ms - parts.set_aside_ms - parts.copy_overlap_ms;
+  return {
+    ...parts,
+    counted_runtime_ms: countedMs,
+    counted_active_ms: parts.record_active_ms - parts.set_aside_active_ms - parts.copy_overlap_active_ms,
+    counted_idle_ms: parts.record_idle_ms - parts.set_aside_idle_ms - parts.copy_overlap_idle_ms,
+    counts_as_play: countedMs > 0 || (!parts.ended_at_wall && parts.copy_overlap_ms === 0),
   };
 }
 
@@ -95,9 +126,9 @@ for (let day = HISTORY_DAYS; day >= 1; day -= 1) {
       started_at_wall: iso(start),
       ended_at_wall: iso(start + runtime),
       elapsed_monotonic_ms: runtime,
-      active_ms: runtime - idle,
-      idle_ms: idle,
-      runtime_ms: runtime,
+      record_active_ms: runtime - idle,
+      record_idle_ms: idle,
+      record_runtime_ms: runtime,
       integrity_status: random() < 0.012 ? "suspicious" : random() < 0.01 ? "recovered" : "local",
       closed_cleanly: true,
     });
@@ -153,9 +184,9 @@ if (params.get("sidebyside") === "1") {
       started_at_wall: iso(start),
       ended_at_wall: iso(start + runtime),
       elapsed_monotonic_ms: runtime,
-      active_ms: runtime - idle,
-      idle_ms: idle,
-      runtime_ms: runtime,
+      record_active_ms: runtime - idle,
+      record_idle_ms: idle,
+      record_runtime_ms: runtime,
       integrity_status: "local",
       closed_cleanly: true,
     });
@@ -196,9 +227,9 @@ if (params.get("midnight") === "1") {
       started_at_wall: iso(start),
       ended_at_wall: iso(start + runtime),
       elapsed_monotonic_ms: runtime,
-      active_ms: runtime - idle,
-      idle_ms: idle,
-      runtime_ms: runtime,
+      record_active_ms: runtime - idle,
+      record_idle_ms: idle,
+      record_runtime_ms: runtime,
       integrity_status: "local",
       closed_cleanly: true,
     });
@@ -217,9 +248,9 @@ const live: Recorded = {
   started_at_wall: iso(now - liveRuntime),
   ended_at_wall: null,
   elapsed_monotonic_ms: liveRuntime,
-  active_ms: Math.round(liveRuntime * 0.87),
-  idle_ms: Math.round(liveRuntime * 0.13),
-  runtime_ms: liveRuntime,
+  record_active_ms: Math.round(liveRuntime * 0.87),
+  record_idle_ms: Math.round(liveRuntime * 0.13),
+  record_runtime_ms: liveRuntime,
   integrity_status: "local",
   closed_cleanly: false,
 };
@@ -290,9 +321,9 @@ if (params.get("pcs") === "1") {
       started_at_wall: iso(start),
       ended_at_wall: iso(start + minutes * MINUTE_MS),
       elapsed_monotonic_ms: minutes * MINUTE_MS,
-      active_ms: Math.round(minutes * MINUTE_MS * 0.9),
-      idle_ms: Math.round(minutes * MINUTE_MS * 0.1),
-      runtime_ms: minutes * MINUTE_MS,
+      record_active_ms: Math.round(minutes * MINUTE_MS * 0.9),
+      record_idle_ms: Math.round(minutes * MINUTE_MS * 0.1),
+      record_runtime_ms: minutes * MINUTE_MS,
       integrity_status: status,
       closed_cleanly: true,
     });
@@ -389,9 +420,9 @@ export function trimmed(sessionId: string, endedAt: string) {
   const end = session.ended_at_wall ? new Date(session.ended_at_wall).getTime() : Date.now();
   const share = end > start ? Math.min(1, Math.max(0, (new Date(endedAt).getTime() - start) / (end - start))) : 1;
   return {
-    runtime_ms: Math.round(session.runtime_ms * share),
-    active_ms: Math.round(session.active_ms * share),
-    idle_ms: Math.round(session.idle_ms * share),
+    runtime_ms: Math.round(session.record_runtime_ms * share),
+    active_ms: Math.round(session.record_active_ms * share),
+    idle_ms: Math.round(session.record_idle_ms * share),
   };
 }
 
@@ -410,8 +441,8 @@ export function runningNow(): Session[] {
     counted({
       ...session,
       elapsed_monotonic_ms: session.elapsed_monotonic_ms + ran,
-      runtime_ms: session.runtime_ms + ran,
-      active_ms: session.active_ms + ran,
+      record_runtime_ms: session.record_runtime_ms + ran,
+      record_active_ms: session.record_active_ms + ran,
     }),
   );
 }

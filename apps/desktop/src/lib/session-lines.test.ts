@@ -13,6 +13,7 @@ import {
   continuedPhrase,
   type ContinuedPhrase,
   copiesNote,
+  countedWithCopyNote,
   describeSession,
   sessionAmounts,
   type SessionContext,
@@ -72,7 +73,7 @@ describe("describeSession", () => {
   });
 
   it("says when all the time was taken out", () => {
-    const discarded = session(at(2026, 9, 29, 20, 12), 165, { runtime_ms: 0, active_ms: 0, idle_ms: 0 });
+    const discarded = session(at(2026, 9, 29, 20, 12), 165, { record_runtime_ms: 0, record_active_ms: 0, record_idle_ms: 0 });
     expect(describeSession(discarded)).toEqual({ before: "No play counted" });
     expect(phraseString(describeSession(discarded, { gameTitle: "Elden Ring" }))).toBe("No play counted for Elden Ring");
   });
@@ -118,11 +119,11 @@ describe("describeSession", () => {
     });
 
     it("notes a game left running, through the evening only when it was long", () => {
-      const open = session(at(2026, 9, 29, 19, 0), 150, { active_ms: 20 * MINUTE_MS, idle_ms: 130 * MINUTE_MS });
+      const open = session(at(2026, 9, 29, 19, 0), 150, { record_active_ms: 20 * MINUTE_MS, record_idle_ms: 130 * MINUTE_MS });
       expect(wordings(open, { gameTitle, gameSessions: [earlier, open] })).toEqual(
         new Set(["Hades II stayed open through the evening", "Hades II ran mostly on its own"]),
       );
-      const short = session(at(2026, 9, 29, 23, 0), 30, { active_ms: 10 * MINUTE_MS, idle_ms: 20 * MINUTE_MS });
+      const short = session(at(2026, 9, 29, 23, 0), 30, { record_active_ms: 10 * MINUTE_MS, record_idle_ms: 20 * MINUTE_MS });
       expect(wordings(short, { gameTitle, gameSessions: [earlier, short] })).toEqual(
         new Set(["Hades II ran mostly on its own"]),
       );
@@ -161,15 +162,15 @@ describe("describeSession", () => {
 
 describe("sessionAmounts", () => {
   it("lists runtime, active and idle time", () => {
-    const played = session(at(2026, 9, 29, 22, 10), 72, { active_ms: 65 * MINUTE_MS, idle_ms: 7 * MINUTE_MS });
+    const played = session(at(2026, 9, 29, 22, 10), 72, { record_active_ms: 65 * MINUTE_MS, record_idle_ms: 7 * MINUTE_MS });
     expect(sessionAmounts(played)).toBe("1h 12m in all, 1h 05m active, 7m idle");
   });
 
   it("shortens a session that was all active or all idle", () => {
     expect(sessionAmounts(session(at(2026, 9, 29, 22, 10), 72))).toBe("1h 12m, all of it active");
-    const idle = session(at(2026, 9, 29, 22, 10), 72, { active_ms: 0, idle_ms: 72 * MINUTE_MS });
+    const idle = session(at(2026, 9, 29, 22, 10), 72, { record_active_ms: 0, record_idle_ms: 72 * MINUTE_MS });
     expect(sessionAmounts(idle)).toBe("1h 12m, all of it idle");
-    const discarded = session(at(2026, 9, 29, 22, 10), 72, { runtime_ms: 0, active_ms: 0, idle_ms: 0 });
+    const discarded = session(at(2026, 9, 29, 22, 10), 72, { record_runtime_ms: 0, record_active_ms: 0, record_idle_ms: 0 });
     expect(sessionAmounts(discarded)).toBe("0m in all, 0m active, 0m idle");
   });
 });
@@ -325,5 +326,24 @@ describe("copiesNote", () => {
     expect(copiesNote(counting, [read("pixel-new"), read("tablet")], nameOf)).toBe(
       "Also read on Tablet and again after a restore, counted once.",
     );
+  });
+});
+
+describe("countedWithCopyNote", () => {
+  const nameOf = (deviceId: string) => (deviceId === "desktop" ? null : deviceId === "pixel" ? "Pixel 9" : "Laptop");
+  const reads = (deviceId: string) => deviceId === "pixel";
+  const shared = (overlapMs: number, device?: string) =>
+    session(at(2026, 11, 2, 18), 50, { device_id: "laptop", copy_overlap_ms: overlapMs, copy_overlap_device: device });
+
+  it("names the device holding it", () => {
+    expect(countedWithCopyNote(shared(20 * MINUTE_MS, "pixel"), nameOf, reads)).toBe("20m counted with the copy read on Pixel 9.");
+    expect(countedWithCopyNote(shared(20 * MINUTE_MS, "desktop"), nameOf, reads)).toBe(
+      "20m counted with the copy played on this PC.",
+    );
+    expect(countedWithCopyNote(shared(20 * MINUTE_MS), nameOf, reads)).toBe("20m counted with another copy.");
+  });
+
+  it("leaves out less than a minute", () => {
+    expect(countedWithCopyNote(shared(30 * SECOND_MS, "pixel"), nameOf, reads)).toBeNull();
   });
 });

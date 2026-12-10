@@ -2,19 +2,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { describe, expect, it } from "vitest";
+import { MINUTE_MS } from "@/lib/constants";
 import { at, session } from "@/test/sessions";
-import { countsAsPlay } from "./sessions";
+import { countsAsPlay, sessionLines } from "./sessions";
 
 describe("countsAsPlay", () => {
-  it("counts time that adds to the totals", () => {
-    expect(countsAsPlay(session(at(2026, 10, 5, 18), 30))).toBe(true);
-    expect(countsAsPlay(session(at(2026, 10, 5, 18), 30, { counted_runtime_ms: 60_000 }))).toBe(true);
+  it("reads what the core tells", () => {
+    expect(countsAsPlay(session(at(2026, 10, 5, 18), 30, { counts_as_play: true }))).toBe(true);
+    expect(countsAsPlay(session(at(2026, 10, 5, 18), 30, { counts_as_play: false }))).toBe(false);
   });
 
   it("skips a copy that counts nothing", () => {
-    expect(countsAsPlay(session(at(2026, 10, 5, 18), 30, { counted_runtime_ms: 0 }))).toBe(false);
-    const open = { ended_at_wall: null, counted_runtime_ms: 0 };
-    expect(countsAsPlay(session(at(2026, 10, 5, 18), 30, open))).toBe(false);
+    // Its record holds all of the play, which counts in another copy.
+    const copy = session(at(2026, 10, 5, 18), 30, { copy_overlap_ms: 30 * MINUTE_MS });
+    expect(copy.record_runtime_ms).toBe(30 * MINUTE_MS);
+    expect(countsAsPlay(copy)).toBe(false);
+    const open = session(at(2026, 10, 5, 18), 30, { ended_at_wall: null, copy_overlap_ms: 30 * MINUTE_MS });
+    expect(countsAsPlay(open)).toBe(false);
   });
 
   it("counts an open session just started", () => {
@@ -23,5 +27,24 @@ describe("countsAsPlay", () => {
 
   it("skips time all taken out", () => {
     expect(countsAsPlay(session(at(2026, 10, 5, 18), 0))).toBe(false);
+  });
+});
+
+describe("sessionLines", () => {
+  it("folds a copy into the line that counts", () => {
+    const counting = session(at(2026, 11, 30, 18, 0), 50, { id: "counting" });
+    const copy = session(at(2026, 11, 30, 18, 0), 30, { id: "copy", copy_overlap_ms: 30 * MINUTE_MS });
+    const lost = session(at(2026, 11, 29, 18, 0), 30, { id: "lost", copy_overlap_ms: 30 * MINUTE_MS });
+    const other = session(at(2026, 11, 28, 18, 0), 20, { id: "other", game_id: "game-2" });
+    const own = { session_id: "copy", counts_first: true };
+    const folded = { lines: { counting: ["copy"] }, unshown: new Set(["lost"]), own: { counting: own } };
+    const { lines, copiesOf, ownCopyOf } = sessionLines(
+      [copy, other, lost, counting],
+      folded,
+      (each) => each.game_id === "game-1",
+    );
+    expect(lines.map((line) => line.id)).toEqual(["counting"]);
+    expect(copiesOf("counting")).toEqual([copy]);
+    expect(ownCopyOf("counting")).toEqual(own);
   });
 });

@@ -30,7 +30,8 @@ import { runtimeByHour } from "@/lib/play-totals";
 import { gamePlaytime } from "@/lib/sentences";
 import { stepsAside } from "@/lib/game-metadata";
 import * as api from "@/lib/tauri";
-import { compareTimes, formatCalendarDay, formatHoursMinutes, parseVaultimeDate, startOfDay, toDayKey } from "@/lib/time";
+import { sessionLines } from "@/lib/sessions";
+import { formatCalendarDay, formatHoursMinutes, parseVaultimeDate, startOfDay, toDayKey } from "@/lib/time";
 import type { FolderMatch, Game, GameAssetView, SessionEvent } from "@/lib/types";
 import { describeError, logFailure } from "@/lib/utils";
 import { capitalize } from "@/lib/words";
@@ -59,6 +60,7 @@ function GamePage({ gameId }: { gameId: string }) {
   const {
     summaries,
     sessions: allSessions,
+    folded,
     loaded,
     refresh,
     notes,
@@ -81,12 +83,9 @@ function GamePage({ gameId }: { gameId: string }) {
   const hideButton = useRef<HTMLButtonElement>(null);
 
   const summary = summaries.find((entry) => entry.game.id === gameId);
-  const sessions = useMemo(
-    () =>
-      allSessions
-        .filter((session) => session.game_id === gameId)
-        .sort((a, b) => compareTimes(b.started_at_wall, a.started_at_wall)),
-    [allSessions, gameId],
+  const { lines: sessions, copiesOf, ownCopyOf } = useMemo(
+    () => sessionLines(allSessions, folded, (session) => session.game_id === gameId),
+    [allSessions, folded, gameId],
   );
   const playing = usePlaying().has(gameId);
 
@@ -343,6 +342,8 @@ function GamePage({ gameId }: { gameId: string }) {
                   events={events}
                   gameSessions={sessions}
                   earlierMs={summary.earlier?.earlier_ms}
+                  copies={copiesOf(session.id)}
+                  ownCopy={ownCopyOf(session.id)}
                   note={notes[session.id]}
                   onSaveNote={(note) => saveNote(session.id, note)}
                   onCorrected={() => void refresh()}

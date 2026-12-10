@@ -830,6 +830,31 @@ fn journal_folds_copy_counting_nothing() {
         ]
     );
     assert_eq!((week.sessions_count, week.shares.len()), (2, 2));
+
+    // The list of every session folds it the same way, and each copy that
+    // yields names the device whose copy holds that time.
+    desktop.act();
+    let now = HELD_EVENING + DAY_MS;
+    let live = LiveSessions::default();
+    let mut all = sessions::list_all_sessions(&desktop.db).unwrap();
+    totals::as_shown(&desktop.db, &live, &mut all, now).unwrap();
+    let folded = desktop
+        .db
+        .with_conn(|conn| crate::playtime::journal::fold_listed(conn, &live, &all, now))
+        .unwrap();
+    assert_eq!(folded.lines, week.copies);
+    assert!(folded.unshown.is_empty());
+    let shown = |id: &str| all.iter().find(|session| session.id == id).unwrap();
+    assert_eq!(shown(&late).copy_overlap_ms, 30 * MINUTE);
+    assert_eq!(
+        shown(&late).copy_overlap_device.as_deref(),
+        Some("pixel-new")
+    );
+    // Two other devices' copies that hold time meet the short one.
+    assert_eq!(shown(&short).copy_overlap_ms, 30 * MINUTE);
+    assert_eq!(shown(&short).copy_overlap_device, None);
+    assert!(!shown(&short).counts_as_play && shown(&late).counts_as_play);
+    assert_eq!(shown(&long).copy_overlap_ms, 0);
 }
 
 /// Two installs' copies of one evening's play, the other's read from
@@ -1004,6 +1029,45 @@ fn longest_session_by_counted_time() {
     assert_eq!(longest, 70 * MINUTE);
     assert_eq!(ids, [Some(evening.id.clone()), Some(evening.id)]);
     assert_eq!(lengths, [0, 2, 1, 0, 0]);
+}
+
+#[test]
+fn day_lines_add_up_with_aside_and_copy() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    // A phone's play from 18:00 to 18:50 that two installs read, one of
+    // them only to 18:30, then a launcher from 20:00 to 22:00 with a game
+    // in it from 20:30 to 21:00.
+    let (old, new) = two_installs();
+    for (phone, to) in [(&old, 30), (&new, 50)] {
+        let play = [
+            resumed(HELD_EVENING, SET_BACK_GAME),
+            paused(HELD_EVENING + to * MINUTE, SET_BACK_GAME),
+        ];
+        let read = phone.read_usage(&play, HELD_EVENING + (to + 15) * MINUTE);
+        assert_eq!(read.sessions, 1);
+    }
+    let desktop = Pc::new("desktop");
+    let client = desktop.game("Client", None);
+    desktop.act();
+    games::set_steps_aside(&desktop.db, &client, true).unwrap();
+    let game = desktop.game("Match", None);
+    desktop.play_at(&client, "2026-11-02T20:00:00Z", 120);
+    desktop.play_at(&game, "2026-11-02T20:30:00Z", 30);
+    for phone in [&old, &new] {
+        desktop.merge(&phone.back_up(), &[]);
+    }
+    let week = held_week(&desktop);
+    let [day] = week.days.as_slice() else {
+        panic!("one day of play");
+    };
+    assert_eq!(week.copies.len(), 1);
+    let lines: i64 = day
+        .session_ids
+        .iter()
+        .map(|id| week.shares[id][0].runtime_ms)
+        .sum();
+    assert_eq!(day.played_ms, 170 * MINUTE);
+    assert_eq!(lines, day.played_ms);
 }
 
 #[test]

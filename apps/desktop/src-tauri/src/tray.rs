@@ -237,7 +237,7 @@ pub(crate) fn status_lines(
         .collect();
     running_ids.sort();
     let now_ms = now.timestamp_millis();
-    // The time the live bar shows, without what a launcher set aside.
+    // The time the live bar shows, what counts.
     let mut stored = db.with_conn(|conn| {
         running
             .iter()
@@ -249,7 +249,7 @@ pub(crate) fn status_lines(
     }
     totals::show_counted(db, live, &mut stored, now_ms)?;
     for (shown, session) in running.iter_mut().zip(&stored) {
-        shown.runtime_ms = session.runtime_ms;
+        shown.runtime_ms = session.counted_runtime_ms;
     }
     let today = summaries::today_of(&Local, now_ms);
     let played = summaries::played_on(db, live, &Local, today, now_ms)?;

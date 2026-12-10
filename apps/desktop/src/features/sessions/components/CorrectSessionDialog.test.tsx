@@ -16,7 +16,7 @@ vi.mock("@/lib/tauri", () => ({
 }));
 
 // Two hours from 19:00, 100 minutes of them active.
-const evening = session(at(2026, 11, 20, 19), 120, { id: "evening", active_ms: 100 * MINUTE_MS });
+const evening = session(at(2026, 11, 20, 19), 120, { id: "evening", record_active_ms: 100 * MINUTE_MS });
 
 function open(played: Session = evening) {
   const onOpenChange = vi.fn();
@@ -84,6 +84,13 @@ describe("CorrectSessionDialog", () => {
     expect(api.trimSession).toHaveBeenCalledWith("evening", cut, "Fell asleep");
   });
 
+  it("shows the record of a copy that counts less", () => {
+    // An hour of it counts with another copy, which the record still holds.
+    open({ ...evening, copy_overlap_ms: 60 * MINUTE_MS, counted_runtime_ms: 60 * MINUTE_MS });
+    expect(screen.getByText("Recorded")).toBeTruthy();
+    expect(screen.getByText(/^2h 00m, 1h 40m active$/)).toBeTruthy();
+  });
+
   it("refuses a time outside the session", () => {
     open();
     fireEvent.change(screen.getByLabelText("Stopped playing at"), { target: { value: "2026-11-20T22:00" } });
@@ -129,5 +136,21 @@ describe("CorrectSessionDialog", () => {
       expect(screen.getByText(new RegExp(label))).toBeTruthy();
       unmount();
     }
+  });
+
+  it("words shared time against the record", async () => {
+    // Its line reads 1h 20m, the 40 minutes another copy holds left out.
+    const shared = { ...evening, copy_overlap_ms: 40 * MINUTE_MS, counted_runtime_ms: 80 * MINUTE_MS };
+    vi.mocked(api.previewTrim).mockResolvedValue({
+      runtime_ms: 60 * MINUTE_MS,
+      active_ms: 50 * MINUTE_MS,
+      idle_ms: 10 * MINUTE_MS,
+    });
+    open(shared);
+    fireEvent.change(screen.getByLabelText("Stopped playing at"), { target: { value: "2026-11-20T20:00" } });
+    expect(
+      await screen.findByText("Keeps 1h 00m of its 2h 00m on record. Time another copy of its play holds counts there once."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/instead of/)).toBeNull();
   });
 });

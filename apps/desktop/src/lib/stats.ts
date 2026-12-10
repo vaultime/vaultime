@@ -86,7 +86,7 @@ const NO_PLAY: BucketPlay = { runtimeMs: 0, activeMs: 0, idleMs: 0, games: [] };
 
 /** How long one session reads, for its line in the journal. The stats page gets its counts from the core. */
 export function shapeOf(session: Session): SessionShape {
-  const ms = session.runtime_ms;
+  const ms = session.counted_runtime_ms;
   if (ms < SESSION_QUICK_MAX_MS) return "quick";
   if (ms < SESSION_SHORT_MAX_MS) return "short";
   if (ms < SESSION_PLAIN_MAX_MS) return "plain";

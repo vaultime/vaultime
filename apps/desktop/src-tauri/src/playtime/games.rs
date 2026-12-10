@@ -38,15 +38,16 @@ pub struct GameTotals {
     pub recent_recovered_count: i64,
 }
 
-/// Whether a session is play, as every page counts sessions and the pages'
-/// `countsAsPlay` too: one that adds time to the totals, or an open one
-/// all of whose time is its own, as one that just started. A copy whose
-/// time all counts in another copy is none, nor is a finished session
-/// whose time was all taken out or set aside. `session` comes as
-/// `totals::show_counted` leaves it.
+/// Whether a session is play, as every count of sessions takes it: one that
+/// adds time to the totals, or an open one none of whose time counts with
+/// another copy, as one that just started. A copy whose time all counts in
+/// another copy is none, nor is a finished session whose time was all
+/// taken out or set aside. `session` holds its parts as
+/// `totals::show_counted` works them out, which notes this in
+/// `Session::counts_as_play` for the pages.
 pub fn counts_as_play(session: &Session) -> bool {
     session.counted_runtime_ms > 0
-        || (session.ended_at_wall.is_none() && session.counted_runtime_ms == session.runtime_ms)
+        || (session.ended_at_wall.is_none() && session.copy_overlap_ms == 0)
 }
 
 /// Each game's totals from `sessions` as the pages get them, each shown as
@@ -61,7 +62,7 @@ pub fn game_totals(
 ) -> Vec<GameTotals> {
     let now = format_timestamp(now);
     let mut by_game: BTreeMap<&str, GameTotals> = BTreeMap::new();
-    for session in sessions.iter().filter(|session| counts_as_play(session)) {
+    for session in sessions.iter().filter(|session| session.counts_as_play) {
         let totals = by_game
             .entry(session.game_id.as_str())
             .or_insert_with(|| GameTotals {
@@ -125,7 +126,7 @@ pub fn launcher_times<S: BuildHasher>(
     launcher_of: &HashMap<String, Option<String>, S>,
 ) -> Vec<LauncherTime> {
     let mut times: BTreeMap<(&str, Option<&str>), i64> = BTreeMap::new();
-    for session in sessions.iter().filter(|session| counts_as_play(session)) {
+    for session in sessions.iter().filter(|session| session.counts_as_play) {
         let recorded = session
             .recorded_game_id
             .as_ref()
@@ -166,6 +167,7 @@ mod tests {
             runtime_ms,
             counted_runtime_ms: runtime_ms,
             counted_active_ms: runtime_ms,
+            counts_as_play: runtime_ms > 0,
             integrity_status: status.into(),
             ..Session::default()
         }
@@ -245,6 +247,7 @@ mod tests {
 
         let mut running = session("hades", "2026-10-07T11:00:00.000Z", 0, "local");
         running.ended_at_wall = None;
+        running.counts_as_play = true;
         let totals = game_totals(&[evening, running], cutoff(), now());
         assert_eq!(
             totals[0].last_played_at.as_deref(),
@@ -267,6 +270,7 @@ mod tests {
         shared.recorded_game_id = Some("cyberpunk-gog".into());
         // Its half hour ran beside the Steam copy and counts there.
         shared.counted_runtime_ms = 0;
+        shared.counts_as_play = false;
         let mut discarded = session("cyberpunk", "2026-10-05T18:00:00.000Z", 0, "edited");
         discarded.runtime_ms = 0;
         let found = session("celeste", "2026-10-06T08:00:00.000Z", 20, "local");

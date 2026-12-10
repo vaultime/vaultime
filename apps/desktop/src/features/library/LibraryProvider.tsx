@@ -15,6 +15,7 @@ import { isFavorite } from "@/lib/game-metadata";
 import { launcherKey, launchersOfGame } from "@/lib/launchers";
 import { listen } from "@/lib/platform";
 import { SETTINGS } from "@/lib/settings";
+import { NOTHING_FOLDED, type FoldedCopies } from "@/lib/sessions";
 import { compareTimes, toDayKey } from "@/lib/time";
 import type {
   Device,
@@ -83,6 +84,7 @@ function tintsOfCovers(assets: GameAssetView[], current: Record<string, ArtTintO
 export function LibraryProvider({ children }: { children: ReactNode }) {
   const [games, setGames] = useState<Game[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
+  const [folded, setFolded] = useState<FoldedCopies>(NOTHING_FOLDED);
   const [unchecked, setUnchecked] = useState<ReadonlySet<string>>(() => new Set());
   // Counts the loads, so the checked sessions of a load never replace those of a newer one.
   const loads = useRef(0);
@@ -127,6 +129,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     loadedRevision.current = await api.getLibraryRevision().catch(() => null);
     const showHistory = (history: SessionList) => {
       setSessions(history.sessions);
+      setFolded({ lines: history.copies, unshown: new Set(history.unshown_copies), own: history.own_copies });
       setTotals(history.games);
       setLauncherTimes(history.launchers);
       setUnchecked(new Set(history.unchecked));
@@ -380,6 +383,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     () => ({
       games,
       sessions,
+      folded,
       unchecked,
       covers,
       idleThresholdSeconds,
@@ -402,6 +406,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     [
       games,
       sessions,
+      folded,
       unchecked,
       covers,
       idleThresholdSeconds,

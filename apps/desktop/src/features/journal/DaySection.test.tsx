@@ -16,9 +16,12 @@ const evening = {
   game_id: "game",
   started_at_wall: new Date(2026, 10, 17, 23, 20).toISOString(),
   ended_at_wall: null,
-  runtime_ms: HOUR_MS,
-  active_ms: HOUR_MS,
-  idle_ms: 0,
+  record_runtime_ms: HOUR_MS,
+  record_active_ms: HOUR_MS,
+  record_idle_ms: 0,
+  counted_runtime_ms: HOUR_MS,
+  counted_active_ms: HOUR_MS,
+  counted_idle_ms: 0,
 } as Session;
 
 const share = (day: string, runtimeMs: number, fromBefore: boolean) =>
@@ -39,7 +42,7 @@ describe("a session past midnight in the journal", () => {
     expect(screen.getByText("So far")).toBeTruthy();
     expect(screen.getByText("1h 00m")).toBeTruthy();
 
-    act(() => store.set([{ ...evening, runtime_ms: 2 * HOUR_MS }]));
+    act(() => store.set([{ ...evening, counted_runtime_ms: 2 * HOUR_MS }]));
     expect(screen.getByText("2h 00m")).toBeTruthy();
     expect(screen.queryByText("1h 00m")).toBeNull();
   });
@@ -51,7 +54,7 @@ describe("a session past midnight in the journal", () => {
     running(store, <ContinuedAmounts share={shares[1]} stored={evening} />);
     expect(screen.getByText(shown(HOUR_MS))).toBeTruthy();
 
-    act(() => store.set([{ ...evening, runtime_ms: 2 * HOUR_MS }]));
+    act(() => store.set([{ ...evening, counted_runtime_ms: 2 * HOUR_MS }]));
     expect(screen.getByText(shown(2 * HOUR_MS))).toBeTruthy();
   });
 });
