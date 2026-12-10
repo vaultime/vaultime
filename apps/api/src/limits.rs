@@ -318,11 +318,24 @@ impl RateLimiter {
         self.count(key, Instant::now()) <= self.max
     }
 
-    /// Forgets the count of `key`'s own key.
+    /// Forgets the count of `key`'s own key, or, where `key` counted with
+    /// others of its network, takes its one request back from that count:
+    /// the narrowest rung of its ladder that counts, else its top's place.
     fn forget(&self, key: &LimitKey) {
         let mut counts = self.counts();
         if let Some(entry) = counts.entries.remove(&self.digest(OWN_KEY, &key.own)) {
             counts.kept[usize::from(entry.tier)] -= 1;
+            return;
+        }
+        for rung in &key.ladder.between {
+            let digest = self.digest(RUNG_KEY, &rung.to_string());
+            if let Some(entry) = counts.entries.get_mut(&digest) {
+                entry.count = entry.count.saturating_sub(1);
+                return;
+            }
+        }
+        if let Some(top) = counts.top.as_mut() {
+            top.take_back(key.ladder.top());
         }
     }
 
@@ -440,6 +453,13 @@ impl Top {
         }
         *count = count.saturating_add(1);
         *count
+    }
+
+    /// Takes one request of the network `top` back from its place's count.
+    fn take_back(&mut self, top: AddressRange) {
+        let at = self.place(top);
+        let (_, count) = &mut self.places[at];
+        *count = count.saturating_sub(1);
     }
 
     /// The place of `top`: its family's half, and in it its first bits
@@ -860,6 +880,30 @@ mod tests {
         while limits.try_sign_in("anna", &from("10.9.0.1")) {}
         assert!(limits.try_sign_in("anna", &from("10.0.0.1")));
         assert!(limits.try_recovery("anna", &from("10.0.0.1")));
+    }
+
+    #[test]
+    fn right_password_gives_shared_try_back() {
+        let limiter = RateLimiter::new(Duration::from_secs(60), 2);
+        let now = Instant::now();
+        fill(&limiter, OWN_TIER, RATE_LIMIT_OWN_KEYS, now);
+        let anna = from("203.0.113.7").at_name("anna");
+        let bert = from("203.0.113.8").at_name("bert");
+        assert_eq!(limiter.count(&anna, now), 1);
+        assert_eq!(limiter.count(&bert, now), 2, "one /24 counts both");
+        limiter.forget(&bert);
+        assert_eq!(limiter.count(&anna, now), 2);
+        // With no room on any rung, the top's place takes it back.
+        fill(
+            &limiter,
+            tier(from("10.0.0.1").ladder.between[0]),
+            RATE_LIMIT_KEYS_PER_RUNG,
+            now,
+        );
+        let carl = from("198.51.100.7").at_name("carl");
+        assert_eq!(limiter.count(&carl, now), 1);
+        limiter.forget(&carl);
+        assert_eq!(limiter.count(&carl, now), 1);
     }
 
     #[test]
