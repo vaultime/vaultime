@@ -34,7 +34,7 @@ use crate::constants::{
     TLS_IDLE_SECS,
 };
 use crate::error::AppError;
-use crate::limits::client;
+use crate::limits::Ladder;
 
 /// The server's certificate and what players compare.
 pub struct OwnCertificate {
@@ -124,7 +124,7 @@ pub fn fingerprint(cert: &CertificateDer<'_>) -> String {
 /// listener directly, with no proxy that holds back the slow ones, so a
 /// connection that stays idle is cut, and an address gets only so many
 /// connections and handshakes at once. So do all of them together, where a
-/// new connection closes another, the one that was quiet the longest.
+/// new connection closes another, see `PerAddress`.
 pub struct TlsListener {
     tcp: TcpListener,
     acceptor: TlsAcceptor,
@@ -232,8 +232,8 @@ impl Listener for TlsListener {
                     // Closed at once, so one address cannot hold the
                     // handshakes and file handles all of them share. Only a
                     // server with its own certificate takes https itself.
-                    let address = client(peer.ip(), true);
-                    let Some(mut slot) = self.per_address.take(address, self.caps, self.all) else {
+                    let ladder = Ladder::of(peer.ip(), true);
+                    let Some(mut slot) = self.per_address.take(&ladder, self.caps, self.all) else {
                         continue;
                     };
                     let closed = slot.closed();

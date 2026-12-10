@@ -134,6 +134,12 @@ pub struct Connected {
 }
 
 impl Connected {
+    /// Notes that the request carried a session that checked out, so the
+    /// cap of connections closes its connection last.
+    pub fn signed_in(&self) {
+        self.connection.signed_in();
+    }
+
     /// `response` under the deadlines of its answer, holding its request
     /// in flight with `held` until it went out.
     fn answer(&self, response: Response, held: InFlight) -> Response {

@@ -10,7 +10,7 @@
 //! reach the server directly, so does a connection that stays idle. There
 //! one address gets only so many connections at once, and once all of them
 //! together hold what the server takes, a new one closes a connection
-//! without a request in flight, of the address that holds the most such
+//! without a request in flight, of the network that holds the most such
 //! connections, or is closed itself while every connection has a request
 //! in flight.
 
@@ -22,7 +22,7 @@ use std::future::Future;
 use std::io::{self, ErrorKind, IoSlice};
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -35,7 +35,7 @@ use tokio::time::{Instant, Interval, MissedTickBehavior, Sleep};
 use tracing::{Level, info, warn};
 
 use crate::constants::{ACCEPT_RETRY_MS, LOG_REPEAT_INTERVAL_SECS};
-use crate::limits::AddressRange;
+use crate::limits::{AddressRange, Ladder};
 
 /// A connection's stream that notes whether the client sent something the
 /// server has not answered yet. The rest of a request the server answered
@@ -350,6 +350,9 @@ pub struct Connection {
     /// The task that waits for the connection, which an ask to close wakes.
     waker: AtomicWaker,
     answer: Mutex<Option<Answering>>,
+    /// Whether a request on it carried a session that checked out, so the
+    /// cap closes it only once no connection of anyone else is left to close.
+    signed_in: AtomicBool,
 }
 
 /// In `Connection::state`, the server asked the connection to close.
@@ -398,6 +401,16 @@ impl Connection {
     /// Whether `close_idle` would close it.
     fn idle(&self) -> bool {
         self.state.load(Ordering::Acquire) == 0
+    }
+
+    /// Notes that a request on the connection carried a session that
+    /// checked out.
+    pub fn signed_in(&self) {
+        self.signed_in.store(true, Ordering::Release);
+    }
+
+    fn carried_session(&self) -> bool {
+        self.signed_in.load(Ordering::Acquire)
     }
 
     fn asked(&self) -> bool {
@@ -461,12 +474,17 @@ impl Drop for InFlight {
 /// on requests (`limits::client`). Once all of them together hold what the
 /// server takes, a new connection closes one without a request in flight,
 /// in its handshake, waiting for its next request or with the head of one
-/// still coming, of the address that holds the most such connections, its
-/// oldest first. While every connection has a request in flight, the new
-/// one is closed instead, until one of them ends, which the deadlines of
-/// each phase of a request see to (`requests`). So a device with many
-/// addresses can use up neither memory nor file handles, and no request in
-/// flight ends for a new connection.
+/// still coming. It picks down the ladder of networks of the limits
+/// (`limits::Ladder`): the top network that holds the most such
+/// connections, in it the next one that holds the most, down to the
+/// address, and there the oldest. Connections that carried a signed-in
+/// request go only once no other is left, so a flood of anyone else's,
+/// from however many networks, closes only its own. While every connection
+/// has a request in flight, the new one is closed instead, until one of
+/// them ends, which the deadlines of each phase of a request see to
+/// (`requests`). So a device with many addresses can use up neither memory
+/// nor file handles, a flood from one network closes only its own
+/// connections, and no request in flight ends for a new connection.
 #[derive(Clone, Default)]
 pub struct PerAddress(Arc<Mutex<Table>>);
 
@@ -504,14 +522,14 @@ impl Default for Table {
             closed_for_connections: Tally::new(
                 Level::WARN,
                 "the server holds as many connections as it takes from all addresses together, \
-                 so a new one closed one without a request in flight, of the address that held \
+                 so a new one closed one without a request in flight, of the network that held \
                  the most of them",
             ),
             closed_for_handshakes: Tally::new(
                 Level::WARN,
                 "the server works on as many handshakes as it takes from all addresses \
-                 together, so a new connection closed the oldest handshake of the address that \
-                 held the most",
+                 together, so a new connection closed a handshake of the network that held the \
+                 most",
             ),
             full: Tally::new(
                 Level::WARN,
@@ -523,8 +541,9 @@ impl Default for Table {
 }
 
 /// What one address holds.
-#[derive(Default)]
 struct Held {
+    /// The networks of its ladder, the top first and the address last.
+    networks: Vec<AddressRange>,
     /// Its connections by their number.
     open: BTreeMap<u64, Open>,
     /// Of them those still in their handshake.
@@ -545,17 +564,19 @@ pub struct Caps {
 }
 
 impl PerAddress {
-    /// A slot for a new connection of `address` in its handshake, or none
-    /// while the address is at one of `caps`. At one of `all`, the caps of
-    /// all addresses together, it first closes another connection: at the
-    /// cap of handshakes a handshake (`Table::close_handshake`), which frees
-    /// a place among the connections too, else one without a request in
-    /// flight (`Table::close_idle`), or none while every connection has one.
-    pub fn take(&self, address: AddressRange, caps: Caps, all: Caps) -> Option<Slot> {
-        self.take_at(address, caps, all, Instant::now())
+    /// A slot for a new connection of the address on `ladder` in its
+    /// handshake, or none while the address is at one of `caps`. At one of
+    /// `all`, the caps of all addresses together, it first closes another
+    /// connection: at the cap of handshakes a handshake
+    /// (`Table::close_handshake`), which frees a place among the connections
+    /// too, else one without a request in flight (`Table::close_idle`), or
+    /// none while every connection has one.
+    pub fn take(&self, ladder: &Ladder, caps: Caps, all: Caps) -> Option<Slot> {
+        self.take_at(ladder, caps, all, Instant::now())
     }
 
-    fn take_at(&self, address: AddressRange, caps: Caps, all: Caps, now: Instant) -> Option<Slot> {
+    fn take_at(&self, ladder: &Ladder, caps: Caps, all: Caps, now: Instant) -> Option<Slot> {
+        let address = ladder.own();
         let mut table = self.table();
         let (open, handshakes) = table
             .held
@@ -583,7 +604,11 @@ impl PerAddress {
             handshaking: true,
             connection: Arc::clone(&connection),
         };
-        let held = table.held.entry(address).or_default();
+        let held = table.held.entry(address).or_insert_with(|| Held {
+            networks: ladder.networks().collect(),
+            open: BTreeMap::new(),
+            handshakes: 0,
+        });
         held.open.insert(id, open);
         held.handshakes += 1;
         table.connections += 1;
@@ -620,43 +645,79 @@ impl PerAddress {
 }
 
 impl Table {
-    /// Closes the oldest handshake of the address that works on the most
-    /// handshakes, and says whether there was one.
+    /// Closes a handshake the ladder picks (`pick`), and says whether there
+    /// was one.
     fn close_handshake(&mut self) -> bool {
-        let chosen = self
-            .held
-            .iter()
-            .filter_map(|(address, held)| {
-                let (oldest, _) = held.open.iter().find(|(_, open)| open.handshaking)?;
-                Some((held.handshakes, Reverse(*oldest), *address))
-            })
-            .max_by_key(|(count, oldest, _)| (*count, *oldest));
-        chosen.is_some_and(|(_, Reverse(id), address)| self.close(address, id))
+        let handshakes = self.open_where(|open| open.handshaking);
+        self.close_one(handshakes)
     }
 
-    /// Closes a connection without a request in flight, of the address that
-    /// holds the most such connections, its oldest first, and says whether
-    /// there was one.
+    /// Closes a connection without a request in flight that the ladder
+    /// picks (`pick`), one that never carried a signed-in request while
+    /// there is one, and says whether there was one.
     fn close_idle(&mut self) -> bool {
-        let mut idle: Vec<(AddressRange, Vec<u64>)> = self
-            .held
+        let (signed_in, anyone): (Vec<_>, Vec<_>) = self
+            .open_where(|open| open.connection.idle())
+            .into_iter()
+            .partition(|(_, _, carried_session)| *carried_session);
+        self.close_one(anyone) || self.close_one(signed_in)
+    }
+
+    /// The connections that `keep` keeps, by address and number, with
+    /// whether they carried a signed-in request.
+    fn open_where(&self, keep: impl Fn(&Open) -> bool) -> Vec<(AddressRange, u64, bool)> {
+        self.held
             .iter()
-            .map(|(address, held)| {
-                let ids = held
-                    .open
+            .flat_map(|(address, held)| {
+                held.open
                     .iter()
-                    .filter(|(_, open)| open.connection.idle())
-                    .map(|(id, _)| *id)
-                    .collect();
-                (*address, ids)
+                    .filter(|(_, open)| keep(open))
+                    .map(|(id, open)| (*address, *id, open.connection.carried_session()))
             })
-            .filter(|(_, ids): &(AddressRange, Vec<u64>)| !ids.is_empty())
+            .collect()
+    }
+
+    /// Closes the one of `candidates` the ladder picks, else, as one got a
+    /// request meanwhile, the next, and says whether one went.
+    fn close_one(&mut self, mut candidates: Vec<(AddressRange, u64, bool)>) -> bool {
+        while let Some((address, id)) = self.pick(&candidates) {
+            if self.close(address, id) {
+                return true;
+            }
+            candidates.retain(|(other, other_id, _)| (*other, *other_id) != (address, id));
+        }
+        false
+    }
+
+    /// Of `candidates`, the network of the top rung that holds the most, in
+    /// it the network of the next rung that holds the most, down to the
+    /// address, and there the oldest connection. Of networks that hold as
+    /// many, the one with the oldest connection goes first.
+    fn pick(&self, candidates: &[(AddressRange, u64, bool)]) -> Option<(AddressRange, u64)> {
+        let mut left: Vec<(&[AddressRange], AddressRange, u64)> = candidates
+            .iter()
+            .filter_map(|(address, id, _)| {
+                let held = self.held.get(address)?;
+                Some((held.networks.as_slice(), *address, *id))
+            })
             .collect();
-        idle.sort_unstable_by_key(|(_, ids)| (Reverse(ids.len()), ids[0]));
-        // One that got a request meanwhile stays, and the next one goes.
-        idle.into_iter()
-            .flat_map(|(address, ids)| ids.into_iter().map(move |id| (address, id)))
-            .any(|(address, id)| self.close(address, id))
+        for rung in 0.. {
+            let mut networks: HashMap<AddressRange, (usize, Reverse<u64>)> = HashMap::new();
+            for (ladder, _, id) in &left {
+                if let Some(network) = ladder.get(rung) {
+                    let (count, oldest) = networks.entry(*network).or_insert((0, Reverse(*id)));
+                    *count += 1;
+                    *oldest = (*oldest).max(Reverse(*id));
+                }
+            }
+            let Some((chosen, _)) = networks.into_iter().max_by_key(|(_, held)| *held) else {
+                break;
+            };
+            left.retain(|(ladder, _, _)| ladder.get(rung) == Some(&chosen));
+        }
+        left.into_iter()
+            .min_by_key(|(_, _, id)| *id)
+            .map(|(_, address, id)| (address, id))
     }
 
     /// Asks the connection `id` of `address` to close unless it has a
@@ -922,7 +983,6 @@ pub(crate) mod tests {
     use std::future::pending;
 
     use super::*;
-    use crate::limits::client;
     use crate::requests::{Deadlines, serve};
 
     /// What the server logs on this thread from now on, until the guard
@@ -1095,8 +1155,13 @@ pub(crate) mod tests {
         handshakes: 64,
     };
 
-    fn address(last: u8) -> AddressRange {
-        client(std::net::IpAddr::from([192, 0, 2, last]), true)
+    fn address(last: u8) -> Ladder {
+        Ladder::of(std::net::IpAddr::from([192, 0, 2, last]), true)
+    }
+
+    /// The ladder of a device at `address`.
+    fn at(address: &str) -> Ladder {
+        Ladder::of(address.parse().unwrap(), true)
     }
 
     #[test]
@@ -1107,21 +1172,21 @@ pub(crate) mod tests {
             handshakes: 1,
         };
         let one = address(1);
-        let mut first = held.take(one, caps, ROOMY).unwrap();
-        assert!(held.take(one, caps, ROOMY).is_none());
+        let mut first = held.take(&one, caps, ROOMY).unwrap();
+        assert!(held.take(&one, caps, ROOMY).is_none());
         // The same address as an IPv6 socket sees it.
-        let mapped = client("::ffff:192.0.2.1".parse().unwrap(), true);
-        assert!(held.take(mapped, caps, ROOMY).is_none());
-        assert!(held.take(address(2), caps, ROOMY).is_some());
+        let mapped = at("::ffff:192.0.2.1");
+        assert!(held.take(&mapped, caps, ROOMY).is_none());
+        assert!(held.take(&address(2), caps, ROOMY).is_some());
         first.shook_hands();
-        let mut second = held.take(one, caps, ROOMY).unwrap();
+        let mut second = held.take(&one, caps, ROOMY).unwrap();
         second.shook_hands();
         assert!(
-            held.take(one, caps, ROOMY).is_none(),
+            held.take(&one, caps, ROOMY).is_none(),
             "two connections are open"
         );
         drop((first, second));
-        assert!(held.take(one, caps, ROOMY).is_some());
+        assert!(held.take(&one, caps, ROOMY).is_some());
         let table = held.table();
         assert!(table.held.is_empty(), "nothing stays behind");
         assert_eq!((table.connections, table.handshakes), (0, 0));
@@ -1135,12 +1200,12 @@ pub(crate) mod tests {
             handshakes: 1,
         };
         let one = address(1);
-        let mut slot = held.take(one, caps, ROOMY).unwrap();
+        let mut slot = held.take(&one, caps, ROOMY).unwrap();
         slot.shook_hands();
         let stream = Watched::new(tokio::io::empty(), unanswered_ends()).holding(slot);
-        assert!(held.take(one, caps, ROOMY).is_none());
+        assert!(held.take(&one, caps, ROOMY).is_none());
         drop(stream);
-        assert!(held.take(one, caps, ROOMY).is_some());
+        assert!(held.take(&one, caps, ROOMY).is_some());
     }
 
     /// Slots that the server asked to close, by their names.
@@ -1172,16 +1237,16 @@ pub(crate) mod tests {
             handshakes: 8,
         };
         // The oldest, on the address that holds the most.
-        let mut busy = held.take(address(1), ROOMY, all).unwrap();
+        let mut busy = held.take(&address(1), ROOMY, all).unwrap();
         busy.shook_hands();
         let _request = busy.connection.hand_over().unwrap();
-        let mut lone = held.take(address(2), ROOMY, all).unwrap();
+        let mut lone = held.take(&address(2), ROOMY, all).unwrap();
         lone.shook_hands();
-        let mut first = held.take(address(1), ROOMY, all).unwrap();
+        let mut first = held.take(&address(1), ROOMY, all).unwrap();
         first.shook_hands();
-        let second = held.take(address(1), ROOMY, all).unwrap();
+        let second = held.take(&address(1), ROOMY, all).unwrap();
         // Its answer went out, and it waits for the next request.
-        let mut answered = held.take(address(3), ROOMY, all).unwrap();
+        let mut answered = held.take(&address(3), ROOMY, all).unwrap();
         answered.shook_hands();
         drop(answered.connection.hand_over());
         answered.connection.flushed();
@@ -1199,12 +1264,12 @@ pub(crate) mod tests {
             &["lone", "first", "second"],
             &["lone", "first", "second", "answered"],
         ] {
-            let new = held.take(address(9), ROOMY, all).unwrap();
+            let new = held.take(&address(9), ROOMY, all).unwrap();
             newer.push((new.connection.hand_over(), new));
             assert_eq!(closed(&slots), names);
         }
         // Only requests in flight are left, so a new one is closed.
-        assert!(held.take(address(10), ROOMY, all).is_none());
+        assert!(held.take(&address(10), ROOMY, all).is_none());
         assert!(!busy.connection.asked());
         assert!(!newer.iter().any(|(_, slot)| slot.connection.asked()));
     }
@@ -1216,14 +1281,79 @@ pub(crate) mod tests {
             connections: 8,
             handshakes: 3,
         };
-        let lone = held.take(address(1), ROOMY, all).unwrap();
-        let first = held.take(address(2), ROOMY, all).unwrap();
-        let second = held.take(address(2), ROOMY, all).unwrap();
-        let _new = held.take(address(3), ROOMY, all).unwrap();
+        let lone = held.take(&address(1), ROOMY, all).unwrap();
+        let first = held.take(&address(2), ROOMY, all).unwrap();
+        let second = held.take(&address(2), ROOMY, all).unwrap();
+        let _new = held.take(&address(3), ROOMY, all).unwrap();
         let slots = [("lone", &lone), ("first", &first), ("second", &second)];
         assert_eq!(closed(&slots), ["first"]);
         let table = held.table();
         assert_eq!((table.connections, table.handshakes), (3, 3));
+    }
+
+    #[test]
+    fn flood_closes_its_own() {
+        let held = PerAddress::default();
+        let all = Caps {
+            connections: 6,
+            handshakes: 64,
+        };
+        // A device at home and a phone, both waiting for their next request.
+        let mut home = held.take(&at("192.168.1.20"), ROOMY, all).unwrap();
+        home.shook_hands();
+        let mut phone = held.take(&at("2a02:8070:1::7"), ROOMY, all).unwrap();
+        phone.shook_hands();
+        // A tunnel's /64, a new address for each connection.
+        let mut flood = Vec::new();
+        for n in 1..=40 {
+            flood.push(
+                held.take(&at(&format!("2001:db8:1:2ab::{n:x}")), ROOMY, all)
+                    .unwrap(),
+            );
+        }
+        assert!(!home.connection.asked() && !phone.connection.asked());
+        let open = flood.iter().filter(|slot| !slot.connection.asked()).count();
+        assert_eq!(open, 4);
+        // Of the flood, the oldest went first.
+        assert!(flood[..36].iter().all(|slot| slot.connection.asked()));
+    }
+
+    #[test]
+    fn wide_flood_spares_signed_in() {
+        let held = PerAddress::default();
+        let all = Caps {
+            connections: 4,
+            handshakes: 64,
+        };
+        let mut devices = Vec::new();
+        for address in ["192.0.2.1", "198.51.100.7"] {
+            let mut slot = held.take(&at(address), ROOMY, all).unwrap();
+            slot.shook_hands();
+            slot.connection.signed_in();
+            devices.push(slot);
+        }
+        // One connection from each of many /16s.
+        let mut flood = Vec::new();
+        for n in 1..=40 {
+            flood.push(held.take(&at(&format!("{n}.1.0.1")), ROOMY, all).unwrap());
+        }
+        assert!(!devices.iter().any(|slot| slot.connection.asked()));
+        // Once no one else's is left to close, a signed-in one goes too.
+        drop(flood);
+        let mut busy = Vec::new();
+        for last in 1..=3 {
+            let slot = held
+                .take(&at(&format!("203.0.113.{last}")), ROOMY, all)
+                .unwrap();
+            busy.push((slot.connection.hand_over(), slot));
+        }
+        assert_eq!(
+            devices
+                .iter()
+                .filter(|slot| slot.connection.asked())
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -1247,11 +1377,11 @@ pub(crate) mod tests {
             // Each new one closes the one before, so the server never holds none.
             let mut open = Vec::new();
             for last in 1..=4 {
-                open.push(held.take_at(address(last), ROOMY, all, start).unwrap());
+                open.push(held.take_at(&address(last), ROOMY, all, start).unwrap());
             }
             assert_eq!(warned(line), 1);
             open.push(
-                held.take_at(address(5), ROOMY, all, start + interval)
+                held.take_at(&address(5), ROOMY, all, start + interval)
                     .unwrap(),
             );
             assert_eq!(warned(line), 2);
@@ -1262,10 +1392,10 @@ pub(crate) mod tests {
             connections: 1,
             handshakes: 8,
         };
-        let busy = held.take_at(address(1), ROOMY, all, start).unwrap();
+        let busy = held.take_at(&address(1), ROOMY, all, start).unwrap();
         let _request = busy.connection.hand_over().unwrap();
         for _ in 0..3 {
-            assert!(held.take_at(address(2), ROOMY, all, start).is_none());
+            assert!(held.take_at(&address(2), ROOMY, all, start).is_none());
         }
         assert_eq!(warned("each with a request in flight"), 1);
         let logged = text(&logged);
@@ -1289,19 +1419,19 @@ pub(crate) mod tests {
             handshakes: 1,
         };
         let start = Instant::now();
-        let first = held.take_at(address(1), caps, ROOMY, start).unwrap();
-        assert!(held.take_at(address(1), caps, ROOMY, start).is_none());
+        let first = held.take_at(&address(1), caps, ROOMY, start).unwrap();
+        assert!(held.take_at(&address(1), caps, ROOMY, start).is_none());
         // Another address, and the first again after it held nothing.
-        let _other = held.take_at(address(2), caps, ROOMY, start).unwrap();
-        assert!(held.take_at(address(2), caps, ROOMY, start).is_none());
+        let _other = held.take_at(&address(2), caps, ROOMY, start).unwrap();
+        assert!(held.take_at(&address(2), caps, ROOMY, start).is_none());
         drop(first);
-        let _again = held.take_at(address(1), caps, ROOMY, start).unwrap();
-        assert!(held.take_at(address(1), caps, ROOMY, start).is_none());
+        let _again = held.take_at(&address(1), caps, ROOMY, start).unwrap();
+        assert!(held.take_at(&address(1), caps, ROOMY, start).is_none());
         assert_eq!(warned(), 1);
         held.flush_at(start);
         assert_eq!(warned(), 2);
         let later = start + Duration::from_secs(LOG_REPEAT_INTERVAL_SECS);
-        assert!(held.take_at(address(1), caps, ROOMY, later).is_none());
+        assert!(held.take_at(&address(1), caps, ROOMY, later).is_none());
         assert_eq!(warned(), 3);
         let logged = text(&logged);
         assert!(
@@ -1319,7 +1449,7 @@ pub(crate) mod tests {
             handshakes: 1,
         };
         let (_client, server) = tokio::io::duplex(64);
-        let mut slot = held.take(address(1), ROOMY, all).unwrap();
+        let mut slot = held.take(&address(1), ROOMY, all).unwrap();
         slot.shook_hands();
         let mut stream = Watched::new(server, unanswered_ends()).holding(slot);
         let reading = tokio::spawn(async move {
@@ -1328,7 +1458,7 @@ pub(crate) mod tests {
         });
         // The read waits for a byte that never comes.
         tokio::task::yield_now().await;
-        let _newer = held.take(address(2), ROOMY, all).unwrap();
+        let _newer = held.take(&address(2), ROOMY, all).unwrap();
         let read = tokio::time::timeout(Duration::from_secs(5), reading)
             .await
             .unwrap()

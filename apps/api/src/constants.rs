@@ -347,11 +347,12 @@ pub const CERTIFICATE_NAME: &str = "vaultime";
 /// Longest a client may take for its TLS handshake.
 pub const TLS_HANDSHAKE_TIMEOUT_SECS: u64 = 10;
 /// TLS handshakes the server works on at once, of all addresses together.
-/// Past them each new connection closes the oldest handshake of the address
-/// that works on the most, which frees a place among
+/// Past them each new connection closes a handshake of the network that
+/// works on the most, picked down the ladder of networks
+/// (`connections::PerAddress`), which frees a place among
 /// `MAX_OPEN_TLS_CONNECTIONS` too, so a flood of connections that never
-/// finish their handshake can use up neither memory nor file handles, nor
-/// keep a device on another address out.
+/// finish their handshake can use up neither memory nor file handles, and a
+/// flood from one network closes only its own.
 pub const MAX_PENDING_TLS_HANDSHAKES: usize = 256;
 /// TLS handshakes the server works on at once for one address. Past them it
 /// closes new connections of that address at once, so one device that opens
@@ -365,13 +366,16 @@ pub const MAX_PENDING_TLS_HANDSHAKES_PER_ADDRESS: usize = 8;
 pub const MAX_OPEN_TLS_CONNECTIONS_PER_ADDRESS: usize = 32;
 /// Connections to a server with its own certificate open at once, of all
 /// addresses together, those in their handshake included. Past them a new
-/// one closes a connection without a request in flight, of the address that
-/// holds the most such connections, its oldest first, and while every
-/// connection has a request in flight the server closes the new one, until
-/// one of them ends, which the deadlines of each request (`requests.rs`)
-/// see to. So a device with many addresses can use up neither memory nor
-/// file handles, and no request in flight ends for a new connection. Room
-/// for 16 addresses at `MAX_OPEN_TLS_CONNECTIONS_PER_ADDRESS`.
+/// one closes a connection without a request in flight, of the network that
+/// holds the most such connections, picked down the ladder of networks, and
+/// one that carried a signed-in request only once no other is left
+/// (`connections::PerAddress`). While every connection has a request in
+/// flight the server closes the new one, until one of them ends, which the
+/// deadlines of each request (`requests.rs`) see to. So a device with many
+/// addresses can use up neither memory nor file handles, a flood from one
+/// network closes only its own connections, and no request in flight ends
+/// for a new connection. Room for 16 addresses at
+/// `MAX_OPEN_TLS_CONNECTIONS_PER_ADDRESS`.
 pub const MAX_OPEN_TLS_CONNECTIONS: usize = 512;
 /// Longest a connection to a server with its own certificate may go
 /// without a byte either way before the server cuts it, in seconds, as one

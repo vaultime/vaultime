@@ -20,6 +20,7 @@ use crate::constants::{
     SIGN_UP_CODE_FAILURES_FORGOTTEN_SECS, SIGN_UP_CODE_FAILURES_PER_DAY,
 };
 use crate::error::{AppError, AppResult};
+use crate::requests::Connected;
 
 #[derive(Debug, Clone)]
 pub struct AuthenticatedAccount {
@@ -281,6 +282,7 @@ impl FromRequestParts<AppState> for DeviceSession {
         if access_state != "active" {
             return Err(AppError::forbidden("this account is locked"));
         }
+        signed_in(parts);
         Ok(session)
     }
 }
@@ -319,8 +321,16 @@ impl FromRequestParts<AppState> for AuthenticatedAccount {
         if access_state != "active" {
             return Err(AppError::forbidden("this account is locked"));
         }
-
+        signed_in(parts);
         Ok(Self { account_id })
+    }
+}
+
+/// Tells the request's connection that it carried a session that checked
+/// out, see `Connected::signed_in`.
+fn signed_in(parts: &Parts) {
+    if let Some(connected) = parts.extensions.get::<Connected>() {
+        connected.signed_in();
     }
 }
 
