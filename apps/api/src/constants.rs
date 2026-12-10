@@ -99,7 +99,7 @@ pub const MIN_SECRET_CHARS: usize = 32;
 /// codes keeps guessing a code this long slow, and it still fits a message.
 pub const MIN_SIGNUP_CODE_CHARS: usize = 8;
 /// Longest sign-up code, in characters, far more than anyone types, so a
-/// sign-up always fits `MAX_PUBLIC_REQUEST_BYTES`.
+/// sign-up stays far below `MAX_PUBLIC_REQUEST_BYTES`.
 pub const MAX_SIGNUP_CODE_CHARS: usize = 256;
 /// Wrong sign-up codes the whole server takes within a day of the first,
 /// after which it takes no code until that day is over. However many
@@ -216,9 +216,10 @@ pub const MAX_TAG_MOVES_PER_REQUEST: usize =
 /// Largest metadata of a backup, as JSON, in bytes. The app sends well
 /// under 1 KiB, and it counts toward no storage, so it stays small.
 pub const MAX_BACKUP_METADATA_BYTES: usize = 64 * 1024;
-/// Longest sealed PC name, in hex characters. A nonce, a tag and a name of
-/// 40 characters of four bytes each come to 400.
-pub const MAX_SEALED_NAME_CHARS: usize = 512;
+/// Longest sealed PC name, in hex characters: the longest name in UTF-8,
+/// which the app pads every name to, sealed.
+pub const MAX_SEALED_NAME_CHARS: usize =
+    2 * (DEVICE_NAME_MAX_CHARS * UTF8_CHAR_MAX_BYTES + SEAL_OVERHEAD_BYTES);
 /// Ledger keys one PC may register. A PC gets a new key when it is set up
 /// again, so a handful is normal. A new key past it makes the account forget
 /// the PC's oldest key that signed no backup kept there. Same as the app's
@@ -239,12 +240,67 @@ pub const MAX_SEALED_FOLDER_KEY_HEX_CHARS: usize = 512;
 pub const LINK_LIFETIME_SECS: i64 = 5 * 60;
 /// A link's token, its claim secret and their hashes, as hex: 32 bytes each.
 pub const LINK_SECRET_HEX_CHARS: usize = 64;
-/// Longest sealed request of a joining phone, as hex: 4 KiB with its nonce
-/// and tag.
-pub const MAX_LINK_REQUEST_HEX_CHARS: usize = 2 * (4096 + 40);
-/// Longest grant a PC seals for a phone, as hex: the account key and up to
-/// 64 ledger keys fit in 8 KiB with its nonce and tag.
-pub const MAX_LINK_GRANT_HEX_CHARS: usize = 2 * (8192 + 40);
+/// Most bytes one character takes in UTF-8, fixed by the format.
+pub const UTF8_CHAR_MAX_BYTES: usize = 4;
+/// Most bytes one character takes in JSON, as an escaped control character
+/// like `\u001f`, fixed by the format.
+pub const JSON_CHAR_MAX_BYTES: usize = 6;
+/// What the app's sealing adds to what it seals: the nonce and the tag of
+/// XChaCha20-Poly1305, fixed by the format.
+pub const SEAL_OVERHEAD_BYTES: usize = 24 + 16;
+/// An Ed25519 public key as hex, fixed by its format.
+pub const LEDGER_KEY_HEX_CHARS: usize = 64;
+/// An Ed25519 signature as hex, fixed by its format.
+pub const LEDGER_SIGNATURE_HEX_CHARS: usize = 128;
+/// A ledger's device id, a UUID in its text form, fixed by its format.
+pub const LEDGER_DEVICE_ID_CHARS: usize = 36;
+/// Longest name of a device the app gives, in characters. Same as
+/// `DEVICE_NAME_MAX_CHARS` in the desktop core's `constants.rs`.
+pub const DEVICE_NAME_MAX_CHARS: usize = 40;
+/// A phone's one-time X25519 key in base64url without padding, fixed by
+/// its format.
+pub const LINK_EPHEMERAL_CHARS: usize = 43;
+/// The account key as a grant carries it, the key of 0.7 beside it, as hex.
+/// Same as `ACCOUNT_KEY_BYTES` in the desktop core's `constants.rs`, twice
+/// and as hex.
+pub const LINK_ACCOUNT_KEY_HEX_CHARS: usize = 2 * 2 * 32;
+/// Bytes each ledger key adds to a phone's request or a PC's grant before
+/// sealing: the key in the list and its proof, the key with its signature.
+pub const LINK_KEY_BYTES: usize = r#""","#.len()
+    + LEDGER_KEY_HEX_CHARS
+    + r#"{"key":"","signature":""},"#.len()
+    + LEDGER_KEY_HEX_CHARS
+    + LEDGER_SIGNATURE_HEX_CHARS;
+/// A phone's request beside its keys before sealing, every field at its
+/// longest: its one-time key, its ledger's id, the hash of its claim, its
+/// name and its platform and version as a device row takes them.
+pub const LINK_REQUEST_FIXED_BYTES: usize = r#"{"ephemeral":"","device_id":"","ledger_keys":[],"claim_hash":"","name":"","platform":"","app_version":"","proofs":[]}"#.len()
+    + LINK_EPHEMERAL_CHARS
+    + LEDGER_DEVICE_ID_CHARS
+    + LINK_SECRET_HEX_CHARS
+    + (DEVICE_NAME_MAX_CHARS + 2 * MAX_DEVICE_FIELD_CHARS) * JSON_CHAR_MAX_BYTES;
+/// A PC's grant beside its keys before sealing: the account key and the
+/// PC's ledger id.
+pub const LINK_GRANT_FIXED_BYTES: usize =
+    r#"{"account_key":"","device_id":"","ledger_keys":[],"proofs":[]}"#.len()
+        + LINK_ACCOUNT_KEY_HEX_CHARS
+        + LEDGER_DEVICE_ID_CHARS;
+/// Longest sealed request of a joining phone, as hex: every field at its
+/// longest and as many ledger keys with their proofs as a PC may register,
+/// which the app sends at most, sealed. Same as `LINK_REQUEST_MAX_HEX_CHARS`
+/// in the desktop core's `constants.rs`, whose test builds the largest.
+pub const MAX_LINK_REQUEST_HEX_CHARS: usize = 2
+    * (LINK_REQUEST_FIXED_BYTES
+        + MAX_LEDGER_KEYS_PER_PC as usize * LINK_KEY_BYTES
+        + SEAL_OVERHEAD_BYTES);
+/// Longest grant a PC seals for a phone, as hex: the account key and as
+/// many ledger keys with their proofs as a PC may register, which the app
+/// sends at most, sealed. Same as `LINK_GRANT_MAX_HEX_CHARS` in the desktop
+/// core's `constants.rs`, whose test builds the largest.
+pub const MAX_LINK_GRANT_HEX_CHARS: usize = 2
+    * (LINK_GRANT_FIXED_BYTES
+        + MAX_LEDGER_KEYS_PER_PC as usize * LINK_KEY_BYTES
+        + SEAL_OVERHEAD_BYTES);
 /// How often the server removes stale uploads, unused artwork and expired
 /// sessions, in seconds.
 pub const MAINTENANCE_INTERVAL_SECS: u64 = 60 * 60;
@@ -337,10 +393,11 @@ pub const TRANSFER_GRACE_SECS: u64 = 60;
 /// bytes, axum's default.
 pub const MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 /// Largest body of a request to a route that takes no session, which
-/// anyone may call, in bytes, so the server buffers little for anyone. The
-/// largest the app sends, a phone's join with its sealed request, stays
-/// under 9 KiB, and a sign-up with every field at its longest under 6 KiB.
-pub const MAX_PUBLIC_REQUEST_BYTES: usize = 32 * 1024;
+/// anyone may call, in bytes, so the server buffers little for anyone: the
+/// largest such request, a phone's join with its sealed request at its
+/// longest. A sign-up with every field at its longest takes under 6 KiB.
+pub const MAX_PUBLIC_REQUEST_BYTES: usize =
+    r#"{"token":"","request":""}"#.len() + LINK_SECRET_HEX_CHARS + MAX_LINK_REQUEST_HEX_CHARS;
 
 // https with a certificate of its own
 

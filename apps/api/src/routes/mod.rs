@@ -231,6 +231,11 @@ mod tests {
             let bytes = serde_json::to_vec(body).unwrap().len();
             assert!(bytes <= MAX_PUBLIC_REQUEST_BYTES, "{bytes} bytes");
         }
+        // The cap is worked out from the join, the largest.
+        assert_eq!(
+            serde_json::to_vec(&join).unwrap().len(),
+            MAX_PUBLIC_REQUEST_BYTES
+        );
         // The requests the routes read, so the test follows their fields.
         serde_json::from_value::<NewAccountRequest>(sign_up).unwrap();
         serde_json::from_value::<JoinLinkRequest>(join).unwrap();
