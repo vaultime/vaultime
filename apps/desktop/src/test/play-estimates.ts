@@ -441,21 +441,42 @@ export function estimateAllTimePlay(sessions: Session[], now = Date.now(), games
 }
 
 /**
- * Each launcher's time in sessions that started from `from` up to `to`, by
- * the copy that recorded it. Close enough for sample data, where the core
- * counts quarter hours.
+ * Each launcher's part of the time played, the most first, so the parts add
+ * up to it as the core's do. The core spreads each game's part of a quarter
+ * hour over the launchers of its copies that ran then, this spreads its part
+ * of the stretch by what each launcher's copies of it ran in sessions that
+ * started from `from` up to `to`. Close enough for sample data.
  */
-function estimateLauncherPlay(sessions: Session[], games: Game[], from: Date, to: Date): LauncherPlay[] {
+function estimateLauncherPlay(split: GameTime[], sessions: Session[], games: Game[], from: Date, to: Date): LauncherPlay[] {
   const launcherOf = new Map(games.map((game) => [game.id, game.launcher_source]));
-  const byLauncher = new Map<string | null, number>();
+  const ran = new Map<string, Map<string | null, number>>();
   for (const session of sessions.filter(countsAsPlay)) {
     const at = parseVaultimeDate(session.started_at_wall);
     if (at < from || at >= to) continue;
     const launcher = launcherOf.get(session.recorded_game_id ?? session.game_id) ?? null;
+    const byLauncher = ran.get(session.game_id) ?? new Map<string | null, number>();
     byLauncher.set(launcher, (byLauncher.get(launcher) ?? 0) + session.counted_runtime_ms);
+    ran.set(session.game_id, byLauncher);
   }
-  return [...byLauncher]
-    .map(([launcher, runtime_ms]) => ({ launcher, runtime_ms }))
+  const parts = new Map<string | null, Map<string, number>>();
+  for (const game of split) {
+    const byLauncher = ran.get(game.game_id) ?? new Map([[launcherOf.get(game.game_id) ?? null, 1]]);
+    const launchers = [...byLauncher.keys()];
+    apportion([...byLauncher.values()], game.runtime_ms).forEach((ms, index) => {
+      const byGame = parts.get(launchers[index]) ?? new Map<string, number>();
+      byGame.set(game.game_id, (byGame.get(game.game_id) ?? 0) + ms);
+      parts.set(launchers[index], byGame);
+    });
+  }
+  return [...parts]
+    .map(([launcher, byGame]) => {
+      const shares = [...byGame]
+        .filter(([, ms]) => ms > 0)
+        .map(([game_id, runtime_ms]) => ({ game_id, runtime_ms }))
+        .sort((a, b) => b.runtime_ms - a.runtime_ms);
+      return { launcher, runtime_ms: shares.reduce((sum, game) => sum + game.runtime_ms, 0), games: shares };
+    })
+    .filter((play) => play.runtime_ms > 0)
     .sort((a, b) => b.runtime_ms - a.runtime_ms);
 }
 
@@ -521,7 +542,7 @@ function estimatePlayBetween(
     longest_streak: longest,
     current_streak: current,
     ...estimateSessionsBetween(sessions, start, end),
-    launchers: estimateLauncherPlay(sessions, games, start, end),
+    launchers: estimateLauncherPlay(split, sessions, games, start, end),
   };
 }
 

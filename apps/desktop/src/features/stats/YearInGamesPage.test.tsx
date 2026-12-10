@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { beforeAll, describe, expect, it } from "vitest";
+import type { YearPlay } from "@/lib/types";
 import { loadSampleData, openApp } from "@/test/app";
 
 beforeAll(() => loadSampleData());
@@ -11,6 +12,32 @@ describe("Year in games", () => {
   it("leads back to Stats by name", { timeout: 20_000 }, async () => {
     openApp("/stats/year");
     expect(await screen.findByRole("link", { name: "Year in games, back to Stats" }, { timeout: 8000 })).toBeTruthy();
+  });
+
+  it("says nearly all for nearly all", { timeout: 20_000 }, async () => {
+    type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+    const answer = internals.invoke;
+    // All but half a minute through Steam, that half minute through GOG.
+    internals.invoke = async (cmd, args) => {
+      const result = await answer(cmd, args);
+      if (cmd !== "get_year_play") return result;
+      const play = result as YearPlay;
+      return {
+        ...play,
+        launchers: [
+          { launcher: "steam", runtime_ms: play.played_ms - 30_000, games: [] },
+          { launcher: "gog", runtime_ms: 30_000, games: [] },
+        ],
+      };
+    };
+    try {
+      openApp("/stats/year");
+      fireEvent.click(await screen.findByRole("button", { name: /Where your hours came from/ }, { timeout: 8000 }));
+      expect(await screen.findByText("Nearly all of it through Steam.")).toBeTruthy();
+    } finally {
+      internals.invoke = answer;
+    }
   });
 
   it("draws the logo in the accent", { timeout: 20_000 }, async () => {

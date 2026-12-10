@@ -37,15 +37,16 @@ import { onFind } from "@/lib/find";
 import { GAME_GROUPS, groupGames, type GameGroup } from "@/lib/game-groups";
 import { GAME_SORTS, sortGames, type GameSort } from "@/lib/game-sort";
 import { GAME_STATUS_LABELS, GAME_STATUSES } from "@/lib/game-status";
-import { launcherTitle, launcherWhere } from "@/lib/launchers";
+import { launcherKey, launcherTitle, launcherWhere } from "@/lib/launchers";
 import { CAN, DEVICE, PHONE } from "@/lib/platform";
 import { launcherPlaytime } from "@/lib/sentences";
 import { matchesGame } from "@/lib/search";
 import { SETTINGS } from "@/lib/settings";
-import type { Game, GameStatus } from "@/lib/types";
+import * as api from "@/lib/tauri";
+import type { Game, GameStatus, LauncherPlay } from "@/lib/types";
 import { formatHoursShort } from "@/lib/time";
 import { scrollMotion } from "@/lib/anchors";
-import { cn, logFailure } from "@/lib/utils";
+import { cn, describeError, logFailure } from "@/lib/utils";
 import { plural } from "@/lib/words";
 
 /** Every game, the favorites or the games of one launcher, as covers, with sorting and the ways to add more. */
@@ -189,11 +190,7 @@ export function GameGrid({
           )}
         </div>
       </div>
-      {launcher && (
-        <p className="mt-2 max-w-[600px] font-prose text-lead leading-[1.45] text-soft">
-          <PhraseText phrase={launcherSentence(summaries, launcher)} />
-        </p>
-      )}
+      {launcher && <LauncherSentence summaries={summaries} launcher={launcher} />}
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
         {statuses.length > 0 && (
           <div
@@ -305,16 +302,59 @@ export function GameGrid({
   );
 }
 
-/** The hours a launcher's copies recorded and the game with most of them, with the time it counted before Vaultime apart. */
-function launcherSentence(summaries: GameSummary[], launcher: string) {
+/** How long the games shown played through `launcher`, read again when the library changes. */
+function LauncherSentence({ summaries, launcher }: { summaries: GameSummary[]; launcher: string }) {
+  const { sessions } = useLibrary();
+  const [read, setRead] = useState<{ parts: LauncherPlay[] } | { error: string } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    api.getLauncherPlay().then(
+      (parts) => {
+        if (!cancelled) setRead({ parts });
+      },
+      (error: unknown) => {
+        if (!cancelled) setRead({ error: describeError(error) });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [sessions]);
+  if (!read) return null;
+  return (
+    <p className="mt-2 max-w-[600px] font-prose text-lead leading-[1.45] text-soft">
+      {"error" in read ? (
+        `Your time ${launcherWhere(launcher)} could not be read: ${read.error}`
+      ) : (
+        <PhraseText phrase={launcherSentence(summaries, launcher, read.parts)} />
+      )}
+    </p>
+  );
+}
+
+/**
+ * The time the games shown played through `launcher`, their parts of the
+ * launchers' parts, so games side by side count once, and the game with the
+ * largest part, with the time the launcher counted before Vaultime apart.
+ */
+function launcherSentence(summaries: GameSummary[], launcher: string, parts: LauncherPlay[]) {
+  const titles = new Map(summaries.map((summary) => [summary.game.id, summary.game.title]));
+  const byGame = new Map<string, number>();
+  for (const play of parts) {
+    if (launcherKey(play.launcher) !== launcher) continue;
+    for (const game of play.games) {
+      if (titles.has(game.game_id)) byGame.set(game.game_id, (byGame.get(game.game_id) ?? 0) + game.runtime_ms);
+    }
+  }
   let trackedMs = 0;
-  let earlierMs = 0;
   let top: { title: string; ms: number } | null = null;
-  for (const summary of summaries) {
-    const ms = summary.launcherMs[launcher] ?? 0;
+  for (const [gameId, ms] of byGame) {
     trackedMs += ms;
+    if (ms > 0 && (!top || ms > top.ms)) top = { title: titles.get(gameId) ?? "", ms };
+  }
+  let earlierMs = 0;
+  for (const summary of summaries) {
     if (summary.earlier?.source === launcher) earlierMs += summary.earlier.earlier_ms;
-    if (ms > 0 && (!top || ms > top.ms)) top = { title: summary.game.title, ms };
   }
   return launcherPlaytime(launcherWhere(launcher), trackedMs, top, { launcher: launcherTitle(launcher), ms: earlierMs });
 }

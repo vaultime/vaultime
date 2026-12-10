@@ -8,13 +8,12 @@ import {
   HABIT_MIN_SESSIONS,
   HABIT_MIN_SHARE,
   HOUR_MS,
-  LAUNCHER_TOP_GAME_MIN_SHARE,
   MILESTONE_NEAR_PROGRESS,
   MINUTE_MS,
 } from "@/lib/constants";
 import { markWords, type NextMark } from "@/lib/milestones";
 import { CAN, DEVICE } from "@/lib/platform";
-import { mostWentTo } from "@/lib/shares";
+import { allOf, mostOfLauncher, mostWentTo } from "@/lib/shares";
 import { dayPartOfHour, formatHoursMinutes, formatRelativeDay, type DayPart } from "@/lib/time";
 import type { GameStatus, LedgerReport, SideBySideGroup } from "@/lib/types";
 import { amountWords, capitalize, countWords, DAY_PART_WORDS, durationWords, numberWords } from "@/lib/words";
@@ -210,8 +209,8 @@ export function launcherPlaytime(
     earlier && earlier.ms >= MINUTE_MS ? ` ${earlier.launcher} counted ${amountWords(earlier.ms)} before Vaultime.` : "";
   if (trackedMs < MINUTE_MS) return { before: `Nothing played ${where} yet.${counted}` };
   const lead = `${capitalize(amountWords(trackedMs))} ${where}`;
-  if (!top || top.ms / trackedMs <= LAUNCHER_TOP_GAME_MIN_SHARE) return { before: `${lead}.${counted}` };
-  return { before: `${lead}, ${top.ms >= trackedMs ? "all" : "most"} of it in `, em: top.title, after: `.${counted}` };
+  if (!top || !mostOfLauncher(top.ms, trackedMs)) return { before: `${lead}.${counted}` };
+  return { before: `${lead}, ${allOf(top.ms, trackedMs) ? "all" : "most"} of it in `, em: top.title, after: `.${counted}` };
 }
 
 /**

@@ -17,7 +17,7 @@ use crate::playtime;
 use crate::playtime::beside::StepsAsideHint;
 use crate::playtime::journal::JournalWeek;
 use crate::playtime::summaries::{RecentPlay, YearPlay};
-use crate::playtime::totals::{Bucket, PlayTotal};
+use crate::playtime::totals::{Bucket, LauncherPlay, PlayTotal};
 use crate::tracking::live::LiveSessions;
 
 fn parse_day(text: &str) -> Result<chrono::NaiveDate, VaultimeError> {
@@ -91,6 +91,23 @@ pub fn get_all_time_play(
 ) -> Result<YearPlay, VaultimeError> {
     let now_ms = chrono::Utc::now().timestamp_millis();
     playtime::summaries::all_time_play(
+        &db,
+        &live,
+        &chrono::Local,
+        playtime::summaries::today_of(&chrono::Local, now_ms),
+        now_ms,
+    )
+}
+
+/// Each launcher's part of all the time played up to today, for the
+/// library's view of a launcher.
+#[tauri::command(async)]
+pub fn get_launcher_play(
+    db: State<'_, Arc<Database>>,
+    live: State<'_, Arc<LiveSessions>>,
+) -> Result<Vec<LauncherPlay>, VaultimeError> {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    playtime::summaries::all_time_launchers(
         &db,
         &live,
         &chrono::Local,

@@ -25,7 +25,7 @@ A window narrower than 600 pixels or lower than 480, as on a phone, shows tabs a
 
 ## Launchers
 
-A launcher's row opens its games: the ones with a copy from that launcher. Above them a sentence says how long you played through it and names the game with most of that time, for example *Eight hundred ten hours through Steam, most of it in Elden Ring.*
+A launcher's row opens its games: the ones with a copy from that launcher. Above them a sentence says how long you played through it and names the game with most of that time, for example *Eight hundred ten hours through Steam, most of it in Elden Ring.* Two games side by side count their shared time once there, split between them as on the stats page.
 
 - A game you own in two launchers, and linked under **Counts as**, shows under both. Each launcher counts the time its own copy recorded, so the two parts add up to the game's time. See [Game pages](game-pages.md#one-game-two-installs).
 - A game played on another PC counts for the launcher of the copy there.

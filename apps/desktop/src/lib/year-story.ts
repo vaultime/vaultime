@@ -51,7 +51,7 @@ export interface YearStory {
   week: { start: Date; playedMs: number; daysPlayed: number; games: { gameId: string; activeMs: number }[] } | null;
   /** Active time by hour of the day, midnight first. */
   hours: number[];
-  /** Each launcher's time by its key, the most first. */
+  /** Each launcher's part of the time played by its key, the most first. */
   launchers: StoryLauncher[];
   /** Games marked finished in the year, the earliest first. */
   finished: { gameId: string; at: Date }[];
@@ -82,7 +82,9 @@ export interface LongestSession {
 
 export interface StoryLauncher {
   launcher: string;
+  /** Its part of the time played. */
   runtimeMs: number;
+  /** That part of the time played, from 0 to 1, all of it only for all of it. */
   share: number;
 }
 
@@ -121,7 +123,7 @@ export function yearStory({
   const hours = Array.from({ length: HOURS_PER_DAY }, (_, hour) =>
     stats.weekClock.reduce((sum, weekday) => sum + (weekday[hour] ?? 0), 0),
   );
-  const byLauncher = storyLaunchers(launchers);
+  const byLauncher = storyLaunchers(launchers, stats.playedMs);
   const finished = finishedIn(year, statusChanges, named);
   const game = first === shown[0] && first ? gameOfYear(stats, sessions, first, share(first.activeMs)) : null;
   const tells: Record<YearChapter, boolean> = {
@@ -247,18 +249,18 @@ function busiestWeek(stats: YearStats, named: (gameId: string) => boolean): Year
   return { start: best.start, playedMs: best.playedMs, daysPlayed: best.days.length, games };
 }
 
-function storyLaunchers(launchers: LauncherPlay[]): StoryLauncher[] {
+/** The launchers' parts by key, each with its share of `playedMs`, which their parts add up to. */
+function storyLaunchers(launchers: LauncherPlay[], playedMs: number): StoryLauncher[] {
   const byKey = new Map<string, number>();
   for (const play of launchers) {
     const key = launcherKey(play.launcher);
     byKey.set(key, (byKey.get(key) ?? 0) + play.runtime_ms);
   }
-  const kept = [...byKey].filter(([, ms]) => ms >= MINUTE_MS);
-  const total = kept.reduce((sum, [, ms]) => sum + ms, 0);
-  return kept
+  return [...byKey]
+    .filter(([, ms]) => ms >= MINUTE_MS)
     .sort((a, b) => b[1] - a[1])
     .slice(0, YEAR_STORY_LAUNCHERS)
-    .map(([launcher, runtimeMs]) => ({ launcher, runtimeMs, share: runtimeMs / total }));
+    .map(([launcher, runtimeMs]) => ({ launcher, runtimeMs, share: shareOf(runtimeMs, playedMs) }));
 }
 
 /** Games marked finished in `year`, each at its first finish there. Clearing the status takes it back. */

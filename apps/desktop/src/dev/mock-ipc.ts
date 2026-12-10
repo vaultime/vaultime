@@ -661,6 +661,8 @@ mockIPC((cmd, payload) => {
       return estimateYearPlay(sessionsNow(), Number(args.year), Date.now(), allGames);
     case "get_all_time_play":
       return estimateAllTimePlay(sessionsNow(), Date.now(), allGames);
+    case "get_launcher_play":
+      return estimateAllTimePlay(sessionsNow(), Date.now(), allGames).launchers;
     case "get_recent_play":
       return estimateRecentPlay(sessionsNow(), Number(args.days));
     case "get_steps_aside_hint":

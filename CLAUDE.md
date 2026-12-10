@@ -144,7 +144,10 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   quote it by the part it ranks by (`rankedPart`). Pages put a
   game's part beside a bar and in every share or "most of it", through
   `lib/shares.ts`, a game's own time only where they say how long it ran,
-  and name no hidden top game where hidden games stay out.
+  and name no hidden top game where hidden games stay out. A launcher's
+  part spreads each game's part of a quarter hour over the launchers of
+  the copies that recorded it then (`totals::launchers_of`), so the
+  launchers' parts add up to the time played too.
 - Android sessions are read from the usage history after the fact, so they
   keep the `Local` label with a note on where they came from.
 

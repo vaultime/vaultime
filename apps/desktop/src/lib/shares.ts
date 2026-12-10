@@ -6,7 +6,7 @@
 // parts of all games add up to the time played and never to more. A game's
 // own time only says how long it ran, on a line without a bar of parts.
 
-import { MOSTLY_IN_MIN_SHARE, WEEK_TOP_GAME_MIN_SHARE } from "@/lib/constants";
+import { LAUNCHER_TOP_GAME_MIN_SHARE, MOSTLY_IN_MIN_SHARE, WEEK_TOP_GAME_MIN_SHARE } from "@/lib/constants";
 
 /** `part` of `whole`, from 0 to 1, none of nothing. */
 export function shareOf(part: number, whole: number): number {
@@ -41,6 +41,16 @@ export function rankedPart(
 /** Whether a game's part is enough for "Most of it went to" in the week sentence. */
 export function mostWentTo(part: number, whole: number): boolean {
   return shareOf(part, whole) >= WEEK_TOP_GAME_MIN_SHARE;
+}
+
+/** Whether `part` is all of `whole`, which only parts that add up to it can say. */
+export function allOf(part: number, whole: number): boolean {
+  return whole > 0 && shareOf(part, whole) >= 1;
+}
+
+/** Whether a game's part of a launcher's part is enough for "most of it in", more than half. */
+export function mostOfLauncher(part: number, whole: number): boolean {
+  return shareOf(part, whole) > LAUNCHER_TOP_GAME_MIN_SHARE;
 }
 
 /** Whether a game's part is enough for "mostly in" on the year card, more than half, so a tie never reads as mostly one. */

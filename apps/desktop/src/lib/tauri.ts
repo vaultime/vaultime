@@ -40,6 +40,7 @@ import type {
   GameStatusChange,
   IgnoredProgram,
   JournalWeekPlay,
+  LauncherPlay,
   LinkPreview,
   LinkStatus,
   LocalBackupSummary,
@@ -643,6 +644,11 @@ export async function getYearPlay(year: number): Promise<YearPlay> {
 /** Every day with play up to today, for the stats page's all time view. */
 export async function getAllTimePlay(): Promise<YearPlay> {
   return invoke<YearPlay>("get_all_time_play");
+}
+
+/** Each launcher's part of all the time played up to today, with each game's part of it. */
+export async function getLauncherPlay(): Promise<LauncherPlay[]> {
+  return invoke<LauncherPlay[]>("get_launcher_play");
 }
 
 /** The last `days` local days of play, today included. */

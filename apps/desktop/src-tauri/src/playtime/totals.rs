@@ -1134,45 +1134,124 @@ pub fn play_totals<Tz: TimeZone>(
     Ok(bucketed(tz, &once_at_a_time(&range, &links), bucket))
 }
 
-/// The time one launcher's copies played in a stretch of days.
+/// One launcher's part of the time played in a stretch of days.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct LauncherPlay {
     /// Where the copies came from as their game names it, like `steam` or
     /// `folder_scan`, none for a game added by hand.
     pub launcher: Option<String>,
-    /// Time that counts, a stretch two copies shared counted once.
+    /// Its part of the time played, which with the other launchers' parts
+    /// adds up to it.
+    pub runtime_ms: i64,
+    /// Each game's part of that, the most first.
+    pub games: Vec<LauncherGame>,
+}
+
+/// A game's part of a launcher's part of the time played.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct LauncherGame {
+    /// The game shown, which installs linked to it count as.
+    pub game_id: String,
     pub runtime_ms: i64,
 }
 
-/// Each launcher's time in `slices`, by the launcher of the copy that
-/// recorded it, the most first. Copies of one game running at the same time
-/// count once, as in `play_totals`.
+/// Each launcher's part of the time played in `range`, the most first.
+/// Each shown game's part of a quarter hour, from `cells` as
+/// `split_by_cell` gives them, goes to the launchers of the copies that
+/// recorded it there in proportion to the time each copy counts, copies
+/// running at the same time counted once as in `play_totals`. So the parts
+/// of all launchers add up to the time played, and two games side by side
+/// count that time once for their launchers too.
 fn launchers_of(
     db: &Database,
     range: &RangePlay,
     links: &HashMap<String, String>,
+    cells: &BTreeMap<(String, i64), [i64; 3]>,
 ) -> Result<Vec<LauncherPlay>> {
     let launcher_of: HashMap<String, Option<String>> = games::list_all_games(db)?
         .into_iter()
         .map(|game| (game.id, game.launcher_source))
         .collect();
     let shown = by_shown_game(&range.slices, links);
-    let mut by_launcher: BTreeMap<Option<String>, i64> = BTreeMap::new();
-    for ((_, recorded, _), slice) in range.slices.iter().zip(counted_once(&shown, &range.copies)) {
+    // What each launcher's copies of a shown game count in a quarter hour.
+    let mut copies: BTreeMap<(&str, i64), BTreeMap<Option<String>, i64>> = BTreeMap::new();
+    for (((game, _, _), (_, recorded, _)), slice) in shown
+        .iter()
+        .zip(&range.slices)
+        .zip(counted_once(&shown, &range.copies))
+    {
         let launcher = launcher_of.get(recorded).cloned().flatten();
-        *by_launcher.entry(launcher).or_default() += slice.runtime_ms;
+        *copies
+            .entry((*game, slice.start_ms))
+            .or_default()
+            .entry(launcher)
+            .or_default() += slice.runtime_ms;
     }
-    let mut play: Vec<LauncherPlay> = by_launcher
+    let mut parts: BTreeMap<Option<String>, BTreeMap<&str, i64>> = BTreeMap::new();
+    for ((game, start_ms), part) in cells {
+        let Some(launchers) = copies.get(&(game.as_str(), *start_ms)) else {
+            continue;
+        };
+        let weights: Vec<i64> = launchers.values().copied().collect();
+        for (launcher, ms) in launchers.keys().zip(apportion(&weights, part[RUNTIME])) {
+            *parts
+                .entry(launcher.clone())
+                .or_default()
+                .entry(game.as_str())
+                .or_default() += ms;
+        }
+    }
+    let mut play: Vec<LauncherPlay> = parts
         .into_iter()
-        .filter(|(_, runtime_ms)| *runtime_ms > 0)
-        .map(|(launcher, runtime_ms)| LauncherPlay {
-            launcher,
-            runtime_ms,
+        .map(|(launcher, by_game)| {
+            let mut games: Vec<LauncherGame> = by_game
+                .into_iter()
+                .filter(|(_, runtime_ms)| *runtime_ms > 0)
+                .map(|(game_id, runtime_ms)| LauncherGame {
+                    game_id: game_id.to_owned(),
+                    runtime_ms,
+                })
+                .collect();
+            games.sort_by_key(|game| std::cmp::Reverse(game.runtime_ms));
+            LauncherPlay {
+                launcher,
+                runtime_ms: games.iter().map(|game| game.runtime_ms).sum(),
+                games,
+            }
         })
+        .filter(|play| play.runtime_ms > 0)
         .collect();
     play.sort_by_key(|play| std::cmp::Reverse(play.runtime_ms));
     Ok(play)
+}
+
+/// Each launcher's part of the time played from the local day `from` up to
+/// but not including `to`, see `launchers_of`. Running sessions count up to
+/// the tracker's latest tick, at `now_ms`.
+pub(crate) fn launcher_play<Tz: TimeZone>(
+    db: &Database,
+    live: &LiveSessions,
+    tz: &Tz,
+    links: &HashMap<String, String>,
+    (from, to): (NaiveDate, NaiveDate),
+    now_ms: i64,
+) -> Result<Vec<LauncherPlay>> {
+    let from_ms = day_start_ms(tz, from);
+    let range = range_play(
+        db,
+        live,
+        links,
+        from_ms,
+        day_start_ms(tz, to),
+        None,
+        now_ms,
+        Some(from_ms),
+    )?;
+    let once = once_at_a_time(&range, links);
+    let played = played_by_slice(&once, &range.spans);
+    launchers_of(db, &range, links, &split_by_cell(&once, &played))
 }
 
 /// The runtime of `span` that falls between `from` and `to`, spread evenly.
@@ -1305,13 +1384,24 @@ fn days_of<Tz: TimeZone>(
     once: &BTreeMap<(String, i64), [i64; 3]>,
     played: &BTreeMap<i64, [i64; 3]>,
 ) -> DayTotals {
+    days_split(tz, once, played, &split_by_cell(once, played))
+}
+
+/// `days_of` with `cells`, the split of each quarter hour, worked out
+/// already.
+fn days_split<Tz: TimeZone>(
+    tz: &Tz,
+    once: &BTreeMap<(String, i64), [i64; 3]>,
+    played: &BTreeMap<i64, [i64; 3]>,
+    cells: &BTreeMap<(String, i64), [i64; 3]>,
+) -> DayTotals {
     DayTotals {
         games: bucketed(tz, once, Bucket::Day),
         played: periods_of(tz, played, Bucket::Day)
             .into_iter()
             .map(|day| (day.bucket, day.played_ms))
             .collect(),
-        split: split_by_game(once, played),
+        split: game_parts(cells),
     }
 }
 
@@ -1327,10 +1417,32 @@ fn days_of<Tz: TimeZone>(
 /// game's time per quarter hour and `played` the time played in each, as
 /// `played_by_slice` gives it. Every game with time has a part, which may
 /// round to nothing in quarter hours it shared.
+#[cfg(test)]
 fn split_by_game(
     once: &BTreeMap<(String, i64), [i64; 3]>,
     played: &BTreeMap<i64, [i64; 3]>,
 ) -> BTreeMap<String, [i64; 3]> {
+    game_parts(&split_by_cell(once, played))
+}
+
+/// Each game's part of all the quarter hours of `cells`.
+fn game_parts(cells: &BTreeMap<(String, i64), [i64; 3]>) -> BTreeMap<String, [i64; 3]> {
+    let mut split: BTreeMap<String, [i64; 3]> = BTreeMap::new();
+    for ((game, _), part) in cells {
+        let total = split.entry(game.clone()).or_default();
+        for measure in [RUNTIME, ACTIVE, IDLE] {
+            total[measure] += part[measure];
+        }
+    }
+    split
+}
+
+/// Each shown game's part of each quarter hour it ran in, the split of
+/// `split_by_game` before it adds the quarter hours up.
+fn split_by_cell(
+    once: &BTreeMap<(String, i64), [i64; 3]>,
+    played: &BTreeMap<i64, [i64; 3]>,
+) -> BTreeMap<(String, i64), [i64; 3]> {
     // Each quarter hour's games, by id, as `played_by_slice` counts them.
     let mut cells: BTreeMap<i64, Vec<(&str, [i64; 3])>> = BTreeMap::new();
     for ((game, start_ms), amounts) in once {
@@ -1341,7 +1453,7 @@ fn split_by_game(
                 .push((game.as_str(), *amounts));
         }
     }
-    let mut split: BTreeMap<String, [i64; 3]> = BTreeMap::new();
+    let mut split: BTreeMap<(String, i64), [i64; 3]> = BTreeMap::new();
     for (start_ms, games) in cells {
         let [runtime, active, idle] = played.get(&start_ms).copied().unwrap_or_default();
         let own = |measure: usize| -> Vec<i64> {
@@ -1354,10 +1466,14 @@ fn split_by_game(
         let left = runtime - active - idle;
         let rest = apportion(&own(RUNTIME), left.abs());
         for (index, (game, _)) in games.iter().enumerate() {
-            let part = split.entry((*game).to_owned()).or_default();
-            part[RUNTIME] += actives[index] + idles[index] + left.signum() * rest[index];
-            part[ACTIVE] += actives[index];
-            part[IDLE] += idles[index];
+            split.insert(
+                ((*game).to_owned(), start_ms),
+                [
+                    actives[index] + idles[index] + left.signum() * rest[index],
+                    actives[index],
+                    idles[index],
+                ],
+            );
         }
     }
     split
@@ -1405,9 +1521,10 @@ pub(crate) fn stats_totals<Tz: TimeZone>(
     )?;
     let once = once_at_a_time(&range, links);
     let played = played_by_slice(&once, &range.spans);
+    let cells = split_by_cell(&once, &played);
     Ok(StatsTotals {
-        days: days_of(tz, &once, &played),
-        launchers: launchers_of(db, &range, links)?,
+        days: days_split(tz, &once, &played, &cells),
+        launchers: launchers_of(db, &range, links, &cells)?,
         period_games: bucketed(tz, &once, period),
         played_days: periods_of(tz, &played, Bucket::Day),
         periods: periods_of(tz, &played, period),

@@ -47,8 +47,8 @@ describe("yearStory", () => {
   it("tells every chapter with something in it", () => {
     const story = storyOf(year, {
       launchers: [
-        { launcher: "steam", runtime_ms: 10 * HOUR_MS },
-        { launcher: null, runtime_ms: 2 * HOUR_MS },
+        { launcher: "steam", runtime_ms: 10 * HOUR_MS, games: [] },
+        { launcher: null, runtime_ms: 2 * HOUR_MS, games: [] },
       ],
       changes: [{ id: "c1", game_id: "hades", status: "finished", changed_at: at(2026, 5, 2, 12) }],
     });
@@ -142,18 +142,19 @@ describe("yearStory", () => {
   });
 
   it("merges launchers by key and gives each its share", () => {
+    // Parts of the year's 1015 minutes, half a minute of it through GOG.
     const { launchers } = storyOf(year, {
       launchers: [
-        { launcher: "steam", runtime_ms: 6 * HOUR_MS },
-        { launcher: null, runtime_ms: 3 * HOUR_MS },
-        { launcher: "manual", runtime_ms: HOUR_MS },
-        { launcher: "gog", runtime_ms: 30 * 1000 },
+        { launcher: "steam", runtime_ms: 609 * MINUTE_MS, games: [] },
+        { launcher: null, runtime_ms: 300 * MINUTE_MS, games: [] },
+        { launcher: "manual", runtime_ms: 105.5 * MINUTE_MS, games: [] },
+        { launcher: "gog", runtime_ms: 30 * 1000, games: [] },
       ],
     });
-    expect(launchers.map((launcher) => [launcher.launcher, launcher.share])).toEqual([
-      ["steam", 0.6],
-      ["manual", 0.4],
-    ]);
+    expect(launchers.map((launcher) => launcher.launcher)).toEqual(["steam", "manual"]);
+    expect(launchers[0].share).toBe(0.6);
+    // The half minute left out stays out of the shares.
+    expect(launchers[1].share).toBeCloseTo(405.5 / 1015);
   });
 
   it("lists games finished in the year once, unless the status was cleared", () => {

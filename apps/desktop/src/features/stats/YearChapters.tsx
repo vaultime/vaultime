@@ -372,10 +372,8 @@ function RhythmChapter({ story, stats }: ChapterProps) {
 function LaunchersChapter({ story }: ChapterProps) {
   const [first] = story.launchers;
   if (!first) return null;
-  const lead =
-    story.launchers.length === 1
-      ? `All of it ${launcherWhere(first.launcher)}.`
-      : `${capitalize(shareWords(first.share))} of it ${launcherWhere(first.launcher)}.`;
+  // All of it only where its part is all of the time played.
+  const lead = `${capitalize(shareWords(first.share))} of it ${launcherWhere(first.launcher)}.`;
   return (
     <>
       <Eyebrow>Where your hours came from</Eyebrow>

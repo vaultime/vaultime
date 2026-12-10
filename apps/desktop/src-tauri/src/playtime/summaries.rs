@@ -26,7 +26,7 @@ use crate::playtime::journal::{GameTime, TopGame, game_times, local_day, split_t
 use crate::playtime::slices::slices_from;
 use crate::playtime::totals::{
     Bucket, LauncherPlay, PeriodPlay, PlayTotal, StatsTotals, day_start_ms, day_totals,
-    fill_set_aside, open_session_spans, open_sessions, placed_until, stats_totals,
+    fill_set_aside, launcher_play, open_session_spans, open_sessions, placed_until, stats_totals,
 };
 use crate::tracking::live::LiveSessions;
 
@@ -286,6 +286,27 @@ pub fn all_time_play<Tz: TimeZone>(
         (first, today + TimeDelta::days(1)),
         Bucket::Year,
         today,
+        now_ms,
+    )
+}
+
+/// Each launcher's part of all the time played up to today, with each
+/// game's part of it, for the library's view of a launcher.
+pub fn all_time_launchers<Tz: TimeZone>(
+    db: &Database,
+    live: &LiveSessions,
+    tz: &Tz,
+    today: NaiveDate,
+    now_ms: i64,
+) -> Result<Vec<LauncherPlay>> {
+    let first = first_session_day(db, tz)?.map_or(today, |day| day.min(today));
+    let links = games::links(db)?;
+    launcher_play(
+        db,
+        live,
+        tz,
+        &links,
+        (first, today + TimeDelta::days(1)),
         now_ms,
     )
 }
@@ -782,6 +803,56 @@ mod tests {
                 (Some("folder_scan"), 20)
             ]
         );
+    }
+
+    #[test]
+    fn launchers_count_side_by_side_once() {
+        let db = database();
+        let (first, second, alone) = (
+            game(&db, "Hades"),
+            game(&db, "Balatro"),
+            game(&db, "Celeste"),
+        );
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE games SET launcher_source = CASE id WHEN ?1 THEN 'itch' ELSE 'steam' END",
+                [&alone],
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+        // Two Steam games side by side for an hour, then an itch game alone.
+        played(&db, &first, "2026-03-01T18:00:00Z", 60);
+        played(&db, &second, "2026-03-01T18:00:00Z", 60);
+        played(&db, &alone, "2026-03-01T20:00:00Z", 60);
+
+        let now = utc("2026-09-30T19:00:00Z").timestamp_millis();
+        let live = LiveSessions::default();
+        let year = year_play(&db, &live, &Berlin, 2026, date("2026-09-30"), now).unwrap();
+        let all = all_time_launchers(&db, &live, &Berlin, date("2026-09-30"), now).unwrap();
+        for launchers in [&year.launchers, &all] {
+            let mut minutes: Vec<(Option<&str>, i64, Vec<i64>)> = launchers
+                .iter()
+                .map(|play| {
+                    let games = play
+                        .games
+                        .iter()
+                        .map(|game| game.runtime_ms / MINUTE)
+                        .collect();
+                    (play.launcher.as_deref(), play.runtime_ms / MINUTE, games)
+                })
+                .collect();
+            minutes.sort();
+            assert_eq!(
+                minutes,
+                [
+                    (Some("itch"), 60, vec![60]),
+                    (Some("steam"), 60, vec![30, 30])
+                ]
+            );
+        }
+        let parts: i64 = year.launchers.iter().map(|play| play.runtime_ms).sum();
+        assert_eq!(parts, year.played_ms);
     }
 
     #[test]
