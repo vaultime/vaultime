@@ -364,6 +364,17 @@ pub const DEFAULT_MAX_COMPLETE_BACKUPS_PER_ACCOUNT: i64 = 30;
 /// months of daily backups, so a list of an account's backups has a largest
 /// size the app can wait for.
 pub const MAX_COMPLETE_BACKUPS_PER_ACCOUNT: i64 = 100;
+/// Backups an account holds at most, complete and unfinished: as many as
+/// rotation keeps, or the newest of each of its PCs and the newest of all
+/// where those are more, and one unfinished backup of each PC. A new backup
+/// waits while an account holds as many, so no list of its backups grows
+/// past them, also while rotation fails.
+pub const MAX_LISTED_BACKUPS: i64 =
+    if MAX_COMPLETE_BACKUPS_PER_ACCOUNT > MAX_DEVICES_PER_ACCOUNT + 1 {
+        MAX_COMPLETE_BACKUPS_PER_ACCOUNT
+    } else {
+        MAX_DEVICES_PER_ACCOUNT + 1
+    } + MAX_DEVICES_PER_ACCOUNT;
 /// Shortest time between two backups of a PC, in seconds.
 pub const DEFAULT_MIN_BACKUP_INTERVAL_SECS: i64 = 15 * SECS_PER_MINUTE;
 /// Age in seconds after which an unfinished upload is removed. Artwork that no

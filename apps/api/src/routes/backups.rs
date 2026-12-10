@@ -31,9 +31,9 @@ use crate::AppState;
 use crate::auth::{AccountSession, DeviceSession};
 use crate::challenges::{Lock, Signed, signed_by_session};
 use crate::constants::{
-    BYTES_PER_MIB, DOWNLOAD_CHUNK_BYTES, MAX_BACKUP_METADATA_BYTES, MAX_BLOB_IDS_PER_BACKUP,
-    MAX_DEVICE_FIELD_CHARS, MAX_DEVICES_PER_ACCOUNT, SECS_PER_MINUTE, UNSTARTED_UPLOAD_SECS,
-    UPLOAD_WRITE_BUFFER_BYTES,
+    BYTES_PER_MIB, DOWNLOAD_CHUNK_BYTES, MAINTENANCE_INTERVAL_SECS, MAX_BACKUP_METADATA_BYTES,
+    MAX_BLOB_IDS_PER_BACKUP, MAX_DEVICE_FIELD_CHARS, MAX_DEVICES_PER_ACCOUNT, MAX_LISTED_BACKUPS,
+    SECS_PER_MINUTE, UNSTARTED_UPLOAD_SECS, UPLOAD_WRITE_BUFFER_BYTES,
 };
 use crate::error::{AppError, AppResult};
 use crate::models::{
@@ -539,9 +539,10 @@ pub(super) async fn receive_body(
     Ok(Some((size_bytes, hex::encode(hasher.finalize()))))
 }
 
-/// One upload at a time per account, and a pause between the backups of a
-/// PC, `source_pc`, so PCs of one account each keep their own schedule. A
-/// backup that names no PC waits for any.
+/// One upload at a time per account, no more backups than a list of them
+/// may name, and a pause between the backups of a PC, `source_pc`, so PCs
+/// of one account each keep their own schedule. A backup that names no PC
+/// waits for any.
 async fn enforce_backup_limits(
     state: &AppState,
     account_id: Uuid,
@@ -553,8 +554,8 @@ async fn enforce_backup_limits(
     // one at a time, and deleting a PC's backups frees its place. The pause
     // goes by the age of the last backup by the database's clock, which set
     // its `uploaded_at`.
-    let (pending_backups, last_complete_age_secs, new_pc, pcs_backed_up) =
-        sqlx::query_as::<_, (i64, Option<i64>, bool, i64)>(
+    let (held, pending_backups, last_complete_age_secs, new_pc, pcs_backed_up) =
+        sqlx::query_as::<_, (i64, i64, Option<i64>, bool, i64)>(
             r#"
         WITH counted AS (
             SELECT DISTINCT ledger_device_id AS pc FROM cloud_ledger_keys WHERE account_id = $1
@@ -562,6 +563,7 @@ async fn enforce_backup_limits(
             SELECT EXISTS(SELECT 1 FROM counted WHERE pc = $2) AS counts
         )
         SELECT
+            COUNT(*),
             COUNT(*) FILTER (WHERE status = 'pending'),
             FLOOR(EXTRACT(EPOCH FROM NOW() - MAX(uploaded_at) FILTER (
                 WHERE status = 'complete'
@@ -584,6 +586,15 @@ async fn enforce_backup_limits(
     if pending_backups >= state.config.max_pending_backups_per_account {
         return Err(AppError::conflict(
             "a backup upload is already pending for this account",
+        ));
+    }
+    // Rotation keeps an account below this, so only one whose rotation
+    // fails gets here, and the hourly cleanup tries again.
+    if held >= MAX_LISTED_BACKUPS {
+        return Err(AppError::too_soon(
+            "this account holds as many backups as the server keeps, wait until its hourly \
+             cleanup removed older ones",
+            i64::try_from(MAINTENANCE_INTERVAL_SECS).unwrap_or(i64::MAX),
         ));
     }
     if new_pc && pcs_backed_up >= MAX_DEVICES_PER_ACCOUNT {
@@ -1173,7 +1184,10 @@ mod db_tests {
     use tower::ServiceExt;
     use uuid::Uuid;
 
-    use crate::constants::{MAX_DEVICES_PER_ACCOUNT, UNSTARTED_UPLOAD_SECS};
+    use crate::constants::{
+        MAINTENANCE_INTERVAL_SECS, MAX_DEVICES_PER_ACCOUNT, MAX_LISTED_BACKUPS,
+        UNSTARTED_UPLOAD_SECS,
+    };
     use crate::testing::{
         NewAccount, Pc, Server, Session, error_of, held_body, refuse_deletes, tag,
     };
@@ -1750,6 +1764,40 @@ mod db_tests {
             .await
             .unwrap();
         server.back_up(&anna, &token, &mut new, b"new").await;
+    }
+
+    #[sqlx::test]
+    async fn full_account_waits(db: PgPool) {
+        let server = Server::with(db, |config| config.min_backup_interval_secs = 0);
+        let (anna, desk) = anna(&server).await;
+        let token = desk.access;
+        let mut pc = registered(&server, &anna, &token, "pc-a").await;
+        // As many backups as a rotation that keeps failing leaves, by SQL.
+        sqlx::query(
+            "INSERT INTO cloud_backups (account_id, storage_key, checksum, size_bytes,
+                 backup_created_at, status)
+             SELECT a.id, a.id::text || '/' || n || '.vaultime.enc', repeat('a', 64), 0, NOW(),
+                 'complete'
+             FROM cloud_accounts a, generate_series(1, $1) AS n",
+        )
+        .bind(MAX_LISTED_BACKUPS)
+        .execute(&server.db)
+        .await
+        .unwrap();
+
+        let (status, answer) = server.create_backup(&token, &mut pc, b"one", &[]).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        assert_eq!(error_of(&answer).0, "too_soon");
+        assert_eq!(
+            answer["error"]["retry_after_secs"],
+            json!(MAINTENANCE_INTERVAL_SECS)
+        );
+        sqlx::query("DELETE FROM cloud_backups WHERE storage_key LIKE '%/1.vaultime.enc'")
+            .execute(&server.db)
+            .await
+            .unwrap();
+        let (status, answer) = server.create_backup(&token, &mut pc, b"one", &[]).await;
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
     }
 
     #[sqlx::test]
