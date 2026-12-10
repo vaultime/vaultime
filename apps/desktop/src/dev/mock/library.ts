@@ -329,6 +329,12 @@ if (params.get("pcs") === "1") {
     });
   };
   laptopPlay(2, 21, 75, "game-2");
+  // A stretch of it this PC recorded too, which counts in this PC's copy.
+  Object.assign(allSessions[allSessions.length - 1], {
+    copy_overlap_ms: 25 * MINUTE_MS,
+    copy_overlap_active_ms: 25 * MINUTE_MS,
+    copy_overlap_device: "preview",
+  });
   laptopPlay(3, 22, 50, "laptop-sun-haven");
   laptopPlay(5, 20, 95, "laptop-sun-haven", "suspicious");
   allSessions.sort((a, b) => b.started_at_wall.localeCompare(a.started_at_wall));
@@ -361,6 +367,18 @@ if (scenario !== "empty") {
     .forEach((session, index) => {
       if (index % 3 === 0) session.game_id = gogCopy.id;
     });
+  // A line of each note: time counted with another copy, here the Steam
+  // install that ran at the same time, and time set aside beside other play.
+  const shared = allSessions.find((session) => session.game_id === gogCopy.id && session.ended_at_wall);
+  if (shared) {
+    const sharedMs = Math.min(20 * MINUTE_MS, Math.floor(shared.record_active_ms / 2));
+    Object.assign(shared, { copy_overlap_ms: sharedMs, copy_overlap_active_ms: sharedMs });
+  }
+  const besideOther = allSessions.find(
+    (session) =>
+      session.game_id === games[1].id && session.ended_at_wall && session.record_active_ms > HOUR_MS,
+  );
+  if (besideOther) Object.assign(besideOther, { set_aside_ms: 15 * MINUTE_MS, set_aside_active_ms: 15 * MINUTE_MS });
 }
 
 /** Made-up screenshots of Velvet Static, for its newest finished session among those asked about. */
