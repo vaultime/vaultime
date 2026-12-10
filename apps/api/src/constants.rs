@@ -417,10 +417,11 @@ pub const TAG_MOVES_MAX_BYTES: usize = r#"{"tags":[]}"#.len()
 /// and the move of an account of 0.7, in bytes: the move of an account's
 /// devices to their tags, the largest, which a test builds with the others.
 pub const MAX_REQUEST_BYTES: usize = TAG_MOVES_MAX_BYTES;
-/// Largest body of the move of an account of 0.7, in bytes, which carries
-/// the password of 0.7, which that server took in a body of up to axum's
-/// default of 2 MiB.
-pub const MAX_UPGRADE_REQUEST_BYTES: usize = 2 * 1024 * 1024;
+/// Largest body of a request of an app of 0.7, in bytes: axum's default of
+/// 2 MiB, which a server of 0.7 took. So the move of an account of 0.7
+/// carries any password of 0.7, and a route of 0.7 this server dropped says
+/// it is gone to every request an app of 0.7 sends.
+pub const MAX_OLD_APP_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 /// Largest body of a request to a route that takes no session, which
 /// anyone may call, in bytes, so the server buffers little for anyone: the
 /// largest such request, a phone's join with its sealed request at its

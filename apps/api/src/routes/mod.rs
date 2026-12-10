@@ -26,8 +26,8 @@ use tower_http::trace::TraceLayer;
 use crate::AppState;
 use crate::auth::{AuthenticatedAccount, DeviceSession};
 use crate::constants::{
-    MAX_BACKUP_REQUEST_BYTES, MAX_PUBLIC_REQUEST_BYTES, MAX_REQUEST_BYTES,
-    MAX_UPGRADE_REQUEST_BYTES, SIGN_IN_VERSION,
+    MAX_BACKUP_REQUEST_BYTES, MAX_OLD_APP_REQUEST_BYTES, MAX_PUBLIC_REQUEST_BYTES,
+    MAX_REQUEST_BYTES, SIGN_IN_VERSION,
 };
 use crate::error::AppError;
 use crate::models::HealthResponse;
@@ -90,15 +90,20 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v2/blobs", get(blobs::list_blobs))
         .route("/v2/blobs/{blob_id}", get(blobs::download_blob))
         .route("/v2/storage", get(blobs::storage))
-        .route(
-            "/v1/backups",
-            get(backups::list_backups::<AuthenticatedAccount>).fallback(dropped),
-        )
-        .route("/v1/{*rest}", any(dropped))
         .route_layer(body_limit(MAX_REQUEST_BYTES))
         .route(
+            "/v1/backups",
+            get(backups::list_backups::<AuthenticatedAccount>)
+                .fallback(dropped)
+                .layer(body_limit(MAX_OLD_APP_REQUEST_BYTES)),
+        )
+        .route(
+            "/v1/{*rest}",
+            any(dropped).layer(body_limit(MAX_OLD_APP_REQUEST_BYTES)),
+        )
+        .route(
             "/v2/auth/upgrade",
-            post(accounts::upgrade).route_layer(body_limit(MAX_UPGRADE_REQUEST_BYTES)),
+            post(accounts::upgrade).route_layer(body_limit(MAX_OLD_APP_REQUEST_BYTES)),
         )
         .route(
             "/v2/backups",
@@ -452,6 +457,13 @@ mod tests {
             assert_eq!(status, StatusCode::GONE, "{path}: {answer}");
             assert!(error_of(&answer).1.contains("Update Vaultime"), "{answer}");
         }
+        // A backup of 0.7 that names more images than a body of 0.8 holds.
+        let images = vec!["a".repeat(64); MAX_REQUEST_BYTES / 64];
+        let body = json!({ "blob_ids": images });
+        let (status, answer) = server
+            .send(Method::POST, "/v1/backups", None, Some(body))
+            .await;
+        assert_eq!(status, StatusCode::GONE, "{answer}");
     }
 
     #[tokio::test]
