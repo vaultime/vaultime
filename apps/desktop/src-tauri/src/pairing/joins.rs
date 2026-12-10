@@ -20,7 +20,11 @@ use crate::error::{Result, VaultimeError};
 pub const CANCELLED: &str = "You cancelled the pairing.";
 
 /// What a device says that pairs already.
-const PAIRS_ALREADY: &str = "This device pairs already. Wait for it or cancel it first.";
+const PAIRS_ALREADY: &str = concat!(
+    "This ",
+    device!(),
+    " pairs already. Wait for it or cancel it first."
+);
 
 #[derive(Default)]
 pub struct Joins(Mutex<State>);
@@ -227,6 +231,8 @@ mod tests {
         let ran = joins.run("page-1", || {
             let second = joins.run("page-2", || Ok(()));
             assert!(matches!(second, Err(VaultimeError::Invalid(said)) if said == PAIRS_ALREADY));
+            // A PC calls itself a PC, a phone a device.
+            assert!(PAIRS_ALREADY.starts_with(concat!("This ", device!(), " ")));
             Ok(())
         });
         assert!(ran.is_ok());
