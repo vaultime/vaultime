@@ -33,13 +33,13 @@ use crate::challenges::{Lock, Signed, signed_by_session};
 use crate::constants::{
     BYTES_PER_MIB, DOWNLOAD_CHUNK_BYTES, MAX_BACKUP_METADATA_BYTES, MAX_BLOB_IDS_PER_BACKUP,
     MAX_DEVICE_FIELD_CHARS, MAX_DEVICES_PER_ACCOUNT, SECS_PER_MINUTE, UNSTARTED_UPLOAD_SECS,
-    UPLOAD_DEADLINE_SECS, UPLOAD_IDLE_SECS, UPLOAD_WRITE_BUFFER_BYTES,
+    UPLOAD_WRITE_BUFFER_BYTES,
 };
 use crate::error::{AppError, AppResult};
 use crate::models::{
     BackupRecordResponse, CreateBackupRequest, CreateDeviceBackupRequest, CreatedBackupResponse,
 };
-use crate::requests::Work;
+use crate::requests::{Work, paced_body};
 
 /// The field of a backup's metadata that names the PC it is of.
 pub(super) const SOURCE_PC_FIELD: &str = "source_device_id";
@@ -292,7 +292,7 @@ pub async fn upload_backup_content(
     let max_backup_bytes = state.config.max_backup_bytes;
     let room = upload_room(&state, auth.account_id()).await?;
     let limit = room.clamp(0, max_backup_bytes);
-    let received = receive_body(request.into_body(), &temp_path, limit).await;
+    let received = receive_body(paced_body(request), &temp_path, limit).await;
     let (size_bytes, actual_checksum) = match received {
         Ok(Some(received)) => received,
         Ok(None) => {
@@ -505,35 +505,9 @@ async fn find_backup(
 
 /// Streams the body to `path` and returns its size and SHA-256 hex digest. Returns `None` as soon
 /// as the body grows past `max_bytes`. The file is on disk once this returns, so a crash after the
-/// database calls it stored cannot leave it empty. A body that pauses too long or does not
-/// arrive within `UPLOAD_DEADLINE_SECS` fails, as the account's upload lock waits for it.
+/// database calls it stored cannot leave it empty. A body that falls behind its pace
+/// (`requests::paced_body`) fails, as the account's upload lock waits for it.
 pub(super) async fn receive_body(
-    body: Body,
-    path: &Path,
-    max_bytes: i64,
-) -> AppResult<Option<(i64, String)>> {
-    let deadline = std::time::Duration::from_secs(UPLOAD_DEADLINE_SECS);
-    receive_within(body, path, max_bytes, deadline).await
-}
-
-/// `receive_body` with `deadline` for the whole body.
-async fn receive_within(
-    body: Body,
-    path: &Path,
-    max_bytes: i64,
-    deadline: std::time::Duration,
-) -> AppResult<Option<(i64, String)>> {
-    tokio::time::timeout(deadline, stream_to_file(body, path, max_bytes))
-        .await
-        .map_err(|_| {
-            let minutes = deadline.as_secs() / SECS_PER_MINUTE.unsigned_abs();
-            AppError::bad_request(format!(
-                "the upload did not finish within {minutes} minutes"
-            ))
-        })?
-}
-
-async fn stream_to_file(
     body: Body,
     path: &Path,
     max_bytes: i64,
@@ -543,15 +517,10 @@ async fn stream_to_file(
     let mut hasher = Sha256::new();
     let mut size_bytes = 0_i64;
 
-    let idle = std::time::Duration::from_secs(UPLOAD_IDLE_SECS);
-    while let Some(chunk) = tokio::time::timeout(idle, stream.try_next())
-        .await
-        .map_err(|_| AppError::bad_request("the upload stalled"))?
-        .map_err(|error| {
-            tracing::debug!(error = %error, "backup upload body failed");
-            AppError::bad_request("backup upload was interrupted")
-        })?
-    {
+    while let Some(chunk) = stream.try_next().await.map_err(|error| {
+        tracing::debug!(error = %error, "backup upload body failed");
+        AppError::bad_request(format!("backup upload was interrupted: {error}"))
+    })? {
         size_bytes = size_bytes.saturating_add(i64::try_from(chunk.len()).unwrap_or(i64::MAX));
         if size_bytes > max_bytes {
             return Ok(None);
@@ -1165,15 +1134,20 @@ mod tests {
     async fn trickled_upload_times_out() {
         let root = scratch_dir("trickle");
         let path = root.join("upload.part");
-        // A byte well within each pause, for ever.
+        // A byte well within each pause, for ever, but behind the least rate.
         let trickle = futures_util::stream::unfold((), |()| async {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             Some((Ok::<_, std::io::Error>(Bytes::from_static(b"x")), ()))
         });
-        let deadline = std::time::Duration::from_millis(200);
+        let pace = crate::connections::Pace {
+            pause: std::time::Duration::from_secs(60),
+            grace: std::time::Duration::from_millis(200),
+            least_rate: 1024,
+        };
+        let body = crate::requests::paced(Body::from_stream(trickle), pace);
         let received = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            receive_within(Body::from_stream(trickle), &path, i64::MAX, deadline),
+            receive_body(body, &path, i64::MAX),
         )
         .await;
         assert!(matches!(received, Ok(Err(AppError::BadRequest(_)))));

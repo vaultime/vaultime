@@ -180,12 +180,6 @@ pub const UPLOAD_LOCK_WAIT_SECS: u64 = 60;
 /// Longest pause between two parts of an upload, of another request's
 /// body or of an answer before it counts as stalled, in seconds.
 pub const UPLOAD_IDLE_SECS: u64 = 120;
-/// Longest time the whole body of one upload, a backup's content or an
-/// image, may take, in seconds, so a client that sends a little before each
-/// pause runs out holds the account's upload lock no longer. As long as the
-/// app waits for one transfer, `CLOUD_TRANSFER_TIMEOUT` in the desktop
-/// core's `constants.rs`.
-pub const UPLOAD_DEADLINE_SECS: u64 = 30 * 60;
 /// How long an unfinished backup may make no progress, no artwork and no
 /// content coming in, before the next upload of the account drops it, in
 /// seconds: the longest wait for the account's upload lock and the longest
@@ -329,11 +323,15 @@ pub const PROXIED_HEAD_TIMEOUT_SECS: u64 = 5 * 60;
 /// `TRANSFER_GRACE_SECS` passed, each has to have moved at every moment at
 /// least what the time since its grace takes at this rate, so one that
 /// trickles ends right after its grace while a slow phone still finishes,
-/// whatever the size.
+/// whatever the size. An upload holds the account's upload lock no longer
+/// than its pace allows. Same as `CLOUD_LEAST_TRANSFER_BYTES_PER_SEC` in the
+/// desktop core's `constants.rs`, which waits as long as a transfer's size
+/// takes at this pace.
 pub const LEAST_TRANSFER_BYTES_PER_SEC: u64 = 8 * 1024;
 /// Time a request's body or an answer gets before it has to keep up with
 /// `LEAST_TRANSFER_BYTES_PER_SEC`, in seconds, twice the 30 s the app waits
-/// for a request that moves no backup or image.
+/// for a request that moves no backup or image. Same as
+/// `CLOUD_TRANSFER_GRACE` in the desktop core's `constants.rs`.
 pub const TRANSFER_GRACE_SECS: u64 = 60;
 /// Largest body of a request other than an upload or a new backup's, in
 /// bytes, axum's default.

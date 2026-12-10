@@ -6,7 +6,8 @@
 //! by byte. hyper waits for a request's head only so long from when the
 //! connection is ready for one, and a body or an answer may pause only so
 //! long and has to keep up with a least rate all along once its grace
-//! passed (`Pace`). Each request carries the peer's address for the limits.
+//! passed (`Pace`), an upload's body too (`paced_body`). Each request
+//! carries the peer's address for the limits.
 //! It counts as in flight, so the cap of connections never closes its
 //! connection for a new one, only from when the server begins its work, once
 //! its body arrived whole or an upload holds its account's lock (`Work`),
@@ -393,7 +394,7 @@ impl HttpBody for Answer {
             }
             Poll::Pending => {}
         }
-        match paced(
+        match falls_behind(
             this.pace,
             (this.since, this.moved, this.last),
             &mut this.timer,
@@ -427,7 +428,7 @@ fn data_bytes(frame: &Frame<Bytes>) -> u64 {
 /// Waits with `timer` until what began at `since`, moved `moved` bytes and
 /// last moved at `last` falls behind `pace` or pauses too long, and then
 /// says which.
-fn paced(
+fn falls_behind(
     pace: Pace,
     (since, moved, last): (Instant, u64, Instant),
     timer: &mut Option<Pin<Box<Sleep>>>,
@@ -509,20 +510,28 @@ where
             );
             return Box::pin(std::future::ready(Ok(refused.into_response())));
         }
-        let request = paced_body(request);
+        let deadlines = request
+            .extensions()
+            .get::<Connected>()
+            .map_or_else(Deadlines::direct, |connected| connected.deadlines);
+        let request = request.map(|body| paced(body, deadlines.pace()));
         Box::pin(self.inner.call(request))
     }
 }
 
-/// `request` with a body that ends in an error once it falls behind the
-/// pace of its connection's deadlines, as an upload's does, which paces
-/// its own body.
-pub fn paced_body(request: Request) -> Request {
+/// The body of `request`, which ends in an error once it falls behind the
+/// pace of its connection's deadlines, for an upload that streams it.
+pub fn paced_body(request: Request) -> Body {
     let deadlines = request
         .extensions()
         .get::<Connected>()
         .map_or_else(Deadlines::direct, |connected| connected.deadlines);
-    request.map(|body| Body::new(Timed::new(body, deadlines.pace())))
+    paced(request.into_body(), deadlines.pace())
+}
+
+/// `body`, which ends in an error once it falls behind `pace`.
+pub fn paced(body: Body, pace: Pace) -> Body {
+    Body::new(Timed::new(body, pace))
 }
 
 /// A request's body that ends in an error once it falls behind its pace.
@@ -568,7 +577,7 @@ impl HttpBody for Timed {
         if polled.is_ready() {
             return polled;
         }
-        match paced(
+        match falls_behind(
             this.pace,
             (this.since, this.moved, this.last),
             &mut this.timer,

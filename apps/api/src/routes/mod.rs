@@ -102,7 +102,7 @@ pub(crate) fn router(state: AppState) -> Router {
                 .post(backups::create_device_backup)
                 .route_layer(body_limit(MAX_BACKUP_REQUEST_BYTES)),
         )
-        // Uploads pace their bodies themselves, see `backups::receive_body`.
+        // Uploads pace the bodies they stream, see `requests::paced_body`.
         .route(
             "/v2/backups/{backup_id}/content",
             put(backups::upload_backup_content),

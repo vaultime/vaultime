@@ -28,7 +28,7 @@ use crate::config::Config;
 use crate::constants::{BYTES_PER_GIB, BYTES_PER_MIB};
 use crate::error::{AppError, AppResult};
 use crate::models::StorageResponse;
-use crate::requests::Work;
+use crate::requests::{Work, paced_body};
 
 /// The folder in an account's folder that holds its artwork.
 pub(super) const BLOB_FOLDER: &str = "blobs";
@@ -92,7 +92,7 @@ pub async fn upload_blob(
     }
 
     let limit = room.min(max_blob_bytes);
-    let received = receive_body(request.into_body(), &temp_path, limit).await;
+    let received = receive_body(paced_body(request), &temp_path, limit).await;
     let size_bytes = match received {
         Ok(Some((size_bytes, _))) => size_bytes,
         Ok(None) => {
