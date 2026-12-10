@@ -726,6 +726,50 @@ fn later_copy_cuts_copy_here() {
 }
 
 #[test]
+fn open_copy_beside_closed_once() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    // One install holds play from 18:00 open at 18:35, the other read the
+    // game from 18:20 to 19:00 ended, which ranks above the open copy.
+    let (held, ended) = two_installs();
+    let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+    let read = held.read_usage(&[resumed(at(0), SET_BACK_GAME)], at(35));
+    assert_eq!(read.sessions, 1);
+    let later = [
+        resumed(at(20), SET_BACK_GAME),
+        paused(at(60), SET_BACK_GAME),
+    ];
+    assert_eq!(ended.read_usage(&later, at(70)).sessions, 1);
+    let desktop = Pc::new("desktop");
+    desktop.merge(&held.back_up(), &[]);
+    desktop.merge(&ended.back_up(), &[]);
+    let [open] = sessions::list_all_sessions(&desktop.db)
+        .unwrap()
+        .into_iter()
+        .filter(|session| session.ended_at_wall.is_none())
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    // The open copy keeps its slices up to 18:20, where the ended one
+    // takes over, so the shared stretch counts once.
+    let stored = slice_time(&desktop);
+    assert_eq!(stored[&open.id], 20 * MINUTE);
+    assert_eq!(played_that_day(&desktop, HELD_EVENING), 60 * MINUTE);
+    let mut shown = sessions::list_all_sessions(&desktop.db).unwrap();
+    totals::as_shown(&desktop.db, &LiveSessions::default(), &mut shown, at(120)).unwrap();
+    let counted: i64 = shown.iter().map(|session| session.counted_runtime_ms).sum();
+    assert_eq!(counted, 60 * MINUTE);
+    let open_shown = shown.iter().find(|session| session.id == open.id).unwrap();
+    assert_eq!(
+        (open_shown.counted_runtime_ms, open_shown.copy_overlap_ms),
+        (20 * MINUTE, 15 * MINUTE)
+    );
+    // Built again whole, the same.
+    crate::playtime::slices::rebuild_all(&desktop.db).unwrap();
+    assert_eq!(slice_time(&desktop), stored);
+    assert_eq!(played_that_day(&desktop, HELD_EVENING), 60 * MINUTE);
+}
+
+#[test]
 fn other_phone_play_no_copy() {
     use crate::tracking::usage::testing::{paused, resumed};
     // Two phones played the app at the same time.
@@ -766,15 +810,8 @@ fn week_from(pc: &Pc, at_ms: i64) -> crate::playtime::journal::JournalWeek {
         .unwrap()
         .date_naive();
     let now = HELD_EVENING + TimeDelta::days(1).num_milliseconds();
-    crate::playtime::journal::journal_week(
-        &pc.db,
-        &LiveSessions::default(),
-        &Utc,
-        monday,
-        &pc.context.device_id,
-        now,
-    )
-    .unwrap()
+    crate::playtime::journal::journal_week(&pc.db, &LiveSessions::default(), &Utc, monday, now)
+        .unwrap()
 }
 
 #[test]
@@ -840,7 +877,7 @@ fn journal_folds_copy_counting_nothing() {
     totals::as_shown(&desktop.db, &live, &mut all, now).unwrap();
     let folded = desktop
         .db
-        .with_conn(|conn| crate::playtime::journal::fold_listed(conn, &live, &all, now))
+        .with_conn(|conn| crate::playtime::journal::fold_listed(conn, &all))
         .unwrap();
     assert_eq!(folded.lines, week.copies);
     assert!(folded.unshown.is_empty());
@@ -4419,7 +4456,6 @@ fn open_launcher_sets_aside_once() {
         &LiveSessions::default(),
         &Utc,
         monday,
-        &desktop.context.device_id,
         now,
     )
     .unwrap();
@@ -6285,8 +6321,7 @@ fn counted(pc: &Pc) -> (BTreeMap<String, usize>, Vec<String>) {
     let today = NaiveDate::from_ymd_opt(2026, 10, 9).unwrap();
     let year = summaries::all_time_play(&pc.db, &live, &Berlin, today, now).unwrap();
     let monday = NaiveDate::from_ymd_opt(2026, 10, 5).unwrap();
-    let device = &pc.context.device_id;
-    let week = journal::journal_week(&pc.db, &live, &Berlin, monday, device, now).unwrap();
+    let week = journal::journal_week(&pc.db, &live, &Berlin, monday, now).unwrap();
     let listed = week.split.into_iter().map(|part| part.game_id);
     (year.sessions_by_game, listed.collect())
 }

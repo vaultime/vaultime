@@ -125,6 +125,14 @@ pub fn boot(app_dir: PathBuf, ask: impl FnOnce(&str, &Path) -> bool) -> Result<C
     {
         log::warn!("the player's changes from before were not noted: {error}");
     }
+    // The slices follow this version's counting before the tray, the
+    // window, the tracker or a phone's usage read reads or writes them. A
+    // build that fails is left to the upkeep, which tries again.
+    match playtime::slices::ensure_version(&database) {
+        Ok(0) => {}
+        Ok(count) => info!("worked out the play slices of {count} sessions for this version"),
+        Err(error) => log::warn!("play slices not built for this version: {error}"),
+    }
 
     Ok(Core {
         context,
@@ -407,8 +415,9 @@ pub fn log_panics() {
 }
 
 /// Upkeep that can take seconds, on a thread of its own so the window shows
-/// right away: the play slices once their counting changed, as after an
-/// update, then the space of deleted rows given back. Each holds the
+/// right away: the play slices once the trust that picks a copy of phone
+/// play changed, or their counting where the build at the start failed,
+/// then the space of deleted rows given back. Each holds the
 /// database while it runs, so the tracker and the pages wait for it and
 /// never meet half of it. A build of the slices that failed, as on a full
 /// disk, is tried again after `PLAY_SLICES_RETRY_INTERVAL`, then after

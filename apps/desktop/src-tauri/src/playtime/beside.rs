@@ -47,9 +47,10 @@ struct Measured {
     opened_first_share: f64,
 }
 
-/// Every session that counts as play on the clock, open ones up to `now_ms`
-/// on this PC and up to their last event on another, an open copy of a
-/// phone's play without what it yields to copies of its play.
+/// Every session that counts as play on the clock, those the tracker here
+/// runs up to `now_ms`, and other open ones where their stretches lie, up
+/// to their last event without what a copy of a phone's play yields to
+/// copies of its play, see `slices::place_session`.
 fn runs(db: &Database, this_device: &str, now_ms: i64) -> Result<Vec<Run>> {
     let links = games::links(db)?;
     db.with_conn(|conn| {
@@ -59,7 +60,14 @@ fn runs(db: &Database, this_device: &str, now_ms: i64) -> Result<Vec<Run>> {
             let rows = stmt.query_map([], |row| row.get(0))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
-        let left = crate::integrity::ledger::left_by_takeover(conn, this_device)?;
+        let running: HashSet<String> = crate::db::repo::sessions::running_here(conn)?
+            .into_iter()
+            .filter(|session| session.device_id == this_device)
+            .map(|session| session.id)
+            .collect();
+        let mut stored = conn.prepare_cached(
+            "SELECT span_start, span_end FROM play_spans WHERE session_id = ?1 ORDER BY span_start",
+        )?;
         let mut stmt = conn.prepare_cached(
             "SELECT id, game_id, device_id, started_at_wall, ended_at_wall FROM sessions
                  WHERE ended_at_wall IS NULL OR runtime_ms > 0",
@@ -82,21 +90,11 @@ fn runs(db: &Database, this_device: &str, now_ms: i64) -> Result<Vec<Run>> {
             };
             let pieces = match end {
                 Some(end) => vec![(start_ms, wall_ms(&end).unwrap_or(start_ms))],
-                // One a phone's usage read holds open ends at its last event.
-                None if device_id == this_device
-                    && !left.contains(&id)
-                    && !crate::db::repo::sessions::read_from_usage(conn, &id)? =>
-                {
-                    vec![(start_ms, now_ms)]
-                }
+                None if running.contains(&id) => vec![(start_ms, now_ms)],
                 // Copies of one play a phone read twice count once.
-                None => {
-                    let end_ms = crate::tracking::usage::copies::counted_end(conn, &id)?
-                        .as_deref()
-                        .and_then(wall_ms)
-                        .unwrap_or(start_ms);
-                    crate::tracking::usage::copies::kept_stretches(conn, &id, start_ms, end_ms)?
-                }
+                None => stored
+                    .query_map([&id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?,
             };
             let steps = stepping.contains(&game_id);
             let game_id = links.get(&game_id).cloned().unwrap_or(game_id);

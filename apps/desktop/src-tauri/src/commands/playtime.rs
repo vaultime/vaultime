@@ -60,7 +60,6 @@ pub fn get_journal_week(
         &live,
         &chrono::Local,
         parse_day(&from)?,
-        &crate::integrity::ledger::this_device()?,
         chrono::Utc::now().timestamp_millis(),
     )
 }

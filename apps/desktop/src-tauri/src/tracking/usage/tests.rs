@@ -170,15 +170,9 @@ fn assert_sound(db: &Database, session: &Session) {
         .with_conn(|conn| integrity::validate_session_history(conn, session))
         .unwrap();
     assert_eq!(problem, None, "{session:?}");
-    // An open session is placed as it is shown, up to its last event.
+    // An open session keeps its slices too, up to its last event.
     let placed: i64 = db
         .with_conn(|conn| {
-            if session.ended_at_wall.is_none() {
-                let live = crate::tracking::live::LiveSessions::default();
-                let spans =
-                    crate::playtime::totals::open_session_spans(conn, &live, session, at(0))?;
-                return Ok(spans.iter().map(|span| span.runtime_ms).sum());
-            }
             Ok(conn.query_row(
                 "SELECT COALESCE(SUM(runtime_ms), 0) FROM play_slices WHERE session_id = ?1",
                 [&session.id],
@@ -501,7 +495,6 @@ fn held_play_written_continued_ended() {
         &crate::tracking::live::LiveSessions::default(),
         &chrono::Utc,
         chrono::NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(),
-        PHONE,
         at(35),
     )
     .unwrap();
@@ -1265,11 +1258,14 @@ fn open_copy_yields_to_later_copy() {
     );
     let live = crate::tracking::live::LiveSessions::default();
     let placed: i64 = db
-        .with_conn(|conn| crate::playtime::totals::open_session_spans(conn, &live, earlier, at(70)))
-        .unwrap()
-        .iter()
-        .map(|span| span.runtime_ms)
-        .sum();
+        .with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT COALESCE(SUM(runtime_ms), 0) FROM play_slices WHERE session_id = ?1",
+                [&earlier.id],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap();
     assert_eq!(placed, 35 * MINUTE, "up to where the later copy starts");
     let day = chrono::DateTime::from_timestamp_millis(at(0))
         .unwrap()

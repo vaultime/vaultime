@@ -671,45 +671,6 @@ pub(crate) fn trust_fingerprint(conn: &Connection) -> Result<String> {
     plays.fingerprint(conn)
 }
 
-/// What the session `session_id` yields to the copies of its play ranked
-/// above it, see `cut`, none for one no phone read.
-pub(crate) fn yielded(conn: &Connection, session_id: &str) -> Result<Vec<(i64, i64)>> {
-    let Some(package) = read_package(conn, session_id)? else {
-        return Ok(Vec::new());
-    };
-    let mut plays = Plays::load(conn, Some(&package))?;
-    match plays.index.get(session_id).copied() {
-        Some(at) => plays.cut_of(conn, at),
-        None => Ok(Vec::new()),
-    }
-}
-
-/// The stretches of the clock from `from_ms` to `to_ms` where the session
-/// `session_id` counts, without what it yields to copies of its play, see
-/// `yielded`, as for an open one without slices.
-pub(crate) fn kept_stretches(
-    conn: &Connection,
-    session_id: &str,
-    from_ms: i64,
-    to_ms: i64,
-) -> Result<Vec<(i64, i64)>> {
-    let mut kept = Vec::new();
-    let mut cursor = from_ms;
-    for (start, end) in yielded(conn, session_id)? {
-        if end <= cursor || start >= to_ms {
-            continue;
-        }
-        if start > cursor {
-            kept.push((cursor, start));
-        }
-        cursor = cursor.max(end);
-    }
-    if cursor < to_ms {
-        kept.push((cursor, to_ms));
-    }
-    Ok(kept)
-}
-
 /// The app a phone's usage read of the session `session_id` names, None
 /// for one no phone read.
 fn read_package(conn: &Connection, session_id: &str) -> Result<Option<String>> {
@@ -980,7 +941,7 @@ pub(crate) fn beside_copies(conn: &Connection, session_id: &str) -> Result<Optio
 
 /// Where the open session `session_id` ends as play, when nothing runs it:
 /// at its newest event. One a phone's usage read wrote counts up to there
-/// what it does not yield to copies of its play, see `yielded`. None
+/// what it does not yield to copies of its play, see `cut`. None
 /// without events.
 pub(crate) fn counted_end(conn: &Connection, session_id: &str) -> Result<Option<String>> {
     Ok(conn

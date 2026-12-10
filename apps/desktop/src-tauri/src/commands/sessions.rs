@@ -65,9 +65,7 @@ pub fn list_sessions(
     let (mut all, unchecked) = sessions::list_sessions_checked(&db, checks)?;
     let now = chrono::Utc::now();
     playtime::totals::as_shown(&db, &live, &mut all, now.timestamp_millis())?;
-    let folded = db.with_conn(|conn| {
-        playtime::journal::fold_listed(conn, &live, &all, now.timestamp_millis())
-    })?;
+    let folded = db.with_conn(|conn| playtime::journal::fold_listed(conn, &all))?;
     sessions::show_running_elsewhere(&db, &ledger::this_device()?, &mut all)?;
     let recent_since =
         now - chrono::TimeDelta::days(i64::from(recent_days.min(RECENT_PLAY_MAX_DAYS)));

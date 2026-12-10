@@ -24,7 +24,7 @@ use crate::playtime::slices::{
 };
 use crate::playtime::strip::{PlayRun, SideBySideGroup, StripPart, play_runs, side_by_side};
 use crate::playtime::totals::{
-    DayTotals, SharedAt, counted_until, day_start_ms, day_totals, open_session_spans,
+    DayTotals, SharedAt, counted_until, day_start_ms, day_totals, running_ids, running_spans,
     show_counted_in,
 };
 use crate::tracking::live::LiveSessions;
@@ -209,7 +209,6 @@ fn placed_between(
     conn: &Connection,
     live: &LiveSessions,
     links: &HashMap<String, String>,
-    this_device: &str,
     (from_ms, to_ms): (i64, i64),
     now_ms: i64,
 ) -> Result<(Vec<Placed>, SharedAt)> {
@@ -238,7 +237,7 @@ fn placed_between(
         let rows = stmt.query_map([], |row| row.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
-    let left = crate::integrity::ledger::left_by_takeover(conn, this_device)?;
+    let running = running_ids(conn)?;
     let mut last_event = conn.prepare_cached(
         "SELECT event_time_wall FROM session_events
              WHERE session_id = ?1 ORDER BY sequence DESC LIMIT 1",
@@ -248,12 +247,9 @@ fn placed_between(
         let Some(start_ms) = wall_ms(&session.started_at_wall) else {
             continue;
         };
-        // A session a phone's usage read holds open ends at its last event,
-        // as no tracker runs it.
-        let running_here = session.ended_at_wall.is_none()
-            && session.device_id == this_device
-            && !left.contains(&session.id)
-            && !crate::db::repo::sessions::read_from_usage(conn, &session.id)?;
+        // An open session no tracker here runs, as one a phone's usage
+        // read holds open, ends at its last event.
+        let running_here = running.contains(&session.id);
         let end_ms = match session.ended_at_wall.as_deref() {
             Some(end) => wall_ms(end).unwrap_or(start_ms),
             None if running_here => now_ms,
@@ -274,8 +270,8 @@ fn placed_between(
             } else {
                 Vec::new()
             };
-            let spans = if session.ended_at_wall.is_none() {
-                open_session_spans(conn, live, &session, now_ms)?
+            let spans = if running_here {
+                running_spans(conn, live, &session, now_ms)?
             } else {
                 Vec::new()
             };
@@ -297,10 +293,11 @@ fn placed_between(
             spans,
         });
     }
-    // Closed sessions read the stretches they keep.
+    // Every session the tracker here does not run reads the stretches it
+    // keeps.
     let closed: Vec<&str> = placed
         .iter()
-        .filter(|placed| placed.counts && placed.session.ended_at_wall.is_some())
+        .filter(|placed| placed.counts && !placed.running_here)
         .map(|placed| placed.session.id.as_str())
         .collect();
     let mut stored = stored_spans(conn, &closed)?;
@@ -412,12 +409,7 @@ fn line_for<'a>(
 /// the line of the copy of its play that holds the most of its time, as
 /// `fold_copies` folds those of a week, for the pages that list every
 /// session.
-pub(crate) fn fold_listed(
-    conn: &Connection,
-    live: &LiveSessions,
-    sessions: &[Session],
-    now_ms: i64,
-) -> Result<Folded> {
+pub(crate) fn fold_listed(conn: &Connection, sessions: &[Session]) -> Result<Folded> {
     let empty: Vec<String> = sessions
         .iter()
         .filter(|session| !session.counts_as_play && session.copy_overlap_ms > 0)
@@ -432,30 +424,16 @@ pub(crate) fn fold_listed(
         .iter()
         .map(|session| (session.id.as_str(), session))
         .collect();
-    // The stretches of the copies that count, beside those that do not.
-    let counting: Vec<&Session> = copies
+    // The stretches of the copies that count, beside those that do not. No
+    // tracker runs a copy of phone play, so each keeps its stretches.
+    let counting: Vec<&str> = copies
         .values()
         .flatten()
         .filter_map(|id| by_id.get(id.as_str()).copied())
         .filter(|session| session.counts_as_play)
-        .collect();
-    let closed: Vec<&str> = counting
-        .iter()
-        .filter(|session| session.ended_at_wall.is_some())
         .map(|session| session.id.as_str())
         .collect();
-    let mut spans = stored_spans(conn, &closed)?;
-    for session in counting {
-        if session.ended_at_wall.is_none() && !spans.contains_key(&session.id) {
-            // Placed as the game that recorded it.
-            let mut row = session.clone();
-            if let Some(recorded) = &row.recorded_game_id {
-                row.game_id.clone_from(recorded);
-            }
-            let placed = open_session_spans(conn, live, &row, now_ms)?;
-            spans.insert(session.id.clone(), placed);
-        }
-    }
+    let spans = stored_spans(conn, &counting)?;
     let all_time = (i64::MIN, i64::MAX);
     let mut ids: Vec<&String> = copies.keys().collect();
     ids.sort();
@@ -848,7 +826,6 @@ pub fn journal_week<Tz: TimeZone>(
     live: &LiveSessions,
     tz: &Tz,
     from: NaiveDate,
-    this_device: &str,
     now_ms: i64,
 ) -> Result<JournalWeek> {
     let dates: Vec<NaiveDate> = (0..=DAYS_PER_WEEK)
@@ -858,15 +835,10 @@ pub fn journal_week<Tz: TimeZone>(
     let (week_start, week_end) = (bounds[0], bounds[bounds.len() - 1]);
     let links = games::links(db)?;
     let (placed, copies, shared_at) = db.with_transaction(|conn| {
-        let (mut placed, shared_at) = placed_between(
-            conn,
-            live,
-            &links,
-            this_device,
-            (week_start, week_end),
-            now_ms,
-        )?;
-        let copies = fold_copies(conn, &mut placed, (week_start, week_end), this_device)?;
+        let (mut placed, shared_at) =
+            placed_between(conn, live, &links, (week_start, week_end), now_ms)?;
+        let this_device = integrity::ledger::this_device()?;
+        let copies = fold_copies(conn, &mut placed, (week_start, week_end), &this_device)?;
         Ok((placed, copies, shared_at))
     })?;
     let totals = day_totals(db, live, tz, dates[0], dates[dates.len() - 1], now_ms)?;
@@ -968,7 +940,6 @@ mod tests {
             &LiveSessions::default(),
             tz,
             date(monday),
-            "device",
             utc(now).timestamp_millis(),
         )
         .unwrap()
@@ -1238,7 +1209,10 @@ mod tests {
         let one = game(&db, "One");
         // Saturday 23:00 in Berlin, an hour and a half at the latest tick.
         let start = utc("2026-10-17T21:00:00Z");
-        let running = sessions::create_session_at(&db, &one, "device", start).unwrap();
+        // The tracker here runs it.
+        let here = crate::integrity::ledger::this_device().unwrap();
+        crate::db::repo::devices::ensure_device(&db, &here, "test", "0.1.0").unwrap();
+        let running = sessions::create_session_at(&db, &one, &here, start).unwrap();
         let live = LiveSessions::default();
         live.update(
             &running.id,
@@ -1250,7 +1224,7 @@ mod tests {
             start + TimeDelta::minutes(90),
         );
         let now = (start + TimeDelta::minutes(90)).timestamp_millis();
-        let week = journal_week(&db, &live, &Berlin, date("2026-10-12"), "device", now).unwrap();
+        let week = journal_week(&db, &live, &Berlin, date("2026-10-12"), now).unwrap();
         assert_eq!(minutes(&week.shares[&running.id]), [60, 30]);
         assert_eq!(week.days[0].parts[0].end_ms, now);
         assert!(!week.days[0].parts[0].open_end);
@@ -1477,7 +1451,10 @@ mod tests {
         let db = database();
         let one = game(&db, "One");
         let start = utc("2026-10-17T18:00:00Z");
-        let running = sessions::create_session_at(&db, &one, "device", start).unwrap();
+        // The tracker here runs it.
+        let here = crate::integrity::ledger::this_device().unwrap();
+        crate::db::repo::devices::ensure_device(&db, &here, "test", "0.1.0").unwrap();
+        let running = sessions::create_session_at(&db, &one, &here, start).unwrap();
         let live = LiveSessions::default();
         live.update(
             &running.id,
@@ -1490,7 +1467,7 @@ mod tests {
         );
         status_at(&db, &one, "playing", "2026-10-17T19:00:00Z");
         let now = (start + TimeDelta::minutes(90)).timestamp_millis();
-        let week = journal_week(&db, &live, &Berlin, date("2026-10-12"), "device", now).unwrap();
+        let week = journal_week(&db, &live, &Berlin, date("2026-10-12"), now).unwrap();
         assert_eq!(played_before(&week), [60]);
     }
 }

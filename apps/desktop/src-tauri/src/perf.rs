@@ -285,7 +285,6 @@ fn week_event_timings(db: &Database, timed: &dyn Fn(&str, &mut dyn FnMut() -> St
         &LiveSessions::default(),
         &tz,
         monday - TimeDelta::days(364),
-        "device",
         now_ms,
     )
     .unwrap();
@@ -369,7 +368,7 @@ fn page_timings(
         let label = |what: &str| format!("{what}{}", if running { ", a game running" } else { "" });
         let now_ms = Utc::now().timestamp_millis();
         timed(&label("journal week"), &mut || {
-            let week = journal::journal_week(db, &live, &tz, monday, "device", now_ms).unwrap();
+            let week = journal::journal_week(db, &live, &tz, monday, now_ms).unwrap();
             format!(
                 "{} days, {} bytes",
                 week.days.len(),
@@ -377,15 +376,8 @@ fn page_timings(
             )
         });
         timed(&label("journal week a year back"), &mut || {
-            let week = journal::journal_week(
-                db,
-                &live,
-                &tz,
-                monday - TimeDelta::days(364),
-                "device",
-                now_ms,
-            )
-            .unwrap();
+            let week = journal::journal_week(db, &live, &tz, monday - TimeDelta::days(364), now_ms)
+                .unwrap();
             format!("{} days", week.days.len())
         });
         timed(&label("year play"), &mut || {
@@ -507,7 +499,8 @@ fn leave_open_elsewhere(db: &Database, game_id: &str, years: i64) {
             )?;
             at += STEP_MS;
         }
-        Ok(())
+        // As the merge that brings it stores it.
+        slices::rebuild_session_and_around(conn, &id)
     })
     .unwrap();
 }
@@ -803,7 +796,6 @@ fn copies_page_timings(db: &Database, timed: &dyn Fn(&str, &mut dyn FnMut() -> S
             &LiveSessions::default(),
             &Utc,
             monday,
-            "desktop",
             now_ms,
         )
         .unwrap();
@@ -845,6 +837,8 @@ fn copies_page_timings(db: &Database, timed: &dyn Fn(&str, &mut dyn FnMut() -> S
 #[test]
 #[ignore = "builds a large history and prints timings"]
 fn large_history() {
+    // The PC whose tracker runs the sessions of `device`.
+    integrity::ledger::act_as(Some(&integrity::ledger::test_pc("device")));
     let scratch = crate::test_support::scratch("perf");
     std::fs::create_dir_all(&scratch).unwrap();
     let path = scratch.join("vaultime.db");

@@ -468,28 +468,57 @@ fn wall_ms(value: &str) -> Option<i64> {
 /// those a phone's usage read holds open, see `not_held_by_a_read`.
 pub fn get_active_sessions(db: &Database, device_id: &str) -> Result<Vec<Session>> {
     db.with_conn(|conn| {
-        // Named, so a lost index fails loudly instead of slowing every poll.
-        let mut stmt = conn.prepare_cached(&format!(
-            "SELECT * FROM sessions INDEXED BY idx_sessions_running
-                 WHERE ended_at_wall IS NULL AND device_id = ?1 AND {}
-                 ORDER BY started_at_wall DESC",
-            not_held_by_a_read()
-        ))?;
-
-        let rows = stmt.query_map([device_id], row_to_session)?;
-        let sessions = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        // Those the PC this one took over left running run nowhere here.
-        let left = if sessions.is_empty() {
-            std::collections::HashSet::new()
-        } else {
-            integrity::ledger::left_by_takeover(conn, device_id)?
-        };
-        sessions
+        tracked_open_in(conn, device_id)?
             .into_iter()
-            .filter(|session| !left.contains(&session.id))
             .map(|session| attach_validated_status(conn, session))
             .collect()
     })
+}
+
+/// The open sessions a tracker of `device_id` runs or ran, as stored, see
+/// `get_active_sessions`.
+fn tracked_open_in(conn: &Connection, device_id: &str) -> Result<Vec<Session>> {
+    // Named, so a lost index fails loudly instead of slowing every poll.
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT * FROM sessions INDEXED BY idx_sessions_running
+             WHERE ended_at_wall IS NULL AND device_id = ?1 AND {}
+             ORDER BY started_at_wall DESC",
+        not_held_by_a_read()
+    ))?;
+    let rows = stmt.query_map([device_id], row_to_session)?;
+    let sessions = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    // Those the PC this one took over left running run nowhere here.
+    let left = if sessions.is_empty() {
+        std::collections::HashSet::new()
+    } else {
+        integrity::ledger::left_by_takeover(conn, device_id)?
+    };
+    Ok(sessions
+        .into_iter()
+        .filter(|session| !left.contains(&session.id))
+        .collect())
+}
+
+/// The open sessions the tracker of this device runs, see
+/// `get_active_sessions`, which a read places up to its latest tick, or up
+/// to their last event before it resumed them. Every other session keeps
+/// its time in the play slices, see `slices::place_session`. None where
+/// this device has no id yet.
+pub(crate) fn running_here(conn: &Connection) -> Result<Vec<Session>> {
+    match integrity::ledger::this_device() {
+        Ok(this) => tracked_open_in(conn, &this),
+        Err(_) => Ok(Vec::new()),
+    }
+}
+
+/// Whether the tracker of this device runs `session`, see `running_here`.
+pub(crate) fn runs_here(conn: &Connection, session: &Session) -> Result<bool> {
+    if session.ended_at_wall.is_some()
+        || integrity::ledger::this_device().ok().as_deref() != Some(session.device_id.as_str())
+    {
+        return Ok(false);
+    }
+    Ok(running_here(conn)?.iter().any(|open| open.id == session.id))
 }
 
 /// Shows an open session no tracker of `this_device` runs up to its last

@@ -16,14 +16,13 @@ use crate::db::connection::Database;
 use crate::db::models::Session;
 use crate::db::repo::games;
 use crate::db::repo::map_db;
-use crate::db::repo::sessions::row_to_session;
 use crate::error::Result;
 use crate::playtime::games::counts_as_play;
 use crate::playtime::slices::{
-    self as slices, STEPS_ASIDE, Slice, Span, TimedEvent, apportion, aside_stretches,
-    join_stretches, placing_events, slice_of, slices_from, spans_of, sum_of, wall_ms,
+    self as slices, STEPS_ASIDE, Slice, Span, apportion, aside_stretches, last_point,
+    placing_events, slice_of, slices_from, spans_of, sum_of, wall_ms,
 };
-use crate::tracking::live::{LiveCounters, LiveSessions};
+use crate::tracking::live::LiveSessions;
 use crate::tracking::usage::copies;
 
 /// What one total covers, in local time.
@@ -80,68 +79,62 @@ fn bucket_of<Tz: TimeZone>(tz: &Tz, start_ms: i64, bucket: Bucket) -> Option<Str
     })
 }
 
-/// Open sessions, or those of `game_id` and the games linked to it.
-pub(crate) fn open_sessions(
+/// The sessions the tracker here runs, see `sessions::running_here`, or
+/// those of `game_id` and the games linked to it. Each read places them,
+/// as they keep no slices.
+pub(crate) fn running_sessions(
     conn: &rusqlite::Connection,
     game_id: Option<&str>,
 ) -> Result<Vec<Session>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT * FROM sessions
-             WHERE ended_at_wall IS NULL AND (?1 IS NULL OR game_id = ?1
-                 OR game_id IN (SELECT game_id FROM game_links WHERE linked_game_id = ?1))",
+    let running = crate::db::repo::sessions::running_here(conn)?;
+    let Some(game_id) = game_id else {
+        return Ok(running);
+    };
+    let mut linked = conn.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM game_links WHERE game_id = ?1 AND linked_game_id = ?2)",
     )?;
-    stmt.query_map([game_id], row_to_session)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(map_db)
+    let mut of_game = Vec::new();
+    for session in running {
+        if session.game_id == game_id
+            || linked.query_row(params![session.game_id, game_id], |row| row.get(0))?
+        {
+            of_game.push(session);
+        }
+    }
+    Ok(of_game)
 }
 
-/// The stretches of an open session, placed up to the tracker's latest tick,
-/// or up to its last event when the tracker does not run it, like a session
-/// left over from a crash. One a phone's usage read wrote leaves out what it
-/// yields to copies of its play ranked above it, see `usage::copies::cut`.
-pub(crate) fn open_session_spans(
+/// The ids of the sessions the tracker here runs, whose stored rows no read
+/// takes, see `sessions::running_here`.
+pub(crate) fn running_ids(conn: &rusqlite::Connection) -> Result<HashSet<String>> {
+    Ok(crate::db::repo::sessions::running_here(conn)?
+        .into_iter()
+        .map(|session| session.id)
+        .collect())
+}
+
+/// The stretches of a session the tracker here runs, placed up to its
+/// latest tick, or up to its last event before the tracker resumed it,
+/// like a session left over from a crash.
+pub(crate) fn running_spans(
     conn: &rusqlite::Connection,
     live: &LiveSessions,
     session: &Session,
     now_ms: i64,
-) -> Result<Vec<Span>> {
-    let yielded = copies::yielded(conn, &session.id)?;
-    open_spans_yielding(conn, live, session, now_ms, &yielded)
-}
-
-/// `open_session_spans` with `yielded` left out.
-fn open_spans_yielding(
-    conn: &rusqlite::Connection,
-    live: &LiveSessions,
-    session: &Session,
-    now_ms: i64,
-    yielded: &[(i64, i64)],
 ) -> Result<Vec<Span>> {
     let events = placing_events(conn, &session.id)?;
     // The counters belong where their tick counted them, which lies behind
     // now when the tracker has not ticked since the PC woke.
-    let latest = live.counted(&session.id).or_else(|| {
-        Some((
-            wall_ms(events.last()?.event_time_wall())?,
-            LiveCounters {
-                runtime_ms: session.runtime_ms,
-                active_ms: session.active_ms,
-                idle_ms: session.idle_ms,
-            },
-        ))
-    });
-    let mut aside = aside_stretches(conn, session, now_ms)?;
-    if !yielded.is_empty() {
-        aside.extend_from_slice(yielded);
-        aside = join_stretches(aside);
-    }
+    let latest = live
+        .counted(&session.id)
+        .or_else(|| last_point(session, &events));
+    let aside = aside_stretches(conn, session, now_ms)?;
     Ok(spans_of(session, &events, latest, &aside))
 }
 
-/// The moment `open_session_spans` places an open session up to, which none
-/// of its stretches goes past: the latest tick for one the tracker runs, else
-/// its last event or, without one, its start. None when nothing is placed.
-/// A session another PC left open long ago ends long ago.
+/// The moment `running_spans` places a session the tracker here runs up
+/// to, which none of its stretches goes past: its latest tick, else its
+/// last event or, without one, its start. None when nothing is placed.
 pub(crate) fn placed_until(
     conn: &rusqlite::Connection,
     live: &LiveSessions,
@@ -211,7 +204,8 @@ fn range_rows<T>(
 
 /// The slices of the quarter hours from `from_ms` up to `to_ms`, and with
 /// `spans_from` the stretches with time from then up to `to_ms`, of every
-/// game or of `game_id` and the games linked to it. One snapshot for all
+/// game or of `game_id` and the games linked to it, the sessions the
+/// tracker here runs placed up to the latest tick. One snapshot for all
 /// reads, so a session that ends in between counts once, as running or as
 /// stored.
 #[expect(clippy::too_many_arguments)]
@@ -247,35 +241,43 @@ fn range_play(
                 ))
             })?;
         let shown = |game: String| links.get(&game).cloned().unwrap_or(game);
+        let running = running_sessions(conn, game_id)?;
+        let unstored = running_ids(conn)?;
+        slices.retain(|(session, ..)| !unstored.contains(session));
         let mut spans = Vec::new();
         if let Some(spans_from) = spans_from {
             let mut stmt = conn.prepare_cached(&range_sql(
                 "play_spans",
-                "play_spans.span_start, play_spans.span_end, play_spans.runtime_ms,
-                     play_spans.active_ms, play_spans.idle_ms",
+                "play_spans.session_id, play_spans.span_start, play_spans.span_end,
+                     play_spans.runtime_ms, play_spans.active_ms, play_spans.idle_ms",
                 "play_spans.span_end >= ?1 AND play_spans.span_start < ?2",
                 game_id.is_some(),
             ))?;
             let rows = range_rows(&mut stmt, (spans_from, to_ms), game_id, |row| {
                 Ok((
                     row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
                     Span {
-                        start_ms: row.get(1)?,
-                        end_ms: row.get(2)?,
-                        runtime_ms: row.get(3)?,
-                        active_ms: row.get(4)?,
-                        idle_ms: row.get(5)?,
+                        start_ms: row.get(2)?,
+                        end_ms: row.get(3)?,
+                        runtime_ms: row.get(4)?,
+                        active_ms: row.get(5)?,
+                        idle_ms: row.get(6)?,
                     },
                 ))
             })?;
-            spans.extend(rows.into_iter().map(|(game, span)| (shown(game), span)));
+            spans.extend(
+                rows.into_iter()
+                    .filter(|(_, session, _)| !unstored.contains(session))
+                    .map(|(game, _, span)| (shown(game), span)),
+            );
         }
         let mut open = HashMap::new();
-        for session in open_sessions(conn, game_id)? {
+        for session in running {
             if placed_until(conn, live, &session)?.is_none_or(|until| until < from_ms) {
                 continue;
             }
-            let placed = open_session_spans(conn, live, &session, now_ms)?;
+            let placed = running_spans(conn, live, &session, now_ms)?;
             slices.extend(
                 slices_from(&placed)
                     .into_iter()
@@ -631,14 +633,22 @@ fn fill_set_aside_in(
         let sets_aside = |session: &Session| {
             stepping.contains(&session.game_id) || by_hand.contains(&session.id)
         };
-        // Closed sessions read what their slices count, which the running
+        // Stored sessions read what their slices count, which the running
         // sessions the live bar asks for every few seconds do not need.
-        let closed: Vec<&str> = sessions
+        let running = if sessions
             .iter()
-            .filter(|session| session.ended_at_wall.is_some() && sets_aside(session))
+            .any(|session| session.ended_at_wall.is_none())
+        {
+            running_ids(conn)?
+        } else {
+            HashSet::new()
+        };
+        let stored: Vec<&str> = sessions
+            .iter()
+            .filter(|session| !running.contains(&session.id) && sets_aside(session))
             .map(|session| session.id.as_str())
             .collect();
-        let counted: HashMap<String, [i64; 3]> = if closed.is_empty() {
+        let counted: HashMap<String, [i64; 3]> = if stored.is_empty() {
             HashMap::new()
         } else {
             let mut stmt = conn.prepare_cached(
@@ -647,7 +657,7 @@ fn fill_set_aside_in(
                      WHERE session_id IN (SELECT value FROM json_each(?1))
                      GROUP BY session_id",
             )?;
-            let ids = serde_json::to_string(&closed).unwrap_or_default();
+            let ids = serde_json::to_string(&stored).unwrap_or_default();
             let rows = stmt.query_map([ids], |row| {
                 Ok((row.get(0)?, [row.get(1)?, row.get(2)?, row.get(3)?]))
             })?;
@@ -657,14 +667,8 @@ fn fill_set_aside_in(
             // What a phone's read yields to a copy of its play is no time
             // set aside, see `fill_yielded`.
             let read = crate::db::repo::sessions::read_from_usage(conn, &session.id)?;
-            let kept = if session.ended_at_wall.is_none() {
-                sum_of(&slices_from(&open_spans_yielding(
-                    conn,
-                    live,
-                    session,
-                    now_ms,
-                    &[],
-                )?))
+            let kept = if running.contains(&session.id) {
+                sum_of(&slices_from(&running_spans(conn, live, session, now_ms)?))
             } else if read {
                 slices::kept_unyielded(conn, session, now_ms)?
             } else {
@@ -823,7 +827,7 @@ pub(crate) fn show_counted_in(
 ) -> Result<SharedAt> {
     fill_set_aside_in(conn, live, sessions, now_ms)?;
     let (mut holders, shared_at) = fill_copy_overlap_in(conn, live, sessions, now_ms)?;
-    for (id, devices) in fill_yielded_in(conn, live, sessions, now_ms)? {
+    for (id, devices) in fill_yielded_in(conn, sessions)? {
         holders.entry(id).or_default().extend(devices);
     }
     for session in sessions {
@@ -883,8 +887,8 @@ pub(crate) type SharedAt = HashMap<String, Vec<(i64, i64)>>;
 /// copy of its game, by session.
 type Holders = HashMap<String, BTreeSet<String>>;
 
-/// The devices that recorded those of the sessions `ids` that hold time,
-/// stored or, open, placed when asked for, by session.
+/// The devices that recorded those of the copies of phone play `ids` that
+/// hold time in their slices, by session. No tracker runs those.
 fn holding_devices<'a>(
     conn: &rusqlite::Connection,
     ids: impl IntoIterator<Item = &'a str>,
@@ -896,8 +900,8 @@ fn holding_devices<'a>(
     let mut stmt = conn.prepare_cached(
         "SELECT id, device_id FROM sessions
              WHERE id IN (SELECT value FROM json_each(?1))
-               AND (ended_at_wall IS NULL OR EXISTS (SELECT 1 FROM play_slices
-                   WHERE play_slices.session_id = sessions.id AND play_slices.runtime_ms > 0))",
+               AND EXISTS (SELECT 1 FROM play_slices
+                   WHERE play_slices.session_id = sessions.id AND play_slices.runtime_ms > 0)",
     )?;
     let rows = stmt.query_map([serde_json::to_string(&ids).unwrap_or_default()], |row| {
         Ok((row.get(0)?, row.get(1)?))
@@ -926,16 +930,12 @@ fn devices_of<'a>(
 /// Adds to the time each session a phone's usage read wrote shares with
 /// copies of its play what it yields to those ranked above it, see
 /// `usage::copies::cut`, which stays in its record but counts nowhere, as
-/// the copy above holds it. A closed one yields what its slices leave out
-/// but for the time set aside, so it agrees with the totals. Returns the
-/// devices of the copies of its play beside each one that yields and hold
-/// time, among which those above it are.
-fn fill_yielded_in(
-    conn: &rusqlite::Connection,
-    live: &LiveSessions,
-    sessions: &mut [Session],
-    now_ms: i64,
-) -> Result<Holders> {
+/// the copy above holds it: what its slices leave out but for the time
+/// set aside, so it agrees with the totals. No tracker runs such a session,
+/// so one held open keeps its slices too. Returns the devices of the copies
+/// of its play beside each one that yields and hold time, among which those
+/// above it are.
+fn fill_yielded_in(conn: &rusqlite::Connection, sessions: &mut [Session]) -> Result<Holders> {
     if sessions.is_empty() {
         return Ok(Holders::new());
     }
@@ -958,14 +958,12 @@ fn fill_yielded_in(
         if read.is_empty() {
             return Ok(Holders::new());
         }
-        let closed: Vec<&str> = sessions
+        let stored: Vec<&str> = sessions
             .iter()
-            .filter(|session| session.ended_at_wall.is_some() && read.contains(&session.id))
+            .filter(|session| read.contains(&session.id))
             .map(|session| session.id.as_str())
             .collect();
-        let kept: HashMap<String, [i64; 3]> = if closed.is_empty() {
-            HashMap::new()
-        } else {
+        let kept: HashMap<String, [i64; 3]> = {
             let mut stmt = conn.prepare_cached(
                 "SELECT session_id, SUM(runtime_ms), SUM(active_ms), SUM(idle_ms)
                      FROM play_slices
@@ -973,7 +971,7 @@ fn fill_yielded_in(
                      GROUP BY session_id",
             )?;
             let rows = stmt.query_map(
-                [serde_json::to_string(&closed).unwrap_or_default()],
+                [serde_json::to_string(&stored).unwrap_or_default()],
                 |row| Ok((row.get(0)?, [row.get(1)?, row.get(2)?, row.get(3)?])),
             )?;
             rows.collect::<rusqlite::Result<_>>()?
@@ -983,30 +981,12 @@ fn fill_yielded_in(
             .iter_mut()
             .filter(|session| read.contains(&session.id))
         {
-            let lost = if session.ended_at_wall.is_some() {
-                let kept = kept.get(&session.id).copied().unwrap_or_default();
-                [
-                    session.runtime_ms - session.set_aside_ms - kept[0],
-                    session.active_ms - session.set_aside_active_ms - kept[1],
-                    session.idle_ms - session.set_aside_idle_ms - kept[2],
-                ]
-            } else {
-                let yielded = copies::yielded(conn, &session.id)?;
-                if yielded.is_empty() {
-                    continue;
-                }
-                let whole = sum_of(&slices_from(&open_spans_yielding(
-                    conn,
-                    live,
-                    session,
-                    now_ms,
-                    &[],
-                )?));
-                let kept = sum_of(&slices_from(&open_spans_yielding(
-                    conn, live, session, now_ms, &yielded,
-                )?));
-                [whole[0] - kept[0], whole[1] - kept[1], whole[2] - kept[2]]
-            };
+            let kept = kept.get(&session.id).copied().unwrap_or_default();
+            let lost = [
+                session.runtime_ms - session.set_aside_ms - kept[0],
+                session.active_ms - session.set_aside_active_ms - kept[1],
+                session.idle_ms - session.set_aside_idle_ms - kept[2],
+            ];
             session.copy_overlap_ms += lost[0].max(0);
             session.copy_overlap_active_ms += lost[1].max(0);
             session.copy_overlap_idle_ms += lost[2].max(0);
@@ -1136,16 +1116,12 @@ fn stored_slices_since(
     rows.collect::<rusqlite::Result<_>>().map_err(map_db)
 }
 
-/// Running sessions that another session of the same shown game ran beside,
-/// each with the games that count as that game, the shown one first.
+/// Sessions the tracker here runs that another session of the same shown
+/// game ran beside, each with the games that count as that game, the shown
+/// one first.
 fn running_beside_copies(conn: &rusqlite::Connection) -> Result<Vec<(Session, Vec<String>)>> {
-    let open = {
-        let mut stmt = conn.prepare_cached("SELECT * FROM sessions WHERE ended_at_wall IS NULL")?;
-        stmt.query_map([], row_to_session)?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-    };
     let mut beside = Vec::new();
-    for session in open {
+    for session in running_sessions(conn, None)? {
         let set = games::linked_set(conn, &session.game_id)?;
         let ids = serde_json::to_string(&set).unwrap_or_default();
         let other: bool = conn
@@ -1279,9 +1255,10 @@ fn copy_slices(
     sessions: &[Session],
     now_ms: i64,
 ) -> Result<CopySlices> {
-    let any_closed = sessions
+    let unstored = running_ids(conn)?;
+    let any_stored = sessions
         .iter()
-        .any(|session| session.ended_at_wall.is_some());
+        .any(|session| !unstored.contains(&session.id));
     let beside = running_beside_copies(conn)?;
     // Only quarter hours with time of the given sessions matter, so
     // nothing before the first of them is read or placed.
@@ -1291,20 +1268,20 @@ fn copy_slices(
         if asked.contains(running.id.as_str()) {
             placed.insert(
                 running.id.clone(),
-                open_session_spans(conn, live, running, now_ms)?,
+                running_spans(conn, live, running, now_ms)?,
             );
         }
     }
-    let closed: Vec<&str> = sessions
+    let stored: Vec<&str> = sessions
         .iter()
-        .filter(|session| session.ended_at_wall.is_some())
+        .filter(|session| !unstored.contains(&session.id))
         .map(|session| session.id.as_str())
         .collect();
     let Some(from_ms) = placed
         .values()
         .flat_map(|spans| slices_from(spans))
         .map(|slice| slice.start_ms)
-        .chain(first_stored_slice(conn, &closed)?)
+        .chain(first_stored_slice(conn, &stored)?)
         .min()
     else {
         return Ok((Vec::new(), HashMap::new()));
@@ -1313,14 +1290,18 @@ fn copy_slices(
     let mut open = HashMap::new();
     {
         let mut seen: HashSet<(String, i64)> = HashSet::new();
+        // A running session counts as placed now, never by a stored row.
         let mut add = |session: String, game: String, recorded: String, slice: Slice| {
             if seen.insert((session.clone(), slice.start_ms)) {
                 slices.push((session, game, recorded, slice));
             }
         };
-        if any_closed {
+        let stored = |session: &String| !unstored.contains(session);
+        if any_stored {
             for (session, game, recorded, slice) in stored_shared_slices(conn, from_ms)? {
-                add(session, game, recorded, slice);
+                if stored(&session) {
+                    add(session, game, recorded, slice);
+                }
             }
         }
         for (running, set) in beside {
@@ -1329,14 +1310,16 @@ fn copy_slices(
             for (session, recorded, slice) in
                 stored_slices_since(conn, &set, start_ms.max(from_ms))?
             {
-                add(session, game.clone(), recorded, slice);
+                if stored(&session) {
+                    add(session, game.clone(), recorded, slice);
+                }
             }
             let own = match placed.remove(&running.id) {
                 Some(own) => own,
                 None if placed_until(conn, live, &running)?
                     .is_some_and(|until| until >= from_ms) =>
                 {
-                    open_session_spans(conn, live, &running, now_ms)?
+                    running_spans(conn, live, &running, now_ms)?
                 }
                 None => Vec::new(),
             };
@@ -1824,6 +1807,7 @@ mod tests {
     use crate::integrity;
     use crate::playtime::slices::rebuild_session_and_around;
     use crate::playtime::testing;
+    use crate::tracking::live::LiveCounters;
 
     use crate::test_support::MINUTE;
 
@@ -2082,9 +2066,11 @@ mod tests {
     fn a_running_session_counts_up_to_the_latest_tick() {
         let library = library();
         let start = "2026-10-02T20:00:00Z";
+        // The tracker here runs it.
+        let here = crate::integrity::ledger::this_device().unwrap();
+        crate::db::repo::devices::ensure_device(&library.db, &here, "test", "0.1.0").unwrap();
         let session =
-            sessions::create_session_at(&library.db, &library.game_id, "device", utc(start))
-                .unwrap();
+            sessions::create_session_at(&library.db, &library.game_id, &here, utc(start)).unwrap();
         let live = LiveSessions::default();
         live.update(
             &session.id,
@@ -2125,6 +2111,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(by_bucket(&hours), vec![("4-20".into(), 40)]);
+
+        // A rebuild stores nothing of it, and a row stored of it anyway,
+        // as by an older build, never counts beside its tick.
+        crate::playtime::slices::rebuild_all(&library.db).unwrap();
+        library
+            .db
+            .with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO play_slices (session_id, slice_start, runtime_ms, active_ms, idle_ms)
+                         VALUES (?1, ?2, ?3, ?3, 0)",
+                    params![session.id, utc(start).timestamp_millis(), 15 * MINUTE],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let days = play_totals(
+            &library.db,
+            &live,
+            &FixedOffset::east_opt(0).unwrap(),
+            date("2026-10-02"),
+            date("2026-10-03"),
+            Bucket::Day,
+            Some(&library.game_id),
+            now,
+        )
+        .unwrap();
+        assert_eq!(by_bucket(&days), vec![("2026-10-02".into(), 40)]);
     }
 
     fn game(db: &Database, title: &str) -> String {
@@ -2389,7 +2402,10 @@ mod tests {
         games::link_game(&db, &gog, Some(&steam)).unwrap();
         played_game(&db, &steam, "2026-10-02T18:00:00Z", 60);
         let start = "2026-10-02T18:30:00Z";
-        let running = sessions::create_session_at(&db, &gog, "device", utc(start)).unwrap();
+        // The tracker here runs it.
+        let here = crate::integrity::ledger::this_device().unwrap();
+        crate::db::repo::devices::ensure_device(&db, &here, "test", "0.1.0").unwrap();
+        let running = sessions::create_session_at(&db, &gog, &here, utc(start)).unwrap();
         let live = LiveSessions::default();
         live.update(
             &running.id,

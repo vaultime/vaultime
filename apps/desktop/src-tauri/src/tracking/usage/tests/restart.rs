@@ -584,8 +584,8 @@ fn skip_inside_play_splits() {
     let live = crate::tracking::live::LiveSessions::default();
     let monday = chrono::NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
     let now = at(45);
-    let week = crate::playtime::journal::journal_week(&db, &live, &chrono::Utc, monday, PHONE, now)
-        .unwrap();
+    let week =
+        crate::playtime::journal::journal_week(&db, &live, &chrono::Utc, monday, now).unwrap();
     let days: Vec<(String, i64, usize)> = week
         .days
         .iter()

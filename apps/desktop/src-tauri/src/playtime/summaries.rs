@@ -26,7 +26,8 @@ use crate::playtime::journal::{GameTime, TopGame, game_times, local_day, split_t
 use crate::playtime::slices::slices_from;
 use crate::playtime::totals::{
     Bucket, LauncherPlay, PeriodPlay, PlayTotal, StatsTotals, day_start_ms, day_totals,
-    launcher_play, open_session_spans, open_sessions, placed_until, show_counted, stats_totals,
+    launcher_play, placed_until, running_ids, running_sessions, running_spans, show_counted,
+    stats_totals,
 };
 use crate::tracking::live::LiveSessions;
 
@@ -134,8 +135,8 @@ fn longest_run(days: &BTreeSet<NaiveDate>) -> Option<Streak> {
     })
 }
 
-/// Days with play of the open sessions from the local day `from` up to but
-/// not including `to`. Running sessions keep no slices yet. A day has play
+/// Days with play of the sessions the tracker here runs from the local day
+/// `from` up to but not including `to`, which keep no slices. A day has play
 /// when a quarter hour of it does, also where copies of a game share one.
 fn open_days_with_play<Tz: TimeZone>(
     conn: &rusqlite::Connection,
@@ -147,11 +148,11 @@ fn open_days_with_play<Tz: TimeZone>(
 ) -> Result<BTreeSet<NaiveDate>> {
     let (from_ms, to_ms) = (day_start_ms(tz, from), day_start_ms(tz, to));
     let mut days = BTreeSet::new();
-    for session in open_sessions(conn, None)? {
+    for session in running_sessions(conn, None)? {
         if placed_until(conn, live, &session)?.is_none_or(|until| until < from_ms) {
             continue;
         }
-        let spans = open_session_spans(conn, live, &session, now_ms)?;
+        let spans = running_spans(conn, live, &session, now_ms)?;
         days.extend(
             slices_from(&spans)
                 .into_iter()
@@ -171,11 +172,15 @@ fn stored_days_with_play<Tz: TimeZone>(
     tz: &Tz,
     from_ms: i64,
 ) -> Result<BTreeSet<NaiveDate>> {
+    // A session the tracker here runs counts as placed now, never by a
+    // stored row.
+    let running = serde_json::to_string(&running_ids(conn)?).unwrap_or_default();
     let mut stmt = conn.prepare_cached(
         "SELECT DISTINCT slice_start FROM play_slices
-             WHERE slice_start >= ?1 AND runtime_ms > 0",
+             WHERE slice_start >= ?1 AND runtime_ms > 0
+               AND session_id NOT IN (SELECT value FROM json_each(?2))",
     )?;
-    let rows = stmt.query_map([from_ms], |row| row.get::<_, i64>(0))?;
+    let rows = stmt.query_map(params![from_ms, running], |row| row.get::<_, i64>(0))?;
     let mut days = BTreeSet::new();
     for row in rows {
         days.extend(local_day(tz, row?));
@@ -1054,9 +1059,37 @@ mod tests {
                  WHERE id = ?2",
                 params![runtime, session.id],
             )?;
+            // As the merge that brings it stores it.
+            crate::playtime::slices::rebuild_session_and_around(conn, &session.id)
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn start_rebuilds_slices_of_old_version() {
+        use crate::constants::PLAY_SLICES_VERSION_SETTING;
+        let db = database();
+        let one = game(&db, "One");
+        left_open_on_laptop(&db, &one, "2026-10-02T18:00:00Z", 35);
+        // As version 5 left it, which kept no slices of an open session.
+        db.with_conn(|conn| {
+            conn.execute_batch("DELETE FROM play_slices; DELETE FROM play_spans;")?;
+            conn.execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES (?1, '5', datetime('now'))
+                 ON CONFLICT(key) DO UPDATE SET value = '5'",
+                [PLAY_SLICES_VERSION_SETTING],
+            )?;
             Ok(())
         })
         .unwrap();
+        let now = utc("2026-10-03T10:00:00Z").timestamp_millis();
+        let day = date("2026-10-02");
+        let played = || played_on(&db, &LiveSessions::default(), &Berlin, day, now).unwrap();
+        assert_eq!(played(), 0);
+        // What a start runs before anything reads.
+        assert_eq!(crate::playtime::slices::ensure_version(&db).unwrap(), 1);
+        assert_eq!(played(), 35 * MINUTE);
+        assert_eq!(crate::playtime::slices::ensure_version(&db).unwrap(), 0);
     }
 
     #[test]

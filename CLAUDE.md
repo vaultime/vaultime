@@ -129,7 +129,12 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   play spans (each session's stretches between checkpoints, the source of the
   slices and of clock time counted once). Both are a cache: rebuild them when
   counting rules change, never edit history to match a rule, and keep enough
-  metadata to recalculate. Time counts on the day it happened. Time a
+  metadata to recalculate. A start rebuilds them where their version
+  differs before anything reads them (`slices::ensure_version`). Every
+  session keeps them, an open one up to its last event, but those the
+  tracker here runs (`sessions::running_here`), which a read places up to
+  the latest tick and whose stored rows no read takes
+  (`slices::place_session`). Time counts on the day it happened. Time a
   launcher set aside for another game stays in the record but counts nowhere.
   Time added by hand is set aside where another device recorded active
   play of the same shown game, or any device's read of a phone's usage
