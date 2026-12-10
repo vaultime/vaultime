@@ -879,6 +879,9 @@ one-line comment, never into the name.
   value shared by the pages and the core says so in both. Exempt are 0, 1,
   plain arithmetic, values fixed by an outside format or API, tests and
   sample data, and styling, which lives in Tailwind classes and `index.css`.
+  A limit that has to hold a maximum, as a body cap holds the largest
+  request, is worked out in code from the maxima it holds, and a test
+  builds that largest case, so the limit follows when one of them changes.
 - Pages take system calls from `lib/platform.ts` and core calls from
   `lib/tauri.ts`, never from `@tauri-apps` directly (ESLint checks it).
   jsx-a11y checks accessibility, and a deliberate exception gets an inline
