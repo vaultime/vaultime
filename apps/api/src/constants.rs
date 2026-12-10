@@ -366,7 +366,9 @@ pub const MAX_PENDING_TLS_HANDSHAKES_PER_ADDRESS: usize = 8;
 pub const MAX_OPEN_TLS_CONNECTIONS_PER_ADDRESS: usize = 32;
 /// Connections to a server with its own certificate open at once, of all
 /// addresses together, those in their handshake included. Past them a new
-/// one closes a connection without a request in flight, of the network that
+/// one closes a connection without a request in flight, which a request is
+/// only once its body arrived whole or an upload holds its account's lock
+/// (`requests::Work`), of the network that
 /// holds the most such connections, picked down the ladder of networks, and
 /// one that carried a signed-in request only once no other is left
 /// (`connections::PerAddress`). While every connection has a request in

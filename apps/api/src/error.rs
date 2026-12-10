@@ -102,6 +102,12 @@ impl AppError {
         Self::WrongPassword(message.into())
     }
 
+    /// The answer of a request whose connection the server asked to close
+    /// to make room for a new one, which never goes out.
+    pub fn closing() -> Self {
+        Self::TooManyRequests(crate::requests::CLOSING.into())
+    }
+
     pub fn too_many_requests() -> Self {
         Self::TooManyRequests("too many attempts. Try again in a few minutes.".into())
     }

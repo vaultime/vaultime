@@ -340,9 +340,10 @@ pub fn poll_until(
 
 /// What a connection and the requests on it are at, which its stream, its
 /// requests and the table of its listener share: whether the server asked
-/// it to close, how many requests are in flight, each from when hyper hands
-/// it over until its answer went out whole, and the deadlines of the answer
-/// the server writes, which the stream keeps.
+/// it to close, how many requests are in flight, each from when the server
+/// begins its work, once its body arrived whole (`requests::Work`), until
+/// its answer went out whole, and the deadlines of the answer the server
+/// writes, which the stream keeps.
 #[derive(Default)]
 pub struct Connection {
     /// `CLOSING` once the server asked the connection to close, `IN_FLIGHT`
@@ -540,8 +541,10 @@ impl Drop for InFlight {
 /// alone, as the server sees no device behind it, the same as in the limits
 /// on requests (`limits::client`). Once all of them together hold what the
 /// server takes, a new connection closes one without a request in flight,
-/// in its handshake, waiting for its next request or with the head of one
-/// still coming. It picks down the ladder of networks of the limits
+/// in its handshake, waiting for its next request or with the head or the
+/// body of one still coming, as a request is in flight only once the server
+/// begins its work (`requests::Work`). It picks down the ladder of networks
+/// of the limits
 /// (`limits::Ladder`): the top network that holds the most such
 /// connections, in it the next one that holds the most, down to the
 /// address, and there the oldest. Connections that carried a signed-in

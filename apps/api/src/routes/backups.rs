@@ -39,6 +39,7 @@ use crate::error::{AppError, AppResult};
 use crate::models::{
     BackupRecordResponse, CreateBackupRequest, CreateDeviceBackupRequest, CreatedBackupResponse,
 };
+use crate::requests::Work;
 
 /// The field of a backup's metadata that names the PC it is of.
 pub(super) const SOURCE_PC_FIELD: &str = "source_device_id";
@@ -241,9 +242,14 @@ pub async fn upload_backup_content(
     auth: DeviceSession,
     State(state): State<AppState>,
     AxumPath(backup_id): AxumPath<Uuid>,
+    work: Work,
     request: Request,
 ) -> AppResult<Json<BackupRecordResponse>> {
     let upload = state.limits.uploads.lock(auth.account_id()).await?;
+    // In flight from here on, so the cap of connections never closes it.
+    if !work.begin() {
+        return Err(AppError::closing());
+    }
     let backup = find_backup(&state, auth.account_id(), backup_id).await?;
     // A device fills only the backups it made, so no other session can drop
     // a PC's unfinished upload with a body that fails.

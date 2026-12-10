@@ -308,7 +308,9 @@ mod tests {
     use super::*;
     use crate::connections::tests::{capture_logs, text, until_logged};
     use crate::requests::tests::big_app;
-    use crate::requests::{self, Deadlines};
+    use axum::body::Body;
+
+    use crate::requests::{self, Deadlines, Work};
 
     /// Serves `app` over https with the certificate kept in `dir`, with
     /// `limits` for the handshake and the idle time.
@@ -515,6 +517,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn trickled_body_closable() {
+        let dir = data_dir("trickled-body");
+        let app = Router::new().route("/", post(|body: String| async move { body }));
+        let address = serve_one(&dir, app, Deadlines::direct()).await;
+        let mut trickling = client(&dir, address).await;
+        trickling
+            .write_all(b"POST / HTTP/1.1\r\nhost: vaultime\r\ncontent-length: 100\r\n\r\nhalf")
+            .await
+            .unwrap();
+        trickling.flush().await.unwrap();
+        tokio::time::timeout(CLOSE_WAIT, client(&dir, address))
+            .await
+            .unwrap();
+        assert!(closed(&mut trickling).await);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn begun_upload_kept() {
+        let dir = data_dir("begun");
+        // Begins its work at once, as an upload once it holds its lock.
+        let upload = |work: Work, body: Body| async move {
+            assert!(work.begin());
+            let body = axum::body::to_bytes(body, usize::MAX).await;
+            body.map(|_| "ok").unwrap_or("cut")
+        };
+        let app = Router::new().route("/", post(upload));
+        let address = serve_one(&dir, app, Deadlines::direct()).await;
+        let mut uploading = client(&dir, address).await;
+        uploading
+            .write_all(b"POST / HTTP/1.1\r\nhost: vaultime\r\ncontent-length: 100\r\n\r\nhalf")
+            .await
+            .unwrap();
+        uploading.flush().await.unwrap();
+        tokio::time::sleep(SHORT).await;
+        // A new connection is closed while the upload holds the one place.
+        let turned_away = TcpStream::connect(address).await.unwrap();
+        assert!(handshake(&dir, turned_away).await.is_err());
+        uploading.write_all(&[b'x'; 96]).await.unwrap();
+        uploading.flush().await.unwrap();
+        let mut answer = [0_u8; 12];
+        uploading.read_exact(&mut answer).await.unwrap();
+        assert_eq!(&answer, b"HTTP/1.1 200");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn stalled_download_kept() {
         let dir = data_dir("stalled");
         let pause = SHORT * 3;
@@ -581,16 +630,17 @@ mod tests {
             .is_err()
     }
 
-    /// An app whose `/upload` waits for `lock`, as an upload waits for its
-    /// account's, before it reads its body, and whose `/download` sends a
-    /// part, waits for `lock` and sends the rest.
+    /// An app whose `/upload` begins its work, as an upload does once it
+    /// holds its account's lock, says so through `began` and reads its body,
+    /// and whose `/download` sends a part, waits for `lock` and sends the
+    /// rest.
     #[cfg(not(target_os = "macos"))]
-    fn waiting_app(lock: Arc<tokio::sync::Mutex<()>>) -> Router {
-        use axum::body::{Body, Bytes};
+    fn waiting_app(lock: Arc<tokio::sync::Mutex<()>>, began: Arc<tokio::sync::Notify>) -> Router {
+        use axum::body::Bytes;
         use futures_util::StreamExt;
-        let upload_lock = Arc::clone(&lock);
-        let upload = move |body: Body| async move {
-            let _upload = upload_lock.lock().await;
+        let upload = move |work: Work, body: Body| async move {
+            assert!(work.begin());
+            began.notify_one();
             axum::body::to_bytes(body, usize::MAX)
                 .await
                 .unwrap()
@@ -621,9 +671,10 @@ mod tests {
         const LENGTH: usize = 16;
         let dir = data_dir("flood");
         let lock = Arc::new(tokio::sync::Mutex::new(()));
-        // Another upload of the account holds its lock.
         let held = Arc::clone(&lock).lock_owned().await;
-        let address = serve_capped(&dir, waiting_app(Arc::clone(&lock)), |listener| {
+        let began = Arc::new(tokio::sync::Notify::new());
+        let app = waiting_app(Arc::clone(&lock), Arc::clone(&began));
+        let address = serve_capped(&dir, app, |listener| {
             listener.caps = Caps {
                 connections: 2,
                 handshakes: 1,
@@ -634,13 +685,15 @@ mod tests {
             };
         })
         .await;
-        // An upload that waits for the lock, and a download under way.
+        // An upload that holds its lock and waits for its body, and a
+        // download under way.
         let stream = connect_from("127.0.0.2", address).await;
         let mut upload = handshake(&dir, stream).await.unwrap();
         let head = format!(
             "POST /upload HTTP/1.1\r\nhost: vaultime\r\nconnection: close\r\ncontent-length: {LENGTH}\r\n\r\n"
         );
         upload.write_all(head.as_bytes()).await.unwrap();
+        began.notified().await;
         let stream = connect_from("127.0.0.3", address).await;
         let mut download = handshake(&dir, stream).await.unwrap();
         download

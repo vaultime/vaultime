@@ -28,6 +28,7 @@ use crate::config::Config;
 use crate::constants::{BYTES_PER_GIB, BYTES_PER_MIB};
 use crate::error::{AppError, AppResult};
 use crate::models::StorageResponse;
+use crate::requests::Work;
 
 /// The folder in an account's folder that holds its artwork.
 pub(super) const BLOB_FOLDER: &str = "blobs";
@@ -42,11 +43,16 @@ pub async fn upload_blob(
     session: DeviceSession,
     State(state): State<AppState>,
     AxumPath(blob_id): AxumPath<String>,
+    work: Work,
     request: Request,
 ) -> AppResult<StatusCode> {
     let blob_id = validate_blob_id(&blob_id)?;
     let account_id = session.account_id;
     let upload = state.limits.uploads.lock(account_id).await?;
+    // In flight from here on, so the cap of connections never closes it.
+    if !work.begin() {
+        return Err(AppError::closing());
+    }
     let present = blob_exists(&state, account_id, &blob_id).await?;
     let Some(backup_id) = wanting_backup(&state, &session, &blob_id).await? else {
         if present {

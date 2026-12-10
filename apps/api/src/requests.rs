@@ -6,24 +6,26 @@
 //! by byte. hyper waits for a request's head only so long from when the
 //! connection is ready for one, and a body or an answer may pause only so
 //! long and has to keep up with a least rate all along once its grace
-//! passed (`Pace`), and an upload paces its body itself
-//! (`routes::backups::receive_body`). Each request carries the peer's
-//! address for the limits and counts as in flight from when hyper hands it
-//! over until its answer went out whole.
+//! passed (`Pace`). Each request carries the peer's address for the limits.
+//! It counts as in flight, so the cap of connections never closes its
+//! connection for a new one, only from when the server begins its work, once
+//! its body arrived whole or an upload holds its account's lock (`Work`),
+//! until its answer went out whole.
 
 use std::convert::Infallible;
 use std::future::Future;
 use std::io::{self, ErrorKind};
 use std::net::SocketAddr;
 use std::pin::{Pin, pin};
-use std::sync::Arc;
-use std::task::{Context, Poll};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Request};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Request};
 use axum::http::header::CONTENT_LENGTH;
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::serve::Listener;
@@ -143,14 +145,16 @@ impl Connected {
     }
 
     /// `response` under the deadlines of its answer, holding its request
-    /// in flight with `held` until it went out.
-    fn answer(&self, response: Response, held: InFlight) -> Response {
+    /// in flight with what `begun` holds until it went out.
+    fn answer(&self, response: Response, begun: Begun) -> Response {
         let pace = self.deadlines.pace();
-        self.connection.answering(&held, pace);
+        if let Some(in_flight) = &begun.in_flight {
+            self.connection.answering(in_flight, pace);
+        }
         response.map(|body| {
             Body::new(Answer {
                 body,
-                held: Some(held),
+                held: Some(begun),
                 pace,
                 since: Instant::now(),
                 moved: 0,
@@ -161,14 +165,82 @@ impl Connected {
     }
 }
 
+/// What a request began of the work it asks for, which its body, its
+/// handler and `Track` share. The request counts as in flight from `begin`
+/// on, which its body calls once it arrived whole and an upload once it
+/// holds its account's lock, so a request whose body still comes holds
+/// nothing the cap of connections may not take back, as one whose head
+/// still comes. A request that `Track` did not see, as in a test that
+/// calls the routes alone, has nothing to begin.
+#[derive(Clone, Default)]
+pub struct Work(Option<Arc<Mutex<Begun>>>);
+
+/// What a request holds until its answer went out.
+#[derive(Default)]
+struct Begun {
+    connection: Option<Arc<Connection>>,
+    in_flight: Option<InFlight>,
+}
+
+impl Work {
+    fn of(connection: &Arc<Connection>) -> Self {
+        Self(Some(Arc::new(Mutex::new(Begun {
+            connection: Some(Arc::clone(connection)),
+            ..Begun::default()
+        }))))
+    }
+
+    /// Counts the request as in flight from now on, and says whether it is,
+    /// as it is not once the server asked its connection to close.
+    pub fn begin(&self) -> bool {
+        let Some(mut begun) = self.begun() else {
+            return true;
+        };
+        if begun.in_flight.is_none() {
+            begun.in_flight = begun.connection.as_ref().and_then(Connection::hand_over);
+        }
+        begun.in_flight.is_some()
+    }
+
+    /// `begin`, as the error of a request whose connection closes.
+    fn begin_or_end(&self) -> io::Result<()> {
+        if self.begin() {
+            Ok(())
+        } else {
+            Err(io::Error::new(ErrorKind::ConnectionAborted, CLOSING))
+        }
+    }
+
+    /// What the request holds, for its answer to hold on.
+    fn finish(&self) -> Begun {
+        self.begun()
+            .map(|mut begun| std::mem::take(&mut *begun))
+            .unwrap_or_default()
+    }
+
+    fn begun(&self) -> Option<MutexGuard<'_, Begun>> {
+        let begun = self.0.as_ref()?;
+        Some(begun.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+impl<S: Sync> FromRequestParts<S> for Work {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
+        Ok(parts.extensions.get::<Self>().cloned().unwrap_or_default())
+    }
+}
+
 /// The length a `Content-Length` header names, as the stream of a download
 /// does not know its own.
 fn declared_length(headers: &HeaderMap) -> Option<u64> {
     headers.get(CONTENT_LENGTH)?.to_str().ok()?.parse().ok()
 }
 
-/// Holds each request in flight from when hyper hands it over until its
-/// answer went out whole, and puts the answer under its deadlines.
+/// Gives each request its `Work`, begins it at once when it has no body
+/// and otherwise once its body arrived whole, and holds it in flight until
+/// its answer, which it puts under its deadlines, went out whole.
 #[derive(Clone, Copy)]
 struct TrackLayer;
 
@@ -196,21 +268,80 @@ where
         self.0.poll_ready(cx)
     }
 
-    fn call(&mut self, request: Request) -> Self::Future {
+    fn call(&mut self, mut request: Request) -> Self::Future {
         let Some(connected) = request.extensions().get::<Connected>().cloned() else {
             return Box::pin(self.0.call(request));
         };
-        let Some(held) = connected.connection.hand_over() else {
-            // Its table asked the connection to close, which ends it before
-            // this answer goes out.
-            let closing = StatusCode::SERVICE_UNAVAILABLE.into_response();
-            return Box::pin(std::future::ready(Ok(closing)));
+        let work = Work::of(&connected.connection);
+        request.extensions_mut().insert(work.clone());
+        let request = if request.body().is_end_stream() {
+            if !work.begin() {
+                return Box::pin(std::future::ready(Ok(closing())));
+            }
+            request
+        } else {
+            let arriving = work.clone();
+            request.map(|body| {
+                Body::new(Arriving {
+                    body,
+                    work: arriving,
+                })
+            })
         };
         let answering = self.0.call(request);
         Box::pin(async move {
             let response = answering.await?;
-            Ok(connected.answer(response, held))
+            // An answer before its body, as a refusal, goes out in flight too.
+            if !work.begin() {
+                return Ok(closing());
+            }
+            Ok(connected.answer(response, work.finish()))
         })
+    }
+}
+
+/// Why a request ends whose connection the server asked to close.
+pub const CLOSING: &str = "the server closed the connection to make room for a new one";
+
+/// The answer of a request whose connection the server asked to close,
+/// which ends it before this answer goes out.
+fn closing() -> Response {
+    StatusCode::SERVICE_UNAVAILABLE.into_response()
+}
+
+/// A request's body that begins its request's work once it arrived whole.
+struct Arriving {
+    body: Body,
+    work: Work,
+}
+
+impl HttpBody for Arriving {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        let this = &mut *self;
+        let polled = ready!(Pin::new(&mut this.body).poll_frame(cx));
+        let whole = match &polled {
+            None => true,
+            Some(Ok(_)) => this.body.is_end_stream(),
+            Some(Err(_)) => false,
+        };
+        if whole && let Err(error) = this.work.begin_or_end() {
+            return Poll::Ready(Some(Err(axum::Error::new(error))));
+        }
+        Poll::Ready(polled)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
     }
 }
 
@@ -219,7 +350,7 @@ where
 /// waits for it and sees no deadline (`Watched`).
 struct Answer {
     body: Body,
-    held: Option<InFlight>,
+    held: Option<Begun>,
     pace: Pace,
     since: Instant,
     /// The bytes it gave so far.
