@@ -93,7 +93,7 @@ beforeEach(() => {
   vi.mocked(cloudMergeDue).mockReset().mockResolvedValue([]);
 });
 
-describe("the daily cloud backup", () => {
+describe("the automatic cloud backup", () => {
   it("asks the core once signed in and merges what is due", async () => {
     start({ cloud_backup: "true" });
     await waitUntil(() => expect(cloudMergeDue).toHaveBeenCalled());
@@ -114,13 +114,13 @@ describe("the daily cloud backup", () => {
     expect(cloudMergeDue).not.toHaveBeenCalled();
   });
 
-  it("forgets that another install backed up as this PC once the daily backup goes through", async () => {
+  it("forgets the other install after an upload", async () => {
     vi.mocked(cloudBackUpIfDue).mockRejectedValueOnce(MOVED);
     const { seen, element } = watch();
     start({ cloud_backup: "true" }, true, element);
     await waitUntil(() => expect(seen.current?.writerMoved).not.toBeNull());
     vi.mocked(cloudBackUpIfDue).mockResolvedValueOnce({} as never);
-    // Turning the daily backup on checks at once.
+    // Turning the automatic backup on checks at once.
     await act(async () => {
       await seen.current!.setAutoBackup(false);
       await seen.current!.setAutoBackup(true);

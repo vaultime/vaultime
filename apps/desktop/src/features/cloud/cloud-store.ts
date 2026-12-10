@@ -90,7 +90,7 @@ export interface CloudState {
   server: CloudServerInfo | null;
   /** Why the server refused this PC's backup as another install backs up as it, until one works. */
   writerMoved: string | null;
-  /** Whether a signed in PC uploads a backup once a day, as the switch shows it. */
+  /** Whether a signed in device uploads its backups by itself, as the switch shows it. */
   autoBackup: boolean;
   /** Why the last automatic backup failed, until one succeeds. */
   autoBackupError: string | null;

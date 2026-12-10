@@ -14,7 +14,13 @@ import { ServerForm } from "@/features/cloud/ServerForm";
 import { useCloudSession } from "@/features/cloud/cloud-context";
 import { useLibrary } from "@/features/library/library-context";
 import { useFinishRestore } from "@/features/settings/use-finish-restore";
-import { MINUTE_MS, PHONE_CLOUD_BACKUP_INTERVAL_MS, SECOND_MS } from "@/lib/constants";
+import {
+  CLOUD_AFTER_PLAY_INTERVAL_MS,
+  HOUR_MS,
+  MINUTE_MS,
+  PHONE_CLOUD_BACKUP_INTERVAL_MS,
+  SECOND_MS,
+} from "@/lib/constants";
 import { ANY_DEVICE, DEVICE, PHONE } from "@/lib/platform";
 import type { CloudBackupRecord, CloudStorage } from "@/lib/types";
 import { getThisPc } from "@/lib/tauri";
@@ -31,6 +37,10 @@ import {
   persistCachedBackups,
 } from "./backups";
 import { RegisteredPcsSection } from "./RegisteredPcsSection";
+
+/** How often a PC uploads at most after play, "hour" or "2 hours". */
+const AFTER_PLAY_EVERY =
+  CLOUD_AFTER_PLAY_INTERVAL_MS === HOUR_MS ? "hour" : `${CLOUD_AFTER_PLAY_INTERVAL_MS / HOUR_MS} hours`;
 
 export function CloudPage() {
   const {
@@ -419,12 +429,12 @@ export function CloudPage() {
               description="Kept on the server for this account. Past the backup limit, or when the space is full, a new backup replaces the oldest ones."
             >
               <PageRow
-                label={PHONE ? "Back up automatically" : "Back up every day"}
+                label="Back up automatically"
                 htmlFor="cloud-auto-backup"
                 hint={
                   PHONE
                     ? `When Vaultime opens and while it stays open, at most every ${PHONE_CLOUD_BACKUP_INTERVAL_MS / MINUTE_MS} minutes, once something changed.`
-                    : `While this ${DEVICE} is signed in, once something changed.`
+                    : `After you play, at most every ${AFTER_PLAY_EVERY}, and once a day.`
                 }
               >
                 <Switch

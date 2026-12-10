@@ -696,7 +696,8 @@ pub const CLOUD_AUTO_BACKUP_SETTING: &str = "cloud_auto_backup_enabled";
 pub const CLOUD_AUTO_BACKUP_INTERVAL_SECS: i64 = 24 * 60 * 60;
 /// The same once play ended on a PC, see `backup::after_play`, so play
 /// reaches the other devices soon while the 30 backups a server keeps of an
-/// account still reach back a few days.
+/// account still reach back a few days. Same as
+/// `CLOUD_AFTER_PLAY_INTERVAL_MS` in `lib/constants.ts`.
 pub const CLOUD_AFTER_PLAY_INTERVAL_SECS: i64 = 60 * 60;
 /// The same on a phone, which syncs through its backups: past the server's
 /// 15 minute floor between two backups of a device, with room for a clock

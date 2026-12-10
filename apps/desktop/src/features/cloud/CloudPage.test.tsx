@@ -368,6 +368,12 @@ describe("the list of cloud backups", () => {
     expect(await screen.findByText(/hourly cleanup of this account has failed for 3h/)).toBeTruthy();
   });
 
+  it("says when a PC backs up by itself", () => {
+    renderPage(cloudBackup("this-pc"), restored(null));
+    expect(screen.getByText("Back up automatically")).toBeTruthy();
+    expect(screen.getByText("After you play, at most every hour, and once a day.")).toBeTruthy();
+  });
+
   it("shows why the merge failed", () => {
     renderPage(cloudBackup("this-pc"), restored(null), { autoMergeError: "Could not reach the cloud server." });
     expect(screen.getByText(/backups of your other PCs failed: Could not reach the cloud server/)).toBeTruthy();
