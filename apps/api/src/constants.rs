@@ -173,8 +173,7 @@ pub const UPLOAD_IDLE_SECS: u64 = 120;
 /// image, may take, in seconds, so a client that sends a little before each
 /// pause runs out holds the account's upload lock no longer. As long as the
 /// app waits for one transfer, `CLOUD_TRANSFER_TIMEOUT` in the desktop
-/// core's `constants.rs`, so it is also the longest any other body or
-/// answer may take, however large.
+/// core's `constants.rs`.
 pub const UPLOAD_DEADLINE_SECS: u64 = 30 * 60;
 /// How long an unfinished backup may make no progress, no artwork and no
 /// content coming in, before the next upload of the account drops it, in
@@ -315,11 +314,13 @@ pub const HEAD_TIMEOUT_SECS: u64 = 30;
 /// on only once it came whole.
 pub const PROXIED_HEAD_TIMEOUT_SECS: u64 = 5 * 60;
 /// The slowest a request's body or an answer may come or go, in bytes per
-/// second, below what a phone on a weak mobile network manages. Each may
-/// take what its size takes at this rate and `TRANSFER_GRACE_SECS`, so one
-/// that trickles ends while a slow phone still finishes.
+/// second, below what a phone on a weak mobile network manages. Once its
+/// `TRANSFER_GRACE_SECS` passed, each has to have moved at every moment at
+/// least what the time since its grace takes at this rate, so one that
+/// trickles ends right after its grace while a slow phone still finishes,
+/// whatever the size.
 pub const LEAST_TRANSFER_BYTES_PER_SEC: u64 = 8 * 1024;
-/// Time a request's body or an answer gets beyond what its size takes at
+/// Time a request's body or an answer gets before it has to keep up with
 /// `LEAST_TRANSFER_BYTES_PER_SEC`, in seconds, twice the 30 s the app waits
 /// for a request that moves no backup or image.
 pub const TRANSFER_GRACE_SECS: u64 = 60;
@@ -327,8 +328,7 @@ pub const TRANSFER_GRACE_SECS: u64 = 60;
 /// bytes, axum's default.
 pub const MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 /// Largest body of a request to a route that takes no session, which
-/// anyone may call, in bytes, so a client that trickles one holds its
-/// connection for 64 s at most, not the 316 s of `MAX_REQUEST_BYTES`. The
+/// anyone may call, in bytes, so the server buffers little for anyone. The
 /// largest the app sends, a phone's join with its sealed request, stays
 /// under 9 KiB, and a sign-up with every field at its longest under 6 KiB.
 pub const MAX_PUBLIC_REQUEST_BYTES: usize = 32 * 1024;

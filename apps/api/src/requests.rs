@@ -4,11 +4,12 @@
 //! How the server serves the requests of a connection, with a deadline for
 //! every phase, so no client holds a connection by sending or reading byte
 //! by byte. hyper waits for a request's head only so long from when the
-//! connection is ready for one, a body and an answer may pause only so long
-//! and take only what their size takes at a least rate, and an upload paces
-//! its body itself (`routes::backups::receive_body`). Each request carries
-//! the peer's address for the limits and counts as in flight from when
-//! hyper hands it over until its answer went out whole.
+//! connection is ready for one, and a body or an answer may pause only so
+//! long and has to keep up with a least rate all along once its grace
+//! passed (`Pace`), and an upload paces its body itself
+//! (`routes::backups::receive_body`). Each request carries the peer's
+//! address for the limits and counts as in flight from when hyper hands it
+//! over until its answer went out whole.
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -36,10 +37,10 @@ use tokio::time::{Instant, Sleep};
 use tower::layer::util::Stack;
 use tower::{Layer, Service, ServiceExt};
 
-use crate::connections::{Answering, Connection, InFlight, Watched, poll_until};
+use crate::connections::{Connection, InFlight, Pace, Watched, poll_until};
 use crate::constants::{
     HEAD_TIMEOUT_SECS, LEAST_TRANSFER_BYTES_PER_SEC, PROXIED_HEAD_TIMEOUT_SECS,
-    TRANSFER_GRACE_SECS, UPLOAD_DEADLINE_SECS, UPLOAD_IDLE_SECS,
+    TRANSFER_GRACE_SECS, UPLOAD_IDLE_SECS,
 };
 
 /// How long each phase of a request may take.
@@ -51,12 +52,11 @@ pub struct Deadlines {
     pub head: Duration,
     /// For a pause of a request's body or of its answer.
     pub pause: Duration,
-    /// For a body or an answer beyond what its size takes at `least_rate`.
+    /// For a body or an answer before it has to keep up with `least_rate`.
     pub grace: Duration,
-    /// The slowest a body or an answer may come or go, in bytes per second.
+    /// The slowest a body or an answer may come or go once its grace
+    /// passed, in bytes per second, counted from its start.
     pub least_rate: u64,
-    /// For a body or an answer, however large.
-    pub longest: Duration,
 }
 
 impl Deadlines {
@@ -67,7 +67,6 @@ impl Deadlines {
             pause: Duration::from_secs(UPLOAD_IDLE_SECS),
             grace: Duration::from_secs(TRANSFER_GRACE_SECS),
             least_rate: LEAST_TRANSFER_BYTES_PER_SEC,
-            longest: Duration::from_secs(UPLOAD_DEADLINE_SECS),
         }
     }
 
@@ -79,10 +78,13 @@ impl Deadlines {
         }
     }
 
-    /// How long a body or an answer of `bytes` may take.
-    fn transfer(&self, bytes: u64) -> Duration {
-        let paced = Duration::from_secs(bytes.div_ceil(self.least_rate));
-        (self.grace + paced).min(self.longest)
+    /// How a body or an answer has to move.
+    pub fn pace(&self) -> Pace {
+        Pace {
+            pause: self.pause,
+            grace: self.grace,
+            least_rate: self.least_rate,
+        }
     }
 }
 
@@ -143,24 +145,17 @@ impl Connected {
     /// `response` under the deadlines of its answer, holding its request
     /// in flight with `held` until it went out.
     fn answer(&self, response: Response, held: InFlight) -> Response {
-        let since = Instant::now();
-        let size = response
-            .body()
-            .size_hint()
-            .exact()
-            .or_else(|| declared_length(response.headers()));
-        let takes = size.map_or(self.deadlines.longest, |bytes| {
-            self.deadlines.transfer(bytes)
-        });
-        self.connection.answering(Answering {
-            since,
-            due: since + takes,
-            pause: self.deadlines.pause,
-        });
+        let pace = self.deadlines.pace();
+        self.connection.answering(&held, pace);
         response.map(|body| {
             Body::new(Answer {
                 body,
                 held: Some(held),
+                pace,
+                since: Instant::now(),
+                moved: 0,
+                last: Instant::now(),
+                timer: None,
             })
         })
     }
@@ -219,10 +214,19 @@ where
     }
 }
 
-/// An answer's body, which holds its request in flight until it ends.
+/// An answer's body, which holds its request in flight until it ends and
+/// ends in an error once it falls behind its pace, also while the stream
+/// waits for it and sees no deadline (`Watched`).
 struct Answer {
     body: Body,
     held: Option<InFlight>,
+    pace: Pace,
+    since: Instant,
+    /// The bytes it gave so far.
+    moved: u64,
+    /// When it last gave a part, or else when it began.
+    last: Instant,
+    timer: Option<Pin<Box<Sleep>>>,
 }
 
 impl HttpBody for Answer {
@@ -233,11 +237,33 @@ impl HttpBody for Answer {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
-        let polled = Pin::new(&mut self.body).poll_frame(cx);
-        if matches!(polled, Poll::Ready(None | Some(Err(_)))) {
-            self.held = None;
+        let this = &mut *self;
+        let polled = Pin::new(&mut this.body).poll_frame(cx);
+        match &polled {
+            Poll::Ready(Some(Ok(frame))) => {
+                this.moved = this.moved.saturating_add(data_bytes(frame));
+                this.last = Instant::now();
+                return polled;
+            }
+            Poll::Ready(_) => {
+                this.held = None;
+                return polled;
+            }
+            Poll::Pending => {}
         }
-        polled
+        match paced(
+            this.pace,
+            (this.since, this.moved, this.last),
+            &mut this.timer,
+            cx,
+        ) {
+            Poll::Ready(why) => {
+                this.held = None;
+                let error = io::Error::new(ErrorKind::TimedOut, format!("the answer {why}"));
+                Poll::Ready(Some(Err(axum::Error::new(error))))
+            }
+            Poll::Pending => Poll::Pending,
+        }
     }
 
     fn is_end_stream(&self) -> bool {
@@ -249,12 +275,46 @@ impl HttpBody for Answer {
     }
 }
 
+/// The bytes of data `frame` carries.
+fn data_bytes(frame: &Frame<Bytes>) -> u64 {
+    frame
+        .data_ref()
+        .map_or(0, |data| u64::try_from(data.len()).unwrap_or(u64::MAX))
+}
+
+/// Waits with `timer` until what began at `since`, moved `moved` bytes and
+/// last moved at `last` falls behind `pace` or pauses too long, and then
+/// says which.
+fn paced(
+    pace: Pace,
+    (since, moved, last): (Instant, u64, Instant),
+    timer: &mut Option<Pin<Box<Sleep>>>,
+    cx: &mut Context<'_>,
+) -> Poll<&'static str> {
+    loop {
+        let behind = pace.due(since, moved);
+        let stalled = last + pace.pause;
+        let deadline = behind.min(stalled);
+        if deadline <= Instant::now() {
+            return Poll::Ready(if behind <= stalled {
+                "fell behind the least rate"
+            } else {
+                "paused too long"
+            });
+        }
+        let timer = timer.get_or_insert_with(|| Box::pin(tokio::time::sleep_until(deadline)));
+        if poll_until(timer, deadline, cx).is_pending() {
+            return Poll::Pending;
+        }
+    }
+}
+
 /// Layers that hold the body of each request to `max_bytes`, the most its
 /// route takes. A body whose length says it is larger is refused at once,
 /// unread, and one that names no length fails once it brought more
-/// (`DefaultBodyLimit`). A body may pause for `Deadlines::pause` and take
-/// what `max_bytes` takes at `Deadlines::least_rate`. Past either it ends in
-/// an error, which the route answers.
+/// (`DefaultBodyLimit`). A body may pause for `Deadlines::pause` and has to
+/// keep up with its `Pace` all along. Past either it ends in an error, which
+/// the route answers.
 pub fn body_limit(max_bytes: usize) -> Stack<BodyDeadline, DefaultBodyLimit> {
     let deadline = BodyDeadline {
         max_bytes: u64::try_from(max_bytes).unwrap_or(u64::MAX),
@@ -307,37 +367,44 @@ where
             );
             return Box::pin(std::future::ready(Ok(refused.into_response())));
         }
-        let deadlines = request
-            .extensions()
-            .get::<Connected>()
-            .map_or_else(Deadlines::direct, |connected| connected.deadlines);
-        let takes = deadlines.transfer(self.max_bytes);
-        let request = request.map(|body| Body::new(Timed::new(body, takes, deadlines.pause)));
+        let request = paced_body(request);
         Box::pin(self.inner.call(request))
     }
 }
 
-/// A request's body that ends in an error once it passed its deadlines.
+/// `request` with a body that ends in an error once it falls behind the
+/// pace of its connection's deadlines, as an upload's does, which paces
+/// its own body.
+pub fn paced_body(request: Request) -> Request {
+    let deadlines = request
+        .extensions()
+        .get::<Connected>()
+        .map_or_else(Deadlines::direct, |connected| connected.deadlines);
+    request.map(|body| Body::new(Timed::new(body, deadlines.pace())))
+}
+
+/// A request's body that ends in an error once it falls behind its pace.
 struct Timed {
     body: Body,
-    /// When all of it has to be in.
-    due: Instant,
-    /// How long it may go without a part coming.
-    pause: Duration,
+    pace: Pace,
+    since: Instant,
+    /// The bytes that came so far.
+    moved: u64,
     /// When a part last came, or else when the body began.
     last: Instant,
-    timer: Pin<Box<Sleep>>,
+    timer: Option<Pin<Box<Sleep>>>,
 }
 
 impl Timed {
-    fn new(body: Body, takes: Duration, pause: Duration) -> Self {
+    fn new(body: Body, pace: Pace) -> Self {
         let now = Instant::now();
         Self {
             body,
-            due: now + takes,
-            pause,
+            pace,
+            since: now,
+            moved: 0,
             last: now,
-            timer: Box::pin(tokio::time::sleep_until(now + takes.min(pause))),
+            timer: None,
         }
     }
 }
@@ -352,27 +419,25 @@ impl HttpBody for Timed {
     ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
         let this = &mut *self;
         let polled = Pin::new(&mut this.body).poll_frame(cx);
-        if let Poll::Ready(Some(Ok(_))) = polled {
+        if let Poll::Ready(Some(Ok(frame))) = &polled {
+            this.moved = this.moved.saturating_add(data_bytes(frame));
             this.last = Instant::now();
         }
         if polled.is_ready() {
             return polled;
         }
-        loop {
-            let stalled = this.last + this.pause;
-            let deadline = this.due.min(stalled);
-            if deadline <= Instant::now() {
-                let why = if this.due <= stalled {
-                    "the request's body took too long"
-                } else {
-                    "the request's body paused too long"
-                };
-                let error = io::Error::new(ErrorKind::TimedOut, why);
-                return Poll::Ready(Some(Err(axum::Error::new(error))));
+        match paced(
+            this.pace,
+            (this.since, this.moved, this.last),
+            &mut this.timer,
+            cx,
+        ) {
+            Poll::Ready(why) => {
+                let error =
+                    io::Error::new(ErrorKind::TimedOut, format!("the request's body {why}"));
+                Poll::Ready(Some(Err(axum::Error::new(error))))
             }
-            if poll_until(&mut this.timer, deadline, cx).is_pending() {
-                return Poll::Pending;
-            }
+            Poll::Pending => Poll::Pending,
         }
     }
 
@@ -411,7 +476,6 @@ pub(crate) mod tests {
             pause: LONG,
             grace: LONG,
             least_rate: 1,
-            longest: LONG,
         }
     }
 
@@ -469,21 +533,83 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn transfer_takes_size_at_least_rate() {
-        let deadlines = Deadlines {
+    fn pace_keeps_up_from_start() {
+        let pace = Deadlines {
             grace: Duration::from_secs(60),
             least_rate: 8 * 1024,
-            longest: Duration::from_secs(1800),
+            ..roomy()
+        }
+        .pace();
+        let since = Instant::now();
+        let at = |secs| since + Duration::from_secs(secs);
+        assert_eq!(pace.due(since, 0), at(60));
+        assert_eq!(pace.due(since, 2 * 1024 * 1024), at(316));
+        assert_eq!(pace.due(since, 1), at(60) + Duration::from_nanos(122_070));
+        // No size runs out of time: 512 MiB take 18 h 12 min.
+        assert_eq!(pace.due(since, 512 * 1024 * 1024), at(60 + 65_536));
+        assert!(pace.due(since, u64::MAX) > at(u64::from(u32::MAX)));
+    }
+
+    #[tokio::test]
+    async fn body_at_least_rate_finishes() {
+        let deadlines = Deadlines {
+            grace: SHORT,
+            least_rate: 100,
             ..roomy()
         };
-        assert_eq!(deadlines.transfer(0), Duration::from_secs(60));
-        assert_eq!(
-            deadlines.transfer(2 * 1024 * 1024),
-            Duration::from_secs(316)
-        );
-        // A part of a second counts as a whole one.
-        assert_eq!(deadlines.transfer(1), Duration::from_secs(61));
-        assert_eq!(deadlines.transfer(u64::MAX), Duration::from_secs(1800));
+        let address = plain(app(), deadlines).await;
+        // 100 bytes a second, and 40.
+        for (part, wanted) in [(10, "HTTP/1.1 200"), (4, "HTTP/1.1 4")] {
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            stream
+                .write_all(b"POST /echo HTTP/1.1\r\nhost: vaultime\r\ncontent-length: 80\r\n\r\n")
+                .await
+                .unwrap();
+            let (mut reading, mut writing) = stream.split();
+            let sending = async {
+                for _ in 0..80 / part {
+                    if writing.write_all(&vec![b'x'; part]).await.is_err() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                pending::<()>().await;
+            };
+            let mut answer = [0_u8; 12];
+            tokio::select! {
+                read = tokio::time::timeout(CLOSE_WAIT, reading.read_exact(&mut answer)) => {
+                    read.unwrap().unwrap();
+                }
+                () = sending => unreachable!(),
+            }
+            let answer = String::from_utf8_lossy(&answer);
+            assert!(answer.starts_with(wanted), "{part}: {answer}");
+        }
+    }
+
+    #[tokio::test]
+    async fn stuck_answer_ends_itself() {
+        let stuck = futures_util::stream::pending::<Result<Bytes, Infallible>>();
+        let mut answer = Answer {
+            body: Body::from_stream(stuck),
+            held: None,
+            pace: Deadlines {
+                pause: SHORT,
+                ..roomy()
+            }
+            .pace(),
+            since: Instant::now(),
+            moved: 0,
+            last: Instant::now(),
+            timer: None,
+        };
+        let ended = tokio::time::timeout(
+            CLOSE_WAIT,
+            std::future::poll_fn(|cx| Pin::new(&mut answer).poll_frame(cx)),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(ended, Some(Err(_))));
     }
 
     #[tokio::test]

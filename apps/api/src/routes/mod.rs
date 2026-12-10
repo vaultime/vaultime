@@ -254,9 +254,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn public_body_deadline_short() {
-        // The most a public route takes then needs a second, the most of
-        // the others 64.
+    async fn public_body_paced() {
+        // A body that falls behind the least rate ends right after its
+        // grace, however much its route takes.
         let deadlines = Deadlines {
             grace: Duration::ZERO,
             least_rate: u64::try_from(MAX_PUBLIC_REQUEST_BYTES).unwrap(),

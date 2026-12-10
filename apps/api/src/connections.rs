@@ -22,7 +22,7 @@ use std::future::Future;
 use std::io::{self, ErrorKind, IoSlice};
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -72,8 +72,8 @@ pub struct Watched<S> {
 enum Cut {
     /// No byte came or went for this long.
     Idle(Duration),
-    /// Its answer took longer than this.
-    Late(Duration),
+    /// Its answer fell behind this least rate, in bytes per second.
+    Slow(u64),
     /// Its answer sent no byte for this long.
     Stalled(Duration),
 }
@@ -82,7 +82,7 @@ impl Cut {
     fn error(self) -> io::Error {
         let why = match self {
             Self::Idle(limit) => format!("no byte came or went for {} s", limit.as_secs()),
-            Self::Late(limit) => format!("its answer took over {} s", limit.as_secs()),
+            Self::Slow(rate) => format!("its answer fell behind {rate} bytes a second"),
             Self::Stalled(limit) => format!("its answer sent no byte for {} s", limit.as_secs()),
         };
         io::Error::new(ErrorKind::TimedOut, format!("{why}, so the server cut it"))
@@ -153,12 +153,13 @@ impl<S> Watched<S> {
             .idle
             .map(|limit| (self.last_byte + limit, Cut::Idle(limit)));
         let answer = self.connection.answer().map(|answer| {
-            let stalled = answer.since.max(self.last_write) + answer.pause;
-            if answer.due <= stalled {
-                let took = answer.due.saturating_duration_since(answer.since);
-                (answer.due, Cut::Late(took))
+            let moved = self.connection.written().saturating_sub(answer.written);
+            let behind = answer.pace.due(answer.since, moved);
+            let stalled = answer.since.max(self.last_write) + answer.pace.pause;
+            if behind <= stalled {
+                (behind, Cut::Slow(answer.pace.least_rate))
             } else {
-                (stalled, Cut::Stalled(answer.pause))
+                (stalled, Cut::Stalled(answer.pace.pause))
             }
         });
         idle.into_iter().chain(answer).min_by_key(|(at, _)| *at)
@@ -216,7 +217,10 @@ impl<S> Watched<S> {
         cx: &mut Context<'_>,
     ) -> Poll<io::Result<usize>> {
         match &written {
-            Poll::Ready(Ok(count)) if *count > 0 => self.went(),
+            Poll::Ready(Ok(count)) if *count > 0 => {
+                self.went();
+                self.connection.wrote(*count);
+            }
             Poll::Ready(Err(error)) => self.ended(error),
             Poll::Pending => return self.waiting(cx),
             Poll::Ready(Ok(_)) => {}
@@ -349,7 +353,12 @@ pub struct Connection {
     state: AtomicUsize,
     /// The task that waits for the connection, which an ask to close wakes.
     waker: AtomicWaker,
-    answer: Mutex<Option<Answering>>,
+    answers: Mutex<Answers>,
+    /// The number of the next request handed over, by which its answer is
+    /// known.
+    next_request: AtomicU64,
+    /// The bytes the stream wrote out, by which an answer's pace counts.
+    written: AtomicU64,
     /// Whether a request on it carried a session that checked out, so the
     /// cap closes it only once no connection of anyone else is left to close.
     signed_in: AtomicBool,
@@ -362,27 +371,66 @@ const UNFLUSHED: usize = 2;
 /// In `Connection::state`, one request in flight.
 const IN_FLIGHT: usize = 4;
 
+/// How a body or an answer has to move: within `grace` of its start and
+/// from then on at `least_rate` at least, all along, so one that trickles
+/// ends right after its grace while a slow line finishes whatever its size,
+/// and never with a pause longer than `pause`.
+#[derive(Clone, Copy, Debug)]
+pub struct Pace {
+    pub pause: Duration,
+    pub grace: Duration,
+    /// In bytes per second.
+    pub least_rate: u64,
+}
+
+impl Pace {
+    /// When what began at `since` falls behind, having moved `moved` bytes.
+    pub fn due(&self, since: Instant, moved: u64) -> Instant {
+        let nanos = u128::from(moved) * 1_000_000_000 / u128::from(self.least_rate.max(1));
+        let paced = Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX));
+        since
+            .checked_add(self.grace.saturating_add(paced))
+            .unwrap_or_else(far_future)
+    }
+}
+
+/// A moment no deadline reaches.
+fn far_future() -> Instant {
+    Instant::now() + Duration::from_secs(u64::from(u32::MAX))
+}
+
 /// The deadlines of the answer the server writes on a connection.
 #[derive(Clone, Copy)]
 pub struct Answering {
+    /// The request it answers, see `Connection::hand_over`.
+    pub request: u64,
     /// When it began.
     pub since: Instant,
-    /// When all of it has to be out.
-    pub due: Instant,
-    /// How long it may go without a byte going out.
-    pub pause: Duration,
+    pub pace: Pace,
+    /// The bytes the stream wrote out before it began.
+    pub written: u64,
+}
+
+/// The answer the server writes on a connection, and the request whose
+/// answer ended last and goes out with the next flush.
+#[derive(Default)]
+struct Answers {
+    current: Option<Answering>,
+    ended: Option<u64>,
 }
 
 impl Connection {
     /// Holds a request in flight until the guard drops, unless the server
-    /// asked the connection to close.
+    /// asked the connection to close. The guard knows the request by a
+    /// number of its own.
     pub fn hand_over(self: &Arc<Self>) -> Option<InFlight> {
         self.state
             .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
                 (state & CLOSING == 0).then_some(state + IN_FLIGHT)
             })
             .ok()?;
-        Some(InFlight(Arc::clone(self)))
+        let request = self.next_request.fetch_add(1, Ordering::Relaxed);
+        Some(InFlight(Arc::clone(self), request))
     }
 
     /// Asks the connection to close unless a request is in flight on it, or
@@ -432,37 +480,56 @@ impl Connection {
         }
     }
 
-    /// Puts the answer of a request in flight under `answer`.
-    pub fn answering(&self, answer: Answering) {
-        *self.answer_now() = Some(answer);
+    /// Puts the answer of the request `held` under `pace` from now on.
+    pub fn answering(&self, held: &InFlight, pace: Pace) {
+        self.answers().current = Some(Answering {
+            request: held.1,
+            since: Instant::now(),
+            pace,
+            written: self.written(),
+        });
     }
 
     fn answer(&self) -> Option<Answering> {
-        *self.answer_now()
+        self.answers().current
     }
 
     /// Notes that the stream wrote out all it was given, so the end of an
-    /// answer that came before went out too.
+    /// answer that came before went out too. The deadlines of another
+    /// request's answer, as of one pipelined after an early answer, stay.
     fn flushed(&self) {
         let before = self.state.fetch_and(!UNFLUSHED, Ordering::AcqRel);
-        // A request handed over meanwhile keeps the deadlines of its answer.
-        if before & UNFLUSHED != 0 && before < IN_FLIGHT {
-            *self.answer_now() = None;
+        if before & UNFLUSHED != 0 {
+            let mut answers = self.answers();
+            if answers.current.map(|answer| answer.request) == answers.ended {
+                answers.current = None;
+            }
         }
     }
 
-    fn answer_now(&self) -> MutexGuard<'_, Option<Answering>> {
-        self.answer.lock().unwrap_or_else(PoisonError::into_inner)
+    fn wrote(&self, count: usize) {
+        let count = u64::try_from(count).unwrap_or(u64::MAX);
+        self.written.fetch_add(count, Ordering::Relaxed);
+    }
+
+    fn written(&self) -> u64 {
+        self.written.load(Ordering::Relaxed)
+    }
+
+    fn answers(&self) -> MutexGuard<'_, Answers> {
+        self.answers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-/// A request in flight on its connection. Once it drops, its answer counts
-/// as out whole when the stream next wrote out all it was given.
-pub struct InFlight(Arc<Connection>);
+/// A request in flight on its connection, and its number. Once it drops,
+/// its answer counts as out whole when the stream next wrote out all it was
+/// given.
+pub struct InFlight(Arc<Connection>, u64);
 
 impl Drop for InFlight {
     fn drop(&mut self) {
         // The end first, so the answer never looks out before it is.
+        self.0.answers().ended = Some(self.1);
         self.0.state.fetch_or(UNFLUSHED, Ordering::AcqRel);
         self.0.state.fetch_sub(IN_FLIGHT, Ordering::AcqRel);
     }
@@ -1227,6 +1294,36 @@ pub(crate) mod tests {
         connection.flushed();
         assert!(connection.close_idle());
         assert!(connection.hand_over().is_none(), "it closes");
+    }
+
+    #[test]
+    fn pipelined_answer_keeps_its_deadlines() {
+        let connection = Arc::new(Connection::default());
+        let pace = Pace {
+            pause: Duration::from_secs(1),
+            grace: Duration::from_secs(1),
+            least_rate: 1,
+        };
+        let early = connection.hand_over().unwrap();
+        connection.answering(&early, pace);
+        drop(early);
+        // The next request came before the early answer went out.
+        let next = connection.hand_over().unwrap();
+        connection.flushed();
+        assert!(
+            connection.answer().is_none(),
+            "the early one's went with it"
+        );
+        connection.answering(&next, pace);
+        drop(next);
+        // Its answer began before the one before it went out.
+        let last = connection.hand_over().unwrap();
+        connection.answering(&last, pace);
+        connection.flushed();
+        assert!(connection.answer().is_some(), "the last one's stay");
+        drop(last);
+        connection.flushed();
+        assert!(connection.answer().is_none());
     }
 
     #[test]
