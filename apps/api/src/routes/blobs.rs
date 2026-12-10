@@ -11,10 +11,11 @@
 use std::collections::HashSet;
 
 use axum::Json;
-use axum::extract::{Path as AxumPath, Request, State};
+use axum::extract::{Path as AxumPath, Query, Request, State};
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_LENGTH;
 use axum::response::Response;
+use serde::Deserialize;
 use tokio::fs;
 use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
@@ -25,7 +26,7 @@ use super::backups::{
 use crate::AppState;
 use crate::auth::{AccountSession, DeviceSession};
 use crate::config::Config;
-use crate::constants::{BYTES_PER_GIB, BYTES_PER_MIB};
+use crate::constants::{BLOB_PAGE_IDS, BYTES_PER_GIB, BYTES_PER_MIB};
 use crate::error::{AppError, AppResult};
 use crate::models::StorageResponse;
 use crate::requests::{Work, paced_body};
@@ -264,19 +265,37 @@ pub async fn download_blob(
     .await
 }
 
+/// Where a page of the account's images starts.
+#[derive(Debug, Deserialize)]
+pub struct BlobPage {
+    /// The last id of the page before, if any.
+    after: Option<String>,
+}
+
+/// A page of an account's images after `$2`, bound by a value on every run,
+/// so a plan made once for all of them still starts its scan at the page.
+const PAGE_QUERY: &str = "SELECT id FROM cloud_blobs
+     WHERE account_id = $1 AND id > COALESCE($2::TEXT, '')
+     ORDER BY id
+     LIMIT $3";
+
 /// The ids of the images the account holds, so a device can tell which of
 /// its images are there under names it no longer gives new ones, without
-/// naming any of the others that way.
+/// naming any of the others that way. A page holds `BLOB_PAGE_IDS` of them
+/// in the order of their ids, which are lowercase hex of one length, from
+/// the one after `after`. A page with fewer is the last.
 pub async fn list_blobs(
     auth: DeviceSession,
     State(state): State<AppState>,
+    Query(page): Query<BlobPage>,
 ) -> AppResult<Json<Vec<String>>> {
-    let ids = sqlx::query_scalar::<_, String>(
-        "SELECT id FROM cloud_blobs WHERE account_id = $1 ORDER BY id",
-    )
-    .bind(auth.account_id())
-    .fetch_all(&state.db)
-    .await?;
+    let after = page.after.as_deref().map(validate_blob_id).transpose()?;
+    let ids = sqlx::query_scalar::<_, String>(PAGE_QUERY)
+        .bind(auth.account_id())
+        .bind(after)
+        .bind(i64::try_from(BLOB_PAGE_IDS).unwrap_or(i64::MAX))
+        .fetch_all(&state.db)
+        .await?;
     Ok(Json(ids))
 }
 
@@ -550,6 +569,7 @@ mod db_tests {
     use sqlx::PgPool;
     use tower::ServiceExt;
 
+    use crate::constants::BLOB_PAGE_IDS;
     use crate::testing::{NewAccount, Pc, Server, Session, error_of, held_body, until_held_up};
 
     fn id(index: u8) -> String {
@@ -634,6 +654,82 @@ mod db_tests {
             .send(Method::GET, "/v2/blobs", Some(&ben), None)
             .await;
         assert_eq!(listed, (StatusCode::OK, json!([])));
+    }
+
+    /// The page of the account's images after `after`.
+    async fn page(server: &Server, token: &str, after: Option<&str>) -> Vec<String> {
+        let path = match after {
+            Some(after) => format!("/v2/blobs?after={after}"),
+            None => "/v2/blobs".to_owned(),
+        };
+        let (status, listed) = server.send(Method::GET, &path, Some(token), None).await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+        serde_json::from_value(listed).unwrap()
+    }
+
+    #[sqlx::test]
+    async fn pages_scan_from_their_place(db: PgPool) {
+        // A plan made once for every page, as PostgreSQL may take one after
+        // a few runs, still starts the index scan at the page.
+        let mut connection = db.acquire().await.unwrap();
+        let settings = [
+            "SET plan_cache_mode = force_generic_plan",
+            "SET enable_seqscan = off",
+            "SET enable_bitmapscan = off",
+        ];
+        for setting in settings {
+            sqlx::query(setting)
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+        }
+        let prepare = format!("PREPARE page(UUID, TEXT, BIGINT) AS {}", super::PAGE_QUERY);
+        sqlx::query(sqlx::AssertSqlSafe(prepare))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        let plan: Vec<String> = sqlx::query_scalar(
+            "EXPLAIN EXECUTE page('00000000-0000-0000-0000-000000000000', NULL, 1000)",
+        )
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap();
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("Index Cond") && line.contains("id >")),
+            "{plan:#?}"
+        );
+    }
+
+    #[sqlx::test]
+    async fn images_listed_in_pages(db: PgPool) {
+        let server = Server::new(db);
+        let (_, desk, _) = anna(&server).await;
+        let token = desk.access;
+        // One more than a page, by SQL, as uploads would only take time.
+        let mut all: Vec<String> = sqlx::query_scalar(
+            "INSERT INTO cloud_blobs (account_id, id, storage_key, size_bytes)
+             SELECT a.id, encode(sha256(convert_to('image ' || n, 'UTF8')), 'hex'),
+                 a.id::text || '/blobs/' || n, 0
+             FROM cloud_accounts a, generate_series(1, $1) AS n
+             RETURNING id",
+        )
+        .bind(i64::try_from(BLOB_PAGE_IDS + 1).unwrap())
+        .fetch_all(&server.db)
+        .await
+        .unwrap();
+        all.sort();
+
+        let first = page(&server, &token, None).await;
+        assert_eq!(first, all[..BLOB_PAGE_IDS]);
+        let rest = page(&server, &token, first.last().map(String::as_str)).await;
+        assert_eq!(rest, all[BLOB_PAGE_IDS..]);
+        let after_all = page(&server, &token, rest.last().map(String::as_str)).await;
+        assert!(after_all.is_empty());
+        let (status, _) = server
+            .send(Method::GET, "/v2/blobs?after=desk", Some(&token), None)
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     #[sqlx::test]

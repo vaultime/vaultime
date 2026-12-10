@@ -388,6 +388,11 @@ pub const DEFAULT_STALE_PENDING_BACKUP_SECS: i64 = 60 * SECS_PER_MINUTE;
 /// its PC's artwork cache in the one request that creates it, which the app
 /// cannot split, so this lies far above the largest library.
 pub const MAX_BLOB_IDS_PER_BACKUP: usize = 100_000;
+/// Ids of the account's images one page of their list holds, as no cap
+/// holds how many an account has. A page answers within a few seconds at
+/// `LEAST_TRANSFER_BYTES_PER_SEC`. Same as `CLOUD_IMAGE_PAGE_IDS` in the
+/// desktop core's `constants.rs`.
+pub const BLOB_PAGE_IDS: usize = 1_000;
 /// Largest request that creates a backup, in bytes: every artwork id it
 /// may name, its label, checksum and metadata at their longest, and the
 /// move of its PC's ledger with a handover.
