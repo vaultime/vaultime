@@ -856,11 +856,12 @@ pub fn join(me: &OwnLedger, name: &str) -> Result<String> {
             .request(Method::POST, "/v2/links/join", None)
             .json(&sent.0),
     )?;
-    // A code the player let go of meanwhile is no longer this join's.
+    // A code the player let go of meanwhile is no longer this join's, nor
+    // a join of the same code scanned again, told by its sealed request.
     let mut guard = joining();
     let still = matches!(
         guard.as_ref(),
-        Some(PhoneLink::Joined(joining)) if joining.body["token"] == sent.0["token"]
+        Some(PhoneLink::Joined(joining)) if joining.body["request"] == sent.0["request"]
     );
     if !still {
         return Err(no_code());
@@ -924,24 +925,25 @@ pub fn claim(me: &OwnLedger, known: Known<'_>, trust: Trust<'_>) -> Result<Claim
     refuse_while_signed_in()?;
     // The code stays where the player's Cancel and a new code find it while
     // the server is asked.
-    let (server, sent) = {
+    let (server, sent, request) = {
         let guard = joining();
         let Some(PhoneLink::Joined(joining)) = guard.as_ref() else {
             return Err(no_code());
         };
         let server = Server::with_pin(&joining.code.server, Some(joining.code.pin()))?;
         let body = json!({ "token": joining.body["token"], "claim": hex::encode(&joining.claim) });
-        (server, Sent(body))
+        (server, Sent(body), joining.body["request"].clone())
     };
     let answer = server.exchange(
         server
             .request(Method::POST, "/v2/links/claim", None)
             .json(&sent.0),
     )?;
+    // As in `join`, told by the sealed request, which holds no secret.
     let mut guard = joining();
     let still = matches!(
         guard.as_ref(),
-        Some(PhoneLink::Joined(joining)) if joining.body["token"] == sent.0["token"]
+        Some(PhoneLink::Joined(joining)) if joining.body["request"] == request
     );
     if !still {
         drop(guard);
@@ -1326,6 +1328,38 @@ mod tests {
             current: key.repeat(64),
             keys: HashSet::from([key.repeat(64)]),
         }
+    }
+
+    #[test]
+    fn answer_of_an_earlier_join_ignored() {
+        let _turn = turn();
+        let certificate = TestCertificate::own();
+        let pin = certificate.fingerprint.clone();
+        let (_, served) = serve_tls_with(
+            certificate,
+            |address| {
+                let link = opened_link(address, &AccountKey::new().unwrap(), &pin);
+                read(&link.text).unwrap();
+                vec![("200 OK", "{}".into())]
+            },
+            |_| {
+                // The player scans the same code again and joins anew while
+                // the first join is asked: the same token, a new request.
+                let mut guard = joining();
+                let Some(PhoneLink::Joined(first)) = guard.as_ref() else {
+                    panic!("no join");
+                };
+                let code = first.code.clone();
+                let text = code.text();
+                let again = start_join(code, &text, &device("phone-1", "b"), "Pixel").unwrap();
+                *guard = Some(PhoneLink::Joined(Box::new(again)));
+            },
+        );
+        join(&device("phone-1", "b"), "Pixel").unwrap_err();
+        // The new join stays, for its own answer.
+        assert!(matches!(*joining(), Some(PhoneLink::Joined(_))));
+        *joining() = None;
+        assert_eq!(served.join().unwrap().len(), 1);
     }
 
     #[test]
