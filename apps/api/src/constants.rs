@@ -321,6 +321,10 @@ pub const UNNAMED_FILES_LOGGED: usize = 5;
 /// each further try waits. More than twice what one address may try at it
 /// in a day while the server runs.
 pub const SIGN_IN_FAILURES_BEFORE_WAIT: i32 = 100;
+const _: () = assert!(
+    2 * LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT < SIGN_IN_FAILURES_BEFORE_WAIT.unsigned_abs(),
+    "one address stays below the wait over the two days a name's count spans"
+);
 /// The first wait after that many, in seconds. Each further wrong password doubles it.
 pub const SIGN_IN_FIRST_WAIT_SECS: i64 = 60;
 /// The longest wait between two tries, in seconds. With the count starting
