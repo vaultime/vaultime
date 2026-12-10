@@ -193,6 +193,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A server at home without an address of its own.** With `VAULTIME_OWN_CERTIFICATE` the server answers over https itself, with a certificate it makes once and whose fingerprint it shows in its log. Vaultime shows the same fingerprint when you connect and trusts that certificate once you compared them.
 - **A phone no longer pushes out the history of your PCs.** An account that held its 30 backups lost its oldest ones first, so a phone that backs up as often as every 20 minutes pushed out those of the PCs. The server now removes the oldest backup of the device with the most backups, and still keeps the newest backup of each device. When the space is full, a large old backup goes before many small ones.
 - **An upload that never started holds up nobody.** A backup whose upload never began, as when a device lost its connection right after it asked to back up, held up the account's other devices for an hour. The next upload now drops it after three minutes.
+- **At most 100 backups per account.** `VAULTIME_MAX_COMPLETE_BACKUPS_PER_ACCOUNT` takes up to 100, so the list of an account's backups has a largest size Vaultime can wait for. A larger value stops the server at its start with a message that names the most, so lower it before you update.
 
 ### Tracking
 

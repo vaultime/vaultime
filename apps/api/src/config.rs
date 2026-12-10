@@ -10,8 +10,8 @@ use crate::constants::{
     DEFAULT_MAX_ACCOUNT_BYTES, DEFAULT_MAX_BACKUP_BYTES, DEFAULT_MAX_COMPLETE_BACKUPS_PER_ACCOUNT,
     DEFAULT_MAX_PENDING_BACKUPS_PER_ACCOUNT, DEFAULT_MIN_BACKUP_INTERVAL_SECS,
     DEFAULT_OPEN_SIGNUPS, DEFAULT_OWN_CERTIFICATE, DEFAULT_REFRESH_REUSE_GRACE_SECS,
-    DEFAULT_STALE_PENDING_BACKUP_SECS, MAX_SIGNUP_CODE_CHARS, MIN_SECRET_CHARS,
-    MIN_SIGNUP_CODE_CHARS, UNSTARTED_UPLOAD_SECS,
+    DEFAULT_STALE_PENDING_BACKUP_SECS, MAX_COMPLETE_BACKUPS_PER_ACCOUNT, MAX_SIGNUP_CODE_CHARS,
+    MIN_SECRET_CHARS, MIN_SIGNUP_CODE_CHARS, UNSTARTED_UPLOAD_SECS,
 };
 use crate::error::AppError;
 use crate::limits::AddressRange;
@@ -109,10 +109,11 @@ impl Config {
                 DEFAULT_MAX_PENDING_BACKUPS_PER_ACCOUNT,
                 1,
             )?,
-            max_complete_backups_per_account: vars.number(
+            max_complete_backups_per_account: vars.number_up_to(
                 "VAULTIME_MAX_COMPLETE_BACKUPS_PER_ACCOUNT",
                 DEFAULT_MAX_COMPLETE_BACKUPS_PER_ACCOUNT,
                 1,
+                MAX_COMPLETE_BACKUPS_PER_ACCOUNT,
             )?,
             min_backup_interval_secs: vars.number(
                 "VAULTIME_MIN_BACKUP_INTERVAL_SECONDS",
@@ -182,6 +183,17 @@ impl Vars<'_> {
             )));
         }
 
+        Ok(value)
+    }
+
+    /// `number`, which also takes no more than `max`.
+    fn number_up_to(&self, name: &str, default: i64, min: i64, max: i64) -> Result<i64, AppError> {
+        let value = self.number(name, default, min)?;
+        if value > max {
+            return Err(AppError::configuration(format!(
+                "{name} must be at most {max}"
+            )));
+        }
         Ok(value)
     }
 
@@ -439,6 +451,23 @@ mod tests {
                 "{refused}"
             );
         }
+    }
+
+    #[test]
+    fn kept_backups_capped() {
+        let name = "VAULTIME_MAX_COMPLETE_BACKUPS_PER_ACCOUNT";
+        let kept = |value: String| {
+            let mut set = required();
+            set.push((name, value));
+            read(&set).map(|config| config.max_complete_backups_per_account)
+        };
+        let most = MAX_COMPLETE_BACKUPS_PER_ACCOUNT;
+        assert_eq!(kept(most.to_string()).unwrap(), most);
+        assert!(matches!(
+            kept((most + 1).to_string()),
+            Err(AppError::Configuration(message)) if message == format!("{name} must be at most {most}")
+        ));
+        assert!(kept("0".into()).is_err());
     }
 
     #[test]

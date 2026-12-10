@@ -360,6 +360,10 @@ pub const DEFAULT_MAX_ACCOUNT_BYTES: i64 = BYTES_PER_GIB;
 pub const DEFAULT_MAX_PENDING_BACKUPS_PER_ACCOUNT: i64 = 1;
 /// Complete backups kept per account before the oldest are rotated out.
 pub const DEFAULT_MAX_COMPLETE_BACKUPS_PER_ACCOUNT: i64 = 30;
+/// The most `VAULTIME_MAX_COMPLETE_BACKUPS_PER_ACCOUNT` takes, about three
+/// months of daily backups, so a list of an account's backups has a largest
+/// size the app can wait for.
+pub const MAX_COMPLETE_BACKUPS_PER_ACCOUNT: i64 = 100;
 /// Shortest time between two backups of a PC, in seconds.
 pub const DEFAULT_MIN_BACKUP_INTERVAL_SECS: i64 = 15 * SECS_PER_MINUTE;
 /// Age in seconds after which an unfinished upload is removed. Artwork that no
