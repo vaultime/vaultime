@@ -13,18 +13,21 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::time::{Duration, Instant};
 
+use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::HeaderMap;
+use axum::http::request::Parts;
 use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
 
+use crate::AppState;
 use crate::config::Config;
 use crate::constants::{
     AUTH_REQUESTS_PER_WINDOW_PER_CLIENT, CHALLENGES_PER_WINDOW_PER_SESSION,
     FORWARDED_IPV6_PREFIX_BITS, IPV4_RUNG_PREFIX_BITS, IPV6_RUNG_PREFIX_BITS,
-    LINK_REQUESTS_PER_WINDOW_PER_CLIENT, LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT,
+    LINK_REQUESTS_PER_WINDOW_PER_LINK, LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT,
     LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT, MAX_CONCURRENT_OLD_PASSWORD_CHECKS,
     MAX_REQUESTS_PER_ACCOUNT, RATE_LIMIT_KEYS_PER_RUNG, RATE_LIMIT_OWN_KEYS, RATE_WINDOW_SECS,
-    REFRESHES_PER_WINDOW_PER_CLIENT, SIGN_IN_FAILURES_FORGOTTEN_SECS, TOP_RUNG_PREFIX_BITS,
+    REFRESHES_PER_WINDOW_PER_SESSION, SIGN_IN_FAILURES_FORGOTTEN_SECS, TOP_RUNG_PREFIX_BITS,
     UPLOAD_LOCK_WAIT_SECS,
 };
 use crate::error::{AppError, AppResult};
@@ -34,12 +37,11 @@ pub struct Limits {
     /// Asks for the password settings, sign-ups, sign-ins, recoveries and
     /// checks of the current password per client address.
     pub auth_by_client: RateLimiter,
-    /// Renewals of sessions per client address, apart from the sign-ins.
-    pub refreshes_by_client: RateLimiter,
-    /// Calls of phones joining by QR code per client address, apart from
-    /// the sign-ins, so a phone asking every few seconds holds up no
-    /// sign-in of the PC beside it.
-    pub links_by_client: RateLimiter,
+    /// Renewals of sessions per family of refresh tokens.
+    pub refreshes_by_session: RateLimiter,
+    /// Calls of phones joining by QR code per link, so a phone asking every
+    /// few seconds holds up no sign-in of the PC beside it.
+    pub links_by_link: RateLimiter,
     /// Challenges for changes per session, by its family of refresh tokens.
     pub challenges_by_session: RateLimiter,
     /// Sign-in tries per account name from one client address, a quick
@@ -62,8 +64,8 @@ impl Limits {
         let window = Duration::from_secs(RATE_WINDOW_SECS);
         Self {
             auth_by_client: RateLimiter::new(window, AUTH_REQUESTS_PER_WINDOW_PER_CLIENT),
-            refreshes_by_client: RateLimiter::new(window, REFRESHES_PER_WINDOW_PER_CLIENT),
-            links_by_client: RateLimiter::new(window, LINK_REQUESTS_PER_WINDOW_PER_CLIENT),
+            refreshes_by_session: RateLimiter::new(window, REFRESHES_PER_WINDOW_PER_SESSION),
+            links_by_link: RateLimiter::new(window, LINK_REQUESTS_PER_WINDOW_PER_LINK),
             challenges_by_session: RateLimiter::new(window, CHALLENGES_PER_WINDOW_PER_SESSION),
             sign_ins_by_name_and_client: RateLimiter::new(
                 window,
@@ -126,8 +128,8 @@ impl Limits {
     pub fn prune(&self) {
         for limiter in [
             &self.auth_by_client,
-            &self.refreshes_by_client,
-            &self.links_by_client,
+            &self.refreshes_by_session,
+            &self.links_by_link,
             &self.challenges_by_session,
             &self.sign_ins_by_name_and_client,
             &self.daily_sign_ins_by_name_and_client,
@@ -145,8 +147,7 @@ impl Limits {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LimitKey {
     own: String,
-    /// None for a session, whose networks the limiter does not know.
-    ladder: Option<Ladder>,
+    ladder: Ladder,
 }
 
 impl LimitKey {
@@ -155,16 +156,18 @@ impl LimitKey {
     pub fn client(ladder: Ladder) -> Self {
         Self {
             own: ladder.own.to_string(),
-            ladder: Some(ladder),
+            ladder,
         }
     }
 
-    /// The key of a signed-in session, by its family of refresh tokens.
-    /// Sessions past the room of a full limiter share one key.
-    pub fn session(family: &str) -> Self {
+    /// The key of what a request carries that checked out, a session by
+    /// its family of refresh tokens or a link by its id, so no flood from
+    /// its client's network counts with it. Only once the limiter has no
+    /// room for it does it count under that network, as `client` does.
+    pub fn of(id: &str, client: &Ladder) -> Self {
         Self {
-            own: family.to_owned(),
-            ladder: None,
+            own: id.to_owned(),
+            ladder: client.clone(),
         }
     }
 
@@ -326,16 +329,13 @@ impl RateLimiter {
     /// Counts for `key` and returns the count in the current window: under
     /// its own key while there is room, else under the narrowest rung of its
     /// ladder that counts already or has room, else at its top rung's place.
-    /// A session's key, which has no ladder, shares one with all sessions.
     fn count(&self, key: &LimitKey, now: Instant) -> u32 {
         let mut counts = self.counts();
         let own = self.digest(OWN_KEY, &key.own);
         if counts.takes(&own, OWN_TIER, RATE_LIMIT_OWN_KEYS) {
             return counts.bump(own, OWN_TIER, now, self.window);
         }
-        let Some(ladder) = &key.ladder else {
-            return counts.bump(self.digest(SESSIONS_KEY, ""), OWN_TIER, now, self.window);
-        };
+        let ladder = &key.ladder;
         for rung in &ladder.between {
             let (digest, tier) = (self.digest(RUNG_KEY, &rung.to_string()), tier(*rung));
             if counts.takes(&digest, tier, RATE_LIMIT_KEYS_PER_RUNG) {
@@ -464,8 +464,6 @@ impl Top {
 const OWN_KEY: &str = "vaultime rate limit v1";
 /// What the hash of a rung between is made with.
 const RUNG_KEY: &str = "vaultime rate limit rung v1";
-/// What the hash of the key all sessions past the room share is made with.
-const SESSIONS_KEY: &str = "vaultime rate limit sessions v1";
 /// What the rounds of the top rung's permutation are made with.
 const TOP_KEY: &str = "vaultime rate limit top v1";
 
@@ -559,6 +557,11 @@ impl Drop for AccountRequest {
 /// up, so their own address counts, and so does every address when the
 /// server answers over https itself, as then no proxy sits in front.
 pub fn client_key(config: &Config, peer: SocketAddr, headers: &HeaderMap) -> LimitKey {
+    LimitKey::client(client_ladder(config, peer, headers))
+}
+
+/// The ladder of the client a request comes from, see `client_key`.
+pub fn client_ladder(config: &Config, peer: SocketAddr, headers: &HeaderMap) -> Ladder {
     let from_proxy = !config.own_certificate
         && config
             .trusted_proxies
@@ -578,7 +581,23 @@ pub fn client_key(config: &Config, peer: SocketAddr, headers: &HeaderMap) -> Lim
         .and_then(|value| value.rsplit(',').next())
         .and_then(|value| value.trim().parse::<IpAddr>().ok())
         .unwrap_or(peer.ip());
-    LimitKey::client(Ladder::of(address, config.own_certificate))
+    Ladder::of(address, config.own_certificate)
+}
+
+/// The ladder of the client a request comes from, for a key of what the
+/// request carries (`LimitKey::of`).
+pub struct Client(pub Ladder);
+
+impl FromRequestParts<AppState> for Client {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> AppResult<Self> {
+        // Axum's own extractor, which also takes the address tests give.
+        let ConnectInfo(peer) = ConnectInfo::<SocketAddr>::from_request_parts(parts, state)
+            .await
+            .map_err(|_| AppError::internal("a request came without its peer's address"))?;
+        Ok(Self(client_ladder(&state.config, peer, &parts.headers)))
+    }
 }
 
 /// What a client of `address` counts as in every limit of the server, on
@@ -755,7 +774,8 @@ mod tests {
     fn limits_each_key_within_its_window() {
         let limiter = RateLimiter::new(Duration::from_secs(60), 2);
         let start = Instant::now();
-        let (a, b) = (LimitKey::session("a"), LimitKey::session("b"));
+        let client = Ladder::of("10.0.0.1".parse().unwrap(), false);
+        let (a, b) = (LimitKey::of("a", &client), LimitKey::of("b", &client));
         assert_eq!(limiter.count(&a, start), 1);
         assert_eq!(limiter.count(&a, start), 2);
         assert_eq!(limiter.count(&a, start), 3);
@@ -866,7 +886,7 @@ mod tests {
         fill(&limiter, OWN_TIER, RATE_LIMIT_OWN_KEYS, now);
         fill(
             &limiter,
-            tier(direct("::").ladder.unwrap().between[0]),
+            tier(direct("::").ladder.between[0]),
             RATE_LIMIT_KEYS_PER_RUNG,
             now,
         );
@@ -973,7 +993,7 @@ mod tests {
     fn pruning_forgets_expired_counts() {
         let limiter = RateLimiter::new(Duration::from_secs(60), 2);
         let start = Instant::now();
-        limiter.count(&LimitKey::session("a"), start);
+        limiter.count(&from("10.0.0.2"), start);
         limiter.count(&from("10.0.0.1"), start + Duration::from_secs(30));
         limiter.prune(start + Duration::from_secs(61));
         let counts = limiter.counts();

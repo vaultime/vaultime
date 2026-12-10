@@ -1,10 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::net::SocketAddr;
-
 use axum::Json;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use chrono::{DateTime, Duration, Utc};
 use sqlx::PgExecutor;
@@ -15,7 +13,7 @@ use crate::auth::{
     create_access_token, generate_refresh_token, hash_refresh_token, refresh_token_expiry,
 };
 use crate::error::{AppError, AppResult};
-use crate::limits::client_key;
+use crate::limits::{Client, Ladder, LimitKey};
 use crate::models::{
     AuthResponse, AuthUserResponse, LogoutRequest, LogoutResponse, RefreshRequest,
     RefreshTokenAccountRow,
@@ -49,14 +47,13 @@ pub(super) async fn below_account_cap<'e>(
 
 pub async fn refresh(
     State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Client(client): Client,
     headers: HeaderMap,
     Json(payload): Json<RefreshRequest>,
 ) -> AppResult<Json<AuthResponse>> {
-    count_refresh(&state, peer, &headers)?;
     let rotated = rotate(
         &state,
-        &payload.refresh_token,
+        (&payload.refresh_token, &client),
         user_agent(&headers),
         SessionKind::Legacy,
     )
@@ -68,19 +65,6 @@ pub async fn refresh(
         rotated.refresh_token,
         rotated.refresh_expires_at,
     )?))
-}
-
-/// Counts a renewal against its address, apart from the sign-ins there.
-pub(super) fn count_refresh(
-    state: &AppState,
-    peer: SocketAddr,
-    headers: &HeaderMap,
-) -> AppResult<()> {
-    let client = client_key(&state.config, peer, headers);
-    if !state.limits.refreshes_by_client.allow(&client) {
-        return Err(AppError::too_many_requests());
-    }
-    Ok(())
 }
 
 /// Which sessions a refresh renews.
@@ -102,10 +86,12 @@ pub(super) struct Rotated {
     pub refresh_expires_at: DateTime<Utc>,
 }
 
-/// Replaces a refresh token with a new one of its family.
+/// Replaces a refresh token, `presented` by `client`, with a new one of
+/// its family. The renewal counts against its family once the token
+/// checked out, so a made-up one costs one lookup and fails.
 pub(super) async fn rotate(
     state: &AppState,
-    presented: &str,
+    (presented, client): (&str, &Ladder),
     user_agent: Option<&str>,
     kind: SessionKind,
 ) -> AppResult<Rotated> {
@@ -147,6 +133,10 @@ pub(super) async fn rotate(
         return Err(AppError::unauthorized(
             "refresh token is invalid or expired",
         ));
+    }
+    let family = LimitKey::of(&row.family_id.to_string(), client);
+    if !state.limits.refreshes_by_session.allow(&family) {
+        return Err(AppError::too_many_requests());
     }
 
     // A token that a refresh replaced came back, so someone else holds a copy
@@ -347,7 +337,7 @@ mod tests {
 
     use crate::auth::signup_code_digest;
     use crate::config::Config;
-    use crate::constants::SIGN_UP_CODE_FAILURES_PER_DAY;
+    use crate::constants::{REFRESHES_PER_WINDOW_PER_SESSION, SIGN_UP_CODE_FAILURES_PER_DAY};
     use crate::testing::{NewAccount, Server, Session, error_of, until_held_up};
 
     fn with_code(config: &mut Config) {
@@ -464,16 +454,35 @@ mod tests {
         let old = server.old_account("player@example.com").await;
         let (status, answer) = server.refresh(&old.refresh).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
-        // As many devices behind one address renew.
-        for _ in 0..crate::constants::AUTH_REQUESTS_PER_WINDOW_PER_CLIENT {
-            let body = json!({ "refresh_token": session.refresh });
-            let (status, answer) = server
-                .send(Method::POST, "/v2/auth/refresh", None, Some(body))
-                .await;
+        // A session renews as often as it may, which counts by the session.
+        for _ in 0..REFRESHES_PER_WINDOW_PER_SESSION {
+            let (status, answer) = renew(&server, &session.refresh).await;
             assert_eq!(status, StatusCode::OK, "{answer}");
             session = Session::of(&answer);
         }
+        let (status, _) = renew(&server, &session.refresh).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
         let (status, answer) = server.log_in("anna", &anna.login_key()).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+
+    async fn renew(server: &Server, refresh: &str) -> (StatusCode, serde_json::Value) {
+        let body = json!({ "refresh_token": refresh });
+        server
+            .send(Method::POST, "/v2/auth/refresh", None, Some(body))
+            .await
+    }
+
+    #[sqlx::test]
+    async fn flood_of_made_up_renewals_holds_none_up(db: PgPool) {
+        let server = Server::new(db);
+        let session = server.sign_up_device(&NewAccount::new("anna")).await;
+        // From the same address, more than any one session may renew.
+        for n in 0..=REFRESHES_PER_WINDOW_PER_SESSION {
+            let (status, _) = renew(&server, &format!("made-up-{n}")).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        let (status, answer) = renew(&server, &session.refresh).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
     }
 

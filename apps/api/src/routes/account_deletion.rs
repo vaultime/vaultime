@@ -10,11 +10,10 @@
 //! empty or a wrong one does, never costs a folder.
 
 use std::io::ErrorKind;
-use std::net::SocketAddr;
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use uuid::Uuid;
 
@@ -24,6 +23,7 @@ use crate::auth::DeviceSession;
 use crate::challenges::{Lock, signed_by_session};
 use crate::constants::MAINTENANCE_INTERVAL_SECS;
 use crate::error::{AppError, AppResult};
+use crate::limits::Client;
 use crate::models::KeyChangeProof;
 
 /// Deletes the account of the device's session with its devices,
@@ -34,7 +34,7 @@ use crate::models::KeyChangeProof;
 pub async fn delete_account(
     session: DeviceSession,
     State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Client(client): Client,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -44,7 +44,7 @@ pub async fn delete_account(
         .map_err(|error| AppError::bad_request(format!("the request is not readable: {error}")))?;
     let signed = signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
     let account_id = session.account_id;
-    let current = CurrentPassword::counted(&state, peer, &headers, account_id, &proof).await?;
+    let current = CurrentPassword::counted(&state, &client, &session, &proof).await?;
     // Held until the folder is gone, so no upload writes into it meanwhile.
     let upload = state.limits.uploads.try_lock(account_id);
     let mut tx = state.db.begin().await?;

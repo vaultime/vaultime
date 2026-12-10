@@ -9,11 +9,9 @@
 //! per link, the account's signature before any session, a few minutes in
 //! all. A link stays until it expires, so both sides learn how it ended.
 
-use std::net::SocketAddr;
-
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Path, State};
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
@@ -32,7 +30,7 @@ use crate::constants::{
 };
 use crate::error::{AppError, AppResult};
 use crate::keys::same_hash;
-use crate::limits::client_key;
+use crate::limits::{Client, Ladder, LimitKey};
 use crate::models::{
     AccountResponse, ApproveLinkRequest, ClaimLinkRequest, JoinLinkRequest, LinkClaimedResponse,
     LinkOpenedResponse, LinkResponse, LinkStateResponse, OpenLinkRequest, RegisterDeviceRequest,
@@ -178,11 +176,9 @@ pub async fn approve(
 /// phone may use a code.
 pub async fn join(
     State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    Client(client): Client,
     Json(payload): Json<JoinLinkRequest>,
 ) -> AppResult<Json<LinkStateResponse>> {
-    limit(&state, peer, &headers)?;
     let id = link_id(&payload.token)?;
     let request = sealed_hex(&payload.request, MAX_LINK_REQUEST_HEX_CHARS, "request")?;
     let mut tx = state.db.begin().await?;
@@ -194,6 +190,7 @@ pub async fn join(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(gone)?;
+    limit(&state, &id, &client)?;
     if link_state == "ended" {
         return Err(gone());
     }
@@ -226,11 +223,10 @@ pub async fn join(
 /// ends the session it got before and gives a new one.
 pub async fn claim(
     State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Client(client): Client,
     headers: HeaderMap,
     Json(payload): Json<ClaimLinkRequest>,
 ) -> AppResult<Response> {
-    limit(&state, peer, &headers)?;
     let id = link_id(&payload.token)?;
     let presented = hex::encode(Sha256::digest(secret_bytes(&payload.claim, "claim")?));
     let mut tx = state.db.begin().await?;
@@ -240,6 +236,7 @@ pub async fn claim(
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(gone)?;
+    limit(&state, &id, &client)?;
     sqlx::query("SELECT 1 FROM cloud_accounts WHERE id = $1 FOR NO KEY UPDATE")
         .bind(owner)
         .execute(&mut *tx)
@@ -338,13 +335,11 @@ pub async fn prune(state: &AppState) -> AppResult<()> {
     Ok(())
 }
 
-/// Counts a phone's call against its address, apart from sign-ins.
-fn limit(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> AppResult<()> {
-    if state
-        .limits
-        .links_by_client
-        .allow(&client_key(&state.config, peer, headers))
-    {
+/// Counts a phone's call against the link `id`, once it checked out, so a
+/// made-up token costs one lookup and fails, and no flood from the phone's
+/// network holds it up.
+fn limit(state: &AppState, id: &str, client: &Ladder) -> AppResult<()> {
+    if state.limits.links_by_link.allow(&LimitKey::of(id, client)) {
         Ok(())
     } else {
         Err(AppError::too_many_requests())

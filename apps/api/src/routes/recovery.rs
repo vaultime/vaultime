@@ -26,7 +26,7 @@ use crate::challenges::{
 use crate::error::{AppError, AppResult};
 use crate::failures;
 use crate::keys::{LoginKind, check_key_id, check_wrap, login_hash, same_hash, sign_in_name};
-use crate::limits::{LimitKey, client_key};
+use crate::limits::{Client, Ladder, LimitKey, client_key};
 use crate::models::{
     ChallengeResponse, DeviceNewPasswordRequest, KeyChangeProof, NewPasswordRequest,
     NewRecoveryKeyRequest, RecoverRequest, RecoveryResponse,
@@ -43,8 +43,9 @@ const OTHER_KEY: &str =
 pub async fn challenge(
     session: DeviceSession,
     State(state): State<AppState>,
+    Client(client): Client,
 ) -> AppResult<Json<ChallengeResponse>> {
-    let challenge = issue_for_session(&state, &session).await?;
+    let challenge = issue_for_session(&state, &session, &client).await?;
     Ok(Json(ChallengeResponse { challenge }))
 }
 
@@ -134,7 +135,7 @@ pub async fn recovered_password(
 pub async fn new_password(
     session: DeviceSession,
     State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Client(client): Client,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -142,9 +143,7 @@ pub async fn new_password(
 ) -> AppResult<StatusCode> {
     let payload: DeviceNewPasswordRequest = parse(&body)?;
     let signed = signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
-    let current =
-        CurrentPassword::counted(&state, peer, &headers, session.account_id, &payload.proof)
-            .await?;
+    let current = CurrentPassword::counted(&state, &client, &session, &payload.proof).await?;
     let mut tx = state.db.begin().await?;
     set_password(
         &mut tx,
@@ -161,7 +160,7 @@ pub async fn new_password(
 
 /// The current password a change of keys from a device proves, counted as
 /// a sign-in try at the account's name before it is checked, as a sign-in
-/// is.
+/// is, by the session that asks, so no flood from its network stops it.
 pub(super) struct CurrentPassword {
     presented: String,
     key_id: String,
@@ -172,9 +171,8 @@ pub(super) struct CurrentPassword {
 impl CurrentPassword {
     pub(super) async fn counted(
         state: &AppState,
-        peer: SocketAddr,
-        headers: &HeaderMap,
-        account_id: Uuid,
+        client: &Ladder,
+        session: &DeviceSession,
         proof: &KeyChangeProof,
     ) -> AppResult<Self> {
         // Before the try counts, as for a sign-in.
@@ -182,10 +180,10 @@ impl CurrentPassword {
         check_key_id(&proof.key_id)?;
         let name =
             sqlx::query_scalar::<_, String>("SELECT username FROM cloud_accounts WHERE id = $1")
-                .bind(account_id)
+                .bind(session.account_id)
                 .fetch_one(&state.db)
                 .await?;
-        let client = client_key(&state.config, peer, headers);
+        let client = LimitKey::of(&session.family_id.to_string(), client);
         let limits = &state.limits;
         if !limits.auth_by_client.allow(&client) || !limits.try_sign_in(&name, &client) {
             return Err(AppError::too_many_requests());
@@ -236,7 +234,7 @@ impl CurrentPassword {
 pub async fn new_recovery_key(
     session: DeviceSession,
     State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Client(client): Client,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -246,9 +244,7 @@ pub async fn new_recovery_key(
     let recovery_hash = login_hash(&LoginKind::Recovery, &payload.recovery_login_key)?;
     check_wrap("recovery_wrap", &payload.recovery_wrap)?;
     let signed = signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
-    let current =
-        CurrentPassword::counted(&state, peer, &headers, session.account_id, &payload.proof)
-            .await?;
+    let current = CurrentPassword::counted(&state, &client, &session, &payload.proof).await?;
     let mut tx = state.db.begin().await?;
     signed.hold(&mut tx, Lock::Update).await?;
     current.check(&mut tx, session.account_id).await?;

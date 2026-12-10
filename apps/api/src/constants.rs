@@ -119,17 +119,20 @@ pub const RATE_WINDOW_SECS: u64 = 10 * 60;
 /// Asks for the password settings, sign-ups, sign-ins, recoveries and
 /// checks of the current password one client address may make per window.
 pub const AUTH_REQUESTS_PER_WINDOW_PER_CLIENT: u32 = 60;
-/// Renewals of sessions one client address may ask for per window, apart
-/// from the sign-ins, as each carries a token that only a signed-in device
-/// holds. A device renews about four times an hour, so the devices of a
-/// home or of a phone network behind one address never use up each
-/// other's sign-ins, and made-up tokens still stop here.
-pub const REFRESHES_PER_WINDOW_PER_CLIENT: u32 = 600;
-/// Requests of phones joining by QR code one client address may make per
-/// window. A phone claims every 2 seconds, `LINK_POLL_MS` in the desktop
-/// pages' `constants.ts`, for at most a link's lifetime of 5 minutes, 150
-/// times, and a few phones of one home share an address.
-pub const LINK_REQUESTS_PER_WINDOW_PER_CLIENT: u32 = 600;
+/// Renewals one session may ask for per window, counted by its family of
+/// refresh tokens once its token checked out, so no flood from its network
+/// holds up a signed-in device. A device renews about four times an hour,
+/// so this leaves room for many retries of lost answers, while a copied
+/// token renews no more often.
+pub const REFRESHES_PER_WINDOW_PER_SESSION: u32 = 60;
+/// How often a joining phone asks for its session, in seconds. Same as
+/// `LINK_POLL_MS` in the desktop pages' `constants.ts`.
+pub const LINK_POLL_SECS: i64 = 2;
+/// Requests of a phone joining by QR code one link may take per window,
+/// counted once the link checked out: twice what a phone that asks every
+/// `LINK_POLL_SECS` for the link's whole lifetime sends, so retries of lost
+/// answers fit, and the window outlasts the link.
+pub const LINK_REQUESTS_PER_WINDOW_PER_LINK: u32 = (2 * LINK_LIFETIME_SECS / LINK_POLL_SECS) as u32;
 /// Failed sign-ins per account name and window from one client address.
 pub const LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT: u32 = 10;
 /// Failed sign-ins per account name from one client address within

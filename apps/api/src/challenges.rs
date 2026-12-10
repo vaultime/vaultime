@@ -26,7 +26,7 @@ use crate::constants::{
 };
 use crate::error::{AppError, AppResult};
 use crate::keys::{signing_key, verify_change};
-use crate::limits::LimitKey;
+use crate::limits::{Ladder, LimitKey};
 
 /// The header that carries a challenge and the account's signature over a request.
 pub const SIGNATURE_HEADER: &str = "vaultime-signature";
@@ -132,12 +132,13 @@ pub async fn issue(
 /// Hands out a challenge for a change the session is about to sign. Each
 /// session keeps its own count and asks only so often, so a copied token
 /// crowds out no other session's challenges.
-pub async fn issue_for_session(state: &AppState, session: &DeviceSession) -> AppResult<String> {
-    if !state
-        .limits
-        .challenges_by_session
-        .allow(&LimitKey::session(&session.family_id.to_string()))
-    {
+pub async fn issue_for_session(
+    state: &AppState,
+    session: &DeviceSession,
+    client: &Ladder,
+) -> AppResult<String> {
+    let key = LimitKey::of(&session.family_id.to_string(), client);
+    if !state.limits.challenges_by_session.allow(&key) {
         return Err(AppError::too_many_requests());
     }
     let mut tx = state.db.begin().await?;

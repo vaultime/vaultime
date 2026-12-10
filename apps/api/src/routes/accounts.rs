@@ -19,8 +19,8 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::auth::{
-    NO_NEW_ACCOUNTS, SessionKind, below_account_cap, count_refresh, insert_refresh_token,
-    lock_sign_ups, rotate, user_agent,
+    NO_NEW_ACCOUNTS, SessionKind, below_account_cap, insert_refresh_token, lock_sign_ups, rotate,
+    user_agent,
 };
 use super::devices::{NewDevice, upsert};
 use crate::AppState;
@@ -36,7 +36,7 @@ use crate::keys::{
     KdfSettings, LoginKind, check_key_id, check_wrap, login_hash, new_username, same_hash,
     sign_in_name, signing_key, verify_sign_up, verify_upgrade,
 };
-use crate::limits::client_key;
+use crate::limits::{Client, client_key};
 use crate::models::{
     AccountKeysRequest, AccountResponse, KdfSettingsRequest, LoginKeyRequest, NewAccountRequest,
     RefreshRequest, RegisterDeviceRequest, SessionResponse, SignInResponse, TokensResponse,
@@ -472,14 +472,13 @@ pub async fn register_device(
 /// Renews the session of a device.
 pub async fn refresh(
     State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Client(client): Client,
     headers: HeaderMap,
     Json(payload): Json<RefreshRequest>,
 ) -> AppResult<Json<TokensResponse>> {
-    count_refresh(&state, peer, &headers)?;
     let rotated = rotate(
         &state,
-        &payload.refresh_token,
+        (&payload.refresh_token, &client),
         user_agent(&headers),
         SessionKind::Device,
     )
