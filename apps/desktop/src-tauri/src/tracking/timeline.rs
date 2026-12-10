@@ -10,7 +10,7 @@
 
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 
 use crate::constants::{BOOT_KEY_BYTES, BOOT_KEY_KEY, MACHINE_KEY_KEY};
 use crate::platform::clock;
@@ -94,6 +94,20 @@ pub fn keys_now(device_id: &str) -> Option<Keys> {
     })
 }
 
+/// The start of a PC that a stretch of a session of `device_id` lay in, as
+/// the stats keep it, see `playtime::slices::SpanPlace`: the key `boot`
+/// its place names, as a number, bound to the session's PC by a hash of
+/// both, so a session of another PC that names a key of this one never
+/// lies in its starts.
+pub fn start_of(boot: i64, device_id: &str) -> i64 {
+    let mut hasher = Sha256::new();
+    hasher.update(format!("vaultime start\n{device_id}\n{boot}").as_bytes());
+    let digest = hasher.finalize();
+    let mut start = [0_u8; size_of::<i64>()];
+    start.copy_from_slice(&digest[..size_of::<i64>()]);
+    i64::from_be_bytes(start)
+}
+
 /// The place `since_boot_ms` after the start `keys` names, None where
 /// either does not read.
 pub fn place(keys: Option<Keys>, since_boot_ms: Option<i64>) -> Option<Place> {
@@ -109,7 +123,6 @@ pub fn place(keys: Option<Keys>, since_boot_ms: Option<i64>) -> Option<Place> {
 mod tests {
     use super::*;
     use crate::integrity::ledger::act_on_machine;
-    use sha2::Digest;
 
     #[test]
     fn boot_key_is_keyed_hash() {
@@ -152,6 +165,14 @@ mod tests {
                 boot_key(&clock::boot_id().unwrap(), "device")
             );
         }
+    }
+
+    #[test]
+    fn start_binds_key_to_pc() {
+        let start = start_of(7, "device");
+        assert_eq!(start_of(7, "device"), start);
+        assert_ne!(start_of(8, "device"), start);
+        assert_ne!(start_of(7, "laptop"), start);
     }
 
     #[test]

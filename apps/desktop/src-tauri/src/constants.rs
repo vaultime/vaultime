@@ -48,8 +48,9 @@ pub const AWAY_CLOCK_TOLERANCE_MS: i64 = 2_000;
 /// How far the wall clock may drift from the clock that counts through
 /// sleep, in millionths of the time passed, as the time sync sets the wall
 /// clock right and not that clock: beyond `AWAY_CLOCK_TOLERANCE_MS` in a
-/// timer for play away, and beyond `CLOCK_STEP_RECORD_MS` in the steps a
-/// running session leaves unnoted.
+/// timer for play away, beyond `CLOCK_STEP_RECORD_MS` in the steps a
+/// running session leaves unnoted, and beyond `SAME_START_SLACK_MS` between
+/// two sessions of one start of a PC.
 pub const CLOCK_DRIFT_PPM: i64 = 500;
 /// Millionths in one, the unit of `CLOCK_DRIFT_PPM`.
 pub const PER_MILLION: i64 = 1_000_000;
@@ -96,6 +97,14 @@ pub const PROCESS_ACTIVITY_CPU_PERCENT: f32 = 0.5;
 /// notes once one tick shows more of it, in milliseconds. Smaller steps add
 /// up until they pass it and `CLOCK_DRIFT_PPM` of the session's time.
 pub const CLOCK_STEP_RECORD_MS: i64 = 1_000;
+/// How far the clocks of two stretches of play of one start of a PC may
+/// disagree, past `CLOCK_DRIFT_PPM` of the time since that start, and still
+/// read one clock, in milliseconds: the small steps each session leaves
+/// unnoted, see `CLOCK_STEP_RECORD_MS`. Two that met on its timeline and
+/// disagree more count as of two starts, as a restart that the name of the
+/// start missed shows as at least the time since that start and the time
+/// the restart took.
+pub const SAME_START_SLACK_MS: i64 = 2 * CLOCK_STEP_RECORD_MS;
 /// How long after a pause time sync may still set the wall clock right for
 /// what it drifted while the PC slept, by the clock that counts through
 /// sleep. Both clocks count a sleep by the same hardware clock, whose error
@@ -146,9 +155,14 @@ pub const SESSION_SPREAD_MAX_MS: i64 = 366 * 24 * 60 * 60 * 1_000;
 /// below zero or past it only comes from a damaged or made up record, which
 /// turns Suspicious, and slices count it as this much at most.
 pub const SESSION_TIME_MAX_MS: i64 = 10 * 366 * 24 * 60 * 60 * 1_000;
+/// The longest time since a start of a PC that a place on its timeline may
+/// name, in milliseconds, as long as a session may hold. A place below zero
+/// or past it only comes from a damaged or made up record and names no
+/// place, so no sum of places runs over.
+pub const PLACE_MAX_MS: i64 = SESSION_TIME_MAX_MS;
 /// How slices and stretches are worked out. Bump it when that changes, and
 /// every PC rebuilds them on its next start.
-pub const PLAY_SLICES_VERSION: i64 = 7;
+pub const PLAY_SLICES_VERSION: i64 = 8;
 /// Two neighboring stretches of a session become one when their runtime,
 /// active and idle time per millisecond on the clock each differ by at most
 /// this, in thousandths of a millisecond.
@@ -688,7 +702,7 @@ pub const CROP_BACKDROP_FALLBACK_RGB: [u8; 3] = [0x17, 0x18, 0x19];
 /// is refused. Raise it with every migration that adds or changes a table or
 /// a column or changes what rows mean, so an install a few migrations behind
 /// still reads backups whose newer migrations only touch indexes or clean up.
-pub const BACKUP_VERSION: u32 = 3;
+pub const BACKUP_VERSION: u32 = 4;
 /// Entries shown in the backup history.
 pub const BACKUP_HISTORY_LIMIT: usize = 8;
 /// Folder in Vaultime's data folder for automatic backups, unless the user

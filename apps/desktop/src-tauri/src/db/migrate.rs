@@ -99,6 +99,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0021_stray_event_index",
         include_str!("../../migrations/0021_stray_event_index.sql"),
     ),
+    (
+        "0022_play_span_real_time",
+        include_str!("../../migrations/0022_play_span_real_time.sql"),
+    ),
 ];
 
 /// Names of all migrations this build knows about.
@@ -258,7 +262,11 @@ mod tests {
         // Everything up to here shipped as backup version 1.
         const LAST_OF_VERSION_1: &str = "0017_session_end_indexes";
         // Each later migration that raised it, with the version it raised it to.
-        const RAISED_BY: &[(&str, u32)] = &[("0018_logical_clock", 2), ("0019_device_phone_id", 3)];
+        const RAISED_BY: &[(&str, u32)] = &[
+            ("0018_logical_clock", 2),
+            ("0019_device_phone_id", 3),
+            ("0022_play_span_real_time", 4),
+        ];
         // Each later migration that writes rows but keeps what they mean,
         // like one that removes settings nothing reads any more.
         const KEEPS_MEANING: &[&str] = &[];

@@ -4644,7 +4644,10 @@ fn a_launcher_steps_aside_for_another_pcs_running_game_up_to_its_last_event() {
         .unwrap();
     assert_eq!(
         stretches,
-        [(started.timestamp_millis(), last.timestamp_millis())]
+        crate::playtime::slices::Aside::on_clock(vec![(
+            started.timestamp_millis(),
+            last.timestamp_millis()
+        )])
     );
 }
 

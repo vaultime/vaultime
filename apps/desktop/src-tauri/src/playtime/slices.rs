@@ -9,7 +9,9 @@
 //! each stretch between them places both exactly. Sessions from before
 //! checkpoints, and sessions added by hand, spread the same way over the
 //! points they have. Slices are the stretches spread over the quarter hours
-//! they cover, so the two always agree.
+//! they cover, so the two always agree. Each stretch of a PC session also
+//! keeps where it lay on the PC's own timeline, so what compares the play
+//! of two sessions of one start of the PC goes by when they really ran.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -18,8 +20,10 @@ use chrono::DateTime;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::constants::{
-    PLAY_SLICE_MS, PLAY_SLICES_TRUST_SETTING, PLAY_SLICES_VERSION, PLAY_SLICES_VERSION_SETTING,
-    SESSION_SPREAD_MAX_MS, SESSION_TIME_MAX_MS, SPAN_JOIN_MAX_DENSITY_GAP_PER_MILLE,
+    BOOT_KEY_BYTES, CLOCK_DRIFT_PPM, PER_MILLION, PLACE_MAX_MS, PLAY_SLICE_MS,
+    PLAY_SLICES_TRUST_SETTING, PLAY_SLICES_VERSION, PLAY_SLICES_VERSION_SETTING,
+    SAME_START_SLACK_MS, SESSION_SPREAD_MAX_MS, SESSION_TIME_MAX_MS,
+    SPAN_JOIN_MAX_DENSITY_GAP_PER_MILLE,
 };
 use crate::db::connection::Database;
 use crate::db::models::{Session, SessionEvent};
@@ -29,6 +33,7 @@ use crate::error::Result;
 use crate::integrity;
 use crate::playtime::extent;
 use crate::tracking::live::LiveCounters;
+use crate::tracking::timeline::{self, Place};
 use crate::tracking::usage::USAGE_SOURCE;
 use crate::tracking::usage::copies::{self, Cuts};
 
@@ -49,6 +54,10 @@ struct Point {
     counters: [i64; MEASURES],
     /// The clock jumped from the point before to this one, a step of it.
     skipped: bool,
+    /// Where it lies on its PC's timeline, see `place_of`: the key of the
+    /// start of the PC and the milliseconds since. None where the record
+    /// does not tell.
+    place: Option<(i64, i64)>,
 }
 
 impl Point {
@@ -57,8 +66,54 @@ impl Point {
             wall_ms,
             counters,
             skipped: false,
+            place: None,
         }
     }
+
+    /// The point at `wall_ms` with `counters` that follows `before`, at
+    /// `place` where its event names one, as every checkpoint does, else as
+    /// far on from `before` as the clock moved since. A session notes every
+    /// step of the clock and every pause with its own place, so in between
+    /// the clock runs with the time that passes, sleep too, but for steps
+    /// too small to note, which add up to no more than a checkpoint's worth
+    /// of drift, while the runtime leaves out a short sleep and counts a
+    /// jump of the monotonic clock.
+    fn after(
+        before: Option<&Self>,
+        wall_ms: i64,
+        counters: [i64; MEASURES],
+        place: Option<(i64, i64)>,
+    ) -> Self {
+        Self {
+            place: place.or_else(|| before.and_then(|before| before.place_at(wall_ms))),
+            ..Self::at(wall_ms, counters)
+        }
+    }
+
+    /// Where the moment `wall_ms` of the clock lies on the timeline from here.
+    fn place_at(&self, wall_ms: i64) -> Option<(i64, i64)> {
+        let grown = wall_ms.saturating_sub(self.wall_ms).max(0);
+        let (boot, ms) = self.place?;
+        Some((
+            boot,
+            ms.checked_add(grown).filter(|ms| *ms <= PLACE_MAX_MS)?,
+        ))
+    }
+}
+
+/// Where the event with `payload` lies on its PC's timeline, see
+/// `timeline::Place`: the key of the start as a number and the milliseconds
+/// since. None without a place that reads, as one past `PLACE_MAX_MS`.
+fn place_of(payload: &str) -> Option<(i64, i64)> {
+    #[derive(serde::Deserialize)]
+    struct Placed {
+        place: Option<Place>,
+    }
+    let place = serde_json::from_str::<Placed>(payload).ok()?.place?;
+    let key: [u8; BOOT_KEY_BYTES] = crate::hex::decode(&place.boot)?.try_into().ok()?;
+    (0..=PLACE_MAX_MS)
+        .contains(&place.ms)
+        .then(|| (i64::from_be_bytes(key), place.ms))
 }
 
 /// Runtime, active and idle time, in that order.
@@ -187,10 +242,14 @@ fn points(events: &[impl TimedEvent]) -> Vec<Point> {
         let at = wall_ms(event.event_time_wall());
         let counters = payload.counters();
         match event.event_type() {
-            "started" => points.extend(at.map(|wall_ms| Point::at(wall_ms, [0; MEASURES]))),
+            "started" => points.extend(at.map(|wall_ms| Point {
+                place: place_of(event.payload_json()),
+                ..Point::at(wall_ms, [0; MEASURES])
+            })),
             "heartbeat" => {
                 if let (Some(wall_ms), Some(counters)) = (at, counters) {
-                    points.push(Point::at(wall_ms, counters));
+                    let place = place_of(event.payload_json());
+                    points.push(Point::after(points.last(), wall_ms, counters, place));
                 }
             }
             "ended" => {
@@ -200,8 +259,14 @@ fn points(events: &[impl TimedEvent]) -> Vec<Point> {
             }
             "tracking_gap" | "clock_step" => {
                 if let (Some(wall_ms), Some(last)) = (at, points.last()) {
+                    let skipped = event.event_type() == "clock_step";
+                    // A pause moves the timeline by as long as it lasted,
+                    // which only its own place tells. A step lies at the
+                    // last tick before it.
+                    let place = place_of(event.payload_json());
                     points.push(Point {
-                        skipped: event.event_type() == "clock_step",
+                        skipped,
+                        place: if skipped { place.or(last.place) } else { place },
                         ..Point::at(wall_ms, last.counters)
                     });
                 }
@@ -243,11 +308,11 @@ fn end_at(points: &mut Vec<Point>, wall_ms: i64, counters: [i64; MEASURES]) {
     {
         points.truncate(index + 1);
         if points[index].wall_ms != wall_ms {
-            points.push(Point::at(wall_ms, at));
+            points.push(Point::after(points.get(index), wall_ms, at, None));
         }
         return;
     }
-    points.push(Point::at(wall_ms, counters));
+    points.push(Point::after(points.last(), wall_ms, counters, None));
 }
 
 /// Where the clock of the record `points` showed `wall_ms` for the last
@@ -342,7 +407,7 @@ fn record_points(events: &[impl TimedEvent]) -> Vec<Point> {
         };
         points.truncate(index + 1);
         if points[index].wall_ms != end {
-            points.push(Point::at(end, counters));
+            points.push(Point::after(points.get(index), end, counters, None));
         }
     }
     points
@@ -524,6 +589,113 @@ pub struct Span {
     pub runtime_ms: i64,
     pub active_ms: i64,
     pub idle_ms: i64,
+    /// Where it lay on its PC's own timeline, None where its session names
+    /// no place or it has no stretch of clock.
+    pub place: Option<SpanPlace>,
+}
+
+/// Where a stretch lay on its PC's own timeline, see `tracking::timeline`:
+/// the start of the PC it lay in and its bounds in milliseconds since that
+/// start. The start is the key its session's place names bound to the
+/// session's PC, see `timeline::start_of`, so two stretches with one start
+/// are of one PC and one start of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpanPlace {
+    pub start: i64,
+    pub from_ms: i64,
+    pub to_ms: i64,
+}
+
+impl SpanPlace {
+    /// The place of the piece from `piece_start` to `piece_end` of the clock
+    /// between the points `from` and `to`, which it spans, at the piece's
+    /// share of it. None for a piece without length.
+    fn of_piece(
+        self,
+        from: &Point,
+        to: &Point,
+        (piece_start, piece_end): (i64, i64),
+    ) -> Option<Self> {
+        let clock_ms = to.wall_ms - from.wall_ms;
+        if piece_end <= piece_start || clock_ms <= 0 {
+            return None;
+        }
+        let timeline_ms = self.to_ms - self.from_ms;
+        let at = |ms: i64| self.from_ms + scaled(timeline_ms, ms - from.wall_ms, clock_ms);
+        Some(Self {
+            start: self.start,
+            from_ms: at(piece_start),
+            to_ms: at(piece_end),
+        })
+    }
+}
+
+/// Whether two stretches of play of one start of a PC whose clocks stood
+/// `lag_ms` and `other_lag_ms` ahead of its timeline, see `SpanPlace`, read
+/// one clock, which may have drifted from the one that counts through sleep
+/// for `drift_ms`. All sessions of one start read one clock, so theirs
+/// differ only by `CLOCK_DRIFT_PPM` of that time and the small steps no
+/// session noted, see `SAME_START_SLACK_MS`. Two that met and differ more
+/// count as of two starts, as the name of the start missed a restart, as
+/// Windows' count of starts may.
+pub(crate) fn same_start(lag_ms: i64, other_lag_ms: i64, drift_ms: i64) -> bool {
+    let drift = i128::from(drift_ms.max(0)) * i128::from(CLOCK_DRIFT_PPM) / i128::from(PER_MILLION);
+    i128::from(lag_ms.abs_diff(other_lag_ms)) <= i128::from(SAME_START_SLACK_MS) + drift
+}
+
+/// `amount` times `share` over `whole`, rounded toward zero, all of
+/// `amount` for an empty `whole`.
+pub(crate) fn scaled(amount: i64, share: i64, whole: i64) -> i64 {
+    if whole == 0 {
+        return amount;
+    }
+    i64::try_from(i128::from(amount) * i128::from(share) / i128::from(whole)).unwrap_or(amount)
+}
+
+/// The columns of `table`, `play_spans` or a name for it, that `span_from`
+/// reads.
+pub(crate) fn span_columns(table: &str) -> String {
+    [
+        "span_start",
+        "span_end",
+        "runtime_ms",
+        "active_ms",
+        "idle_ms",
+        "timeline_boot",
+        "timeline_start",
+        "timeline_end",
+    ]
+    .map(|column| format!("{table}.{column}"))
+    .join(", ")
+}
+
+/// The stretch of a row of `span_columns`, from the column `first` on.
+pub(crate) fn span_from(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Span> {
+    let place = match (
+        row.get::<_, Option<i64>>(first + 5)?,
+        row.get::<_, Option<i64>>(first + 6)?,
+        row.get::<_, Option<i64>>(first + 7)?,
+    ) {
+        // Only a place the stats wrote, which a damaged file may not hold.
+        (Some(start), Some(from_ms), Some(to_ms))
+            if 0 <= from_ms && from_ms <= to_ms && to_ms <= PLACE_MAX_MS =>
+        {
+            Some(SpanPlace {
+                start,
+                from_ms,
+                to_ms,
+            })
+        }
+        _ => None,
+    };
+    Ok(Span {
+        start_ms: row.get(first)?,
+        end_ms: row.get(first + 1)?,
+        runtime_ms: row.get(first + 2)?,
+        active_ms: row.get(first + 3)?,
+        idle_ms: row.get(first + 4)?,
+        place,
+    })
 }
 
 impl Span {
@@ -535,7 +707,13 @@ impl Span {
             runtime_ms: amounts[0],
             active_ms: amounts[1],
             idle_ms: amounts[2],
+            place: None,
         }
+    }
+
+    /// It at `place` on its PC's timeline.
+    fn placed(self, place: Option<SpanPlace>) -> Self {
+        Self { place, ..self }
     }
 
     pub(crate) fn amounts(&self) -> [i64; MEASURES] {
@@ -544,12 +722,17 @@ impl Span {
 
     /// Its length on the clock, zero for time without a place on it.
     pub(crate) fn length_ms(&self) -> i64 {
-        self.end_ms - self.start_ms
+        self.end_ms.saturating_sub(self.start_ms)
     }
 
     /// Whether `next` goes on from it in the same way, so the two can be one.
     fn joins(&self, next: &Self) -> bool {
-        if self.end_ms != next.start_ms {
+        let goes_on = match (self.place, next.place) {
+            (None, None) => true,
+            (Some(own), Some(other)) => own.start == other.start && own.to_ms == other.from_ms,
+            _ => false,
+        };
+        if self.end_ms != next.start_ms || !goes_on {
             return false;
         }
         let (length, next_length) = (self.length_ms(), next.length_ms());
@@ -576,6 +759,67 @@ impl Span {
 /// Parts per thousand.
 const PER_MILLE: i64 = 1_000;
 
+/// Time a session leaves out of its stretches, see `spans_of`: stretches of
+/// the clock, sorted and apart, and stretches of the play of other
+/// sessions of its PC, which it leaves out where they ran at the same time,
+/// see `Aside::for_pair`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Aside {
+    pub clock: Vec<(i64, i64)>,
+    pub beside: Vec<Beside>,
+}
+
+/// A stretch of another session's play, from `start_ms` to `end_ms` on the
+/// clock, and where it lay on its PC's timeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Beside {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub place: SpanPlace,
+}
+
+impl Aside {
+    /// Time left out on the clock alone.
+    pub(crate) fn on_clock(clock: Vec<(i64, i64)>) -> Self {
+        Self {
+            clock,
+            beside: Vec::new(),
+        }
+    }
+
+    /// The stretches of the clock a session leaves out between the points
+    /// `from` and `to` of its record, at `place` on its PC's timeline, sorted
+    /// and apart: those of `clock`, and each stretch `beside` it that ran at
+    /// the same time, compared on the clock. Two stretches of one start that
+    /// never met on its timeline never ran together, also where the clock
+    /// showed their time twice. Two that met read one clock, and where their
+    /// clocks disagree, as where the name of a start missed a restart, the
+    /// clock is all that tells.
+    fn for_pair(
+        &self,
+        from: &Point,
+        to: &Point,
+        place: Option<SpanPlace>,
+    ) -> Cow<'_, [(i64, i64)]> {
+        if self.beside.is_empty() {
+            return Cow::Borrowed(self.clock.as_slice());
+        }
+        let on_clock = to.wall_ms > from.wall_ms;
+        let mut stretches = self.clock.clone();
+        for beside in &self.beside {
+            let apart = place.is_some_and(|own| {
+                on_clock
+                    && own.start == beside.place.start
+                    && own.from_ms.max(beside.place.from_ms) >= own.to_ms.min(beside.place.to_ms)
+            });
+            if !apart {
+                stretches.push((beside.start_ms, beside.end_ms));
+            }
+        }
+        Cow::Owned(join_stretches(stretches))
+    }
+}
+
 /// Where `session`'s time fell, from its events, as stretches in clock order.
 /// For a running session, `live` holds the time of the latest tick and the
 /// counters at it. Time in the stretches of `aside`, when other games ran
@@ -587,17 +831,22 @@ pub fn spans_of(
     live: Option<(i64, LiveCounters)>,
     aside: &[(i64, i64)],
 ) -> Vec<Span> {
-    spans_from_points(session, record_points(events), live, aside)
+    spans_from_points(
+        session,
+        record_points(events),
+        live,
+        &Aside::on_clock(aside.to_vec()),
+    )
 }
 
-/// `spans_of` with the stretches set aside that `aside` works out from the
+/// `spans_of` with the time left out that `aside` works out from the
 /// stretch of the clock the record covers, see `clock_extent`, so its
 /// events are read once.
 pub(crate) fn spans_with_aside(
     session: &Session,
     events: &[impl TimedEvent],
     live: Option<(i64, LiveCounters)>,
-    aside: impl FnOnce(Option<(i64, i64)>) -> Result<Vec<(i64, i64)>>,
+    aside: impl FnOnce(Option<(i64, i64)>) -> Result<Aside>,
 ) -> Result<Vec<Span>> {
     let points = record_points(events);
     let end_ms = match live {
@@ -609,13 +858,18 @@ pub(crate) fn spans_with_aside(
     Ok(spans_from_points(session, points, live, &aside))
 }
 
-/// `spans_of` from the `points` of the record.
-fn spans_from_points(
+/// The points of a record up to where its session ends, with its start and
+/// end and its totals, see `record_until`.
+type Record = (Vec<Point>, (i64, i64), [i64; MEASURES]);
+
+/// The `points` of a record up to where `session` ends, or for a running
+/// one up to `live`, with its start, its end and its totals. None for a
+/// session without time or whose start does not read.
+fn record_until(
     session: &Session,
     mut points: Vec<Point>,
     live: Option<(i64, LiveCounters)>,
-    aside: &[(i64, i64)],
-) -> Vec<Span> {
+) -> Option<Record> {
     let live = live.map(|(now, counters)| {
         (
             now,
@@ -626,11 +880,9 @@ fn spans_from_points(
         Some((_, counters)) => counters,
         None => within_range([session.runtime_ms, session.active_ms, session.idle_ms]),
     };
-    let Some(start) = wall_ms(&session.started_at_wall) else {
-        return Vec::new();
-    };
+    let start = wall_ms(&session.started_at_wall)?;
     if totals.iter().all(|total| *total <= 0) {
-        return Vec::new();
+        return None;
     }
     let end = match live {
         Some((now, _)) => now,
@@ -654,13 +906,61 @@ fn spans_from_points(
     };
     points.truncate(kept);
     if let Some((wall_ms, counters)) = live {
-        points.push(Point::at(wall_ms, counters));
+        points.push(Point::after(points.last(), wall_ms, counters, None));
     } else if points.last().is_none_or(|point| point.wall_ms != end) {
         // A correction that moved the end before the last point ends the
         // record where it says, with what it left.
-        points.push(Point::at(end, totals));
+        points.push(Point::after(points.last(), end, totals, None));
     }
+    Some((points, (start, end), totals))
+}
 
+/// The keys of the starts of a PC that the points of a session name, each
+/// bound to its PC once, see `timeline::start_of`.
+struct Starts<'a> {
+    device_id: &'a str,
+    bound: Vec<(i64, i64)>,
+}
+
+impl Starts<'_> {
+    /// Where the stretch between the points `from` and `to` lay on its PC's
+    /// timeline, where both name a place in one start and the second lies
+    /// on from the first.
+    fn between(&mut self, from: &Point, to: &Point) -> Option<SpanPlace> {
+        let ((boot, from_ms), (to_boot, to_ms)) = (from.place?, to.place?);
+        if boot != to_boot || to_ms < from_ms {
+            return None;
+        }
+        let start = if let Some(&(_, start)) = self.bound.iter().find(|(key, _)| *key == boot) {
+            start
+        } else {
+            let start = timeline::start_of(boot, self.device_id);
+            self.bound.push((boot, start));
+            start
+        };
+        Some(SpanPlace {
+            start,
+            from_ms,
+            to_ms,
+        })
+    }
+}
+
+/// `spans_of` from the `points` of the record, each stretch at its place on
+/// its PC's timeline where both points around it name one.
+fn spans_from_points(
+    session: &Session,
+    points: Vec<Point>,
+    live: Option<(i64, LiveCounters)>,
+    aside: &Aside,
+) -> Vec<Span> {
+    let Some((points, (start, end), totals)) = record_until(session, points, live) else {
+        return Vec::new();
+    };
+    let mut starts = Starts {
+        device_id: &session.device_id,
+        bound: Vec::new(),
+    };
     let mut spans: Vec<Span> = Vec::new();
     let mut set_aside = [0_i64; MEASURES];
     let mut spread_left = SESSION_SPREAD_MAX_MS;
@@ -683,11 +983,22 @@ fn spans_from_points(
         if amounts.iter().all(|amount| *amount == 0) {
             continue;
         }
+        let place = starts.between(&from, &to);
+        let placed = |piece_start: i64, piece_end: i64| {
+            place.and_then(|place| place.of_piece(&from, &to, (piece_start, piece_end)))
+        };
         // Between two points the time is all of one kind, so it splits by
         // how long each piece lasted.
-        let pieces = split_by(within_reach(from.wall_ms, to.wall_ms), to.wall_ms, aside);
+        let left_out = aside.for_pair(&from, &to, place);
+        let pieces = split_by(
+            within_reach(from.wall_ms, to.wall_ms),
+            to.wall_ms,
+            &left_out,
+        );
         if let [(piece_start, piece_end, false)] = pieces[..] {
-            spans.push(Span::new(piece_start, piece_end, amounts));
+            spans.push(
+                Span::new(piece_start, piece_end, amounts).placed(placed(piece_start, piece_end)),
+            );
             continue;
         }
         let lengths: Vec<i64> = pieces
@@ -705,7 +1016,9 @@ fn spans_from_points(
                     *total += part;
                 }
             } else {
-                spans.push(Span::new(piece_start, piece_end, piece));
+                spans.push(
+                    Span::new(piece_start, piece_end, piece).placed(placed(piece_start, piece_end)),
+                );
             }
         }
     }
@@ -765,6 +1078,9 @@ fn joined(spans: Vec<Span>) -> Vec<Span> {
                 last.runtime_ms += span.runtime_ms;
                 last.active_ms += span.active_ms;
                 last.idle_ms += span.idle_ms;
+                if let (Some(own), Some(other)) = (last.place.as_mut(), span.place) {
+                    own.to_ms = other.to_ms;
+                }
             }
             _ => joined.push(span),
         }
@@ -848,17 +1164,18 @@ pub fn aside_stretches(
     extent: Option<(i64, i64)>,
     now_ms: i64,
     stepping: &Stepping,
-) -> Result<Vec<(i64, i64)>> {
+) -> Result<Aside> {
     let beside = match extent.filter(|_| stepping.contains(&session.game_id)) {
         Some(extent) => beside_on_its_device(conn, session, extent, now_ms, stepping)?,
-        None => Vec::new(),
+        None => Aside::default(),
     };
     if !added_by_hand(conn, &session.id)? {
         return Ok(beside);
     }
-    let mut stretches = beside;
-    stretches.extend(recorded_elsewhere(conn, session)?);
-    Ok(join_stretches(stretches))
+    let mut aside = beside;
+    aside.clock.extend(recorded_elsewhere(conn, session)?);
+    aside.clock = join_stretches(aside.clock);
+    Ok(aside)
 }
 
 /// `stretches` in clock order, those that meet or overlap joined, as
@@ -961,25 +1278,36 @@ const PLACED_SESSIONS: &str = "(SELECT DISTINCT session_id FROM play_slices
          WHERE slice_start >= ?1 AND slice_start < ?2) placed";
 
 /// The stretches of the session `running`, which the tracker here runs,
-/// that `keep` takes: up to its last checkpoint, which lies at most
+/// that `keep` takes, each on the clock and at its place on the PC's
+/// timeline: up to its last checkpoint, which lies at most
 /// `CHECKPOINT_INTERVAL` behind, as a read without the tracker's counters
-/// places it, see `totals::running_spans`, and on from there up to
-/// `until_ms` where given. Its close builds again what depends on it.
+/// places it, see `totals::running_spans`, and on from its newest event up
+/// to `until_ms` where given, on the timeline as far on from its last point
+/// as on the clock. Its close builds again what depends on it.
 fn running_stretches(
     conn: &Connection,
     running: &Session,
     keep: impl Fn(&Span) -> bool,
     until_ms: Option<i64>,
-) -> Result<Vec<(i64, i64)>> {
+) -> Result<Vec<(i64, i64, Option<SpanPlace>)>> {
     let events = placing_events(conn, &running.id)?;
     let last = last_point(running, &events);
-    let mut stretches: Vec<(i64, i64)> = spans_of(running, &events, last, &[])
+    let spans = spans_of(running, &events, last, &[]);
+    let mut stretches: Vec<(i64, i64, Option<SpanPlace>)> = spans
         .iter()
         .filter(|span| keep(span) && span.end_ms > span.start_ms)
-        .map(|span| (span.start_ms, span.end_ms))
+        .map(|span| (span.start_ms, span.end_ms, span.place))
         .collect();
     if let (Some((at, _)), Some(until_ms)) = (last, until_ms) {
-        stretches.push((at, until_ms));
+        let place = record_points(&events)
+            .last()
+            .and_then(|point| point.place_at(at))
+            .map(|(boot, ms)| SpanPlace {
+                start: timeline::start_of(boot, &running.device_id),
+                from_ms: ms,
+                to_ms: ms.saturating_add(until_ms.saturating_sub(at).max(0)),
+            });
+        stretches.push((at, until_ms, place));
     }
     Ok(stretches)
 }
@@ -1062,12 +1390,11 @@ fn recorded_elsewhere(conn: &Connection, session: &Session) -> Result<Vec<(i64, 
             |row| row.get(0),
         )?;
         if beside {
-            stretches.extend(running_stretches(
-                conn,
-                &running,
-                |span| span.active_ms > 0,
-                None,
-            )?);
+            stretches.extend(
+                running_stretches(conn, &running, |span| span.active_ms > 0, None)?
+                    .into_iter()
+                    .map(|(from, to, _)| (from, to)),
+            );
         }
     }
     Ok(stretches
@@ -1083,14 +1410,17 @@ fn recorded_elsewhere(conn: &Connection, session: &Session) -> Result<Vec<(i64, 
 /// runs fell, found by their slices, an open one up to its last event, so
 /// play placed past a session's end after a step of the clock counts too,
 /// and those the tracker here runs up to `now_ms`, as all of their time
-/// past their last checkpoint is runtime, see `running_stretches`.
+/// past their last checkpoint is runtime, see `running_stretches`. Those
+/// with a place on the PC's timeline it leaves out where they ran at the
+/// same time, see `Aside::for_pair`, and the rest where the clock showed
+/// them.
 fn beside_on_its_device(
     conn: &Connection,
     session: &Session,
     (from, to): (i64, i64),
     now_ms: i64,
     stepping: &Stepping,
-) -> Result<Vec<(i64, i64)>> {
+) -> Result<Aside> {
     let mut stored = conn.prepare_cached(&format!(
         "SELECT sessions.id, sessions.game_id FROM {PLACED_SESSIONS}
              CROSS JOIN sessions ON sessions.id = placed.session_id
@@ -1109,14 +1439,16 @@ fn beside_on_its_device(
             beside.push(id);
         }
     }
-    let mut spans_of_session = conn.prepare_cached(
-        "SELECT span_start, span_end FROM play_spans
+    let mut spans_of_session = conn.prepare_cached(&format!(
+        "SELECT {} FROM play_spans
              WHERE session_id = ?1 AND span_end > span_start AND runtime_ms > 0",
-    )?;
-    let mut stretches = Vec::new();
+        span_columns("play_spans")
+    ))?;
+    let mut stretches: Vec<(i64, i64, Option<SpanPlace>)> = Vec::new();
     for id in &beside {
-        for row in spans_of_session.query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))? {
-            stretches.push(row?);
+        for row in spans_of_session.query_map([id], |row| span_from(row, 0))? {
+            let span = row?;
+            stretches.push((span.start_ms, span.end_ms, span.place));
         }
     }
     for running in running {
@@ -1132,13 +1464,22 @@ fn beside_on_its_device(
             )?);
         }
     }
-    Ok(join_stretches(
-        stretches
-            .into_iter()
-            .map(|(start, end): (i64, i64)| (start.max(from), end.min(to)))
-            .filter(|(start, end)| start < end)
-            .collect(),
-    ))
+    let mut aside = Aside::default();
+    for (start_ms, end_ms, place) in stretches {
+        match place {
+            Some(place) => aside.beside.push(Beside {
+                start_ms,
+                end_ms,
+                place,
+            }),
+            None if start_ms.max(from) < end_ms.min(to) => {
+                aside.clock.push((start_ms.max(from), end_ms.min(to)));
+            }
+            None => {}
+        }
+    }
+    aside.clock = join_stretches(aside.clock);
+    Ok(aside)
 }
 
 /// Sessions whose time set aside depends on play in `spans`, each a start,
@@ -1626,14 +1967,15 @@ fn place_session(
     let spans = spans_with_aside(&session, &events, until, |extent| {
         let mut aside = aside_stretches(conn, &session, extent, now_ms, stepping)?;
         if !yielded.is_empty() {
-            aside.extend_from_slice(yielded);
-            aside = join_stretches(aside);
+            aside.clock.extend_from_slice(yielded);
+            aside.clock = join_stretches(aside.clock);
         }
         Ok(aside)
     })?;
     let mut insert_span = conn.prepare_cached(
-        "INSERT INTO play_spans (session_id, span_start, span_end, runtime_ms, active_ms, idle_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO play_spans (session_id, span_start, span_end, runtime_ms, active_ms, idle_ms,
+                 timeline_boot, timeline_start, timeline_end)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?;
     for span in &spans {
         insert_span.execute(params![
@@ -1642,7 +1984,10 @@ fn place_session(
             span.end_ms,
             span.runtime_ms,
             span.active_ms,
-            span.idle_ms
+            span.idle_ms,
+            span.place.map(|place| place.start),
+            span.place.map(|place| place.from_ms),
+            span.place.map(|place| place.to_ms)
         ])?;
     }
     let mut insert = conn.prepare_cached(
@@ -1965,14 +2310,16 @@ mod tests {
                     end_ms: ms(&at(18, 10, 0)),
                     runtime_ms: 10 * MINUTE,
                     active_ms: 10 * MINUTE,
-                    idle_ms: 0
+                    idle_ms: 0,
+                    place: None,
                 },
                 Span {
                     start_ms: ms(&at(18, 10, 0)),
                     end_ms: ms(&at(18, 20, 0)),
                     runtime_ms: 10 * MINUTE,
                     active_ms: 0,
-                    idle_ms: 10 * MINUTE
+                    idle_ms: 10 * MINUTE,
+                    place: None,
                 },
             ]
         );
@@ -2445,7 +2792,8 @@ mod tests {
                 end_ms: ms(&at(19, 30, 0)),
                 runtime_ms: 30 * MINUTE,
                 active_ms: 0,
-                idle_ms: 30 * MINUTE
+                idle_ms: 30 * MINUTE,
+                place: None,
             })
         );
         assert_eq!(
@@ -2637,6 +2985,48 @@ mod tests {
         // Version 3 dropped play from before a clock set back.
         settings::set_setting(&db, PLAY_SLICES_VERSION_SETTING, "3").unwrap();
         assert_eq!(ensure_current(&db).unwrap(), 1);
+    }
+
+    #[test]
+    fn spans_of_version_7_get_places() {
+        use crate::db::repo::settings;
+        use crate::playtime::testing::Mark::Check;
+        use crate::playtime::testing::{database, game, placed};
+
+        let db = database();
+        let one = game(&db, "One");
+        let id = placed(
+            &db,
+            &one,
+            "device",
+            ("2026-10-01T18:00:00Z", 60 * MINUTE),
+            &[Check(20, 20, 20)],
+        );
+        let places = || {
+            db.with_conn(|conn| {
+                conn.query_row(
+                    "SELECT COUNT(timeline_boot) FROM play_spans WHERE session_id = ?1",
+                    [&id],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(map_db)
+            })
+            .unwrap()
+        };
+        assert_eq!(places(), 1);
+        // Version 7 kept no place.
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE play_spans SET timeline_boot = NULL, timeline_start = NULL,
+                     timeline_end = NULL",
+                [],
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+        settings::set_setting(&db, PLAY_SLICES_VERSION_SETTING, "7").unwrap();
+        assert_eq!(ensure_version(&db).unwrap(), 1);
+        assert_eq!(places(), 1);
     }
 
     #[test]
@@ -3114,31 +3504,42 @@ mod tests {
         .unwrap()
     }
 
-    /// A launcher and a game on this PC, recorded in either order, with what
-    /// the launcher counts after each order and after a rebuild of all.
+    /// A session of a launcher from 18:00 and those of games beside it on
+    /// this PC, each a start, its place on the PC's timeline in minutes, see
+    /// `testing::placed`, none as of an older version, and its marks. With
+    /// what the launcher counts, recorded first and last and after a
+    /// rebuild of all.
     fn launcher_counts(
-        launcher: &[crate::playtime::testing::Mark],
-        game_start: &str,
-        game_marks: &[crate::playtime::testing::Mark],
+        launcher: (Option<i64>, &[crate::playtime::testing::Mark]),
+        games: &[(&str, Option<i64>, &[crate::playtime::testing::Mark])],
     ) -> Vec<i64> {
         use crate::integrity::ledger;
-        use crate::playtime::testing::{database, game, recorded};
+        use crate::playtime::testing::{database, game, placed, recorded};
 
         ledger::act_as(Some(&ledger::test_pc("device")));
+        let record = |db: &Database,
+                      game_id: &str,
+                      start: &str,
+                      since: Option<i64>,
+                      marks: &[crate::playtime::testing::Mark]| match since {
+            Some(since) => placed(db, game_id, "device", (start, since * MINUTE), marks),
+            None => recorded(db, game_id, "device", start, marks),
+        };
         let mut counts = Vec::new();
         for launcher_first in [true, false] {
             let db = database();
-            let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
+            let client = game(&db, "Client");
             crate::db::repo::games::set_steps_aside(&db, &client, true).unwrap();
             let start = "2026-10-02T18:00:00Z";
-            let id = if launcher_first {
-                let id = recorded(&db, &client, "device", start, launcher);
-                recorded(&db, &match_game, "device", game_start, game_marks);
-                id
-            } else {
-                recorded(&db, &match_game, "device", game_start, game_marks);
-                recorded(&db, &client, "device", start, launcher)
-            };
+            let mut id = None;
+            if launcher_first {
+                id = Some(record(&db, &client, start, launcher.0, launcher.1));
+            }
+            for (index, &(game_start, since, marks)) in games.iter().enumerate() {
+                let match_game = game(&db, &format!("Match {index}"));
+                record(&db, &match_game, game_start, since, marks);
+            }
+            let id = id.unwrap_or_else(|| record(&db, &client, start, launcher.0, launcher.1));
             counts.push(counted(&db, &id) / MINUTE);
             rebuild_all(&db).unwrap();
             counts.push(counted(&db, &id) / MINUTE);
@@ -3152,16 +3553,36 @@ mod tests {
         use crate::playtime::testing::Mark::{Check, Step};
         // Both set back two minutes at 18:29. The game from 18:20 ends at
         // 18:28 with its play up to 18:29 before the step, where the
-        // launcher steps aside too.
+        // launcher steps aside once, as each pass of it ran beside the
+        // game's pass of its time alone.
         let counts = launcher_counts(
-            &[Check(29, 29, 29), Step(29, -2), Check(40, 40, 40)],
-            "2026-10-02T18:20:00Z",
-            &[Check(9, 9, 9), Step(9, -2), Check(10, 10, 10)],
+            (
+                Some(60),
+                &[Check(29, 29, 29), Step(29, -2), Check(40, 40, 40)],
+            ),
+            &[(
+                "2026-10-02T18:20:00Z",
+                Some(80),
+                &[Check(9, 9, 9), Step(9, -2), Check(10, 10, 10)],
+            )],
         );
-        // By the clock alone the launcher's pass after the step steps aside
-        // for the game's pass before it too, a minute it did not run beside,
-        // so this pins 29 where real time gives 30, until relations run on
-        // real time.
+        assert_eq!(counts, [30; 4]);
+    }
+
+    #[test]
+    fn unplaced_launcher_steps_aside_by_clock() {
+        use crate::playtime::testing::Mark::{Check, Step};
+        // As above by older versions, which name no place: by the clock the
+        // launcher's pass after the step steps aside for the game's pass
+        // before it too, a minute it did not run beside.
+        let counts = launcher_counts(
+            (None, &[Check(29, 29, 29), Step(29, -2), Check(40, 40, 40)]),
+            &[(
+                "2026-10-02T18:20:00Z",
+                None,
+                &[Check(9, 9, 9), Step(9, -2), Check(10, 10, 10)],
+            )],
+        );
         assert_eq!(counts, [29; 4]);
     }
 
@@ -3169,17 +3590,137 @@ mod tests {
     fn launcher_steps_aside_for_inverted_session() {
         use crate::playtime::testing::Mark::{Check, Step};
         // Both set back half an hour at 18:45. The game from 18:35 ends at
-        // 18:17, before its start.
+        // 18:17, before its start. Each pass of the launcher steps aside for
+        // the pass of the game it ran beside, not for both passes of the
+        // game between 18:15 and 18:17.
         let counts = launcher_counts(
-            &[Check(45, 45, 45), Step(45, -30), Check(60, 60, 60)],
-            "2026-10-02T18:35:00Z",
-            &[Check(10, 10, 10), Step(10, -30), Check(12, 12, 12)],
+            (
+                Some(60),
+                &[Check(45, 45, 45), Step(45, -30), Check(60, 60, 60)],
+            ),
+            &[(
+                "2026-10-02T18:35:00Z",
+                Some(95),
+                &[Check(10, 10, 10), Step(10, -30), Check(12, 12, 12)],
+            )],
         );
-        // By the clock alone each pass of the launcher steps aside for both
-        // passes of the game between 18:15 and 18:17, two minutes it did not
-        // run beside, so this pins 46 where real time gives 48, until
-        // relations run on real time.
-        assert_eq!(counts, [46; 4]);
+        assert_eq!(counts, [48; 4]);
+    }
+
+    #[test]
+    fn launcher_steps_aside_in_its_showing() {
+        use crate::playtime::testing::Mark::{Check, Step};
+        // Set back an hour at 19:00 and on up to 18:50. A game from 18:10 to
+        // 18:25 ran in its first hour, another from 18:15 to 18:20 by the
+        // clock in its second, so each lies wholly inside the stretch its
+        // clock showed twice, and the launcher steps aside in each pass for
+        // the game it ran beside alone.
+        let counts = launcher_counts(
+            (
+                Some(60),
+                &[Check(60, 60, 60), Step(60, -60), Check(110, 110, 110)],
+            ),
+            &[
+                ("2026-10-02T18:10:00Z", Some(70), &[Check(15, 15, 15)]),
+                ("2026-10-02T18:15:00Z", Some(135), &[Check(5, 5, 5)]),
+            ],
+        );
+        assert_eq!(counts, [90; 4]);
+    }
+
+    #[test]
+    fn missed_restart_compares_by_clock() {
+        use crate::playtime::testing::Mark::Check;
+        // The launcher ran from 18:00, an hour after the PC started. Windows'
+        // count of starts missed a restart, after which the clock stood
+        // behind, so a game from 18:25 by the clock names the same start and
+        // a place the launcher's first ten minutes covered. Their clocks, 25
+        // minutes apart there, tell the two starts apart, which compare on
+        // the clock.
+        let counts = launcher_counts(
+            (Some(60), &[Check(30, 30, 30)]),
+            &[("2026-10-02T18:25:00Z", Some(60), &[Check(10, 10, 10)])],
+        );
+        assert_eq!(counts, [25; 4]);
+    }
+
+    #[test]
+    fn places_ignore_runtime_jumps() {
+        use crate::playtime::testing::Mark::Check;
+        use crate::playtime::testing::{database, game, placed};
+
+        let db = database();
+        let one = game(&db, "One");
+        // From an hour after the PC started, its runtime ran five minutes
+        // ahead of the clock between 18:10 and 18:20, as a monotonic clock
+        // that jumped counts.
+        let id = placed(
+            &db,
+            &one,
+            "device",
+            ("2026-10-02T18:00:00Z", 60 * MINUTE),
+            &[Check(10, 10, 10), Check(20, 25, 25)],
+        );
+        let ends: Vec<Option<i64>> = db
+            .with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT timeline_end FROM play_spans WHERE session_id = ?1 ORDER BY span_start",
+                )?;
+                let rows = stmt.query_map([&id], |row| row.get(0));
+                rows?.collect::<rusqlite::Result<_>>().map_err(map_db)
+            })
+            .unwrap();
+        assert_eq!(ends.last(), Some(&Some(80 * MINUTE)));
+    }
+
+    #[test]
+    fn damaged_place_reads_none() {
+        let read = |ms: i64| {
+            place_of(
+                &serde_json::json!({
+                    "place": { "boot": "00112233aabbccdd", "machine": "8899aabbccddeeff", "ms": ms }
+                })
+                .to_string(),
+            )
+        };
+        assert!(read(5).is_some());
+        assert_eq!(read(-1), None);
+        assert_eq!(read(PLACE_MAX_MS + 1), None);
+    }
+
+    #[test]
+    fn spans_keep_their_place() {
+        use crate::playtime::testing::Mark::{Check, Gap};
+        use crate::playtime::testing::{database, game, placed};
+
+        let db = database();
+        let one = game(&db, "One");
+        // From an hour after the PC started, asleep from 18:20 to 19:20.
+        let id = placed(
+            &db,
+            &one,
+            "device",
+            ("2026-10-02T18:00:00Z", 60 * MINUTE),
+            &[Check(20, 20, 20), Gap(80), Check(90, 30, 30)],
+        );
+        let stored: Vec<(i64, i64, i64)> = db
+            .with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT span_start, timeline_start, timeline_end FROM play_spans
+                         WHERE session_id = ?1 ORDER BY span_start",
+                )?;
+                let rows = stmt.query_map([&id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)));
+                rows?.collect::<rusqlite::Result<_>>().map_err(map_db)
+            })
+            .unwrap();
+        // The sleep moves the timeline as far as the clock.
+        assert_eq!(
+            stored,
+            [
+                (ms(&at(18, 0, 0)), 60 * MINUTE, 80 * MINUTE),
+                (ms(&at(19, 20, 0)), 140 * MINUTE, 150 * MINUTE),
+            ]
+        );
     }
 
     #[test]

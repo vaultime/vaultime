@@ -19,7 +19,7 @@ use crate::db::repo::sessions::row_to_session;
 use crate::earlier::shown_earlier_playtime_in;
 use crate::error::Result;
 use crate::integrity;
-use crate::playtime::slices::{Span, apportion, slice_of, wall_ms};
+use crate::playtime::slices::{Span, apportion, slice_of, span_columns, span_from, wall_ms};
 use crate::playtime::strip::{PlayRun, SideBySideGroup, StripPart, play_runs, side_by_side};
 use crate::playtime::totals::{
     DayTotals, Sharing, counted_until, day_start_ms, day_totals_in, name_holders_among,
@@ -628,22 +628,14 @@ fn stored_spans(conn: &Connection, ids: &[&str]) -> Result<HashMap<String, Vec<S
     if ids.is_empty() {
         return Ok(stored);
     }
-    let mut stmt = conn.prepare_cached(
-        "SELECT session_id, span_start, span_end, runtime_ms, active_ms, idle_ms
-             FROM play_spans WHERE session_id IN (SELECT value FROM json_each(?1))
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT play_spans.session_id, {} FROM play_spans
+             WHERE session_id IN (SELECT value FROM json_each(?1))
              ORDER BY session_id, span_start",
-    )?;
+        span_columns("play_spans")
+    ))?;
     let rows = stmt.query_map([serde_json::to_string(ids).unwrap_or_default()], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            Span {
-                start_ms: row.get(1)?,
-                end_ms: row.get(2)?,
-                runtime_ms: row.get(3)?,
-                active_ms: row.get(4)?,
-                idle_ms: row.get(5)?,
-            },
-        ))
+        Ok((row.get::<_, String>(0)?, span_from(row, 1)?))
     })?;
     for row in rows {
         let (id, span) = row?;

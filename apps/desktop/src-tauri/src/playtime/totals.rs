@@ -21,7 +21,8 @@ use crate::playtime::extent;
 use crate::playtime::games::counts_as_play;
 use crate::playtime::slices::{
     self as slices, STEPS_ASIDE, Slice, Span, apportion, aside_stretches, last_point,
-    placing_events, slice_of, slices_from, spans_with_aside, stepping_games, sum_of, wall_ms,
+    placing_events, same_start, scaled, slice_of, slices_from, span_columns, span_from,
+    spans_with_aside, stepping_games, sum_of, wall_ms,
 };
 use crate::tracking::live::LiveSessions;
 use crate::tracking::usage::copies;
@@ -258,8 +259,7 @@ fn range_play(
     if let Some(spans_from) = spans_from {
         let mut stmt = conn.prepare_cached(&range_sql(
             "play_spans",
-            "play_spans.session_id, play_spans.span_start, play_spans.span_end,
-                 play_spans.runtime_ms, play_spans.active_ms, play_spans.idle_ms",
+            &format!("play_spans.session_id, {}", span_columns("play_spans")),
             "play_spans.span_end >= ?1 AND play_spans.span_start < ?2",
             game_id.is_some(),
         ))?;
@@ -267,13 +267,7 @@ fn range_play(
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
-                Span {
-                    start_ms: row.get(2)?,
-                    end_ms: row.get(3)?,
-                    runtime_ms: row.get(4)?,
-                    active_ms: row.get(5)?,
-                    idle_ms: row.get(6)?,
-                },
+                span_from(row, 2)?,
             ))
         })?;
         spans.extend(
@@ -380,24 +374,15 @@ fn copy_spans(
         .filter(|session| !open.contains_key(*session))
         .collect();
     if !stored.is_empty() {
-        let mut stmt = conn.prepare_cached(
-            "SELECT session_id, span_start, span_end, runtime_ms, active_ms, idle_ms
-                 FROM play_spans
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT play_spans.session_id, {} FROM play_spans
                  WHERE session_id IN (SELECT value FROM json_each(?1))
                    AND span_end >= ?2 AND span_start < ?3",
-        )?;
+            span_columns("play_spans")
+        ))?;
         let ids = serde_json::to_string(&stored).unwrap_or_default();
         let rows = stmt.query_map(params![ids, from_ms, to_ms], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                Span {
-                    start_ms: row.get(1)?,
-                    end_ms: row.get(2)?,
-                    runtime_ms: row.get(3)?,
-                    active_ms: row.get(4)?,
-                    idle_ms: row.get(5)?,
-                },
-            ))
+            Ok((row.get::<_, String>(0)?, span_from(row, 1)?))
         })?;
         for row in rows {
             let (session, span) = row?;
@@ -450,44 +435,211 @@ fn piece_in(span: &Span, cell: i64) -> Option<Piece> {
     })
 }
 
-/// Clock time of `measure` among `pieces`, the densest piece counting at
-/// each moment. A piece without length counts in full.
+/// Where a piece lay on its PC's timeline, see `slices::SpanPlace`: the
+/// start of the PC and its bounds in milliseconds since.
+type OnTimeline = (i64, i64, i64);
+
+/// A piece with where it lay on its PC's timeline, see `placed_piece`.
+type PlacedPiece = (Piece, Option<OnTimeline>);
+
+/// The part of `span` in the quarter hour from `cell`, see `piece_in`, with
+/// where it lay on its PC's timeline, its share of the stretch's place. A
+/// piece without length has no place there.
+fn placed_piece(span: &Span, cell: i64) -> Option<PlacedPiece> {
+    let piece = piece_in(span, cell)?;
+    let length = span.length_ms();
+    let place = span
+        .place
+        .filter(|_| piece.1 > piece.0 && length > 0)
+        .map(|place| {
+            let timeline_ms = place.to_ms - place.from_ms;
+            let at = |ms: i64| place.from_ms + scaled(timeline_ms, ms - span.start_ms, length);
+            (place.start, at(piece.0), at(piece.1))
+        });
+    Some((piece, place))
+}
+
+/// A pass of the clock of one start of a PC, see `layered`: the start and
+/// its number among the passes there.
+type Pass = (i64, usize);
+
+/// The pieces of one quarter hour, each with its group and the pass of the
+/// clock it lies in, None for one that compares on the clock alone, see
+/// `layered`.
+struct Layered {
+    pieces: Vec<(usize, Piece, Option<Pass>)>,
+    groups: usize,
+}
+
+impl Layered {
+    /// How much of `measure` the groups share, see `real_once`: what each
+    /// counts on its own, added up, minus what all count at once.
+    fn overlap(&self, measure: usize) -> i64 {
+        let each: f64 = (0..self.groups)
+            .map(|group| {
+                real_once(
+                    self.pieces.iter().filter(|piece| piece.0 == group),
+                    Some(measure),
+                )
+            })
+            .sum();
+        (each - real_once(self.pieces.iter(), Some(measure)))
+            .max(0.0)
+            .round() as i64
+    }
+
+    /// The real time the timed pieces cover, each moment once.
+    fn covered_ms(&self) -> i64 {
+        real_once(self.pieces.iter(), None).round() as i64
+    }
+}
+
+/// The `groups` of pieces of one quarter hour, each piece with where it lay
+/// on its PC's timeline, with the pass each lies in, see `passes_of`.
+fn layered(groups: Vec<Vec<PlacedPiece>>) -> Layered {
+    let count = groups.len();
+    let pieces: Vec<(usize, Piece, Option<OnTimeline>)> = groups
+        .into_iter()
+        .enumerate()
+        .flat_map(|(group, pieces)| {
+            pieces
+                .into_iter()
+                .map(move |(piece, place)| (group, piece, place))
+        })
+        .collect();
+    let mut starts: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    for (index, (_, _, place)) in pieces.iter().enumerate() {
+        if let Some((start, ..)) = place {
+            starts.entry(*start).or_default().push(index);
+        }
+    }
+    let mut passes: Vec<Option<Pass>> = vec![None; pieces.len()];
+    for (start, indices) in starts {
+        for (index, number) in passes_of(&pieces, indices) {
+            passes[index] = Some((start, number));
+        }
+    }
+    Layered {
+        pieces: pieces
+            .into_iter()
+            .zip(passes)
+            .map(|((group, piece, _), pass)| (group, piece, pass))
+            .collect(),
+        groups: count,
+    }
+}
+
+/// The passes of the clock among the pieces at `indices` of `pieces`, all
+/// of one start of a PC, each kept piece with the number of its pass. A
+/// pass is a stretch of the clock between two of its steps: pieces whose
+/// clocks agree, see `slices::same_start`, over the time between them on
+/// the timeline lie in one, and so does a piece and one it met there. A
+/// piece whose clock disagrees with one it met counts as of another start
+/// and is left out, to compare on the clock alone.
+fn passes_of(
+    pieces: &[(usize, Piece, Option<OnTimeline>)],
+    mut indices: Vec<usize>,
+) -> Vec<(usize, usize)> {
+    let bounds = |index: usize| {
+        let (_, piece, place) = &pieces[index];
+        let (_, from, to) = place.unwrap_or_default();
+        (piece.0 - from, from, to)
+    };
+    // The latest first, so a missed restart leaves out the earlier pieces.
+    indices.sort_by_key(|&index| {
+        let (lag, from, to) = bounds(index);
+        (std::cmp::Reverse(to), std::cmp::Reverse(from), lag, index)
+    });
+    let mut kept: Vec<(usize, usize)> = Vec::with_capacity(indices.len());
+    // Each pass by the lag of its first piece and where that piece ended.
+    let mut passes: Vec<(i64, i64)> = Vec::new();
+    'pieces: for index in indices {
+        let (lag, from, to) = bounds(index);
+        let mut met = None;
+        for &(other, pass) in &kept {
+            let (other_lag, other_from, other_to) = bounds(other);
+            let (meets, parts) = (from.max(other_from), to.min(other_to));
+            if meets < parts {
+                if !same_start(lag, other_lag, parts) {
+                    continue 'pieces;
+                }
+                met.get_or_insert(pass);
+            }
+        }
+        let pass = met
+            .or_else(|| {
+                passes.iter().position(|&(pass_lag, pass_to)| {
+                    same_start(lag, pass_lag, (to - pass_to).abs())
+                })
+            })
+            .unwrap_or_else(|| {
+                passes.push((lag, to));
+                passes.len() - 1
+            });
+        kept.push((index, pass));
+    }
+    kept
+}
+
+/// What `pieces` hold of `measure` once in real time, or the real time
+/// their timed pieces cover without one. At each moment of the clock, the
+/// passes of one start that cover it ran at as many moments of real time,
+/// each counting its densest piece there, and the passes of other starts
+/// and the pieces on the clock alone, as one more, count as the same
+/// moments, the densest of each first, as the clock cannot tell which pass
+/// another start's play met. Without passes that is the densest piece at
+/// each moment of the clock. A piece without length counts in full.
 #[allow(
     clippy::cast_precision_loss,
     reason = "milliseconds of play fit f64 exactly"
 )]
-fn clock_once(pieces: &[Piece], measure: usize) -> f64 {
-    let untimed: f64 = pieces
+fn real_once<'a>(
+    pieces: impl Iterator<Item = &'a (usize, Piece, Option<Pass>)>,
+    measure: Option<usize>,
+) -> f64 {
+    let (timed, untimed): (Vec<_>, Vec<_>) =
+        pieces.partition(|(_, (start, end, _), _)| end > start);
+    let untimed: f64 = measure.map_or(0.0, |measure| {
+        untimed
+            .iter()
+            .map(|(_, (_, _, amounts), _)| amounts[measure])
+            .sum()
+    });
+    let mut bounds: Vec<i64> = timed
         .iter()
-        .filter(|(start, end, _)| end <= start)
-        .map(|(_, _, amounts)| amounts[measure])
-        .sum();
-    let mut bounds: Vec<i64> = pieces
-        .iter()
-        .filter(|(start, end, _)| end > start)
-        .flat_map(|(start, end, _)| [*start, *end])
+        .flat_map(|(_, (start, end, _), _)| [*start, *end])
         .collect();
     bounds.sort_unstable();
     bounds.dedup();
-    let mut timed = 0.0;
+    let mut real = 0.0;
+    let mut layers: BTreeMap<Option<i64>, BTreeMap<usize, f64>> = BTreeMap::new();
     for pair in bounds.windows(2) {
         let (from, to) = (pair[0], pair[1]);
-        let densest = pieces
-            .iter()
-            .filter(|(start, end, _)| end > start && *start <= from && *end >= to)
-            .map(|(start, end, amounts)| amounts[measure] / (end - start) as f64)
-            .fold(0.0, f64::max);
-        timed += densest * (to - from) as f64;
+        layers.clear();
+        for (_, (start, end, amounts), pass) in &timed {
+            if *start > from || *end < to {
+                continue;
+            }
+            let density = measure.map_or(1.0, |measure| amounts[measure] / (end - start) as f64);
+            let (of, number) = pass.map_or((None, 0), |(of, number)| (Some(of), number));
+            let densest = layers.entry(of).or_default().entry(number).or_insert(0.0);
+            *densest = densest.max(density);
+        }
+        // The densest of each start's passes meet first.
+        let mut ranks: Vec<f64> = Vec::new();
+        for passes in layers.values() {
+            let mut densities: Vec<f64> = passes.values().copied().collect();
+            densities.sort_by(|a, b| b.total_cmp(a));
+            for (rank, density) in densities.into_iter().enumerate() {
+                match ranks.get_mut(rank) {
+                    Some(best) => *best = best.max(density),
+                    None => ranks.push(density),
+                }
+            }
+        }
+        real += ranks.iter().sum::<f64>() * (to - from) as f64;
     }
-    untimed + timed
-}
-
-/// How much of `measure` the groups of `pieces` share on the clock: what
-/// each group counts on its own, added up, minus what all count at once.
-fn clock_overlap(groups: &[Vec<Piece>], measure: usize) -> i64 {
-    let each: f64 = groups.iter().map(|own| clock_once(own, measure)).sum();
-    let all: Vec<Piece> = groups.iter().flatten().copied().collect();
-    (each - clock_once(&all, measure)).max(0.0).round() as i64
+    untimed + real
 }
 
 /// Clock time with a game running in each quarter hour, games side by side
@@ -495,8 +647,8 @@ fn clock_overlap(groups: &[Vec<Piece>], measure: usize) -> i64 {
 /// much the games only ran idle. `once` holds each shown game's time per
 /// quarter hour and `spans` the stretches it was placed from. Where one game
 /// ran, that is its time in the slices exactly. Where several did, the
-/// stretches tell how much of their time overlapped on the clock, which is
-/// taken out.
+/// stretches tell how much of their time overlapped in real time, see
+/// `Layered`, which is taken out.
 fn played_by_slice(
     once: &BTreeMap<(String, i64), [i64; 3]>,
     spans: &[(String, Span)],
@@ -520,14 +672,14 @@ fn played_by_slice(
         .map(|(start_ms, _)| *start_ms)
         .collect();
     // The pieces of each game in each quarter hour that games share.
-    let mut pieces: HashMap<i64, BTreeMap<&str, Vec<Piece>>> = HashMap::new();
+    let mut pieces: HashMap<i64, BTreeMap<&str, Vec<PlacedPiece>>> = HashMap::new();
     for (game, span) in spans {
         if span.runtime_ms <= 0 || shared.is_empty() {
             continue;
         }
         let first = slice_of(span.start_ms);
         for &cell in shared.range(first..=slice_of(span.end_ms)) {
-            if let Some(piece) = piece_in(span, cell) {
+            if let Some(piece) = placed_piece(span, cell) {
                 pieces
                     .entry(cell)
                     .or_default()
@@ -543,10 +695,9 @@ fn played_by_slice(
             let Some(games) = pieces.get(&start_ms) else {
                 return (start_ms, sum);
             };
-            let groups: Vec<Vec<Piece>> = games.values().cloned().collect();
+            let layered = layered(games.values().cloned().collect());
             let once = |measure: usize| {
-                (sum[measure] - clock_overlap(&groups, measure))
-                    .clamp(largest[measure], sum[measure])
+                (sum[measure] - layered.overlap(measure)).clamp(largest[measure], sum[measure])
             };
             let played = once(RUNTIME);
             let active = once(ACTIVE).min(played);
@@ -695,13 +846,15 @@ fn fill_set_aside_in(
 /// Each slice as it counts, in the order given. One game cannot be played
 /// twice at once, so where copies of it that two games recorded ran at the
 /// same time, like linked installs, two PCs or two installs on one phone,
-/// the time their stretches in `spans` overlap on the clock counts once,
-/// shared by what each copy ran. A quarter hour holds no more than it
-/// lasts, or than the game that put the most in it put there, as a device
-/// whose clock was set back while it played showed that quarter hour twice
-/// and played it both times. A moment one copy was played in while another
-/// sat idle counts as active. Time without a stretch of clock has no place
-/// on the clock to share and counts in full.
+/// the time their stretches in `spans` overlap in real time, see
+/// `Layered`, counts once, shared by what each copy ran. A quarter
+/// hour holds no more than it lasts or than the real time its pieces
+/// cover, which reach past it where a PC showed it twice, or than the game
+/// that put the most in it put there, as a device whose clock was set back
+/// while it played showed that quarter hour twice and played it both
+/// times. A moment one copy was played in while another sat idle counts as
+/// active. Time without a stretch of clock has no place on the clock to
+/// share and counts in full.
 fn counted_once(slices: &[CopyCell], spans: &HashMap<String, Vec<Span>>) -> Vec<Slice> {
     let mut counted: Vec<Slice> = slices.iter().map(|(.., slice)| *slice).collect();
     for indices in shared_cells(slices) {
@@ -714,7 +867,7 @@ fn counted_once(slices: &[CopyCell], spans: &HashMap<String, Vec<Span>>) -> Vec<
         };
         // Each recording game's pieces of clock in the quarter hour, and
         // what it put there in all and without a stretch of clock.
-        let mut makers: BTreeMap<&str, (Vec<Piece>, [i64; 3], i64)> = BTreeMap::new();
+        let mut makers: BTreeMap<&str, (Vec<PlacedPiece>, [i64; 3], i64)> = BTreeMap::new();
         let mut seen = HashSet::new();
         for &index in &indices {
             let (_, session, recorded, slice) = &slices[index];
@@ -729,10 +882,10 @@ fn counted_once(slices: &[CopyCell], spans: &HashMap<String, Vec<Span>>) -> Vec<
                 .get(*session)
                 .into_iter()
                 .flatten()
-                .filter_map(|span| piece_in(span, cell))
+                .filter_map(|span| placed_piece(span, cell))
             {
-                if piece.1 <= piece.0 {
-                    maker.2 += piece.2[RUNTIME].round() as i64;
+                if piece.0.1 <= piece.0.0 {
+                    maker.2 += piece.0.2[RUNTIME].round() as i64;
                 }
                 maker.0.push(piece);
             }
@@ -740,19 +893,21 @@ fn counted_once(slices: &[CopyCell], spans: &HashMap<String, Vec<Span>>) -> Vec<
         // The most one recording game put in the quarter hour, in all, of
         // active time and on the clock, and the time without a place there.
         let (mut most, mut most_active, mut most_timed, mut untimed) = (0, 0, 0, 0);
-        let mut groups: Vec<Vec<Piece>> = Vec::new();
+        let mut placed: Vec<Vec<PlacedPiece>> = Vec::new();
         for (pieces, sums, without_clock) in makers.into_values() {
             let without_clock = without_clock.min(sums[RUNTIME]);
             most = most.max(sums[RUNTIME]);
             most_active = most_active.max(sums[ACTIVE]);
             most_timed = most_timed.max(sums[RUNTIME] - without_clock);
             untimed += without_clock;
-            groups.push(pieces);
+            placed.push(pieces);
         }
+        let layered = layered(placed);
         let runtimes = measure(|slice| slice.runtime_ms);
         let whole: i64 = runtimes.iter().sum();
-        let kept = (whole - clock_overlap(&groups, RUNTIME))
-            .min(most_timed.max(PLAY_SLICE_MS) + untimed)
+        let lasts = PLAY_SLICE_MS.max(layered.covered_ms());
+        let kept = (whole - layered.overlap(RUNTIME))
+            .min(most_timed.max(lasts) + untimed)
             .max(most);
         if kept >= whole {
             continue;
@@ -761,7 +916,7 @@ fn counted_once(slices: &[CopyCell], spans: &HashMap<String, Vec<Span>>) -> Vec<
         let actives = measure(|slice| slice.active_ms);
         let idles = measure(|slice| slice.idle_ms);
         let active_sum: i64 = actives.iter().sum();
-        let kept_active = (active_sum - clock_overlap(&groups, ACTIVE))
+        let kept_active = (active_sum - layered.overlap(ACTIVE))
             .clamp(most_active, active_sum)
             .min(kept);
         let kept_idle = (kept - kept_active).clamp(0, idles.iter().sum::<i64>());
@@ -2403,6 +2558,7 @@ mod tests {
                         runtime_ms: minutes * MINUTE,
                         active_ms: minutes * MINUTE,
                         idle_ms: 0,
+                        place: None,
                     });
                 }
                 let slice = Slice {
@@ -2453,6 +2609,323 @@ mod tests {
             30
         );
         assert_eq!(minutes(&[twice[0], ("s2", "x", &[(5, 5, 10)])]), 35);
+    }
+
+    #[test]
+    fn set_back_copies_count_apart() {
+        use crate::playtime::testing::Mark::{Check, Step};
+        // Linked installs of one game: the Steam copy from 17:00, two hours
+        // after the PC started, set back an hour at 18:00 and on up to 17:02,
+        // then the GOG copy from 17:10 to 17:40 by the clock. They never ran
+        // together.
+        for (placed, played) in [(true, 92), (false, 62)] {
+            let db = testing::database();
+            let (steam, gog) = (game(&db, "Steam copy"), game(&db, "GOG copy"));
+            games::link_game(&db, &gog, Some(&steam)).unwrap();
+            let record = |game_id: &str, start: &str, since: i64, marks: &[testing::Mark]| {
+                if placed {
+                    testing::placed(&db, game_id, "device", (start, since * MINUTE), marks);
+                } else {
+                    testing::recorded(&db, game_id, "device", start, marks);
+                }
+            };
+            record(
+                &steam,
+                "2026-10-02T17:00:00Z",
+                120,
+                &[Check(60, 60, 60), Step(60, -60), Check(62, 62, 62)],
+            );
+            record(&gog, "2026-10-02T17:10:00Z", 190, &[Check(30, 30, 30)]);
+            // By the clock alone, as older versions name no place, the GOG
+            // copy lies on the Steam copy's first hour and counts once.
+            assert_eq!(played_that_day(&db).0, played, "placed {placed}");
+        }
+    }
+
+    #[test]
+    fn long_drift_counts_once() {
+        use crate::playtime::testing::Mark::Check;
+        let db = testing::database();
+        let (steam, gog) = (game(&db, "Steam copy"), game(&db, "GOG copy"));
+        games::link_game(&db, &gog, Some(&steam)).unwrap();
+        // Linked installs of one game: the Steam copy runs ten days on a PC
+        // that never sleeps, an hour after it started, and its clock runs
+        // 100 millionths ahead of the PC's timeline, 86 seconds in all, too
+        // little to note. Its checkpoints place it where it ran, so the GOG
+        // copy from 17:50 to 18:01 on the tenth day meets it there.
+        let ten_days = 10 * 24 * 60;
+        let ppm = 100;
+        testing::placed_drifting(
+            &db,
+            &steam,
+            "device",
+            ("2026-09-22T18:00:00Z", 60 * MINUTE),
+            &[
+                Check(ten_days - 10, ten_days - 10, ten_days - 10),
+                Check(ten_days + 15, ten_days + 15, ten_days + 15),
+            ],
+            ppm,
+        );
+        let ran = (ten_days - 10) * MINUTE;
+        let since = 60 * MINUTE + ran - ran * ppm / crate::constants::PER_MILLION;
+        testing::placed(
+            &db,
+            &gog,
+            "device",
+            ("2026-10-02T17:50:00Z", since),
+            &[Check(11, 11, 11)],
+        );
+        // No time counts twice: the Steam copy's day up to 18:15.
+        assert_eq!(played_that_day(&db).0, 18 * 60 + 15);
+    }
+
+    #[test]
+    fn step_between_sessions_keeps_both() {
+        use crate::playtime::testing::Mark::Check;
+        let db = testing::database();
+        let (one, other) = (game(&db, "One"), game(&db, "Other"));
+        // One from 17:00 to 17:30, then the clock set back an hour while no
+        // game ran, and the other from 16:40 to 17:10 by the clock.
+        testing::placed(
+            &db,
+            &one,
+            "device",
+            ("2026-10-02T17:00:00Z", 60 * MINUTE),
+            &[Check(30, 30, 30)],
+        );
+        testing::placed(
+            &db,
+            &other,
+            "device",
+            ("2026-10-02T16:40:00Z", 100 * MINUTE),
+            &[Check(30, 30, 30)],
+        );
+        assert_eq!(played_that_day(&db).0, 60);
+    }
+
+    #[test]
+    fn missed_restart_copies_use_clock() {
+        use crate::playtime::testing::Mark::Check;
+        let db = testing::database();
+        let (steam, gog) = (game(&db, "Steam copy"), game(&db, "GOG copy"));
+        games::link_game(&db, &gog, Some(&steam)).unwrap();
+        // The Steam copy from 17:00 to 17:20, an hour after the PC started.
+        testing::placed(
+            &db,
+            &steam,
+            "device",
+            ("2026-10-02T17:00:00Z", 60 * MINUTE),
+            &[Check(20, 20, 20)],
+        );
+        // Windows' count of starts missed a restart, after which the clock
+        // stood ahead, so the GOG copy from 17:25 names the same start and a
+        // place the Steam copy's last five minutes covered. Their clocks,
+        // ten minutes apart there, tell the two starts apart, which compare
+        // on the clock.
+        testing::placed(
+            &db,
+            &gog,
+            "device",
+            ("2026-10-02T17:25:00Z", 75 * MINUTE),
+            &[Check(5, 5, 5)],
+        );
+        assert_eq!(played_that_day(&db).0, 25);
+    }
+
+    #[test]
+    fn other_pc_copy_compares_on_clock() {
+        use crate::playtime::testing::Mark::{Check, Step};
+        let db = testing::database();
+        let (steam, gog) = (game(&db, "Steam copy"), game(&db, "GOG copy"));
+        games::link_game(&db, &gog, Some(&steam)).unwrap();
+        // The Steam copy here from 20:00, set back ten minutes at 20:10 and
+        // on up to 20:05.
+        testing::placed(
+            &db,
+            &steam,
+            "device",
+            ("2026-10-02T20:00:00Z", 60 * MINUTE),
+            &[Check(10, 10, 10), Step(10, -10), Check(15, 15, 15)],
+        );
+        // The GOG copy on the laptop from 20:05 to 20:10, which compares on
+        // the clock, where it lies on the Steam copy's first pass.
+        testing::placed(
+            &db,
+            &gog,
+            "laptop",
+            ("2026-10-02T20:05:00Z", 30 * MINUTE),
+            &[Check(5, 5, 5)],
+        );
+        assert_eq!(played_that_day(&db).0, 15);
+    }
+
+    #[test]
+    fn copies_together_count_exactly() {
+        use crate::playtime::testing::Mark::Check;
+        let db = testing::database();
+        let (steam, gog) = (game(&db, "Steam copy"), game(&db, "GOG copy"));
+        games::link_game(&db, &gog, Some(&steam)).unwrap();
+        // Both from 17:00 to 17:15 on one clock, their places half a second
+        // apart, as each read the timeline at its own start.
+        for (copy, since) in [(&steam, 60 * MINUTE), (&gog, 60 * MINUTE + 500)] {
+            testing::placed(
+                &db,
+                copy,
+                "device",
+                ("2026-10-02T17:00:00Z", since),
+                &[Check(15, 15, 15)],
+            );
+        }
+        let played = day_totals(
+            &db,
+            &LiveSessions::default(),
+            &FixedOffset::east_opt(0).unwrap(),
+            date("2026-10-02"),
+            date("2026-10-03"),
+            0,
+        )
+        .unwrap()
+        .played_ms();
+        assert_eq!(played, 15 * MINUTE);
+    }
+
+    #[test]
+    fn long_uptime_keeps_showings_apart() {
+        use crate::playtime::testing::Mark::Check;
+        const DAY: i64 = 24 * 60 * MINUTE;
+        let db = testing::database();
+        let (one, other) = (game(&db, "One"), game(&db, "Other"));
+        // A month after the PC started, one from 17:00 to 17:30, then the
+        // clock set back a quarter hour while no game ran, and the other
+        // from 17:15 to 17:30 by the clock.
+        testing::placed(
+            &db,
+            &one,
+            "device",
+            ("2026-10-02T17:00:00Z", 30 * DAY),
+            &[Check(30, 30, 30)],
+        );
+        testing::placed(
+            &db,
+            &other,
+            "device",
+            ("2026-10-02T17:15:00Z", 30 * DAY + 30 * MINUTE),
+            &[Check(15, 15, 15)],
+        );
+        assert_eq!(played_that_day(&db).0, 45);
+    }
+
+    #[test]
+    fn set_back_pcs_share_by_clock() {
+        use crate::playtime::testing::Mark::Check;
+        let db = testing::database();
+        crate::db::repo::devices::ensure_device(&db, "desk", "test", "0.1.0").unwrap();
+        // A game here with its copies on the laptop and the desk.
+        let shown = |title: &str| {
+            let first = game(&db, title);
+            let copies = ["laptop", "desk"].map(|pc| {
+                let copy = game(&db, &format!("{title} on the {pc}"));
+                games::link_game(&db, &copy, Some(&first)).unwrap();
+                copy
+            });
+            (first, copies)
+        };
+        let (one, [one_laptop, one_desk]) = shown("One");
+        let (other, [other_laptop, _]) = shown("Other");
+        let third = game(&db, "Third");
+        // Here and on the laptop, one from 20:00 to 20:10, then the clock
+        // set back ten minutes while no game ran, and the other from 20:00
+        // to 20:10 by the clock.
+        for (pc, one_copy, other_copy) in [
+            ("device", &one, &other),
+            ("laptop", &one_laptop, &other_laptop),
+        ] {
+            testing::placed(
+                &db,
+                one_copy,
+                pc,
+                ("2026-10-02T20:00:00Z", 60 * MINUTE),
+                &[Check(10, 10, 10)],
+            );
+            testing::placed(
+                &db,
+                other_copy,
+                pc,
+                ("2026-10-02T20:00:00Z", 70 * MINUTE),
+                &[Check(10, 10, 10)],
+            );
+        }
+        // On the desk the first beside a third from 20:10 to 20:15.
+        testing::placed(
+            &db,
+            &one_desk,
+            "desk",
+            ("2026-10-02T20:10:00Z", 30 * MINUTE),
+            &[Check(5, 5, 5)],
+        );
+        testing::placed(
+            &db,
+            &third,
+            "desk",
+            ("2026-10-02T20:10:00Z", 30 * MINUTE),
+            &[Check(5, 5, 5)],
+        );
+        // Each PC played twenty minutes on the ten the clock showed twice,
+        // which compare on the clock, and the desk five more.
+        assert_eq!(played_that_day(&db).0, 25);
+    }
+
+    #[test]
+    fn copies_share_by_real_time() {
+        use crate::playtime::testing::Mark::{Check, Step};
+        let db = testing::database();
+        let (steam, gog) = (game(&db, "Steam copy"), game(&db, "GOG copy"));
+        games::link_game(&db, &gog, Some(&steam)).unwrap();
+        // From 18:40, set back half an hour at 18:45, on up to 18:50: the
+        // quarter hour from 18:30 holds both of its passes.
+        testing::placed(
+            &db,
+            &steam,
+            "device",
+            ("2026-10-02T18:40:00Z", 60 * MINUTE),
+            &[Check(5, 5, 5), Step(5, -30), Check(40, 40, 40)],
+        );
+        // The other copy from 18:20 to 18:35 ran beside its second pass.
+        testing::placed(
+            &db,
+            &gog,
+            "device",
+            ("2026-10-02T18:20:00Z", 70 * MINUTE),
+            &[Check(15, 15, 15)],
+        );
+        let mut listed = sessions::list_all_sessions(&db).unwrap();
+        fill_copy_overlap(&db, &LiveSessions::default(), &mut listed, 0).unwrap();
+        let shared: i64 = listed.iter().map(|session| session.copy_overlap_ms).sum();
+        assert_eq!(shared, 15 * MINUTE);
+    }
+
+    #[test]
+    fn played_apart_from_other_pass() {
+        use crate::playtime::testing::Mark::{Check, Step};
+        let db = testing::database();
+        let (one, other) = (game(&db, "One"), game(&db, "Other"));
+        // From 17:55 to 18:05, before the other game ran.
+        testing::placed(
+            &db,
+            &one,
+            "device",
+            ("2026-10-02T17:55:00Z", 60 * MINUTE),
+            &[Check(10, 10, 10)],
+        );
+        // From 18:06, set back ten minutes at 18:10, on up to 18:08.
+        testing::placed(
+            &db,
+            &other,
+            "device",
+            ("2026-10-02T18:06:00Z", 71 * MINUTE),
+            &[Check(4, 4, 4), Step(4, -10), Check(12, 12, 12)],
+        );
+        assert_eq!(played_that_day(&db).0, 22);
     }
 
     #[test]

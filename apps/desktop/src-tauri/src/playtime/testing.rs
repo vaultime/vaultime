@@ -7,11 +7,13 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use rusqlite::params;
 
+use crate::constants::PER_MILLION;
 use crate::db::connection::Database;
 use crate::db::models::CreateGame;
 use crate::db::repo::{devices, games, sessions};
 use crate::integrity;
 use crate::playtime::slices::rebuild_session_and_around;
+use crate::tracking::timeline::{PLACE_FIELD, Place};
 
 pub(crate) use crate::test_support::MINUTE;
 
@@ -56,17 +58,66 @@ pub fn game(db: &Database, title: &str) -> String {
     .id
 }
 
+/// The key of the start of the PC that the sessions of `placed` ran in.
+pub const BOOT: &str = "00112233aabbccdd";
+/// The key of the machine that start ran on.
+pub const MACHINE: &str = "8899aabbccddeeff";
+
 /// A closed session of `game_id` on `device` from `start`, with `marks`,
-/// the last check its end. Sliced along with the sessions that step aside
-/// around it. Returns its id.
+/// the last check its end, at no place on the PC's timeline, as of an older
+/// version. Sliced along with the sessions that step aside around it.
+/// Returns its id.
 pub fn recorded(db: &Database, game_id: &str, device: &str, start: &str, marks: &[Mark]) -> String {
-    record(db, game_id, device, start, marks, true)
+    record(db, game_id, device, start, marks, true, None)
+}
+
+/// `recorded` at a place on the PC's timeline: it began `since_boot`
+/// minutes after the start `BOOT`, and each checkpoint, pause and step lies
+/// as many minutes after that as its mark says.
+pub fn placed(
+    db: &Database,
+    game_id: &str,
+    device: &str,
+    (start, since_boot_ms): (&str, i64),
+    marks: &[Mark],
+) -> String {
+    record(
+        db,
+        game_id,
+        device,
+        start,
+        marks,
+        true,
+        Some((since_boot_ms, 0)),
+    )
+}
+
+/// `placed` on a clock that runs `ppm` millionths ahead of the timeline,
+/// so each mark lies that much less after its start there than its minutes
+/// say.
+pub fn placed_drifting(
+    db: &Database,
+    game_id: &str,
+    device: &str,
+    (start, since_boot_ms): (&str, i64),
+    marks: &[Mark],
+    ppm: i64,
+) -> String {
+    record(
+        db,
+        game_id,
+        device,
+        start,
+        marks,
+        true,
+        Some((since_boot_ms, ppm)),
+    )
 }
 
 /// A session of `game_id` on `device` from `start` that still runs, with
 /// `marks`, each check a checkpoint. Returns its id.
 pub fn running(db: &Database, game_id: &str, device: &str, start: &str, marks: &[Mark]) -> String {
-    record(db, game_id, device, start, marks, false)
+    record(db, game_id, device, start, marks, false, None)
 }
 
 fn record(
@@ -76,12 +127,27 @@ fn record(
     start: &str,
     marks: &[Mark],
     close: bool,
+    since_boot: Option<(i64, i64)>,
 ) -> String {
     let start = utc(start);
-    let session = sessions::create_session_at(db, game_id, device, start).unwrap();
+    // Where a moment `minute` minutes after the start lies on the timeline.
+    let place = |minute: i64| {
+        since_boot.map(|(since, ppm)| Place {
+            boot: BOOT.into(),
+            machine: MACHINE.into(),
+            ms: since + minute * MINUTE - minute * MINUTE * ppm / PER_MILLION,
+        })
+    };
+    let session = sessions::start_session(db, game_id, device, start, place(0).as_ref()).unwrap();
     let mut set = 0;
     let at = |minute: i64, set: i64| {
         integrity::format_timestamp(start + TimeDelta::minutes(minute + set))
+    };
+    let with_place = |mut payload: serde_json::Value, minute: i64| {
+        if let Some(place) = place(minute) {
+            payload[PLACE_FIELD] = serde_json::json!(place);
+        }
+        payload.to_string()
     };
     db.with_conn(|conn| {
         let (mut last, mut runtime, mut active) = (0, 0, 0);
@@ -93,7 +159,10 @@ fn record(
                     "tracking_gap",
                     &at(minute, set),
                     Some(runtime * MINUTE),
-                    &serde_json::json!({ "wall_gap_ms": (minute - last) * MINUTE }).to_string(),
+                    &with_place(
+                        serde_json::json!({ "wall_gap_ms": (minute - last) * MINUTE }),
+                        minute,
+                    ),
                 )?,
                 Mark::Step(minute, by) => {
                     let before = at(minute, set);
@@ -104,13 +173,15 @@ fn record(
                         "clock_step",
                         &at(minute, set),
                         Some(runtime * MINUTE),
-                        &serde_json::json!({
-                            "wall_before": before,
-                            "wall_after": at(minute, set),
-                            "step_ms": by * MINUTE,
-                            "offset_ms": set * MINUTE,
-                        })
-                        .to_string(),
+                        &with_place(
+                            serde_json::json!({
+                                "wall_before": before,
+                                "wall_after": at(minute, set),
+                                "step_ms": by * MINUTE,
+                                "offset_ms": set * MINUTE,
+                            }),
+                            minute,
+                        ),
                     )?;
                 }
                 Mark::Check(minute, run, act) => {
@@ -125,13 +196,19 @@ fn record(
                     if closing {
                         payload["closed_cleanly"] = true.into();
                     }
+                    // Each checkpoint says where it lies, as the tracker's do.
+                    let payload = if closing {
+                        payload.to_string()
+                    } else {
+                        with_place(payload, minute)
+                    };
                     integrity::append_session_event(
                         conn,
                         &session.id,
                         if closing { "ended" } else { "heartbeat" },
                         &at(minute, set),
                         Some(run * MINUTE),
-                        &payload.to_string(),
+                        &payload,
                     )?;
                 }
             }
