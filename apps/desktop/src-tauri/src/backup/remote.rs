@@ -49,9 +49,9 @@ use crate::cloud::session::Online;
 use crate::cloud::tags::{self, Known, Tags};
 use crate::constants::{
     ASSET_CACHE_DIR, BACKUP_KEY_BYTES, CLOUD_AUTO_BACKUP_INTERVAL_SECS, CLOUD_AUTO_BACKUP_SETTING,
-    CLOUD_MISSED_ARTWORK_SETTING, CLOUD_PACE_MAX_SECS, CLOUD_TRANSFER_TIMEOUT,
-    CLOUD_UPLOADED_SETTING, DATABASE_FILE, MAX_LEDGER_KEYS_PER_PC,
-    PHONE_CLOUD_BACKUP_INTERVAL_SECS,
+    CLOUD_LEAST_TRANSFER_BYTES_PER_SEC, CLOUD_MISSED_ARTWORK_SETTING, CLOUD_PACE_MAX_SECS,
+    CLOUD_REQUEST_TIMEOUT, CLOUD_TRANSFER_GRACE, CLOUD_UPLOAD_LOCK_WAIT, CLOUD_UPLOADED_SETTING,
+    DATABASE_FILE, MAX_LEDGER_KEYS_PER_PC, PHONE_CLOUD_BACKUP_INTERVAL_SECS,
 };
 use crate::db::connection::Database;
 use crate::db::repo::{devices, settings};
@@ -315,7 +315,7 @@ impl<'a> Api<'a> {
     /// larger than it is from the errors worth another try.
     fn try_download(&self, route: &str, destination: &Path, at_most: u64) -> Result<Download> {
         let answer = self.exchange(&Method::GET, route, |request| {
-            Ok(request.timeout(CLOUD_TRANSFER_TIMEOUT))
+            Ok(request.timeout(transfer_wait(at_most)))
         })?;
         let mut response = match answer {
             Ok(response) => response,
@@ -344,14 +344,24 @@ impl<'a> Api<'a> {
     fn put_file<T: DeserializeOwned>(&self, route: &str, source: &Path) -> Result<T> {
         self.exchange(&Method::PUT, route, |request| {
             let file = File::open(source).map_err(map_backup_io)?;
+            let size = file.metadata().map_err(map_backup_io)?.len();
             Ok(request
-                .timeout(CLOUD_TRANSFER_TIMEOUT)
+                .timeout(transfer_wait(size))
                 .header(CONTENT_TYPE, "application/octet-stream")
                 .body(Body::from(file)))
         })?
         .map_err(Refusal::into_error)
         .and_then(read)
     }
+}
+
+/// How long a transfer of `bytes` may take: what its size takes at the
+/// server's least rate after its grace, the time of its answer and the
+/// longest an upload waits for another of its account, so Vaultime never
+/// gives up on one the server still takes.
+fn transfer_wait(bytes: u64) -> Duration {
+    let paced = Duration::from_secs(bytes.div_ceil(CLOUD_LEAST_TRANSFER_BYTES_PER_SEC));
+    CLOUD_UPLOAD_LOCK_WAIT + CLOUD_REQUEST_TIMEOUT + CLOUD_TRANSFER_GRACE + paced
 }
 
 /// How a download went, apart from errors worth another try.
@@ -1903,6 +1913,19 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn transfer_waits_by_size() {
+        let answer_and_grace =
+            CLOUD_UPLOAD_LOCK_WAIT + CLOUD_REQUEST_TIMEOUT + CLOUD_TRANSFER_GRACE;
+        assert_eq!(transfer_wait(0), answer_and_grace);
+        assert_eq!(transfer_wait(1), answer_and_grace + Duration::from_secs(1));
+        // 512 MiB at 8 KiB a second take 18 h 12 min.
+        assert_eq!(
+            transfer_wait(512 * 1024 * 1024),
+            answer_and_grace + Duration::from_secs(65_536)
+        );
+    }
 
     #[test]
     fn a_servers_pace_holds_only_its_account_and_at_most_a_day() {

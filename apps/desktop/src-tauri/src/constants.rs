@@ -867,10 +867,19 @@ pub const OPENED_PHOTO_MAX_SIDE_PX: u32 = BACKGROUND_MAX_SIDE_PX;
 pub const HASH_BUFFER_BYTES: usize = 64 * 1024;
 /// Plaintext size of one encrypted cloud backup chunk.
 pub const ENCRYPTION_CHUNK_BYTES: usize = 256 * 1024;
-/// Longest time one backup or artwork upload or download may take. Other
-/// requests take `CLOUD_REQUEST_TIMEOUT`. Same as `UPLOAD_DEADLINE_SECS` in
-/// the API's `constants.rs`, which ends an upload that runs longer.
-pub const CLOUD_TRANSFER_TIMEOUT: Duration = Duration::from_mins(30);
+/// The slowest the cloud server lets a body or an answer move once its
+/// grace passed, in bytes per second, so a backup or an image may take as
+/// long as its size takes at this pace. Same as
+/// `LEAST_TRANSFER_BYTES_PER_SEC` in the API's `constants.rs`.
+pub const CLOUD_LEAST_TRANSFER_BYTES_PER_SEC: u64 = 8 * 1024;
+/// How long the cloud server gives a body or an answer before it has to
+/// keep up with `CLOUD_LEAST_TRANSFER_BYTES_PER_SEC`. Same as
+/// `TRANSFER_GRACE_SECS` in the API's `constants.rs`.
+pub const CLOUD_TRANSFER_GRACE: Duration = Duration::from_secs(60);
+/// Longest the cloud server lets an upload wait for another of its account
+/// before its body counts. Same as `UPLOAD_LOCK_WAIT_SECS` in the API's
+/// `constants.rs`.
+pub const CLOUD_UPLOAD_LOCK_WAIT: Duration = Duration::from_secs(60);
 /// Longest time a request the page sends to the cloud server through the
 /// core may take, its answer included.
 pub const CLOUD_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
