@@ -956,9 +956,17 @@ pub const KEY_ID_BYTES: usize = 16;
 /// `constants.rs`.
 pub const DEVICE_TAG_HEX_CHARS: usize = 64;
 /// Ledger keys a PC registers with a cloud server at most, the one it signs
-/// with included. Same as `MAX_LEDGER_KEYS_PER_PC` in the API's
-/// `constants.rs`.
+/// with included, and that a phone's join or a PC's grant carries. Same as
+/// `MAX_LEDGER_KEYS_PER_PC` in the API's `constants.rs`.
 pub const MAX_LEDGER_KEYS_PER_PC: usize = 64;
+/// Longest sealed request of a joining phone the server takes, as hex.
+/// Same as `MAX_LINK_REQUEST_HEX_CHARS` in the API's `constants.rs`, worked
+/// out there from the longest fields and `MAX_LEDGER_KEYS_PER_PC`.
+pub const LINK_REQUEST_MAX_HEX_CHARS: usize = 42_360;
+/// Longest grant of a PC for a phone the server takes, as hex. Same as
+/// `MAX_LINK_GRANT_HEX_CHARS` in the API's `constants.rs`, worked out there
+/// from the longest fields and `MAX_LEDGER_KEYS_PER_PC`.
+pub const LINK_GRANT_MAX_HEX_CHARS: usize = 37_012;
 /// Random bytes of a recovery key.
 pub const RECOVERY_KEY_BYTES: usize = 16;
 /// Characters of a recovery key between two dashes, as it is shown.

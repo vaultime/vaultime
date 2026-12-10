@@ -426,9 +426,11 @@ fn seal_with(text: &str, key: &[u8; BACKUP_KEY_BYTES], aad: &[u8]) -> Result<Str
     Ok(crate::hex::encode(&[&nonce[..], &sealed].concat()))
 }
 
-/// Seals a PC name padded with spaces to `SEALED_NAME_BYTES`, so the server
-/// cannot tell names apart by their length.
+/// Seals a PC name, cleaned like a rename and padded with spaces to
+/// `SEALED_NAME_BYTES`, so the server cannot tell names apart by their
+/// length and every one fits its cap, also one a backup brought.
 pub fn seal_pc_name(name: &str, key: &[u8; BACKUP_KEY_BYTES]) -> Result<String> {
+    let name = crate::db::repo::devices::clean_name(name);
     let padding = " ".repeat(SEALED_NAME_BYTES.saturating_sub(name.len()));
     seal_text(&format!("{name}{padding}"), key)
 }
@@ -890,17 +892,24 @@ mod tests {
     fn sealed_pc_names_are_all_as_long_and_open_trimmed() {
         let key = [7_u8; BACKUP_KEY_BYTES];
         let longest = "\u{1F3AE}".repeat(crate::constants::DEVICE_NAME_MAX_CHARS);
-        let sealed: Vec<String> = ["PC", "Living room", &longest]
+        let too_long = format!("{longest}\u{1F3AE}");
+        let sealed: Vec<String> = ["PC", "Living room", &longest, &too_long]
             .iter()
             .map(|name| seal_pc_name(name, &key).unwrap())
             .collect();
         assert!(sealed.iter().all(|text| text.len() == sealed[0].len()));
-        assert!(sealed[0].len() <= 512, "under the server's cap");
+        // The server's `MAX_SEALED_NAME_CHARS`, worked out from the longest.
+        assert_eq!(sealed[0].len(), 400);
         let opened: Vec<Option<String>> =
             sealed.iter().map(|text| open_pc_name(text, &key)).collect();
         assert_eq!(
             opened,
-            [Some("PC".into()), Some("Living room".into()), Some(longest)]
+            [
+                Some("PC".into()),
+                Some("Living room".into()),
+                Some(longest.clone()),
+                Some(longest)
+            ]
         );
         // Names sealed before padding still open, cleaned.
         let older = seal_text(" Deck\u{7}", &key).unwrap();

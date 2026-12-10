@@ -117,6 +117,7 @@ fn trust_keys(db: &Database, device: &str, keys: &HashSet<String>) -> Result<(),
 fn own_ledger() -> Result<OwnLedger, VaultimeError> {
     Ok(OwnLedger {
         device_id: ledger::this_device()?,
+        current: ledger::key_id()?,
         keys: ledger::own_keys()?,
     })
 }

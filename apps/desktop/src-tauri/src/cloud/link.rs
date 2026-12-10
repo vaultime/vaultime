@@ -31,7 +31,8 @@ use super::session::{self, Online};
 use super::tags::Tags;
 use crate::assets::is_plain_name;
 use crate::backup::crypto::seal_pc_name;
-use crate::constants::{LINK_CODE_DIGITS, MAX_SCAN_FRAME_PIXELS};
+use crate::constants::{LINK_CODE_DIGITS, MAX_LEDGER_KEYS_PER_PC, MAX_SCAN_FRAME_PIXELS};
+use crate::db::repo::devices::clean_name;
 use crate::error::{Result, VaultimeError};
 use crate::hex;
 use crate::integrity::ledger::{self, Proof, Side, Standing, standing};
@@ -332,17 +333,37 @@ fn unseal(key: &[u8; KEY_BYTES], sealed: &str, aad: &[u8]) -> Option<Vec<u8>> {
         .ok()
 }
 
-/// This device in its own ledger: the id its backups name and its keys.
+/// This device in its own ledger: the id its backups name, the key it
+/// signs with and every key it counts as its own.
 pub struct OwnLedger {
     pub device_id: String,
+    pub current: String,
     pub keys: HashSet<String>,
 }
 
 impl OwnLedger {
-    fn sorted_keys(&self) -> Vec<String> {
-        let mut keys: Vec<String> = self.keys.iter().cloned().collect();
-        keys.sort();
+    /// The keys a link carries: the one it signs with, then the others in a
+    /// fixed order, as many as a server keeps for a device, so a request and
+    /// a grant fit the server's caps.
+    fn sent_keys(&self) -> Vec<String> {
+        let mut others: Vec<String> = self
+            .keys
+            .iter()
+            .filter(|key| !key.eq_ignore_ascii_case(&self.current))
+            .cloned()
+            .collect();
+        others.sort();
+        others.truncate(MAX_LEDGER_KEYS_PER_PC - 1);
+        let mut keys = vec![self.current.clone()];
+        keys.extend(others);
         keys
+    }
+
+    /// This device's proofs over `exchange` by the keys of `keys` it holds.
+    fn proofs(&self, side: Side, keys: &[String], exchange: &[u8]) -> Result<Vec<Proof>> {
+        let mut proofs = ledger::prove(side, &self.device_id, keys, exchange)?;
+        proofs.retain(|proof| keys.contains(&proof.key));
+        Ok(proofs)
     }
 }
 
@@ -639,10 +660,10 @@ pub fn approve(online: &Online, own: &OwnLedger) -> Result<()> {
         .as_ref()
         .and_then(|link| Some((link, link.joined.as_ref()?)))
         .ok_or_else(|| VaultimeError::Invalid("No phone waits to be let in.".into()))?;
-    let ledger_keys = own.sorted_keys();
+    let ledger_keys = own.sent_keys();
     let grant = Grant {
         account_key: online.key.stored().into(),
-        proofs: ledger::prove(Side::Pc, &own.device_id, &ledger_keys, agreement.heard())?,
+        proofs: own.proofs(Side::Pc, &ledger_keys, agreement.heard())?,
         device_id: own.device_id.clone(),
         ledger_keys,
     };
@@ -846,19 +867,14 @@ pub fn join(me: &OwnLedger, name: &str) -> Result<String> {
 fn start_join(code: LinkCode, text: &str, me: &OwnLedger, name: &str) -> Result<Joining> {
     let (own, phone_key) = one_time_key()?;
     let claim = random()?;
-    let ledger_keys = me.sorted_keys();
+    let ledger_keys = me.sent_keys();
     let request = PhoneRequest {
         ephemeral: encode_key(&phone_key),
-        proofs: ledger::prove(
-            Side::Phone,
-            &me.device_id,
-            &ledger_keys,
-            &opening(text, &phone_key),
-        )?,
+        proofs: me.proofs(Side::Phone, &ledger_keys, &opening(text, &phone_key))?,
         device_id: me.device_id.clone(),
         ledger_keys,
         claim_hash: hex::encode(&Sha256::digest(claim)),
-        name: name.to_owned(),
+        name: clean_name(name),
         platform: std::env::consts::OS.to_owned(),
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
     };
@@ -1122,6 +1138,10 @@ mod tests {
     use super::super::certificate;
     use super::super::fake::{TestCertificate, serve, serve_tls_for, serve_tls_with};
     use super::*;
+    use crate::constants::{
+        ACCOUNT_KEY_BYTES, DEVICE_NAME_MAX_CHARS, LINK_GRANT_MAX_HEX_CHARS,
+        LINK_REQUEST_MAX_HEX_CHARS,
+    };
     use crate::error::PinnedBy;
 
     /// The link a PC opened and the code a phone read are one each for the
@@ -1293,8 +1313,111 @@ mod tests {
     fn device(device_id: &str, key: &str) -> OwnLedger {
         OwnLedger {
             device_id: device_id.into(),
+            current: key.repeat(64),
             keys: HashSet::from([key.repeat(64)]),
         }
+    }
+
+    /// `device` that signs with the test's ledger key, which it sends first.
+    fn signing(device_id: &str, key: &str) -> OwnLedger {
+        let mut device = device(device_id, key);
+        device.current = ledger::key_id().unwrap();
+        device.keys.insert(device.current.clone());
+        device
+    }
+
+    /// A device of more keys than a link carries, `current` among them.
+    fn many_keys(current: &str) -> OwnLedger {
+        let keys = (0..2 * MAX_LEDGER_KEYS_PER_PC)
+            .map(|n| format!("{n:064x}"))
+            .chain([current.to_owned()])
+            .collect();
+        OwnLedger {
+            device_id: uuid::Uuid::new_v4().to_string(),
+            current: current.to_owned(),
+            keys,
+        }
+    }
+
+    /// Proofs by every key `device` sends, as long as real ones.
+    fn full_proofs(keys: &[String]) -> Vec<Proof> {
+        keys.iter()
+            .map(|key| Proof {
+                key: key.clone(),
+                signature: "f".repeat(2 * ed25519_dalek::SIGNATURE_LENGTH),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn link_sends_current_and_sorted_keys() {
+        let current = "f".repeat(64);
+        let device = many_keys(&current);
+        let sent = device.sent_keys();
+        assert_eq!(sent.len(), MAX_LEDGER_KEYS_PER_PC);
+        assert_eq!(sent[0], current);
+        let mut others = sent[1..].to_vec();
+        others.sort();
+        assert_eq!(others, sent[1..]);
+        assert_eq!(sent[1], format!("{:064x}", 0));
+    }
+
+    #[test]
+    fn largest_join_fits_the_server() {
+        let link = opened_link(
+            "https://vaultime.example",
+            &AccountKey::new().unwrap(),
+            &any_pin(),
+        );
+        let device = many_keys(&"f".repeat(64));
+        let (own, phone_key) = one_time_key().unwrap();
+        drop(own);
+        // Every field at its longest, the name cut and cleaned as a join does.
+        let name = format!(
+            "\u{1F3AE}\n{}",
+            "\u{1F3AE}".repeat(2 * DEVICE_NAME_MAX_CHARS)
+        );
+        let ledger_keys = device.sent_keys();
+        let request = PhoneRequest {
+            ephemeral: encode_key(&phone_key),
+            proofs: full_proofs(&ledger_keys),
+            device_id: device.device_id.clone(),
+            ledger_keys,
+            claim_hash: hex::encode(&Sha256::digest([9_u8; KEY_BYTES])),
+            name: clean_name(&name),
+            platform: std::env::consts::OS.to_owned(),
+            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+        };
+        assert_eq!(request.name.chars().count(), DEVICE_NAME_MAX_CHARS);
+        let raw = serde_json::to_vec(&request).unwrap();
+        let sealed = seal_request(&link.text, &link.code.secret, &raw).unwrap();
+        assert!(
+            sealed.len() <= LINK_REQUEST_MAX_HEX_CHARS,
+            "{}",
+            sealed.len()
+        );
+    }
+
+    #[test]
+    fn largest_grant_fits_the_server() {
+        let link = opened_link(
+            "https://vaultime.example",
+            &AccountKey::new().unwrap(),
+            &any_pin(),
+        );
+        let (joining, _) = joined_by(&link, &device("phone-1", "b"));
+        // A key with the key of 0.7 beside it, the longest a grant carries.
+        let key = AccountKey::from_stored(&"7".repeat(4 * ACCOUNT_KEY_BYTES)).unwrap();
+        let pc = many_keys(&"f".repeat(64));
+        let ledger_keys = pc.sent_keys();
+        let grant = Grant {
+            account_key: key.stored().into(),
+            proofs: full_proofs(&ledger_keys),
+            device_id: pc.device_id.clone(),
+            ledger_keys,
+        };
+        let sealed = joining.agreement.seal_grant(&grant).unwrap();
+        assert!(sealed.len() <= LINK_GRANT_MAX_HEX_CHARS, "{}", sealed.len());
     }
 
     /// The fingerprint of a certificate no test server shows.
@@ -1354,7 +1477,7 @@ mod tests {
     fn pc_weighs_phone_claim() {
         let key = AccountKey::new().unwrap();
         let link = opened_link("https://vaultime.example.com", &key, &any_pin());
-        let phone = device("phone-1", "b");
+        let phone = signing("phone-1", "b");
         let (joining, request) = joined_by(&link, &phone);
         let (_, agreement, _) = read_request(&link, Some(&request), &device("pc-1", "a"), &nobody)
             .unwrap()
@@ -1376,7 +1499,7 @@ mod tests {
         );
         // The public keys a device uses prove nothing, as every backup
         // names them.
-        let same = |_: &str| Ok(Some(phone.keys.clone()));
+        let same = |_: &str| Ok(Some(HashSet::from(["b".repeat(64)])));
         assert_eq!(
             asks(&link, Some(&request), &same),
             joined(Standing::Unproven)
@@ -1612,7 +1735,7 @@ mod tests {
     ) -> (String, Result<ClaimStatus>, Trusted) {
         let ends = refuses || trust_fails;
         let phone = device("phone-1", "b");
-        let pc = device("pc-1", "a");
+        let pc = signing("pc-1", "a");
         let key = AccountKey::new().unwrap();
         let pin = certificate.fingerprint.clone();
         let (address, served) = serve_tls_for(certificate, |address| {
@@ -1626,14 +1749,10 @@ mod tests {
             let grant = Grant {
                 account_key: key.stored().into(),
                 device_id: pc.device_id.clone(),
-                ledger_keys: pc.sorted_keys(),
-                proofs: ledger::prove(
-                    Side::Pc,
-                    &pc.device_id,
-                    &pc.sorted_keys(),
-                    agreement.heard(),
-                )
-                .unwrap(),
+                ledger_keys: pc.sent_keys(),
+                proofs: pc
+                    .proofs(Side::Pc, &pc.sent_keys(), agreement.heard())
+                    .unwrap(),
             };
             let mut answers = vec![("200 OK", answer(&agreement, grant, handed_out(&key)))];
             if ends {
@@ -1677,10 +1796,7 @@ mod tests {
             |agreement, grant, session| claim_answer(agreement, &grant, &session),
         );
         assert_eq!(claimed.unwrap(), ClaimStatus::Joined);
-        assert_eq!(
-            trusted,
-            [("pc-1".to_owned(), HashSet::from(["a".repeat(64)]))]
-        );
+        assert_eq!(trusted, [("pc-1".to_owned(), signing("pc-1", "a").keys)]);
         let kept = session::kept().unwrap().unwrap();
         assert_eq!(
             (kept.server.as_str(), kept.device_id.as_str()),
@@ -2110,7 +2226,7 @@ mod tests {
     #[test]
     fn phone_trusts_pc_keys() {
         let _turn = turn();
-        let pc_keys = device("pc-1", "a").keys;
+        let pc_keys = signing("pc-1", "a").keys;
         // A computer this phone trusts other keys for only says it is that
         // one, as its grant carries no proof by them, so the phone joins
         // and leaves its keys for the player to confirm.
@@ -2174,6 +2290,7 @@ mod tests {
         let pause = || sleep(Duration::from_millis(200));
         let own = |device: &str, key: &str| OwnLedger {
             device_id: format!("{name}-{device}"),
+            current: key.repeat(64),
             keys: HashSet::from([key.repeat(64)]),
         };
 
