@@ -170,8 +170,9 @@ mod tests {
     async fn serve_under(config: Config, deadlines: Deadlines) -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        let proxies = config.trusted_proxies.clone();
         let app = router(AppState::for_tests(config));
-        let listener = PlainListener::new(listener);
+        let listener = PlainListener::new(listener, proxies);
         tokio::spawn(serve(listener, app, deadlines, pending()));
         address
     }

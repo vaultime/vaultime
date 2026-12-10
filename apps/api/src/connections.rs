@@ -34,7 +34,10 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Instant, Interval, MissedTickBehavior, Sleep};
 use tracing::{Level, info, warn};
 
-use crate::constants::{ACCEPT_RETRY_MS, LOG_REPEAT_INTERVAL_SECS};
+use crate::constants::{
+    ACCEPT_RETRY_MS, LOG_REPEAT_INTERVAL_SECS, MAX_OPEN_CONNECTIONS,
+    MAX_OPEN_CONNECTIONS_PER_ADDRESS,
+};
 use crate::limits::{AddressRange, Ladder};
 
 /// A connection's stream that notes whether the client sent something the
@@ -537,9 +540,10 @@ impl Drop for InFlight {
 }
 
 /// What each address holds of a listener that clients reach directly, so
-/// that no one address takes what all of them share. An address counts
-/// alone, as the server sees no device behind it, the same as in the limits
-/// on requests (`limits::client`). Once all of them together hold what the
+/// that no one address takes what all of them share. An address counts as
+/// in the limits on requests (`limits::client_ladder`): alone with the
+/// server's own certificate, as it sees no device behind it, and past a
+/// proxy not listed by its block of a home, as there. Once all of them together hold what the
 /// server takes, a new connection closes one without a request in flight,
 /// in its handshake, waiting for its next request or with the head or the
 /// body of one still coming, as a request is in flight only once the server
@@ -981,9 +985,19 @@ pub fn flush_every(period: Duration) -> Interval {
     interval
 }
 
-/// Takes connections of plain http, as from a reverse proxy in front.
+/// Takes connections of plain http, as from a reverse proxy in front. A
+/// proxy listed in `proxies` keeps as many as it likes, under limits of its
+/// own. Any other address reaches the server directly, as when the port is
+/// published beyond the machine, and gets the caps of a server with its own
+/// certificate (`PerAddress`).
 pub struct PlainListener {
     tcp: TcpListener,
+    proxies: Vec<AddressRange>,
+    per_address: PerAddress,
+    /// See `MAX_OPEN_CONNECTIONS_PER_ADDRESS`.
+    caps: Caps,
+    /// See `MAX_OPEN_CONNECTIONS`.
+    all: Caps,
     /// See `Watched::ends`.
     ends: Arc<Tally>,
     /// When to say the count of `ends`.
@@ -991,9 +1005,21 @@ pub struct PlainListener {
 }
 
 impl PlainListener {
-    pub fn new(tcp: TcpListener) -> Self {
+    pub fn new(tcp: TcpListener, proxies: Vec<AddressRange>) -> Self {
+        // A connection of plain http has no handshake, so one of each.
+        let handshakes = 1;
         Self {
             tcp,
+            proxies,
+            per_address: PerAddress::default(),
+            caps: Caps {
+                connections: MAX_OPEN_CONNECTIONS_PER_ADDRESS,
+                handshakes,
+            },
+            all: Caps {
+                connections: MAX_OPEN_CONNECTIONS,
+                handshakes,
+            },
             ends: unanswered_ends(),
             flush: flush_every(Duration::from_secs(LOG_REPEAT_INTERVAL_SECS)),
         }
@@ -1008,9 +1034,22 @@ impl Listener for PlainListener {
         loop {
             tokio::select! {
                 (stream, peer) = accept(&self.tcp) => {
-                    return (Watched::new(stream, Arc::clone(&self.ends)), peer);
+                    let watched = Watched::new(stream, Arc::clone(&self.ends));
+                    if self.proxies.iter().any(|proxy| proxy.contains(peer.ip())) {
+                        return (watched, peer);
+                    }
+                    // As its requests count, see `limits::client_ladder`.
+                    let ladder = Ladder::of(peer.ip(), false);
+                    let Some(mut slot) = self.per_address.take(&ladder, self.caps, self.all) else {
+                        continue;
+                    };
+                    slot.shook_hands();
+                    return (watched.holding(slot), peer);
                 }
-                _ = self.flush.tick() => self.ends.flush(),
+                _ = self.flush.tick() => {
+                    self.ends.flush();
+                    self.per_address.flush();
+                }
             }
         }
     }
@@ -1134,7 +1173,7 @@ pub(crate) mod tests {
         let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = tcp.local_addr().unwrap();
         let app = Router::new().route("/", post(|body: String| async move { body }));
-        let listener = PlainListener::new(tcp);
+        let listener = PlainListener::new(tcp, Vec::new());
         tokio::spawn(serve(listener, app, Deadlines::proxied(), pending()));
         address
     }
@@ -1206,7 +1245,7 @@ pub(crate) mod tests {
         let (logged, _guard) = capture_logs();
         let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = tcp.local_addr().unwrap();
-        let mut listener = PlainListener::new(tcp);
+        let mut listener = PlainListener::new(tcp, Vec::new());
         listener.flush = flush_every(Duration::from_millis(50));
         let app = Router::new().route("/", post(|body: String| async move { body }));
         tokio::spawn(serve(listener, app, Deadlines::proxied(), pending()));
@@ -1564,6 +1603,40 @@ pub(crate) mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(read.unwrap_err().kind(), ErrorKind::ConnectionAborted);
+    }
+
+    #[tokio::test]
+    async fn plain_caps_all_but_proxies() {
+        for (proxies, capped) in [
+            (Vec::new(), true),
+            (vec!["127.0.0.1".parse().unwrap()], false),
+        ] {
+            let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = tcp.local_addr().unwrap();
+            let mut listener = PlainListener::new(tcp, proxies);
+            listener.caps.connections = 1;
+            let app = Router::new().route("/", post(|body: String| async move { body }));
+            tokio::spawn(serve(listener, app, Deadlines::proxied(), pending()));
+            let _first = TcpStream::connect(address).await.unwrap();
+            let mut second = TcpStream::connect(address).await.unwrap();
+            second
+                .write_all(b"POST / HTTP/1.1\r\nhost: vaultime\r\ncontent-length: 2\r\n\r\nok")
+                .await
+                .unwrap();
+            let mut answer = Vec::new();
+            let read = tokio::time::timeout(Duration::from_secs(5), async {
+                let mut part = [0_u8; 64];
+                while !answer.ends_with(b"ok") {
+                    match second.read(&mut part).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(count) => answer.extend_from_slice(&part[..count]),
+                    }
+                }
+            })
+            .await;
+            assert!(read.is_ok());
+            assert_eq!(answer.starts_with(b"HTTP/1.1 200"), !capped, "{answer:?}");
+        }
     }
 
     #[tokio::test]

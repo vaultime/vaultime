@@ -625,7 +625,12 @@ pub(crate) mod tests {
     async fn plain(app: Router, deadlines: Deadlines) -> SocketAddr {
         let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = tcp.local_addr().unwrap();
-        tokio::spawn(serve(PlainListener::new(tcp), app, deadlines, pending()));
+        tokio::spawn(serve(
+            PlainListener::new(tcp, Vec::new()),
+            app,
+            deadlines,
+            pending(),
+        ));
         address
     }
 

@@ -361,7 +361,7 @@ pub const TLS_HANDSHAKE_TIMEOUT_SECS: u64 = 10;
 /// Past them each new connection closes a handshake of the network that
 /// works on the most, picked down the ladder of networks
 /// (`connections::PerAddress`), which frees a place among
-/// `MAX_OPEN_TLS_CONNECTIONS` too, so a flood of connections that never
+/// `MAX_OPEN_CONNECTIONS` too, so a flood of connections that never
 /// finish their handshake can use up neither memory nor file handles, and a
 /// flood from one network closes only its own.
 pub const MAX_PENDING_TLS_HANDSHAKES: usize = 256;
@@ -370,13 +370,15 @@ pub const MAX_PENDING_TLS_HANDSHAKES: usize = 256;
 /// connections and stays silent cannot hold every handshake of
 /// `MAX_PENDING_TLS_HANDSHAKES`. The app makes a few at a time.
 pub const MAX_PENDING_TLS_HANDSHAKES_PER_ADDRESS: usize = 8;
-/// Connections to a server with its own certificate that one address may
-/// hold at once, those in their handshake included. Past them the server
-/// closes new ones of that address at once, so one device cannot use up the
-/// file handles all addresses share. The app keeps a few open at a time.
-pub const MAX_OPEN_TLS_CONNECTIONS_PER_ADDRESS: usize = 32;
-/// Connections to a server with its own certificate open at once, of all
-/// addresses together, those in their handshake included. Past them a new
+/// Connections that one address that reaches the server directly may hold
+/// at once, with its own certificate or past a proxy not listed in
+/// `VAULTIME_TRUSTED_PROXIES`, those in their handshake included. Past them
+/// the server closes new ones of that address at once, so one device cannot
+/// use up the file handles all addresses share. The app keeps a few open at
+/// a time.
+pub const MAX_OPEN_CONNECTIONS_PER_ADDRESS: usize = 32;
+/// Connections of addresses that reach the server directly open at once,
+/// of all of them together, those in their handshake included. Past them a new
 /// one closes a connection without a request in flight, which a request is
 /// only once its body arrived whole or an upload holds its account's lock
 /// (`requests::Work`), of the network that
@@ -388,8 +390,8 @@ pub const MAX_OPEN_TLS_CONNECTIONS_PER_ADDRESS: usize = 32;
 /// addresses can use up neither memory nor file handles, a flood from one
 /// network closes only its own connections, and no request in flight ends
 /// for a new connection. Room for 16 addresses at
-/// `MAX_OPEN_TLS_CONNECTIONS_PER_ADDRESS`.
-pub const MAX_OPEN_TLS_CONNECTIONS: usize = 512;
+/// `MAX_OPEN_CONNECTIONS_PER_ADDRESS`.
+pub const MAX_OPEN_CONNECTIONS: usize = 512;
 /// Longest a connection to a server with its own certificate may go
 /// without a byte either way before the server cuts it, in seconds, as one
 /// whose request waits for its answer: the longest wait of a request for

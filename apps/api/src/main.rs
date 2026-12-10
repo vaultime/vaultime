@@ -99,7 +99,8 @@ async fn main() -> Result<(), AppError> {
         let listener = tls::TlsListener::new(listener, own.config);
         requests::serve(listener, router, Deadlines::direct(), shutdown).await;
     } else {
-        let listener = connections::PlainListener::new(listener);
+        let proxies = state.config.trusted_proxies.clone();
+        let listener = connections::PlainListener::new(listener, proxies);
         requests::serve(listener, router, Deadlines::proxied(), shutdown).await;
     }
 

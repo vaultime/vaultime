@@ -624,7 +624,7 @@ fn unlisted_proxy() {
         tracing::warn!(
             "a request named a forwarded address but came from no proxy listed in \
              VAULTIME_TRUSTED_PROXIES, so every player behind that proxy counts as its one \
-             address. List the proxy there"
+             address, which also gets only so many connections. List the proxy there"
         );
     });
 }

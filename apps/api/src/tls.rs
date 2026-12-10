@@ -29,7 +29,7 @@ use crate::connections::{
 };
 use crate::constants::{
     CERTIFICATE_DIR, CERTIFICATE_FILE, CERTIFICATE_KEY_FILE, CERTIFICATE_NAME,
-    LOG_REPEAT_INTERVAL_SECS, MAX_OPEN_TLS_CONNECTIONS, MAX_OPEN_TLS_CONNECTIONS_PER_ADDRESS,
+    LOG_REPEAT_INTERVAL_SECS, MAX_OPEN_CONNECTIONS, MAX_OPEN_CONNECTIONS_PER_ADDRESS,
     MAX_PENDING_TLS_HANDSHAKES, MAX_PENDING_TLS_HANDSHAKES_PER_ADDRESS, TLS_HANDSHAKE_TIMEOUT_SECS,
     TLS_IDLE_SECS,
 };
@@ -132,10 +132,10 @@ pub struct TlsListener {
     handshake: Duration,
     idle: Duration,
     per_address: PerAddress,
-    /// See `MAX_OPEN_TLS_CONNECTIONS_PER_ADDRESS` and
+    /// See `MAX_OPEN_CONNECTIONS_PER_ADDRESS` and
     /// `MAX_PENDING_TLS_HANDSHAKES_PER_ADDRESS`.
     caps: Caps,
-    /// See `MAX_OPEN_TLS_CONNECTIONS` and `MAX_PENDING_TLS_HANDSHAKES`.
+    /// See `MAX_OPEN_CONNECTIONS` and `MAX_PENDING_TLS_HANDSHAKES`.
     all: Caps,
     noted: Arc<Noted>,
     /// See `Watched::ends`.
@@ -192,11 +192,11 @@ impl TlsListener {
             idle,
             per_address: PerAddress::default(),
             caps: Caps {
-                connections: MAX_OPEN_TLS_CONNECTIONS_PER_ADDRESS,
+                connections: MAX_OPEN_CONNECTIONS_PER_ADDRESS,
                 handshakes: MAX_PENDING_TLS_HANDSHAKES_PER_ADDRESS,
             },
             all: Caps {
-                connections: MAX_OPEN_TLS_CONNECTIONS,
+                connections: MAX_OPEN_CONNECTIONS,
                 handshakes: MAX_PENDING_TLS_HANDSHAKES,
             },
             noted: Arc::default(),
