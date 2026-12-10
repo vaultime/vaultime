@@ -5,6 +5,7 @@
 //! account carries a signature of the account key over a challenge the
 //! server handed out once, the request's path and its body.
 
+use std::io::Read;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -379,15 +380,32 @@ impl Server {
 /// at the server's least rate beside the time of an answer, so Vaultime
 /// never gives up on a body that a line keeping that rate still sends.
 pub fn body_wait(bytes: usize) -> Duration {
-    let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+    answer_wait(bytes, 0)
+}
+
+/// How long a request that sends `sent` bytes and gets an answer of up to
+/// `largest` bytes may take: what both take at the server's least rate
+/// beside the time of an answer, as for a body.
+pub fn answer_wait(sent: usize, largest: usize) -> Duration {
+    let bytes = u64::try_from(sent.saturating_add(largest)).unwrap_or(u64::MAX);
     CLOUD_REQUEST_TIMEOUT + Duration::from_secs(bytes.div_ceil(CLOUD_LEAST_TRANSFER_BYTES_PER_SEC))
 }
 
 /// `request` with `body` as JSON, waited for as `body_wait` says.
 pub fn json_body(request: RequestBuilder, body: &impl Serialize) -> RequestBuilder {
+    json_body_within(request, body, 0)
+}
+
+/// `request` with `body` as JSON, waited for as `answer_wait` says for an
+/// answer of up to `largest` bytes.
+pub fn json_body_within(
+    request: RequestBuilder,
+    body: &impl Serialize,
+    largest: usize,
+) -> RequestBuilder {
     match serde_json::to_vec(body) {
         Ok(bytes) => request
-            .timeout(body_wait(bytes.len()))
+            .timeout(answer_wait(bytes.len(), largest))
             .header(CONTENT_TYPE, "application/json")
             .body(bytes),
         // Reqwest keeps the error, which sending the request reports.
@@ -403,10 +421,58 @@ pub fn read_answer<T: DeserializeOwned>(answer: Answer<Response>) -> Result<Answ
     }
 }
 
+/// The JSON of an answer that is not a refusal, of at most `largest` bytes.
+pub fn read_answer_within<T: DeserializeOwned>(
+    answer: Answer<Response>,
+    largest: usize,
+) -> Result<Answer<T>> {
+    match answer {
+        Ok(response) => read_within(response, largest).map(Ok),
+        Err(refusal) => Ok(Err(refusal)),
+    }
+}
+
 /// The JSON of an answer. Answers without a body read as JSON null.
 pub fn read<T: DeserializeOwned>(response: Response) -> Result<T> {
     let body = response.bytes().map_err(unreachable)?;
-    let body: &[u8] = if body.is_empty() { b"null" } else { &body };
+    parse(&body)
+}
+
+/// The JSON of an answer of at most `largest` bytes, refused once it says
+/// or brings more, so a server that misbehaves cannot fill the memory.
+pub fn read_within<T: DeserializeOwned>(response: Response, largest: usize) -> Result<T> {
+    let most = u64::try_from(largest).unwrap_or(u64::MAX);
+    if response
+        .content_length()
+        .is_some_and(|length| length > most)
+    {
+        return Err(too_long());
+    }
+    let mut body = Vec::new();
+    response
+        .take(most.saturating_add(1))
+        .read_to_end(&mut body)
+        .map_err(|error| broke_off(&error))?;
+    if body.len() > largest {
+        return Err(too_long());
+    }
+    parse(&body)
+}
+
+/// An answer longer than any the server gives to the request, as a server
+/// sends for a while after an update that left an account more backups than
+/// it keeps, or one of another version does.
+fn too_long() -> VaultimeError {
+    VaultimeError::Cloud(
+        "the cloud server sent more than such an answer holds. Try again in a few minutes, \
+         and if it stays, update Vaultime and the server."
+            .into(),
+    )
+}
+
+/// `body` as JSON, an empty one as JSON null.
+fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T> {
+    let body: &[u8] = if body.is_empty() { b"null" } else { body };
     serde_json::from_slice(body).map_err(|error| {
         VaultimeError::Cloud(format!(
             "the cloud server's answer is not readable: {error}"
@@ -442,13 +508,28 @@ pub fn body_signature(signer: &SigningKey, label: &str, body: &[u8]) -> String {
 /// A request that got no answer at all. The log says why, down to its first
 /// cause, like a closed connection or a refused handshake.
 pub fn unreachable(error: reqwest::Error) -> VaultimeError {
-    if error.is_timeout() {
-        warn!("the cloud server took too long: {}", with_causes(&error));
+    no_answer(error.is_timeout(), &error)
+}
+
+/// An answer that broke off while it came, told apart as `unreachable`
+/// tells a request.
+fn broke_off(error: &std::io::Error) -> VaultimeError {
+    let timed_out = error.kind() == std::io::ErrorKind::TimedOut
+        || error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<reqwest::Error>())
+            .is_some_and(reqwest::Error::is_timeout);
+    no_answer(timed_out, error)
+}
+
+fn no_answer(timed_out: bool, error: &dyn std::error::Error) -> VaultimeError {
+    if timed_out {
+        warn!("the cloud server took too long: {}", with_causes(error));
         return VaultimeError::Cloud(
             "the cloud server took too long to answer. Try again later.".into(),
         );
     }
-    warn!("no answer from the cloud server: {}", with_causes(&error));
+    warn!("no answer from the cloud server: {}", with_causes(error));
     VaultimeError::Offline("could not reach the cloud server. Check your connection.".into())
 }
 
@@ -485,6 +566,67 @@ mod tests {
         let paced =
             Duration::from_secs(u64::try_from(bytes).unwrap() / CLOUD_LEAST_TRANSFER_BYTES_PER_SEC);
         assert!(body_wait(bytes) >= CLOUD_REQUEST_TIMEOUT + paced);
+    }
+
+    #[test]
+    fn answer_waits_for_both() {
+        assert_eq!(answer_wait(0, 0), CLOUD_REQUEST_TIMEOUT);
+        assert_eq!(answer_wait(7, 0), body_wait(7));
+        let rate = usize::try_from(CLOUD_LEAST_TRANSFER_BYTES_PER_SEC).unwrap();
+        assert_eq!(
+            answer_wait(rate, 2 * rate),
+            CLOUD_REQUEST_TIMEOUT + Duration::from_secs(3)
+        );
+        let body = json!({ "blob_ids": ["a"] });
+        let request = json_body_within(Client::new().post("http://127.0.0.1/"), &body, 2 * rate)
+            .build()
+            .unwrap();
+        let sent = serde_json::to_vec(&body).unwrap().len();
+        assert_eq!(request.timeout(), Some(&answer_wait(sent, 2 * rate)));
+    }
+
+    /// A server on this PC that answers one request with `body` and no
+    /// length, ending the answer by closing the connection.
+    fn answer_unsized(body: &'static str) -> (String, std::thread::JoinHandle<()>) {
+        use std::io::Write;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let served = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0_u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).unwrap();
+                head.push(byte[0]);
+            }
+            let answer = format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{body}");
+            stream.write_all(answer.as_bytes()).unwrap();
+        });
+        (address, served)
+    }
+
+    #[test]
+    fn longer_answer_refused() {
+        let fits = r#"["ab"]"#;
+        let longer = r#"["abc"]"#;
+        let read = |address: &str| {
+            let server = Server::new(address).unwrap();
+            let answer = server.exchange(server.request(Method::GET, "/v2/blobs", None));
+            read_answer_within::<Value>(answer.unwrap(), fits.len())
+        };
+        // With its length told, and without.
+        let (address, served) = serve(vec![("200 OK", fits.into()), ("200 OK", longer.into())]);
+        assert_eq!(read(&address).unwrap().unwrap(), json!(["ab"]));
+        let error = read(&address).unwrap_err().to_string();
+        assert!(error.contains("more than such an answer holds"), "{error}");
+        assert!(error.contains("Try again in a few minutes"), "{error}");
+        served.join().unwrap();
+        for (body, takes) in [(fits, true), (longer, false)] {
+            let (address, served) = answer_unsized(body);
+            assert_eq!(read(&address).is_ok(), takes, "{body}");
+            served.join().unwrap();
+        }
     }
 
     #[test]

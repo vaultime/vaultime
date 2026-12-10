@@ -1033,6 +1033,13 @@ pub const LINK_REQUEST_MAX_HEX_CHARS: usize = 42_360;
 /// `MAX_LINK_GRANT_HEX_CHARS` in the API's `constants.rs`, worked out there
 /// from the longest fields and `MAX_LEDGER_KEYS_PER_PC`.
 pub const LINK_GRANT_MAX_HEX_CHARS: usize = 37_012;
+/// The id an image goes by on the cloud server, an HMAC-SHA256 as hex,
+/// fixed by its format.
+pub const CLOUD_IMAGE_ID_HEX_CHARS: usize = 64;
+/// Largest backup the cloud server names in an answer, in bytes. Same as
+/// `MAX_BACKUP_RECORD_BYTES` in the API's `constants.rs`, worked out there
+/// from the caps of its fields.
+pub const CLOUD_BACKUP_RECORD_MAX_BYTES: usize = 11_247;
 /// Random bytes of a recovery key.
 pub const RECOVERY_KEY_BYTES: usize = 16;
 /// Characters of a recovery key between two dashes, as it is shown.

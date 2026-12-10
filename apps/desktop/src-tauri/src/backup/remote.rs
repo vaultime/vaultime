@@ -44,14 +44,17 @@ use crate::assets::AssetManager;
 use crate::backup::{
     BackupFileEntry, LocalBackupSummary, cleanup_staging_dir, export_local_backup, hash_file,
 };
-use crate::cloud::client::{Answer, Refusal, TOO_SOON, json_body, read, read_answer};
+use crate::cloud::client::{
+    Answer, Refusal, TOO_SOON, json_body, json_body_within, read, read_answer, read_answer_within,
+};
 use crate::cloud::session::Online;
 use crate::cloud::tags::{self, Known, Tags};
 use crate::constants::{
     ASSET_CACHE_DIR, BACKUP_KEY_BYTES, CLOUD_AFTER_PLAY_INTERVAL_SECS,
-    CLOUD_AUTO_BACKUP_INTERVAL_SECS, CLOUD_AUTO_BACKUP_SETTING, CLOUD_LEAST_TRANSFER_BYTES_PER_SEC,
-    CLOUD_MISSED_ARTWORK_SETTING, CLOUD_PACE_MAX_SECS, CLOUD_REQUEST_TIMEOUT, CLOUD_TRANSFER_GRACE,
-    CLOUD_UPLOAD_LOCK_WAIT, CLOUD_UPLOADED_SETTING, DATABASE_FILE, MAX_LEDGER_KEYS_PER_PC,
+    CLOUD_AUTO_BACKUP_INTERVAL_SECS, CLOUD_AUTO_BACKUP_SETTING, CLOUD_BACKUP_RECORD_MAX_BYTES,
+    CLOUD_IMAGE_ID_HEX_CHARS, CLOUD_LEAST_TRANSFER_BYTES_PER_SEC, CLOUD_MISSED_ARTWORK_SETTING,
+    CLOUD_PACE_MAX_SECS, CLOUD_REQUEST_TIMEOUT, CLOUD_TRANSFER_GRACE, CLOUD_UPLOAD_LOCK_WAIT,
+    CLOUD_UPLOADED_SETTING, DATABASE_FILE, MAX_LEDGER_KEYS_PER_PC,
     PHONE_CLOUD_BACKUP_INTERVAL_SECS,
 };
 use crate::db::connection::Database;
@@ -332,6 +335,20 @@ impl<'a> Api<'a> {
     fn get<T: DeserializeOwned>(&self, route: &str) -> Result<T> {
         self.json(Method::GET, route, None::<&()>)?
             .map_err(Refusal::into_error)
+    }
+
+    /// Sends `body` to `route` and reads an answer of at most `largest`
+    /// bytes, waiting for both as long as they take.
+    fn post_within<T: DeserializeOwned>(
+        &self,
+        route: &str,
+        body: &impl Serialize,
+        largest: usize,
+    ) -> Result<Answer<T>> {
+        let answer = self.exchange(&Method::POST, route, |request| {
+            Ok(json_body_within(request, body, largest))
+        })?;
+        read_answer_within(answer, largest)
     }
 
     /// Streams the answer to `route` into `destination`, which holds at
@@ -1898,7 +1915,8 @@ fn create_backup(api: &Api, upload: &UploadRequest) -> Result<CreatedBackup> {
         ledger: upload.ledger,
     };
 
-    match api.json::<CreatedBackup>(Method::POST, "/backups", Some(&request))? {
+    let largest = created_answer_max(upload.blob_ids.len());
+    match api.post_within::<CreatedBackup>("/backups", &request, largest)? {
         Ok(created) => Ok(created),
         Err(refusal) => {
             if let (Some(TOO_SOON), Some(secs)) =
@@ -1909,6 +1927,14 @@ fn create_backup(api: &Api, upload: &UploadRequest) -> Result<CreatedBackup> {
             Err(refusal.into_error())
         }
     }
+}
+
+/// The longest answer to a new backup that names `images`: the backup and
+/// each of them as an image the account lacks.
+fn created_answer_max(images: usize) -> usize {
+    CLOUD_BACKUP_RECORD_MAX_BYTES
+        + r#","missing_blob_ids":[]"#.len()
+        + images * (r#""","#.len() + CLOUD_IMAGE_ID_HEX_CHARS)
 }
 
 fn payload_summary_from_local(
@@ -2255,6 +2281,20 @@ mod tests {
             fs::read(extracted.join("vaultime.db")).unwrap(),
             b"database"
         );
+    }
+
+    #[test]
+    fn created_answer_fits() {
+        // A backup as long as the server names one, lacking every image.
+        let images = 3;
+        let mut record = json!({ "id": "b1", "metadata_json": { "summary": "" } });
+        let short = serde_json::to_vec(&record).unwrap().len();
+        record["metadata_json"]["summary"] =
+            json!("a".repeat(CLOUD_BACKUP_RECORD_MAX_BYTES - short));
+        record["missing_blob_ids"] = json!(vec!["a".repeat(CLOUD_IMAGE_ID_HEX_CHARS); images]);
+        let answer = serde_json::to_vec(&record).unwrap().len();
+        // Only a comma after the last image is spare.
+        assert_eq!(created_answer_max(images), answer + 1);
     }
 
     #[test]
