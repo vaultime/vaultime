@@ -15,8 +15,8 @@ import {
 import { TakeoverChoice } from "@/features/settings/TakeoverChoice";
 import { formatSessionStart } from "@/lib/time";
 import type { CloudBackupRecord } from "@/lib/types";
-import { plural, whichPc } from "@/lib/words";
-import { backupSize, backupSource, formatTimestamp } from "./backups";
+import { whichPc } from "@/lib/words";
+import { backupContents, backupSize, backupSource, formatTimestamp } from "./backups";
 import { ANY_DEVICE, DEVICE, PHONE } from "@/lib/platform";
 
 /** One backup on the server, with buttons to restore or delete it. */
@@ -49,8 +49,7 @@ export function BackupRow({
           </div>
           <div className="mt-0.5 text-ui text-faint">
             {[
-              backup.metadata_json && plural(backup.metadata_json.games_count, "game"),
-              backup.metadata_json && plural(backup.metadata_json.sessions_count, "session"),
+              backupContents(backup),
               backupSize(backup),
               madeOn && `made on ${madeOn}`,
             ]
@@ -118,11 +117,7 @@ export function RestoreBackupDialog({
             <p className="text-row">
               {target.label ?? "Backup"}, uploaded {formatTimestamp(target.uploaded_at)}
             </p>
-            <p className="text-sm text-soft tabular-nums">
-              {target.metadata_json
-                ? `${plural(target.metadata_json.games_count, "game")}, ${plural(target.metadata_json.sessions_count, "session")}`
-                : "Contents unknown"}
-            </p>
+            <p className="text-sm text-soft tabular-nums">{backupContents(target)}</p>
             {takesOver && (
               <TakeoverChoice
                 id="cloud-take-over"

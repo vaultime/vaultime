@@ -2258,6 +2258,72 @@ mod tests {
     }
 
     #[test]
+    fn cleared_metadata_restores() {
+        use crate::cloud::fake::serve_bytes;
+        use crate::cloud::keys::AccountKey;
+
+        let root = crate::test_support::scratch("cleared-metadata");
+        let folder = root.join("backup");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("vaultime.db"), b"database").unwrap();
+        let zip = root.join("backup.zip");
+        create_archive(&folder, &zip, |_| true).unwrap();
+        let legacy = [5; BACKUP_KEY_BYTES];
+        let key = AccountKey::keeping(&legacy).unwrap();
+        let known = Known::new(Tags::of(&key), ["desk".to_owned()]);
+        let tag = Tags::of(&key).tag("desk");
+        let head = (7, "b".repeat(64));
+        // A backup of 0.7, bound to nothing, and one of 0.8, bound to its PC
+        // and the newest entry of its ledger.
+        let (old, new) = (root.join("old.enc"), root.join("new.enc"));
+        crypto::encrypt_file(&zip, &old, &legacy).unwrap();
+        let context = crypto::backup_context("account-1", &tag, (head.0, &head.1));
+        crypto::encrypt_padded(&zip, &new, &key.backup_key(), &context).unwrap();
+        let record = |sealed: &Path, metadata: Value| {
+            json!({
+                "id": uuid::Uuid::new_v4().to_string(), "label": null, "storage_key": "k",
+                "checksum": hash_file(sealed).unwrap().1,
+                "size_bytes": fs::metadata(sealed).unwrap().len(),
+                "backup_created_at": "2026-12-02T12:00:00Z",
+                "uploaded_at": "2026-12-02T12:00:00Z", "status": "complete",
+                "client_device_id": null, "metadata_json": metadata,
+            })
+        };
+        let mut bound = record(&new, json!({ "source_device_id": tag }));
+        bound["writer_key"] = json!("c".repeat(64));
+        bound["head_sequence"] = json!(head.0);
+        bound["head_hash"] = json!(head.1);
+
+        // As the server leaves those whose metadata passed its cap: the one
+        // of 0.7 empty, the one of 0.8 with its PC alone.
+        for (sealed, record, shown) in [
+            (&old, record(&old, json!({})), json!({})),
+            (&new, bound, json!({ "source_device_id": "desk" })),
+        ] {
+            // It lists without a summary or a name, as one Vaultime cannot
+            // read.
+            let mut listed: RemoteBackupRecord = serde_json::from_value(record.clone()).unwrap();
+            open_record(&mut listed, &key.names_key(), &known);
+            assert_eq!(listed.metadata_json, Some(shown));
+            let (address, served) = serve_bytes(vec![
+                ("200 OK", record.to_string().into_bytes()),
+                ("200 OK", fs::read(sealed).unwrap()),
+            ]);
+            let online = crate::cloud::fake::signed_in(&address, "account-1", &key);
+            let staging = root.join(&listed.id);
+            fs::create_dir_all(&staging).unwrap();
+
+            let (_, extracted) =
+                fetch_backup(&Cloud(&online), &listed.id, &staging, &known).unwrap();
+            served.join().unwrap();
+            assert_eq!(
+                fs::read(extracted.join("vaultime.db")).unwrap(),
+                b"database"
+            );
+        }
+    }
+
+    #[test]
     fn download_stops_past_size() {
         use crate::cloud::fake::serve_bytes;
 

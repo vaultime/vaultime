@@ -3,7 +3,14 @@
 
 import { describe, expect, it } from "vitest";
 import type { CloudBackupRecord } from "@/lib/types";
-import { backupSize, backupSource, formatByteSize, formatServerAddress, formatTimestamp } from "./backups";
+import {
+  backupContents,
+  backupSize,
+  backupSource,
+  formatByteSize,
+  formatServerAddress,
+  formatTimestamp,
+} from "./backups";
 
 function record(overrides: Partial<CloudBackupRecord> = {}): CloudBackupRecord {
   return {
@@ -36,6 +43,16 @@ describe("backups", () => {
     expect(backupSize(record())).toBe("2.0 KiB");
     const withArt = record({ metadata_json: { artwork_bytes: 1024 * 1024 } as CloudBackupRecord["metadata_json"] });
     expect(backupSize(withArt)).toBe("1.0 MiB");
+  });
+
+  it("name contents from summaries", () => {
+    const summary = { games_count: 1, sessions_count: 12 } as CloudBackupRecord["metadata_json"];
+    expect(backupContents(record({ metadata_json: summary }))).toBe("1 game, 12 sessions");
+    // As the server leaves one it cleared, or one whose summary does not open.
+    const named = { source_device_id: "desktop" } as CloudBackupRecord["metadata_json"];
+    expect(backupContents(record({ metadata_json: named }))).toBe("Contents unknown");
+    expect(backupContents(record({ metadata_json: {} }))).toBe("Contents unknown");
+    expect(backupContents(record())).toBe("Contents unknown");
   });
 
   it("name the PC they came from only from the payload", () => {

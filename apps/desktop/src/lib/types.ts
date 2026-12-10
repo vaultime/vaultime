@@ -112,8 +112,11 @@ import type { WindowPresetView as WindowPresetViewRow } from "./bindings/WindowP
 import type { WindowSizeState as WindowSizeStateRow } from "./bindings/WindowSizeState";
 export type { ActiveSessions, ArtworkSource, AutoMerge, AwayTimer, BackupSnapshot, ChosenFolder, ClaimStatus, ClockGuess, CloudAccount, CloudBackupPayloadSummary, CloudBackupRestoreSummary, CloudDevice, CloudPc, CloudServerInfo, CloudStorage, CreateGameInput, CropRect, DayShare, Device, DiscoveredGame, EarlierCandidate, EarlierPlaytime, ExportFormat, FolderKeyState, FolderMatch, FolderPc, FolderStep, FolderStorage, Game, GameAssetView, GameChoice, GameLink, GameTime, GameTotals, GuessedPlay, IgnoredProgram, JoinOffer, JoinStep, JournalDayPlay, LauncherPlay, LauncherTime, LedgerKeyState, LedgerReport, LinkEnd, LinkPreview, LinkStatus, LocalBackupSummary, LoginItem, MergeConflict, MergeGame, MergePreview, MergeSummary, NewGames, NewRecoveryKey, OldAccount, OpenedLink, OpenedPairing, OwnCopy, PairedDevice, PairedRemoved, PairedRole, PairedSync, PairingEnd, PairingStatus, PcTakeover, PeriodPlay, PhoneApp, PlayBefore, PlayBucket, PlayRun, PlayTotal, RecentPlay, RunPiece, SameGame, Screenshot, SeenGame, Session, SessionEvent, SessionList, SessionNote, SessionScreenshots, Setting, SharedPlay, ShownKey, SideBySideGroup, StartNotice, SteamPlaytimePreview, StepsAsideHint, Streak, StripPart, ThisPc, TopGame, TrackingDiagnostics, TrayStatus, TrimPreview, UpdateGameInput, UsageRead, WaitingPlay, WindowLook, YearPlay };
 
-/** The summary a backup on the server carries as its PC wrote it, so older ones lack newer fields. */
-export interface CloudBackupMetadata extends Omit<CloudBackupPayloadSummary, "artwork_bytes"> {
+/**
+ * The summary a backup on the server carries as its PC wrote it, so older ones lack newer fields. One whose
+ * summary does not open, or whose metadata the server cleared, names at most its PC.
+ */
+export interface CloudBackupMetadata extends Partial<Omit<CloudBackupPayloadSummary, "artwork_bytes">> {
   /** Tells whether a backup key opens this backup. */
   key_check?: string;
   /** Artwork the backup restores, stored once for all backups. */

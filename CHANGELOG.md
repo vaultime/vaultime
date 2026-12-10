@@ -96,6 +96,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A lost answer to a new password is checked.** When the server's answer to a new password got lost, the app only said the password might have changed. Vaultime now asks the server whether it took the new password and sends it again if it did not.
 - **Delete your account from the app.** **Delete account** on the Cloud page deletes the account with its backups on your server, once you enter your password. Every device then signs out, and their libraries and local backups stay.
 - **A lost answer no longer loses a new recovery key.** When the server's answer to a new recovery key got lost, the app said to make another one and never showed the key the server may have taken. Vaultime now asks the server whether the new key works and sends it again if it does not. When the server does not answer, it shows the key and asks to keep it beside the old one.
+- **A backup Vaultime cannot read says so.** A cloud backup whose summary does not open, or whose details the server cleared as longer than it now takes, says "Contents unknown" on the Cloud page and in the restore in place of its games and sessions, and still restores.
 
 ### Backups
 

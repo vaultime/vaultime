@@ -4,6 +4,7 @@
 import { BYTES_PER_KIB, CLOUD_BACKUPS_CACHE_KEY_PREFIX, SIZE_ONE_DECIMAL_BELOW } from "@/lib/constants";
 import { formatLongDate } from "@/lib/time";
 import type { CloudBackupRecord } from "@/lib/types";
+import { plural } from "@/lib/words";
 
 export function formatTimestamp(value: string | null | undefined) {
   if (!value) {
@@ -30,6 +31,16 @@ export function formatByteSize(bytes: number) {
 /** What a backup restores. Newer backups keep their artwork apart, stored once for all of them. */
 export function backupSize(backup: CloudBackupRecord) {
   return formatByteSize(backup.size_bytes + (backup.metadata_json?.artwork_bytes ?? 0));
+}
+
+/** How many games and sessions a backup holds, as its summary says, or that Vaultime cannot read it. */
+export function backupContents(backup: CloudBackupRecord): string {
+  const games = backup.metadata_json?.games_count;
+  const sessions = backup.metadata_json?.sessions_count;
+  if (games === undefined || sessions === undefined) {
+    return "Contents unknown";
+  }
+  return `${plural(games, "game")}, ${plural(sessions, "session")}`;
 }
 
 /** The PC a backup was made on, as the backup names it. The upload's client id is no PC id. */
