@@ -60,7 +60,8 @@ pub struct Deadlines {
     /// For a body or an answer before it has to keep up with `least_rate`.
     pub grace: Duration,
     /// The slowest a body or an answer may come or go once its grace
-    /// passed, in bytes per second, counted from its start.
+    /// passed, in bytes per second: at every moment it has to have moved
+    /// what the time since its grace takes at this rate.
     pub least_rate: u64,
 }
 
