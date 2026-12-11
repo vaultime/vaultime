@@ -3432,18 +3432,22 @@ mod tests {
             .path()
             .unwrap()
             .with_file_name(SYNC_PUBLISHED_FILE);
+        // Two went in while the clock ran ahead over two hour starts, under
+        // the names it gave them.
+        let ahead = ["29991231T010000000Z", "29991231T020000000Z"]
+            .map(|at| format!("{AFTER_PLAY_BACKUP_PREFIX}-{at}"));
+        // Told by the name alone, as the folders on the way and the time in
+        // the name of one on time may hold the same digits.
         let on_time = || {
             of_sort(&own, Sort::AfterPlay)
                 .into_iter()
-                .find(|backup| !backup.to_string_lossy().contains("2999"))
+                .find(|backup| !ahead.iter().any(|name| backup.ends_with(name)))
         };
-        // Two went in while the clock ran ahead over two hour starts, under
-        // the names it gave them.
-        for ahead in ["29991231T010000000Z", "29991231T020000000Z"] {
+        for name in &ahead {
             laptop.play(&game, 5);
             hand_over(&laptop);
             let written = on_time().unwrap();
-            let renamed = own.join(format!("{AFTER_PLAY_BACKUP_PREFIX}-{ahead}"));
+            let renamed = own.join(name);
             fs::rename(&written, &renamed).unwrap();
             let noted = fs::read_to_string(&record).unwrap().replace(
                 written.file_name().unwrap().to_str().unwrap(),
