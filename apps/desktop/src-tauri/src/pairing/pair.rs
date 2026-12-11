@@ -576,7 +576,7 @@ fn welcome<S: Read + Write>(
         return Err(Own(error));
     }
     let pin = pin_of(Role::Guest, guest, channel.remote());
-    let replaced = pins::update(app_dir, |pins| pins.pin(pin.clone())).map_err(Own)?;
+    let replaced = pins::pin_anew(app_dir, &pin).map_err(Own)?;
     let confirmed = channel
         .send(KEPT, &[])
         .and_then(|()| match channel.receive()?.0 {
@@ -677,7 +677,7 @@ pub fn ask<S: Read + Write>(
         std::iter::once(dialed.as_str()).chain(host.addresses.iter().map(String::as_str)),
     );
     pin.networks = met.into_iter().collect();
-    let replaced = pins::update(app_dir, |pins| pins.pin(pin.clone()))?;
+    let replaced = pins::pin_anew(app_dir, &pin)?;
     if let Err(error) = channel.send(DONE, &[]) {
         // The host takes its pin away without the confirmation.
         pins::update(app_dir, |pins| pins.unpin(&pin, replaced))?;

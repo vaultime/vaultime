@@ -301,13 +301,30 @@ impl Pins {
         replaced
     }
 
-    /// Takes `pin` away again and puts back the pins it `replaced`, as for a
-    /// pairing the other side never confirmed.
+    /// Takes `pin` away again and puts back the pins it `replaced` that are
+    /// not there, as for a pairing the other side never confirmed or whose
+    /// write failed, which may have left the pins as they were.
     pub fn unpin(&mut self, pin: &Pin, replaced: Vec<Pin>) {
         self.devices
             .retain(|known| known.role != pin.role || known.key != pin.key);
-        self.devices.extend(replaced);
+        for back in replaced {
+            if !self.devices.contains(&back) {
+                self.devices.push(back);
+            }
+        }
     }
+}
+
+/// Pins `pin` and returns the pins it replaced. A write that fails takes
+/// the pin away again by the pins read before, as it may have moved the
+/// file in place before it failed.
+pub fn pin_anew(app_dir: &Path, pin: &Pin) -> Result<Vec<Pin>> {
+    let replaced = load(app_dir)?.pin(pin.clone());
+    update(app_dir, |pins| pins.pin(pin.clone())).inspect_err(|_| {
+        if let Err(error) = update(app_dir, |pins| pins.unpin(pin, replaced)) {
+            log::warn!("could not take back a pin whose write failed: {error}");
+        }
+    })
 }
 
 fn path(app_dir: &Path) -> PathBuf {
@@ -331,8 +348,9 @@ pub fn load(app_dir: &Path) -> Result<Pins> {
     }
 }
 
-/// Changes the pins with `change` and writes them, so a crash leaves either
-/// the old file or the new one.
+/// Changes the pins with `change` and writes them, so a crash or a power cut
+/// leaves either the old file or the new one, never a pairing undone after
+/// this returned.
 pub fn update<T>(app_dir: &Path, change: impl FnOnce(&mut Pins) -> T) -> Result<T> {
     let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let mut pins = load(app_dir)?;
@@ -357,11 +375,16 @@ pub fn update<T>(app_dir: &Path, change: impl FnOnce(&mut Pins) -> T) -> Result<
                 ),
             )?;
             file.write_all(text.as_bytes())?;
-            file.sync_all()
+            crate::backup::sync_written(&file)
         })
-        .and_then(|()| fs::rename(&staged, &path))
         .map_err(|error| failed(&path, error))?;
-    REVISION.fetch_add(1, Ordering::AcqRel);
+    let moved = crate::backup::move_durably(&staged, &path);
+    // A move that reached its place and failed only to reach the disk
+    // changed the pins all the same, so readers read them again.
+    if moved.is_ok() || !staged.exists() {
+        REVISION.fetch_add(1, Ordering::AcqRel);
+    }
+    moved.map_err(|error| failed(&path, error))?;
     Ok(changed)
 }
 
@@ -410,6 +433,20 @@ mod tests {
         assert_eq!(pins.guest_with(&[3; 32]).unwrap().device_id, "phone");
         assert!(pins.guest_with(&[1; 32]).is_none());
         assert_eq!(pins.guest_with(&[2; 32]).unwrap().key(), Some([2; 32]));
+    }
+
+    #[test]
+    fn undo_of_unwritten_pin_keeps_pins() {
+        let dir = crate::test_support::scratch("pins-undo");
+        fs::create_dir_all(&*dir).unwrap();
+        let first = pin(Role::Guest, "phone", 1);
+        update(&dir, |pins| pins.pin(first.clone())).unwrap();
+        // The phone pairs again with a new key, and its write fails before
+        // the file moved.
+        let again = pin(Role::Guest, "phone", 2);
+        let replaced = load(&dir).unwrap().pin(again.clone());
+        update(&dir, |pins| pins.unpin(&again, replaced)).unwrap();
+        assert_eq!(load(&dir).unwrap().devices, [first]);
     }
 
     #[test]
