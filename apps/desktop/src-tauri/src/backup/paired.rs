@@ -151,7 +151,8 @@ impl Outgoing {
 /// and nothing else of the player's own. Play merged from others counts, as
 /// a paired device may reach them only through this one.
 /// A backup made for paired devices less than `min_age` ago is handed over
-/// rather than a new one.
+/// rather than a new one. Fails as locked while this device may not share,
+/// see `ledger::may_share`.
 pub fn outgoing(
     db: &Database,
     asset_manager: &AssetManager,
@@ -159,10 +160,9 @@ pub fn outgoing(
     min_age: std::time::Duration,
 ) -> Result<Option<Outgoing>> {
     // Play whose pins this device owes, or that a key held in memory alone
-    // signed, stays here, while the sync goes on and takes the other's.
-    if !crate::integrity::ledger::may_share()? {
-        return Ok(None);
-    }
+    // signed, stays here, which the sync notes as it goes on and takes the
+    // other's.
+    crate::integrity::ledger::ensure_shareable()?;
     let dir = auto::for_paired(db, asset_manager, app_context, min_age)?;
     let manifest = fs::read(dir.join(BACKUP_MANIFEST_FILE))
         .map_err(|error| failed("could not read the backup's manifest", error))?;

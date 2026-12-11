@@ -300,14 +300,23 @@ fn first_of_guest<S: Read + Write>(channel: &mut Channel<S>) -> Result<First> {
 /// Hands over the backup `outgoing` gives unless the other side holds or
 /// merged that one, which it said first, as `since`. `outgoing` runs only
 /// once that first frame came in sealed, which proves the other side. The
-/// inner error is why the other side turned the backup away, after which
-/// the sync goes on.
+/// inner error is why this side kept its backup back, as `outgoing` failed
+/// as locked, or why the other side turned it away, after which the sync
+/// goes on.
 fn hand_over<S: Read + Write>(
     channel: &mut Channel<S>,
     since: &Since,
     outgoing: impl FnOnce() -> Result<Option<Outgoing>>,
 ) -> Result<Result<()>> {
-    let outgoing = outgoing()?;
+    let outgoing = match outgoing() {
+        // Play this side may not share yet, as its ledger's key waits, stays
+        // here, which its pin says, and the other side hears that nothing
+        // is newer.
+        Err(kept @ VaultimeError::Locked(_)) => {
+            return channel.send(NOTHING_NEWER, &[]).map(|()| Err(kept));
+        }
+        outgoing => outgoing?,
+    };
     let newer = outgoing
         .as_ref()
         .filter(|outgoing| since.since.as_deref() != Some(outgoing.backup_id.as_str()));

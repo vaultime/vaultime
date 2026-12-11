@@ -1390,7 +1390,7 @@ fn waiting_key_shares_nothing() {
         &laptop.context,
         std::time::Duration::ZERO,
     );
-    // The sync goes on and takes the other's backup.
-    assert!(handed.unwrap().is_none());
+    // The sync notes it, goes on and takes the other's backup.
+    assert_eq!(handed.err().map(|error| error.kind()), Some("locked"));
     crate::integrity::ledger::act_as(None);
 }

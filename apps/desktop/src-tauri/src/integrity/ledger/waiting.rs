@@ -34,7 +34,7 @@ use crate::secure_storage::{self, quietly};
 pub(crate) const SIGNED_LATER_FIELD: &str = "signed_later";
 
 /// What a call says that needs the key while it waits.
-const KEY_WAITS: &str = concat!(
+pub(crate) const KEY_WAITS: &str = concat!(
     "This ",
     device!(),
     "'s ledger waits for its key in the credential store, so nothing is shared or merged until it reads. Unlock it under Settings, This ",
@@ -79,7 +79,7 @@ pub(crate) fn key_waits() -> VaultimeError {
 
 /// Why nothing goes to other devices while the credential store has not
 /// taken a key held in memory alone.
-const KEY_UNKEPT: &str = concat!(
+pub(crate) const KEY_UNKEPT: &str = concat!(
     "The credential store has not taken this ",
     device!(),
     "'s new ledger key yet, so nothing goes to other devices or the cloud until it does. Unlock it under Settings, This ",

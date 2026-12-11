@@ -1154,3 +1154,61 @@ fn an_answer_lets_in_only_the_guest_it_answered_and_only_once() {
         assert_eq!(refused.user_message(), host::UNANSWERED);
     });
 }
+
+/// What the row of the one device `on` paired with says went wrong.
+fn noted(on: &Device) -> String {
+    pins::load(&on.local.app.app_dir).unwrap().devices[0]
+        .last_error
+        .clone()
+        .unwrap_or_default()
+}
+
+#[test]
+fn waiting_key_noted_on_row() {
+    let (host, guest, listener) = paired([40; 32]);
+    guest.act();
+    let other = guest.pc.game("Lantern Rows", None);
+    guest.pc.play(&other, 20);
+    let waits = crate::integrity::ledger::key_waits().user_message();
+    // The host's key waits, so its play stays there, and it still takes
+    // the guest's.
+    let synced = thread::scope(|scope| {
+        let served = scope.spawn(|| {
+            host.act();
+            crate::integrity::ledger::let_key_wait();
+            let (stream, _) = listener.accept().unwrap();
+            host::serve_one(stream, &host.local, &guest.public())
+        });
+        guest.act();
+        let synced = device::sync_with(&guest.local, &host.id, Reading::Background).unwrap();
+        let refused = served.join().unwrap().unwrap_err();
+        assert_eq!(refused.user_message(), waits);
+        synced
+    });
+    assert_eq!(synced.merged, None);
+    assert!(noted(&host).contains(&waits), "{}", noted(&host));
+    assert_eq!(noted(&guest), "");
+    // Then the guest's waits, as its row says.
+    guest.act();
+    crate::integrity::ledger::let_key_wait();
+    let refused = thread::scope(|scope| {
+        let served = scope.spawn(|| {
+            host.act();
+            let (stream, _) = listener.accept().unwrap();
+            host::serve_one(stream, &host.local, &guest.public())
+        });
+        let refused = device::sync_with(&guest.local, &host.id, Reading::Background).unwrap_err();
+        served.join().unwrap().unwrap();
+        refused
+    });
+    assert_eq!(refused.user_message(), waits);
+    assert!(noted(&guest).contains(&waits), "{}", noted(&guest));
+    // Once the key reads, the row says so no more, though only the next
+    // sync writes the pin again.
+    crate::integrity::ledger::read_key(&guest.local.db, false).unwrap();
+    let listed = device::list(&guest.local.db, &guest.local.app).unwrap();
+    let said = listed[0].last_error.clone().unwrap_or_default();
+    assert!(!said.contains(&waits), "{said}");
+    assert!(noted(&guest).contains(&waits));
+    crate::integrity::ledger::act_as(None);
+}
