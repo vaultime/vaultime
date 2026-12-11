@@ -36,7 +36,7 @@ use crate::integrity;
 use crate::playtime::extent;
 use crate::tracking::live::LiveCounters;
 use crate::tracking::timeline::{self, Place};
-use crate::tracking::usage::USAGE_SOURCE;
+use crate::tracking::usage::READ_START;
 use crate::tracking::usage::copies::{self, Cuts};
 
 /// A session's time in one quarter hour.
@@ -1506,9 +1506,8 @@ fn recorded_elsewhere(conn: &Connection, session: &Session) -> Result<Vec<(i64, 
     // Recorded play of the game it shows as, never play added by hand, of
     // another device or read from a phone's usage history.
     let same_play = format!(
-        "(sessions.device_id != ?1 OR EXISTS (SELECT 1 FROM session_events read
-                 WHERE read.session_id = sessions.id AND read.sequence = 1
-                   AND json_extract(read.payload_json, '$.source') = '{USAGE_SOURCE}'))
+        "(sessions.device_id != ?1 OR EXISTS (SELECT 1 FROM session_events started
+                 WHERE started.session_id = sessions.id AND {READ_START}))
              AND NOT ({STEPS_ASIDE})
              AND NOT EXISTS (SELECT 1 FROM session_events first
                  WHERE first.session_id = sessions.id
@@ -2550,6 +2549,7 @@ mod tests {
     use super::*;
 
     use crate::test_support::MINUTE;
+    use crate::tracking::usage::USAGE_SOURCE;
 
     fn at(hour: u32, minute: u32, second: u32) -> String {
         format!("2026-10-02T{hour:02}:{minute:02}:{second:02}.000Z")

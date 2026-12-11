@@ -107,6 +107,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0023_play_span_yields",
         include_str!("../../migrations/0023_play_span_yields.sql"),
     ),
+    (
+        "0024_read_start_index_guarded",
+        include_str!("../../migrations/0024_read_start_index_guarded.sql"),
+    ),
 ];
 
 /// Names of all migrations this build knows about.
@@ -146,6 +150,11 @@ pub fn newer_migration(conn: &Connection) -> Result<Option<String>> {
 }
 
 fn apply_pending(conn: &Connection) -> Result<()> {
+    apply(conn, MIGRATIONS)
+}
+
+/// Applies each of `migrations` that has not run yet, in order.
+fn apply(conn: &Connection, migrations: &[(&str, &str)]) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS _migrations (
             name TEXT PRIMARY KEY,
@@ -167,7 +176,7 @@ fn apply_pending(conn: &Connection) -> Result<()> {
         )));
     }
 
-    for &(name, sql) in MIGRATIONS {
+    for &(name, sql) in migrations {
         let applied: bool = conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM _migrations WHERE name = ?1)",
@@ -351,5 +360,68 @@ mod tests {
             )
             .unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn start_without_json_migrates() {
+        // A database of 0.7.1 with a start whose payload is not JSON, as a
+        // hand edit or a backup of a PC never seen may bring one.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE _migrations (name TEXT PRIMARY KEY);")
+            .unwrap();
+        for &(name, sql) in MIGRATIONS.iter().take_while(|(name, _)| *name < "0020") {
+            conn.execute_batch(sql).unwrap();
+            conn.execute("INSERT INTO _migrations (name) VALUES (?1)", [name])
+                .unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO devices (id, platform, app_version) VALUES ('phone', 'android', '0.7.1');
+             INSERT INTO games (id, title) VALUES ('game', 'Game');
+             INSERT INTO sessions (id, game_id, device_id, started_at_wall)
+                 VALUES ('damaged', 'game', 'phone', '2026-11-30T20:00:00.000Z');
+             INSERT INTO session_events
+                 (id, session_id, sequence, event_type, event_time_wall, payload_json)
+                 VALUES ('start', 'damaged', 1, 'started', '2026-11-30T20:00:00.000Z', 'not json');",
+        )
+        .unwrap();
+        apply_pending(&conn).unwrap();
+        // The reads of phone play pass it over, as no phone read it.
+        assert!(!crate::db::repo::sessions::read_from_usage(&conn, "damaged").unwrap());
+        let cuts = crate::tracking::usage::copies::cuts_for(&conn, None).unwrap();
+        assert!(cuts.of("damaged").is_empty());
+        let open = crate::db::repo::sessions::get_active_sessions_in(&conn, "phone").unwrap();
+        assert_eq!(open.len(), 1);
+    }
+
+    #[test]
+    fn first_read_start_index_rebuilt() {
+        // 0020 as main first had it, which a build of main may have run.
+        const FIRST_0020: &str = "CREATE INDEX idx_read_starts_by_app
+            ON session_events(json_extract(payload_json, '$.package'))
+            WHERE sequence = 1 AND json_extract(payload_json, '$.source') = 'android_usage';";
+        let ran: Vec<(&str, &str)> = MIGRATIONS
+            .iter()
+            .take_while(|(name, _)| *name < "0024")
+            .map(|&(name, sql)| match name {
+                "0020_read_start_index" => (name, FIRST_0020),
+                _ => (name, sql),
+            })
+            .collect();
+        let conn = Connection::open_in_memory().unwrap();
+        apply(&conn, &ran).unwrap();
+        assert!(!crate::backup::has_fresh_schema(&conn).unwrap());
+        apply_pending(&conn).unwrap();
+        assert!(crate::backup::has_fresh_schema(&conn).unwrap());
+        // So a start whose payload is not JSON goes in, as a merge brings it.
+        conn.execute_batch(
+            "INSERT INTO devices (id, platform, app_version) VALUES ('pc', 'windows', '0.7.1');
+             INSERT INTO games (id, title) VALUES ('game', 'Game');
+             INSERT INTO sessions (id, game_id, device_id, started_at_wall)
+                 VALUES ('damaged', 'game', 'pc', '2026-11-30T20:00:00.000Z');
+             INSERT INTO session_events
+                 (id, session_id, sequence, event_type, event_time_wall, payload_json)
+                 VALUES ('start', 'damaged', 1, 'started', '2026-11-30T20:00:00.000Z', 'not json');",
+        )
+        .unwrap();
     }
 }

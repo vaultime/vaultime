@@ -140,7 +140,7 @@ fn check_same_schema(staged: &Database) -> Result<()> {
 
 /// Whether the database of `conn` has every part a fresh one gets and no
 /// other, see `schema_of`.
-pub(super) fn has_fresh_schema(conn: &Connection) -> Result<bool> {
+pub(crate) fn has_fresh_schema(conn: &Connection) -> Result<bool> {
     Ok(schema_of(conn)? == *fresh_schema()?)
 }
 

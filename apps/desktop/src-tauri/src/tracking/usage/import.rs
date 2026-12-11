@@ -29,6 +29,15 @@ use crate::playtime::slices;
 /// source.
 pub const USAGE_SOURCE: &str = "android_usage";
 
+/// The condition that `started`, the first event of a session, began a
+/// session a phone's usage read wrote: the condition of
+/// `idx_read_starts_by_app`, which a read names in full to use it, ahead of
+/// every other term that reads the payload. A payload that is not JSON names
+/// no source, so a damaged start fails no read.
+pub const READ_START: &str = "started.sequence = 1
+        AND CASE WHEN json_valid(started.payload_json)
+            THEN json_extract(started.payload_json, '$.source') END = 'android_usage'";
+
 /// The field of a read session's start with the phone's clock its times
 /// count in, so a later read finds it where Android moved it since. A read
 /// session lies in one clock: one that changes, by a set or a restart, ends
@@ -845,11 +854,11 @@ fn held_in(conn: &Connection, device_id: &str) -> Result<Vec<Held>> {
            JOIN session_events started
              ON started.session_id = sessions.id AND started.sequence = 1
           WHERE sessions.ended_at_wall IS NULL AND sessions.device_id = ?1
-            AND json_extract(started.payload_json, '$.source') = ?2
+            AND {READ_START}
           ORDER BY sessions.started_at_wall"
     ))?;
     let rows = stmt
-        .query_map(params![device_id, USAGE_SOURCE], |row| {
+        .query_map([device_id], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -1173,7 +1182,7 @@ fn covered(
     let mut stmt = conn.prepare(&format!(
         "SELECT started.event_time_wall, ending.event_time_wall,
                 json_extract(started.payload_json, '$.{READ_CLOCK_FIELD}'),
-                sessions.ended_at_wall IS NULL, sessions.device_id = ?3, sessions.id
+                sessions.ended_at_wall IS NULL, sessions.device_id = ?2, sessions.id
            FROM sessions
            JOIN session_events AS started
              ON started.session_id = sessions.id AND started.sequence = 1
@@ -1185,25 +1194,22 @@ fn covered(
                         (SELECT MAX(last.sequence) FROM session_events last
                           WHERE last.session_id = sessions.id)
                     END)
-          WHERE json_extract(started.payload_json, '$.source') = ?2
+          WHERE {READ_START}
             AND json_extract(started.payload_json, '$.package') = ?1
-            AND (sessions.device_id = ?3
-                 OR json_extract(started.payload_json, '$.{PHONE_ID_FIELD}') = ?4)"
+            AND (sessions.device_id = ?2
+                 OR json_extract(started.payload_json, '$.{PHONE_ID_FIELD}') = ?3)"
     ))?;
     let rows = stmt
-        .query_map(
-            params![package, USAGE_SOURCE, reader.device_id, reader.phone_id],
-            |row| {
-                // Every install on one phone counts the same starts of it.
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    clock_in(row.get(2)?),
-                    (row.get::<_, bool>(3)?, row.get::<_, bool>(4)?),
-                    row.get::<_, String>(5)?,
-                ))
-            },
-        )?
+        .query_map(params![package, reader.device_id, reader.phone_id], |row| {
+            // Every install on one phone counts the same starts of it.
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                clock_in(row.get(2)?),
+                (row.get::<_, bool>(3)?, row.get::<_, bool>(4)?),
+                row.get::<_, String>(5)?,
+            ))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut until = None;
     let mut blind = false;

@@ -1226,11 +1226,10 @@ fn fill_yielded_in(conn: &rusqlite::Connection, sessions: &mut [Session]) -> Res
         let ids: Vec<&str> = sessions.iter().map(|session| session.id.as_str()).collect();
         let read: HashSet<String> = {
             let mut stmt = conn.prepare_cached(&format!(
-                "SELECT session_id FROM session_events
-                     WHERE sequence = 1
-                       AND json_extract(payload_json, '$.source') = '{}'
-                       AND session_id IN (SELECT value FROM json_each(?1))",
-                crate::tracking::usage::USAGE_SOURCE
+                "SELECT started.session_id FROM session_events AS started
+                     WHERE {}
+                       AND started.session_id IN (SELECT value FROM json_each(?1))",
+                crate::tracking::usage::READ_START
             ))?;
             let rows = stmt
                 .query_map([serde_json::to_string(&ids).unwrap_or_default()], |row| {

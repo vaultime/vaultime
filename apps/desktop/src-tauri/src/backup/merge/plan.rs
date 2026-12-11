@@ -15,7 +15,7 @@ use crate::integrity::{self, ledger};
 use crate::playtime::extent;
 use crate::playtime::slices::wall_ms;
 use crate::tracking::usage::copies::{self, Place, PlayCopy, ReadOf};
-use crate::tracking::usage::{PHONE_ID_FIELD, USAGE_SOURCE};
+use crate::tracking::usage::{PHONE_ID_FIELD, READ_START};
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -289,12 +289,11 @@ impl Reads {
                         {}
                    FROM session_events AS started
                    JOIN sessions ON sessions.id = started.session_id
-                  WHERE started.sequence = 1
-                    AND json_extract(started.payload_json, '$.source') = ?1",
+                  WHERE {READ_START}",
                 copies::read_end_column(),
                 copies::place_columns()
             ))?;
-            let rows = stmt.query_map([USAGE_SOURCE], |row| {
+            let rows = stmt.query_map([], |row| {
                 let started: String = row.get(4)?;
                 let pinned: Option<String> = row.get(5)?;
                 let read_clock: Option<String> = row.get(6)?;

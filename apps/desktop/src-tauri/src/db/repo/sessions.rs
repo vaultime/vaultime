@@ -19,7 +19,7 @@ use crate::error::{Result, VaultimeError};
 use crate::integrity;
 use crate::playtime::slices;
 use crate::tracking::timeline::{PLACE_FIELD, Place};
-use crate::tracking::usage::USAGE_SOURCE;
+use crate::tracking::usage::READ_START;
 
 /// The condition on `sessions` that leaves out a session a phone's read of
 /// its usage history holds open, as the game may still come back. No
@@ -28,22 +28,19 @@ use crate::tracking::usage::USAGE_SOURCE;
 fn not_held_by_a_read() -> String {
     format!(
         "NOT EXISTS (SELECT 1 FROM session_events AS started
-             WHERE started.session_id = sessions.id AND started.sequence = 1
-               AND json_extract(started.payload_json, '$.source') = '{USAGE_SOURCE}')"
+             WHERE started.session_id = sessions.id AND {READ_START})"
     )
 }
 
 /// Whether a phone's read of its usage history wrote `session_id`, which
 /// that phone's reads alone continue and end.
 pub(crate) fn read_from_usage(conn: &Connection, session_id: &str) -> Result<bool> {
-    let source: Option<Option<String>> = conn
-        .prepare_cached(
-            "SELECT json_extract(payload_json, '$.source') FROM session_events
-                 WHERE session_id = ?1 AND sequence = 1",
-        )?
-        .query_row([session_id], |row| row.get(0))
-        .optional()?;
-    Ok(source.flatten().as_deref() == Some(USAGE_SOURCE))
+    Ok(conn
+        .prepare_cached(&format!(
+            "SELECT EXISTS(SELECT 1 FROM session_events AS started
+                 WHERE started.session_id = ?1 AND {READ_START})"
+        ))?
+        .query_row([session_id], |row| row.get(0))?)
 }
 
 pub(crate) fn row_to_session(row: &Row) -> rusqlite::Result<Session> {
@@ -858,7 +855,8 @@ pub struct LauncherRuntime {
 /// Runtime per game id that `launcher` may have counted as well, for each
 /// game as it was recorded, links left to the caller. Only sessions that
 /// ended by `ended_by` count, as a launcher's number is a snapshot. Nearly
-/// all have, so the index on the end is left out of the read.
+/// all have, so the index on the end is left out of the read. An event
+/// whose payload is not JSON names no earlier length and no launcher.
 pub fn launcher_runtime_by_game(
     db: &Database,
     launcher: &str,
@@ -876,7 +874,8 @@ pub(crate) fn launcher_runtime_by_game_in(
     let mut stmt = conn.prepare(
         "SELECT sessions.game_id,
                  SUM(CASE WHEN manual.id IS NULL THEN COALESCE(
-                     (SELECT json_extract(first.payload_json, '$.previous.runtime_ms')
+                     (SELECT CASE WHEN json_valid(first.payload_json)
+                          THEN json_extract(first.payload_json, '$.previous.runtime_ms') END
                       FROM session_events AS first
                       WHERE first.session_id = sessions.id
                         AND first.event_type = 'corrected'
@@ -887,7 +886,8 @@ pub(crate) fn launcher_runtime_by_game_in(
              LEFT JOIN session_events AS manual
                  ON manual.session_id = sessions.id AND manual.event_type = 'added_manually'
              WHERE (manual.id IS NULL
-                OR json_extract(manual.payload_json, '$.launcher') = ?1)
+                OR CASE WHEN json_valid(manual.payload_json)
+                    THEN json_extract(manual.payload_json, '$.launcher') END = ?1)
                 AND +sessions.ended_at_wall <= ?2
              GROUP BY sessions.game_id",
     )?;
@@ -1195,6 +1195,7 @@ mod tests {
     use crate::db::connection::Database;
     use crate::db::models::CreateGame;
     use crate::db::repo::{devices, games};
+    use crate::tracking::usage::USAGE_SOURCE;
 
     const DEV_ID: &str = "test-device";
 
@@ -1233,6 +1234,40 @@ mod tests {
         )
         .unwrap();
         game.id
+    }
+
+    #[test]
+    fn launcher_runtime_reads_past_non_json() {
+        let db = test_db();
+        let game_id = seed_game(&db);
+        let tracked = create_session(&db, &game_id, DEV_ID).unwrap();
+        end_session(&db, &tracked.id, 60_000, 60_000, 0, integrity::STATUS_LOCAL).unwrap();
+        let added = create_session(&db, &game_id, DEV_ID).unwrap();
+        end_session(&db, &added.id, 30_000, 30_000, 0, integrity::STATUS_LOCAL).unwrap();
+        // A correction and a start by hand whose payloads are not JSON, as a
+        // backup of a PC never seen may bring them.
+        db.with_conn(|conn| {
+            for (id, session, kind) in [
+                ("fixed", &tracked.id, "corrected"),
+                ("by-hand", &added.id, "added_manually"),
+            ] {
+                conn.execute(
+                    "INSERT INTO session_events
+                         (id, session_id, sequence, event_type, event_time_wall, payload_json)
+                         VALUES (?1, ?2, 99, ?3, '2026-11-30T20:00:00.000Z', 'not json')",
+                    params![id, session, kind],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let runtime = launcher_runtime_by_game(&db, "steam", "9999-12-31T00:00:00.000Z").unwrap();
+        // The tracked one at its row's length, the one by hand for no launcher.
+        let expected = LauncherRuntime {
+            tracked_ms: 60_000,
+            manual_ms: 0,
+        };
+        assert_eq!(runtime.get(&game_id), Some(&expected));
     }
 
     #[test]

@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256};
 
 use super::clock::PhoneClock;
 pub(crate) use super::clock::Place;
-use super::import::{PHONE_ID_FIELD, READ_CLOCK_FIELD, TIMELINE_FIELD, USAGE_SOURCE};
+use super::import::{PHONE_ID_FIELD, READ_CLOCK_FIELD, READ_START, TIMELINE_FIELD};
 use crate::constants::USAGE_TIMELINE_SLACK_MS;
 use crate::db::connection::Database;
 use crate::db::repo::sessions::stored_session;
@@ -483,8 +483,7 @@ fn members_where(conn: &Connection, filter: &str, param: Option<&str>) -> Result
                 {}
            FROM session_events AS started
            JOIN sessions ON sessions.id = started.session_id
-          WHERE started.sequence = 1
-            AND json_extract(started.payload_json, '$.source') = '{USAGE_SOURCE}'
+          WHERE {READ_START}
             {filter}
             AND sessions.integrity_status != '{STATUS_MANUAL}'",
         read_end_column(),
@@ -715,9 +714,9 @@ fn fingerprint_of(mut marks: Vec<(String, Standing)>) -> String {
 fn read_package(conn: &Connection, session_id: &str) -> Result<Option<String>> {
     Ok(conn
         .prepare_cached(&format!(
-            "SELECT COALESCE(json_extract(payload_json, '$.package'), '') FROM session_events
-                 WHERE session_id = ?1 AND sequence = 1
-                   AND json_extract(payload_json, '$.source') = '{USAGE_SOURCE}'"
+            "SELECT COALESCE(json_extract(started.payload_json, '$.package'), '')
+                 FROM session_events AS started
+                 WHERE started.session_id = ?1 AND {READ_START}"
         ))?
         .query_row([session_id], |row| row.get(0))
         .optional()?)
@@ -854,12 +853,12 @@ pub(crate) fn copy_of(conn: &Connection, session_id: &str) -> Result<Option<(Pla
            FROM sessions
            JOIN session_events AS started
              ON started.session_id = sessions.id AND started.sequence = 1
-          WHERE sessions.id = ?1 AND json_extract(started.payload_json, '$.source') = ?2",
+          WHERE sessions.id = ?1 AND {READ_START}",
         read_end_column(),
         place_columns()
     ))?;
     let row = stmt
-        .query_row(params![session_id, USAGE_SOURCE], |row| {
+        .query_row([session_id], |row| {
             Ok((
                 [row.get::<_, String>(0)?, row.get(1)?],
                 row.get::<_, bool>(2)?,
@@ -899,7 +898,7 @@ pub(crate) fn copies_in(conn: &Connection, of: &ReadOf, except: &str) -> Result<
            FROM sessions
            JOIN session_events AS started
              ON started.session_id = sessions.id AND started.sequence = 1
-          WHERE json_extract(started.payload_json, '$.source') = '{USAGE_SOURCE}'
+          WHERE {READ_START}
             AND json_extract(started.payload_json, '$.package') = ?1
             AND (sessions.device_id = ?2
                  OR json_extract(started.payload_json, '$.{PHONE_ID_FIELD}') = ?3)
@@ -998,15 +997,15 @@ pub(crate) fn counted_end(conn: &Connection, session_id: &str) -> Result<Option<
 /// those a restore brought back, see `ledger::pinned_before_a_handover`.
 pub(crate) fn left_open_on(conn: &Connection, device: &str) -> Result<HashSet<String>> {
     let this_phone = ledger::this_device().is_ok_and(|this| this == device);
-    let mut stmt = conn.prepare_cached(
+    let mut stmt = conn.prepare_cached(&format!(
         "SELECT sessions.id FROM sessions
            JOIN session_events AS started
              ON started.session_id = sessions.id AND started.sequence = 1
           WHERE sessions.ended_at_wall IS NULL AND sessions.device_id = ?1
-            AND json_extract(started.payload_json, '$.source') = ?2",
-    )?;
+            AND {READ_START}"
+    ))?;
     let open = stmt
-        .query_map(params![device, USAGE_SOURCE], |row| row.get::<_, String>(0))?
+        .query_map([device], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut left = HashSet::new();
     for id in open {
@@ -1034,15 +1033,15 @@ pub(crate) fn left_by_a_restore(
     if keys.is_empty() {
         return Ok(BTreeSet::new());
     }
-    let mut stmt = conn.prepare_cached(
+    let mut stmt = conn.prepare_cached(&format!(
         "SELECT sessions.id FROM sessions
            JOIN session_events AS started
              ON started.session_id = sessions.id AND started.sequence = 1
           WHERE sessions.ended_at_wall IS NULL AND sessions.device_id = ?1
-            AND json_extract(started.payload_json, '$.source') = ?2",
-    )?;
+            AND {READ_START}"
+    ))?;
     let open = stmt
-        .query_map(params![device, USAGE_SOURCE], |row| row.get::<_, String>(0))?
+        .query_map([device], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut left = BTreeSet::new();
     for id in open {
@@ -1106,6 +1105,37 @@ mod tests {
 
     fn at(minute: i64) -> Option<String> {
         wall(EVENING + minute * MINUTE)
+    }
+
+    #[test]
+    fn read_starts_use_index() {
+        let db = Database::open_in_memory().unwrap();
+        let of_app = "json_extract(started.payload_json, '$.package') = 'app'";
+        let plans = db
+            .with_conn(|conn| {
+                let mut plans = Vec::new();
+                for sql in [
+                    format!(
+                        "SELECT started.session_id FROM session_events AS started
+                             WHERE {READ_START} AND {of_app}"
+                    ),
+                    format!(
+                        "SELECT sessions.id FROM session_events AS started
+                             JOIN sessions ON sessions.id = started.session_id
+                             WHERE {READ_START} AND {of_app}"
+                    ),
+                ] {
+                    let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                    let rows = stmt.query_map([], |row| row.get::<_, String>(3))?;
+                    plans.push(rows.collect::<rusqlite::Result<Vec<_>>>()?.join(" "));
+                }
+                Ok(plans)
+            })
+            .unwrap();
+        for plan in plans {
+            assert!(plan.contains("idx_read_starts_by_app"), "{plan}");
+        }
+        assert!(READ_START.contains(&format!("'{}'", super::super::USAGE_SOURCE)));
     }
 
     #[test]

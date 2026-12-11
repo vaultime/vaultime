@@ -106,6 +106,8 @@ mod snapshot;
 mod taken;
 
 use checks::check_plain_schema;
+#[cfg(test)]
+pub(crate) use checks::has_fresh_schema;
 pub(crate) use checks::open_staged_database;
 #[cfg(test)]
 use files::collect_backup_files;
