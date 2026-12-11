@@ -283,7 +283,10 @@ fn append(
     let mut key_id = hex::encode(key.verifying_key().as_bytes());
     let mut last = tail(conn, &key_id)?;
     // A ledger that fails its check goes on under a new key, which begins
-    // its own. Should that not work, the entry goes on the broken one.
+    // its own. Should that not work, as while the store takes no new key,
+    // the key waits for it, as its pins would vouch for nothing here. Only
+    // one kept outside the store, which only a drive that refuses writes
+    // stops, puts the entry on the broken one.
     if last.is_some() && checks::ledger_state(conn)?.broken.contains(&key_id) {
         match lifecycle::go_on_after_break(conn) {
             Ok(_) => {
@@ -291,7 +294,12 @@ fn append(
                 key_id = hex::encode(key.verifying_key().as_bytes());
                 last = tail(conn, &key_id)?;
             }
-            Err(error) => warn!("this PC's ledger did not go on under a new key: {error}"),
+            Err(error) => {
+                warn!("this PC's ledger did not go on under a new key: {error}");
+                if waiting::wait_after_break()? {
+                    return Err(waiting::key_waits());
+                }
+            }
         }
     }
     if last.is_none() && entry_type != ENTRY_BEGAN {

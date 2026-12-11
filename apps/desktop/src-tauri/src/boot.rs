@@ -490,14 +490,17 @@ fn keep_looking(
 /// Reads this device's ledger key again quietly every
 /// `LEDGER_KEY_RETRY_INTERVAL` while it waits for the credential store, the
 /// store did not take it yet or play waits to be signed, on a thread of its
-/// own, until it may share again.
+/// own for as long as Vaultime runs, as a ledger that fails its check and
+/// cannot go on under a new key lets the key wait at any time.
 pub fn start_key_retries<R: Runtime>(app: AppHandle<R>, database: Arc<Database>) {
     let spawned = std::thread::Builder::new()
         .name("vaultime-ledger-key".into())
         .spawn(move || {
-            while !integrity::ledger::may_share().unwrap_or(true) {
+            loop {
                 std::thread::sleep(LEDGER_KEY_RETRY_INTERVAL);
-                retry_key(&app, &database);
+                if !integrity::ledger::may_share().unwrap_or(true) {
+                    retry_key(&app, &database);
+                }
             }
         });
     if let Err(error) = spawned {
@@ -848,7 +851,9 @@ fn own_public_keys(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::constants::{DEVICE_KEY_BINDING_FILE, DEVICE_KEY_PREVIOUS_FILE};
+    use crate::constants::{
+        CHECKPOINT_PIN_INTERVAL_SECS, DEVICE_KEY_BINDING_FILE, DEVICE_KEY_PREVIOUS_FILE,
+    };
     use rusqlite::OptionalExtension;
 
     #[test]
@@ -1049,9 +1054,9 @@ mod tests {
         assert_eq!(device_id(&dir, &db_path).unwrap(), "another");
     }
 
-    /// A game with a finished session of a minute in `database`, as
-    /// `device` recorded it. Returns the session's id.
-    fn played_once(database: &Database, device: &str) -> String {
+    /// A game with a session in `database` that `device` started now and
+    /// that runs. Returns the session's id.
+    fn running(database: &Database, device: &str) -> String {
         use crate::db::repo::{games, sessions};
         let game = games::create_game(
             database,
@@ -1064,17 +1069,79 @@ mod tests {
         )
         .unwrap()
         .id;
-        let session = sessions::create_session(database, &game, device).unwrap();
-        sessions::end_session(
+        sessions::create_session(database, &game, device)
+            .unwrap()
+            .id
+    }
+
+    /// A game with a finished session of a minute in `database`, as
+    /// `device` recorded it. Returns the session's id.
+    fn played_once(database: &Database, device: &str) -> String {
+        let session = running(database, device);
+        db::repo::sessions::end_session(
             database,
-            &session.id,
+            &session,
             60_000,
             60_000,
             0,
             integrity::STATUS_LOCAL,
         )
         .unwrap();
-        session.id
+        session
+    }
+
+    /// Checkpoints of the running `session`, one in each pin interval from
+    /// `from_secs` to `to_secs` of active play.
+    fn checkpoints(database: &Database, session: &str, from_secs: i64, to_secs: i64) {
+        use crate::db::repo::sessions::{self, Checkpoint};
+        let interval = usize::try_from(CHECKPOINT_PIN_INTERVAL_SECS).unwrap();
+        for at in (from_secs..=to_secs).step_by(interval) {
+            let ms = at * 1_000;
+            let checkpoint = Checkpoint {
+                runtime_ms: ms,
+                active_ms: ms,
+                wall_elapsed_ms: ms,
+                ..Checkpoint::default()
+            };
+            let (status, at) = (integrity::STATUS_LOCAL, chrono::Utc::now());
+            sessions::record_checkpoint(database, session, &checkpoint, status, at).unwrap();
+        }
+    }
+
+    /// Changes the first entry of this PC's ledger as another program could.
+    fn break_ledger(database: &Database) {
+        let key = integrity::ledger::key_id().unwrap();
+        execute(
+            database,
+            &format!(
+                "UPDATE ledger_entries SET payload_json = '{{}}'
+                 WHERE key_id = '{key}' AND sequence = 1"
+            ),
+        );
+        integrity::forget_checks();
+    }
+
+    /// The event types of a session the ledger pinned late, in order.
+    fn pinned_late(database: &Database, session: &str) -> Vec<String> {
+        database
+            .with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT json_extract(payload_json, '$.event_type') FROM ledger_entries
+                     WHERE session_id = ?1 AND entry_type = 'pinned_late' ORDER BY rowid",
+                )?;
+                let rows = stmt.query_map([session], |row| row.get(0))?;
+                rows.collect::<rusqlite::Result<_>>()
+                    .map_err(db::repo::map_db)
+            })
+            .unwrap()
+    }
+
+    /// Recovers `session` as the tracker does at a start.
+    fn recovered(database: &Database, session: &str) -> db::models::Session {
+        integrity::ledger::recording(|| {
+            db::repo::sessions::recover_session(database, session, "startup_orphan_cleanup")
+        })
+        .unwrap()
     }
 
     /// Why a session fails its check in `database`, if it does.
@@ -1601,6 +1668,200 @@ mod tests {
         // The next start goes on with the key the binding names.
         drop(boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap());
         assert_eq!(integrity::ledger::key_id().unwrap(), key);
+        integrity::ledger::act_as(None);
+    }
+
+    #[test]
+    fn play_after_break_waits_for_new_key() {
+        use integrity::ledger::KeyState;
+        let dir = crate::test_support::scratch("break-store-refuses");
+        let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let id = started.context.device_id.clone();
+        let before = played_once(&started.database, &id);
+        let old = integrity::ledger::key_id().unwrap();
+        // Changed outside Vaultime while it runs, and the store takes no
+        // new key for now.
+        break_ledger(&started.database);
+        crate::secure_storage::fail_next(usize::MAX, false);
+        let after = integrity::ledger::recording(|| played_once(&started.database, &id));
+        assert_eq!(integrity::ledger::key_state().unwrap(), KeyState::Waiting);
+        // Its owed pins go on the new key's ledger, never the broken one.
+        assert_eq!(problem_of(&started.database, &after), None);
+        crate::secure_storage::fail_next(0, false);
+
+        // Once it takes one, the play since is pinned under it.
+        let read = integrity::ledger::read_key(&started.database, false).unwrap();
+        assert_eq!(read, KeyState::Ready);
+        assert_ne!(integrity::ledger::key_id().unwrap(), old);
+        assert_eq!(problem_of(&started.database, &after), None);
+        assert_eq!(
+            problem_of(&started.database, &before).as_deref(),
+            Some("ledger_broken")
+        );
+        integrity::ledger::act_as(None);
+    }
+
+    /// Two hours of play, in seconds, that a crash must keep.
+    const PLAYED_SECS: i64 = 7_200;
+
+    /// A PC in the scratch folder `name` whose ledger broke while a game
+    /// ran, with a store that keeps its key and takes no new one, and that
+    /// went down two hours later. Returns the folder, the session and its
+    /// runtime in seconds then.
+    fn down_after_break(name: &str) -> (crate::test_support::Scratch, String, i64) {
+        let dir = crate::test_support::scratch(name);
+        let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let id = started.context.device_id.clone();
+        let session = running(&started.database, &id);
+        let interval = CHECKPOINT_PIN_INTERVAL_SECS;
+        checkpoints(&started.database, &session, interval, 2 * interval);
+        break_ledger(&started.database);
+        crate::secure_storage::fail_next(usize::MAX, false);
+        let end = 2 * interval + PLAYED_SECS;
+        integrity::ledger::recording(|| {
+            checkpoints(&started.database, &session, 3 * interval, end);
+        });
+        drop(started);
+        crate::secure_storage::forget_held();
+        (dir, session, end)
+    }
+
+    #[test]
+    fn crash_after_break_keeps_time() {
+        use integrity::ledger::KeyState;
+        let (dir, session, end) = down_after_break("break-crash");
+        // The next start finds the store as it was, so the key waits.
+        let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert_eq!(integrity::ledger::key_state().unwrap(), KeyState::Waiting);
+        let session = recovered(&started.database, &session);
+        assert_eq!(session.runtime_ms, end * 1_000);
+
+        // Unlock signs the recovery late, which keeps the time.
+        crate::secure_storage::fail_next(0, false);
+        let read = integrity::ledger::read_key(&started.database, true).unwrap();
+        assert_eq!(read, KeyState::Ready);
+        assert_eq!(pinned_late(&started.database, &session.id), ["recovered"]);
+        assert_eq!(
+            problem_of(&started.database, &session.id).as_deref(),
+            Some("ledger_broken")
+        );
+        integrity::ledger::act_as(None);
+    }
+
+    #[test]
+    fn restart_after_break_signs_play() {
+        use integrity::ledger::KeyState;
+        let (dir, session, end) = down_after_break("break-restart");
+        // The store takes the new key at the next start, which signs the
+        // session at its newest checkpoint.
+        crate::secure_storage::fail_next(0, false);
+        let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert_eq!(integrity::ledger::key_state().unwrap(), KeyState::Ready);
+        assert_eq!(pinned_late(&started.database, &session), ["heartbeat"]);
+        let session = recovered(&started.database, &session);
+        assert_eq!(session.runtime_ms, end * 1_000);
+        integrity::ledger::act_as(None);
+    }
+
+    #[test]
+    fn second_wait_signs_late() {
+        let dir = crate::test_support::scratch("break-second-wait");
+        drop(boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap());
+        crate::secure_storage::forget_held();
+        // A game starts while a locked store keeps the key waiting.
+        crate::secure_storage::lock_quietly(true);
+        let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let id = started.context.device_id.clone();
+        let session = integrity::ledger::recording(|| running(&started.database, &id));
+        crate::secure_storage::lock_quietly(false);
+        integrity::ledger::read_key(&started.database, false).unwrap();
+        let interval = CHECKPOINT_PIN_INTERVAL_SECS;
+        checkpoints(&started.database, &session, interval, interval);
+        // Then the ledger breaks while the store takes no new key, and the
+        // game runs up to a crash.
+        break_ledger(&started.database);
+        crate::secure_storage::fail_next(usize::MAX, false);
+        let end = interval + PLAYED_SECS;
+        integrity::ledger::recording(|| {
+            checkpoints(&started.database, &session, 2 * interval, end);
+        });
+        drop(started);
+        crate::secure_storage::forget_held();
+
+        crate::secure_storage::fail_next(0, false);
+        let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let late = pinned_late(&started.database, &session);
+        assert_eq!(late, ["started", "heartbeat"]);
+        let session = recovered(&started.database, &session);
+        assert_eq!(session.runtime_ms, end * 1_000);
+        integrity::ledger::act_as(None);
+    }
+
+    #[test]
+    fn play_from_break_keeps_time() {
+        use integrity::ledger::KeyState;
+        let dir = crate::test_support::scratch("break-at-play");
+        let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let id = started.context.device_id.clone();
+        break_ledger(&started.database);
+        crate::secure_storage::fail_next(usize::MAX, false);
+        // The game's start finds the break, and it runs up to a crash.
+        let session = integrity::ledger::recording(|| {
+            let session = running(&started.database, &id);
+            let interval = CHECKPOINT_PIN_INTERVAL_SECS;
+            checkpoints(&started.database, &session, interval, PLAYED_SECS);
+            session
+        });
+        assert_eq!(integrity::ledger::key_state().unwrap(), KeyState::Waiting);
+        assert_eq!(problem_of(&started.database, &session), None);
+        drop(started);
+        crate::secure_storage::forget_held();
+
+        let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let session = recovered(&started.database, &session);
+        assert_eq!(session.runtime_ms, PLAYED_SECS * 1_000);
+        crate::secure_storage::fail_next(0, false);
+        integrity::ledger::read_key(&started.database, true).unwrap();
+        // The late pin of the recovery vouches for the time it kept.
+        assert_eq!(problem_of(&started.database, &session.id), None);
+        integrity::ledger::act_as(None);
+    }
+
+    #[test]
+    fn break_at_start_waits_for_key() {
+        use integrity::ledger::KeyState;
+        let dir = crate::test_support::scratch("break-at-start");
+        let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let id = started.context.device_id.clone();
+        let before = played_once(&started.database, &id);
+        let old = integrity::ledger::key_id().unwrap();
+        break_ledger(&started.database);
+        drop(started);
+        crate::secure_storage::forget_held();
+
+        // A start that finds the break while the store takes no new key
+        // goes on with the key waiting.
+        crate::secure_storage::fail_next(usize::MAX, false);
+        let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert_eq!(integrity::ledger::key_state().unwrap(), KeyState::Waiting);
+        let after = integrity::ledger::recording(|| played_once(&started.database, &id));
+        drop(started);
+        crate::secure_storage::forget_held();
+
+        // So does a restart before Unlock, and Unlock signs the play since.
+        let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert_eq!(integrity::ledger::key_state().unwrap(), KeyState::Waiting);
+        assert_eq!(problem_of(&started.database, &after), None);
+        crate::secure_storage::fail_next(0, false);
+        let read = integrity::ledger::read_key(&started.database, true).unwrap();
+        assert_eq!(read, KeyState::Ready);
+        assert_ne!(integrity::ledger::key_id().unwrap(), old);
+        assert_eq!(pinned_late(&started.database, &after), ["ended"]);
+        assert_eq!(problem_of(&started.database, &after), None);
+        assert_eq!(
+            problem_of(&started.database, &before).as_deref(),
+            Some("ledger_broken")
+        );
         integrity::ledger::act_as(None);
     }
 

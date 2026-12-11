@@ -311,6 +311,10 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   with the hashes this run wrote, every other write that signs fails, and
   sessions started meanwhile name `signed_later` instead of a pin interval,
   which their first checkpoint once the key read names (`ledger/pins.rs`).
+  The checkpoints and the end of a session that ran when the key began to
+  wait name `signed_later` too, so a recovery while it waits keeps their
+  time (`pins::own_tail_limit`), and the late pin of that recovery vouches
+  for it as a late pin of its newest checkpoint would.
   Once the key reads, quietly every `LEDGER_KEY_RETRY_INTERVAL`, as the
   window comes in front or by Unlock, the owed pins go in as `pinned_late`
   entries, which cover a session from its start, and sessions a run that
@@ -330,9 +334,12 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   install (`ledger::continues_copy`), and the takeover drops the note.
 - A ledger of the current key that fails its check goes on under a new key
   (`ledger::go_on_after_break`), whose first entry names the break with the
-  old key's handover. Sessions pinned only in the failing ledger stay
-  `ledger_broken`, and a backup is refused only when its newest entry's
-  ledger fails. A preview writes nothing.
+  old key's handover. While that fails, a key the store keeps waits as
+  for a locked store, also at a start, which goes on, so play since owes
+  its pins instead of going on the failing ledger
+  (`waiting::wait_after_break`). Sessions pinned only in
+  the failing ledger stay `ledger_broken`, and a backup is refused only
+  when its newest entry's ledger fails. A preview writes nothing.
 - `trusted` and `took_over` entries count from an own ledger that passes
   its check and, each by its own signature, from one that fails
   (`checks::signed_payloads`). The pins of a failing one vouch for nothing.

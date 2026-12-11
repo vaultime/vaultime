@@ -29,8 +29,8 @@ use crate::db::models::{Session, SessionEvent};
 use crate::error::{Result, VaultimeError};
 use crate::secure_storage::{self, quietly};
 
-/// The field of a session's start, or of a recovery, that says its pins
-/// come later, as this PC's key waited when it was written.
+/// The field of a session's event that says its pin comes later, as this
+/// PC's key waited when it was written.
 pub(crate) const SIGNED_LATER_FIELD: &str = "signed_later";
 
 /// What a call says that needs the key while it waits.
@@ -198,6 +198,27 @@ pub(crate) fn holds_key() -> Result<bool> {
     with_identity(|identity| identity.key.is_some())
 }
 
+/// Lets this PC's key wait for the credential store, as at a start that
+/// found it locked, once its ledger fails its check and could not go on
+/// under a new key, as when the store took no new one. Pins there would
+/// vouch for nothing, so the tracker owes them until a read of the key
+/// begins the new key's ledger, see `settle`. Only a key the store keeps
+/// can wait, as only the store gives it back. Returns whether it waits.
+pub(super) fn wait_after_break() -> Result<bool> {
+    let waits = with_identity(|identity| {
+        let waits = identity.key.is_some() && identity.kept == Kept::Store;
+        if waits {
+            identity.key = None;
+            identity.owes = true;
+        }
+        waits
+    })?;
+    if waits {
+        write_binding();
+    }
+    Ok(waits)
+}
+
 /// Names in a session's start how its time is vouched for: how often its
 /// checkpoints are pinned, or while the key waits that its pins come later,
 /// so a crash before the key reads keeps its recorded time instead of
@@ -211,15 +232,22 @@ pub(crate) fn note_start(payload: &mut Value) -> Result<()> {
     Ok(())
 }
 
-/// Names the pin interval in the payload of a checkpoint of a session that
-/// began while the key waited, the first once it reads, so its checkpoints
-/// are pinned and a recovery caps its time from then on.
+/// Notes in the payload of a checkpoint how its time is vouched for: while
+/// the key waits that its pin comes later, also in a session that began
+/// before, so a crash keeps its time, see `pins::own_tail_limit`. In a
+/// session that began while the key waited, the first once it reads names
+/// the pin interval, so its checkpoints are pinned and a recovery caps its
+/// time from then on.
 pub(crate) fn note_checkpoint(
     conn: &Connection,
     session_id: &str,
     payload: &mut Value,
 ) -> Result<()> {
-    if !holds_key()? || pins::interval_of(conn, session_id)?.is_some() {
+    if !holds_key()? {
+        payload[SIGNED_LATER_FIELD] = json!(true);
+        return Ok(());
+    }
+    if pins::interval_of(conn, session_id)?.is_some() {
         return Ok(());
     }
     let start: Option<String> = conn

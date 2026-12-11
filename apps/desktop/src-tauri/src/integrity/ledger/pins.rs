@@ -27,12 +27,20 @@ pub(crate) fn pin(
     if waiting::owe(session_id, sequence, hash, event_type)? {
         return Ok(());
     }
-    append(
+    let pinned = append(
         conn,
         ENTRY_PINNED,
         Some(session_id),
         &json!({ "sequence": sequence, "hash": hash, "event_type": event_type }),
-    )
+    );
+    match pinned {
+        // A ledger that could not go on under a new key let the key wait,
+        // see `waiting::wait_after_break`, so this pin is owed too.
+        Err(_) if !waiting::holds_key()? => {
+            waiting::owe(session_id, sequence, hash, event_type).map(drop)
+        }
+        pinned => pinned,
+    }
 }
 
 /// Whether a checkpoint about to be appended with `runtime_ms` and
@@ -192,7 +200,10 @@ pub(crate) fn pin_matches(events: &[SessionEvent], sequence: i64, hash: &str) ->
 
 /// The newest event of `events` that `pins` vouch for, other than by a
 /// recovery or a correction. A pin at an event vouches for every event
-/// before it, as each event's hash covers the one before.
+/// before it, as each event's hash covers the one before. The late pin of a
+/// recovery written while the key waited vouches as any, as that recovery
+/// kept the time of checkpoints whose pins the run before lost, see
+/// `own_tail_limit`, and a late pin of the newest of them would vouch too.
 fn vouched_through<'a>(
     pins: impl IntoIterator<Item = &'a StoredPin>,
     events: &[SessionEvent],
@@ -203,7 +214,14 @@ fn vouched_through<'a>(
         let Some((sequence, hash)) = pin_point(&payload) else {
             continue;
         };
+        let late_after_wait = entry_type == ENTRY_PINNED_LATE
+            && sequence
+                .checked_sub(1)
+                .and_then(|index| usize::try_from(index).ok())
+                .and_then(|index| events.get(index))
+                .is_some_and(waiting::signed_later);
         let restating = (entry_type == ENTRY_PINNED || entry_type == ENTRY_PINNED_LATE)
+            && !late_after_wait
             && payload
                 .get("event_type")
                 .and_then(Value::as_str)
@@ -243,8 +261,12 @@ pub(super) fn session_pins(conn: &Connection, session_id: &str) -> Result<Vec<St
     rows.collect::<rusqlite::Result<_>>().map_err(ledger_error)
 }
 
-/// The limit this PC's own pins set for a session of `events`, see
-/// `TailLimit`.
+/// The limit this PC's own pins set for a recovery of a session of
+/// `events`, see `TailLimit`. None while the key waits and an event past
+/// the vouched ones says its pin comes later, as the run that wrote it lost
+/// the pins it owed, also in a session that began before the key waited,
+/// as after a break of its ledger, so its time counts as recorded, as it
+/// would had the key read before the recovery.
 pub(crate) fn own_tail_limit(
     conn: &Connection,
     session_id: &str,
@@ -253,6 +275,13 @@ pub(crate) fn own_tail_limit(
     let mine = own_keys()?;
     let pins = session_pins(conn, session_id)?;
     let through = vouched_through(pins.iter().filter(|(key, _, _)| mine.contains(key)), events);
+    if !waiting::holds_key()?
+        && events
+            .iter()
+            .any(|event| event.sequence > through && waiting::signed_later(event))
+    {
+        return Ok(None);
+    }
     Ok(TailLimit::of(events, through))
 }
 
@@ -363,14 +392,15 @@ pub(super) fn pin_late(conn: &Connection, owed: &Owed, held: bool) -> Result<()>
 
 /// Pins late the sessions an earlier run that waited for the key recorded
 /// and closed before it read: those of this PC with an event that says its
-/// pin comes later and no pin of its own keys from that event on, at their
-/// newest event as it is now. Returns how many it pinned.
+/// pin comes later and no pin of its own keys from the newest such event
+/// on, at their newest event as it is now, also where the key waited twice
+/// in one session. Returns how many it pinned.
 pub(super) fn pin_left_late(conn: &Connection) -> Result<usize> {
     let mine = own_keys()?;
     let marked: Vec<(String, i64)> = {
         let mut stmt = conn
             .prepare(&format!(
-                "SELECT e.session_id, MIN(e.sequence) FROM session_events e
+                "SELECT e.session_id, MAX(e.sequence) FROM session_events e
                  JOIN sessions s ON s.id = e.session_id
                  WHERE s.device_id = ?1 AND e.payload_json LIKE '%{field}%'
                    AND json_extract(e.payload_json, '$.{field}') = 1

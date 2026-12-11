@@ -218,41 +218,46 @@ fn capped_recovery_ends_after_sleep() {
         };
         sessions::record_checkpoint(&db, &session.id, &checkpoint, STATUS_LOCAL, wall(at)).unwrap();
     };
-    // Pinned at the first interval. Then the key waits, the PC sleeps two
-    // hours and play goes on, and the run ends in a crash, which loses the
-    // pins it owed.
+    // Pinned at the first interval. Then the PC sleeps two hours and play
+    // goes on without pins, as written outside Vaultime, up to a crash.
     for at in (30..=interval + 60).step_by(30) {
         checkpoint(at, at);
     }
+    let pinned: i64 = db
+        .with_conn(|conn| {
+            conn.query_row("SELECT MAX(rowid) FROM ledger_entries", [], |row| {
+                row.get(0)
+            })
+            .map_err(map_db)
+        })
+        .unwrap();
     let asleep = 2 * HOUR_MS / 1_000;
     let woke = interval + 60 + asleep;
-    let_key_wait();
-    recording(|| {
-        let pause = sessions::Pause {
-            wall_ms: asleep * 1_000,
-            monotonic_ms: asleep * 1_000,
-            since_boot_ms: Some(asleep * 1_000),
-            place: None,
-            clock_step_ms: None,
-        };
-        sessions::record_tracking_gap(
-            &db,
-            &session.id,
-            (interval + 60) * 1_000,
-            &pause,
-            wall(woke),
-            None,
-        )
-        .unwrap();
-        for after in (30..=2 * interval).step_by(30) {
-            checkpoint(interval + 60 + after, woke + after);
-        }
-    });
-    identity::with_identity(|pc| pc.owed.clear()).unwrap();
+    let pause = sessions::Pause {
+        wall_ms: asleep * 1_000,
+        monotonic_ms: asleep * 1_000,
+        since_boot_ms: Some(asleep * 1_000),
+        place: None,
+        clock_step_ms: None,
+    };
+    sessions::record_tracking_gap(
+        &db,
+        &session.id,
+        (interval + 60) * 1_000,
+        &pause,
+        wall(woke),
+        None,
+    )
+    .unwrap();
+    for after in (30..=2 * interval).step_by(30) {
+        checkpoint(interval + 60 + after, woke + after);
+    }
+    outside(
+        &db,
+        &format!("DELETE FROM ledger_entries WHERE rowid > {pinned}"),
+    );
 
-    let recovered = recording(|| {
-        sessions::recover_session(&db, &session.id, "startup_orphan_cleanup").unwrap()
-    });
+    let recovered = sessions::recover_session(&db, &session.id, "startup_orphan_cleanup").unwrap();
     assert_eq!(recovered.runtime_ms, 2 * interval * 1_000);
     // The record reaches the cap after the sleep, never inside it.
     let end = wall(woke + interval - 60);
@@ -903,9 +908,12 @@ fn forged_trust_counts_for_nothing() {
 
 #[test]
 fn unbegun_new_key_leaves_nothing() {
+    act_as(Some(&test_pc(DEVICE)));
     let (db, game) = setup();
     played(&db, &game);
     let old = key_id().unwrap();
+    let key = super::identity::signing_key().unwrap();
+    crate::secure_storage::store_ledger_key(&old, &hex::encode(&key.to_bytes())).unwrap();
     outside(
         &db,
         &format!(
@@ -914,29 +922,30 @@ fn unbegun_new_key_leaves_nothing() {
              WHEN NEW.key_id != '{old}' BEGIN SELECT RAISE(ABORT, 'refused'); END;"
         ),
     );
-    let session = played(&db, &game);
-    assert_eq!(key_id().unwrap(), old);
-    let others: i64 = db
-        .with_conn(|conn| {
-            conn.query_row(
-                "SELECT COUNT(*) FROM ledger_entries WHERE key_id != ?1",
-                [&old],
-                |row| row.get(0),
-            )
-            .map_err(map_db)
+    let entries = || -> i64 {
+        db.with_conn(|conn| {
+            conn.query_row("SELECT COUNT(*) FROM ledger_entries", [], |row| row.get(0))
+                .map_err(map_db)
         })
-        .unwrap();
-    assert_eq!(others, 0);
-    assert_eq!(problem(&db, &session).as_deref(), Some("ledger_broken"));
-
+        .unwrap()
+    };
+    let before = entries();
+    // The key waits as for a locked store, and the tracker owes its pins.
+    let session = recording(|| played(&db, &game));
+    assert_eq!(key_id().unwrap(), old);
+    assert_eq!(key_state().unwrap(), KeyState::Waiting);
+    assert_eq!(entries(), before);
     let report = ledger_report(&db);
     assert!(report.broken && !report.goes_on);
 
-    // Once a new key can begin, play goes on under it.
+    // Once a new key can begin, the play since is pinned under it.
     outside(&db, "DROP TRIGGER refused");
-    let later = played(&db, &game);
+    assert_eq!(read_key(&db, false).unwrap(), KeyState::Ready);
     assert_ne!(key_id().unwrap(), old);
+    assert_eq!(problem(&db, &session), None);
+    let later = played(&db, &game);
     assert_eq!(problem(&db, &later), None);
+    act_as(None);
 }
 
 #[test]

@@ -72,17 +72,22 @@ pub fn begin_if_empty(conn: &Connection, reason: &str) -> Result<Option<usize>> 
 /// Readies this PC's ledger at a start: counts the keys its ledgers name as
 /// its own, see `count_own_keys`, and begins the chain of the key it signs
 /// with where that is missing, see `begin_this_key`, or once that key reads
-/// when it waits for the credential store.
+/// when it waits for the credential store, also where a ledger that fails
+/// its check let it wait.
 pub fn open(conn: &Connection) -> Result<Begun> {
     count_own_keys(conn)?;
-    if !super::waiting::holds_key()? {
-        return Ok(Begun {
-            carried: None,
-            new_key: None,
-            waits: true,
-        });
+    if super::waiting::holds_key()? {
+        match begin_this_key(conn) {
+            // The start goes on as with a locked store.
+            Err(_) if !super::waiting::holds_key()? => {}
+            begun => return begun,
+        }
     }
-    begin_this_key(conn)
+    Ok(Begun {
+        carried: None,
+        new_key: None,
+        waits: true,
+    })
 }
 
 /// What beginning this PC's ledger did, with the new key it may have
@@ -244,7 +249,10 @@ pub fn this_tail(conn: &Connection) -> Result<Option<(i64, String)>> {
 /// ledger with no entries at all begins with the sessions it finds on a
 /// first start. One that had a key before was emptied, so it carries none
 /// of them, and it goes on under a new key that the old one hands over to,
-/// as other PCs and the cloud may hold the old key's entries.
+/// as other PCs and the cloud may hold the old key's entries. A ledger that
+/// fails its check goes on under a new key too, see `go_on_after_break`,
+/// and while that fails a key the store keeps waits, see
+/// `waiting::wait_after_break`, and this fails as for a waiting key.
 pub(crate) fn begin_this_key(conn: &Connection) -> Result<Begun> {
     // The ledgers of other devices taken in with their play may stay.
     if newest_of(conn, &own_keys()?)?.is_none() && key_before()? {
@@ -269,8 +277,14 @@ pub(crate) fn begin_this_key(conn: &Connection) -> Result<Begun> {
     if carried.is_none() {
         if this_tail(conn)?.is_none() {
             begin_key(conn)?;
-        } else {
-            go_on_after_break(conn)?;
+        } else if let Err(error) = go_on_after_break(conn) {
+            // As in `append`, a key the store keeps waits for a new key that
+            // begins, which fails every step that signs until then.
+            warn!("this PC's ledger did not go on under a new key: {error}");
+            if super::waiting::wait_after_break()? {
+                return Err(super::waiting::key_waits());
+            }
+            return Err(error);
         }
     }
     Ok(Begun {

@@ -222,20 +222,22 @@ pub fn end_session_at(
             ));
         }
 
+        let mut payload = json!({
+            "runtime_ms": runtime_ms,
+            "active_ms": active_ms,
+            "idle_ms": idle_ms,
+            "integrity_status": integrity_status,
+            "closed_cleanly": true,
+        });
+        // A run that quits before the key reads leaves its end to sign late.
+        integrity::ledger::note_later(&mut payload)?;
         integrity::append_session_event(
             conn,
             session_id,
             "ended",
             ended_at_wall,
             Some(runtime_ms),
-            &json!({
-                "runtime_ms": runtime_ms,
-                "active_ms": active_ms,
-                "idle_ms": idle_ms,
-                "integrity_status": integrity_status,
-                "closed_cleanly": true,
-            })
-            .to_string(),
+            &payload.to_string(),
         )?;
         slices::rebuild_session_and_around(conn, session_id)?;
 

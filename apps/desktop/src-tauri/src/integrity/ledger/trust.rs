@@ -536,7 +536,8 @@ pub(crate) fn pinned_by(
 /// taken in, a closed session's time must lie in a pinned part of its chain,
 /// and its time may run at most one pin interval past its newest pinned
 /// checkpoint. `events` are in order and checked. Seen from this PC, the
-/// pins it owes while its key waits count as written, and a session it
+/// pins it owes while its key waits count as written by the key that
+/// reads, also after a break of its ledger, and a session it
 /// recorded then, which it signs once the key reads, lacks none.
 pub(crate) fn session_problem(
     conn: &Connection,
@@ -562,11 +563,14 @@ fn pins_problem(
     timing_events: &[&str],
     viewpoint: Viewpoint,
 ) -> Result<Option<&'static str>> {
-    let mut pins = session_pins(conn, &session.id)?;
-    if matches!(viewpoint, Viewpoint::ThisPc) {
-        pins.extend(super::waiting::owed_pins(&session.id)?);
-    }
-    if pins.is_empty() {
+    let pins = session_pins(conn, &session.id)?;
+    // They go on the ledger of the key that reads, which begins anew where
+    // a ledger that fails its check let the key wait.
+    let owed = match viewpoint {
+        Viewpoint::ThisPc => super::waiting::owed_pins(&session.id)?,
+        Viewpoint::Keys(_) => Vec::new(),
+    };
+    if pins.is_empty() && owed.is_empty() {
         return Ok(Some(NOT_IN_LEDGER));
     }
     let state = ledger_state(conn)?;
@@ -578,14 +582,16 @@ fn pins_problem(
         }
         Viewpoint::Keys(keys) => keys,
     };
-    let counted_pins: Vec<StoredPin> = pins
+    let mut counted_pins: Vec<StoredPin> = pins
         .into_iter()
         .filter(|(key, _, _)| counted.contains(key))
         .collect();
+    let owed_from = counted_pins.len();
+    counted_pins.extend(owed.into_iter().filter(|(key, _, _)| counted.contains(key)));
     let mut covered_from_start = false;
     let mut newest_pinned = 0;
-    for (key_id, entry_type, payload_json) in &counted_pins {
-        if state.broken.contains(key_id) {
+    for (index, (key_id, entry_type, payload_json)) in counted_pins.iter().enumerate() {
+        if index < owed_from && state.broken.contains(key_id) {
             return Ok(Some("ledger_broken"));
         }
         let payload: Value = serde_json::from_str(payload_json).unwrap_or(Value::Null);
