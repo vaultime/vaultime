@@ -80,6 +80,35 @@ class NetworkPlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve(JSObject().put("networks", networks))
   }
 
+  /**
+   * The prefixes the phone reaches directly on Wi-Fi or Ethernet, by its routes there that need
+   * no router, as Android tells them without a permission. Android counts every address in them
+   * as at home, also a global IPv6 one beside the phone.
+   */
+  @Command
+  fun onLink(invoke: Invoke) {
+    val manager = activity.getSystemService(ConnectivityManager::class.java)
+    val prefixes = JSArray()
+    @Suppress("DEPRECATION")
+    val all = manager.allNetworks
+    for (network in all) {
+      val capabilities = manager.getNetworkCapabilities(network) ?: continue
+      if (!HomeTransport.at(capabilities::hasTransport)) {
+        continue
+      }
+      val link = manager.getLinkProperties(network) ?: continue
+      for (route in link.routes) {
+        if (!OnLinkRoute.direct(route.gateway)) {
+          continue
+        }
+        val destination = route.destination
+        val prefix = JSObject().put("address", destination.address.hostAddress)
+        prefixes.put(prefix.put("prefix", destination.prefixLength))
+      }
+    }
+    invoke.resolve(JSObject().put("prefixes", prefixes))
+  }
+
   /** Opens Vaultime's page in Android's settings, once the player said no too often to be asked. */
   @Command
   fun openAppSettings(invoke: Invoke) {
