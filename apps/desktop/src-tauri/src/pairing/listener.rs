@@ -1,14 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The host's listener. It runs only while a code is open or a guest is
-//! paired. It hears the paired guests that look for this PC on the ports of
-//! their pairings (`answer`) on every address, answers only from an address
-//! of this PC's at home, and tells them where it takes the connection. It
-//! takes connections only while one is due: at the address a code names
-//! while the code is open, and at an address it answered from while an
-//! answer there is good (`tickets`), each time on a new port of the dynamic
-//! range. It hands each connection to `host`.
+//! The host's listener. It runs only while a code is open or pairs a device,
+//! or a guest is paired. It hears the paired guests that look for this PC on
+//! the ports of their pairings (`answer`) on every address, answers only from
+//! an address of this PC's at home, and tells them where it takes the
+//! connection. It takes connections only while one is due: at the address a
+//! code names while the code is open, and at an address it answered from
+//! while an answer there is good (`tickets`), each time on a new port of the
+//! dynamic range. It hands each connection to `host`.
 
 use std::collections::BTreeSet;
 use std::io::{self, ErrorKind};
@@ -103,8 +103,8 @@ fn find_keys(pins: &Pins, now: DateTime<Utc>) -> Vec<(FindKey, Key)> {
     })
 }
 
-/// Whether a code is open or a guest counts. A removal that ended lets go
-/// of its pin first.
+/// Whether a code is open or pairs a device, or a guest counts. A removal
+/// that ended lets go of its pin first.
 fn wanted(local: &Local, guests: &mut Guests) -> bool {
     let now = Utc::now();
     if guests.ended(now)
@@ -112,7 +112,18 @@ fn wanted(local: &Local, guests: &mut Guests) -> bool {
     {
         warn!("could not let go of the removed pairings: {error}");
     }
-    code_open(&local.pairing.codes) || guests.paired(&local.app.app_dir, now)
+    code_pairs(&local.pairing.codes) || guests.paired(&local.app.app_dir, now)
+}
+
+/// Whether a code is open or pairs a device the player let in, which is
+/// pinned only once it confirmed, so the listener is there for its syncs.
+fn code_pairs(codes: &pair::Codes) -> bool {
+    codes.status().is_some_and(|status| {
+        matches!(
+            status,
+            pair::Status::Open | pair::Status::Asking { .. } | pair::Status::Welcoming { .. }
+        )
+    })
 }
 
 fn code_open(codes: &pair::Codes) -> bool {
@@ -166,8 +177,8 @@ pub fn hand_over(local: &Arc<Local>, socket: std::net::TcpListener) {
     ensure(local);
 }
 
-/// Starts the listener unless it runs, when a code is open or a guest is
-/// paired. It stops by itself once neither is so.
+/// Starts the listener unless it runs, when a code is open or pairs a
+/// device, or a guest is paired. It stops by itself once neither is so.
 pub fn ensure(local: &Arc<Local>) {
     if !wanted(local, &mut Guests::default()) {
         drop_ended_code(local);
@@ -504,14 +515,28 @@ fn refused(error: &VaultimeError) {
 }
 
 fn take(stream: TcpStream, peer: SocketAddr, local: &Arc<Local>) {
+    take_with(stream, peer, local, host::serve);
+}
+
+/// Has `serve` serve a connection from `peer` on a thread of its own while
+/// a place for its handshake is free, then starts the listener again unless
+/// it runs, as a pairing pins its guest only at its end, when the player
+/// may have closed the code and the listener stopped with it.
+fn take_with(
+    stream: TcpStream,
+    peer: SocketAddr,
+    local: &Arc<Local>,
+    serve: impl FnOnce(TcpStream, &Local, host::Shaking) -> Result<()> + Send + 'static,
+) {
     let Some(place) = host::handshake_place(local, peer.ip()) else {
         return;
     };
     let local = Arc::clone(local);
     thread::spawn(move || {
-        if let Err(error) = host::serve(stream, &local, place) {
+        if let Err(error) = serve(stream, &local, place) {
             refused(&error);
         }
+        ensure(&local);
     });
 }
 
@@ -536,6 +561,7 @@ pub(super) fn test_local(pc: &crate::backup::testing::Pc) -> Arc<Local> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::net::UdpSocket;
     use std::sync::mpsc;
 
@@ -544,6 +570,7 @@ mod tests {
     use crate::backup::testing::Pc;
     use crate::constants::{ASSET_CACHE_DIR, DATABASE_FILE};
     use crate::db::connection::Database;
+    use crate::integrity::ledger::{Proof, Side};
     use crate::pairing::answer::tests::{QUIET, free_epoch, heard, hold_reserved, take_reserved};
     use crate::pairing::find::{Answered, GATE_BYTES};
     use crate::pairing::pins::Role;
@@ -633,22 +660,216 @@ mod tests {
         assert!(local.pairing.code.lock().unwrap().is_none());
     }
 
-    /// Opens a code of `local` that names where `socket` takes connections.
-    fn open_code(local: &Local, socket: &std::net::TcpListener) {
-        let me = pair::Introduction {
-            device_id: "pc".into(),
-            name: "PC".into(),
+    /// How the device `device_id` introduces itself.
+    fn introduction(device_id: &str) -> pair::Introduction {
+        pair::Introduction {
+            device_id: device_id.into(),
+            name: device_id.to_uppercase(),
             platform: "windows".into(),
             app_version: "0.8.0".into(),
             ledger_keys: Vec::new(),
             addresses: Vec::new(),
             proofs: Vec::new(),
-        };
+        }
+    }
+
+    /// Opens a code of `local` that names where `socket` takes connections.
+    fn open_code(local: &Local, socket: &std::net::TcpListener) -> pair::Shown {
         local
             .pairing
             .codes
-            .open(vec![socket.local_addr().unwrap()], [5; 32], me)
-            .unwrap();
+            .open(
+                vec![socket.local_addr().unwrap()],
+                [5; 32],
+                introduction("pc"),
+            )
+            .unwrap()
+    }
+
+    /// A ledger that knows no device, says when a trust begins and holds it
+    /// until told, as one a backup keeps busy.
+    struct Holding {
+        began: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl Holding {
+        /// A ledger that holds each trust until the sender it gives says so,
+        /// with word of when a trust began from the receiver.
+        fn new() -> (Self, mpsc::Receiver<()>, mpsc::Sender<()>) {
+            let (began, beginning) = mpsc::channel();
+            let (release, held) = mpsc::channel();
+            let holding = Self {
+                began,
+                release: Mutex::new(held),
+            };
+            (holding, beginning, release)
+        }
+
+        /// One that holds no trust, as no one can tell it.
+        fn open() -> Self {
+            let (holding, _, release) = Self::new();
+            drop(release);
+            holding
+        }
+    }
+
+    impl pair::Ledger for Holding {
+        fn known(&self, _: &str) -> Result<Option<HashSet<String>>> {
+            Ok(Some(HashSet::new()))
+        }
+
+        fn trust(&self, _: &str, _: &HashSet<String>, _: Instant) -> Result<()> {
+            let _ = self.began.send(());
+            let _ = self.release.lock().unwrap().recv_timeout(SOON);
+            Ok(())
+        }
+
+        fn prove(&self, _: Side, _: &pair::Introduction, _: &[u8]) -> Result<Vec<Proof>> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Serves a pairing from `peer` as the host does once the listener took
+    /// it, with `ledger`.
+    fn serve_pairing(
+        mut stream: TcpStream,
+        peer: SocketAddr,
+        local: &Local,
+        ledger: &Holding,
+    ) -> Result<()> {
+        // Taken without blocking, as the listener polls.
+        stream.set_nonblocking(false).unwrap();
+        stream.set_read_timeout(Some(SOON)).unwrap();
+        let opening = wire::read_opening(&mut stream)?;
+        let codes = &local.pairing.codes;
+        let (code, secret) = codes.secret_for(opening.pattern, peer.ip()).unwrap();
+        let channel = wire::answer(stream, &opening, &OWN, Some(&secret), |_| true)?;
+        let app_dir = &local.app.app_dir;
+        pair::serve(codes, channel, peer.ip(), app_dir, ledger, code, || Ok(()))
+    }
+
+    /// Pairs a guest with `local`, a host of no guest yet whose listener
+    /// starts as `ensure` starts it and takes the pairing as `take` does, the
+    /// player letting it in, with `meanwhile` run while the host's ledger
+    /// holds the trust. Hands back the host's listener.
+    fn pair_holding(
+        local: &Arc<Local>,
+        meanwhile: impl FnOnce(&Local) + Send + 'static,
+    ) -> thread::JoinHandle<Result<()>> {
+        let socket = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = socket.local_addr().unwrap();
+        let shown = open_code(local, &socket);
+        *local.pairing.code.lock().unwrap() = Some(socket);
+        let (holding, began, release) = Holding::new();
+        let holding = Arc::new(holding);
+        let (sent, served) = mpsc::channel();
+        assert!(!local.pairing.listening.swap(true, Ordering::SeqCst));
+        let listening = {
+            let local = Arc::clone(local);
+            thread::spawn(move || {
+                let serving = Arc::clone(&local);
+                let setup = Setup {
+                    hear_at: Ipv4Addr::LOCALHOST,
+                    homes: || vec![crate::pairing::look::LOOPBACK],
+                    toward,
+                    epoch: Some(free_epoch(&[])),
+                    answered: Duration::from_secs(1),
+                    tick: Some(TURN),
+                    serve: Box::new(move |stream, peer| {
+                        let (holding, sent) = (Arc::clone(&holding), sent.clone());
+                        take_with(stream, peer, &serving, move |stream, local, _| {
+                            let served = serve_pairing(stream, peer, local, &holding);
+                            let said = served.as_ref().map(drop);
+                            sent.send(said.map_err(VaultimeError::user_message))
+                                .unwrap();
+                            served
+                        });
+                    }),
+                    stop: Arc::default(),
+                };
+                let listened = listen(&local, &setup);
+                local.pairing.listening.store(false, Ordering::SeqCst);
+                listened
+            })
+        };
+        let player = {
+            let local = Arc::clone(local);
+            thread::spawn(move || {
+                wait_until(|| {
+                    matches!(
+                        local.pairing.codes.status(),
+                        Some(pair::Status::Asking { .. })
+                    )
+                });
+                local.pairing.codes.answer(true).unwrap();
+                began.recv_timeout(SOON).unwrap();
+                meanwhile(&local);
+                release.send(()).unwrap();
+            })
+        };
+        let guest_dir = crate::test_support::scratch("listener-welcome-guest");
+        std::fs::create_dir_all(&*guest_dir).unwrap();
+        let stream = TcpStream::connect(address).unwrap();
+        stream.set_read_timeout(Some(SOON)).unwrap();
+        let opening = Opening::pairing(wire::Pattern::Typed);
+        let channel =
+            wire::dial(stream, &opening, &[1; 32], None, Some(&shown.typed.psk())).unwrap();
+        let met = (address, None);
+        let guest = Holding::open();
+        pair::ask(
+            channel,
+            &introduction("phone"),
+            met,
+            &guest_dir,
+            &guest,
+            || Ok(()),
+        )
+        .unwrap();
+        player.join().unwrap();
+        assert_eq!(served.recv_timeout(SOON).unwrap(), Ok(()));
+        listening
+    }
+
+    /// Forgets the guests of `local`, which stops its listener, and waits
+    /// until every thread let go of it, so its database closes before its
+    /// folder goes.
+    fn let_go(local: &Arc<Local>) {
+        pins::update(&local.app.app_dir, |pins| pins.devices.clear()).unwrap();
+        wait_until(|| Arc::strong_count(local) == 1);
+    }
+
+    #[test]
+    fn listens_through_slow_welcome() {
+        let pc = Pc::new("listener-welcome");
+        let local = test_local(&pc);
+        // Held for a few turns, each of which would end a listener that
+        // counts no welcome, as the guest is pinned only at its end.
+        let listening = pair_holding(&local, |_| thread::sleep(TURN * 5));
+        assert!(matches!(
+            local.pairing.codes.status(),
+            Some(pair::Status::Paired { .. })
+        ));
+        assert!(!listening.is_finished(), "the listener stopped");
+        let_go(&local);
+        listening.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn closed_welcome_listens_again() {
+        let pc = Pc::new("listener-closed");
+        let local = test_local(&pc);
+        // The player closes the dialog after the last check of the code, so
+        // the listener stops before the guest is pinned.
+        let listening = pair_holding(&local, |local| {
+            local.pairing.codes.close();
+            wait_until(|| !local.pairing.listening.load(Ordering::SeqCst));
+        });
+        listening.join().unwrap().unwrap();
+        assert_eq!(pins::load(&local.app.app_dir).unwrap().guests().count(), 1);
+        // Its first sync finds a listener again.
+        wait_until(|| local.pairing.listening.load(Ordering::SeqCst));
+        let_go(&local);
     }
 
     /// Whether the test's PC got its new address at home yet.
