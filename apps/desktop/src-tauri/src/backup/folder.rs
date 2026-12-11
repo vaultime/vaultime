@@ -2237,9 +2237,11 @@ pub fn merge_due(
     asset_manager: &AssetManager,
     app_context: &AppContext,
 ) -> Result<Vec<AutoMerge>> {
-    if waits(db) {
+    if waits(db) || root(db).is_none() {
         return Ok(Vec::new());
     }
+    // Before anything stages, as none of it could come in.
+    ledger::ensure_shareable()?;
     let _staging = staging();
     let pcs = list_pcs(db)?;
     let here = merge::db_key(db);
@@ -3235,6 +3237,26 @@ mod tests {
         assert_eq!(done.len(), 1);
         assert_eq!((done[0].outcome, done[0].sessions_added), ("merged", 1));
         assert_eq!(desktop.status(&session), crate::integrity::STATUS_LOCAL);
+    }
+
+    #[test]
+    fn unkept_key_stages_nothing() {
+        let (laptop, desktop, _root) = two_pcs();
+        let game = laptop.game("Hades", Some("1145360"));
+        let session = laptop.play(&game, 30);
+        publish(&laptop.db, &back_up(&laptop)).unwrap();
+        laptop.act();
+        let keys = ledger::own_keys().unwrap();
+        desktop.act();
+        desktop
+            .db
+            .with_conn(|conn| ledger::trust_keys(conn, "laptop", &keys))
+            .unwrap();
+        // A key no store took yet, which the next start may replace.
+        ledger::keep_key_outside_store(false);
+        let refused = merge_due(&desktop.db, &desktop.assets, &desktop.context);
+        assert_eq!(refused.unwrap_err().kind(), "locked");
+        assert_eq!(desktop.status(&session), "missing");
     }
 
     #[test]

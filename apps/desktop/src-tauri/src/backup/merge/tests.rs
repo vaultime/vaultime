@@ -2710,6 +2710,37 @@ fn a_session_rewritten_in_the_backup_comes_in_suspicious() {
 }
 
 #[test]
+fn unkept_key_merges_nothing_by_itself() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    desktop.merge(&laptop.back_up(), &[]);
+    let later = laptop.play(&game, 30);
+    let backup = laptop.back_up();
+    let by_itself = || {
+        desktop.act();
+        apply_by_itself(
+            &desktop.db,
+            &desktop.assets,
+            &desktop.context,
+            &backup,
+            None,
+        )
+    };
+
+    // A key no store took yet, which the next start may replace.
+    desktop.act();
+    ledger::keep_key_outside_store(false);
+    assert_eq!(by_itself().unwrap_err().kind(), "locked");
+    assert_eq!(desktop.status(&later), "missing");
+    // On a machine without a store the key in its file merges.
+    ledger::keep_key_outside_store(true);
+    by_itself().unwrap().unwrap();
+    assert_eq!(desktop.status(&later), STATUS_LOCAL);
+}
+
+#[test]
 fn relayed_play_with_pins_comes_in() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");

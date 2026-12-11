@@ -643,10 +643,9 @@ pub(crate) fn apply_by_itself_via(
     backup_path: &Path,
     via: Via,
 ) -> Result<std::result::Result<MergeSummary, &'static str>> {
-    // What a merge takes in it vouches for with this device's key.
-    if !crate::integrity::ledger::holds_key()? {
-        return Err(crate::integrity::ledger::key_waits());
-    }
+    // What a merge takes in it vouches for with this device's key, which
+    // has to be one the next start still has, with no pin owed.
+    crate::integrity::ledger::ensure_shareable()?;
     let ledger = crate::backup::ledger_moves(db);
     let mut staged = Staged::open(app_context, backup_path)?;
     let plan = plan(

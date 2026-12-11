@@ -161,6 +161,9 @@ pub(crate) use waiting::confirm_owed;
 pub(crate) use waiting::ensure_shareable;
 pub(crate) use waiting::hold_key_as_player;
 pub(crate) use waiting::holds_key;
+#[cfg(test)]
+pub(crate) use waiting::keep_key_outside_store;
+#[cfg(test)]
 pub(crate) use waiting::key_waits;
 #[cfg(test)]
 pub(crate) use waiting::let_key_wait;

@@ -258,6 +258,8 @@ pub fn merge_due_cloud_backups(
     app_context: &AppContext,
     cloud: &Cloud,
 ) -> Result<Vec<AutoMerge>> {
+    // Before anything downloads, as none of it could come in.
+    ledger::ensure_shareable()?;
     let _staging = staging();
     let known = Known::of(db, &cloud.0.key)?;
     let backups = remote::opened_backups(cloud, &known)?;
@@ -1288,6 +1290,27 @@ mod tests {
             &Cloud(&online),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn unkept_key_downloads_nothing() {
+        let (desktop, _) = merged_laptop("laptop-unkept");
+        // Nothing listens there, so a request would fail another way.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let online = signed_in(&format!("http://{closed}"));
+        desktop.act();
+        // A key no store took yet, which the next start may replace.
+        ledger::keep_key_outside_store(false);
+        let refused = merge_due_cloud_backups(
+            &desktop.db,
+            &desktop.assets,
+            &desktop.context,
+            &Cloud(&online),
+        );
+        assert_eq!(refused.unwrap_err().kind(), "locked");
     }
 
     #[test]

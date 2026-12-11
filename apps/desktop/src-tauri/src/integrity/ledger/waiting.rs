@@ -77,19 +77,20 @@ pub(crate) fn key_waits() -> VaultimeError {
     VaultimeError::Locked(KEY_WAITS.into())
 }
 
-/// Why nothing goes to other devices while the credential store has not
-/// taken a key held in memory alone.
+/// Why nothing goes to other devices or comes in by itself while the
+/// credential store has not taken a key held in memory alone.
 pub(crate) const KEY_UNKEPT: &str = concat!(
     "The credential store has not taken this ",
     device!(),
-    "'s new ledger key yet, so nothing goes to other devices or the cloud until it does. Unlock it under Settings, This ",
+    "'s new ledger key yet, so nothing goes to other devices or the cloud and nothing of theirs is merged by itself until it does. Unlock it under Settings, This ",
     device!(),
     "."
 );
 
-/// Fails unless this PC may hand its play to another device or the cloud
-/// now, see `may_share`, as those would otherwise know a key that its next
-/// start may no longer have, or play whose pins it still owes.
+/// Fails unless this PC may hand its play to another device or the cloud,
+/// or merge theirs by itself, now, see `may_share`, as those would
+/// otherwise know a key, or vouch with one, that its next start may no
+/// longer have, or come with play whose pins it still owes.
 pub(crate) fn ensure_shareable() -> Result<()> {
     if may_share()? {
         return Ok(());
@@ -516,6 +517,17 @@ pub(crate) fn let_key_wait() {
     with_identity(|identity| {
         identity.key = None;
         identity.owes = true;
+    })
+    .unwrap();
+}
+
+/// Makes the PC this test thread acts as keep its key outside the store:
+/// in memory alone, as a store that has not taken it yet leaves it, or
+/// `in_file`, as on a machine without a store.
+#[cfg(test)]
+pub(crate) fn keep_key_outside_store(in_file: bool) {
+    with_identity(|identity| {
+        identity.kept = if in_file { Kept::File } else { Kept::Memory };
     })
     .unwrap();
 }
