@@ -1056,6 +1056,22 @@ pub const CLOUD_WRITER_LIST_MAX_BYTES: usize = 164_501;
 /// answers, in bytes. Same as `MAX_LEDGER_KEY_LIST_BYTES` in the API's
 /// `constants.rs`, worked out there from the caps of what it holds.
 pub const CLOUD_LEDGER_KEY_LIST_MAX_BYTES: usize = 2_764_001;
+/// Image ids the cloud server lists a page at a time. Same as
+/// `BLOB_PAGE_IDS` in the API's `constants.rs`.
+pub const CLOUD_IMAGE_PAGE_IDS: usize = 1_000;
+/// Largest page of image ids the cloud server answers, in bytes. Same as
+/// `MAX_BLOB_PAGE_BYTES` in the API's `constants.rs`, worked out there.
+pub const CLOUD_IMAGE_PAGE_MAX_BYTES: usize = 67_001;
+/// Backups an account holds at most on the cloud server. Same as
+/// `MAX_LISTED_BACKUPS` in the API's `constants.rs`, worked out there.
+pub const CLOUD_LISTED_BACKUPS_MAX: usize = 150;
+/// Image ids one backup names at most on the cloud server. Same as
+/// `MAX_BLOB_IDS_PER_BACKUP` in the API's `constants.rs`.
+pub const CLOUD_BACKUP_IMAGES_MAX: usize = 100_000;
+/// Pages of image ids Vaultime reads at most: every id the backups of an
+/// account may name, so pages that never end still end.
+pub const CLOUD_IMAGE_PAGES_MAX: usize =
+    (CLOUD_LISTED_BACKUPS_MAX * CLOUD_BACKUP_IMAGES_MAX).div_ceil(CLOUD_IMAGE_PAGE_IDS);
 /// Random bytes of a recovery key.
 pub const RECOVERY_KEY_BYTES: usize = 16;
 /// Characters of a recovery key between two dashes, as it is shown.

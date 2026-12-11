@@ -359,18 +359,31 @@ impl ArtworkNamer {
     }
 
     pub fn id(&self, path: &Path) -> Result<String> {
-        let mut file = File::open(path).map_err(io)?;
-        let mut mac = self.mac.clone();
-        let mut buffer = vec![0_u8; HASH_BUFFER_BYTES];
-        loop {
-            let read = file.read(&mut buffer).map_err(io)?;
-            if read == 0 {
-                break;
-            }
+        let [id] = name_file(path, [&self.mac])?;
+        Ok(id)
+    }
+
+    /// The names this and `other` give the file at `path`, read once.
+    pub fn ids_with(&self, other: &Self, path: &Path) -> Result<[String; 2]> {
+        name_file(path, [&self.mac, &other.mac])
+    }
+}
+
+/// The names each of `macs` gives the content of the file at `path`.
+fn name_file<const N: usize>(path: &Path, macs: [&Hmac<Sha256>; N]) -> Result<[String; N]> {
+    let mut file = File::open(path).map_err(io)?;
+    let mut macs = macs.map(Clone::clone);
+    let mut buffer = vec![0_u8; HASH_BUFFER_BYTES];
+    loop {
+        let read = file.read(&mut buffer).map_err(io)?;
+        if read == 0 {
+            break;
+        }
+        for mac in &mut macs {
             mac.update(&buffer[..read]);
         }
-        Ok(crate::hex::encode(&mac.finalize().into_bytes()))
     }
+    Ok(macs.map(|mac| crate::hex::encode(&mac.finalize().into_bytes())))
 }
 
 /// A short value that tells whether two backup keys are the same, stored with
@@ -885,6 +898,8 @@ mod tests {
             account.id(&dir.join("a")).unwrap(),
             account.id(&dir.join("b")).unwrap()
         );
+        let [first, second] = namer.ids_with(&account, &dir.join("a")).unwrap();
+        assert_eq!((first, second), (id, account.id(&dir.join("a")).unwrap()));
         fs::remove_dir_all(dir).unwrap();
     }
 

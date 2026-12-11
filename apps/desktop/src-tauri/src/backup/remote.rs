@@ -54,6 +54,7 @@ use crate::constants::{
     ASSET_CACHE_DIR, BACKUP_KEY_BYTES, CLOUD_AFTER_PLAY_INTERVAL_SECS,
     CLOUD_AUTO_BACKUP_INTERVAL_SECS, CLOUD_AUTO_BACKUP_SETTING, CLOUD_BACKUP_LIST_MAX_BYTES,
     CLOUD_BACKUP_RECORD_MAX_BYTES, CLOUD_DEVICE_LIST_MAX_BYTES, CLOUD_IMAGE_ID_HEX_CHARS,
+    CLOUD_IMAGE_PAGE_IDS, CLOUD_IMAGE_PAGE_MAX_BYTES, CLOUD_IMAGE_PAGES_MAX,
     CLOUD_LEAST_TRANSFER_BYTES_PER_SEC, CLOUD_LEDGER_KEY_LIST_MAX_BYTES,
     CLOUD_MISSED_ARTWORK_SETTING, CLOUD_PACE_MAX_SECS, CLOUD_REQUEST_TIMEOUT, CLOUD_TRANSFER_GRACE,
     CLOUD_UPLOAD_LOCK_WAIT, CLOUD_UPLOADED_SETTING, CLOUD_WRITER_LIST_MAX_BYTES, DATABASE_FILE,
@@ -466,23 +467,49 @@ impl Keys {
     /// The id the image at `path` goes up under: the name 0.7 gave it where
     /// the account holds it so, among `held`, so it never goes up again,
     /// else the account's own. New images never take names of 0.7, which
-    /// are only as hard to guess as the passphrase they came from.
+    /// are only as hard to guess as the passphrase they came from. Both
+    /// names come from one read, as `held_images` read the image once
+    /// already.
     fn artwork_id(&self, path: &Path, held: &HashSet<String>) -> Result<String> {
-        if let Some(namer) = &self.namer_of_0_7 {
-            let named = namer.id(path)?;
-            if held.contains(&named) {
-                return Ok(named);
-            }
-        }
-        self.namer.id(path)
+        let Some(old_namer) = &self.namer_of_0_7 else {
+            return self.namer.id(path);
+        };
+        let [old, own] = old_namer.ids_with(&self.namer, path)?;
+        Ok(if held.contains(&old) { old } else { own })
     }
 
-    /// The images the account holds, where some may have names of 0.7.
-    fn held_images(&self, api: &Api) -> Result<HashSet<String>> {
-        match self.namer_of_0_7 {
-            Some(_) => api.get("/blobs"),
-            None => Ok(HashSet::new()),
+    /// The names 0.7 gives the images in `cache_dir` that the account holds
+    /// so, read a page at a time. Only those stay in memory, and the pages
+    /// end past the largest of them.
+    fn held_images(&self, api: &Api, cache_dir: &Path) -> Result<HashSet<String>> {
+        let Some(old_namer) = &self.namer_of_0_7 else {
+            return Ok(HashSet::new());
+        };
+        let named = names_of_images(old_namer, cache_dir)?;
+        let mut held = HashSet::new();
+        let Some(largest) = named.last() else {
+            return Ok(held);
+        };
+        let mut after: Option<String> = None;
+        for _ in 0..CLOUD_IMAGE_PAGES_MAX {
+            let route = match &after {
+                Some(id) => format!("/blobs?after={id}"),
+                None => "/blobs".to_owned(),
+            };
+            let page: Vec<String> = api.list(&route, CLOUD_IMAGE_PAGE_MAX_BYTES)?;
+            let full = page.len() >= CLOUD_IMAGE_PAGE_IDS;
+            let Some(last) = page.last().cloned() else {
+                break;
+            };
+            held.extend(page.into_iter().filter(|id| named.contains(id)));
+            // Ids are lowercase hex of one length, which the server orders
+            // as their bytes. A page that does not go on ends the list too.
+            if !full || last >= *largest || after.as_ref().is_some_and(|after| last <= *after) {
+                break;
+            }
+            after = Some(last);
         }
+        Ok(held)
     }
 
     /// Encrypts `plain` into `sealed`, bound to what `context` names for
@@ -817,7 +844,7 @@ fn upload(
         // that went through.
         let known = Known::of(db, &online.key)?;
         let writers = move_to_tags(online, listed, &known)?;
-        let images = keys.held_images(&api)?;
+        let images = keys.held_images(&api, asset_manager.cache_dir())?;
         // A PC another install backs up as learns it before the export. The
         // check reads the ledger as a restore leaves it, never halfway.
         let step = {
@@ -1737,6 +1764,31 @@ pub(crate) fn checked_base_url(raw: &str) -> Result<String> {
             concat!("Vaultime reaches servers over https only. Plain http works only for a server on this ", device!(), ".").into(),
         ))
     }
+}
+
+/// The names `namer` gives the images of `cache_dir`, as an upload copies
+/// them. One that goes meanwhile is left out, as the backup then lacks it.
+fn names_of_images(namer: &ArtworkNamer, cache_dir: &Path) -> Result<BTreeSet<String>> {
+    let mut ids = BTreeSet::new();
+    if !cache_dir.exists() {
+        return Ok(ids);
+    }
+    for entry in WalkDir::new(cache_dir).min_depth(1) {
+        let entry = entry.map_err(|error| {
+            VaultimeError::Backup(format!("failed to read the artwork: {error}"))
+        })?;
+        if !entry.file_type().is_file() || crate::assets::art::is_derived(entry.path()) {
+            continue;
+        }
+        match namer.id(entry.path()) {
+            Ok(id) => {
+                ids.insert(id);
+            }
+            Err(_) if !entry.path().exists() => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(ids)
 }
 
 /// Names every artwork file of a backup folder by its content.
@@ -3037,6 +3089,59 @@ mod tests {
             ]
         );
         ledger::act_as(None);
+    }
+
+    #[test]
+    fn images_read_in_pages() {
+        use crate::cloud::fake::serve;
+        use crate::cloud::keys::AccountKey;
+
+        let root = crate::test_support::scratch("image-pages");
+        let cache = root.join("asset-cache");
+        fs::create_dir_all(cache.join("one")).unwrap();
+        let legacy = [7; BACKUP_KEY_BYTES];
+        let namer = ArtworkNamer::new(&legacy).unwrap();
+        let mut images = Vec::new();
+        for (file, bytes) in [("one/cover.jpg", "cover"), ("one/banner.jpg", "banner")] {
+            fs::write(cache.join(file), bytes).unwrap();
+            images.push((namer.id(&cache.join(file)).unwrap(), file, bytes));
+        }
+        images.sort();
+        let [(small, small_file, _), (large, large_file, large_bytes)] = images.try_into().unwrap();
+        // A thumbnail goes with no backup, so it is never asked about.
+        fs::write(cache.join("one/cover.thumb.jpg"), b"thumb").unwrap();
+        assert_eq!(names_of_images(&namer, &cache).unwrap().len(), 2);
+        // Ids far below both, so a full page ends with the smaller name.
+        let below = |count: usize| (0..count).map(|id| format!("{id:064x}"));
+        let mut page: Vec<String> = below(CLOUD_IMAGE_PAGE_IDS - 1).collect();
+        page.push(small.clone());
+        let other = "f".repeat(CLOUD_IMAGE_ID_HEX_CHARS);
+        let (address, served) = serve(vec![
+            ("200 OK", json!(page).to_string()),
+            ("200 OK", json!([large, other]).to_string()),
+            ("200 OK", json!(page).to_string()),
+            ("200 OK", json!(below(3).collect::<Vec<_>>()).to_string()),
+        ]);
+        let key = AccountKey::keeping(&legacy).unwrap();
+        let online = crate::cloud::fake::signed_in(&address, "account", &key);
+        let cloud = Cloud(&online);
+        let (api, keys) = (Api::new(&cloud).unwrap(), Keys::of(&cloud).unwrap());
+
+        let held = keys.held_images(&api, &cache).unwrap();
+        assert_eq!(held, HashSet::from([small.clone(), large.clone()]));
+        // A full page that ends past the largest name asks no further.
+        fs::remove_file(cache.join(large_file)).unwrap();
+        let held = keys.held_images(&api, &cache).unwrap();
+        assert_eq!(held, HashSet::from([small.clone()]));
+        // A shorter page is the last.
+        fs::write(cache.join(large_file), large_bytes).unwrap();
+        fs::remove_file(cache.join(small_file)).unwrap();
+        assert!(keys.held_images(&api, &cache).unwrap().is_empty());
+        let requests = served.join().unwrap();
+        assert_eq!(requests.len(), 4);
+        assert!(requests[0].head.starts_with("GET /v2/blobs "));
+        let after = format!("GET /v2/blobs?after={small} ");
+        assert!(requests[1].head.starts_with(&after), "{}", requests[1].head);
     }
 
     #[test]

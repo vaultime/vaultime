@@ -368,7 +368,8 @@ pub const MAX_COMPLETE_BACKUPS_PER_ACCOUNT: i64 = 100;
 /// rotation keeps, or the newest of each of its PCs and the newest of all
 /// where those are more, and one unfinished backup of each PC. A new backup
 /// waits while an account holds as many, so no list of its backups grows
-/// past them, also while rotation fails.
+/// past them, also while rotation fails. Same as `CLOUD_LISTED_BACKUPS_MAX`
+/// in the desktop core's `constants.rs`.
 pub const MAX_LISTED_BACKUPS: i64 =
     if MAX_COMPLETE_BACKUPS_PER_ACCOUNT > MAX_DEVICES_PER_ACCOUNT + 1 {
         MAX_COMPLETE_BACKUPS_PER_ACCOUNT
@@ -386,7 +387,8 @@ pub const DEFAULT_STALE_PENDING_BACKUP_SECS: i64 = 60 * SECS_PER_MINUTE;
 
 /// Most artwork ids one backup may refer to. A backup names every image of
 /// its PC's artwork cache in the one request that creates it, which the app
-/// cannot split, so this lies far above the largest library.
+/// cannot split, so this lies far above the largest library. Same as
+/// `CLOUD_BACKUP_IMAGES_MAX` in the desktop core's `constants.rs`.
 pub const MAX_BLOB_IDS_PER_BACKUP: usize = 100_000;
 /// Ids of the account's images one page of their list holds, as no cap
 /// holds how many an account has. A page answers within a few seconds at
