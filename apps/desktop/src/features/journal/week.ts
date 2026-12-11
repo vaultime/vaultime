@@ -66,7 +66,8 @@ export function weeksBack(day: string | null): number {
 
 /**
  * The finished session that ran longest among those that began in the week,
- * the earlier one on a tie. Null for a week with too few to call one longest.
+ * the earlier one on a tie, then the smaller id, as the core picks the
+ * longest. Null for a week with too few to call one longest.
  */
 export function longestSession(days: JournalDay[], sessionsById: Map<string, Session>): string | null {
   const finished = days
@@ -76,10 +77,13 @@ export function longestSession(days: JournalDay[], sessionsById: Map<string, Ses
       return session?.ended_at_wall ? [session] : [];
     });
   if (finished.length < JOURNAL_RECORD_MIN_SESSIONS) return null;
+  const before = (session: Session, best: Session) => {
+    const start = compareTimes(session.started_at_wall, best.started_at_wall);
+    return start < 0 || (start === 0 && session.id < best.id);
+  };
   return finished.reduce((best, session) =>
     session.counted_runtime_ms > best.counted_runtime_ms ||
-    (session.counted_runtime_ms === best.counted_runtime_ms &&
-      compareTimes(session.started_at_wall, best.started_at_wall) < 0)
+    (session.counted_runtime_ms === best.counted_runtime_ms && before(session, best))
       ? session
       : best,
   ).id;

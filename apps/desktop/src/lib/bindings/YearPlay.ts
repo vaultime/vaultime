@@ -86,9 +86,9 @@ longest_by_game: { [key in string]: number },
  */
 session_lengths: [number, number, number, number, number], 
 /**
- * The longest session that started in the year, as the list of every
- * session shows it, read with the rest, so its time is the one it was
- * picked by.
+ * The longest session that started in the year, the earliest on a tie,
+ * then the smaller id, as the list of every session shows it, read with
+ * the rest, so its time is the one it was picked by.
  */
 longest_session: Session | null, 
 /**

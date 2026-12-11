@@ -23,7 +23,7 @@ use crate::db::repo::sessions::row_to_session;
 use crate::error::Result;
 use crate::integrity;
 use crate::playtime::journal::{GameTime, TopGame, game_times, local_day, split_times, top_game};
-use crate::playtime::slices::slices_from;
+use crate::playtime::slices::{slices_from, wall_ms};
 use crate::playtime::totals::{
     Bucket, LauncherPlay, PeriodPlay, PlayTotal, StatsTotals, day_start_ms, day_totals_in,
     launcher_play, placed_until, running_ids, running_sessions, running_spans, show_counted_in,
@@ -86,9 +86,9 @@ pub struct YearPlay {
     pub longest_by_game: BTreeMap<String, i64>,
     /// The same by length: quick looks, short, plain, long and marathons.
     pub session_lengths: [usize; 5],
-    /// The longest session that started in the year, as the list of every
-    /// session shows it, read with the rest, so its time is the one it was
-    /// picked by.
+    /// The longest session that started in the year, the earliest on a tie,
+    /// then the smaller id, as the list of every session shows it, read with
+    /// the rest, so its time is the one it was picked by.
     pub longest_session: Option<Session>,
     /// Each launcher's time in the year, by the copy that recorded it, the
     /// most first.
@@ -109,8 +109,9 @@ pub struct RecentPlay {
     pub days_count: usize,
     /// Each game's time, the most first.
     pub games: Vec<GameTime>,
-    /// The longest session that started in those days, as the list of
-    /// every session shows it, read with the rest.
+    /// The longest session that started in those days, the earliest on a
+    /// tie, then the smaller id, as the list of every session shows it, read
+    /// with the rest.
     pub longest_session: Option<Session>,
 }
 
@@ -440,14 +441,19 @@ fn started_sessions<Tz: TimeZone>(
     Ok(started)
 }
 
-/// The session that counts the most time of `sessions`, by the game it
+/// The session that counts the most time of `sessions`, the earliest on a
+/// tie, then the smaller id, so every device names the same, by the game it
 /// counts as, as the list of every session shows it: one no tracker here
 /// runs up to where it counts, with where it was left open.
 fn longest_of(conn: &rusqlite::Connection, sessions: &[Session]) -> Result<Option<Session>> {
-    let Some(longest) = sessions
-        .iter()
-        .max_by_key(|session| session.counted_runtime_ms)
-    else {
+    let Some(longest) = sessions.iter().max_by_key(|session| {
+        let start = wall_ms(&session.started_at_wall).unwrap_or(i64::MAX);
+        (
+            session.counted_runtime_ms,
+            std::cmp::Reverse(start),
+            std::cmp::Reverse(&session.id),
+        )
+    }) else {
         return Ok(None);
     };
     let mut shown = [longest.clone()];
@@ -1220,6 +1226,30 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn longest_tie_takes_earliest_start() {
+        let db = database();
+        let session = |id: &str, start: &str| Session {
+            id: id.into(),
+            started_at_wall: start.into(),
+            ended_at_wall: Some("2026-10-01T23:00:00.000Z".into()),
+            counted_runtime_ms: 60 * MINUTE,
+            ..Session::default()
+        };
+        let early = session("b", "2026-10-01T18:00:00.000Z");
+        let later = session("a", "2026-10-01T19:00:00.000Z");
+        let same_start = session("c", "2026-10-01T18:00:00.000Z");
+        for sessions in [
+            [&early, &later, &same_start],
+            [&same_start, &later, &early],
+            [&later, &same_start, &early],
+        ] {
+            let sessions: Vec<Session> = sessions.into_iter().cloned().collect();
+            let longest = db.with_conn(|conn| longest_of(conn, &sessions)).unwrap();
+            assert_eq!(longest.map(|each| each.id).as_deref(), Some("b"));
+        }
     }
 
     #[test]

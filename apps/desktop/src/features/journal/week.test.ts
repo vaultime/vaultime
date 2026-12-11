@@ -64,6 +64,17 @@ describe("longestSession", () => {
     expect(longestSession([day(["second", "running"]), day(["short", "first"])], sessions)).toBe("first");
   });
 
+  it("takes the smaller id at one start", () => {
+    const start = at(2026, 10, 5, 20);
+    const sessions = byId(
+      session(start, 90, { id: "b" }),
+      session(start, 90, { id: "a" }),
+      session(at(2026, 10, 6, 20), 40, { id: "c" }),
+    );
+    expect(longestSession([day(["b", "a", "c"])], sessions)).toBe("a");
+    expect(longestSession([day(["a", "b", "c"])], sessions)).toBe("a");
+  });
+
   it("weighs the time each counts", () => {
     // The copy read longest leaves most of its time to another copy.
     const copy = session(at(2026, 10, 5, 18), 120, { id: "copy", counted_runtime_ms: 30 * 60_000 });
