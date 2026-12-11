@@ -535,6 +535,24 @@ impl Sort {
         kept.reverse();
         kept
     }
+
+    /// `kept` among `backups`, always with the one just copied in, which
+    /// `written` tells, wherever it falls by time, as those before it may
+    /// carry later times from a clock that ran ahead.
+    fn kept_with<T>(
+        backups: &[T],
+        sort_of: impl Fn(&T) -> Self,
+        written: impl Fn(&T) -> bool,
+    ) -> Vec<&T> {
+        let (just, others): (Vec<&T>, Vec<&T>) = backups.iter().partition(|backup| written(backup));
+        let adding = just.first().map(|backup| sort_of(backup));
+        let mut kept: Vec<&T> = Self::kept(&others, |backup| sort_of(backup), adding)
+            .into_iter()
+            .copied()
+            .collect();
+        kept.extend(just);
+        kept
+    }
 }
 
 /// How `note_published` orders the name of a backup in the sync folder: by
@@ -1080,7 +1098,7 @@ fn copy_plain(
         info!("backup copied into the sync folder at {}", target.display());
     }
     write_pc_file(db, &own, manifest);
-    prune(&own);
+    prune(&own, &target);
     Ok(())
 }
 
@@ -2331,15 +2349,20 @@ pub fn sweep(app_dir: &Path) {
 }
 
 /// Deletes all but the newest few backups of each sort in this PC's folder
-/// `own`, see `Sort`, the copies cut short, the copies of backups a sync
+/// `own`, see `Sort`, never `written`, the one just copied in, see
+/// `Sort::kept_with`, the copies cut short, the copies of backups a sync
 /// service made beside them, and the images no kept backup shows. Images go
 /// only when every kept manifest reads, so none a kept backup shows goes.
-fn prune(own: &Path) {
+fn prune(own: &Path, written: &Path) {
     if is_link(own) || is_link(&own.join(SYNC_ARTWORK_DIR)) {
         return;
     }
     let backups = backups_in(own);
-    let kept = Sort::kept(&backups, |backup| sort_of(backup), None);
+    let kept = Sort::kept_with(
+        &backups,
+        |backup| sort_of(backup),
+        |backup| backup.as_path() == written,
+    );
     for backup in backups.iter().filter(|backup| !kept.contains(backup)) {
         remove(backup);
     }
@@ -3324,6 +3347,45 @@ mod tests {
         assert_eq!(of_sort(&own, Sort::AfterPlay), after_play);
         let listed = list_pcs(&laptop.db).unwrap();
         assert_eq!(listed[0].backup_id, read_manifest(&next).unwrap().backup_id);
+    }
+
+    #[test]
+    fn clock_ahead_keeps_new_copy() {
+        let laptop = Pc::new("laptop");
+        let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
+        let game = played(&laptop);
+        let own = root.join("laptop");
+        let record = laptop
+            .db
+            .path()
+            .unwrap()
+            .with_file_name(SYNC_PUBLISHED_FILE);
+        let on_time = || {
+            of_sort(&own, Sort::AfterPlay)
+                .into_iter()
+                .find(|backup| !backup.to_string_lossy().contains("2999"))
+        };
+        // Two went in while the clock ran ahead over two hour starts, under
+        // the names it gave them.
+        for ahead in ["29991231T010000000Z", "29991231T020000000Z"] {
+            laptop.play(&game, 5);
+            hand_over(&laptop);
+            let written = on_time().unwrap();
+            let renamed = own.join(format!("{AFTER_PLAY_BACKUP_PREFIX}-{ahead}"));
+            fs::rename(&written, &renamed).unwrap();
+            let noted = fs::read_to_string(&record).unwrap().replace(
+                written.file_name().unwrap().to_str().unwrap(),
+                renamed.file_name().unwrap().to_str().unwrap(),
+            );
+            fs::write(&record, noted).unwrap();
+        }
+        // Back on time, the next one's name is the oldest, and it stays.
+        laptop.play(&game, 5);
+        hand_over(&laptop);
+        let written = on_time().expect("the newest play stays");
+        assert_eq!(of_sort(&own, Sort::AfterPlay).len(), SYNC_AFTER_PLAY_KEEP);
+        let newest = read_manifest(&written).unwrap().backup_id;
+        assert_eq!(list_pcs(&laptop.db).unwrap()[0].backup_id, newest);
     }
 
     #[test]

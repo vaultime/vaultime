@@ -715,8 +715,10 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   (`vaultime-after-play`), kept two deep in the data folder and in the sync
   folder beside the daily three (`folder::Sort`, sealed with `after_play` in
   its head), which History leaves out. A merge or a restore takes the newest
-  of either sort by its ledger. A start counts as play that ended, as the
-  backups at quit and at a start skip one within the hour after the newest.
+  of either sort by its ledger, and a copy never prunes the one it just put
+  there, as a clock that ran ahead may have given those before it later
+  times. A start counts as play that ended, as the backups at quit and at a
+  start skip one within the hour after the newest.
 
 ## UX
 

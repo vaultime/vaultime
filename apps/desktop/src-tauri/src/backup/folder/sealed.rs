@@ -374,12 +374,14 @@ pub(super) fn copy(
         note_published(record, noted, &noted_as(manifest, &head_name), into.take)?;
     }
     let same = |found: &&Found| found.manifest.backup_id == manifest.backup_id;
-    let whole = there.iter().filter(same).any(|found| {
+    let whole = there.iter().filter(same).find(|found| {
         found.manifest.overall_checksum == manifest.overall_checksum
             && is_there(&own, &found.head.body)
             && found.head.packs.iter().all(|pack| is_there(&own, pack))
     });
-    if !whole {
+    // The head of the backup, there whole already or written now.
+    let written = whole.map_or_else(|| head_name.clone(), |found| found.file.clone());
+    if whole.is_none() {
         let writing = Writing {
             db,
             own: &own,
@@ -396,7 +398,7 @@ pub(super) fn copy(
         }
         info!("backup sealed into the sync folder at {}", own.display());
     }
-    prune(&own, ring, &tag);
+    prune(&own, ring, &tag, Some(&written));
     // What this PC sealed with an older key goes once the newest holds it.
     for old in ring.tags(&manifest.source_device_id) {
         if old != tag && fs::symlink_metadata(root.join(&old)).is_ok() {
@@ -722,15 +724,20 @@ impl Read for Images {
 }
 
 /// Deletes all but the newest few backups of each sort in this PC's folder
-/// `own`, see `Sort`, heads that do not open with `ring`, bodies and packs
-/// no kept backup uses, and every file with a name Vaultime does not give,
-/// like a copy cut short or one a sync service made beside one.
-pub(super) fn prune(own: &Path, ring: &Ring, tag: &str) {
+/// `own`, see `Sort`, never the head `written` names, the one just copied
+/// in, see `Sort::kept_with`, heads that do not open with `ring`, bodies and
+/// packs no kept backup uses, and every file with a name Vaultime does not
+/// give, like a copy cut short or one a sync service made beside one.
+pub(super) fn prune(own: &Path, ring: &Ring, tag: &str, written: Option<&str>) {
     if is_link(own) {
         return;
     }
     let heads = heads_in(own, ring, tag);
-    let kept = Sort::kept(&heads, |found| found.head.sort(), None);
+    let kept = Sort::kept_with(
+        &heads,
+        |found| found.head.sort(),
+        |found| Some(found.file.as_str()) == written,
+    );
     let opened: HashSet<&str> = kept.iter().map(|found| found.file.as_str()).collect();
     let used: HashSet<&str> = kept
         .iter()
@@ -1177,6 +1184,47 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn clock_ahead_keeps_new_head() {
+        use crate::constants::SYNC_AFTER_PLAY_KEEP;
+
+        let laptop = Pc::new("laptop");
+        let (root, ring) = encrypted(&laptop);
+        let tag = ring.newest().tag("laptop");
+        let game = played(&laptop);
+        let seal = |made_at: Option<&str>| {
+            laptop.play(&game, 5);
+            let backup = back_up(&laptop);
+            if let Some(made_at) = made_at {
+                let path = backup.join(BACKUP_MANIFEST_FILE);
+                let mut manifest: serde_json::Value =
+                    serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+                manifest["created_at"] = made_at.into();
+                fs::write(&path, manifest.to_string()).unwrap();
+            }
+            let manifest = crate::backup::read_manifest(&backup).unwrap();
+            let into = Copying {
+                record: None,
+                take: false,
+                sort: Sort::AfterPlay,
+            };
+            copy(&laptop.db, &root, &ring, &backup, &manifest, into).unwrap();
+            manifest.backup_id
+        };
+        // Two went in while the clock ran ahead over two hour starts.
+        seal(Some("2999-12-31T01:00:00.000Z"));
+        seal(Some("2999-12-31T02:00:00.000Z"));
+        // Back on time, the next one is the oldest by its time, and it stays.
+        let newest = seal(None);
+        let after_play: Vec<String> = heads_in(&root.join(&tag), &ring, &tag)
+            .into_iter()
+            .filter(|found| found.head.after_play)
+            .map(|found| found.manifest.backup_id)
+            .collect();
+        assert_eq!(after_play.len(), SYNC_AFTER_PLAY_KEEP);
+        assert!(after_play.contains(&newest));
+    }
+
+    #[test]
     fn foreign_files_go() {
         let laptop = Pc::new("laptop");
         let (root, ring) = encrypted(&laptop);
@@ -1194,7 +1242,7 @@ pub(super) mod tests {
         fs::write(own.join(format!("{head} (conflicted copy)")), b"copy").unwrap();
         fs::write(own.join(format!(".{head}.partial")), b"cut").unwrap();
         fs::write(own.join(random_name(Kind::Pack).unwrap()), b"left over").unwrap();
-        prune(&own, &ring, &tag);
+        prune(&own, &ring, &tag, None);
         assert_eq!(fs::read_dir(&own).unwrap().count(), 3);
         assert!(own.join(&head).is_file());
     }
