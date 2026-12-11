@@ -38,8 +38,9 @@ Vaultime notices when a game starts, from any launcher, and keeps the time it wa
 - **Stats for every year.** A calendar of every day, the hours you play and your games month by month, and a picture of your year to share.
 - **Your artwork, your look.** Covers from your own game folders, framed the way you like, and any accent color.
 - **Honest trust labels.** Clock jumps, crashes and most edits made outside Vaultime show up instead of hiding in a total.
-- **Several devices, one history.** Pair a phone or another PC over your network at home, or merge another PC's sessions from its backup.
-- **Backups.** Daily local backups, a sync folder for your other PCs and optional encrypted cloud backup to a server you run.
+- **On your phone too.** The Android app counts your phone games from Android's usage history and shows the same library, journal and stats.
+- **Several devices, one history.** Pair a phone or another PC over your network at home, without any server, or let your devices meet through a sync folder or your own server. Each one shows the play of all of them, counted once.
+- **Backups.** Daily local backups, an encrypted sync folder for your other PCs and optional cloud backup to a Vaultime server you run yourself, on a rented server or a NAS, encrypted on your device before upload.
 
 ## Download
 
