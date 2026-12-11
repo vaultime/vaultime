@@ -175,11 +175,17 @@ pub(crate) fn note_began() -> Result<()> {
 /// Drops the key this start made where none was, as a start that stops
 /// before its ledger began signed nothing with it, so the next start makes
 /// its own and still begins the ledger with the sessions it finds. A key
-/// whose first entry committed at an earlier start stays.
+/// whose first entry committed at an earlier start stays, and so does the
+/// key of a copied data folder with the binding that notes the copy, as the
+/// next start goes on with a key whose ledger did not begin and restores
+/// the copy's backup then.
 pub(crate) fn drop_key_made_now(conn: &Connection) -> Result<()> {
     let (app_dir, key, kept) = with_identity(|identity| {
         (
-            identity.app_dir.clone().filter(|_| identity.made_now),
+            identity
+                .app_dir
+                .clone()
+                .filter(|_| identity.made_now && identity.copied_from.is_none()),
             identity.current.clone(),
             identity.kept,
         )

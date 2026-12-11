@@ -1304,6 +1304,42 @@ mod tests {
     }
 
     #[test]
+    fn copy_survives_failed_ledger_begin() {
+        let dir = crate::test_support::scratch("copy-unbegun");
+        let first = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let old = first.context.device_id.clone();
+        let session = played_once(&first.database, &old);
+        drop(first);
+        // The new PC's ledger cannot begin, as on a disk the copy's backup
+        // filled.
+        copied_halfway(&dir, &old);
+        let database = Database::open(&dir.join(DATABASE_FILE)).unwrap();
+        execute(
+            &database,
+            "CREATE TRIGGER refused BEFORE INSERT ON ledger_entries
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        );
+        drop(database);
+        let Err(Stop::Fatal(message)) = boot(dir.to_path_buf(), |_, _| unreachable!()) else {
+            panic!("the start stops");
+        };
+        assert!(message.contains("could not begin the ledger"), "{message}");
+
+        // Once it can, it goes on as the copy and brings the old PC's play.
+        let database = Database::open(&dir.join(DATABASE_FILE)).unwrap();
+        execute(&database, "DROP TRIGGER refused");
+        drop(database);
+        let second = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert_ne!(second.context.device_id, old);
+        assert_eq!(
+            owner_of(&second.database, &session).as_deref(),
+            Some(old.as_str())
+        );
+        integrity::ledger::act_on_machine(Some("test-machine"));
+        integrity::ledger::act_as(None);
+    }
+
+    #[test]
     fn failed_copy_restore_stops_start() {
         let dir = crate::test_support::scratch("copy-fails");
         let first = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
