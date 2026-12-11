@@ -75,6 +75,8 @@ pub async fn pairing_open(local: State<'_, Arc<Local>>) -> Result<OpenedPairing,
 fn open(local: &Arc<Local>) -> Result<OpenedPairing, VaultimeError> {
     use crate::pairing::listener;
 
+    // Before any code shows, as the pairing signs with the ledger's key.
+    crate::integrity::ledger::share_as_player(&local.db)?;
     let address = crate::pairing::net::home_address().ok_or_else(|| {
         VaultimeError::Offline(
             concat!(
@@ -155,6 +157,8 @@ fn join(
     host: Option<&Key>,
     (psk, attempt): (&Key, &str),
 ) -> Result<PairedDevice, VaultimeError> {
+    // Before the dial, as the pairing signs with the ledger's key.
+    crate::integrity::ledger::share_as_player(&local.db)?;
     // The network it reaches the host from is the first one it looks for
     // the host in, known by its router where the system tells it.
     net::resolve_routers();
@@ -363,4 +367,42 @@ pub fn pairing_discard_merge(
     device_id: String,
 ) -> Result<(), VaultimeError> {
     paired::discard(&app_context, &device_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backup::testing::Pc;
+    use crate::integrity::ledger::{self, KeyState};
+    use crate::pairing::listener::test_local;
+    use crate::secure_storage;
+
+    #[test]
+    fn pairing_reads_waiting_key() {
+        let pc = Pc::new("pairing-waits");
+        let local = test_local(&pc);
+        pc.act();
+        ledger::let_key_wait();
+        // A keyring that stays locked to work in the background.
+        secure_storage::lock_quietly(true);
+        let attempt = (&[1; wire::KEY_BYTES], "attempt");
+        // One that does not answer the player either shows no code.
+        #[cfg(desktop)]
+        {
+            secure_storage::fail_next(1, true);
+            assert_eq!(open(&local).unwrap_err().kind(), "cloud");
+            assert_eq!(local.pairing.codes.status(), None);
+        }
+        secure_storage::fail_next(1, true);
+        let joined = join(&local, &[], Pattern::Typed, None, attempt);
+        assert_eq!(joined.unwrap_err().kind(), "cloud");
+        assert_eq!(ledger::key_state().unwrap(), KeyState::Waiting);
+        // Once it answers, the key reads before the device looks for the
+        // computer, here in no network at home.
+        let joined = join(&local, &[], Pattern::Typed, None, attempt);
+        assert_eq!(joined.unwrap_err().kind(), "offline");
+        assert_eq!(ledger::key_state().unwrap(), KeyState::Ready);
+        secure_storage::lock_quietly(false);
+        ledger::act_as(None);
+    }
 }
