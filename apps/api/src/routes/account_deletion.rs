@@ -54,13 +54,9 @@ pub async fn delete_account(
         .bind(account_id)
         .execute(&mut *tx)
         .await?;
+    current.passed(&state, &mut tx).await?;
     tx.commit().await?;
     tracing::info!(%account_id, "an account was deleted");
-    // The account is gone, so a count left behind only waits for the
-    // pruning, and the answer stays that it went.
-    if let Err(error) = current.passed(&state).await {
-        tracing::error!(%account_id, error = %error, "the sign-in tries of a deleted account stay until pruned");
-    }
     // An upload that runs writes into the folder, which the sweep takes.
     if upload.is_some()
         && let Err(error) = remove_folder(&state, account_id).await

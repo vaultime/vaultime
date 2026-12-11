@@ -153,8 +153,8 @@ pub async fn new_password(
         Some(&current),
     )
     .await?;
+    current.passed(&state, &mut tx).await?;
     tx.commit().await?;
-    current.passed(&state).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -219,10 +219,16 @@ impl CurrentPassword {
         Ok(())
     }
 
-    /// Forgets the tries at the name once the change went through, as a
-    /// right password at a sign-in does.
-    pub(super) async fn passed(&self, state: &AppState) -> AppResult<()> {
-        failures::forget(&state.db, &failures::name_key(&state.config, &self.name)).await?;
+    /// Forgets the tries at the name in `tx`, the change's own transaction,
+    /// as a right password at a sign-in does, so a change that committed
+    /// never answers with an error of the count. The password was right, so
+    /// the address gets its tries back also where the change then fails.
+    pub(super) async fn passed(
+        &self,
+        state: &AppState,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> AppResult<()> {
+        failures::forget(&mut **tx, &failures::name_key(&state.config, &self.name)).await?;
         state.limits.signed_in(&self.name, &self.client);
         Ok(())
     }
@@ -261,8 +267,8 @@ pub async fn new_recovery_key(
     .await?;
     end_all(&mut *tx, session.account_id).await?;
     links::end_all(&mut *tx, session.account_id).await?;
+    current.passed(&state, &mut tx).await?;
     tx.commit().await?;
-    current.passed(&state).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -337,7 +343,9 @@ mod tests {
         MAX_OPEN_CHALLENGES_PER_SESSION,
     };
     use crate::keys::{LoginKind, login_hash};
-    use crate::testing::{NewAccount, Server, error_of, key_change, tag, until_held_up};
+    use crate::testing::{
+        NewAccount, Server, allow_deletes, error_of, key_change, refuse_deletes, tag, until_held_up,
+    };
 
     /// What the app sends for a new password made from `seed`.
     fn new_password(seed: &str, sign_out_others: bool) -> (Value, String) {
@@ -818,6 +826,39 @@ mod tests {
         assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
         let fresh = body["recovery_login_key"].as_str().unwrap().to_owned();
         assert_eq!(recover(fresh).await.0, StatusCode::OK);
+    }
+
+    #[sqlx::test]
+    async fn key_change_answers_what_committed(db: PgPool) {
+        let server = Server::new(db.clone());
+        let (anna, desk) = signed_up(&server, "anna").await;
+        let tries = "cloud_sign_in_failures";
+
+        // The count of tries fails to go, as when the database restarts.
+        refuse_deletes(&db, tries).await;
+        let (body, next) = new_password("anna again", false);
+        let body = anna.proven(body, &anna.login_key());
+        let (status, _) = server
+            .change(&anna, &desk, Method::POST, "/v2/account/password", &body)
+            .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        allow_deletes(&db, tries).await;
+        let (status, _) = server.log_in("anna", &next).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "the password stayed");
+
+        refuse_deletes(&db, tries).await;
+        let body = anna.proven(new_recovery_key("anna's new key"), &anna.login_key());
+        let (status, _) = server
+            .change(&anna, &desk, Method::POST, "/v2/account/recovery", &body)
+            .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        allow_deletes(&db, tries).await;
+        let recover =
+            json!({ "username": "anna", "recovery_login_key": anna.recovery_login_key() });
+        let (status, _) = server
+            .send(Method::POST, "/v2/auth/recover", None, Some(recover))
+            .await;
+        assert_eq!(status, StatusCode::OK, "the recovery key stayed");
     }
 
     #[sqlx::test]
