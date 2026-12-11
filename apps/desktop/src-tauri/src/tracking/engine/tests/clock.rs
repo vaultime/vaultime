@@ -110,7 +110,10 @@ fn sleep_drift_stays_unnoted() {
     assert_eq!(d.session.clock_offset_ms, 0);
     assert!(is_local(&d));
 
-    // A step past what a pause may drift is noted.
+    // A step past what a pause may drift is noted, of one that begins once
+    // time sync had its window after the pause before.
+    let window = crate::constants::PAUSE_SYNC_WINDOW_MS / POLL_INTERVAL.as_millis() as i64;
+    d.awake_ticks(usize::try_from(window).unwrap() + 1);
     let allowed = drift_allowed_ms(5_000 + 3_600_000) as i64;
     let past = chrono::Duration::milliseconds(allowed + 1);
     d.clock_tick(POLL_INTERVAL, slept + POLL_INTERVAL, slept, wall + past)
@@ -152,6 +155,74 @@ fn sync_after_sleep_counts_as_drift() {
         d.awake_ticks(late);
         d.set_clock(chrono::Duration::milliseconds(-step)).unwrap();
         assert_eq!(noted(&d), [(-step, -step)], "{late} ticks later");
+    }
+}
+
+#[test]
+fn sync_undoing_drift_notes_nothing() {
+    // Eight hours asleep, which the wall clock shows ten seconds longer,
+    // within what the night may drift, and time sync sets it back as much
+    // soon after, each night, more nights than add up past the limit.
+    let night = Duration::from_hours(8);
+    let drift = seconds(10);
+    assert!(drift.num_milliseconds() < drift_allowed_ms(night.as_millis() as i64) as i64);
+    let nights = CLOCK_OFFSET_MAX_MS / drift.num_milliseconds() + 1;
+    let mut d = driven().with_boot_clock();
+    for _ in 0..nights {
+        d.awake_ticks(2);
+        let wall = chrono::Duration::from_std(night + POLL_INTERVAL).unwrap() + drift;
+        d.clock_tick(POLL_INTERVAL, night + POLL_INTERVAL, night, wall)
+            .unwrap();
+        d.awake_ticks(12);
+        d.set_clock(-drift).unwrap();
+    }
+    assert!(d.events("clock_step").is_empty());
+    assert_eq!(d.session.clock_offset_ms, 0);
+    assert!(is_local(&d));
+}
+
+#[test]
+fn nap_in_window_keeps_drift() {
+    // Eight hours asleep, which the wall clock shows ten seconds longer,
+    // awake from 07:00 to 07:05, asleep again up to 07:20, and time sync
+    // sets the clock back as much at 07:22, or as the PC wakes at 07:20,
+    // each morning, more mornings than add up past the limit.
+    let (night, nap) = (Duration::from_hours(8), Duration::from_mins(15));
+    let drift = seconds(10);
+    let mornings = CLOCK_OFFSET_MAX_MS / drift.num_milliseconds() + 1;
+    let ticks_in = |minutes: u64| {
+        usize::try_from(Duration::from_mins(minutes).as_millis() / POLL_INTERVAL.as_millis())
+            .unwrap()
+    };
+    let asleep = |span: Duration| chrono::Duration::from_std(span + POLL_INTERVAL).unwrap();
+    for sync_on_waking in [false, true] {
+        let mut d = driven().with_boot_clock();
+        for _ in 0..mornings {
+            d.awake_ticks(2);
+            d.clock_tick(
+                POLL_INTERVAL,
+                night + POLL_INTERVAL,
+                night,
+                asleep(night) + drift,
+            )
+            .unwrap();
+            d.awake_ticks(ticks_in(5));
+            let synced = if sync_on_waking { drift } else { seconds(0) };
+            d.clock_tick(
+                POLL_INTERVAL,
+                nap + POLL_INTERVAL,
+                nap,
+                asleep(nap) - synced,
+            )
+            .unwrap();
+            if !sync_on_waking {
+                d.awake_ticks(ticks_in(2));
+                d.set_clock(-drift).unwrap();
+            }
+        }
+        assert!(noted(&d).is_empty(), "synced on waking: {sync_on_waking}");
+        assert_eq!(d.session.clock_offset_ms, 0);
+        assert!(is_local(&d));
     }
 }
 

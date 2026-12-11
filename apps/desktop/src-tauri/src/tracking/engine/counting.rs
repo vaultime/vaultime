@@ -71,6 +71,25 @@ impl Clocks {
     }
 }
 
+/// What the wall clock drifted in a pause left out, as time sync may set it
+/// right soon after, see `PAUSE_SYNC_WINDOW_MS`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::struct_field_names, reason = "each field names its unit")]
+pub(super) struct PauseDrift {
+    /// The steps of the wall clock no event noted since the pause began, the
+    /// pause's own first, with their signs, so a sync that undoes them adds
+    /// up to nothing. Those of the pause before go on in it where it began
+    /// while time sync might still set the clock right for that one.
+    pub(super) unnoted_ms: i64,
+    /// How long the pause lasted by the clock that counts through sleep,
+    /// with the pause before where it goes on with that one's steps, as
+    /// what it may drift grows with it, see `drift_allowed_ms`.
+    pub(super) span_ms: i64,
+    /// Until when time sync may set it right, by the clock that counts
+    /// through sleep.
+    pub(super) until_ms: i64,
+}
+
 /// The steps of the wall clock a session noted moved its clock back or
 /// ahead past `CLOCK_OFFSET_MAX_MS` in all.
 pub(super) const REASON_CLOCK_SET_BACK: &str = "clock_set_back";
@@ -199,12 +218,9 @@ pub(super) fn apply_observation(
             last.then_some(unnoted_ms),
         )?;
     }
-    // A step left as drift uses up what the pause before may drift.
-    if let Some((left, _)) = session.pause_drift.as_mut() {
-        let past_tick = unnoted_ms
-            .unsigned_abs()
-            .saturating_sub(drift_allowed_ms(elapsed.reference()));
-        *left = left.saturating_sub(past_tick);
+    // A step left as drift adds to what the pause before drifted.
+    if let Some(pause) = session.pause_drift.as_mut() {
+        pause.unnoted_ms = pause.unnoted_ms.saturating_add(unnoted_ms);
     }
     if let Some(last_input) = activity_snapshot.idle.last_input() {
         session.last_input_at = Some(last_input);
@@ -216,9 +232,12 @@ pub(super) fn apply_observation(
 /// clock inside it where the clock that counts through sleep measured the
 /// pause and the step passes what the pause may drift, see
 /// `drift_allowed_ms`, and the flag when that step moves the session's
-/// clock past `CLOCK_OFFSET_MAX_MS`. A smaller step adds up with the others
-/// no event noted. The checkpoint before it goes first, on the clock before
-/// it, and the time after it counts from the tick of `clocks`.
+/// clock past `CLOCK_OFFSET_MAX_MS`. A pause that begins while time sync
+/// might still set the clock right for the pause before goes on with what
+/// that one drifted unnoted and how long it lasted, as one sync sets the
+/// clock right for both. A smaller step adds up with the others no event noted. The
+/// checkpoint before it goes first, on the clock before it, and the time
+/// after it counts from the tick of `clocks`.
 fn leave_out_pause(
     db: &Database,
     session: &mut ActiveSession,
@@ -227,11 +246,16 @@ fn leave_out_pause(
 ) -> crate::error::Result<()> {
     let previous_wall = session.last_wall_at;
     save_checkpoint(db, session, previous_wall, clocks.now, clocks)?;
+    let before = session.pause_drift.filter(|pause| {
+        session
+            .last_since_boot_ms
+            .is_some_and(|began| began <= pause.until_ms)
+    });
     let measured = elapsed
         .since_boot
         .map(|since_boot| (elapsed.wall - since_boot, since_boot));
     let step_ms = measured
-        .filter(|(step_ms, since_boot)| step_ms.unsigned_abs() > drift_allowed_ms(*since_boot))
+        .filter(|&(step_ms, since_boot)| drifts_past(step_ms, since_boot, before))
         .map(|(step_ms, _)| step_ms);
     let unnoted_ms = measured.map_or(0, |(step_ms, _)| step_ms) - step_ms.unwrap_or(0);
     let offset_ms = session.clock_offset_ms + step_ms.unwrap_or(0);
@@ -266,8 +290,13 @@ fn leave_out_pause(
     session.pause_drift = measured
         .zip(clocks.since_boot_ms)
         .map(|((_, since_boot), now)| {
-            let left = drift_allowed_ms(since_boot).saturating_sub(unnoted_ms.unsigned_abs());
-            (left, now.saturating_add(PAUSE_SYNC_WINDOW_MS))
+            let (drifted_ms, span_ms) =
+                before.map_or((0, 0), |pause| (pause.unnoted_ms, pause.span_ms));
+            PauseDrift {
+                unnoted_ms: drifted_ms.saturating_add(unnoted_ms),
+                span_ms: span_ms.saturating_add(since_boot),
+                until_ms: now.saturating_add(PAUSE_SYNC_WINDOW_MS),
+            }
         });
     if flag.is_some() {
         mark_flagged(db, session);
@@ -293,14 +322,15 @@ fn note_clock_step(
     let span_ms = elapsed.reference();
     let step_ms = elapsed.wall - span_ms;
     let since_start_ms = session.runtime_ms + session.paused_ms + span_ms;
-    let credit_ms = session
-        .pause_drift
-        .filter(|(_, until)| clocks.since_boot_ms.is_some_and(|now| now <= *until))
-        .map_or(0, |(left, _)| left);
+    let pause = session.pause_drift.filter(|pause| {
+        clocks
+            .since_boot_ms
+            .is_some_and(|now| now <= pause.until_ms)
+    });
     let Some(noted_ms) = step_to_note(
         step_ms,
         span_ms,
-        credit_ms,
+        pause,
         session.unnoted_step_ms,
         since_start_ms,
     ) else {
@@ -345,6 +375,12 @@ fn note_clock_step(
     session.last_wall_at = wall_after;
     session.clock_offset_ms = offset_ms;
     session.unnoted_step_ms += step_ms - noted_ms;
+    // Steps that added up went in with it, what the pause drifted too.
+    if noted_ms != step_ms
+        && let Some(pause) = session.pause_drift.as_mut()
+    {
+        pause.unnoted_ms = 0;
+    }
     if flag.is_some() {
         mark_flagged(db, session);
     }
@@ -352,24 +388,38 @@ fn note_clock_step(
 }
 
 /// How much of a tick's step of the wall clock a session notes: `step_ms`
-/// alone once it passes what the tick, `span_ms` long, may drift with
-/// `credit_ms`, what a pause just before may still drift, else with
-/// `unnoted_ms`, the smaller steps since its start that no event noted, once
-/// they add up past what its time so far, `since_start_ms`, may drift, as
-/// many small steps move its clock as far as one large one. None leaves the
-/// step to add up.
+/// alone once it passes what the tick, `span_ms` long, may drift, and soon
+/// after a pause, `pause`, once it and what that pause drifted unnoted pass
+/// what the pause and the tick may drift, so a sync that sets the clock
+/// right for the pause moves nothing, else with `unnoted_ms`, the smaller
+/// steps since its start that no event noted, once they add up past what
+/// its time so far, `since_start_ms`, may drift, as many small steps move
+/// its clock as far as one large one. None leaves the step to add up.
 pub(super) fn step_to_note(
     step_ms: i64,
     span_ms: i64,
-    credit_ms: u64,
+    pause: Option<PauseDrift>,
     unnoted_ms: i64,
     since_start_ms: i64,
 ) -> Option<i64> {
-    if step_ms.unsigned_abs() > drift_allowed_ms(span_ms).saturating_add(credit_ms) {
+    if drifts_past(step_ms, span_ms, pause) {
         return Some(step_ms);
     }
     let added_up = unnoted_ms + step_ms;
     (added_up.unsigned_abs() > drift_allowed_ms(since_start_ms)).then_some(added_up)
+}
+
+/// Whether `step_ms` in a tick or a pause `span_ms` long passes what that
+/// may drift, and soon after a pause, `pause`, whether it and what that
+/// pause drifted unnoted pass what the pause and the span may drift.
+fn drifts_past(step_ms: i64, span_ms: i64, pause: Option<PauseDrift>) -> bool {
+    match pause {
+        Some(pause) => {
+            pause.unnoted_ms.saturating_add(step_ms).unsigned_abs()
+                > drift_allowed_ms(pause.span_ms).saturating_add(drift_allowed_ms(span_ms))
+        }
+        None => step_ms.unsigned_abs() > drift_allowed_ms(span_ms),
+    }
 }
 
 /// How far the wall clock may move apart from the clock that counts through

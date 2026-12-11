@@ -49,6 +49,7 @@ mod tick;
 
 use counting::Clocks;
 use counting::ElapsedMs;
+use counting::PauseDrift;
 #[cfg(test)]
 use counting::apply_observation;
 use counting::close_orphaned_sessions;
@@ -105,9 +106,9 @@ struct ActiveSession {
     /// The steps of the wall clock since the start too small to note alone
     /// that no event noted yet, which add up, see `step_to_note`.
     unnoted_step_ms: i64,
-    /// What the last pause may still drift, and until when by the clock that
-    /// counts through sleep, see `PAUSE_SYNC_WINDOW_MS`.
-    pause_drift: Option<(u64, i64)>,
+    /// What the last pause drifted, while time sync may still set it right,
+    /// see `PauseDrift`.
+    pause_drift: Option<PauseDrift>,
     /// How long the PC had slept since boot, at the last tick.
     last_asleep_ms: Option<i64>,
     /// How long the tracker had waited for the database in all, at the
