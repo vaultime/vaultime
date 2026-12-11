@@ -187,7 +187,7 @@ pub fn draw_menu_bar_icon() -> Option<Image<'static>> {
 
 /// A square SVG as RGBA, `size` pixels square.
 fn draw_svg(svg: &str, size: u32) -> Option<Vec<u8>> {
-    let tree = usvg::Tree::from_str(svg, &usvg::Options::default())
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default(), &usvg::Resolvers::default())
         .inspect_err(|error| warn!("failed to read the logo: {error}"))
         .ok()?;
     let mut pixmap = tiny_skia::Pixmap::new(size, size)?;

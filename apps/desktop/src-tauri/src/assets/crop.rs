@@ -105,20 +105,20 @@ fn draw_svg(bytes: &[u8], path: &Path) -> Result<DynamicImage> {
     // Other files the drawing names are never read. resvg is built without
     // raster images and text, so pictures inside the file and text that was
     // not turned into paths are left out.
-    let options = usvg::Options {
-        image_href_resolver: usvg::ImageHrefResolver {
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
             resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
-            resolve_string: Box::new(|_, _| None),
+            resolve_string: Box::new(|_, _, _| None),
         },
-        ..usvg::Options::default()
     };
-    draw_svg_with(bytes, path, &options)
+    draw_svg_with(bytes, path, &resolvers)
 }
 
-fn draw_svg_with(bytes: &[u8], path: &Path, options: &usvg::Options) -> Result<DynamicImage> {
+fn draw_svg_with(bytes: &[u8], path: &Path, resolvers: &usvg::Resolvers) -> Result<DynamicImage> {
     let failed =
         |error: String| VaultimeError::Asset(format!("failed to draw {}: {error}", path.display()));
-    let tree = usvg::Tree::from_data(bytes, options).map_err(|error| failed(error.to_string()))?;
+    let tree = usvg::Tree::from_data(bytes, &usvg::Options::default(), resolvers)
+        .map_err(|error| failed(error.to_string()))?;
     let size = tree.size();
     let longest = f64::from(size.width().max(size.height()));
     let scale = svg_scale(&tree, f64::from(SVG_RENDER_MAX_PX) / longest).map_err(failed)?;
@@ -676,7 +676,7 @@ mod tests {
         let path = Path::new("logo.svg");
         let opaque = |image: DynamicImage| image.to_rgba8().pixels().any(|pixel| pixel[3] > 0);
         // The test means something only when a plain parser would load the file.
-        let loose = draw_svg_with(svg.as_bytes(), path, &usvg::Options::default()).unwrap();
+        let loose = draw_svg_with(svg.as_bytes(), path, &usvg::Resolvers::default()).unwrap();
         assert!(opaque(loose));
         assert!(!opaque(decode_artwork(svg.as_bytes(), path).unwrap()));
         let _ = std::fs::remove_dir_all(dir);

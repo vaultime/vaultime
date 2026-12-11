@@ -49,7 +49,7 @@ mio = { version = "1", default-features = false, features = ["net", "os-poll"] }
 # A lock that can wait for a while only, as a pairing waits for the ledger.
 parking_lot = "0.13"
 qrcode = { version = "0.15", default-features = false }
-resvg = { version = "0.50", default-features = false }
+resvg = { version = "0.51", default-features = false }
 reqwest = { version = "0.13", features = ["blocking", "json"] }
 # The same as reqwest uses, for the checks of a server's own certificate.
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
