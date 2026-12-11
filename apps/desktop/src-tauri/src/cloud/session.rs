@@ -18,7 +18,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use zeroize::Zeroizing;
 
-use super::client::{Answer, Once, Refusal, Server, json_body, read_answer};
+use super::client::{
+    Answer, Once, Refusal, Server, answer_wait, json_body, read_answer, read_answer_within,
+};
 use super::keys::AccountKey;
 use crate::backup::remote::checked_base_url;
 use crate::constants::{SIGN_OUT_RETRY_DAYS, TOKEN_RENEWAL_MARGIN_SECS};
@@ -369,6 +371,17 @@ impl Online {
             }
         })?
         .map_err(Refusal::into_error)
+    }
+
+    /// The list at `path`, whose answer holds at most `largest` bytes,
+    /// waited for as long as that takes, failing on a refusal.
+    pub fn list<T: DeserializeOwned>(&self, path: &str, largest: usize) -> Result<T> {
+        let answer = self.exchange(|server, token| {
+            Ok(server
+                .request(Method::GET, path, Some(token))
+                .timeout(answer_wait(0, largest)))
+        })?;
+        read_answer_within(answer, largest)?.map_err(Refusal::into_error)
     }
 
     /// A change to the account, signed by the account key over a challenge
@@ -961,6 +974,23 @@ mod tests {
         // it meanwhile.
         keep(&stored, &AccountKey::new().unwrap()).unwrap_err();
         assert_eq!(kept().unwrap(), Some(other));
+    }
+
+    #[test]
+    fn list_read_within_largest() {
+        let (address, served) = serve(vec![
+            ("200 OK", "[1,2]".into()),
+            ("200 OK", "[1,2,3]".into()),
+        ]);
+        signed_in(&address, TimeDelta::minutes(15));
+        let online = Online::open().unwrap();
+        let fits: Vec<u8> = online.list("/v2/devices", "[1,2]".len()).unwrap();
+        assert_eq!(fits, [1, 2]);
+        let error = online
+            .list::<Vec<u8>>("/v2/devices", "[1,2]".len())
+            .unwrap_err();
+        assert!(error.to_string().contains("more than such an answer holds"));
+        served.join().unwrap();
     }
 
     #[test]

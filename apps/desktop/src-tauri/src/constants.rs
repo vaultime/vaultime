@@ -1040,6 +1040,22 @@ pub const CLOUD_IMAGE_ID_HEX_CHARS: usize = 64;
 /// `MAX_BACKUP_RECORD_BYTES` in the API's `constants.rs`, worked out there
 /// from the caps of its fields.
 pub const CLOUD_BACKUP_RECORD_MAX_BYTES: usize = 11_247;
+/// Largest list of an account's backups the cloud server answers, in bytes.
+/// Same as `MAX_BACKUP_LIST_BYTES` in the API's `constants.rs`, worked out
+/// there from the caps of what it holds.
+pub const CLOUD_BACKUP_LIST_MAX_BYTES: usize = 1_687_201;
+/// Largest list of an account's devices the cloud server answers, in bytes.
+/// Same as `MAX_DEVICE_LIST_BYTES` in the API's `constants.rs`, worked out
+/// there from the caps of what it holds.
+pub const CLOUD_DEVICE_LIST_MAX_BYTES: usize = 271_501;
+/// Largest list of the writers of an account's PCs the cloud server
+/// answers, in bytes. Same as `MAX_WRITER_LIST_BYTES` in the API's
+/// `constants.rs`, worked out there from the caps of what it holds.
+pub const CLOUD_WRITER_LIST_MAX_BYTES: usize = 164_501;
+/// Largest list of the ledger keys of an account's PCs the cloud server
+/// answers, in bytes. Same as `MAX_LEDGER_KEY_LIST_BYTES` in the API's
+/// `constants.rs`, worked out there from the caps of what it holds.
+pub const CLOUD_LEDGER_KEY_LIST_MAX_BYTES: usize = 2_764_001;
 /// Random bytes of a recovery key.
 pub const RECOVERY_KEY_BYTES: usize = 16;
 /// Characters of a recovery key between two dashes, as it is shown.

@@ -259,6 +259,17 @@ impl Server {
         read_answer(self.exchange(request)?)
     }
 
+    /// Sends `request`, which sends no body, for an answer of at most
+    /// `largest` bytes, as a list, waiting as long as that takes.
+    pub fn send_within<T: DeserializeOwned>(
+        &self,
+        request: RequestBuilder,
+        largest: usize,
+    ) -> Result<Answer<T>> {
+        let request = request.timeout(answer_wait(0, largest));
+        read_answer_within(self.exchange(request)?, largest)
+    }
+
     /// Sends a change the server makes once, telling apart an answer that
     /// got lost, after which the change may have gone through.
     pub fn send_once<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<Once<T>> {

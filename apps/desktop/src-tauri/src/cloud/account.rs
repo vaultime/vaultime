@@ -27,7 +27,8 @@ use crate::backup::crypto::seal_pc_name;
 #[cfg(unix)]
 use crate::constants::PRIVATE_FILE_MODE;
 use crate::constants::{
-    BACKUP_KEY_BYTES, LOST_ANSWER_RESENDS, MIN_PASSWORD_CHARS, MIN_PASSWORD_DISTINCT_CHARS,
+    BACKUP_KEY_BYTES, CLOUD_BACKUP_LIST_MAX_BYTES, LOST_ANSWER_RESENDS, MIN_PASSWORD_CHARS,
+    MIN_PASSWORD_DISTINCT_CHARS,
 };
 use crate::error::{Result, VaultimeError};
 use crate::hex;
@@ -899,7 +900,10 @@ fn old_key_from(
     passphrase: Option<&str>,
 ) -> Result<Option<Zeroizing<[u8; BACKUP_KEY_BYTES]>>> {
     let backups: Vec<OldBackup> = server
-        .send(server.request(Method::GET, "/v1/backups", Some(access_token)))?
+        .send_within(
+            server.request(Method::GET, "/v1/backups", Some(access_token)),
+            CLOUD_BACKUP_LIST_MAX_BYTES,
+        )?
         .map_err(Refusal::into_error)?;
     let complete: Vec<&OldBackup> = backups
         .iter()

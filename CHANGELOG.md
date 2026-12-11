@@ -97,6 +97,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Delete your account from the app.** **Delete account** on the Cloud page deletes the account with its backups on your server, once you enter your password. Every device then signs out, and their libraries and local backups stay.
 - **A lost answer no longer loses a new recovery key.** When the server's answer to a new recovery key got lost, the app said to make another one and never showed the key the server may have taken. Vaultime now asks the server whether the new key works and sends it again if it does not. When the server does not answer, it shows the key and asks to keep it beside the old one.
 - **A backup Vaultime cannot read says so.** A cloud backup whose summary does not open, or whose details the server cleared as longer than it now takes, says "Contents unknown" on the Cloud page and in the restore in place of its games and sessions, and still restores.
+- **Long lists come through a slow line.** Every request to the server gave up after 30 seconds, so a slow line never got a long list of backups, devices or keys, and a server that misbehaved could send more than any list holds. Vaultime now waits for each list as long as its largest takes at the server's least rate and refuses anything longer.
 
 ### Backups
 

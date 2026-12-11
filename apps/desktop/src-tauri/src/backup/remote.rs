@@ -45,17 +45,19 @@ use crate::backup::{
     BackupFileEntry, LocalBackupSummary, cleanup_staging_dir, export_local_backup, hash_file,
 };
 use crate::cloud::client::{
-    Answer, Refusal, TOO_SOON, json_body, json_body_within, read, read_answer, read_answer_within,
+    Answer, Refusal, TOO_SOON, answer_wait, json_body, json_body_within, read, read_answer,
+    read_answer_within,
 };
 use crate::cloud::session::Online;
 use crate::cloud::tags::{self, Known, Tags};
 use crate::constants::{
     ASSET_CACHE_DIR, BACKUP_KEY_BYTES, CLOUD_AFTER_PLAY_INTERVAL_SECS,
-    CLOUD_AUTO_BACKUP_INTERVAL_SECS, CLOUD_AUTO_BACKUP_SETTING, CLOUD_BACKUP_RECORD_MAX_BYTES,
-    CLOUD_IMAGE_ID_HEX_CHARS, CLOUD_LEAST_TRANSFER_BYTES_PER_SEC, CLOUD_MISSED_ARTWORK_SETTING,
-    CLOUD_PACE_MAX_SECS, CLOUD_REQUEST_TIMEOUT, CLOUD_TRANSFER_GRACE, CLOUD_UPLOAD_LOCK_WAIT,
-    CLOUD_UPLOADED_SETTING, DATABASE_FILE, MAX_LEDGER_KEYS_PER_PC,
-    PHONE_CLOUD_BACKUP_INTERVAL_SECS,
+    CLOUD_AUTO_BACKUP_INTERVAL_SECS, CLOUD_AUTO_BACKUP_SETTING, CLOUD_BACKUP_LIST_MAX_BYTES,
+    CLOUD_BACKUP_RECORD_MAX_BYTES, CLOUD_DEVICE_LIST_MAX_BYTES, CLOUD_IMAGE_ID_HEX_CHARS,
+    CLOUD_LEAST_TRANSFER_BYTES_PER_SEC, CLOUD_LEDGER_KEY_LIST_MAX_BYTES,
+    CLOUD_MISSED_ARTWORK_SETTING, CLOUD_PACE_MAX_SECS, CLOUD_REQUEST_TIMEOUT, CLOUD_TRANSFER_GRACE,
+    CLOUD_UPLOAD_LOCK_WAIT, CLOUD_UPLOADED_SETTING, CLOUD_WRITER_LIST_MAX_BYTES, DATABASE_FILE,
+    MAX_LEDGER_KEYS_PER_PC, PHONE_CLOUD_BACKUP_INTERVAL_SECS,
 };
 use crate::db::connection::Database;
 use crate::db::repo::{devices, settings};
@@ -335,6 +337,15 @@ impl<'a> Api<'a> {
     fn get<T: DeserializeOwned>(&self, route: &str) -> Result<T> {
         self.json(Method::GET, route, None::<&()>)?
             .map_err(Refusal::into_error)
+    }
+
+    /// The list at `route`, whose answer holds at most `largest` bytes,
+    /// waited for as long as that takes.
+    fn list<T: DeserializeOwned>(&self, route: &str, largest: usize) -> Result<T> {
+        let answer = self.exchange(&Method::GET, route, |request| {
+            Ok(request.timeout(answer_wait(0, largest)))
+        })?;
+        read_answer_within(answer, largest)?.map_err(Refusal::into_error)
     }
 
     /// Sends `body` to `route` and reads an answer of at most `largest`
@@ -1072,10 +1083,10 @@ fn move_to_tags(
     listed: &[RemoteBackupRecord],
     known: &Known,
 ) -> Result<Vec<Writer>> {
-    let writers: Vec<Writer> = online.call(Method::GET, "/v2/writers", None::<&()>)?;
+    let writers: Vec<Writer> = online.list("/v2/writers", CLOUD_WRITER_LIST_MAX_BYTES)?;
     let registered: Vec<LedgerKeysRecord> =
-        online.call(Method::GET, "/v2/ledger-keys", None::<&()>)?;
-    let devices: Vec<ListedDevice> = online.call(Method::GET, "/v2/devices", None::<&()>)?;
+        online.list("/v2/ledger-keys", CLOUD_LEDGER_KEY_LIST_MAX_BYTES)?;
+    let devices: Vec<ListedDevice> = online.list("/v2/devices", CLOUD_DEVICE_LIST_MAX_BYTES)?;
     let clear: BTreeSet<String> = listed
         .iter()
         .filter_map(source_of)
@@ -1100,7 +1111,7 @@ fn move_to_tags(
     tags::move_listed(online, &ids)?;
     // Where a tag held a writer already, the server kept that one, so its
     // list says which stays.
-    online.call(Method::GET, "/v2/writers", None::<&()>)
+    online.list("/v2/writers", CLOUD_WRITER_LIST_MAX_BYTES)
 }
 
 /// Lets `key` write the ledger of the PC `tag` names from `head` on, signed
@@ -1549,7 +1560,7 @@ fn is_blob_id(id: &str) -> bool {
 
 /// Every backup of the account, the newest upload first.
 pub(crate) fn list_backups(cloud: &Cloud) -> Result<Vec<RemoteBackupRecord>> {
-    Api::new(cloud)?.get("/backups")
+    Api::new(cloud)?.list("/backups", CLOUD_BACKUP_LIST_MAX_BYTES)
 }
 
 /// The account's backups as the page shows them, see `open_record`.
@@ -1680,7 +1691,8 @@ struct LedgerKeysRecord {
 /// The ledger keys each PC of the account registered, by the server's name
 /// of each PC, see `registered_of`.
 pub(crate) fn registered_keys(cloud: &Cloud) -> Result<HashMap<String, HashSet<String>>> {
-    let records: Vec<LedgerKeysRecord> = Api::new(cloud)?.get("/ledger-keys")?;
+    let records: Vec<LedgerKeysRecord> =
+        Api::new(cloud)?.list("/ledger-keys", CLOUD_LEDGER_KEY_LIST_MAX_BYTES)?;
     Ok(records
         .into_iter()
         .map(|record| {

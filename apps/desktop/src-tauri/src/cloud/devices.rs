@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::client::Refusal;
 use super::session::Online;
 use crate::backup::crypto::open_pc_name;
+use crate::constants::CLOUD_DEVICE_LIST_MAX_BYTES;
 use crate::error::{Result, VaultimeError};
 
 /// A device signed in to the account.
@@ -37,7 +38,7 @@ struct Listed {
 
 /// The devices of the account, this one marked.
 pub fn list(online: &Online) -> Result<Vec<CloudDevice>> {
-    let listed: Vec<Listed> = online.call(Method::GET, "/v2/devices", None::<&()>)?;
+    let listed: Vec<Listed> = online.list("/v2/devices", CLOUD_DEVICE_LIST_MAX_BYTES)?;
     let key = online.key.names_key();
     Ok(listed
         .into_iter()
