@@ -45,8 +45,12 @@ function DropdownMenuContent({
   >) {
   return (
     <MenuPrimitive.Portal>
+      {/* Fixed, as a menu left past the window's edge for the frame before
+          it moves, as when a phone turns or its text grows, would make the
+          page wider, and a phone zoomed out to fit it while the menu stayed. */}
       <MenuPrimitive.Positioner
         className="isolate z-50 outline-none"
+        positionMethod="fixed"
         align={align}
         alignOffset={alignOffset}
         side={side}
