@@ -19,7 +19,7 @@ use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::constants::{
     AUTO_BACKUP_DIR, COPIED_BACKUP_PREFIX, DATABASE_FILE, DEVICE_ID_FILE, DEVICE_KEY_FILE,
-    DEVICE_KEY_PREVIOUS_FILE, DEVICE_KEYS_FILE, PAIRING_DIR,
+    DEVICE_KEY_PREVIOUS_FILE, DEVICE_KEYS_FILE, PAIRING_DIR, SYNC_PUBLISHED_FILE,
 };
 use crate::db::connection::Database;
 use crate::error::{Result, VaultimeError};
@@ -27,9 +27,14 @@ use crate::integrity::ledger::{self, CopiedFrom};
 use crate::pairing::pins::PINS_FILE;
 
 /// What a copy keeps of the install it came from beside its name, set aside
-/// with `.copied` added, as pairings and the list of keys belong to that
-/// install.
-const SET_ASIDE: [&str; 3] = [DEVICE_KEYS_FILE, PINS_FILE, PAIRING_DIR];
+/// with `.copied` added, as pairings, the list of keys and the record of the
+/// backups it put into the sync folder belong to that install.
+const SET_ASIDE: [&str; 4] = [
+    DEVICE_KEYS_FILE,
+    PINS_FILE,
+    PAIRING_DIR,
+    SYNC_PUBLISHED_FILE,
+];
 
 /// The key files of an older Vaultime or of a machine without a store,
 /// which hold the old PC's private keys. They go before the binding names

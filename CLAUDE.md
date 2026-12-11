@@ -321,8 +321,8 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   goes on under a new key without a handover.
 - A data folder whose binding marks another machine is a copy
   (`backup/copied.rs`). Before its database opens it saves that database
-  as a `vaultime-copied` backup, sets aside the old install's key list and
-  pairings, removes its key files, takes a new id and key and notes `copied_from` in the binding.
+  as a `vaultime-copied` backup, sets aside the old install's key list,
+  pairings and record of its sync folder copies, removes its key files, takes a new id and key and notes `copied_from` in the binding.
   The start then restores that backup with the takeover off before
   anything records and stops while it fails. The new key's ledger names
   the copy in a `began` entry with reason `copied`. While it holds nothing

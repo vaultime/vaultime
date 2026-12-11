@@ -1156,11 +1156,16 @@ mod tests {
         let old = first.context.device_id.clone();
         let session = played_once(&first.database, &old);
         drop(first);
+        // The old install's record of what it put into the sync folder.
+        let published = dir.join(crate::constants::SYNC_PUBLISHED_FILE);
+        fs::write(&published, format!(r#"{{"device":"{old}","backups":[]}}"#)).unwrap();
         // The folder moves to another machine, with the store along.
         integrity::ledger::act_on_machine(Some("other-machine"));
         let second = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
         let new = second.context.device_id.clone();
         assert_ne!(new, old);
+        // It stays with that install, so Continue as starts a record anew.
+        assert!(!published.exists());
         assert_eq!(integrity::ledger::this_device().unwrap(), new);
         assert_eq!(fs::read_to_string(dir.join(DEVICE_ID_FILE)).unwrap(), new);
         let from = integrity::ledger::copied_from().unwrap();

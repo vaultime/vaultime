@@ -834,7 +834,7 @@ pub fn take_while_waiting(db: &Database, why: &str) -> Result<()> {
     match (there.pop(), record) {
         (Some(newest), Some(record)) => {
             there.push(newest.clone());
-            note_published(&record, there, &newest, true)
+            note_published(&record, &device, there, &newest, true)
         }
         _ => Ok(()),
     }
@@ -1029,7 +1029,13 @@ fn copy_plain(
         .path()
         .map(|path| path.with_file_name(SYNC_PUBLISHED_FILE))
     {
-        note_published(&record, names(&backups_in(&own)), name, take)?;
+        note_published(
+            &record,
+            &manifest.source_device_id,
+            names(&backups_in(&own)),
+            name,
+            take,
+        )?;
     }
 
     let target = own.join(name);
@@ -1193,23 +1199,34 @@ fn holds_own_backup(db: &Database, manifest: &LocalBackupManifest) -> Result<boo
 /// a sync service may bring one back.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Published {
+    /// The PC this copy ran as, whose folder holds them.
+    device: String,
     backups: Vec<String>,
 }
 
 /// Notes in `record` that this copy of Vaultime puts the backup `name` into
-/// its PC's folder in the sync folder, which holds the backups `there`, by
-/// names that sort by the time they end in, see `by_time`. Refuses while
-/// one of those is a backup this copy did not put there, which another copy
-/// that runs as this PC put there, as after its data folder was copied,
-/// unless the player `take`s the folder back. The first time every backup
-/// there counts as this copy's, as earlier versions noted none. The record
-/// keeps the names from the oldest backup there on, so it stays small, and
-/// a backup older than every name it keeps counts as this copy's, as one a
-/// sync service brought back after it was deleted.
-fn note_published(record: &Path, there: Vec<String>, name: &str, take: bool) -> Result<()> {
+/// the folder of its PC, `device`, in the sync folder, which holds the
+/// backups `there`, by names that sort by the time they end in, see
+/// `by_time`. Refuses while one of those is a backup this copy did not put
+/// there, which another copy that runs as this PC put there, as after its
+/// data folder was copied, unless the player `take`s the folder back. The
+/// first time every backup there counts as this copy's, as before this
+/// copy noted any, and so it does after a takeover made this copy another
+/// PC, whose record of the PC before reads as none. The record keeps the
+/// names from the oldest backup there on, so it stays small, and a backup
+/// older than every name it keeps counts as this copy's, as one a sync
+/// service brought back after it was deleted.
+fn note_published(
+    record: &Path,
+    device: &str,
+    there: Vec<String>,
+    name: &str,
+    take: bool,
+) -> Result<()> {
     let noted: Option<HashSet<String>> = fs::read_to_string(record)
         .ok()
         .and_then(|json| serde_json::from_str::<Published>(&json).ok())
+        .filter(|published| published.device == device)
         .map(|published| published.backups.into_iter().collect());
     let oldest_noted = noted
         .as_ref()
@@ -1255,8 +1272,12 @@ fn note_published(record: &Path, there: Vec<String>, name: &str, take: bool) -> 
             "could not note the backup for the sync folder: {error}"
         ))
     };
-    let json = serde_json::to_string_pretty(&Published { backups })
-        .map_err(|error| failed(error.to_string()))?;
+    let published = Published {
+        device: device.to_owned(),
+        backups,
+    };
+    let json =
+        serde_json::to_string_pretty(&published).map_err(|error| failed(error.to_string()))?;
     let mut passing = record.as_os_str().to_owned();
     passing.push(PARTIAL);
     let passing = PathBuf::from(passing);
@@ -2810,6 +2831,35 @@ mod tests {
     }
 
     #[test]
+    fn record_before_takeover_starts_anew() {
+        let (laptop, desktop, root) = two_pcs();
+        // A fresh install that holds a change of the player's own.
+        laptop.act();
+        laptop.db.with_conn(settings::note_player_change).unwrap();
+        publish(&laptop.db, &back_up(&laptop)).unwrap();
+        // The desktop goes on copying after it.
+        let game = played(&desktop);
+        let restore_point = back_up(&desktop);
+        publish(&desktop.db, &restore_point).unwrap();
+        desktop.play(&game, 10);
+        publish(&desktop.db, &back_up(&desktop)).unwrap();
+
+        laptop.act();
+        super::super::import_local_backup(
+            &laptop.db,
+            &laptop.assets,
+            &laptop.context,
+            &restore_point,
+            true,
+        )
+        .unwrap();
+        laptop.act();
+        assert_eq!(ledger::this_device().unwrap(), "desktop");
+        publish(&laptop.db, &back_up(&laptop)).unwrap();
+        assert_eq!(backups_in(&root.join("desktop")).len(), 3);
+    }
+
+    #[test]
     fn a_backup_of_the_pc_this_one_was_before_a_takeover_stays_out() {
         let laptop = Pc::new("laptop");
         let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
@@ -3418,15 +3468,17 @@ mod tests {
         let daily = format!("{AUTO_BACKUP_PREFIX}-20261211T090000000Z");
         let after = format!("{AFTER_PLAY_BACKUP_PREFIX}-20261211T170000000Z");
         let next = format!("{AUTO_BACKUP_PREFIX}-20261212T090000000Z");
-        note_published(&record, Vec::new(), &daily, false).unwrap();
-        note_published(&record, vec![daily.clone()], &after, false).unwrap();
-        note_published(&record, vec![daily.clone(), after.clone()], &next, false).unwrap();
+        let note =
+            |there: Vec<String>, name: &str| note_published(&record, "laptop", there, name, false);
+        note(Vec::new(), &daily).unwrap();
+        note(vec![daily.clone()], &after).unwrap();
+        note(vec![daily.clone(), after.clone()], &next).unwrap();
         let noted: Published = serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
         assert_eq!(noted.backups, [daily.clone(), after.clone(), next.clone()]);
         // One another copy put there, older by its time than one of this
         // copy's, but not older than every name kept, is still foreign.
         let foreign = format!("{AFTER_PLAY_BACKUP_PREFIX}-20261211T120000000Z");
-        assert!(note_published(&record, vec![daily, foreign, after], &next, false).is_err());
+        assert!(note(vec![daily, foreign, after], &next).is_err());
     }
 
     #[test]

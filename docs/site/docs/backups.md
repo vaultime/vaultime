@@ -53,7 +53,7 @@ Below the folder, every PC with a backup there has a row:
 
 A folder that is away, like a drive that is unplugged, or one the system does not let Vaultime open says so in place of the rows. On a Mac, allow Vaultime the folder in System Settings, Privacy & Security, Files and Folders. When the newest backup of this PC did not get into the folder, the section says why until one does.
 
-Only one copy of Vaultime puts the backups of a PC into the folder. When another copy runs as the same PC, as after an earlier Vaultime's data folder was copied to a new PC, the section says so, and choosing the folder again with **Change** on the PC you use makes that copy the one that does.
+Only one copy of Vaultime puts the backups of a PC into the folder. When another copy runs as the same PC, as after an earlier Vaultime's data folder was copied to a new PC, the section says so, and choosing the folder again with **Change** on the PC you use makes that copy the one that does. A PC that continues as another one after a restore, see [Several PCs](several-pcs.md#setting-a-pc-up-again), takes that PC's place there, and so does a copied data folder after **Continue as**, see [The ledger](ledger.md#a-copied-data-folder).
 
 A backup the sync service is still bringing in fails its check and waits for the next look. One whose images are not all there yet waits for them up to an hour before it comes in by itself, then comes in without the missing ones, which come at a later look once they arrived. **Merge** and **Restore** never wait for them.
 

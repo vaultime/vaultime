@@ -371,7 +371,13 @@ pub(super) fn copy(
             .iter()
             .map(|found| noted_as(&found.manifest, &found.file))
             .collect();
-        note_published(record, noted, &noted_as(manifest, &head_name), into.take)?;
+        note_published(
+            record,
+            &manifest.source_device_id,
+            noted,
+            &noted_as(manifest, &head_name),
+            into.take,
+        )?;
     }
     let same = |found: &&Found| found.manifest.backup_id == manifest.backup_id;
     let whole = there.iter().filter(same).find(|found| {
