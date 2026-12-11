@@ -108,6 +108,19 @@ pub fn start_of(boot: i64, device_id: &str) -> i64 {
     i64::from_be_bytes(start)
 }
 
+/// The machine that a stretch of a session of `device_id` ran on, as the
+/// stats keep it, see `start_of`: the key `machine` its place names, as a
+/// number, bound to the session's PC, so two stretches with one machine are
+/// of one PC and one machine, whose starts never ran at once.
+pub fn machine_of(machine: i64, device_id: &str) -> i64 {
+    let mut hasher = Sha256::new();
+    hasher.update(format!("vaultime machine\n{device_id}\n{machine}").as_bytes());
+    let digest = hasher.finalize();
+    let mut bound = [0_u8; size_of::<i64>()];
+    bound.copy_from_slice(&digest[..size_of::<i64>()]);
+    i64::from_be_bytes(bound)
+}
+
 /// The place `since_boot_ms` after the start `keys` names, None where
 /// either does not read.
 pub fn place(keys: Option<Keys>, since_boot_ms: Option<i64>) -> Option<Place> {
@@ -173,6 +186,10 @@ mod tests {
         assert_eq!(start_of(7, "device"), start);
         assert_ne!(start_of(8, "device"), start);
         assert_ne!(start_of(7, "laptop"), start);
+        // A machine binds apart from a start of the same number.
+        let machine = machine_of(7, "device");
+        assert_ne!(machine, start);
+        assert_ne!(machine_of(7, "laptop"), machine);
     }
 
     #[test]

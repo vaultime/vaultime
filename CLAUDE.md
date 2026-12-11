@@ -147,31 +147,33 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   which those that noted a step of the clock are found through the index
   `idx_session_events_strays`, every moment its record names, as for a
   launcher that noted one, whose pass may step aside in full. Placement stays
-  on the clock, and what compares the play of two sessions of one PC and one
-  start goes by real time: each span keeps where it lay on its PC's timeline
-  (`timeline_boot`, `timeline_start`, `timeline_end`), worked out from the
-  places its session's start, checkpoints, pauses and steps name, and
-  between two of them by the clock, which a session notes every step of,
-  the start bound to the session's PC (`timeline::start_of`). Two such spans apart there never ran
-  together, also where the clock showed their time twice, and two that met
-  there compare on the clock, which both read. A launcher steps aside that
-  way (`Aside::for_pair`). For copies counted once and games side by side
-  (`totals::Layered`) the pieces of one start whose lags, clock less
-  timeline, agree make one pass of its clock, and at each moment of the clock
-  the passes of a start that cover it count as that many moments of real
-  time, which the passes of other starts and the pieces without one meet on
-  the clock (`totals::real_once`). A piece whose clock disagrees with one of
-  its start that it met, past `SAME_START_SLACK_MS` and `CLOCK_DRIFT_PPM` of
-  the time since the start, as when Windows' count of starts missed a restart,
-  counts as of another start (`slices::same_start`), a guard that runs on
-  every platform.
-  Other starts, other PCs, time added by hand and sessions without a place,
-  of older versions or where the clock or the id of the machine does not
-  read, compare on the clock. Time a launcher set aside for another game,
-  where that game's spans on the same PC lie, stays in the record but counts
-  nowhere, and launchers are placed after the games beside them, those added
-  by hand included, and built again when those change
-  (`slices::rebuild_around`). Time added by hand is set aside where another
+  on the clock, and what compares the play of two sessions of one PC goes by
+  real time: each span keeps where it lay on its PC's timeline
+  (`timeline_boot`, `timeline_machine`, `timeline_start`, `timeline_end`),
+  worked out from the places its session's start, checkpoints, pauses and
+  steps name, and between two of them by the clock, which a session notes
+  every step of, the start and the machine bound to the session's PC
+  (`timeline::start_of`, `timeline::machine_of`). Two spans of one machine
+  never ran together where they lie in two starts of it, or in one start
+  but apart there, also where the clock showed their time twice, and two
+  that met there compare on the clock, which both read. A launcher steps
+  aside that way (`Aside::for_pair`). For copies counted once and games side
+  by side (`totals::Layered`) the pieces of one start whose lags, clock less
+  timeline, agree make one pass of its clock, and at each moment of the
+  clock the passes of a machine that cover it, of all its starts, count as
+  that many moments of real time, which the passes of other machines and
+  the pieces without a place meet on the clock (`totals::real_once`). A
+  piece whose clock disagrees with one of its start that it met, past
+  `SAME_START_SLACK_MS` and `CLOCK_DRIFT_PPM` of the time since the start,
+  as when Windows' count of starts missed a restart, counts as of another
+  start of its machine (`slices::same_start`), a guard that runs on every
+  platform. Other PCs, the other machine of a PC that took one over, time
+  added by hand and sessions without a place, of older versions or where
+  the clock or the id of the machine does not read, compare on the clock.
+  Time a launcher set aside for another game, where that game's spans on
+  the same PC lie, stays in the record but counts nowhere, and launchers
+  are placed after the games beside them, those added by hand included,
+  and built again when those change (`slices::rebuild_around`). Time added by hand is set aside where another
   device recorded active play of the same shown game, or any device's read of
   a phone's usage history read it, its own included
   (`slices::recorded_elsewhere`), and is placed after the recorded sessions

@@ -436,8 +436,9 @@ fn piece_in(span: &Span, cell: i64) -> Option<Piece> {
 }
 
 /// Where a piece lay on its PC's timeline, see `slices::SpanPlace`: the
-/// start of the PC and its bounds in milliseconds since.
-type OnTimeline = (i64, i64, i64);
+/// start of the PC, the machine it ran on and its bounds in milliseconds
+/// since that start.
+type OnTimeline = (i64, i64, i64, i64);
 
 /// A piece with where it lay on its PC's timeline, see `placed_piece`.
 type PlacedPiece = (Piece, Option<OnTimeline>);
@@ -454,13 +455,13 @@ fn placed_piece(span: &Span, cell: i64) -> Option<PlacedPiece> {
         .map(|place| {
             let timeline_ms = place.to_ms - place.from_ms;
             let at = |ms: i64| place.from_ms + scaled(timeline_ms, ms - span.start_ms, length);
-            (place.start, at(piece.0), at(piece.1))
+            (place.start, place.machine, at(piece.0), at(piece.1))
         });
     Some((piece, place))
 }
 
-/// A pass of the clock of one start of a PC, see `layered`: the start and
-/// its number among the passes there.
+/// A pass of the clock of one machine, see `layered`: the machine and its
+/// number among the passes of all its starts.
 type Pass = (i64, usize);
 
 /// The pieces of one quarter hour, each with its group and the pass of the
@@ -495,7 +496,10 @@ impl Layered {
 }
 
 /// The `groups` of pieces of one quarter hour, each piece with where it lay
-/// on its PC's timeline, with the pass each lies in, see `passes_of`.
+/// on its PC's timeline, with the pass each lies in, see `passes_of`. The
+/// passes of one machine are numbered across its starts, as two starts of
+/// one machine never ran together, also two that one name of a start holds
+/// where it missed a restart, which `passes_of` tells apart.
 fn layered(groups: Vec<Vec<PlacedPiece>>) -> Layered {
     let count = groups.len();
     let pieces: Vec<(usize, Piece, Option<OnTimeline>)> = groups
@@ -507,16 +511,27 @@ fn layered(groups: Vec<Vec<PlacedPiece>>) -> Layered {
                 .map(move |(piece, place)| (group, piece, place))
         })
         .collect();
-    let mut starts: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    let mut machines: BTreeMap<i64, BTreeMap<i64, Vec<usize>>> = BTreeMap::new();
     for (index, (_, _, place)) in pieces.iter().enumerate() {
-        if let Some((start, ..)) = place {
-            starts.entry(*start).or_default().push(index);
+        if let Some((start, machine, ..)) = place {
+            machines
+                .entry(*machine)
+                .or_default()
+                .entry(*start)
+                .or_default()
+                .push(index);
         }
     }
     let mut passes: Vec<Option<Pass>> = vec![None; pieces.len()];
-    for (start, indices) in starts {
-        for (index, number) in passes_of(&pieces, indices) {
-            passes[index] = Some((start, number));
+    for (machine, starts) in machines {
+        let mut numbered = 0;
+        for (_, indices) in starts {
+            let kept = passes_of(&pieces, indices);
+            let count = kept.iter().map(|&(_, pass)| pass + 1).max().unwrap_or(0);
+            for (index, number) in kept {
+                passes[index] = Some((machine, numbered + number));
+            }
+            numbered += count;
         }
     }
     Layered {
@@ -530,22 +545,22 @@ fn layered(groups: Vec<Vec<PlacedPiece>>) -> Layered {
 }
 
 /// The passes of the clock among the pieces at `indices` of `pieces`, all
-/// of one start of a PC, each kept piece with the number of its pass. A
-/// pass is a stretch of the clock between two of its steps: pieces whose
-/// clocks agree, see `slices::same_start`, over the time between them on
-/// the timeline lie in one, and so does a piece and one it met there. A
-/// piece whose clock disagrees with one it met counts as of another start
-/// and is left out, to compare on the clock alone.
+/// of one start of a PC, each piece with the number of its pass. A pass is
+/// a stretch of the clock between two of its steps: pieces whose clocks
+/// agree, see `slices::same_start`, over the time between them on the
+/// timeline lie in one, and so does a piece and one it met there that
+/// agrees. A piece whose clock disagrees with one it met lay in another
+/// start that the name missed, so it never lies in that one's pass.
 fn passes_of(
     pieces: &[(usize, Piece, Option<OnTimeline>)],
     mut indices: Vec<usize>,
 ) -> Vec<(usize, usize)> {
     let bounds = |index: usize| {
         let (_, piece, place) = &pieces[index];
-        let (_, from, to) = place.unwrap_or_default();
+        let (_, _, from, to) = place.unwrap_or_default();
         (piece.0 - from, from, to)
     };
-    // The latest first, so a missed restart leaves out the earlier pieces.
+    // The latest first, in the order a missed restart's later start comes.
     indices.sort_by_key(|&index| {
         let (lag, from, to) = bounds(index);
         (std::cmp::Reverse(to), std::cmp::Reverse(from), lag, index)
@@ -553,23 +568,26 @@ fn passes_of(
     let mut kept: Vec<(usize, usize)> = Vec::with_capacity(indices.len());
     // Each pass by the lag of its first piece and where that piece ended.
     let mut passes: Vec<(i64, i64)> = Vec::new();
-    'pieces: for index in indices {
+    for index in indices {
         let (lag, from, to) = bounds(index);
         let mut met = None;
+        let mut apart = Vec::new();
         for &(other, pass) in &kept {
             let (other_lag, other_from, other_to) = bounds(other);
             let (meets, parts) = (from.max(other_from), to.min(other_to));
             if meets < parts {
-                if !same_start(lag, other_lag, parts) {
-                    continue 'pieces;
+                if same_start(lag, other_lag, parts) {
+                    met.get_or_insert(pass);
+                } else {
+                    apart.push(pass);
                 }
-                met.get_or_insert(pass);
             }
         }
         let pass = met
             .or_else(|| {
-                passes.iter().position(|&(pass_lag, pass_to)| {
-                    same_start(lag, pass_lag, (to - pass_to).abs())
+                (0..passes.len()).find(|pass| {
+                    let (pass_lag, pass_to) = passes[*pass];
+                    !apart.contains(pass) && same_start(lag, pass_lag, (to - pass_to).abs())
                 })
             })
             .unwrap_or_else(|| {
@@ -583,12 +601,13 @@ fn passes_of(
 
 /// What `pieces` hold of `measure` once in real time, or the real time
 /// their timed pieces cover without one. At each moment of the clock, the
-/// passes of one start that cover it ran at as many moments of real time,
-/// each counting its densest piece there, and the passes of other starts
-/// and the pieces on the clock alone, as one more, count as the same
-/// moments, the densest of each first, as the clock cannot tell which pass
-/// another start's play met. Without passes that is the densest piece at
-/// each moment of the clock. A piece without length counts in full.
+/// passes of one machine that cover it, of all its starts, ran at as many
+/// moments of real time, each counting its densest piece there, and the
+/// passes of other machines and the pieces on the clock alone, as one more,
+/// count as the same moments, the densest of each first, as the clock
+/// cannot tell which pass another machine's play met. Without passes that
+/// is the densest piece at each moment of the clock. A piece without length
+/// counts in full.
 #[allow(
     clippy::cast_precision_loss,
     reason = "milliseconds of play fit f64 exactly"
@@ -625,7 +644,7 @@ fn real_once<'a>(
             let densest = layers.entry(of).or_default().entry(number).or_insert(0.0);
             *densest = densest.max(density);
         }
-        // The densest of each start's passes meet first.
+        // The densest of each machine's passes meet first.
         let mut ranks: Vec<f64> = Vec::new();
         for passes in layers.values() {
             let mut densities: Vec<f64> = passes.values().copied().collect();
@@ -2655,16 +2674,19 @@ mod tests {
         // copy from 17:50 to 18:01 on the tenth day meets it there.
         let ten_days = 10 * 24 * 60;
         let ppm = 100;
-        testing::placed_drifting(
+        testing::placed_as(
             &db,
             &steam,
             "device",
-            ("2026-09-22T18:00:00Z", 60 * MINUTE),
+            "2026-09-22T18:00:00Z",
             &[
                 Check(ten_days - 10, ten_days - 10, ten_days - 10),
                 Check(ten_days + 15, ten_days + 15, ten_days + 15),
             ],
-            ppm,
+            testing::Began {
+                ppm,
+                ..testing::Began::at(60 * MINUTE)
+            },
         );
         let ran = (ten_days - 10) * MINUTE;
         let since = 60 * MINUTE + ran - ran * ppm / crate::constants::PER_MILLION;
@@ -2704,7 +2726,83 @@ mod tests {
     }
 
     #[test]
-    fn missed_restart_copies_use_clock() {
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "minutes of play fit f64 exactly"
+    )]
+    fn missed_restart_keeps_own_pass() {
+        // One name of a start holds two starts. A game from 0:04 to 0:08 by
+        // the clock in the later, and two side by side from 0:00 in the
+        // earlier, whose clock lay two minutes apart, one to 0:04 and one to
+        // 0:01, which meet in one pass of their own.
+        let piece = |from: i64, to: i64, timeline_from: i64| -> PlacedPiece {
+            let ms = ((to - from) * MINUTE) as f64;
+            (
+                (from * MINUTE, to * MINUTE, [ms, ms, 0.0]),
+                Some((
+                    7,
+                    1,
+                    timeline_from * MINUTE,
+                    (timeline_from + to - from) * MINUTE,
+                )),
+            )
+        };
+        let layered = layered(vec![
+            vec![piece(4, 8, 10)],
+            vec![piece(0, 4, 8)],
+            vec![piece(0, 1, 8)],
+        ]);
+        assert_eq!(layered.covered_ms(), 8 * MINUTE);
+        assert_eq!(layered.overlap(RUNTIME), MINUTE);
+    }
+
+    #[test]
+    fn restart_behind_counts_both() {
+        use crate::playtime::testing::Mark::Check;
+        use crate::playtime::testing::{Began, MACHINE};
+        // One game from 17:00 to 17:15, then a restart after which the clock
+        // stood an hour behind, as with a hardware clock left in UTC, and
+        // another from 17:00 to 17:15 by that clock. Two starts of one
+        // machine never ran together, so both count, as copies of one game
+        // too. Another machine that took the PC over compares on the clock.
+        for (linked, machine, played) in [
+            (false, MACHINE, 30),
+            (true, MACHINE, 30),
+            (false, "99aabbccddeeff00", 15),
+            (true, "99aabbccddeeff00", 15),
+        ] {
+            let db = testing::database();
+            let (one, other) = (game(&db, "One"), game(&db, "Other"));
+            if linked {
+                games::link_game(&db, &other, Some(&one)).unwrap();
+            }
+            let start = "2026-10-02T17:00:00Z";
+            testing::placed(
+                &db,
+                &one,
+                "device",
+                (start, 60 * MINUTE),
+                &[Check(15, 15, 15)],
+            );
+            let restarted = Began {
+                boot: "1122334455667788",
+                machine,
+                ..Began::at(5 * MINUTE)
+            };
+            testing::placed_as(
+                &db,
+                &other,
+                "device",
+                start,
+                &[Check(15, 15, 15)],
+                restarted,
+            );
+            assert_eq!(played_that_day(&db).0, played, "{linked} {machine}");
+        }
+    }
+
+    #[test]
+    fn missed_restart_copies_count_apart() {
         use crate::playtime::testing::Mark::Check;
         let db = testing::database();
         let (steam, gog) = (game(&db, "Steam copy"), game(&db, "GOG copy"));
@@ -2718,15 +2816,15 @@ mod tests {
             &[Check(20, 20, 20)],
         );
         // Windows' count of starts missed a restart, after which the clock
-        // stood ahead, so the GOG copy from 17:25 names the same start and a
-        // place the Steam copy's last five minutes covered. Their clocks,
-        // ten minutes apart there, tell the two starts apart, which compare
-        // on the clock.
+        // stood behind, so the GOG copy from 17:10 to 17:15 names the same
+        // start and a place the Steam copy's first quarter hour covered.
+        // Their clocks, five minutes apart there, tell the two starts apart,
+        // which never ran together, so both count in full.
         testing::placed(
             &db,
             &gog,
             "device",
-            ("2026-10-02T17:25:00Z", 75 * MINUTE),
+            ("2026-10-02T17:10:00Z", 65 * MINUTE),
             &[Check(5, 5, 5)],
         );
         assert_eq!(played_that_day(&db).0, 25);

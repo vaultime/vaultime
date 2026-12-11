@@ -54,10 +54,9 @@ struct Point {
     counters: [i64; MEASURES],
     /// The clock jumped from the point before to this one, a step of it.
     skipped: bool,
-    /// Where it lies on its PC's timeline, see `place_of`: the key of the
-    /// start of the PC and the milliseconds since. None where the record
-    /// does not tell.
-    place: Option<(i64, i64)>,
+    /// Where it lies on its PC's timeline, see `place_of`. None where the
+    /// record does not tell.
+    place: Option<OnTimeline>,
     /// The steps of the clock the session noted up to here, in all, the
     /// sum `check_clock_steps` checks, which tells apart the times a moment
     /// the clock showed twice, see `cut_index_at`. The stretch from here to
@@ -89,7 +88,7 @@ impl Point {
         before: Option<&Self>,
         wall_ms: i64,
         counters: [i64; MEASURES],
-        place: Option<(i64, i64)>,
+        place: Option<OnTimeline>,
     ) -> Self {
         Self {
             place: place.or_else(|| before.and_then(|before| before.place_at(wall_ms))),
@@ -99,29 +98,49 @@ impl Point {
     }
 
     /// Where the moment `wall_ms` of the clock lies on the timeline from here.
-    fn place_at(&self, wall_ms: i64) -> Option<(i64, i64)> {
+    fn place_at(&self, wall_ms: i64) -> Option<OnTimeline> {
         let grown = wall_ms.saturating_sub(self.wall_ms).max(0);
-        let (boot, ms) = self.place?;
-        Some((
-            boot,
-            ms.checked_add(grown).filter(|ms| *ms <= PLACE_MAX_MS)?,
-        ))
+        let place = self.place?;
+        Some(OnTimeline {
+            ms: place
+                .ms
+                .checked_add(grown)
+                .filter(|ms| *ms <= PLACE_MAX_MS)?,
+            ..place
+        })
     }
 }
 
-/// Where the event with `payload` lies on its PC's timeline, see
-/// `timeline::Place`: the key of the start as a number and the milliseconds
-/// since. None without a place that reads, as one past `PLACE_MAX_MS`.
-fn place_of(payload: &str) -> Option<(i64, i64)> {
+/// Where a moment lies on its PC's timeline, see `timeline::Place`: the
+/// keys of the start of the PC and of the machine it ran on, as numbers,
+/// and the milliseconds since that start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OnTimeline {
+    boot: i64,
+    machine: i64,
+    ms: i64,
+}
+
+/// Where the event with `payload` lies on its PC's timeline. None without
+/// a place that reads, as one past `PLACE_MAX_MS` or without its machine.
+fn place_of(payload: &str) -> Option<OnTimeline> {
     #[derive(serde::Deserialize)]
     struct Placed {
         place: Option<Place>,
     }
     let place = serde_json::from_str::<Placed>(payload).ok()?.place?;
-    let key: [u8; BOOT_KEY_BYTES] = crate::hex::decode(&place.boot)?.try_into().ok()?;
+    let key = |hex: &str| -> Option<i64> {
+        let bytes: [u8; BOOT_KEY_BYTES] = crate::hex::decode(hex)?.try_into().ok()?;
+        Some(i64::from_be_bytes(bytes))
+    };
+    let (boot, machine) = (key(&place.boot)?, key(&place.machine)?);
     (0..=PLACE_MAX_MS)
         .contains(&place.ms)
-        .then(|| (i64::from_be_bytes(key), place.ms))
+        .then_some(OnTimeline {
+            boot,
+            machine,
+            ms: place.ms,
+        })
 }
 
 /// Runtime, active and idle time, in that order.
@@ -649,13 +668,16 @@ pub struct Span {
 }
 
 /// Where a stretch lay on its PC's own timeline, see `tracking::timeline`:
-/// the start of the PC it lay in and its bounds in milliseconds since that
-/// start. The start is the key its session's place names bound to the
-/// session's PC, see `timeline::start_of`, so two stretches with one start
-/// are of one PC and one start of it.
+/// the start of the PC it lay in, the machine that start ran on and its
+/// bounds in milliseconds since that start. The start and the machine are
+/// the keys its session's place names bound to the session's PC, see
+/// `timeline::start_of` and `timeline::machine_of`, so two stretches with
+/// one start are of one PC and one start of it, and two with one machine
+/// but two starts never ran at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpanPlace {
     pub start: i64,
+    pub machine: i64,
     pub from_ms: i64,
     pub to_ms: i64,
 }
@@ -677,9 +699,9 @@ impl SpanPlace {
         let timeline_ms = self.to_ms - self.from_ms;
         let at = |ms: i64| self.from_ms + scaled(timeline_ms, ms - from.wall_ms, clock_ms);
         Some(Self {
-            start: self.start,
             from_ms: at(piece_start),
             to_ms: at(piece_end),
+            ..self
         })
     }
 }
@@ -716,6 +738,7 @@ pub(crate) fn span_columns(table: &str) -> String {
         "active_ms",
         "idle_ms",
         "timeline_boot",
+        "timeline_machine",
         "timeline_start",
         "timeline_end",
     ]
@@ -729,13 +752,15 @@ pub(crate) fn span_from(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Resu
         row.get::<_, Option<i64>>(first + 5)?,
         row.get::<_, Option<i64>>(first + 6)?,
         row.get::<_, Option<i64>>(first + 7)?,
+        row.get::<_, Option<i64>>(first + 8)?,
     ) {
         // Only a place the stats wrote, which a damaged file may not hold.
-        (Some(start), Some(from_ms), Some(to_ms))
+        (Some(start), Some(machine), Some(from_ms), Some(to_ms))
             if 0 <= from_ms && from_ms <= to_ms && to_ms <= PLACE_MAX_MS =>
         {
             Some(SpanPlace {
                 start,
+                machine,
                 from_ms,
                 to_ms,
             })
@@ -783,7 +808,10 @@ impl Span {
     fn joins(&self, next: &Self) -> bool {
         let goes_on = match (self.place, next.place) {
             (None, None) => true,
-            (Some(own), Some(other)) => own.start == other.start && own.to_ms == other.from_ms,
+            (Some(own), Some(other)) => {
+                (own.start, own.machine) == (other.start, other.machine)
+                    && own.to_ms == other.from_ms
+            }
             _ => false,
         };
         if self.end_ms != next.start_ms || !goes_on {
@@ -844,11 +872,12 @@ impl Aside {
     /// The stretches of the clock a session leaves out between the points
     /// `from` and `to` of its record, at `place` on its PC's timeline, sorted
     /// and apart: those of `clock`, and each stretch `beside` it that ran at
-    /// the same time, compared on the clock. Two stretches of one start that
-    /// never met on its timeline never ran together, also where the clock
-    /// showed their time twice. Two that met read one clock, and where their
-    /// clocks disagree, as where the name of a start missed a restart, the
-    /// clock is all that tells.
+    /// the same time, compared on the clock. Two stretches of one machine
+    /// never ran together where they lie in two starts of it, or in one
+    /// start but never met on its timeline, also where the clock showed
+    /// their time twice, or met but read clocks that disagree, as where the
+    /// name of a start missed a restart, see `same_start`. Two that met and
+    /// agree read one clock, which tells where they ran together.
     fn for_pair(
         &self,
         from: &Point,
@@ -862,9 +891,17 @@ impl Aside {
         let mut stretches = self.clock.clone();
         for beside in &self.beside {
             let apart = place.is_some_and(|own| {
+                let other = beside.place;
+                let (meets, parts) = (own.from_ms.max(other.from_ms), own.to_ms.min(other.to_ms));
                 on_clock
-                    && own.start == beside.place.start
-                    && own.from_ms.max(beside.place.from_ms) >= own.to_ms.min(beside.place.to_ms)
+                    && own.machine == other.machine
+                    && (own.start != other.start
+                        || meets >= parts
+                        || !same_start(
+                            from.wall_ms - own.from_ms,
+                            beside.start_ms - other.from_ms,
+                            parts,
+                        ))
             });
             if !apart {
                 stretches.push((beside.start_ms, beside.end_ms));
@@ -969,11 +1006,11 @@ fn record_until(
     Some((points, (start, end), totals))
 }
 
-/// The keys of the starts of a PC that the points of a session name, each
-/// bound to its PC once, see `timeline::start_of`.
+/// The keys of the starts of a PC and of their machines that the points of
+/// a session name, each pair bound to its PC once, see `bind`.
 struct Starts<'a> {
     device_id: &'a str,
-    bound: Vec<(i64, i64)>,
+    bound: Vec<((i64, i64), (i64, i64))>,
 }
 
 impl Starts<'_> {
@@ -981,23 +1018,35 @@ impl Starts<'_> {
     /// timeline, where both name a place in one start and the second lies
     /// on from the first.
     fn between(&mut self, from: &Point, to: &Point) -> Option<SpanPlace> {
-        let ((boot, from_ms), (to_boot, to_ms)) = (from.place?, to.place?);
-        if boot != to_boot || to_ms < from_ms {
+        let (from, to) = (from.place?, to.place?);
+        if (from.boot, from.machine) != (to.boot, to.machine) || to.ms < from.ms {
             return None;
         }
-        let start = if let Some(&(_, start)) = self.bound.iter().find(|(key, _)| *key == boot) {
-            start
+        let keys = (from.boot, from.machine);
+        let known = self.bound.iter().find(|(known, _)| *known == keys);
+        let (start, machine) = if let Some(&(_, bound)) = known {
+            bound
         } else {
-            let start = timeline::start_of(boot, self.device_id);
-            self.bound.push((boot, start));
-            start
+            let bound = bind(keys, self.device_id);
+            self.bound.push((keys, bound));
+            bound
         };
         Some(SpanPlace {
             start,
-            from_ms,
-            to_ms,
+            machine,
+            from_ms: from.ms,
+            to_ms: to.ms,
         })
     }
+}
+
+/// The keys of a start and of its machine, `boot` and `machine`, bound to
+/// the PC `device_id`, see `timeline::start_of` and `timeline::machine_of`.
+fn bind((boot, machine): (i64, i64), device_id: &str) -> (i64, i64) {
+    (
+        timeline::start_of(boot, device_id),
+        timeline::machine_of(machine, device_id),
+    )
 }
 
 /// `spans_of` from the `points` of the record, each stretch at its place on
@@ -1356,10 +1405,14 @@ fn running_stretches(
         let place = record_points(&events)
             .last()
             .and_then(|point| point.place_at(at))
-            .map(|(boot, ms)| SpanPlace {
-                start: timeline::start_of(boot, &running.device_id),
-                from_ms: ms,
-                to_ms: ms.saturating_add(until_ms.saturating_sub(at).max(0)),
+            .map(|place| {
+                let (start, machine) = bind((place.boot, place.machine), &running.device_id);
+                SpanPlace {
+                    start,
+                    machine,
+                    from_ms: place.ms,
+                    to_ms: place.ms.saturating_add(until_ms.saturating_sub(at).max(0)),
+                }
             });
         stretches.push((at, until_ms, place));
     }
@@ -2028,8 +2081,8 @@ fn place_session(
     })?;
     let mut insert_span = conn.prepare_cached(
         "INSERT INTO play_spans (session_id, span_start, span_end, runtime_ms, active_ms, idle_ms,
-                 timeline_boot, timeline_start, timeline_end)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 timeline_boot, timeline_machine, timeline_start, timeline_end)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )?;
     for span in &spans {
         insert_span.execute(params![
@@ -2040,6 +2093,7 @@ fn place_session(
             span.active_ms,
             span.idle_ms,
             span.place.map(|place| place.start),
+            span.place.map(|place| place.machine),
             span.place.map(|place| place.from_ms),
             span.place.map(|place| place.to_ms)
         ])?;
@@ -3687,19 +3741,63 @@ mod tests {
     }
 
     #[test]
-    fn missed_restart_compares_by_clock() {
+    fn missed_restart_never_steps_aside() {
         use crate::playtime::testing::Mark::Check;
         // The launcher ran from 18:00, an hour after the PC started. Windows'
         // count of starts missed a restart, after which the clock stood
         // behind, so a game from 18:25 by the clock names the same start and
         // a place the launcher's first ten minutes covered. Their clocks, 25
-        // minutes apart there, tell the two starts apart, which compare on
-        // the clock.
+        // minutes apart there, tell the two starts apart, which never ran
+        // together.
         let counts = launcher_counts(
             (Some(60), &[Check(30, 30, 30)]),
             &[("2026-10-02T18:25:00Z", Some(60), &[Check(10, 10, 10)])],
         );
-        assert_eq!(counts, [25; 4]);
+        assert_eq!(counts, [30; 4]);
+    }
+
+    #[test]
+    fn restart_never_steps_aside() {
+        use crate::integrity::ledger;
+        use crate::playtime::testing::Mark::Check;
+        use crate::playtime::testing::{Began, database, game, placed, placed_as};
+
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        // The launcher from 18:00 to 18:30, then a restart after which the
+        // clock stood an hour behind, as with a hardware clock left in UTC,
+        // and a game from 18:00 to 18:20 by that clock, `began` there.
+        let launcher_counts = |began: Began| {
+            let db = database();
+            let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
+            crate::db::repo::games::set_steps_aside(&db, &client, true).unwrap();
+            let start = ("2026-10-02T18:00:00Z", 60 * MINUTE);
+            let id = placed(&db, &client, "device", start, &[Check(30, 30, 30)]);
+            placed_as(
+                &db,
+                &match_game,
+                "device",
+                start.0,
+                &[Check(20, 20, 20)],
+                began,
+            );
+            let first = counted(&db, &id) / MINUTE;
+            rebuild_all(&db).unwrap();
+            assert_eq!(counted(&db, &id) / MINUTE, first);
+            first
+        };
+        // Two starts of one machine never ran together.
+        let restarted = Began {
+            boot: "1122334455667788",
+            ..Began::at(5 * MINUTE)
+        };
+        assert_eq!(launcher_counts(restarted), 30);
+        // Another machine that took the PC over compares on the clock.
+        let taken = Began {
+            machine: "99aabbccddeeff00",
+            ..restarted
+        };
+        assert_eq!(launcher_counts(taken), 10);
+        ledger::act_as(None);
     }
 
     #[test]
@@ -3744,6 +3842,9 @@ mod tests {
         assert!(read(5).is_some());
         assert_eq!(read(-1), None);
         assert_eq!(read(PLACE_MAX_MS + 1), None);
+        // Nor one without its machine, which compares on the clock.
+        let without = serde_json::json!({ "place": { "boot": "00112233aabbccdd", "ms": 5 } });
+        assert_eq!(place_of(&without.to_string()), None);
     }
 
     #[test]
