@@ -195,6 +195,12 @@ The database file is damaged, or a program keeps Vaultime from reading it. When 
 
 A newer version of Vaultime changed the database, and an older one would not keep what it added. Install the newest version from the [website](https://vaultime.org/#download).
 
+## Updates
+
+### Vaultime 0.7 finds no new version
+
+Vaultime 0.7 and earlier look for updates at the website's old address, which is gone, so they never find 0.8 by themselves. Download 0.8 once from the [website](https://vaultime.org/#download) and install it as you installed Vaultime before. Your library and play stay where they are. On Windows and Linux Vaultime finds the updates after it by itself again.
+
 ## Window
 
 ### The window is too large or too small

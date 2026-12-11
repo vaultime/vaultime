@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+**Coming from Vaultime 0.7?** Vaultime 0.7 and earlier look for updates at the website's old address, which is gone, so they never find this version by themselves. Download it once from [vaultime.org](https://vaultime.org/#download), and on Windows and Linux Vaultime finds its updates by itself again after that.
+
 ### Android
 
 - **Vaultime on your phone.** An app for Android 10 and later counts how long your games were in front from Android's usage history, shows the same library, journal and stats as on a PC, and joins your backups as one more device, through a PC at home or your cloud server. The website's `Vaultime.apk` runs on phones as well as on Chromebooks with an Intel or AMD chip, and each release on GitHub also carries a smaller APK for each of the two, which an app like Obtainium can watch to install each new version.
@@ -246,7 +248,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Website
 
-- **A new address.** The website, its downloads and the update check moved to [vaultime.org](https://vaultime.org). Vaultime 0.7 and earlier look for updates at the old address, which is gone, so install this version once from the website.
+- **A new address.** The website, its downloads and the update check moved to [vaultime.org](https://vaultime.org).
 - **Smaller Linux packages.** The program in the Linux packages leaves out its symbol table, which only a debugger needs.
 
 ### Fixes

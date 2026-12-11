@@ -43,7 +43,7 @@ Vaultime notices when a game starts, from any launcher, and keeps the time it wa
 
 ## Download
 
-Get the latest version from [vaultime.org](https://vaultime.org/#download) or from the [releases on GitHub](https://github.com/vaultime/vaultime/releases/latest). Vaultime updates itself on one click on Windows and Linux.
+Get the latest version from [vaultime.org](https://vaultime.org/#download) or from the [releases on GitHub](https://github.com/vaultime/vaultime/releases/latest). Vaultime updates itself on one click on Windows and Linux. Vaultime 0.7 and earlier look for updates at an address that is gone, so download 0.8 once by hand, and the updates after it come by themselves.
 
 | System | Package |
 |---|---|
