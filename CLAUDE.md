@@ -702,6 +702,17 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   thread of its own once the pick answered, and the server removes it only
   while it is of the key the removal names, so the limit counts only folders
   in use.
+- After play a PC copies its play into the sync folder at the start of the
+  next hour by its clock (`auto::hand_over_after_play`), once no game runs
+  then, and an hour it slept through past `AFTER_PLAY_HOUR_GRACE` or a copy
+  that failed waits for the next, so the times its files change show the
+  hour, never the minute. It copies the newest daily backup while that holds
+  what the database holds, else a backup of its own sort
+  (`vaultime-after-play`), kept two deep in the data folder and in the sync
+  folder beside the daily three (`folder::Sort`, sealed with `after_play` in
+  its head), which History leaves out. A merge or a restore takes the newest
+  of either sort by its ledger. A start counts as play that ended, as the
+  backups at quit and at a start skip one within the hour after the newest.
 
 ## UX
 

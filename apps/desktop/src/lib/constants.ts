@@ -41,6 +41,8 @@ export const DEVICE_NAME_MAX_CHARS = 40;
 export const AUTO_BACKUP_KEEP = 7;
 /** Backups of a PC kept in the sync folder. Same as SYNC_BACKUP_KEEP in constants.rs. */
 export const SYNC_BACKUP_KEEP = 3;
+/** Backups after play of a PC kept in the sync folder beside those. Same as SYNC_AFTER_PLAY_KEEP in constants.rs. */
+export const SYNC_AFTER_PLAY_KEEP = 2;
 /** Time a program from a game folder runs in front before Discover offers it. Same as `SEEN_RUNNING_MIN` in constants.rs. */
 export const SEEN_RUNNING_MIN_MS = 10 * MINUTE_MS;
 /** Stretches of one game in front of a phone less than this apart make one session, so held play ends once this passes without the game. Same as `USAGE_JOIN_GAP_MS` in constants.rs. */

@@ -52,9 +52,10 @@ use super::{
 use crate::AppContext;
 use crate::assets::{AssetManager, is_plain_name};
 use crate::constants::{
-    AUTO_BACKUP_PREFIX, BACKUP_VERSION, DATABASE_FILE, SYNC_ARTWORK_DIR, SYNC_BACKUP_KEEP,
-    SYNC_DIR, SYNC_FOLDER_PROBE_SECS, SYNC_FOLDER_SETTING, SYNC_FOLDER_WAIT_SECS, SYNC_IMAGES_WAIT,
-    SYNC_OUTGOING_DIR, SYNC_PC_FILE, SYNC_PUBLISHED_FILE, SYNC_STAGING_DIR,
+    AFTER_PLAY_BACKUP_PREFIX, AUTO_BACKUP_PREFIX, BACKUP_VERSION, DATABASE_FILE,
+    SYNC_AFTER_PLAY_KEEP, SYNC_ARTWORK_DIR, SYNC_BACKUP_KEEP, SYNC_DIR, SYNC_FOLDER_PROBE_SECS,
+    SYNC_FOLDER_SETTING, SYNC_FOLDER_WAIT_SECS, SYNC_IMAGES_WAIT, SYNC_OUTGOING_DIR, SYNC_PC_FILE,
+    SYNC_PUBLISHED_FILE, SYNC_STAGING_DIR,
 };
 use crate::db::connection::Database;
 use crate::db::models::Device;
@@ -471,6 +472,77 @@ pub enum FolderStorage {
     Sealed,
 }
 
+/// The sorts of backups a PC copies into its folder of the sync folder,
+/// each kept apart: the daily ones and those that hand play over once it
+/// ended, see `auto::hand_over_after_play`, so these never push the daily
+/// ones out. A merge or a restore reads the newest of either by its ledger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sort {
+    Daily,
+    AfterPlay,
+}
+
+impl Sort {
+    const ALL: [Self; 2] = [Self::Daily, Self::AfterPlay];
+
+    /// The prefix of a plain backup's name.
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Daily => AUTO_BACKUP_PREFIX,
+            Self::AfterPlay => AFTER_PLAY_BACKUP_PREFIX,
+        }
+    }
+
+    /// How many of the sort a PC keeps in the folder.
+    fn keep(self) -> usize {
+        match self {
+            Self::Daily => SYNC_BACKUP_KEEP,
+            Self::AfterPlay => SYNC_AFTER_PLAY_KEEP,
+        }
+    }
+
+    /// The sort of the backup named `name`, with the time its name ends in,
+    /// which sorts by time across both.
+    fn of(name: &str) -> Option<(Self, &str)> {
+        Self::ALL.into_iter().find_map(|sort| {
+            let stamp = name.strip_prefix(sort.prefix())?.strip_prefix('-')?;
+            Some((sort, stamp))
+        })
+    }
+
+    /// The newest `keep` of each sort among `backups`, which come oldest
+    /// first, in their order, as `sort_of` tells them apart, with one of
+    /// `adding` coming beside them.
+    fn kept<T>(backups: &[T], sort_of: impl Fn(&T) -> Self, adding: Option<Self>) -> Vec<&T> {
+        let mut left = Self::ALL.map(|sort| {
+            sort.keep()
+                .saturating_sub(usize::from(adding == Some(sort)))
+        });
+        let mut kept: Vec<&T> = backups
+            .iter()
+            .rev()
+            .filter(|backup| {
+                let sort = sort_of(backup);
+                let index = Self::ALL
+                    .iter()
+                    .position(|each| *each == sort)
+                    .unwrap_or_default();
+                let keeps = left[index] > 0;
+                left[index] = left[index].saturating_sub(1);
+                keeps
+            })
+            .collect();
+        kept.reverse();
+        kept
+    }
+}
+
+/// How `note_published` orders the name of a backup in the sync folder: by
+/// the time it ends in, so both sorts fall in line.
+fn by_time(name: &str) -> &str {
+    Sort::of(name).map_or(name, |(_, stamp)| stamp)
+}
+
 /// What `pc.json` tells the other PCs about the PC whose folder it is in.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct PcFile {
@@ -572,12 +644,12 @@ pub(super) fn is_checksum(text: &str) -> bool {
 }
 
 /// Copies the finished automatic backup in `backup` into this PC's folder in
-/// the sync folder, then deletes all but the newest `SYNC_BACKUP_KEEP` there
-/// and the images none of them shows. Does nothing without a sync folder.
-/// A backup there already gets only what went missing there, and the name
-/// of this PC only when it changed. It never makes the picked folder, so a
-/// drive that is away does not fill up here instead. A failure is kept for
-/// `publish_problem`.
+/// the sync folder, then deletes all but the newest few of each sort there,
+/// see `Sort`, and the images none of them shows. Does nothing without a
+/// sync folder. A backup there already gets only what went missing there,
+/// and the name of this PC only when it changed. It never makes the picked
+/// folder, so a drive that is away does not fill up here instead. A failure
+/// is kept for `publish_problem`.
 pub fn publish(db: &Database, backup: &Path) -> Result<()> {
     publish_taking(db, backup, None, false)
 }
@@ -847,7 +919,19 @@ fn copy_into(
             copy_plain(db, (picked, &root), backup, name, &manifest, reading).map(|()| None)
         }
         key::Access::Open(ring) => {
-            sealed::copy(db, &root, &ring, backup, &manifest, record.as_deref(), take)?;
+            let named = name.or_else(|| backup.file_name().and_then(|name| name.to_str()));
+            let sort = named
+                .and_then(Sort::of)
+                .map(|(sort, _)| sort)
+                .ok_or_else(|| {
+                    VaultimeError::Backup("only automatic backups go to the sync folder".into())
+                })?;
+            let into = sealed::Copying {
+                record: record.as_deref(),
+                take,
+                sort,
+            };
+            sealed::copy(db, &root, &ring, backup, &manifest, into)?;
             signpost::settle(&root, &manifest.source_device_id, &manifest.app_version);
             Ok(Some(ring))
         }
@@ -908,7 +992,7 @@ fn copy_plain(
     let own = pc_folder(root, &manifest.source_device_id)?;
     let name = name
         .or_else(|| backup.file_name().and_then(|name| name.to_str()))
-        .filter(|name| name.starts_with(&format!("{AUTO_BACKUP_PREFIX}-")))
+        .filter(|name| Sort::of(name).is_some())
         .ok_or_else(|| {
             VaultimeError::Backup("only automatic backups go to the sync folder".into())
         })?;
@@ -996,7 +1080,7 @@ fn copy_plain(
         info!("backup copied into the sync folder at {}", target.display());
     }
     write_pc_file(db, &own, manifest);
-    prune(&own, SYNC_BACKUP_KEEP);
+    prune(&own);
     Ok(())
 }
 
@@ -1096,23 +1180,27 @@ struct Published {
 
 /// Notes in `record` that this copy of Vaultime puts the backup `name` into
 /// its PC's folder in the sync folder, which holds the backups `there`, by
-/// names that sort by time. Refuses while one of those is a backup this
-/// copy did not put there, which another copy that runs as this PC put
-/// there, as after its data folder was copied, unless the player `take`s
-/// the folder back. The first time every backup there counts as this
-/// copy's, as earlier versions noted none. The record keeps the names from
-/// the oldest backup there on, so it stays small, and a backup older than
-/// every name it keeps counts as this copy's, as one a sync service brought
-/// back after it was deleted.
+/// names that sort by the time they end in, see `by_time`. Refuses while
+/// one of those is a backup this copy did not put there, which another copy
+/// that runs as this PC put there, as after its data folder was copied,
+/// unless the player `take`s the folder back. The first time every backup
+/// there counts as this copy's, as earlier versions noted none. The record
+/// keeps the names from the oldest backup there on, so it stays small, and
+/// a backup older than every name it keeps counts as this copy's, as one a
+/// sync service brought back after it was deleted.
 fn note_published(record: &Path, there: Vec<String>, name: &str, take: bool) -> Result<()> {
     let noted: Option<HashSet<String>> = fs::read_to_string(record)
         .ok()
         .and_then(|json| serde_json::from_str::<Published>(&json).ok())
         .map(|published| published.backups.into_iter().collect());
-    let oldest_noted = noted.as_ref().and_then(|noted| noted.iter().min().cloned());
+    let oldest_noted = noted
+        .as_ref()
+        .and_then(|noted| noted.iter().min_by_key(|name| by_time(name)).cloned());
     let foreign = |backup: &String| {
         noted.as_ref().is_some_and(|noted| !noted.contains(backup))
-            && oldest_noted.as_ref().is_none_or(|oldest| backup > oldest)
+            && oldest_noted
+                .as_ref()
+                .is_none_or(|oldest| by_time(backup) > by_time(oldest))
     };
     if !take && there.iter().any(foreign) {
         return Err(VaultimeError::Invalid(
@@ -1132,7 +1220,7 @@ fn note_published(record: &Path, there: Vec<String>, name: &str, take: bool) -> 
         .iter()
         .map(String::as_str)
         .chain([name])
-        .min()
+        .min_by_key(|name| by_time(name))
         .unwrap_or(name)
         .to_owned();
     let mut backups: Vec<String> = noted
@@ -1140,9 +1228,9 @@ fn note_published(record: &Path, there: Vec<String>, name: &str, take: bool) -> 
         .flatten()
         .chain(there)
         .chain([name.to_owned()])
-        .filter(|backup| *backup >= oldest_there)
+        .filter(|backup| by_time(backup) >= by_time(&oldest_there))
         .collect();
-    backups.sort();
+    backups.sort_by(|a, b| by_time(a).cmp(by_time(b)).then_with(|| a.cmp(b)));
     backups.dedup();
     let failed = |error: String| {
         VaultimeError::Backup(format!(
@@ -1350,9 +1438,9 @@ fn write_pc_file(db: &Database, own: &Path, manifest: &LocalBackupManifest) {
     }
 }
 
-/// The whole backups in a PC's folder, oldest first. Their names end in a
-/// timestamp that sorts by time, and the manifest is copied in last. A link
-/// is no backup, as automatic backups count none either.
+/// The whole backups in a PC's folder, oldest first, of both sorts. Their
+/// names end in a timestamp that sorts by time, and the manifest is copied
+/// in last. A link is no backup, as automatic backups count none either.
 fn backups_in(folder: &Path) -> Vec<PathBuf> {
     let mut backups: Vec<PathBuf> = fs::read_dir(folder)
         .into_iter()
@@ -1363,16 +1451,31 @@ fn backups_in(folder: &Path) -> Vec<PathBuf> {
         .map(|entry| entry.path())
         .filter(|path| path.join(BACKUP_MANIFEST_FILE).is_file())
         .collect();
-    backups.sort();
+    backups.sort_by_cached_key(|backup| {
+        let name = backup
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        (
+            name.as_deref().map(by_time).map(str::to_owned),
+            backup.clone(),
+        )
+    });
     backups
 }
 
-/// Whether `name` is one Vaultime gives a backup: its prefix and the time
-/// it started, never a copy a sync service made beside one, like a copy it
-/// named for a conflict.
+/// The sort of the backup at `backup`, by its name, see `Sort`.
+fn sort_of(backup: &Path) -> Sort {
+    backup
+        .file_name()
+        .and_then(|name| Sort::of(&name.to_string_lossy()).map(|(sort, _)| sort))
+        .unwrap_or(Sort::Daily)
+}
+
+/// Whether `name` is one Vaultime gives a backup: the prefix of a sort and
+/// the time it started, never a copy a sync service made beside one, like a
+/// copy it named for a conflict.
 fn is_backup_name(name: &str) -> bool {
-    name.strip_prefix(&format!("{AUTO_BACKUP_PREFIX}-"))
-        .is_some_and(|stamp| stamp.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+    Sort::of(name).is_some_and(|(_, stamp)| stamp.bytes().all(|byte| byte.is_ascii_alphanumeric()))
         && super::auto::started_at(Path::new(name)).is_some()
 }
 
@@ -2227,17 +2330,17 @@ pub fn sweep(app_dir: &Path) {
     }
 }
 
-/// Deletes all but the newest `keep` backups in this PC's folder `own`, the
-/// copies cut short, the copies of backups a sync service made beside them,
-/// and the images no kept backup shows. Images go only when every kept
-/// manifest reads, so none a kept backup shows goes.
-fn prune(own: &Path, keep: usize) {
+/// Deletes all but the newest few backups of each sort in this PC's folder
+/// `own`, see `Sort`, the copies cut short, the copies of backups a sync
+/// service made beside them, and the images no kept backup shows. Images go
+/// only when every kept manifest reads, so none a kept backup shows goes.
+fn prune(own: &Path) {
     if is_link(own) || is_link(&own.join(SYNC_ARTWORK_DIR)) {
         return;
     }
     let backups = backups_in(own);
-    let surplus = backups.len().saturating_sub(keep);
-    for backup in &backups[..surplus] {
+    let kept = Sort::kept(&backups, |backup| sort_of(backup), None);
+    for backup in backups.iter().filter(|backup| !kept.contains(backup)) {
         remove(backup);
     }
     for entry in fs::read_dir(own)
@@ -2247,13 +2350,14 @@ fn prune(own: &Path, keep: usize) {
     {
         let name = entry.file_name().to_string_lossy().into_owned();
         let cut_short = name.starts_with('.') && name.ends_with(PARTIAL);
-        let copied = name.starts_with(AUTO_BACKUP_PREFIX) && !is_backup_name(&name);
+        let copied =
+            Sort::ALL.iter().any(|sort| name.starts_with(sort.prefix())) && !is_backup_name(&name);
         if cut_short || copied {
             remove(&entry.path());
         }
     }
     let mut shown = HashSet::new();
-    for backup in &backups[surplus..] {
+    for backup in kept {
         let Ok(manifest) = read_manifest(backup) else {
             return;
         };
@@ -3174,6 +3278,93 @@ mod tests {
             refused.to_string().contains("older than one merged here"),
             "{refused}"
         );
+    }
+
+    /// `pc` hands its play over to the sync folder, as after play.
+    fn hand_over(pc: &Pc) {
+        pc.act();
+        assert!(auto::hand_over_after_play(&pc.db, &pc.assets, &pc.context).unwrap());
+    }
+
+    /// The backups of `sort` in the folder `own`, oldest first.
+    fn of_sort(own: &Path, sort: Sort) -> Vec<PathBuf> {
+        backups_in(own)
+            .into_iter()
+            .filter(|backup| sort_of(backup) == sort)
+            .collect()
+    }
+
+    #[test]
+    fn after_play_backups_keep_their_own_two() {
+        let laptop = Pc::new("laptop");
+        let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
+        let game = played(&laptop);
+        art(&laptop, &game, "cover.jpg", b"cover");
+        for _ in 0..SYNC_BACKUP_KEEP {
+            laptop.play(&game, 5);
+            publish(&laptop.db, &back_up(&laptop)).unwrap();
+        }
+        let own = root.join("laptop");
+        let daily = of_sort(&own, Sort::Daily);
+        for _ in 0..=SYNC_AFTER_PLAY_KEEP {
+            laptop.play(&game, 5);
+            hand_over(&laptop);
+        }
+        assert_eq!(of_sort(&own, Sort::Daily), daily, "the daily ones stay");
+        let after_play = of_sort(&own, Sort::AfterPlay);
+        assert_eq!(after_play.len(), SYNC_AFTER_PLAY_KEEP);
+        assert_eq!(images(&own), 1);
+        // The newest goes by its ledger, whatever its sort.
+        let newest = read_manifest(after_play.last().unwrap()).unwrap().backup_id;
+        let listed = list_pcs(&laptop.db).unwrap();
+        assert_eq!(listed[0].backup_id, newest);
+        laptop.play(&game, 5);
+        let next = back_up(&laptop);
+        publish(&laptop.db, &next).unwrap();
+        assert_eq!(of_sort(&own, Sort::AfterPlay), after_play);
+        let listed = list_pcs(&laptop.db).unwrap();
+        assert_eq!(listed[0].backup_id, read_manifest(&next).unwrap().backup_id);
+    }
+
+    #[test]
+    fn a_merge_takes_play_handed_over() {
+        let (laptop, desktop, _) = two_pcs();
+        let game = laptop.game("Hades", None);
+        laptop.play(&game, 30);
+        publish(&laptop.db, &back_up(&laptop)).unwrap();
+        let later = laptop.play(&game, 10);
+        hand_over(&laptop);
+
+        desktop.act();
+        let summary = merge_backup(
+            &desktop.db,
+            &desktop.assets,
+            &desktop.context,
+            "laptop",
+            &[link(&game)],
+            false,
+        )
+        .unwrap();
+        assert_eq!(summary.sessions_added, 2);
+        assert_eq!(desktop.events(&later), laptop.events(&later));
+    }
+
+    #[test]
+    fn noted_names_go_by_their_time() {
+        let laptop = Pc::new("laptop");
+        let record = laptop.context.app_dir.join(SYNC_PUBLISHED_FILE);
+        let daily = format!("{AUTO_BACKUP_PREFIX}-20261211T090000000Z");
+        let after = format!("{AFTER_PLAY_BACKUP_PREFIX}-20261211T170000000Z");
+        let next = format!("{AUTO_BACKUP_PREFIX}-20261212T090000000Z");
+        note_published(&record, Vec::new(), &daily, false).unwrap();
+        note_published(&record, vec![daily.clone()], &after, false).unwrap();
+        note_published(&record, vec![daily.clone(), after.clone()], &next, false).unwrap();
+        let noted: Published = serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
+        assert_eq!(noted.backups, [daily.clone(), after.clone(), next.clone()]);
+        // One another copy put there, older by its time than one of this
+        // copy's, but not older than every name kept, is still foreign.
+        let foreign = format!("{AFTER_PLAY_BACKUP_PREFIX}-20261211T120000000Z");
+        assert!(note_published(&record, vec![daily, foreign, after], &next, false).is_err());
     }
 
     #[test]

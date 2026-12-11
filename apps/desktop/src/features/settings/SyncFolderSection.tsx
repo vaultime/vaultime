@@ -21,7 +21,7 @@ import { RestorePreview } from "@/features/settings/RestorePreview";
 import { useSettings } from "@/features/settings/settings-context";
 import { useSyncFolder } from "@/features/settings/sync-folder-context";
 import { useFinishRestore } from "@/features/settings/use-finish-restore";
-import { SYNC_BACKUP_KEEP, SYNC_FOLDER_STEP_POLL_MS } from "@/lib/constants";
+import { SYNC_AFTER_PLAY_KEEP, SYNC_BACKUP_KEEP, SYNC_FOLDER_STEP_POLL_MS } from "@/lib/constants";
 import { backupHint } from "@/lib/merge";
 import { ANY_DEVICE, DEVICE, openFileDialog } from "@/lib/platform";
 import { SETTINGS } from "@/lib/settings";
@@ -44,7 +44,7 @@ import { numberWords } from "@/lib/words";
 /** What the row of a PC in the sync folder says about it, `plain` when it writes plain backups into an encrypted folder. */
 function pcHint(pc: FolderPc, waiting: AutoMerge | undefined, plain: boolean): string {
   if (pc.this_pc) {
-    return `Backup of ${formatLongDate(pc.backup_created_at)}. Keeps the newest ${numberWords(SYNC_BACKUP_KEEP)}.`;
+    return `Backup of ${formatLongDate(pc.backup_created_at)}. Keeps the newest ${numberWords(SYNC_BACKUP_KEEP)} daily backups and the newest ${numberWords(SYNC_AFTER_PLAY_KEEP)} after play.`;
   }
   return plain ? `${backupHint(pc, waiting)} Not encrypted. Update Vaultime on it.` : backupHint(pc, waiting);
 }

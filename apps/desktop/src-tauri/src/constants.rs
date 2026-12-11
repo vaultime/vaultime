@@ -751,6 +751,13 @@ pub const PAIRED_BACKUP_PREFIX: &str = "vaultime-paired";
 /// Backups made for paired devices that are kept. The one before stays, as
 /// a guest may still be fetching it while the next is made.
 pub const PAIRED_BACKUP_KEEP: usize = 2;
+/// Folder name prefix of the backups that hand play over to the sync
+/// folder once it ended, see `backup::after_play`, kept apart from the daily
+/// ones, so those stay the restore points of the days.
+pub const AFTER_PLAY_BACKUP_PREFIX: &str = "vaultime-after-play";
+/// Backups after play kept in the data folder. The one before stays, as a
+/// copy into the sync folder may still read it while the next is made.
+pub const AFTER_PLAY_BACKUP_KEEP: usize = 2;
 /// Folder name prefix of the backup made on quit, which waits in the data
 /// folder until the next daily check carries it over as a daily one.
 pub const QUIT_BACKUP_PREFIX: &str = "vaultime-quit";
@@ -776,6 +783,11 @@ pub const AUTO_BACKUP_CHECK_INTERVAL: Duration = Duration::from_hours(1);
 /// How long after a session ended, with no other running, its play waits
 /// before it goes to the other devices, so a game that restarts joins it.
 pub const AFTER_PLAY_SETTLE: Duration = Duration::from_mins(2);
+/// How late after the start of an hour the sync folder still takes the play
+/// that settled before it, as after a slow tick of the tracker. Later, as
+/// after the PC slept through it, the play waits for the next hour, so the
+/// times its files change show the hour, never the minute.
+pub const AFTER_PLAY_HOUR_GRACE: Duration = Duration::from_mins(5);
 /// Setting with the folder the player picked to keep backups in sync between
 /// PCs. A restore keeps this PC's own, and only a command that checks the
 /// folder sets it.
@@ -874,6 +886,10 @@ pub const PAIRING_STAGING_DIR: &str = if cfg!(debug_assertions) {
 /// Backups of a PC kept in the sync folder, older ones are deleted. Same as
 /// `SYNC_BACKUP_KEEP` in `lib/constants.ts`.
 pub const SYNC_BACKUP_KEEP: usize = 3;
+/// Backups after play of a PC kept in the sync folder beside those, see
+/// `AFTER_PLAY_BACKUP_PREFIX`, so a backup still syncing there leaves the one
+/// before it to read. Same as `SYNC_AFTER_PLAY_KEEP` in `lib/constants.ts`.
+pub const SYNC_AFTER_PLAY_KEEP: usize = 2;
 /// Smallest size a sealed head in an encrypted sync folder is padded to,
 /// and from there to the next power of two, so heads tell nothing of how
 /// many images a backup lists until it lists hundreds.

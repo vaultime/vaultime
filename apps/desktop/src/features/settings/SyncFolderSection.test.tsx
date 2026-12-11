@@ -228,6 +228,7 @@ describe("the sync folder in Settings", () => {
     expect(await screen.findByText(FOLDER)).toBeTruthy();
     expect(api.setSyncFolder).toHaveBeenCalledWith("D:\\Dropbox");
     expect(screen.getByText("Desktop, this PC")).toBeTruthy();
+    expect(screen.getByText(/Keeps the newest three daily backups and the newest two after play\./)).toBeTruthy();
     expect(screen.getByText(/After the first merge, newer backups come in by themselves/)).toBeTruthy();
     expect(screen.getByText(/Choose the same folder on your other PCs/)).toBeTruthy();
   });

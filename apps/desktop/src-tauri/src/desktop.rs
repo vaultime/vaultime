@@ -130,7 +130,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(tray::CloseToTray::load(&database));
 
     let live = Arc::new(LiveSessions::default());
-    let after_play = after_play(app.handle());
+    let after_play = after_play(app.handle(), &core);
     app.manage(Arc::clone(&after_play));
     let engine = TrackingEngine::start(Arc::clone(&database), Arc::clone(&live), after_play);
     #[cfg(target_os = "macos")]
@@ -195,8 +195,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// What hands this PC's play over once a session ended, see `after_play`.
-fn after_play(app: &tauri::AppHandle) -> Arc<AfterPlay> {
+fn after_play(app: &tauri::AppHandle, core: &boot::Core) -> Arc<AfterPlay> {
     let (cloud, guest) = (app.clone(), app.clone());
+    let (database, assets, context) = (
+        Arc::clone(&core.database),
+        core.assets(),
+        core.context.clone(),
+    );
     AfterPlay::new(Hands {
         cloud: Box::new(move || {
             if let Err(error) = tauri::Emitter::emit(&cloud, AFTER_PLAY_EVENT, ()) {
@@ -210,6 +215,15 @@ fn after_play(app: &tauri::AppHandle) -> Arc<AfterPlay> {
             };
             if let Err(error) = crate::pairing::device::sync_all(&local) {
                 log::warn!("could not sync with the paired devices after play: {error}");
+            }
+        }),
+        folder: Box::new(move || {
+            match crate::backup::auto::hand_over_after_play(&database, &assets, &context) {
+                Ok(handed) => handed,
+                Err(error) => {
+                    log::warn!("could not hand play over to the sync folder: {error}");
+                    false
+                }
             }
         }),
     })

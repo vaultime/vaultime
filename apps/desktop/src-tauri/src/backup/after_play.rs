@@ -9,17 +9,27 @@
 //! a guest get a sync, and the pages run their cloud check, whose upload
 //! goes once this PC's newest cloud backup is `CLOUD_AFTER_PLAY_INTERVAL_SECS`
 //! old, and when it is younger the pages look again once it is that old.
-//! Nothing goes out while a game runs. A start counts as play that settled
-//! for the cloud, as a run may have ended before its play went up there, as
-//! the local backup at a start does, see `auto::back_up_at_start`.
+//! The sync folder gets the play at the start of the next hour, by this PC's
+//! clock, so the times its files change, which a sync service sees, show at
+//! most the hour play ended, never the minute. Two sessions within an hour
+//! go there once. Nothing goes out while a game runs, and the sync folder
+//! then waits for the start of the hour after the play settled, as it does
+//! for an hour whose start this PC slept through, see
+//! `AFTER_PLAY_HOUR_GRACE`. A start counts as play that settled, for the
+//! cloud and at the start of the next hour for the sync folder, as a run may
+//! have ended before its play went there, and the local backup at a start
+//! skips one within the hour after the newest, see `auto::back_up_at_start`.
+//! Where that backup holds it all, the hand-over copies it again, which
+//! writes nothing new into the sync folder.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Local, TimeDelta, TimeZone, Timelike, Utc};
 use log::warn;
 
-use crate::constants::AFTER_PLAY_SETTLE;
+use crate::constants::{AFTER_PLAY_HOUR_GRACE, AFTER_PLAY_SETTLE};
 
 /// What hands this PC's play over once it settled.
 pub struct Hands {
@@ -28,6 +38,9 @@ pub struct Hands {
     /// Syncs with the hosts this PC paired with as a guest, on a thread of
     /// its own, as it may wait for the network.
     pub guest: Box<dyn Fn() + Send + Sync>,
+    /// Hands the play over to the sync folder, on a thread of its own, and
+    /// says whether it got there.
+    pub folder: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 /// Where the play of this run stands, see the module. Without `Hands`, as in
@@ -53,6 +66,11 @@ struct State {
     /// the server's pace held the upload, or as play settled while they
     /// looked.
     cloud_again: Option<Instant>,
+    /// The start of the hour at which settled play goes into the sync
+    /// folder.
+    folder_at: Option<DateTime<Utc>>,
+    /// Whether the hand-over into the sync folder runs.
+    folder_running: bool,
     /// The sync with the hosts.
     guest: Work,
 }
@@ -66,6 +84,8 @@ impl Default for State {
             settled: 1,
             carried: 0,
             cloud_again: None,
+            folder_at: None,
+            folder_running: false,
             guest: Work::default(),
         }
     }
@@ -97,6 +117,7 @@ struct Work {
 struct Due {
     cloud: bool,
     guest: bool,
+    folder: bool,
 }
 
 /// What the cloud owes as a cloud check reads it, which goes back with
@@ -132,11 +153,12 @@ impl AfterPlay {
     /// Notes at a tick of the tracker whether a session of this PC runs, and
     /// hands over the play that settled.
     pub fn tick(self: &Arc<Self>, running: bool) {
-        self.tick_at(running, Instant::now());
+        self.tick_when(running, Instant::now(), &Local::now());
     }
 
-    fn tick_at(self: &Arc<Self>, running: bool, now: Instant) {
-        let due = self.due_at(running, now);
+    /// `tick` at `now`, when this PC's clock shows `wall`.
+    fn tick_when<Tz: TimeZone>(self: &Arc<Self>, running: bool, now: Instant, wall: &DateTime<Tz>) {
+        let due = self.due_at(running, now, wall);
         if due.cloud
             && let Some(hands) = &self.hands
         {
@@ -145,12 +167,20 @@ impl AfterPlay {
         if due.guest {
             self.run(|state| &mut state.guest, |hands| (hands.guest)());
         }
+        if due.folder {
+            self.hand_to_folder(next_hour(wall));
+        }
     }
 
-    /// What settled by `now`, with whether a session runs then.
-    fn due_at(&self, running: bool, now: Instant) -> Due {
+    /// What settled by `now`, with whether a session runs then, when this
+    /// PC's clock shows `wall`.
+    fn due_at<Tz: TimeZone>(&self, running: bool, now: Instant, wall: &DateTime<Tz>) -> Due {
         let mut state = self.lock();
         let first = !std::mem::replace(&mut state.ticked, true);
+        if first {
+            // The start counts as play that settled, see the module.
+            state.folder_at = Some(next_hour(wall));
+        }
         if running {
             // A game that restarted joins the play before it, which settles
             // once that session ended.
@@ -166,9 +196,13 @@ impl AfterPlay {
             state.ended = None;
             state.settled += 1;
             state.cloud_again = None;
+            // Also when an hour it waited for passed meanwhile, as a game ran
+            // then.
+            state.folder_at = Some(next_hour(wall));
             return Due {
                 cloud: true,
                 guest: true,
+                folder: false,
             };
         }
         let again = first || state.cloud_again.is_some_and(|again| now >= again);
@@ -176,9 +210,79 @@ impl AfterPlay {
         if cloud {
             state.cloud_again = None;
         }
+        let folder = Self::folder_due(&mut state, wall);
         Due {
             cloud,
             guest: false,
+            folder,
+        }
+    }
+
+    /// Whether settled play goes into the sync folder at `wall`: at the start
+    /// of the hour it waits for, no later than `AFTER_PLAY_HOUR_GRACE`, while
+    /// no session runs or settles. Past that, or once the clock went back
+    /// before the hour before it, it waits for the start of the next hour.
+    fn folder_due<Tz: TimeZone>(state: &mut State, wall: &DateTime<Tz>) -> bool {
+        let Some(hour) = state.folder_at else {
+            return false;
+        };
+        let at = wall.with_timezone(&Utc);
+        let next = next_hour(wall);
+        let late = TimeDelta::from_std(AFTER_PLAY_HOUR_GRACE).unwrap_or(TimeDelta::MAX);
+        if at < hour {
+            if hour > next {
+                state.folder_at = Some(next);
+            }
+            return false;
+        }
+        if at - hour > late {
+            state.folder_at = Some(next);
+            return false;
+        }
+        if !state.quiet() {
+            return false;
+        }
+        state.folder_at = None;
+        true
+    }
+
+    /// Hands the play over to the sync folder on a thread of its own. While
+    /// one still runs, as into a folder that does not answer, or once one
+    /// failed, it goes at `retry_at`, the start of the next hour, never as
+    /// soon as the one before ended, which would show the minute.
+    fn hand_to_folder(self: &Arc<Self>, retry_at: DateTime<Utc>) {
+        if self.hands.is_none() {
+            return;
+        }
+        {
+            let mut state = self.lock();
+            if state.folder_running {
+                state.folder_at.get_or_insert(retry_at);
+                return;
+            }
+            state.folder_running = true;
+        }
+        let this = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("vaultime-after-play-folder".into())
+            .spawn(move || {
+                let through = this.hands.as_ref().is_some_and(|hands| {
+                    catch_unwind(AssertUnwindSafe(|| (hands.folder)())).unwrap_or_else(|_| {
+                        warn!("handing play over to the sync folder panicked");
+                        false
+                    })
+                });
+                let mut state = this.lock();
+                state.folder_running = false;
+                if !through {
+                    state.folder_at.get_or_insert(retry_at);
+                }
+            });
+        if let Err(error) = spawned {
+            warn!("could not hand play over to the sync folder: {error}");
+            let mut state = self.lock();
+            state.folder_running = false;
+            state.folder_at.get_or_insert(retry_at);
         }
     }
 
@@ -257,24 +361,50 @@ impl AfterPlay {
     }
 }
 
+/// The start of the hour after `wall`, by the clock of its zone, or of the
+/// hour by the clock of the world where its zone has no such time.
+fn next_hour<Tz: TimeZone>(wall: &DateTime<Tz>) -> DateTime<Utc> {
+    let hour = wall
+        .with_minute(0)
+        .and_then(|wall| wall.with_second(0))
+        .and_then(|wall| wall.with_nanosecond(0))
+        .map_or_else(
+            || {
+                let at = wall.with_timezone(&Utc);
+                at - TimeDelta::seconds(i64::from(at.minute() * 60 + at.second()))
+                    - TimeDelta::nanoseconds(i64::from(at.nanosecond()))
+            },
+            |hour| hour.with_timezone(&Utc),
+        );
+    hour + TimeDelta::hours(1)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
 
     use super::*;
 
-    /// Play handed over, with what it told the pages and the guest syncs it
-    /// started.
+    /// Play handed over, with what it told the pages, the guest syncs it
+    /// started and its hand-overs into the sync folder.
     struct Told {
         after_play: Arc<AfterPlay>,
         clouds: mpsc::Receiver<()>,
         syncs: mpsc::Receiver<()>,
+        folders: mpsc::Receiver<()>,
     }
 
+    /// `told` whose hand-overs into the sync folder get there.
     fn told() -> Told {
+        told_with_folder(true)
+    }
+
+    /// `told` whose hand-overs into the sync folder say `through`.
+    fn told_with_folder(through: bool) -> Told {
         let (cloud, clouds) = mpsc::channel();
         let (synced, syncs) = mpsc::channel();
-        let (cloud, synced) = (Mutex::new(cloud), Mutex::new(synced));
+        let (handed, folders) = mpsc::channel();
+        let (cloud, synced, handed) = (Mutex::new(cloud), Mutex::new(synced), Mutex::new(handed));
         let after_play = AfterPlay::new(Hands {
             cloud: Box::new(move || {
                 let _ = cloud.lock().unwrap().send(());
@@ -282,12 +412,34 @@ mod tests {
             guest: Box::new(move || {
                 let _ = synced.lock().unwrap().send(());
             }),
+            folder: Box::new(move || {
+                let _ = handed.lock().unwrap().send(());
+                through
+            }),
         });
         Told {
             after_play,
             clouds,
             syncs,
+            folders,
         }
+    }
+
+    impl AfterPlay {
+        /// `tick` at `now` with a clock that never reaches the hour.
+        fn tick_at(self: &Arc<Self>, running: bool, now: Instant) {
+            self.tick_when(running, now, &DateTime::<Utc>::UNIX_EPOCH);
+        }
+    }
+
+    /// A tick `minutes` past 16:00 of a day, by the monotonic clock and by the
+    /// wall clock.
+    fn past_four(start: Instant, minutes: u64) -> (Instant, DateTime<Utc>) {
+        let four = DateTime::parse_from_rfc3339("2026-12-11T16:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let after = Duration::from_mins(minutes);
+        (start + after, four + TimeDelta::from_std(after).unwrap())
     }
 
     impl Told {
@@ -371,6 +523,7 @@ mod tests {
                 let _ = synced.lock().unwrap().send(());
                 let _ = released.lock().unwrap().recv();
             }),
+            folder: Box::new(|| true),
         });
         let start = Instant::now();
         let settle_from = |from: Instant| {
@@ -457,5 +610,169 @@ mod tests {
         assert!(told.after_play.cloud_owed().due);
         told.after_play.tick_at(false, later);
         assert_eq!(told.cloud_checks(), 1);
+    }
+
+    impl Told {
+        /// A tick `minutes` past four, see `past_four`.
+        fn at(&self, start: Instant, minutes: u64, running: bool) {
+            let (now, wall) = past_four(start, minutes);
+            self.after_play.tick_when(running, now, &wall);
+        }
+
+        /// A session that ends `minutes` past four and settles, ticked each
+        /// minute from its end on.
+        fn ends_at(&self, start: Instant, minutes: u64) {
+            self.at(start, minutes, true);
+            for minute in minutes..=minutes + AFTER_PLAY_SETTLE.as_secs() / 60 {
+                self.at(start, minute, false);
+            }
+        }
+
+        /// How many times the play went to the sync folder, once each
+        /// hand-over ended.
+        fn folder_hand_overs(&self) -> usize {
+            let count = self.folders.try_iter().count();
+            while self.after_play.lock().folder_running {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            count + self.folders.try_iter().count()
+        }
+    }
+
+    #[test]
+    fn the_folder_waits_for_the_hour() {
+        let told = told();
+        let start = Instant::now();
+        told.ends_at(start, 20);
+        for minute in 23..60 {
+            told.at(start, minute, false);
+        }
+        assert_eq!(told.folder_hand_overs(), 0);
+        told.at(start, 60, false);
+        assert_eq!(told.folder_hand_overs(), 1);
+        told.at(start, 120, false);
+        assert_eq!(told.folder_hand_overs(), 0);
+    }
+
+    #[test]
+    fn two_sessions_go_once() {
+        let told = told();
+        let start = Instant::now();
+        told.ends_at(start, 10);
+        told.ends_at(start, 50);
+        told.at(start, 60, false);
+        told.at(start, 61, false);
+        assert_eq!(told.folder_hand_overs(), 1);
+    }
+
+    #[test]
+    fn game_over_hour_waits() {
+        let told = told();
+        let start = Instant::now();
+        told.ends_at(start, 20);
+        // Another game runs over the hour and ends at 17:40.
+        told.at(start, 55, true);
+        told.at(start, 60, true);
+        told.ends_at(start, 100);
+        for minute in 103..120 {
+            told.at(start, minute, false);
+        }
+        assert_eq!(told.folder_hand_overs(), 0);
+        told.at(start, 120, false);
+        assert_eq!(told.folder_hand_overs(), 1);
+    }
+
+    #[test]
+    fn a_failed_hand_over_waits_an_hour() {
+        let told = told_with_folder(false);
+        let start = Instant::now();
+        told.ends_at(start, 20);
+        told.at(start, 60, false);
+        assert_eq!(told.folder_hand_overs(), 1);
+        told.at(start, 90, false);
+        assert_eq!(told.folder_hand_overs(), 0);
+        told.at(start, 120, false);
+        assert_eq!(told.folder_hand_overs(), 1);
+    }
+
+    #[test]
+    fn sleep_waits_for_next_hour() {
+        // The PC slept from 16:21, while the play that ended at 16:20
+        // settled, to 17:10, which the monotonic clock counts on Windows and
+        // not on Linux or a Mac.
+        for slept in [Duration::from_mins(49), Duration::ZERO] {
+            let told = told();
+            let start = Instant::now();
+            told.at(start, 20, true);
+            told.at(start, 20, false);
+            told.at(start, 21, false);
+            let woke = start + Duration::from_mins(21) + slept;
+            let tick = |minutes: u64| {
+                let now = woke + Duration::from_mins(minutes - 70);
+                told.after_play
+                    .tick_when(false, now, &past_four(start, minutes).1);
+            };
+            tick(70);
+            assert_eq!(told.cloud_checks(), usize::from(!slept.is_zero()));
+            tick(71);
+            tick(72);
+            assert_eq!(told.cloud_checks(), usize::from(slept.is_zero()));
+            for minute in 73..120 {
+                tick(minute);
+            }
+            assert_eq!(told.folder_hand_overs(), 0);
+            tick(120);
+            assert_eq!(told.folder_hand_overs(), 1);
+        }
+    }
+
+    #[test]
+    fn restart_hands_over_at_hour() {
+        // The run before settled play at 16:22 and quit at 16:40, as for an
+        // update, and the backups at quit and start skip one so soon after
+        // the newest, see `auto::back_up_at_start`.
+        let start = Instant::now();
+        let before = told();
+        before.ends_at(start, 20);
+        before.at(start, 40, false);
+        assert_eq!(before.folder_hand_overs(), 0);
+        let told = told();
+        for minute in 40..60 {
+            told.at(start, minute, false);
+        }
+        assert_eq!(told.folder_hand_overs(), 0);
+        told.at(start, 60, false);
+        assert_eq!(told.folder_hand_overs(), 1);
+        told.at(start, 120, false);
+        assert_eq!(told.folder_hand_overs(), 0);
+    }
+
+    #[test]
+    fn clock_back_waits_an_hour() {
+        let told = told();
+        let start = Instant::now();
+        told.ends_at(start, 20);
+        // The clock went back from 16:30 to 13:10.
+        let (now, wall) = past_four(start, 30);
+        let back = wall - TimeDelta::minutes(200);
+        told.after_play.tick_when(false, now, &back);
+        let fourteen = back + TimeDelta::minutes(50);
+        told.after_play
+            .tick_when(false, now + Duration::from_mins(50), &fourteen);
+        assert_eq!(told.folder_hand_overs(), 1);
+    }
+
+    #[test]
+    fn the_next_hour_by_the_zone() {
+        let wall = DateTime::parse_from_rfc3339("2026-12-11T16:20:30.5+05:30").unwrap();
+        assert_eq!(
+            next_hour(&wall),
+            DateTime::parse_from_rfc3339("2026-12-11T17:00:00+05:30").unwrap()
+        );
+        let on_the_hour = DateTime::parse_from_rfc3339("2026-12-11T17:00:00Z").unwrap();
+        assert_eq!(
+            next_hour(&on_the_hour),
+            DateTime::parse_from_rfc3339("2026-12-11T18:00:00Z").unwrap()
+        );
     }
 }

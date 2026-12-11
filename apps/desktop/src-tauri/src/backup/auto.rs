@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Automatic local backups, once a day while Vaultime runs and when it quits,
-//! and before each merge. Each sort gets its own folder name prefix, so only
+//! before each merge, and once play ended for the sync folder, see
+//! `hand_over_after_play`. Each sort gets its own folder name prefix, so only
 //! the newest few of each are kept, merges never push out the daily ones,
 //! and backups made by hand are never touched. A PC counts only the backups
 //! its manifests name, so several PCs can share a folder. The daily ones go
@@ -30,8 +31,9 @@ use super::{BACKUP_MANIFEST_FILE, DATABASE_FILE, LocalBackupSummary, export_back
 use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::constants::{
-    AUTO_BACKUP_DIR, AUTO_BACKUP_ENABLED_SETTING, AUTO_BACKUP_FOLDER_SETTING, AUTO_BACKUP_INTERVAL,
-    AUTO_BACKUP_KEEP, AUTO_BACKUP_ON_QUIT_MIN_AGE, AUTO_BACKUP_PREFIX, AUTO_BACKUP_STATE_FILE,
+    AFTER_PLAY_BACKUP_KEEP, AFTER_PLAY_BACKUP_PREFIX, AUTO_BACKUP_DIR, AUTO_BACKUP_ENABLED_SETTING,
+    AUTO_BACKUP_FOLDER_SETTING, AUTO_BACKUP_INTERVAL, AUTO_BACKUP_KEEP,
+    AUTO_BACKUP_ON_QUIT_MIN_AGE, AUTO_BACKUP_PREFIX, AUTO_BACKUP_STATE_FILE,
     AUTO_BACKUP_UNFINISHED_AGE, PAIRED_BACKUP_KEEP, PAIRED_BACKUP_PREFIX, QUIT_BACKUP_PREFIX,
     RESTORE_SAFETY_BACKUP_KEEP, RESTORE_SAFETY_BACKUP_PREFIX, SAFETY_BACKUP_KEEP,
     SAFETY_BACKUP_PREFIX,
@@ -43,36 +45,40 @@ use crate::error::{Result, VaultimeError};
 use crate::integrity;
 use crate::platform::clock::SinceBoot;
 
-/// A sort of automatic backup: its folder name prefix, how many are kept and
-/// its label in the backup history.
+/// A sort of automatic backup: its folder name prefix, how many are kept
+/// and its label in the backup history, none for a sort the history leaves
+/// out.
 struct Kind {
     prefix: &'static str,
     keep: usize,
-    label: &'static str,
+    label: Option<&'static str>,
 }
+
+/// The label of the daily backups in the backup history.
+const DAILY_LABEL: &str = "Automatic";
 
 const DAILY: Kind = Kind {
     prefix: AUTO_BACKUP_PREFIX,
     keep: AUTO_BACKUP_KEEP,
-    label: "Automatic",
+    label: Some(DAILY_LABEL),
 };
 
 const BEFORE_MERGE: Kind = Kind {
     prefix: SAFETY_BACKUP_PREFIX,
     keep: SAFETY_BACKUP_KEEP,
-    label: "Before a merge",
+    label: Some("Before a merge"),
 };
 
 const PAIRED: Kind = Kind {
     prefix: PAIRED_BACKUP_PREFIX,
     keep: PAIRED_BACKUP_KEEP,
-    label: "For paired devices",
+    label: Some("For paired devices"),
 };
 
 const BEFORE_RESTORE: Kind = Kind {
     prefix: RESTORE_SAFETY_BACKUP_PREFIX,
     keep: RESTORE_SAFETY_BACKUP_KEEP,
-    label: "Before a restore",
+    label: Some("Before a restore"),
 };
 
 /// The backup on quit, which waits in the data folder until the next daily
@@ -83,8 +89,24 @@ const QUIT: Kind = Kind {
     label: DAILY.label,
 };
 
+/// The backup that hands play over to the sync folder, see
+/// `hand_over_after_play`. The history leaves it out, as up to one an hour
+/// would push the daily ones out of it.
+const AFTER_PLAY: Kind = Kind {
+    prefix: AFTER_PLAY_BACKUP_PREFIX,
+    keep: AFTER_PLAY_BACKUP_KEEP,
+    label: None,
+};
+
 /// Every sort, to read the time a backup's name ends in.
-const KINDS: [&Kind; 5] = [&DAILY, &QUIT, &BEFORE_MERGE, &PAIRED, &BEFORE_RESTORE];
+const KINDS: [&Kind; 6] = [
+    &DAILY,
+    &QUIT,
+    &BEFORE_MERGE,
+    &PAIRED,
+    &BEFORE_RESTORE,
+    &AFTER_PLAY,
+];
 
 /// Where automatic backups go: the folder picked in Settings, otherwise a
 /// folder in Vaultime's data folder. A setting that does not read fails, so
@@ -881,6 +903,70 @@ pub fn for_paired(
     Ok(PathBuf::from(summary.backup_path))
 }
 
+/// Hands this PC's play over to the sync folder once it settled, see
+/// `after_play`: the newest daily backup while it holds what the database
+/// holds, else the newest backup after play in the data folder while that
+/// does, else a new one there. Nothing goes while automatic backups are
+/// off, no sync folder is set, or this PC holds nothing of the player's own.
+/// The copy goes as every copy into the sync folder does, see
+/// `folder::publish`, which reads the folder again under its lock and seals
+/// what goes into an encrypted one. Says whether the play is handed over,
+/// or need not be: not while the folder waits until the window showed, or
+/// a restore came between, so the next hour tries again, as it does after a
+/// failure, also while this PC may not share, see `ledger::may_share`.
+pub fn hand_over_after_play(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_context: &AppContext,
+) -> Result<bool> {
+    if !enabled(db)? || super::folder::root(db).is_none() {
+        return Ok(true);
+    }
+    if super::folder::waits(db) {
+        info!("the sync folder waits until the window showed, so play goes there later");
+        return Ok(false);
+    }
+    if !super::holds_own(db)? {
+        return Ok(true);
+    }
+    // Checked before a backup is made for it, and again as it goes in.
+    crate::integrity::ledger::ensure_shareable()?;
+    let device = this_pc()?;
+    // Read outside the ledger lock, as the folder of the daily ones may be
+    // slow, and macOS may ask about it until the window showed.
+    let picked = folder(db, &app_context.app_dir)?;
+    let daily = guarded::may_reach(&picked)
+        .then(|| newest_of(&picked, &device, &DAILY))
+        .flatten();
+    let noted = daily.as_deref().and_then(fingerprint_of);
+    let backup = {
+        // A restore moves the ledger, which a backup must not read halfway.
+        let _ledger = super::ledger_moves(db);
+        if this_pc()? != device {
+            info!("a restore came before play was handed over, so the next hour tries again");
+            return Ok(false);
+        }
+        let fingerprint = super::fingerprint::of_backup(db, asset_manager.cache_dir())?;
+        // A daily one counts once the history notes it, as one a restore
+        // came between goes, see `write_daily`.
+        let daily = daily.filter(|daily| {
+            noted.as_ref() == Some(&fingerprint)
+                && backup_snapshots::notes(db, &daily.to_string_lossy()).unwrap_or(false)
+        });
+        let data = made_data_folder(app_context)?;
+        let after_play = newest_of(&data, &device, &AFTER_PLAY)
+            .filter(|after_play| fingerprint_of(after_play).as_ref() == Some(&fingerprint));
+        if let Some(backup) = daily.or(after_play) {
+            backup
+        } else {
+            let made = write_backup(db, asset_manager, app_context, &data, &AFTER_PLAY)?;
+            PathBuf::from(made.backup_path)
+        }
+    };
+    super::folder::publish(db, &backup)?;
+    Ok(true)
+}
+
 /// A daily automatic backup now, for tests.
 #[cfg(test)]
 pub(crate) fn back_up_now(
@@ -1080,14 +1166,18 @@ fn write_unpruned(
     Ok(summary)
 }
 
-/// Notes an automatic backup in the backup history.
+/// Notes an automatic backup in the backup history, unless its sort stays
+/// out of it.
 fn note(db: &Database, summary: &LocalBackupSummary, kind: &Kind) {
+    let Some(label) = kind.label else {
+        return;
+    };
     if let Err(error) = backup_snapshots::create_snapshot(
         db,
         Some(&summary.source_device_id),
         &summary.overall_checksum,
         Some(&summary.backup_path),
-        Some(kind.label),
+        Some(label),
     ) {
         warn!("failed to record the automatic backup: {error}");
     }
@@ -1100,7 +1190,7 @@ fn noted_within(db: &Database, device: &str, min_age: Duration) -> bool {
     let Ok(restored) = db.with_conn(integrity::ledger::restored_at) else {
         return false;
     };
-    backup_snapshots::newest_noted(db, device, DAILY.label)
+    backup_snapshots::newest_noted(db, device, DAILY_LABEL)
         .ok()
         .flatten()
         .and_then(|at| NaiveDateTime::parse_from_str(&at, HISTORY_TIME_FORMAT).ok())
@@ -1276,8 +1366,12 @@ fn finished_ago(backup: &Path) -> Option<Duration> {
 /// start from when the database does not open. One saved before a restore
 /// is left out, as it holds what the restore replaced.
 pub fn newest_complete(folder: &Path, device: &str) -> Option<PathBuf> {
-    newest_among(folder, device, &[&DAILY, &QUIT, &BEFORE_MERGE, &PAIRED])
+    newest_among(folder, device, &RECOVERED_FROM)
 }
+
+/// The sorts a start whose database does not open starts from, see
+/// `newest_complete`.
+const RECOVERED_FROM: [&Kind; 5] = [&DAILY, &QUIT, &BEFORE_MERGE, &PAIRED, &AFTER_PLAY];
 
 /// The newest backup of `device` in `folder` that finished, of the sorts
 /// `kinds`. A new backup links unchanged artwork from the newest of any.
@@ -1298,7 +1392,7 @@ pub fn newest_to_recover(app_dir: &Path, folder: &Path, device: &str) -> Option<
     let mut found: Vec<PathBuf> = [folder.to_path_buf(), app_dir.join(AUTO_BACKUP_DIR)]
         .iter()
         .flat_map(|folder| {
-            [&DAILY, &QUIT, &BEFORE_MERGE, &PAIRED]
+            RECOVERED_FROM
                 .into_iter()
                 .flat_map(|kind| backups_of(folder, kind))
         })
@@ -3033,6 +3127,152 @@ mod tests {
         guarded::note_window_shown();
         back_up_if_due(&pc.db, &pc.assets, &pc.context, AUTO_BACKUP_INTERVAL).unwrap();
         assert_eq!(synced(), [name]);
+    }
+
+    /// The names of the backups of `pc` in the sync folder at `sync`.
+    fn in_sync_folder(sync: &Path, pc: &crate::backup::testing::Pc) -> Vec<String> {
+        let own = sync
+            .join(crate::constants::SYNC_DIR)
+            .join(&pc.context.device_id);
+        let mut names: Vec<String> = fs::read_dir(own).map_or_else(
+            |_| Vec::new(),
+            |entries| {
+                entries
+                    .filter_map(std::result::Result::ok)
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .filter(|name| name.starts_with("vaultime-"))
+                    .collect()
+            },
+        );
+        names.sort();
+        names
+    }
+
+    /// `pc` with a sync folder, and the folder.
+    fn syncing(pc: &crate::backup::testing::Pc) -> PathBuf {
+        let sync = pc.context.app_dir.join("Sync");
+        fs::create_dir_all(&sync).unwrap();
+        settings::set_setting(
+            &pc.db,
+            crate::constants::SYNC_FOLDER_SETTING,
+            &sync.to_string_lossy(),
+        )
+        .unwrap();
+        sync
+    }
+
+    #[test]
+    fn after_play_goes_to_the_sync_folder() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let sync = syncing(&pc);
+        let data = pc.context.app_dir.join(AUTO_BACKUP_DIR);
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let hand_over = || assert!(hand_over_after_play(&pc.db, &pc.assets, &pc.context).unwrap());
+
+        hand_over();
+        let made = backups_of(&data, &AFTER_PLAY);
+        assert_eq!(made.len(), 1);
+        let name = made[0].file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(in_sync_folder(&sync, &pc), std::slice::from_ref(&name));
+        // The history keeps the daily ones, so it leaves these out.
+        assert!(
+            backup_snapshots::list_snapshots(&pc.db, crate::constants::BACKUP_HISTORY_LIMIT)
+                .unwrap()
+                .is_empty()
+        );
+        // Nothing new makes no other.
+        hand_over();
+        assert_eq!(backups_of(&data, &AFTER_PLAY), made);
+
+        // Two are kept here.
+        for _ in 0..AFTER_PLAY_BACKUP_KEEP {
+            pc.play(&game, 5);
+            hand_over();
+        }
+        assert_eq!(backups_of(&data, &AFTER_PLAY).len(), AFTER_PLAY_BACKUP_KEEP);
+        assert!(!made[0].exists());
+
+        // A daily one that holds the play goes in place of a new one.
+        pc.play(&game, 5);
+        let daily = back_up_now(&pc.db, &pc.assets, &pc.context).unwrap();
+        let after_play = backups_of(&data, &AFTER_PLAY);
+        hand_over();
+        assert_eq!(backups_of(&data, &AFTER_PLAY), after_play);
+        let daily = Path::new(&daily.backup_path).file_name().unwrap();
+        assert!(in_sync_folder(&sync, &pc).contains(&daily.to_string_lossy().into_owned()));
+    }
+
+    #[test]
+    fn quick_restart_hands_over() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let sync = syncing(&pc);
+        let data = pc.context.app_dir.join(AUTO_BACKUP_DIR);
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let daily = back_up_now(&pc.db, &pc.assets, &pc.context).unwrap();
+        // Play within the hour after it, then a quit and a start, as for an
+        // update, which both leave the newest as it is.
+        pc.play(&game, 10);
+        assert!(
+            back_up_on_quit(&pc.db, &pc.assets, &pc.context)
+                .unwrap()
+                .is_none()
+        );
+        restart(&pc);
+        assert!(
+            back_up_at_start(&pc.db, &pc.assets, &pc.context)
+                .unwrap()
+                .is_none()
+        );
+        assert!(backups_of(&data, &AFTER_PLAY).is_empty());
+
+        // The hand-over at the start of the next hour of the new run.
+        assert!(hand_over_after_play(&pc.db, &pc.assets, &pc.context).unwrap());
+        let made = backups_of(&data, &AFTER_PLAY);
+        assert_eq!(made.len(), 1);
+        assert_ne!(
+            fingerprint_of(&made[0]),
+            fingerprint_of(Path::new(&daily.backup_path))
+        );
+        let name = made[0].file_name().unwrap().to_string_lossy().into_owned();
+        assert!(in_sync_folder(&sync, &pc).contains(&name));
+    }
+
+    #[test]
+    fn after_play_keeps_to_the_switch() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let sync = syncing(&pc);
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        settings::set_setting(&pc.db, AUTO_BACKUP_ENABLED_SETTING, "false").unwrap();
+        assert!(hand_over_after_play(&pc.db, &pc.assets, &pc.context).unwrap());
+        assert!(backups_of(&pc.context.app_dir.join(AUTO_BACKUP_DIR), &AFTER_PLAY).is_empty());
+        assert!(in_sync_folder(&sync, &pc).is_empty());
+    }
+
+    #[test]
+    fn nothing_own_hands_nothing_over() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let sync = syncing(&pc);
+        pc.game("Hades", None);
+        assert!(hand_over_after_play(&pc.db, &pc.assets, &pc.context).unwrap());
+        assert!(backups_of(&pc.context.app_dir.join(AUTO_BACKUP_DIR), &AFTER_PLAY).is_empty());
+        assert!(in_sync_folder(&sync, &pc).is_empty());
+    }
+
+    #[test]
+    fn after_play_waits_for_the_window() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let sync = syncing(&pc);
+        guarded::guard_for_test(&sync);
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        assert!(!hand_over_after_play(&pc.db, &pc.assets, &pc.context).unwrap());
+        assert!(backups_of(&pc.context.app_dir.join(AUTO_BACKUP_DIR), &AFTER_PLAY).is_empty());
+        guarded::note_window_shown();
+        assert!(hand_over_after_play(&pc.db, &pc.assets, &pc.context).unwrap());
+        assert_eq!(in_sync_folder(&sync, &pc).len(), 1);
     }
 
     #[test]

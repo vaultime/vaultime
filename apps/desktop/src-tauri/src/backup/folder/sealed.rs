@@ -22,14 +22,14 @@ use sha2::{Digest, Sha256};
 
 use super::key::{self, Ring};
 use super::seal::{self, Binding, Kind, Refusal, Sealed};
-use super::{is_checksum, is_link, let_go_of_damaged, note_published, put_file, remove};
+use super::{Sort, is_checksum, is_link, let_go_of_damaged, note_published, put_file, remove};
 use crate::backup::{
     BACKUP_MANIFEST_FILE, BackupFileEntry, LocalBackupManifest, compact_timestamp, create_dir,
     hash_file, is_artwork_path, resolve_manifest_file_path,
 };
 use crate::constants::{
-    AUTO_BACKUP_PREFIX, DATABASE_FILE, SYNC_BACKUP_KEEP, SYNC_HEAD_MAX_BYTES, SYNC_OUTGOING_DIR,
-    SYNC_PACK_MAX_BYTES, SYNC_PACK_REPACK_SHARE,
+    AUTO_BACKUP_PREFIX, DATABASE_FILE, SYNC_HEAD_MAX_BYTES, SYNC_OUTGOING_DIR, SYNC_PACK_MAX_BYTES,
+    SYNC_PACK_REPACK_SHARE,
 };
 use crate::db::connection::Database;
 use crate::db::repo::devices;
@@ -74,6 +74,20 @@ pub(super) struct Head {
     pub(super) body: Part,
     pub(super) packs: Vec<Part>,
     pub(super) images: Vec<Image>,
+    /// Whether it is a backup after play, kept apart from the daily ones,
+    /// see `Sort`. Heads without it are daily ones.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) after_play: bool,
+}
+
+impl Head {
+    fn sort(&self) -> Sort {
+        if self.after_play {
+            Sort::AfterPlay
+        } else {
+            Sort::Daily
+        }
+    }
 }
 
 /// A head that opened in a PC's folder: its file, what it holds and the
@@ -319,20 +333,27 @@ fn is_there(own: &Path, part: &Part) -> bool {
         .is_ok_and(|(bytes, sha256)| bytes == part.bytes && sha256 == part.sha256)
 }
 
-/// Seals the backup `backup` that `manifest` describes, `name` among the
-/// automatic backups, into this PC's folder of the encrypted sync folder at
-/// `root` with the newest key of `ring`, then deletes all but the newest
-/// `SYNC_BACKUP_KEEP` there and what none of them uses. A backup there whole
-/// already is not written again. It is noted in `record` first, see
-/// `note_published`.
+/// How a copy goes into the sync folder: the record it is noted in first,
+/// see `note_published`, whether the player's pick takes this PC's folder
+/// back, and the sort it is of.
+pub(super) struct Copying<'a> {
+    pub(super) record: Option<&'a Path>,
+    pub(super) take: bool,
+    pub(super) sort: Sort,
+}
+
+/// Seals the backup `backup` that `manifest` describes into this PC's
+/// folder of the encrypted sync folder at `root` with the newest key of
+/// `ring`, then deletes all but the newest few of each sort there, see
+/// `Sort`, and what none of them uses. A backup there whole already is not
+/// written again.
 pub(super) fn copy(
     db: &Database,
     root: &Path,
     ring: &Ring,
     backup: &Path,
     manifest: &LocalBackupManifest,
-    record: Option<&Path>,
-    take: bool,
+    into: Copying<'_>,
 ) -> Result<()> {
     let tag = ring.newest().tag(&manifest.source_device_id);
     let own = root.join(&tag);
@@ -345,12 +366,12 @@ pub(super) fn copy(
     create_dir(&own)?;
     let there = heads_in(&own, ring, &tag);
     let head_name = random_name(Kind::Head)?;
-    if let Some(record) = record {
+    if let Some(record) = into.record {
         let noted = there
             .iter()
             .map(|found| noted_as(&found.manifest, &found.file))
             .collect();
-        note_published(record, noted, &noted_as(manifest, &head_name), take)?;
+        note_published(record, noted, &noted_as(manifest, &head_name), into.take)?;
     }
     let same = |found: &&Found| found.manifest.backup_id == manifest.backup_id;
     let whole = there.iter().filter(same).any(|found| {
@@ -366,6 +387,7 @@ pub(super) fn copy(
             tag: &tag,
             backup,
             manifest,
+            sort: into.sort,
         };
         writing.write(&there, &head_name)?;
         // A copy of the same backup that was not whole goes.
@@ -374,7 +396,7 @@ pub(super) fn copy(
         }
         info!("backup sealed into the sync folder at {}", own.display());
     }
-    prune(&own, ring, &tag, SYNC_BACKUP_KEEP);
+    prune(&own, ring, &tag);
     // What this PC sealed with an older key goes once the newest holds it.
     for old in ring.tags(&manifest.source_device_id) {
         if old != tag && fs::symlink_metadata(root.join(&old)).is_ok() {
@@ -394,6 +416,7 @@ struct Writing<'a> {
     tag: &'a str,
     backup: &'a Path,
     manifest: &'a LocalBackupManifest,
+    sort: Sort,
 }
 
 impl Writing<'_> {
@@ -413,6 +436,7 @@ impl Writing<'_> {
             body,
             packs,
             images,
+            after_play: self.sort == Sort::AfterPlay,
         };
         let json =
             serde_json::to_vec(&head).map_err(|error| VaultimeError::Backup(error.to_string()))?;
@@ -447,7 +471,11 @@ impl Writing<'_> {
             .iter()
             .filter(|found| found.manifest.backup_id != self.manifest.backup_id)
             .collect();
-        let kept = &others[others.len().saturating_sub(SYNC_BACKUP_KEEP - 1)..];
+        let kept: Vec<&Found> = Sort::kept(&others, |found| found.head.sort(), Some(self.sort))
+            .into_iter()
+            .copied()
+            .collect();
+        let kept = kept.as_slice();
         let mut wanted: Vec<&BackupFileEntry> = Vec::new();
         let mut seen = HashSet::new();
         for file in &self.manifest.files {
@@ -693,20 +721,16 @@ impl Read for Images {
     }
 }
 
-/// Deletes all but the newest `keep` backups in this PC's folder `own`,
-/// heads that do not open with `ring`, bodies and packs no kept backup
-/// uses, and every file with a name Vaultime does not give, like a copy
-/// cut short or one a sync service made beside one.
-pub(super) fn prune(own: &Path, ring: &Ring, tag: &str, keep: usize) {
+/// Deletes all but the newest few backups of each sort in this PC's folder
+/// `own`, see `Sort`, heads that do not open with `ring`, bodies and packs
+/// no kept backup uses, and every file with a name Vaultime does not give,
+/// like a copy cut short or one a sync service made beside one.
+pub(super) fn prune(own: &Path, ring: &Ring, tag: &str) {
     if is_link(own) {
         return;
     }
     let heads = heads_in(own, ring, tag);
-    let surplus = heads.len().saturating_sub(keep);
-    for found in &heads[..surplus] {
-        remove(&own.join(&found.file));
-    }
-    let kept = &heads[surplus..];
+    let kept = Sort::kept(&heads, |found| found.head.sort(), None);
     let opened: HashSet<&str> = kept.iter().map(|found| found.file.as_str()).collect();
     let used: HashSet<&str> = kept
         .iter()
@@ -971,7 +995,7 @@ pub(super) mod tests {
     use super::super::tests::{art, back_up, played, sync_folder};
     use super::*;
     use crate::backup::testing::Pc;
-    use crate::constants::ASSET_CACHE_DIR;
+    use crate::constants::{ASSET_CACHE_DIR, SYNC_BACKUP_KEEP};
 
     /// `pc` with an encrypted sync folder, its folder and its ring.
     pub(in crate::backup::folder) fn encrypted(pc: &Pc) -> (PathBuf, Ring) {
@@ -1115,6 +1139,44 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn after_play_heads_keep_their_own_two() {
+        use crate::constants::SYNC_AFTER_PLAY_KEEP;
+
+        let laptop = Pc::new("laptop");
+        let (root, ring) = encrypted(&laptop);
+        let tag = ring.newest().tag("laptop");
+        let own = root.join(&tag);
+        let game = played(&laptop);
+        art(&laptop, &game, "cover.jpg", b"cover");
+        for _ in 0..SYNC_BACKUP_KEEP {
+            laptop.play(&game, 5);
+            super::super::publish(&laptop.db, &back_up(&laptop)).unwrap();
+        }
+        for _ in 0..=SYNC_AFTER_PLAY_KEEP {
+            laptop.play(&game, 5);
+            laptop.act();
+            let handed = crate::backup::auto::hand_over_after_play(
+                &laptop.db,
+                &laptop.assets,
+                &laptop.context,
+            );
+            assert!(handed.unwrap());
+        }
+        let heads = heads_in(&own, &ring, &tag);
+        let after_play = heads.iter().filter(|found| found.head.after_play).count();
+        assert_eq!(
+            (heads.len() - after_play, after_play),
+            (SYNC_BACKUP_KEEP, SYNC_AFTER_PLAY_KEEP)
+        );
+        // Every kept backup reads its cover from the one pack, and the
+        // bodies of the backups that went went with them.
+        assert_eq!(files(&own, Kind::Pack).len(), 1);
+        assert_eq!(files(&own, Kind::Body).len(), heads.len());
+        // Nothing plain of it reaches the folder.
+        assert!(!root.join("laptop").exists());
+    }
+
+    #[test]
     fn foreign_files_go() {
         let laptop = Pc::new("laptop");
         let (root, ring) = encrypted(&laptop);
@@ -1132,7 +1194,7 @@ pub(super) mod tests {
         fs::write(own.join(format!("{head} (conflicted copy)")), b"copy").unwrap();
         fs::write(own.join(format!(".{head}.partial")), b"cut").unwrap();
         fs::write(own.join(random_name(Kind::Pack).unwrap()), b"left over").unwrap();
-        prune(&own, &ring, &tag, SYNC_BACKUP_KEEP);
+        prune(&own, &ring, &tag);
         assert_eq!(fs::read_dir(&own).unwrap().count(), 3);
         assert!(own.join(&head).is_file());
     }
