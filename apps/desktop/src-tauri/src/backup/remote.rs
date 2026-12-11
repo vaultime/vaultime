@@ -51,7 +51,7 @@ use crate::cloud::client::{
 use crate::cloud::session::Online;
 use crate::cloud::tags::{self, Known, Tags};
 use crate::constants::{
-    ASSET_CACHE_DIR, BACKUP_KEY_BYTES, CLOUD_AFTER_PLAY_INTERVAL_SECS,
+    ASSET_CACHE_DIR, BACKUP_KEY_BYTES, CLOUD_AFTER_PLAY_INTERVAL_SECS, CLOUD_ANSWER_MAX_BYTES,
     CLOUD_AUTO_BACKUP_INTERVAL_SECS, CLOUD_AUTO_BACKUP_SETTING, CLOUD_BACKUP_LIST_MAX_BYTES,
     CLOUD_BACKUP_RECORD_MAX_BYTES, CLOUD_DEVICE_LIST_MAX_BYTES, CLOUD_IMAGE_ID_HEX_CHARS,
     CLOUD_IMAGE_PAGE_IDS, CLOUD_IMAGE_PAGE_MAX_BYTES, CLOUD_IMAGE_PAGES_MAX,
@@ -421,12 +421,18 @@ impl<'a> Api<'a> {
     }
 }
 
-/// How long a transfer of `bytes` may take: what its size takes at the
-/// server's least rate after its grace, the time of its answer and the
-/// longest an upload waits for another of its account, so Vaultime never
-/// gives up on one the server still takes.
+/// How long a transfer of `bytes` may take: what its size and the largest
+/// answer that lists nothing take at the server's least rate after its
+/// grace, the time of its answer and the longest an upload waits for
+/// another of its account, so Vaultime never gives up on one the server
+/// still takes.
 fn transfer_wait(bytes: u64) -> Duration {
-    let paced = Duration::from_secs(bytes.div_ceil(CLOUD_LEAST_TRANSFER_BYTES_PER_SEC));
+    let answer = u64::try_from(CLOUD_ANSWER_MAX_BYTES).unwrap_or(u64::MAX);
+    let paced = Duration::from_secs(
+        bytes
+            .saturating_add(answer)
+            .div_ceil(CLOUD_LEAST_TRANSFER_BYTES_PER_SEC),
+    );
     CLOUD_UPLOAD_LOCK_WAIT + CLOUD_REQUEST_TIMEOUT + CLOUD_TRANSFER_GRACE + paced
 }
 
@@ -2071,10 +2077,19 @@ mod tests {
 
     #[test]
     fn transfer_waits_by_size() {
-        let answer_and_grace =
-            CLOUD_UPLOAD_LOCK_WAIT + CLOUD_REQUEST_TIMEOUT + CLOUD_TRANSFER_GRACE;
+        let rate = CLOUD_LEAST_TRANSFER_BYTES_PER_SEC;
+        let answer = u64::try_from(CLOUD_ANSWER_MAX_BYTES).unwrap();
+        let answer_and_grace = CLOUD_UPLOAD_LOCK_WAIT
+            + CLOUD_REQUEST_TIMEOUT
+            + CLOUD_TRANSFER_GRACE
+            + Duration::from_secs(answer.div_ceil(rate));
         assert_eq!(transfer_wait(0), answer_and_grace);
-        assert_eq!(transfer_wait(1), answer_and_grace + Duration::from_secs(1));
+        // A byte past the second the answer begins takes another.
+        let spare = answer.next_multiple_of(rate) - answer;
+        assert_eq!(
+            transfer_wait(spare + 1),
+            answer_and_grace + Duration::from_secs(1)
+        );
         // 512 MiB at 8 KiB a second take 18 h 12 min.
         assert_eq!(
             transfer_wait(512 * 1024 * 1024),

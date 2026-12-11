@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use super::remote::{USER_AGENT, checked_base_url};
 use crate::cloud::certificate;
-use crate::constants::{CLOUD_REQUEST_TIMEOUT, SIGN_IN_VERSION};
+use crate::cloud::client::{answer_wait, read_within};
+use crate::constants::{CLOUD_ANSWER_MAX_BYTES, SIGN_IN_VERSION};
 use crate::error::{Result, VaultimeError};
 
 /// A Vaultime server, as its health check describes it.
@@ -62,7 +63,8 @@ pub fn check(address: &str) -> Result<ServerInfo> {
     if !response.status().is_success() {
         return Err(not_vaultime());
     }
-    let health: Health = response.json().map_err(|_| not_vaultime())?;
+    let health: Health =
+        read_within(response, CLOUD_ANSWER_MAX_BYTES).map_err(|_| not_vaultime())?;
     // The name the server gives in its health check.
     if health.service != "vaultime-api" {
         return Err(not_vaultime());
@@ -92,7 +94,7 @@ pub(crate) fn typed_address(address: &str) -> String {
 fn client(tls: rustls::ClientConfig) -> Result<Client> {
     Client::builder()
         .tls_backend_preconfigured(tls)
-        .timeout(CLOUD_REQUEST_TIMEOUT)
+        .timeout(answer_wait(0, CLOUD_ANSWER_MAX_BYTES))
         // The API never redirects, and a redirect would take the body along.
         .redirect(Policy::none())
         .user_agent(USER_AGENT)
@@ -178,6 +180,18 @@ mod tests {
     #[test]
     fn another_server_is_not_taken_for_one() {
         let (address, _served) = answer_once("200 OK", "", r#"{"status":"ok","service":"nginx"}"#);
+        let error = check(&address).unwrap_err().to_string();
+        assert!(error.contains("no Vaultime server"), "{error}");
+    }
+
+    #[test]
+    fn long_health_not_taken() {
+        // A health check as one, padded past the largest answer.
+        let padding = " ".repeat(CLOUD_ANSWER_MAX_BYTES);
+        let body = format!(
+            r#"{{"status":"ok","service":"vaultime-api","signups_open":true,"sign_in":2}}{padding}"#
+        );
+        let (address, _served) = answer_once("200 OK", "", body.leak());
         let error = check(&address).unwrap_err().to_string();
         assert!(error.contains("no Vaultime server"), "{error}");
     }

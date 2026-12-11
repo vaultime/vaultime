@@ -21,7 +21,8 @@ use sha2::{Digest, Sha256};
 use crate::backup::remote::{USER_AGENT, checked_base_url};
 use crate::cloud::certificate::{self, Refused, Seen};
 use crate::constants::{
-    CLOUD_IDLE_CONNECTION_TIMEOUT, CLOUD_LEAST_TRANSFER_BYTES_PER_SEC, CLOUD_REQUEST_TIMEOUT,
+    CLOUD_ANSWER_MAX_BYTES, CLOUD_IDLE_CONNECTION_TIMEOUT, CLOUD_LEAST_TRANSFER_BYTES_PER_SEC,
+    CLOUD_REQUEST_TIMEOUT,
 };
 use crate::error::{PinnedBy, Result, VaultimeError};
 use crate::hex;
@@ -97,7 +98,11 @@ impl Refusal {
 
     fn of(response: Response) -> Self {
         let status = response.status();
-        let body = response.text().unwrap_or_default();
+        // One longer than any answer reads as one without a message.
+        let body = body_within(response, CLOUD_ANSWER_MAX_BYTES)
+            .ok()
+            .flatten()
+            .map_or_default(|body| String::from_utf8_lossy(&body).into_owned());
         let (code, message, retry_after_secs, said) = match serde_json::from_str::<Envelope>(&body)
         {
             Ok(envelope) => (
@@ -217,7 +222,7 @@ impl Server {
     fn with_tls(address: String, tls: rustls::ClientConfig, refused: Refused) -> Result<Self> {
         let http = Client::builder()
             .tls_backend_preconfigured(tls)
-            .timeout(CLOUD_REQUEST_TIMEOUT)
+            .timeout(answer_wait(0, CLOUD_ANSWER_MAX_BYTES))
             .pool_idle_timeout(CLOUD_IDLE_CONNECTION_TIMEOUT)
             // The API never redirects, and a redirect would take a token or
             // a login key elsewhere.
@@ -387,11 +392,12 @@ impl Server {
     }
 }
 
-/// How long a request with a body of `bytes` may take: what the body takes
-/// at the server's least rate beside the time of an answer, so Vaultime
-/// never gives up on a body that a line keeping that rate still sends.
+/// How long a request with a body of `bytes` may take: what the body and
+/// the largest answer that lists nothing take at the server's least rate
+/// beside the time of an answer, so Vaultime never gives up on a body that
+/// a line keeping that rate still sends.
 pub fn body_wait(bytes: usize) -> Duration {
-    answer_wait(bytes, 0)
+    answer_wait(bytes, CLOUD_ANSWER_MAX_BYTES)
 }
 
 /// How long a request that sends `sent` bytes and gets an answer of up to
@@ -404,11 +410,12 @@ pub fn answer_wait(sent: usize, largest: usize) -> Duration {
 
 /// `request` with `body` as JSON, waited for as `body_wait` says.
 pub fn json_body(request: RequestBuilder, body: &impl Serialize) -> RequestBuilder {
-    json_body_within(request, body, 0)
+    json_body_within(request, body, CLOUD_ANSWER_MAX_BYTES)
 }
 
 /// `request` with `body` as JSON, waited for as `answer_wait` says for an
-/// answer of up to `largest` bytes.
+/// answer of up to `largest` bytes, or a refusal, which may take up to
+/// `CLOUD_ANSWER_MAX_BYTES`.
 pub fn json_body_within(
     request: RequestBuilder,
     body: &impl Serialize,
@@ -416,7 +423,10 @@ pub fn json_body_within(
 ) -> RequestBuilder {
     match serde_json::to_vec(body) {
         Ok(bytes) => request
-            .timeout(answer_wait(bytes.len(), largest))
+            .timeout(answer_wait(
+                bytes.len(),
+                largest.max(CLOUD_ANSWER_MAX_BYTES),
+            ))
             .header(CONTENT_TYPE, "application/json")
             .body(bytes),
         // Reqwest keeps the error, which sending the request reports.
@@ -443,31 +453,36 @@ pub fn read_answer_within<T: DeserializeOwned>(
     }
 }
 
-/// The JSON of an answer. Answers without a body read as JSON null.
+/// The JSON of an answer that lists nothing. Answers without a body read
+/// as JSON null.
 pub fn read<T: DeserializeOwned>(response: Response) -> Result<T> {
-    let body = response.bytes().map_err(unreachable)?;
-    parse(&body)
+    read_within(response, CLOUD_ANSWER_MAX_BYTES)
 }
 
 /// The JSON of an answer of at most `largest` bytes, refused once it says
 /// or brings more, so a server that misbehaves cannot fill the memory.
 pub fn read_within<T: DeserializeOwned>(response: Response, largest: usize) -> Result<T> {
+    match body_within(response, largest).map_err(|error| broke_off(&error))? {
+        Some(body) => parse(&body),
+        None => Err(too_long()),
+    }
+}
+
+/// The body of `response` while it holds at most `largest` bytes, else
+/// None, read no further than one byte past them.
+fn body_within(response: Response, largest: usize) -> std::io::Result<Option<Vec<u8>>> {
     let most = u64::try_from(largest).unwrap_or(u64::MAX);
     if response
         .content_length()
         .is_some_and(|length| length > most)
     {
-        return Err(too_long());
+        return Ok(None);
     }
     let mut body = Vec::new();
     response
         .take(most.saturating_add(1))
-        .read_to_end(&mut body)
-        .map_err(|error| broke_off(&error))?;
-    if body.len() > largest {
-        return Err(too_long());
-    }
-    parse(&body)
+        .read_to_end(&mut body)?;
+    Ok((body.len() <= largest).then_some(body))
 }
 
 /// An answer longer than any the server gives to the request, as a server
@@ -566,7 +581,7 @@ mod tests {
 
     #[test]
     fn json_body_waits_by_size() {
-        assert_eq!(body_wait(0), CLOUD_REQUEST_TIMEOUT);
+        assert_eq!(body_wait(0), answer_wait(0, CLOUD_ANSWER_MAX_BYTES));
         // About a MB, as a new backup's request names 15,000 images.
         let large = vec!["a".repeat(1000); 1000];
         let bytes = serde_json::to_vec(&large).unwrap().len();
@@ -582,18 +597,22 @@ mod tests {
     #[test]
     fn answer_waits_for_both() {
         assert_eq!(answer_wait(0, 0), CLOUD_REQUEST_TIMEOUT);
-        assert_eq!(answer_wait(7, 0), body_wait(7));
+        assert_eq!(answer_wait(7, CLOUD_ANSWER_MAX_BYTES), body_wait(7));
         let rate = usize::try_from(CLOUD_LEAST_TRANSFER_BYTES_PER_SEC).unwrap();
         assert_eq!(
             answer_wait(rate, 2 * rate),
             CLOUD_REQUEST_TIMEOUT + Duration::from_secs(3)
         );
         let body = json!({ "blob_ids": ["a"] });
-        let request = json_body_within(Client::new().post("http://127.0.0.1/"), &body, 2 * rate)
-            .build()
-            .unwrap();
         let sent = serde_json::to_vec(&body).unwrap().len();
-        assert_eq!(request.timeout(), Some(&answer_wait(sent, 2 * rate)));
+        let waits = |largest: usize| {
+            let request = json_body_within(Client::new().post("http://127.0.0.1/"), &body, largest);
+            request.build().unwrap().timeout().copied()
+        };
+        let longer = 2 * CLOUD_ANSWER_MAX_BYTES;
+        assert_eq!(waits(longer), Some(answer_wait(sent, longer)));
+        // As long as the longest refusal takes, at least.
+        assert_eq!(waits(rate), Some(body_wait(sent)));
     }
 
     /// A server on this PC that answers one request with `body` and no
@@ -738,6 +757,24 @@ mod tests {
                 assert!(error.to_string().contains("error 502"), "{error}");
             }
         }
+    }
+
+    #[test]
+    fn answers_read_within_largest() {
+        let message = "a".repeat(CLOUD_ANSWER_MAX_BYTES);
+        let longer = json!({ "error": { "message": message } }).to_string();
+        let (address, served) = serve(vec![
+            ("200 OK", json!([message]).to_string()),
+            ("400 Bad Request", longer),
+        ]);
+        let cloud = Server::new(&address).unwrap();
+        let call = || cloud.call::<Value>(Method::GET, "/v2/storage", None, None::<&Value>);
+        let error = call().unwrap_err().to_string();
+        assert!(error.contains("more than such an answer holds"), "{error}");
+        // A refusal that long says no more than its status.
+        let error = call().unwrap_err().to_string();
+        assert!(error.contains("error 400"), "{error}");
+        served.join().unwrap();
     }
 
     #[test]

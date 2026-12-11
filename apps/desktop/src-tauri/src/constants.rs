@@ -946,8 +946,9 @@ pub const CLOUD_TRANSFER_GRACE: Duration = Duration::from_secs(60);
 /// before its body counts. Same as `UPLOAD_LOCK_WAIT_SECS` in the API's
 /// `constants.rs`.
 pub const CLOUD_UPLOAD_LOCK_WAIT: Duration = Duration::from_secs(60);
-/// Longest time a request the page sends to the cloud server through the
-/// core may take, its answer included.
+/// Time a request to the cloud server may take for its answer, beside what
+/// its body and the largest answer it may get take at
+/// `CLOUD_LEAST_TRANSFER_BYTES_PER_SEC`.
 pub const CLOUD_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a connection to the cloud server stays open for the next
 /// request. Short, as one kept over a sleep or a network change fails or
@@ -1040,6 +1041,11 @@ pub const CLOUD_IMAGE_ID_HEX_CHARS: usize = 64;
 /// `MAX_BACKUP_RECORD_BYTES` in the API's `constants.rs`, worked out there
 /// from the caps of its fields.
 pub const CLOUD_BACKUP_RECORD_MAX_BYTES: usize = 11_247;
+/// Largest answer of the cloud server that lists nothing, in bytes: a
+/// phone's claim with the grant a PC sealed for it. Same as
+/// `MAX_SINGLE_ANSWER_BYTES` in the API's `constants.rs`, worked out there
+/// from the caps of its fields.
+pub const CLOUD_ANSWER_MAX_BYTES: usize = 44_584;
 /// Largest list of an account's backups the cloud server answers, in bytes.
 /// Same as `MAX_BACKUP_LIST_BYTES` in the API's `constants.rs`, worked out
 /// there from the caps of what it holds.
