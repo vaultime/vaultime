@@ -112,15 +112,19 @@ impl Limits {
     }
 
     /// Forgets the tries at `name` from `client`, of the password and of the
-    /// recovery key, after a right password or recovery key.
-    pub fn signed_in(&self, name: &str, client: &LimitKey) {
+    /// recovery key, after a right one of `proved`. A try that counted with
+    /// others of its network goes back only in the limiters it counted in,
+    /// as one network could else pair wrong tries at a name with right ones
+    /// at its own.
+    pub fn signed_in(&self, name: &str, client: &LimitKey, proved: Proved) {
         let key = client.at_name(name);
-        for limiter in [
-            &self.sign_ins_by_name_and_client,
-            &self.daily_sign_ins_by_name_and_client,
-            &self.recoveries_by_name_and_client,
+        let password = proved == Proved::Password;
+        for (limiter, counted) in [
+            (&self.sign_ins_by_name_and_client, password),
+            (&self.daily_sign_ins_by_name_and_client, password),
+            (&self.recoveries_by_name_and_client, !password),
         ] {
-            limiter.forget(&key);
+            limiter.forget(&key, counted);
         }
     }
 
@@ -139,6 +143,15 @@ impl Limits {
         }
         self.uploads.prune();
     }
+}
+
+/// What a right sign-in proved, which says where its try counted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Proved {
+    /// The password, counted by `try_sign_in`.
+    Password,
+    /// The recovery key, counted by `try_recovery`.
+    RecoveryKey,
 }
 
 /// What a request counts under in a limiter: a key of its own while the
@@ -319,12 +332,16 @@ impl RateLimiter {
     }
 
     /// Forgets the count of `key`'s own key, or, where `key` counted with
-    /// others of its network, takes its one request back from that count:
-    /// the narrowest rung of its ladder that counts, else its top's place.
-    fn forget(&self, key: &LimitKey) {
+    /// others of its network and the request at hand `counted` here, takes
+    /// that one request back from their count: the narrowest rung of its
+    /// ladder that counts, else its top's place.
+    fn forget(&self, key: &LimitKey, counted: bool) {
         let mut counts = self.counts();
         if let Some(entry) = counts.entries.remove(&self.digest(OWN_KEY, &key.own)) {
             counts.kept[usize::from(entry.tier)] -= 1;
+            return;
+        }
+        if !counted {
             return;
         }
         for rung in &key.ladder.between {
@@ -834,7 +851,7 @@ mod tests {
             assert!(limits.try_sign_in("anna", &client));
         }
         assert!(!limits.try_sign_in("anna", &client));
-        limits.signed_in("anna", &client);
+        limits.signed_in("anna", &client, Proved::Password);
         assert!(limits.try_sign_in("anna", &client));
     }
 
@@ -848,7 +865,7 @@ mod tests {
         }
         assert!(!limits.try_sign_in("anna", &client));
         assert!(!limits.try_recovery("anna", &client));
-        limits.signed_in("anna", &client);
+        limits.signed_in("anna", &client, Proved::RecoveryKey);
         assert!(limits.try_sign_in("anna", &client));
         assert!(limits.try_recovery("anna", &client));
     }
@@ -891,7 +908,7 @@ mod tests {
         let bert = from("203.0.113.8").at_name("bert");
         assert_eq!(limiter.count(&anna, now), 1);
         assert_eq!(limiter.count(&bert, now), 2, "one /24 counts both");
-        limiter.forget(&bert);
+        limiter.forget(&bert, true);
         assert_eq!(limiter.count(&anna, now), 2);
         // With no room on any rung, the top's place takes it back.
         fill(
@@ -902,8 +919,46 @@ mod tests {
         );
         let carl = from("198.51.100.7").at_name("carl");
         assert_eq!(limiter.count(&carl, now), 1);
-        limiter.forget(&carl);
+        limiter.forget(&carl, true);
         assert_eq!(limiter.count(&carl, now), 1);
+    }
+
+    /// Limits whose limiters of names have no room for a key of its own.
+    fn full_of_names() -> Limits {
+        let limits = Limits::new();
+        let now = Instant::now();
+        for limiter in [
+            &limits.sign_ins_by_name_and_client,
+            &limits.daily_sign_ins_by_name_and_client,
+            &limits.recoveries_by_name_and_client,
+        ] {
+            fill(limiter, OWN_TIER, RATE_LIMIT_OWN_KEYS, now);
+        }
+        limits
+    }
+
+    #[test]
+    fn right_try_gives_own_back() {
+        // One network's tries at anna count with the network.
+        let client = from("203.0.113.7");
+        let max = LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT;
+        let limits = full_of_names();
+        for _ in 0..max {
+            assert!(limits.try_sign_in("anna", &client));
+        }
+        // A right recovery key of its own account gives none of them back.
+        assert!(limits.try_recovery("mallory", &client));
+        limits.signed_in("mallory", &client, Proved::RecoveryKey);
+        assert!(!limits.try_sign_in("anna", &client));
+
+        // Nor does a right password give back tries of recovery keys.
+        let limits = full_of_names();
+        for _ in 0..max {
+            assert!(limits.try_recovery("anna", &client));
+        }
+        assert!(limits.try_sign_in("mallory", &client));
+        limits.signed_in("mallory", &client, Proved::Password);
+        assert!(!limits.try_recovery("anna", &client));
     }
 
     #[test]

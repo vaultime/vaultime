@@ -26,7 +26,7 @@ use crate::challenges::{
 use crate::error::{AppError, AppResult};
 use crate::failures;
 use crate::keys::{LoginKind, check_key_id, check_wrap, login_hash, same_hash, sign_in_name};
-use crate::limits::{Client, Ladder, LimitKey, client_key};
+use crate::limits::{Client, Ladder, LimitKey, Proved, client_key};
 use crate::models::{
     ChallengeResponse, DeviceNewPasswordRequest, KeyChangeProof, NewPasswordRequest,
     NewRecoveryKeyRequest, RecoverRequest, RecoveryResponse,
@@ -95,7 +95,7 @@ pub async fn recover(
     };
     tx.commit().await?;
     failures::forget(&state.db, &failures::name_key(&state.config, &name)).await?;
-    limits.signed_in(&name, &client);
+    limits.signed_in(&name, &client, Proved::RecoveryKey);
     let challenge = challenge.ok_or_else(|| AppError::forbidden("this account is locked"))?;
     Ok(Json(RecoveryResponse {
         account_id,
@@ -229,7 +229,9 @@ impl CurrentPassword {
         tx: &mut Transaction<'_, Postgres>,
     ) -> AppResult<()> {
         failures::forget(&mut **tx, &failures::name_key(&state.config, &self.name)).await?;
-        state.limits.signed_in(&self.name, &self.client);
+        state
+            .limits
+            .signed_in(&self.name, &self.client, Proved::Password);
         Ok(())
     }
 }

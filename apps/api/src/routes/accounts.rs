@@ -36,7 +36,7 @@ use crate::keys::{
     KdfSettings, LoginKind, check_key_id, check_wrap, login_hash, new_username, same_hash,
     sign_in_name, signing_key, verify_sign_up, verify_upgrade,
 };
-use crate::limits::{Client, client_key};
+use crate::limits::{Client, Proved, client_key};
 use crate::models::{
     AccountKeysRequest, AccountResponse, KdfSettingsRequest, LoginKeyRequest, NewAccountRequest,
     RefreshRequest, RegisterDeviceRequest, SessionResponse, SignInResponse, TokensResponse,
@@ -228,7 +228,7 @@ async fn check_old_password(
         return Err(AppError::wrong_password(WRONG_OLD_PASSWORD));
     }
     failures::forget(&state.db, &failures_key).await?;
-    limits.signed_in(&name, &client);
+    limits.signed_in(&name, &client, Proved::Password);
     Ok(())
 }
 
@@ -420,7 +420,7 @@ pub async fn login(
     };
     tx.commit().await?;
     failures::forget(&state.db, &failures_key).await?;
-    limits.signed_in(&name, &client);
+    limits.signed_in(&name, &client, Proved::Password);
     let challenge = challenge.ok_or_else(|| AppError::forbidden("this account is locked"))?;
     Ok(Json(SignInResponse {
         account_id,
