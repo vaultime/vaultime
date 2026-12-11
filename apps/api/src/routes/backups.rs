@@ -23,18 +23,17 @@ use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
 use super::blobs::{
-    attach_blobs, collect_unreferenced_blobs, kept_usage, still_wanted, storage_full, upload_room,
-    validate_blob_ids,
+    attach_blobs, collect_unreferenced_blobs, in_units, kept_usage, still_wanted, storage_full,
+    upload_room, validate_blob_ids,
 };
 use super::writers::{self, Head};
 use crate::AppState;
 use crate::auth::{AccountSession, DeviceSession};
 use crate::challenges::{Lock, Signed, signed_by_session};
 use crate::constants::{
-    BYTES_PER_MIB, DOWNLOAD_CHUNK_BYTES, IMAGE_BLOCK_BYTES, MAINTENANCE_INTERVAL_SECS,
-    MAX_BACKUP_METADATA_BYTES, MAX_BLOB_IDS_PER_BACKUP, MAX_DEVICE_FIELD_CHARS,
-    MAX_DEVICES_PER_ACCOUNT, MAX_LISTED_BACKUPS, SECS_PER_MINUTE, UNSTARTED_UPLOAD_SECS,
-    UPLOAD_WRITE_BUFFER_BYTES,
+    DOWNLOAD_CHUNK_BYTES, IMAGE_BLOCK_BYTES, MAINTENANCE_INTERVAL_SECS, MAX_BACKUP_METADATA_BYTES,
+    MAX_BLOB_IDS_PER_BACKUP, MAX_DEVICE_FIELD_CHARS, MAX_DEVICES_PER_ACCOUNT, MAX_LISTED_BACKUPS,
+    SECS_PER_MINUTE, UNSTARTED_UPLOAD_SECS, UPLOAD_WRITE_BUFFER_BYTES,
 };
 use crate::error::{AppError, AppResult};
 use crate::models::{
@@ -325,8 +324,8 @@ pub async fn upload_backup_content(
                 return Err(storage_full(state.config.max_account_bytes));
             }
             return Err(AppError::bad_request(format!(
-                "backup exceeds the current {} MiB size limit",
-                max_backup_bytes / BYTES_PER_MIB
+                "backup exceeds the current {} size limit",
+                in_units(max_backup_bytes)
             )));
         }
         Err(error) => {

@@ -5,8 +5,10 @@
 
 // Units
 
+/// Bytes in one kibibyte.
+pub const BYTES_PER_KIB: i64 = 1024;
 /// Bytes in one mebibyte.
-pub const BYTES_PER_MIB: i64 = 1024 * 1024;
+pub const BYTES_PER_MIB: i64 = 1024 * BYTES_PER_KIB;
 /// Bytes in one gibibyte.
 pub const BYTES_PER_GIB: i64 = 1024 * BYTES_PER_MIB;
 /// Seconds in one minute.

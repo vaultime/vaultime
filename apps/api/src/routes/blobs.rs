@@ -26,7 +26,9 @@ use super::backups::{
 use crate::AppState;
 use crate::auth::{AccountSession, DeviceSession};
 use crate::config::Config;
-use crate::constants::{BLOB_PAGE_IDS, BYTES_PER_GIB, BYTES_PER_MIB, IMAGE_BLOCK_BYTES};
+use crate::constants::{
+    BLOB_PAGE_IDS, BYTES_PER_GIB, BYTES_PER_KIB, BYTES_PER_MIB, IMAGE_BLOCK_BYTES,
+};
 use crate::error::{AppError, AppResult};
 use crate::models::StorageResponse;
 use crate::requests::{Work, paced_body};
@@ -522,25 +524,50 @@ fn validate_blob_id(id: &str) -> AppResult<String> {
 
 fn too_large(max_bytes: i64) -> AppError {
     AppError::bad_request(format!(
-        "artwork exceeds the {} MiB size limit",
-        max_bytes / BYTES_PER_MIB
+        "artwork exceeds the {} size limit",
+        in_units(max_bytes)
     ))
 }
 
-pub(super) fn storage_full(max_account_bytes: i64) -> AppError {
-    let limit = if max_account_bytes % BYTES_PER_GIB == 0 {
-        format!("{} GiB", max_account_bytes / BYTES_PER_GIB)
+/// `bytes` by the largest unit it fills, whole gibibytes as such, so a
+/// limit under a mebibyte never reads as none.
+pub(super) fn in_units(bytes: i64) -> String {
+    if bytes >= BYTES_PER_GIB && bytes % BYTES_PER_GIB == 0 {
+        format!("{} GiB", bytes / BYTES_PER_GIB)
+    } else if bytes >= BYTES_PER_MIB {
+        format!("{} MiB", bytes / BYTES_PER_MIB)
+    } else if bytes >= BYTES_PER_KIB {
+        format!("{} KiB", bytes / BYTES_PER_KIB)
     } else {
-        format!("{} MiB", max_account_bytes / BYTES_PER_MIB)
-    };
+        format!("{bytes} bytes")
+    }
+}
+
+pub(super) fn storage_full(max_account_bytes: i64) -> AppError {
     AppError::storage_full(format!(
-        "this account's {limit} of cloud storage is full. Delete older backups to make room."
+        "this account's {} of cloud storage is full. Delete older backups to make room.",
+        in_units(max_account_bytes)
     ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sizes_read_in_units() {
+        let read = [
+            (BYTES_PER_GIB, "1 GiB"),
+            (BYTES_PER_GIB * 3 / 2, "1536 MiB"),
+            (512 * BYTES_PER_MIB, "512 MiB"),
+            (500_000, "488 KiB"),
+            (64 * BYTES_PER_KIB, "64 KiB"),
+            (512, "512 bytes"),
+        ];
+        for (bytes, words) in read {
+            assert_eq!(in_units(bytes), words);
+        }
+    }
 
     #[test]
     fn blob_ids_are_lowercased_and_deduplicated() {
