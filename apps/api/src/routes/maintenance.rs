@@ -26,6 +26,7 @@ use super::blobs::{BLOB_FOLDER, collect_unreferenced_blobs};
 use crate::AppState;
 use crate::constants::{MAINTENANCE_INTERVAL_SECS, UNNAMED_FILES_LOGGED};
 use crate::error::AppResult;
+use crate::files::sync_folder;
 
 pub fn spawn_maintenance(state: AppState) {
     tokio::spawn(async move {
@@ -225,7 +226,9 @@ struct Swept {
 
 /// Removes the files in `folder` that uploads left unfinished or whose
 /// storage key, `prefix` and their name, is noted but not named in `known`,
-/// and lists the other ones no row names. Leaves folders alone.
+/// and lists the other ones no row names. Leaves folders alone. Where it
+/// removed any, the folder's entries reach the disk before it returns, so
+/// no file comes back after a power cut once its note went.
 async fn sweep_folder(
     folder: &Path,
     prefix: &str,
@@ -237,6 +240,7 @@ async fn sweep_folder(
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
+    let removed_before = swept.removed;
     while let Some(entry) = entries.next_entry().await? {
         if entry.file_type().await?.is_dir() {
             continue;
@@ -256,6 +260,9 @@ async fn sweep_folder(
                 swept.first_unnamed.push(key);
             }
         }
+    }
+    if swept.removed > removed_before {
+        sync_folder(folder).await?;
     }
     Ok(())
 }

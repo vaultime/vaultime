@@ -8,6 +8,7 @@ mod connections;
 mod constants;
 mod error;
 mod failures;
+mod files;
 mod keys;
 mod limits;
 mod models;
@@ -109,7 +110,7 @@ async fn main() -> Result<(), AppError> {
 
 /// Connects to the database, brings its schema up to date and takes the port.
 async fn start(config: Arc<Config>) -> Result<(AppState, TcpListener), AppError> {
-    tokio::fs::create_dir_all(&config.backup_root).await?;
+    files::make_folder(&config.backup_root, None).await?;
 
     let db = PgPoolOptions::new()
         .max_connections(DB_MAX_CONNECTIONS)

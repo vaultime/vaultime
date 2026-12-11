@@ -30,6 +30,7 @@ use crate::constants::{
     BLOB_PAGE_IDS, BYTES_PER_GIB, BYTES_PER_KIB, BYTES_PER_MIB, IMAGE_BLOCK_BYTES,
 };
 use crate::error::{AppError, AppResult};
+use crate::files::{make_folder, sync_folder};
 use crate::models::StorageResponse;
 use crate::requests::{Work, paced_body};
 
@@ -86,14 +87,11 @@ pub async fn upload_blob(
     }
 
     let storage_key = format!("{account_id}/{BLOB_FOLDER}/{blob_id}.{}", Uuid::new_v4());
-    let final_path = state.config.backup_root.join(&storage_key);
-    let temp_path = state
-        .config
-        .backup_root
-        .join(format!("{storage_key}.{UNFINISHED_EXTENSION}"));
-    if let Some(parent) = final_path.parent() {
-        fs::create_dir_all(parent).await?;
-    }
+    let root = &state.config.backup_root;
+    let final_path = root.join(&storage_key);
+    let temp_path = root.join(format!("{storage_key}.{UNFINISHED_EXTENSION}"));
+    let folder = final_path.parent().unwrap_or(root);
+    make_folder(folder, Some(root)).await?;
 
     let limit = room.min(max_blob_bytes);
     let received = receive_body(paced_body(request), &temp_path, limit).await;
@@ -130,6 +128,8 @@ pub async fn upload_blob(
         return Err(error.into());
     }
     fs::rename(&temp_path, &final_path).await?;
+    // Before the row names it, as the sweep takes a part file no row names.
+    sync_folder(folder).await?;
 
     // In a task of its own, so a request that goes away while the row is
     // saved holds the lock until it is, and no upload or cleanup of the

@@ -36,6 +36,7 @@ use crate::constants::{
     SECS_PER_MINUTE, UNSTARTED_UPLOAD_SECS, UPLOAD_WRITE_BUFFER_BYTES,
 };
 use crate::error::{AppError, AppResult};
+use crate::files::{make_folder, sync_folder};
 use crate::models::{
     BackupRecordResponse, CreateBackupRequest, CreateDeviceBackupRequest, CreatedBackupResponse,
 };
@@ -329,9 +330,8 @@ pub async fn upload_backup_content(
     let root = &state.config.backup_root;
     let final_path = backup_path(root, &backup.storage_key);
     let temp_path = temporary_backup_path(&final_path, backup_id);
-    if let Some(parent) = final_path.parent() {
-        fs::create_dir_all(parent).await?;
-    }
+    let folder = final_path.parent().unwrap_or(root);
+    make_folder(folder, Some(root)).await?;
 
     let max_backup_bytes = state.config.max_backup_bytes;
     let room = upload_room(&state, auth.account_id()).await?;
@@ -365,6 +365,8 @@ pub async fn upload_backup_content(
     }
 
     fs::rename(&temp_path, &final_path).await?;
+    // Before the row names it, as the sweep takes a part file no row names.
+    sync_folder(folder).await?;
 
     let row = match store_backup(&state, auth.account_id(), backup_id, size_bytes).await {
         Ok(row) => row,
