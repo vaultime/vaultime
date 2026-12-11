@@ -4,7 +4,7 @@
 import { expect, type Page, type TestInfo } from "@playwright/test";
 import { TEXT_SIZE_CHOICES_PERCENT } from "../src/lib/constants";
 import { CARD_ROOT, POPUP_ROOT, type SamplePopup } from "./popups";
-import { focusStop, probe, type Finding } from "./probe";
+import { focusStop, probe, settled, type Finding } from "./probe";
 
 export interface Size {
   name: string;
@@ -160,6 +160,9 @@ const SAMPLE_TIME = "2026-11-28T20:14:00+01:00";
 // A page that loaded or changed size has settled once its document stayed
 // unchanged this long, as observers of its size may wait on timers.
 const QUIET_MS = 150;
+// And for this many frames, counted once the window has its new size, as a
+// shape an observer of a size picks comes a frame and a render after it.
+const QUIET_FRAMES = 3;
 // It waits at most this long for that.
 const SETTLE_MAX_MS = 3000;
 // A scrolled page has settled once this many rounds of its task queue went
@@ -177,35 +180,21 @@ const STILL = "*, *::before, *::after { transition: none !important; animation: 
 const BOX_COLOR = "#ff3b5c";
 
 /**
- * Waits two frames, so a scroll has been told, then until the document stops
- * changing. A page that still changes after SETTLE_MAX_MS fails, as it would
- * be measured halfway.
+ * Waits until the window has the size the check set and the document then
+ * stopped changing, see `settled`. A page that still changes after
+ * SETTLE_MAX_MS fails, as it would be measured halfway.
  */
 async function settle(page: Page) {
-  const quiet = await page.evaluate(
-    ({ quiet, max }) =>
-      new Promise<boolean>((resolve) => {
-        requestAnimationFrame(() =>
-          requestAnimationFrame(() => {
-            let timer = setTimeout(() => done(true), quiet);
-            const limit = setTimeout(() => done(false), max);
-            const observer = new MutationObserver(() => {
-              clearTimeout(timer);
-              timer = setTimeout(() => done(true), quiet);
-            });
-            observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
-            function done(settled: boolean) {
-              observer.disconnect();
-              clearTimeout(timer);
-              clearTimeout(limit);
-              resolve(settled);
-            }
-          }),
-        );
-      }),
-    { quiet: QUIET_MS, max: SETTLE_MAX_MS },
-  );
-  expect.soft(quiet, `the page settled within ${SETTLE_MAX_MS} ms at ${page.url()}`).toBe(true);
+  const size = page.viewportSize();
+  if (!size) throw new Error("the checks set the window's size before they settle a page");
+  const { sized, settled: quiet } = await page.evaluate(settled, {
+    ...size,
+    quietMs: QUIET_MS,
+    quietFrames: QUIET_FRAMES,
+    maxMs: SETTLE_MAX_MS,
+  });
+  expect.soft(sized, `the window took ${size.width}x${size.height} within ${SETTLE_MAX_MS} ms at ${page.url()}`).toBe(true);
+  expect.soft(quiet || !sized, `the page settled within ${SETTLE_MAX_MS} ms at ${page.url()}`).toBe(true);
 }
 
 /**

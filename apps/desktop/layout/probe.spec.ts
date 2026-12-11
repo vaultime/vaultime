@@ -3,7 +3,7 @@
 
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import { focusStop, probe, type Finding, type Rule } from "./probe";
+import { focusStop, probe, settled, type Finding, type Rule, type SettleOptions } from "./probe";
 
 /** What the probe finds on a page made of `body`. */
 async function probed(page: Page, body: string, phone = false, textScale = 1): Promise<Finding[]> {
@@ -305,5 +305,41 @@ test.describe("the probe", () => {
       `<details><summary>Event log</summary><p style="position: absolute; top: 40px; width: 3000px">Thu 04:49 PM</p></details><p style="position: absolute; top: 40px">Totals</p>`,
     ];
     for (const body of hidden) expect(await broken(page, body)).toEqual([]);
+  });
+});
+
+test.describe("the settle", () => {
+  // A box that takes another shape below 800 pixels once an observer of its
+  // size heard of it, `later` as the year's calendar does a render later.
+  const shaped = (later: string) => `<div id="shape">rows</div><script>
+    const change = () => { shape.textContent = innerWidth < 800 ? "months" : "rows" };
+    new ResizeObserver(() => ${later}).observe(document.documentElement);
+  </script>`;
+  const options = { width: 700, height: 600, quietMs: 50, quietFrames: 3, maxMs: 3000 };
+  // What the settle answers, with the box's shape at that moment, as the check measures then.
+  const settleAndLook = (page: Page, options: SettleOptions) =>
+    page.evaluate(`(${settled})(${JSON.stringify(options)}).then((answer) => ({ ...answer, shape: shape.textContent }))`);
+
+  test("waits for a late size and its shape", async ({ page }) => {
+    await page.setViewportSize({ width: 1000, height: 700 });
+    await page.setContent(shaped("setTimeout(change)"));
+    // The size reaches the page well after the settle began, as on a busy machine.
+    const waiting = settleAndLook(page, options);
+    await page.waitForTimeout(400);
+    await page.setViewportSize({ width: options.width, height: options.height });
+    expect(await waiting).toEqual({ sized: true, settled: true, shape: "months" });
+  });
+
+  test("waits frames for a shape after the size", async ({ page }) => {
+    await page.setViewportSize({ width: 1000, height: 700 });
+    await page.setContent(shaped("requestAnimationFrame(() => requestAnimationFrame(change))"));
+    const waiting = settleAndLook(page, { ...options, quietMs: 0 });
+    await page.setViewportSize({ width: options.width, height: options.height });
+    expect(await waiting).toEqual({ sized: true, settled: true, shape: "months" });
+  });
+
+  test("tells a size the window never takes", async ({ page }) => {
+    await page.setContent("<p>Still</p>");
+    expect(await page.evaluate(settled, { ...options, width: 123, maxMs: 300 })).toEqual({ sized: false, settled: false });
   });
 });

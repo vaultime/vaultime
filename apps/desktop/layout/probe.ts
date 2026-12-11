@@ -18,6 +18,71 @@ export type Rule =
   | "line-length"
   | "bad-allow";
 
+/** How long a page has to stay unchanged, and the size it waits for. */
+export interface SettleOptions {
+  /**
+   * The window size the check asked for, which the page waits to have, as
+   * media queries see it. `innerWidth` grows where a phone zooms out to a
+   * page wider than its screen, and an element's own width leaves out a
+   * scroll bar.
+   */
+  width: number;
+  height: number;
+  /** How long the document has to stay unchanged, in milliseconds. */
+  quietMs: number;
+  /** How many frames it has to stay unchanged as well. */
+  quietFrames: number;
+  /** How long it waits at most, in milliseconds. */
+  maxMs: number;
+}
+
+/** Whether the window took the asked size, and whether the document then stopped changing. */
+export interface Settled {
+  sized: boolean;
+  settled: boolean;
+}
+
+/**
+ * Waits in the page until the window has the size the check asked for, then
+ * until the document stayed unchanged for `quietMs` and `quietFrames`
+ * frames. A busy machine lets a new size reach the page a few frames after
+ * the call that set it, and a shape that an observer of a size picks comes
+ * a render after that, so neither a timer alone nor frames alone see it
+ * coming. Gives up after `maxMs`.
+ */
+export function settled(options: SettleOptions): Promise<Settled> {
+  return new Promise((resolve) => {
+    const size = matchMedia(`(width: ${options.width}px) and (height: ${options.height}px)`);
+    let sized = false;
+    let changedAt = performance.now();
+    let frames = 0;
+    const observer = new MutationObserver(() => {
+      changedAt = performance.now();
+      frames = 0;
+    });
+    observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+    const limit = setTimeout(() => done(false), options.maxMs);
+    let frame = requestAnimationFrame(function tick() {
+      const now = performance.now();
+      if (!sized) {
+        sized = size.matches;
+        changedAt = now;
+        frames = 0;
+      } else if (++frames >= options.quietFrames && now - changedAt >= options.quietMs) {
+        done(true);
+        return;
+      }
+      frame = requestAnimationFrame(tick);
+    });
+    function done(quiet: boolean) {
+      observer.disconnect();
+      clearTimeout(limit);
+      cancelAnimationFrame(frame);
+      resolve({ sized, settled: sized && quiet });
+    }
+  });
+}
+
 /** A box in window pixels. */
 export interface Box {
   x: number;
