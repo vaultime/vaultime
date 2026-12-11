@@ -188,6 +188,7 @@ async fn start_upload(
     source_pc: Option<&str>,
 ) -> AppResult<OwnedMutexGuard<()>> {
     let upload = state.limits.uploads.lock(account_id).await?;
+    bring_back_stamps_ahead(state, account_id).await?;
     // Nothing comes in while this holds the lock, and each image that came
     // noted its backup's progress, so an unfinished backup that made none
     // for so long lost its upload.
@@ -197,6 +198,26 @@ async fn start_upload(
     }
     enforce_backup_limits(state, account_id, source_pc).await?;
     Ok(upload)
+}
+
+/// Brings the times at which the server took the account's backups and
+/// images back to now where its clock ran ahead then, so the pause between
+/// backups and the waits before an unfinished backup or an unused image goes
+/// run from now by the clock as it is, never up to a time it showed ahead.
+/// Runs under the account's upload lock, so nothing stamps them meanwhile.
+pub(super) async fn bring_back_stamps_ahead(state: &AppState, account_id: Uuid) -> AppResult<()> {
+    sqlx::query(
+        "WITH backups AS (
+             UPDATE cloud_backups SET uploaded_at = NOW()
+             WHERE account_id = $1 AND uploaded_at > NOW()
+         )
+         UPDATE cloud_blobs SET uploaded_at = NOW()
+         WHERE account_id = $1 AND uploaded_at > NOW()",
+    )
+    .bind(account_id)
+    .execute(&state.db)
+    .await?;
+    Ok(())
 }
 
 /// Adds a backup that waits for its artwork and its content. The backup and
@@ -611,8 +632,7 @@ async fn enforce_backup_limits(
     }
 
     let min_interval_secs = state.config.min_backup_interval_secs;
-    // A backup ahead of the clock, as one taken before the clock was set
-    // back, counts as just made, so the pause never grows past its length.
+    // `bring_back_stamps_ahead` left none ahead of the clock.
     if let Some(age_secs) = last_complete_age_secs {
         let left = min_interval_secs - age_secs.max(0);
         if left > 0 {
@@ -1481,6 +1501,83 @@ mod db_tests {
             .await
             .unwrap();
         assert_eq!(age_and_wait(&mut pc).await, (Some(0), Some(15 * 60)));
+    }
+
+    #[sqlx::test]
+    async fn clock_back_waits_one_pause(db: PgPool) {
+        let server = Server::new(db);
+        let (anna, desk) = anna(&server).await;
+        let token = desk.access;
+        let mut pc = registered(&server, &anna, &token, "pc-a").await;
+        server.back_up(&anna, &token, &mut pc, b"one").await;
+        // Taken while the clock ran a day ahead, which then came back.
+        sqlx::query("UPDATE cloud_backups SET uploaded_at = NOW() + INTERVAL '1 day'")
+            .execute(&server.db)
+            .await
+            .unwrap();
+        let (status, answer) = server.create_backup(&token, &mut pc, b"two", &[]).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        assert_eq!(answer["error"]["retry_after_secs"], 15 * 60);
+
+        // The pause passed since that try.
+        sqlx::query("UPDATE cloud_backups SET uploaded_at = uploaded_at - INTERVAL '15 minutes'")
+            .execute(&server.db)
+            .await
+            .unwrap();
+        let (status, answer) = server.create_backup(&token, &mut pc, b"two", &[]).await;
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+    }
+
+    #[sqlx::test]
+    async fn unfinished_ahead_goes_stale(db: PgPool) {
+        let server = Server::new(db);
+        let (anna, desk) = anna(&server).await;
+        let token = desk.access;
+        let mut a = registered(&server, &anna, &token, "pc-a").await;
+        let mut b = registered(&server, &anna, &token, "pc-b").await;
+        let image = "ab".repeat(32);
+        let (status, _) = server.create_backup(&token, &mut a, b"one", &[image]).await;
+        assert_eq!(status, StatusCode::CREATED);
+        // An image no backup needs, both taken while the clock ran ahead.
+        let account = server.account_id("anna").await;
+        sqlx::query(
+            "INSERT INTO cloud_blobs (account_id, id, storage_key, size_bytes)
+             VALUES ($1, repeat('0', 64), 'left', 10)",
+        )
+        .bind(account)
+        .execute(&server.db)
+        .await
+        .unwrap();
+        for table in ["cloud_backups", "cloud_blobs"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE {table} SET uploaded_at = NOW() + INTERVAL '1 day'"
+            )))
+            .execute(&server.db)
+            .await
+            .unwrap();
+        }
+        let (status, _) = server.create_backup(&token, &mut b, b"two", &[]).await;
+        assert_eq!(status, StatusCode::CONFLICT, "still coming in");
+
+        // Long enough since that try for both to go.
+        for table in ["cloud_backups", "cloud_blobs"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE {table} SET uploaded_at = uploaded_at - INTERVAL '2 hours'"
+            )))
+            .execute(&server.db)
+            .await
+            .unwrap();
+        }
+        let (status, answer) = server.create_backup(&token, &mut b, b"two", &[]).await;
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+        super::collect_unreferenced_blobs(&server.state, account)
+            .await
+            .unwrap();
+        let images: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cloud_blobs")
+            .fetch_one(&server.db)
+            .await
+            .unwrap();
+        assert_eq!(images, 0);
     }
 
     /// Sends `body` as the content of the backup `id` and answers with the

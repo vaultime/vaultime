@@ -19,7 +19,8 @@ use tokio::fs;
 use uuid::Uuid;
 
 use super::backups::{
-    UNFINISHED_EXTENSION, prune_stale_pending_backups, remove_file_if_present, rotate_account,
+    UNFINISHED_EXTENSION, bring_back_stamps_ahead, prune_stale_pending_backups,
+    remove_file_if_present, rotate_account,
 };
 use super::blobs::{BLOB_FOLDER, collect_unreferenced_blobs};
 use crate::AppState;
@@ -63,6 +64,7 @@ async fn run(state: &AppState) -> AppResult<()> {
         };
         // Each step runs also when one before it failed.
         let steps = [
+            bring_back_stamps_ahead(state, account_id).await,
             prune_stale_pending_backups(state, account_id).await,
             rotate_account(state, account_id).await,
             collect_unreferenced_blobs(state, account_id).await,
