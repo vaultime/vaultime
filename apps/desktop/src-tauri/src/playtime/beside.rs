@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::constants::{
@@ -51,66 +52,63 @@ struct Measured {
 /// runs up to `now_ms`, and other open ones where their stretches lie, up
 /// to their last event without what a copy of a phone's play yields to
 /// copies of its play, see `slices::place_session`.
-fn runs(db: &Database, this_device: &str, now_ms: i64) -> Result<Vec<Run>> {
-    let links = games::links(db)?;
-    db.with_conn(|conn| {
-        let stepping: HashSet<String> = {
-            let mut stmt =
-                conn.prepare_cached(&format!("SELECT id FROM games WHERE {STEPS_ASIDE}"))?;
-            let rows = stmt.query_map([], |row| row.get(0))?;
-            rows.collect::<rusqlite::Result<_>>()?
+fn runs(conn: &Connection, this_device: &str, now_ms: i64) -> Result<Vec<Run>> {
+    let links = games::links_in(conn)?;
+    let stepping: HashSet<String> = {
+        let mut stmt = conn.prepare_cached(&format!("SELECT id FROM games WHERE {STEPS_ASIDE}"))?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let running: HashSet<String> = crate::db::repo::sessions::running_here(conn)?
+        .into_iter()
+        .filter(|session| session.device_id == this_device)
+        .map(|session| session.id)
+        .collect();
+    let mut stored = conn.prepare_cached(
+        "SELECT span_start, span_end FROM play_spans
+             WHERE session_id = ?1 AND runtime_ms > 0 ORDER BY span_start",
+    )?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, game_id, device_id, started_at_wall, ended_at_wall FROM sessions
+             WHERE ended_at_wall IS NULL OR runtime_ms > 0",
+    )?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut runs = Vec::with_capacity(rows.len());
+    for (id, game_id, device_id, start, end) in rows {
+        let Some(start_ms) = wall_ms(&start) else {
+            continue;
         };
-        let running: HashSet<String> = crate::db::repo::sessions::running_here(conn)?
-            .into_iter()
-            .filter(|session| session.device_id == this_device)
-            .map(|session| session.id)
-            .collect();
-        let mut stored = conn.prepare_cached(
-            "SELECT span_start, span_end FROM play_spans
-                 WHERE session_id = ?1 AND runtime_ms > 0 ORDER BY span_start",
-        )?;
-        let mut stmt = conn.prepare_cached(
-            "SELECT id, game_id, device_id, started_at_wall, ended_at_wall FROM sessions
-                 WHERE ended_at_wall IS NULL OR runtime_ms > 0",
-        )?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut runs = Vec::with_capacity(rows.len());
-        for (id, game_id, device_id, start, end) in rows {
-            let Some(start_ms) = wall_ms(&start) else {
-                continue;
-            };
-            let pieces = match end {
-                Some(end) => vec![(start_ms, wall_ms(&end).unwrap_or(start_ms))],
-                None if running.contains(&id) => vec![(start_ms, now_ms)],
-                // Copies of one play a phone read twice count once.
-                None => stored
-                    .query_map([&id], |row| Ok((row.get(0)?, row.get(1)?)))?
-                    .collect::<rusqlite::Result<_>>()?,
-            };
-            let steps = stepping.contains(&game_id);
-            let game_id = links.get(&game_id).cloned().unwrap_or(game_id);
-            for (start_ms, end_ms) in pieces {
-                runs.push(Run {
-                    stepping: steps,
-                    game_id: game_id.clone(),
-                    device_id: device_id.clone(),
-                    start_ms,
-                    end_ms,
-                });
-            }
+        let pieces = match end {
+            Some(end) => vec![(start_ms, wall_ms(&end).unwrap_or(start_ms))],
+            None if running.contains(&id) => vec![(start_ms, now_ms)],
+            // Copies of one play a phone read twice count once.
+            None => stored
+                .query_map([&id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?,
+        };
+        let steps = stepping.contains(&game_id);
+        let game_id = links.get(&game_id).cloned().unwrap_or(game_id);
+        for (start_ms, end_ms) in pieces {
+            runs.push(Run {
+                stepping: steps,
+                game_id: game_id.clone(),
+                device_id: device_id.clone(),
+                start_ms,
+                end_ms,
+            });
         }
-        Ok(runs)
-    })
+    }
+    Ok(runs)
 }
 
 /// How `game_id` ran beside other games among `runs`. Only games that do not
@@ -192,24 +190,27 @@ fn beside_others(game_id: &str, runs: &[Run]) -> Measured {
 }
 
 /// Why `game_id`'s page should suggest that it steps aside, or None when it
-/// does already or does not look like a launcher left open.
+/// does already or does not look like a launcher left open. Read in one
+/// transaction, so a change meanwhile never weighs a run under another game.
 pub fn steps_aside_hint(
     db: &Database,
     game_id: &str,
     this_device: &str,
     now_ms: i64,
 ) -> Result<Option<StepsAsideHint>> {
-    if db.with_conn(|conn| steps_aside(conn, game_id))? {
-        return Ok(None);
-    }
-    let beside = beside_others(game_id, &runs(db, this_device, now_ms)?);
-    let suggest = beside.share >= STEPS_ASIDE_HINT_MIN_SHARE
-        && beside.beside_ms >= STEPS_ASIDE_HINT_MIN_MS
-        && beside.opened_first_share >= STEPS_ASIDE_HINT_MIN_OPENED_FIRST_SHARE;
-    Ok(suggest.then_some(StepsAsideHint {
-        beside_ms: beside.beside_ms,
-        share: beside.share,
-    }))
+    db.with_transaction(|conn| {
+        if steps_aside(conn, game_id)? {
+            return Ok(None);
+        }
+        let beside = beside_others(game_id, &runs(conn, this_device, now_ms)?);
+        let suggest = beside.share >= STEPS_ASIDE_HINT_MIN_SHARE
+            && beside.beside_ms >= STEPS_ASIDE_HINT_MIN_MS
+            && beside.opened_first_share >= STEPS_ASIDE_HINT_MIN_OPENED_FIRST_SHARE;
+        Ok(suggest.then_some(StepsAsideHint {
+            beside_ms: beside.beside_ms,
+            share: beside.share,
+        }))
+    })
 }
 
 #[cfg(test)]
@@ -269,7 +270,8 @@ mod tests {
             &[resumed(at(0), PACKAGE), paused(at(50), PACKAGE)],
             70,
         );
-        let own: i64 = runs(&db, "phone", at(70))
+        let own: i64 = db
+            .with_conn(|conn| runs(conn, "phone", at(70)))
             .unwrap()
             .iter()
             .filter(|run| run.game_id == game)

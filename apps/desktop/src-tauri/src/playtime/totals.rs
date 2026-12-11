@@ -3684,6 +3684,9 @@ mod tests {
         once("live bar", &mut || {
             crate::commands::sessions::active_sessions(&db, &live).unwrap();
         });
+        once("steps-aside hint", &mut || {
+            crate::playtime::beside::steps_aside_hint(&db, &match_game, &here, now).unwrap();
+        });
         #[cfg(desktop)]
         once("tray", &mut || {
             crate::tray::status_lines(&db, &live, &here, tick).unwrap();
