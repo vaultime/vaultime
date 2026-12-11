@@ -33,9 +33,10 @@
 //!   lies in its epoch. The host reads it only for an address of its own at
 //!   home or the broadcast of its network there, so a probe that went to an
 //!   address the host had before, which another device may hold now, gets
-//!   an answer nowhere. It answers only a probe sent since it began to hear,
-//!   as it keeps the nonces it answered only in memory, so a probe someone
-//!   recorded before the host started again gets no second answer.
+//!   an answer nowhere. It answers only a probe sent at most
+//!   `PAIRING_PROBE_SKEW_SECS` before it began to hear, as it keeps the
+//!   nonces it answered only in memory, so a probe someone recorded more
+//!   than that before the host started again gets no second answer.
 //! - An answer, as long: a random nonce of its own, the port masked with
 //!   the first two bytes of the tag of `MASK_LABEL` and both nonces, the
 //!   probe's first, the tag of `ANSWER_LABEL`, both nonces, the IPv4
