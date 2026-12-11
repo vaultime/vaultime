@@ -13,7 +13,7 @@ Play on more than one PC and bring it together in one history. Each PC keeps rec
 Vaultime saves a backup of this PC before each merge, so restoring that backup undoes it, though this PC still knows how far the other PC's ledger went, so an older copy of it stays out. These backups stay in the `backups` folder inside the data folder, also when the automatic backups go to a folder you picked, so a drive that is away never holds up a merge. They are named `vaultime-safety`, and the newest three are kept apart from the seven daily ones, so merges never push those out. Merge again later and only what is new comes in. Notes and statuses come with every merge, and the one set last wins on every device: one you set after another device's came in counts as later, whatever the clocks of the two devices say. Sessions you removed here never come back, and neither does play removed on the other PC: a backup older than one of that PC merged here before, whichever way each came, never comes in, and the dialog says what to do. This PC notes how far each PC's ledger went in the same step that brings its play. Should that note not read, as after a change to the database outside Vaultime, merges of that PC stop and say so, or merges of every PC when none of it reads, and restoring a backup of this PC made before the change brings the note back. A restore keeps this true for the library it brings: what its backup had merged of each PC counts as merged, so play of another PC that it lacks comes in once with that PC's next merge, while a copy older than one this PC saw before stays out. A first merge of a PC whose backup holds no finished play yet brings nothing, but it records that you trust that PC, so its newer backups come in by themselves.
 
 > [!NOTE]
-> A merge is not a sync. The other PC never changes. A backup you pick merges only when you start it, and from a sync folder or the cloud only the first merge of a PC waits for you, none of a device this PC trusts already, like one it paired with or a phone that joined by its code.
+> A merge is not a sync. The other PC never changes. A backup you pick merges only when you start it. From a sync folder or the cloud, the first merge of a PC waits for you, and so does a backup with a new key or with sessions that fail their check. A device this PC trusts already, like one it paired with or a phone that joined by its code, needs no first merge.
 
 ### From a sync folder
 
@@ -49,7 +49,7 @@ When a PC signs with a new key, for example after its key file was lost, its new
 
 Only confirm when you know the backup really comes from that PC.
 
-A restore gives a PC a new key as well, but there its old key hands over to the new one. PCs that trusted the old key take the new one without asking once they merge that PC's own backup. Its new sessions that reach a PC only through another PC's backup wait for a confirmation until then.
+A restore gives a PC a new key as well, but there its old key hands over to the new one. PCs that trusted the old key take the new one without asking once they merge that PC's own backup. Its new sessions that reach a PC through another device's backup come in at once when that backup carries its ledger with the handover. From a backup of an older version they wait for its own backup, see [Which sessions count](#which-sessions-count).
 
 ## Running sessions
 

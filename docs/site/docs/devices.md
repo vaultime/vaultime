@@ -11,7 +11,7 @@ Three ways bring your devices together, and you can use more than one at a time.
 | Needs | Both devices in your network at home | A folder a sync service or a NAS keeps the same | A [Vaultime server](own-server.md) you run |
 | Phones | Yes | No | Yes |
 | Away from home | No | Wherever the folder syncs | Yes |
-| Encrypted | On the way between the devices | Yes, before it leaves the PC | Yes, before it leaves the device |
+| Encrypted | On the way between the devices | Yes, before it leaves the PC, but a folder of 0.7 stays plain until **Encrypt**, and a PC without a keyring keeps one plain | Yes, before it leaves the device |
 
 - [Devices at home](backups.md#devices-at-home) pairs a phone or another PC with a PC over your network at home. It needs no server and no account, only both devices at home with Vaultime running.
 - A [sync folder](backups.md#sync-folder) suits PCs that share a folder already, like one in Syncthing or on a NAS. A phone cannot use one.
