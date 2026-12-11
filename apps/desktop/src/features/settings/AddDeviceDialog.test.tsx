@@ -172,6 +172,12 @@ describe("adding a device", () => {
     await waitFor(() => expect(core.pairingOpen).toHaveBeenCalledTimes(2));
   });
 
+  it("tells how to pair a known device again", async () => {
+    renderDialog(() => ({ state: "ended", reason: "known_device" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
+    expect(await screen.findByText(/where one still lists the other, pick Remove and then Forget now/)).toBeTruthy();
+  });
+
   it("says what failed on this side", async () => {
     renderDialog(() => ({ state: "failed", message: "Could not keep the paired devices." }));
     fireEvent.click(screen.getByRole("button", { name: "Show the code" }));

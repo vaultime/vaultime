@@ -101,13 +101,16 @@ pub const KEY_LOCKED: &str = concat!(
     "'s pairing key without asking, as the system keeps its credential store locked. Pick Unlock, which asks for it."
 );
 
-/// What the page says of a pairing key the store lost.
+/// What the page says of a pairing key the store lost. The other device
+/// keeps this one as removed until this one heard so, which it never can
+/// under a new key, and turns a new pairing of it away meanwhile, so the
+/// player forgets it there.
 pub const KEY_MISSING: &str = concat!(
     "This ",
     device!(),
-    " no longer has the key it paired with, as its credential store lost it. Remove the device here and this ",
+    " no longer has the key it paired with, as its credential store lost it. Remove the device here, then remove this ",
     device!(),
-    " on it, then pair again."
+    " there and pick Forget now on its row, as the two no longer reach each other. Then pair again."
 );
 
 impl From<KeyTrouble> for VaultimeError {

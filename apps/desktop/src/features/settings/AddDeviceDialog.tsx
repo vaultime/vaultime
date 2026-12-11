@@ -32,7 +32,7 @@ import { holdProtection } from "@/lib/window-protection";
 const ENDED: Record<PairingEnd, string> = {
   expired: "The code ran out before a device paired with it.",
   turned_away: "You turned the device away.",
-  known_device: `The device named this ${DEVICE} or a device Vaultime knows by other keys, so Vaultime turned it away.`,
+  known_device: `The device named this ${DEVICE} or a device Vaultime knows by other keys, so Vaultime turned it away. If one of the two lost its keys or Vaultime was set up there anew, look under Devices at home on both: where one still lists the other, pick Remove and then Forget now on its row. Then pair again.`,
   lost: "The device stopped answering or stopped pairing before it paired. Try again with a new code.",
   busy: "A backup kept Vaultime busy until the device stopped waiting, so neither paired. Try again with a new code once it finished.",
   unreachable: `This ${DEVICE} could take no connections for the code, as when its address in your network changed. Show a new code.`,

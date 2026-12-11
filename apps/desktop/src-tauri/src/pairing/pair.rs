@@ -643,8 +643,12 @@ pub fn ask<S: Read + Write>(
     let Some(stands) = claim(me, &host, Side::Host, &channel, app_dir, ledger)? else {
         let _ = channel.send(TURNED_AWAY, KNOWN_REASON);
         return Err(VaultimeError::Invalid(
-            "That computer is known here by other keys, so this device does not pair with it."
-                .into(),
+            concat!(
+                "That computer is known here by other keys, so this ",
+                device!(),
+                " does not pair with it. If it lost its keys or Vaultime was set up there anew, pick Remove and then Forget now on its row under Devices at home, then pair again."
+            )
+            .into(),
         ));
     };
     if let Err(error) = accept() {

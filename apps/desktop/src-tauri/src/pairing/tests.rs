@@ -560,6 +560,52 @@ fn unproven_id_only_claims() {
 }
 
 #[test]
+fn known_host_needs_forget() {
+    let codes = Arc::new(Codes::default());
+    let (host_dir, guest_dir) = (folder("known-host-host"), folder("known-host-guest"));
+    // The guest paired with the computer before its store lost its keys.
+    pins::update(&guest_dir, |pins| {
+        pins.pin(pins::Pin {
+            role: Role::Host,
+            ..guest_pin("pc")
+        });
+    })
+    .unwrap();
+    let (address, served) = host(&codes, &host_dir, FakeLedger::default());
+    let shown = codes
+        .open(
+            vec![address],
+            wire::public_of(&HOST_KEY),
+            introduction("pc", "pc-key"),
+        )
+        .unwrap();
+    let player = player(&codes, true);
+    let older = HashSet::from(["older-pc-key".to_owned()]);
+    let guest_ledger = FakeLedger {
+        known: HashMap::from([("pc".to_owned(), Some(older))]),
+        ..FakeLedger::default()
+    };
+    let joined = guest(
+        address,
+        Pattern::Scanned,
+        Some(&shown.scan.host),
+        &shown.scan.secret,
+        &guest_dir,
+        &guest_ledger,
+    );
+    // It says how to let go of the pairing that holds the old key.
+    assert!(joined.unwrap_err().user_message().contains("Forget now"));
+    player.join().unwrap();
+    served.join().unwrap().0.unwrap();
+    assert_eq!(
+        codes.status(),
+        Some(Status::Ended {
+            reason: End::KnownDevice
+        })
+    );
+}
+
+#[test]
 fn trusted_signature_proves_id() {
     let codes = Arc::new(Codes::default());
     let phone = crate::integrity::ledger::test_pc("phone");
