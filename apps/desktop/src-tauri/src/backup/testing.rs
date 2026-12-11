@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use ed25519_dalek::SigningKey;
@@ -27,6 +28,27 @@ use crate::test_support::Scratch;
 
 pub(crate) use crate::test_support::MINUTE;
 
+/// Writes a database with every migration applied to `path`, the bytes of
+/// one migrated once a run, as the migrations take half of a PC's setup.
+fn migrated_into(path: &Path) {
+    static MIGRATED: OnceLock<Vec<u8>> = OnceLock::new();
+    let bytes = MIGRATED.get_or_init(|| {
+        let folder = crate::test_support::scratch("migrated");
+        fs::create_dir_all(&*folder).unwrap();
+        let file = folder.join(DATABASE_FILE);
+        Database::open_in_memory()
+            .unwrap()
+            .with_conn(|conn| {
+                conn.execute("VACUUM INTO ?1", [file.to_string_lossy()])
+                    .map_err(map_db)?;
+                Ok(())
+            })
+            .unwrap();
+        fs::read(&file).unwrap()
+    });
+    fs::write(path, bytes).unwrap();
+}
+
 /// One PC with a library, a ledger and a key of its own.
 pub(crate) struct Pc {
     pub(crate) context: AppContext,
@@ -42,6 +64,7 @@ impl Pc {
         let folder = crate::test_support::scratch(&format!("merge-{device}"));
         let app_dir = folder.to_path_buf();
         fs::create_dir_all(&app_dir).unwrap();
+        migrated_into(&app_dir.join(DATABASE_FILE));
         let pc = Self {
             db: Database::open(&app_dir.join(DATABASE_FILE)).unwrap(),
             assets: AssetManager::new(app_dir.join(ASSET_CACHE_DIR)),
