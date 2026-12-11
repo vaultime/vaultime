@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use log::warn;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
-use super::checks::has_fresh_schema;
+use super::checks::{check_plain_schema, has_fresh_schema};
 use super::merge::copy_notes;
 use super::restore::create_dir;
 use super::snapshot::table_columns;
@@ -35,6 +35,13 @@ const DAMAGED: &str = "damaged";
 
 /// The side file of a database in WAL mode that holds its newest writes.
 const WAL_SUFFIX: &str = "-wal";
+
+/// Why nothing came in from a database that does not read.
+const NOT_A_DATABASE: &str = "its file does not read as a database";
+
+/// Why nothing came in from a database with other parts than this
+/// version's.
+const OTHER_TABLES: &str = "its tables are not the ones this Vaultime makes";
 
 /// Why the new ledger notes a session removed that the ledger of the
 /// database set aside notes removed.
@@ -97,19 +104,45 @@ fn copied(damaged: &Path, copy: &Path) -> Result<()> {
     Ok(())
 }
 
-fn take_in_from(staged: &Database, copy: &Path, source: &str) -> Result<Rescued> {
-    // Nothing writes to the copy, so no trigger of it runs, and its parts
-    // have to be the ones this version makes before any row of it is read.
+/// Opens the copy at `copy` once its parts are the ones this version makes,
+/// before any row of it is read. One whose update to this version failed,
+/// as on a full disk, takes the migrations it lacks first. Only these write
+/// to the copy, so no trigger of it runs, and one with parts that could
+/// run is refused before them.
+fn opened_current(copy: &Path) -> Result<Connection> {
+    let fresh = |conn: &Connection| {
+        has_fresh_schema(conn).map_err(|error| {
+            warn!("the database that did not open does not read: {error}");
+            VaultimeError::Backup(NOT_A_DATABASE.into())
+        })
+    };
     let damaged = Connection::open(copy).map_err(map_db)?;
-    let fresh = has_fresh_schema(&damaged).map_err(|error| {
-        warn!("the database that did not open does not read: {error}");
-        VaultimeError::Backup("its file does not read as a database".into())
+    if fresh(&damaged)? {
+        return Ok(damaged);
+    }
+    drop(damaged);
+    check_plain_schema(copy).map_err(|error| match error {
+        VaultimeError::Refused(_) => VaultimeError::Refused(OTHER_TABLES.into()),
+        error => {
+            warn!("the database that did not open does not read: {error}");
+            VaultimeError::Backup(NOT_A_DATABASE.into())
+        }
     })?;
-    if !fresh {
-        return Err(VaultimeError::Refused(
-            "its tables are not the ones this Vaultime makes".into(),
+    if let Err(error) = Database::open(copy) {
+        warn!("the database that did not open did not take this version's migrations: {error}");
+        return Err(VaultimeError::Backup(
+            "it did not take the update to this version".into(),
         ));
     }
+    let damaged = Connection::open(copy).map_err(map_db)?;
+    if !fresh(&damaged)? {
+        return Err(VaultimeError::Refused(OTHER_TABLES.into()));
+    }
+    Ok(damaged)
+}
+
+fn take_in_from(staged: &Database, copy: &Path, source: &str) -> Result<Rescued> {
+    let damaged = opened_current(copy)?;
     let this = ledger::this_device()?;
     let keys = ledger::own_keys()?;
     let (ids, whole) = session_ids(&damaged, &this);
@@ -662,6 +695,61 @@ mod tests {
             Connection::open(damaged)
                 .unwrap()
                 .execute_batch("DROP INDEX idx_sessions_game_id")
+                .unwrap();
+        });
+        assert_eq!(
+            rescued.problem.as_deref(),
+            Some("Its tables are not the ones this Vaultime makes")
+        );
+        assert!(found(&fresh, &new).is_none());
+    }
+
+    #[test]
+    fn failed_update_still_gives_play() {
+        let pc = Pc::new("desktop");
+        let game = pc.game("Hades", None);
+        let backup = pc.back_up();
+        let new = pc.play(&game, 30);
+
+        // As the update to this version left it when its last migration
+        // failed, as on a full disk.
+        let (fresh, rescued) = started_again(&pc, &backup, |damaged| {
+            Connection::open(damaged)
+                .unwrap()
+                .execute_batch(
+                    "ALTER TABLE play_spans DROP COLUMN yielded_runtime_ms;
+                     ALTER TABLE play_spans DROP COLUMN yielded_active_ms;
+                     ALTER TABLE play_spans DROP COLUMN yielded_idle_ms;
+                     DELETE FROM _migrations WHERE name = '0023_play_span_yields';",
+                )
+                .unwrap();
+        });
+        assert_eq!(
+            rescued,
+            Rescued {
+                taken: 1,
+                ..Rescued::default()
+            }
+        );
+        assert!(found(&fresh, &new).is_some());
+    }
+
+    #[test]
+    fn parts_that_run_give_nothing() {
+        let pc = Pc::new("desktop");
+        let game = pc.game("Hades", None);
+        let backup = pc.back_up();
+        let new = pc.play(&game, 30);
+
+        // One that a migration would set off, behind on its migrations.
+        let (fresh, rescued) = started_again(&pc, &backup, |damaged| {
+            Connection::open(damaged)
+                .unwrap()
+                .execute_batch(
+                    "DELETE FROM _migrations WHERE name = '0023_play_span_yields';
+                     CREATE TRIGGER planted AFTER INSERT ON _migrations
+                     BEGIN UPDATE sessions SET runtime_ms = runtime_ms * 10; END;",
+                )
                 .unwrap();
         });
         assert_eq!(
