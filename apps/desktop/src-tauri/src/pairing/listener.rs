@@ -543,7 +543,7 @@ fn take_with(
 /// What a test's listener of `pc` reads and writes, with a pairing of
 /// its own.
 #[cfg(test)]
-pub(super) fn test_local(pc: &crate::backup::testing::Pc) -> Arc<Local> {
+pub(crate) fn test_local(pc: &crate::backup::testing::Pc) -> Arc<Local> {
     use crate::assets::AssetManager;
     use crate::constants::{ASSET_CACHE_DIR, DATABASE_FILE};
     use crate::db::connection::Database;
