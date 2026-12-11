@@ -2160,9 +2160,9 @@ impl Strays {
 /// showed it last in one start, as the records of the PC's other sessions
 /// tell, see `latest_showing`. So it meets the play of that pass of the
 /// clock alone, for a launcher, see `Aside::for_pair`, and in the stats,
-/// see `totals::Layered`. A moment that two starts or none showed keeps no
-/// place and compares on the clock. The sessions that noted a step of the
-/// clock come from `strays`.
+/// see `totals::Layered`. A moment that no start showed keeps no place and
+/// compares on the clock. The sessions that noted a step of the clock come
+/// from `strays`.
 fn place_by_hand(
     conn: &Connection,
     session: &Session,
@@ -2211,24 +2211,18 @@ fn place_by_hand(
 
 /// Where the stretch from `from` to `to` of the clock lay where the PC
 /// showed it last among `shown`, see `place_by_hand`: the latest on the
-/// timeline of the one start that showed all of it, None where two starts
-/// or none did, as which of two starts came later the clock cannot tell.
+/// timeline of a start that showed all of it, and where two starts or two
+/// machines did, in the one with the greater bound key, see `SpanPlace`,
+/// as which came later the clock cannot tell, but every device picks that
+/// one alike. Of two starts of one machine, one launcher steps aside for
+/// it then, while a launcher on another machine compares on the clock, see
+/// `Aside::for_pair`. None where none did.
 fn latest_showing(shown: &[Showing], (from, to): (i64, i64)) -> Option<SpanPlace> {
-    let mut latest: Option<SpanPlace> = None;
-    for (start, end, place) in shown
+    shown
         .iter()
         .filter(|(start, end, _)| start.wall_ms <= from && end.wall_ms >= to)
-    {
-        let here = place.of_piece(start, end, (from, to))?;
-        match latest {
-            Some(known) if (known.start, known.machine) != (here.start, here.machine) => {
-                return None;
-            }
-            Some(known) if known.to_ms >= here.to_ms => {}
-            _ => latest = Some(here),
-        }
-    }
-    latest
+        .filter_map(|(start, end, place)| place.of_piece(start, end, (from, to)))
+        .max_by_key(|place| (place.start, place.machine, place.to_ms))
 }
 
 /// The stretches of the clock between two points of the records of the

@@ -170,17 +170,19 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   platform. Time added by hand names no place and takes, in each moment,
   the place where its PC showed that moment last in one start, from the
   records of the PC's other sessions, launchers' too
-  (`slices::place_by_hand`), and is placed again when those change. Other
-  PCs, the other machine of a PC that took one over, time added by hand
-  that two starts or none showed and sessions without a place, of older
-  versions or where the clock or the id of the machine does not read,
-  compare on the clock. Time a launcher set aside for another game, where
-  that game's spans on the same PC lie, stays in the record but counts
-  nowhere, and launchers are placed after the games beside them, those
-  added by hand included, and built again when those change
-  (`slices::rebuild_around`). Time added by hand is set aside where another
-  device recorded active play of the same shown game, or any device's read of
-  a phone's usage history read it, its own included
+  (`slices::place_by_hand`), and is placed again when those change. Where
+  two starts or two machines showed it, it takes one of them, the one with
+  the greater bound key, which every device picks alike
+  (`slices::latest_showing`). Other PCs, the other machine of a PC that
+  took one over, time added by hand that no session of its PC showed and
+  sessions without a place, of older versions or where the clock or the id
+  of the machine does not read, compare on the clock. Time a launcher set
+  aside for another game, where that game's spans on the same PC lie, stays
+  in the record but counts nowhere, and launchers are placed after the games
+  beside them, those added by hand included, and built again when those
+  change (`slices::rebuild_around`). Time added by hand is set aside where
+  another device recorded active play of the same shown game, or any
+  device's read of a phone's usage history read it, its own included
   (`slices::recorded_elsewhere`), and is placed after the recorded sessions
   it may step aside for. Two games at once both count. A trim cuts at the
   time the clock showed its new end in the record as earlier corrections

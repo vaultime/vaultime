@@ -2878,6 +2878,86 @@ mod tests {
     }
 
     #[test]
+    fn by_hand_takes_one_start() {
+        use crate::db::repo::corrections;
+        use crate::integrity::ledger;
+        use crate::playtime::testing::Began;
+        use crate::playtime::testing::Mark::Check;
+
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        let db = testing::database();
+        let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
+        games::set_steps_aside(&db, &client, true).unwrap();
+        corrections::add_manual_session(
+            &db,
+            &match_game,
+            "device",
+            "2026-10-02T17:10:00.000Z",
+            30 * MINUTE,
+            "Played",
+            None,
+        )
+        .unwrap();
+        // A launcher from 17:00 to 18:00, and again after a restart with the
+        // clock an hour behind, both around the time added by hand, which
+        // takes one of the two starts, so only one launcher steps aside.
+        let start = "2026-10-02T17:00:00Z";
+        let first = testing::placed(
+            &db,
+            &client,
+            "device",
+            (start, 60 * MINUTE),
+            &[Check(60, 60, 60)],
+        );
+        let restarted = Began {
+            boot: "1122334455667788",
+            ..Began::at(5 * MINUTE)
+        };
+        let second = testing::placed_as(
+            &db,
+            &client,
+            "device",
+            start,
+            &[Check(60, 60, 60)],
+            restarted,
+        );
+        let check = || {
+            let mut listed = sessions::list_all_sessions(&db).unwrap();
+            show_counted(&db, &LiveSessions::default(), &mut listed, 0).unwrap();
+            let mut launchers: Vec<i64> = listed
+                .iter()
+                .filter(|row| row.id == first || row.id == second)
+                .map(|row| row.counted_runtime_ms / MINUTE)
+                .collect();
+            launchers.sort_unstable();
+            assert_eq!(launchers, [30, 60]);
+            let totals = day_totals(
+                &db,
+                &LiveSessions::default(),
+                &FixedOffset::east_opt(0).unwrap(),
+                date("2026-10-02"),
+                date("2026-10-03"),
+                0,
+            )
+            .unwrap();
+            let part = |game: &str| totals.split[game][RUNTIME] / MINUTE;
+            assert_eq!(
+                (
+                    totals.played_ms() / MINUTE,
+                    part(&client),
+                    part(&match_game)
+                ),
+                (120, 90, 30)
+            );
+        };
+        check();
+        // Built again at once, as a start does, the launchers last.
+        crate::playtime::slices::rebuild_all(&db).unwrap();
+        check();
+        ledger::act_as(None);
+    }
+
+    #[test]
     fn restart_behind_counts_both() {
         use crate::playtime::testing::Mark::Check;
         use crate::playtime::testing::{Began, MACHINE};
