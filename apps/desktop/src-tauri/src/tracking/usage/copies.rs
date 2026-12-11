@@ -236,6 +236,16 @@ pub(crate) fn standing(conn: &Connection, id: &str) -> Result<Standing> {
     )
 }
 
+/// Whether the player corrected the session `id`.
+fn corrected(conn: &Connection, id: &str) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM session_events
+                 WHERE session_id = ?1 AND event_type = 'corrected')",
+        )?
+        .query_row([id], |row| row.get(0))?)
+}
+
 /// A time in the format of session rows.
 fn wall(ms: i64) -> Option<String> {
     DateTime::from_timestamp_millis(ms).map(integrity::format_timestamp)
@@ -530,9 +540,10 @@ fn members_where(conn: &Connection, filter: &str, param: Option<&str>) -> Result
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct OwnCopy {
     pub session_id: String,
-    /// Whether it counts first once corrected: a correction ranks it above
-    /// the copies of its play that stand as well with their check here, and
-    /// none of them stands better, see `Rank`.
+    /// Whether it counts first once corrected: none of the copies of its
+    /// play stands better with its check here, and none that stands as well
+    /// carries a correction, which may rank above by when it was made, see
+    /// `Rank`.
     pub counts_first: bool,
 }
 
@@ -590,7 +601,8 @@ pub(crate) fn own_copies(
         };
         let mut counts_first = true;
         for other in beside.get(id).into_iter().flatten() {
-            if standing(conn, other)? > own {
+            let standing = standing(conn, other)?;
+            if standing > own || standing == own && corrected(conn, other)? {
                 counts_first = false;
                 break;
             }

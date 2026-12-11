@@ -1077,6 +1077,36 @@ fn own_copy_covering_line_corrects_it() {
 }
 
 #[test]
+fn own_copy_beside_correction_not_first() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    const SECOND: i64 = 1000;
+    let (other, own) = two_installs();
+    for (phone, to) in [(&other, 50 * MINUTE), (&own, 50 * MINUTE - 30 * SECOND)] {
+        let play = [
+            resumed(HELD_EVENING, SET_BACK_GAME),
+            paused(HELD_EVENING + to, SET_BACK_GAME),
+        ];
+        let read = phone.read_usage(&play, HELD_EVENING + to + 15 * MINUTE);
+        assert_eq!(read.sessions, 1);
+    }
+    // The other install corrected the copy of the line, at a time by its
+    // clock that may come after a correction here, so one of this copy need
+    // not rank above it.
+    other.act();
+    let [line] = sessions::list_all_sessions(&other.db)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let cut = crate::integrity::format_timestamp(
+        chrono::DateTime::from_timestamp_millis(HELD_EVENING + 40 * MINUTE).unwrap(),
+    );
+    corrections::trim_session(&other.db, &line.id, &cut, "Fell asleep").unwrap();
+    own.merge(&other.back_up(), &[]);
+    let week = held_week(&own);
+    assert!(!week.own_copies[&line.id].counts_first);
+}
+
+#[test]
 fn own_copy_short_of_line_corrects_nothing() {
     const SECOND: i64 = 1000;
     // 50 seconds short at each end, more than the slack of two copies.

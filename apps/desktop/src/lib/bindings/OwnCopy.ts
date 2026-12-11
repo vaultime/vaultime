@@ -6,8 +6,9 @@
  */
 export type OwnCopy = { session_id: string, 
 /**
- * Whether it counts first once corrected: a correction ranks it above
- * the copies of its play that stand as well with their check here, and
- * none of them stands better, see `Rank`.
+ * Whether it counts first once corrected: none of the copies of its
+ * play stands better with its check here, and none that stands as well
+ * carries a correction, which may rank above by when it was made, see
+ * `Rank`.
  */
 counts_first: boolean, };
