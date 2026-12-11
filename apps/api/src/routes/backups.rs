@@ -112,6 +112,16 @@ pub async fn create_device_backup(
         &backup.checksum,
     )
     .await?;
+    // Its PC has keys now, as `advance` takes only a registered PC.
+    let pc = payload.ledger.ledger_device_id.trim();
+    let held = holds(&mut transaction, session.account_id, pc).await?;
+    let backed_up = Holds {
+        keys: true,
+        backups: true,
+    };
+    if !room_for_pc(&mut transaction, session.account_id, &[held], backed_up).await? {
+        return Err(too_many_pcs());
+    }
     let created = insert_backup(
         &mut transaction,
         session.account_id,
@@ -551,7 +561,7 @@ pub(super) async fn receive_body(
 /// One upload at a time per account, no more backups than a list of them
 /// may name, and a pause between the backups of a PC, `source_pc`, so PCs
 /// of one account each keep their own schedule. A backup that names no PC
-/// waits for any.
+/// waits for any. How many PCs may have backups `room_for_pc` holds.
 async fn enforce_backup_limits(
     state: &AppState,
     account_id: Uuid,
@@ -559,17 +569,15 @@ async fn enforce_backup_limits(
 ) -> AppResult<()> {
     // A PC counts on its own only once it registered its ledger keys. Any
     // other name a backup gives waits for the account's last backup. The
-    // newest backup of each PC that counts stays, so only so many may have
-    // one at a time, and deleting a PC's backups frees its place. The pause
-    // goes by the age of the last backup by the database's clock, which set
-    // its `uploaded_at`.
-    let (held, pending_backups, last_complete_age_secs, new_pc, pcs_backed_up) =
-        sqlx::query_as::<_, (i64, i64, Option<i64>, bool, i64)>(
+    // pause goes by the age of the last backup by the database's clock,
+    // which set its `uploaded_at`.
+    let (held, pending_backups, last_complete_age_secs) =
+        sqlx::query_as::<_, (i64, i64, Option<i64>)>(
             r#"
-        WITH counted AS (
-            SELECT DISTINCT ledger_device_id AS pc FROM cloud_ledger_keys WHERE account_id = $1
-        ), own AS (
-            SELECT EXISTS(SELECT 1 FROM counted WHERE pc = $2) AS counts
+        WITH own AS (
+            SELECT EXISTS(
+                SELECT 1 FROM cloud_ledger_keys WHERE account_id = $1 AND ledger_device_id = $2
+            ) AS counts
         )
         SELECT
             COUNT(*),
@@ -577,11 +585,7 @@ async fn enforce_backup_limits(
             FLOOR(EXTRACT(EPOCH FROM NOW() - MAX(uploaded_at) FILTER (
                 WHERE status = 'complete'
                   AND (metadata_json->>$3 = $2 OR NOT (SELECT counts FROM own))
-            )))::BIGINT,
-            (SELECT counts FROM own)
-                AND NOT COALESCE(BOOL_OR(metadata_json->>$3 = $2), FALSE),
-            COUNT(DISTINCT metadata_json->>$3)
-                FILTER (WHERE metadata_json->>$3 IN (SELECT pc FROM counted))
+            )))::BIGINT
         FROM cloud_backups
         WHERE account_id = $1
         "#,
@@ -606,11 +610,6 @@ async fn enforce_backup_limits(
             i64::try_from(MAINTENANCE_INTERVAL_SECS).unwrap_or(i64::MAX),
         ));
     }
-    if new_pc && pcs_backed_up >= MAX_DEVICES_PER_ACCOUNT {
-        return Err(AppError::conflict(format!(
-            "an account can keep backups of up to {MAX_DEVICES_PER_ACCOUNT} PCs, delete those of one it no longer uses"
-        )));
-    }
 
     let min_interval_secs = state.config.min_backup_interval_secs;
     // A backup ahead of the clock, as one taken before the clock was set
@@ -629,6 +628,76 @@ async fn enforce_backup_limits(
     }
 
     Ok(())
+}
+
+/// What an account keeps of a PC: whether its ledger keys, which make it
+/// count on its own, and whether backups that name it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Holds {
+    pub keys: bool,
+    pub backups: bool,
+}
+
+impl Holds {
+    /// Whether the PC is one of those whose newest backup rotation keeps.
+    fn counts(self) -> bool {
+        self.keys && self.backups
+    }
+}
+
+/// What the account keeps of the PC `pc` names.
+pub(super) async fn holds(
+    tx: &mut Transaction<'_, Postgres>,
+    account_id: Uuid,
+    pc: &str,
+) -> AppResult<Holds> {
+    let (keys, backups) = sqlx::query_as::<_, (bool, bool)>(
+        "SELECT
+             EXISTS(SELECT 1 FROM cloud_ledger_keys WHERE account_id = $1 AND ledger_device_id = $2),
+             EXISTS(SELECT 1 FROM cloud_backups WHERE account_id = $1 AND metadata_json->>$3 = $2)",
+    )
+    .bind(account_id)
+    .bind(pc)
+    .bind(SOURCE_PC_FIELD)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(Holds { keys, backups })
+}
+
+/// Whether a change after which one PC holds `after`, of the PCs that held
+/// `before`, keeps the account within backups of `MAX_DEVICES_PER_ACCOUNT`
+/// PCs that count, as its first backup, its first keys or a move to its
+/// tag. Rotation keeps the newest backup of each, so only so many may have
+/// one, and deleting a PC's backups frees its place. Every such change
+/// holds the account's writers lock, so the count holds until it commits.
+pub(super) async fn room_for_pc(
+    tx: &mut Transaction<'_, Postgres>,
+    account_id: Uuid,
+    before: &[Holds],
+    after: Holds,
+) -> AppResult<bool> {
+    if !after.counts() || before.iter().any(|held| held.counts()) {
+        return Ok(true);
+    }
+    let pcs = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(DISTINCT b.metadata_json->>$2) FROM cloud_backups b
+         WHERE b.account_id = $1 AND EXISTS (
+             SELECT 1 FROM cloud_ledger_keys k
+             WHERE k.account_id = $1 AND k.ledger_device_id = b.metadata_json->>$2
+         )",
+    )
+    .bind(account_id)
+    .bind(SOURCE_PC_FIELD)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(pcs < MAX_DEVICES_PER_ACCOUNT)
+}
+
+/// The refusal of a change past `room_for_pc`.
+pub(super) fn too_many_pcs() -> AppError {
+    AppError::conflict(format!(
+        "an account can keep backups of up to {MAX_DEVICES_PER_ACCOUNT} PCs, delete those of one it no longer uses"
+    ))
 }
 
 /// Drops the account's unfinished backups that waited longer than the

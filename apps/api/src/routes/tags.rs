@@ -18,7 +18,7 @@ use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use super::backups::{SOURCE_PC_FIELD, metadata_fits};
+use super::backups::{Holds, SOURCE_PC_FIELD, holds, metadata_fits, room_for_pc};
 use super::devices::lock_account;
 use super::writers::make_room_for_keys;
 use crate::AppState;
@@ -110,7 +110,11 @@ fn checked(body: &[u8]) -> AppResult<Vec<Move>> {
 
 /// Moves the devices, ledger keys, writers and backups the account filed
 /// under each id to its tag, at a request the account signed. Rows the tag
-/// holds already stay, as newer apps wrote them.
+/// holds already stay, as newer apps wrote them. The keys and backups of an
+/// id that would make one PC more count with backups than the account
+/// keeps stay under the id, where every app reads them as before, and move
+/// once there is room, as a new PC's first backup waits for it, so no
+/// device stops backing up for the rows of another.
 pub async fn move_to_tags(
     session: DeviceSession,
     State(state): State<AppState>,
@@ -128,9 +132,17 @@ pub async fn move_to_tags(
     lock_account(&mut tx, "devices", account_id).await?;
     lock_account(&mut tx, "writers", account_id).await?;
     for each in &moves {
-        move_ledger(&mut tx, account_id, each).await?;
-        move_backups(&mut tx, account_id, each).await?;
-        keys_within_cap(&mut tx, account_id, &each.tag).await?;
+        let id = holds(&mut tx, account_id, &each.device_id).await?;
+        let tag = holds(&mut tx, account_id, &each.tag).await?;
+        let joined = Holds {
+            keys: id.keys || tag.keys,
+            backups: id.backups || tag.backups,
+        };
+        if room_for_pc(&mut tx, account_id, &[id, tag], joined).await? {
+            move_ledger(&mut tx, account_id, each).await?;
+            move_backups(&mut tx, account_id, each).await?;
+            keys_within_cap(&mut tx, account_id, &each.tag).await?;
+        }
         move_device(&mut tx, account_id, session.device_id, each).await?;
     }
     tx.commit().await?;
@@ -330,7 +342,9 @@ mod db_tests {
     use serde_json::{Value, json};
     use sqlx::PgPool;
 
-    use crate::constants::{MAX_BACKUP_METADATA_BYTES, MAX_LEDGER_KEYS_PER_PC};
+    use crate::constants::{
+        MAX_BACKUP_METADATA_BYTES, MAX_DEVICES_PER_ACCOUNT, MAX_LEDGER_KEYS_PER_PC,
+    };
     use crate::testing::{NewAccount, Server, error_of, tag as tag_of};
 
     fn tag(n: u8) -> String {
@@ -582,5 +596,163 @@ mod db_tests {
             get(&server, &desk, &path(&ids[1])).await["metadata_json"],
             json!({ "source_device_id": tag(1), "summary": "a" })
         );
+    }
+
+    /// Gives the account backups of as many PCs with keys as it keeps, the
+    /// PCs `pc-1` on, by SQL, as their requests would only take time.
+    async fn full_of_pcs(server: &Server) {
+        sqlx::query(
+            "WITH pcs AS (
+                 SELECT a.id AS account_id, encode(sha256(convert_to('pc-' || n, 'UTF8')), 'hex') AS pc
+                 FROM cloud_accounts a, generate_series(1, $1) AS n
+             ), keys AS (
+                 INSERT INTO cloud_ledger_keys (account_id, ledger_device_id, public_key)
+                 SELECT account_id, pc, repeat('a', 64) FROM pcs
+             )
+             INSERT INTO cloud_backups (account_id, storage_key, checksum, size_bytes,
+                 backup_created_at, metadata_json)
+             SELECT account_id, account_id::text || '/' || pc || '.vaultime.enc', repeat('a', 64),
+                 0, NOW(), jsonb_build_object('source_device_id', pc)
+             FROM pcs",
+        )
+        .bind(MAX_DEVICES_PER_ACCOUNT)
+        .execute(&server.db)
+        .await
+        .unwrap();
+    }
+
+    /// Adds a backup that names `pc`, as an app of 0.7 left one, and returns
+    /// its id.
+    async fn backup_of(server: &Server, pc: &str) -> uuid::Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO cloud_backups (account_id, storage_key, checksum, size_bytes,
+                 backup_created_at, metadata_json)
+             SELECT a.id, a.id::text || '/' || md5($1) || '.vaultime.enc', repeat('a', 64), 0,
+                 NOW(), jsonb_build_object('source_device_id', $1::TEXT)
+             FROM cloud_accounts a
+             RETURNING id",
+        )
+        .bind(pc)
+        .fetch_one(&server.db)
+        .await
+        .unwrap()
+    }
+
+    /// Lets the first PC of `full_of_pcs` go, as when its backups are deleted.
+    async fn one_pc_goes(server: &Server) {
+        sqlx::query(
+            "DELETE FROM cloud_backups
+             WHERE metadata_json->>'source_device_id' = encode(sha256(convert_to('pc-1', 'UTF8')), 'hex')",
+        )
+        .execute(&server.db)
+        .await
+        .unwrap();
+    }
+
+    #[sqlx::test]
+    async fn moves_wait_for_room(db: PgPool) {
+        let server = Server::with(db, |config| config.min_backup_interval_secs = 0);
+        let anna = NewAccount::new("anna");
+        let desk = server.sign_up_device(&anna).await.access;
+        full_of_pcs(&server).await;
+        // A backup of 0.7 by an id without keys, whose PC registered its key
+        // as its tag since.
+        let old = backup_of(&server, "old-pc").await;
+        let mut pc = server.pc(&anna, "old-pc").await;
+        server.register_pc(&anna, &desk, &mut pc).await;
+        let source = async |id| {
+            let path = format!("/v2/backups/{id}");
+            get(&server, &desk, &path).await["metadata_json"]["source_device_id"].clone()
+        };
+
+        // The move would make one PC more count with backups, so the backup
+        // stays by its id and the PC waits as a new one does.
+        let body = moves(&[("old-pc", tag_of("old-pc"))]);
+        let (status, answer) = server
+            .change(&anna, &desk, Method::POST, "/v2/tags", &body)
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+        assert_eq!(source(old).await, "old-pc");
+        let (status, answer) = server.create_backup(&desk, &mut pc, b"new", &[]).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        assert!(error_of(&answer).1.contains("no longer uses"), "{answer}");
+
+        one_pc_goes(&server).await;
+        let (status, answer) = server
+            .change(&anna, &desk, Method::POST, "/v2/tags", &body)
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+        assert_eq!(source(old).await, tag_of("old-pc"));
+        let (status, answer) = server.create_backup(&desk, &mut pc, b"new", &[]).await;
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+    }
+
+    #[sqlx::test]
+    async fn late_keys_wait_for_room(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let desk = server.sign_up_device(&anna).await.access;
+        full_of_pcs(&server).await;
+        // Backups that came to a PC's tag before it had keys, as from 0.7.
+        backup_of(&server, &tag_of("late-pc")).await;
+        let pc = server.pc(&anna, "late-pc").await;
+
+        let (status, answer) = server
+            .change(
+                &anna,
+                &desk,
+                Method::POST,
+                "/v2/writers",
+                &pc.registration(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        assert!(error_of(&answer).1.contains("no longer uses"), "{answer}");
+        one_pc_goes(&server).await;
+        let (status, answer) = server
+            .change(
+                &anna,
+                &desk,
+                Method::POST,
+                "/v2/writers",
+                &pc.registration(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+    }
+
+    #[sqlx::test]
+    async fn moved_keys_wait_for_room(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let desk = server.sign_up_device(&anna).await.access;
+        full_of_pcs(&server).await;
+        // Keys of 0.7 by an id without backups, and backups under its tag
+        // without keys.
+        let clear = server.pc(&anna, "mixed-pc").await;
+        sqlx::query(
+            "INSERT INTO cloud_ledger_keys (account_id, ledger_device_id, public_key)
+             SELECT id, 'mixed-pc', $1 FROM cloud_accounts",
+        )
+        .bind(clear.writer_key())
+        .execute(&server.db)
+        .await
+        .unwrap();
+        backup_of(&server, &tag_of("mixed-pc")).await;
+
+        let body = moves(&[("mixed-pc", tag_of("mixed-pc"))]);
+        let (status, answer) = server
+            .change(&anna, &desk, Method::POST, "/v2/tags", &body)
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+        let keys = get(&server, &desk, "/v2/ledger-keys").await;
+        let named: Vec<&str> = keys
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pc| pc["ledger_device_id"].as_str().unwrap())
+            .collect();
+        assert!(named.contains(&"mixed-pc"), "{keys}");
+        assert!(!named.contains(&tag_of("mixed-pc").as_str()), "{keys}");
     }
 }

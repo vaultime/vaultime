@@ -34,7 +34,7 @@ use ed25519_dalek::VerifyingKey;
 use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::backups::SOURCE_PC_FIELD;
+use super::backups::{Holds, SOURCE_PC_FIELD, holds, room_for_pc, too_many_pcs};
 use super::devices::lock_account;
 use super::tags::device_tag;
 use crate::AppState;
@@ -232,6 +232,13 @@ pub async fn move_writer(
     let mut tx = state.db.begin().await?;
     signed.hold(&mut tx, Lock::Share).await?;
     lock_account(&mut tx, "writers", session.account_id).await?;
+    // Keys of a PC with backups from before it had keys, as from 0.7, make
+    // it count with them.
+    let held = holds(&mut tx, session.account_id, pc).await?;
+    let registered = Holds { keys: true, ..held };
+    if !room_for_pc(&mut tx, session.account_id, &[held], registered).await? {
+        return Err(too_many_pcs());
+    }
     make_room_for_pc(&mut tx, session.account_id, pc).await?;
     let wanted: Vec<&str> = keys.iter().map(String::as_str).collect();
     make_room_for_keys(&mut tx, session.account_id, pc, &wanted).await?;
