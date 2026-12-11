@@ -1064,8 +1064,9 @@ one-line comment, never into the name.
 - Pages take system calls from `lib/platform.ts` and core calls from
   `lib/tauri.ts`, never from `@tauri-apps` directly (ESLint checks it).
   jsx-a11y checks accessibility, and a deliberate exception gets an inline
-  `eslint-disable-next-line` with its reason after `--`. Radio groups use
-  `RadioGroup`.
+  `eslint-disable-next-line` with its reason after `--`. A group of
+  choices drawn as `role="radio"` buttons uses `RadioGroup`, which gives
+  them the arrow keys, while native radio inputs bring their own.
 - Keep dependencies on current stable versions and drop unused ones.
 - Every source file starts with the two SPDX lines of its neighbors:
   `AGPL-3.0-or-later` for the server (`apps/api`, `deploy/server`),
