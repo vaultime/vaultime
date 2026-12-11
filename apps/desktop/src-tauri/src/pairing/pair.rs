@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use super::code::{ScanCode, TypedCode};
 use super::pins::{self, KnownNet, Pin, Role, key_text};
-use super::wire::{Channel, Key, Pattern};
+use super::wire::{Channel, KEY_BYTES, Key, Pattern};
 use crate::assets::is_plain_name;
 use crate::constants::{
     PAIRING_APPROVE_SECS, PAIRING_CODE_SECS, PAIRING_CODE_TRIES, PAIRING_CONNECTION_SECS,
@@ -214,7 +214,7 @@ impl Codes {
     /// Opens a new code in place of any other, for `addresses` of this host
     /// with its key `host`.
     pub fn open(&self, addresses: Vec<SocketAddr>, host: Key, me: Introduction) -> Result<Shown> {
-        let mut secret = [0; 32];
+        let mut secret = [0; KEY_BYTES];
         getrandom::fill(&mut secret).map_err(|error| {
             VaultimeError::Invalid(format!("no randomness for a code: {error}"))
         })?;

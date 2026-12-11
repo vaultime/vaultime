@@ -40,6 +40,12 @@ const REFUSED: u8 = 18;
 const SKIPPED: u8 = 19;
 const FAREWELL: u8 = 20;
 
+/// The bytes of a number in a frame, big-endian.
+const NUMBER_BYTES: usize = size_of::<u64>();
+/// The bytes of a file's first frame: its place in the manifest and its
+/// length.
+const FILE_HEADER_BYTES: usize = 2 * NUMBER_BYTES;
+
 /// What a host tells its guest first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
@@ -419,11 +425,12 @@ fn take_in<S: Read + Write>(
 /// it comes.
 fn receive_file<S: Read + Write>(channel: &mut Channel<S>, incoming: &mut Incoming) -> Result<()> {
     let header = expect(channel, FILE)?;
-    if header.len() != 16 {
+    if header.len() != FILE_HEADER_BYTES {
         return Err(unexpected());
     }
-    let index = usize::try_from(length_of(&header[..8])?).map_err(|_| unexpected())?;
-    let length = length_of(&header[8..])?;
+    let (index, length) = header.split_at(NUMBER_BYTES);
+    let index = usize::try_from(length_of(index)?).map_err(|_| unexpected())?;
+    let length = length_of(length)?;
     let (partial, expected, sha256) = incoming.receive_to(index)?;
     if length != expected {
         return Err(VaultimeError::Invalid(
