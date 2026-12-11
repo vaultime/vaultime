@@ -34,6 +34,7 @@ use crate::constants::{
     TLS_IDLE_SECS,
 };
 use crate::error::AppError;
+use crate::files::{sync_folder_now, write_whole};
 use crate::limits::Ladder;
 
 /// The server's certificate and what players compare.
@@ -79,32 +80,17 @@ pub fn own_certificate(data_dir: &Path) -> Result<OwnCertificate, AppError> {
 }
 
 /// A self-signed certificate that never runs out, as players pin it by its
-/// fingerprint and a new one would ask every device again.
+/// fingerprint and a new one would ask every device again. Each file goes
+/// in whole, the key first, so a power cut leaves both or the key alone,
+/// which no player saw, and the next start makes both again.
 fn make_certificate(dir: &Path, key_path: &Path, cert_path: &Path) -> Result<(), AppError> {
     let made = rcgen::generate_simple_self_signed(vec![CERTIFICATE_NAME.to_owned()])
         .map_err(|error| AppError::internal(format!("failed to make a certificate: {error}")))?;
     std::fs::create_dir_all(dir)?;
-    write_private(key_path, made.signing_key.serialize_pem().as_bytes())?;
-    std::fs::write(cert_path, made.cert.pem())?;
+    dir.parent().map_or(Ok(()), sync_folder_now)?;
+    write_whole(key_path, made.signing_key.serialize_pem().as_bytes(), true)?;
+    write_whole(cert_path, made.cert.pem().as_bytes(), false)?;
     Ok(())
-}
-
-#[cfg(unix)]
-fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?
-        .write_all(contents)
-}
-
-#[cfg(not(unix))]
-fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
-    std::fs::write(path, contents)
 }
 
 pub fn fingerprint(cert: &CertificateDer<'_>) -> String {
@@ -424,6 +410,21 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("vaultime-tls-{name}-{nanos}"))
+    }
+
+    #[test]
+    fn key_alone_makes_both_again() {
+        let dir = data_dir("key-alone");
+        let first = own_certificate(&dir).unwrap();
+        // A power cut after the key went in whole, before the certificate.
+        std::fs::remove_file(dir.join(CERTIFICATE_DIR).join(CERTIFICATE_FILE)).unwrap();
+        let again = own_certificate(&dir).unwrap();
+        assert_ne!(first.fingerprint, again.fingerprint);
+        assert_eq!(
+            own_certificate(&dir).unwrap().fingerprint,
+            again.fingerprint
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
