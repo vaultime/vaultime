@@ -233,9 +233,12 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   cover it but for the slack (`copies::cut`), so the choice follows from
   the copies a device holds, in any order they came. What it yields stays
   in its record, counts nowhere and shows as time counted once with a
-  copy. The journal reads the same slices: its strip draws every session
-  no tracker here runs only where its stored stretches count time, which
-  leaves what a copy yields and what is set aside off it, and it folds a
+  copy. Its stored stretches keep that apart from the time set aside, in
+  stretches that count nothing and hold what it yields (`yielded_*`), so
+  a read takes both from the stored rows. The journal reads the same
+  slices: its strip draws every session no tracker here runs only where
+  its stored stretches count time, which leaves what a copy yields and
+  what is set aside off it, and it folds a
   copy that counts nothing in the week into the line of the copy beside it
   that holds the most of its time there, or shows no line for it where
   none does, and counts it as a session in the first week it counts time.

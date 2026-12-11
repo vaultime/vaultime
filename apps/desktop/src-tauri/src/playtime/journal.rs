@@ -630,7 +630,7 @@ fn stored_spans(conn: &Connection, ids: &[&str]) -> Result<HashMap<String, Vec<S
     }
     let mut stmt = conn.prepare_cached(&format!(
         "SELECT play_spans.session_id, {} FROM play_spans
-             WHERE session_id IN (SELECT value FROM json_each(?1))
+             WHERE session_id IN (SELECT value FROM json_each(?1)) AND runtime_ms > 0
              ORDER BY session_id, span_start",
         span_columns("play_spans")
     ))?;

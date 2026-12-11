@@ -20,9 +20,9 @@ use crate::error::Result;
 use crate::playtime::extent;
 use crate::playtime::games::counts_as_play;
 use crate::playtime::slices::{
-    self as slices, STEPS_ASIDE, Slice, Span, apportion, aside_stretches, last_point,
-    placing_events, same_start, scaled, slice_of, slices_from, span_columns, span_from,
-    spans_with_aside, stepping_games, sum_of, wall_ms,
+    STEPS_ASIDE, Slice, Span, apportion, aside_stretches, last_point, placing_events, same_start,
+    scaled, slice_of, slices_from, span_columns, span_from, spans_with_aside, stepping_games,
+    sum_of, wall_ms,
 };
 use crate::tracking::live::LiveSessions;
 use crate::tracking::usage::copies;
@@ -260,7 +260,8 @@ fn range_play(
         let mut stmt = conn.prepare_cached(&range_sql(
             "play_spans",
             &format!("play_spans.session_id, {}", span_columns("play_spans")),
-            "play_spans.span_end >= ?1 AND play_spans.span_start < ?2",
+            "play_spans.span_end >= ?1 AND play_spans.span_start < ?2
+                 AND play_spans.runtime_ms > 0",
             game_id.is_some(),
         ))?;
         let rows = range_rows(&mut stmt, (spans_from, to_ms), game_id, |row| {
@@ -377,7 +378,7 @@ fn copy_spans(
         let mut stmt = conn.prepare_cached(&format!(
             "SELECT play_spans.session_id, {} FROM play_spans
                  WHERE session_id IN (SELECT value FROM json_each(?1))
-                   AND span_end >= ?2 AND span_start < ?3",
+                   AND span_end >= ?2 AND span_start < ?3 AND runtime_ms > 0",
             span_columns("play_spans")
         ))?;
         let ids = serde_json::to_string(&stored).unwrap_or_default();
@@ -773,8 +774,9 @@ fn periods_of<Tz: TimeZone>(
 
 /// Fills in the time set aside of sessions whose game steps aside for
 /// others, and of sessions added by hand where another device recorded
-/// play: what the session holds minus what its slices count. Running
-/// sessions, already brought up to the latest tick, are placed up to it.
+/// play: what the session holds minus what its slices count and what its
+/// stretches yield to copies of its play. Running sessions, already brought
+/// up to the latest tick, are placed up to it.
 #[cfg(test)]
 pub fn fill_set_aside(
     db: &Database,
@@ -828,31 +830,44 @@ fn fill_set_aside_in(
             .filter(|session| !running.contains(&session.id) && sets_aside(session))
             .map(|session| session.id.as_str())
             .collect();
-        let counted: HashMap<String, [i64; 3]> = if stored.is_empty() {
-            HashMap::new()
-        } else {
-            let mut stmt = conn.prepare_cached(
+        // What a stored session keeps is what its slices count and what its
+        // stretches yield to copies of its play, which is no time set
+        // aside, see `fill_yielded_in`.
+        let mut kept: HashMap<String, [i64; 3]> = HashMap::new();
+        if !stored.is_empty() {
+            let ids = serde_json::to_string(&stored).unwrap_or_default();
+            for sums in [
                 "SELECT session_id, SUM(runtime_ms), SUM(active_ms), SUM(idle_ms)
                      FROM play_slices
                      WHERE session_id IN (SELECT value FROM json_each(?1))
                      GROUP BY session_id",
-            )?;
-            let ids = serde_json::to_string(&stored).unwrap_or_default();
-            let rows = stmt.query_map([ids], |row| {
-                Ok((row.get(0)?, [row.get(1)?, row.get(2)?, row.get(3)?]))
-            })?;
-            rows.collect::<rusqlite::Result<_>>()?
-        };
+                "SELECT session_id,
+                        SUM(yielded_runtime_ms), SUM(yielded_active_ms), SUM(yielded_idle_ms)
+                     FROM play_spans
+                     WHERE session_id IN (SELECT value FROM json_each(?1))
+                     GROUP BY session_id",
+            ] {
+                let mut stmt = conn.prepare_cached(sums)?;
+                let rows = stmt.query_map([&ids], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        [row.get::<_, i64>(1)?, row.get(2)?, row.get(3)?],
+                    ))
+                })?;
+                for row in rows {
+                    let (id, part) = row?;
+                    let total = kept.entry(id).or_default();
+                    for (total, part) in total.iter_mut().zip(part) {
+                        *total += part;
+                    }
+                }
+            }
+        }
         for session in sessions.iter_mut().filter(|session| sets_aside(session)) {
-            // What a phone's read yields to a copy of its play is no time
-            // set aside, see `fill_yielded`.
-            let read = crate::db::repo::sessions::read_from_usage(conn, &session.id)?;
             let kept = if running.contains(&session.id) {
                 sum_of(&slices_from(&running_spans(conn, live, session, now_ms)?))
-            } else if read {
-                slices::kept_unyielded(conn, session, now_ms)?
             } else {
-                counted.get(&session.id).copied().unwrap_or_default()
+                kept.get(&session.id).copied().unwrap_or_default()
             };
             session.set_aside_ms = session.runtime_ms.saturating_sub(kept[0]).max(0);
             session.set_aside_active_ms = session.active_ms.saturating_sub(kept[1]).max(0);
@@ -1399,7 +1414,8 @@ fn running_beside_copies(
                      WHERE id != ?1 AND game_id IN (SELECT value FROM json_each(?2))
                        AND (ended_at_wall IS NULL OR ended_at_wall > ?3
                            OR EXISTS (SELECT 1 FROM play_spans
-                               WHERE play_spans.session_id = sessions.id AND span_end > ?4)))",
+                               WHERE play_spans.session_id = sessions.id AND span_end > ?4
+                                 AND play_spans.runtime_ms > 0)))",
             )
             .and_then(|mut stmt| {
                 stmt.query_row(params![session.id, ids, from, from_ms], |row| row.get(0))

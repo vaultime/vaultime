@@ -1012,15 +1012,54 @@ fn phone_copies() {
     copies_page_timings(&desktop.db, &timed);
 }
 
-/// What the pages take on a history with copies of phone play in `db`.
+/// What the pages take on a history with copies of phone play in `db`,
+/// and again once its game counts only while no other game runs, so the
+/// copies' time set aside counts too.
 fn copies_page_timings(db: &Database, timed: &dyn Fn(&str, &mut dyn FnMut() -> String)) {
+    copies_pages(db, "", timed);
+    // The switch belongs to the game shown, so a game no link points away.
+    let game: String = db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT id FROM games WHERE id NOT IN (SELECT game_id FROM game_links)
+                     ORDER BY id LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+    timed("the game steps aside", &mut || {
+        crate::library::set_steps_aside(db, &game, true).unwrap();
+        let stepping: i64 = db
+            .with_conn(|conn| {
+                conn.query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM sessions
+                             WHERE game_id IN (SELECT id FROM games WHERE {})",
+                        slices::STEPS_ASIDE
+                    ),
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(map_db)
+            })
+            .unwrap();
+        format!("{stepping} sessions step aside")
+    });
+    copies_pages(db, ", the game steps aside", timed);
+}
+
+/// The pages of `copies_page_timings`, each label with `note`.
+fn copies_pages(db: &Database, note: &str, timed: &dyn Fn(&str, &mut dyn FnMut() -> String)) {
     let today = Utc::now().date_naive();
     let now_ms = Utc::now().timestamp_millis();
     let monday = today
         - TimeDelta::days(i64::from(
             chrono::Datelike::weekday(&today).num_days_from_monday(),
         ));
-    timed("journal week", &mut || {
+    let label = |what: &str| format!("{what}{note}");
+    timed(&label("journal week"), &mut || {
         let week = crate::playtime::journal::journal_week(
             db,
             &LiveSessions::default(),
@@ -1035,7 +1074,7 @@ fn copies_page_timings(db: &Database, timed: &dyn Fn(&str, &mut dyn FnMut() -> S
             week.copies.len()
         )
     });
-    timed("year of stats", &mut || {
+    timed(&label("year of stats"), &mut || {
         let year = crate::playtime::summaries::year_play(
             db,
             &LiveSessions::default(),
@@ -1047,7 +1086,7 @@ fn copies_page_timings(db: &Database, timed: &dyn Fn(&str, &mut dyn FnMut() -> S
         .unwrap();
         format!("{} sessions", year.sessions_count)
     });
-    timed("totals for a year by day", &mut || {
+    timed(&label("totals for a year by day"), &mut || {
         let rows = totals::play_totals(
             db,
             &LiveSessions::default(),

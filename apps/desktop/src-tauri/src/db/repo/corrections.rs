@@ -496,7 +496,7 @@ fn check_free_for_play(
         "SELECT EXISTS(
                  SELECT 1 FROM sessions s CROSS JOIN play_spans p ON p.session_id = s.id
                  WHERE s.game_id IN (SELECT value FROM json_each(?1)) AND s.runtime_ms > 0
-                   AND p.span_end > p.span_start
+                   AND p.span_end > p.span_start AND p.runtime_ms > 0
                    AND p.span_start < ?3 AND p.span_end > ?2)",
         params![same_game, from_ms, to_ms],
         |row| row.get(0),

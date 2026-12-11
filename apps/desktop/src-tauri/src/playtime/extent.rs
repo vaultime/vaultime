@@ -142,7 +142,8 @@ pub(crate) fn play_extent(
     };
     let (first, last): (Option<i64>, Option<i64>) = conn
         .prepare_cached(
-            "SELECT MIN(span_start), MAX(span_end) FROM play_spans WHERE session_id = ?1",
+            "SELECT MIN(span_start), MAX(span_end) FROM play_spans
+                 WHERE session_id = ?1 AND runtime_ms > 0",
         )?
         .query_row([&session.id], |row| Ok((row.get(0)?, row.get(1)?)))?;
     let (from, to) = (start.min(end), start.max(end));

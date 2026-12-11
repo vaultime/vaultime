@@ -684,6 +684,80 @@ fn slice_time(pc: &Pc) -> HashMap<String, i64> {
 }
 
 #[test]
+fn read_launcher_keeps_its_parts() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    const MATCH: &str = "com.example.match";
+    // One install read a launcher from 18:00 to 18:30 with a game in it
+    // from 18:10 to 18:20, the other the launcher to 18:50.
+    let (old, new) = two_installs();
+    old.pick(MATCH);
+    let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+    let short = [
+        resumed(at(0), SET_BACK_GAME),
+        resumed(at(10), MATCH),
+        paused(at(20), MATCH),
+        paused(at(30), SET_BACK_GAME),
+    ];
+    assert_eq!(old.read_usage(&short, at(40)).sessions, 2);
+    let evening = [resumed(at(0), SET_BACK_GAME), paused(at(50), SET_BACK_GAME)];
+    assert_eq!(new.read_usage(&evening, at(60)).sessions, 1);
+    let desktop = Pc::new("desktop");
+    desktop.merge(&old.back_up(), &[]);
+    desktop.merge(&new.back_up(), &[]);
+    desktop.act();
+    let launcher = sessions::list_all_sessions(&desktop.db)
+        .unwrap()
+        .into_iter()
+        .find(|session| {
+            session.device_id == old.context.device_id && session.runtime_ms == 30 * MINUTE
+        })
+        .unwrap();
+    // The switch belongs to the game it shows as.
+    let shown_game: String = desktop
+        .db
+        .with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT COALESCE((SELECT linked_game_id FROM game_links WHERE game_id = ?1), ?1)",
+                [&launcher.game_id],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap();
+    crate::library::set_steps_aside(&desktop.db, &shown_game, true).unwrap();
+    // The launcher sets the game's time aside and yields the rest to the
+    // longer copy, which the read takes from the stored rows alone.
+    let parts = |desktop: &Pc| {
+        let mut shown = sessions::list_all_sessions(&desktop.db).unwrap();
+        totals::as_shown(&desktop.db, &LiveSessions::default(), &mut shown, at(120)).unwrap();
+        let shown = shown
+            .iter()
+            .find(|session| session.id == launcher.id)
+            .unwrap();
+        [
+            shown.set_aside_ms,
+            shown.copy_overlap_ms,
+            shown.counted_runtime_ms,
+        ]
+        .map(|ms| ms / MINUTE)
+    };
+    assert_eq!(parts(&desktop), [10, 20, 0]);
+    let yielded: i64 = desktop
+        .db
+        .with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT SUM(yielded_runtime_ms) FROM play_spans WHERE session_id = ?1",
+                [&launcher.id],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(yielded, 20 * MINUTE);
+    crate::playtime::slices::rebuild_all(&desktop.db).unwrap();
+    assert_eq!(parts(&desktop), [10, 20, 0]);
+    assert_eq!(played_that_day(&desktop, HELD_EVENING), 60 * MINUTE);
+}
+
+#[test]
 fn later_copy_cuts_copy_here() {
     use crate::tracking::usage::testing::{paused, resumed};
     // One install read play from 18:00 to 18:30, the other the whole of it
@@ -1602,7 +1676,8 @@ fn paired_trust_ranks_copies_anew() {
             .db
             .with_conn(|conn| {
                 conn.query_row(
-                    "SELECT MIN(span_start) FROM play_spans WHERE session_id = ?1",
+                    "SELECT MIN(span_start) FROM play_spans
+                         WHERE session_id = ?1 AND runtime_ms > 0",
                     [&closed],
                     |row| row.get(0),
                 )

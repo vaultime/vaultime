@@ -66,7 +66,8 @@ fn runs(db: &Database, this_device: &str, now_ms: i64) -> Result<Vec<Run>> {
             .map(|session| session.id)
             .collect();
         let mut stored = conn.prepare_cached(
-            "SELECT span_start, span_end FROM play_spans WHERE session_id = ?1 ORDER BY span_start",
+            "SELECT span_start, span_end FROM play_spans
+                 WHERE session_id = ?1 AND runtime_ms > 0 ORDER BY span_start",
         )?;
         let mut stmt = conn.prepare_cached(
             "SELECT id, game_id, device_id, started_at_wall, ended_at_wall FROM sessions

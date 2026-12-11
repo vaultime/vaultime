@@ -652,6 +652,44 @@ fn split_by(from: i64, to: i64, aside: &[(i64, i64)]) -> Vec<(i64, i64, bool)> {
     pieces
 }
 
+/// What a piece of a session's time between two points goes to, see
+/// `pieces_of`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Share {
+    Counted,
+    SetAside,
+    Yielded,
+}
+
+/// The pieces from `from` to `to` on the clock, see `split_by`, each with
+/// what it goes to: set aside where `left_out` holds it, else yielded to a
+/// copy where `yielded` holds it, else counted.
+fn pieces_of(
+    from: i64,
+    to: i64,
+    left_out: &[(i64, i64)],
+    yielded: &[(i64, i64)],
+) -> Vec<(i64, i64, Share)> {
+    let mut pieces = Vec::new();
+    for (start, end, out) in split_by(from, to, left_out) {
+        if out {
+            pieces.push((start, end, Share::SetAside));
+        } else if yielded.is_empty() {
+            pieces.push((start, end, Share::Counted));
+        } else {
+            for (piece_start, piece_end, yields) in split_by(start, end, yielded) {
+                let share = if yields {
+                    Share::Yielded
+                } else {
+                    Share::Counted
+                };
+                pieces.push((piece_start, piece_end, share));
+            }
+        }
+    }
+    pieces
+}
+
 /// A stretch of a session's time on the clock, all of one kind, its time
 /// spread evenly over it. One without length holds time whose clock went
 /// backwards, or that lies past `SESSION_SPREAD_MAX_MS`, at the moment it
@@ -850,6 +888,11 @@ const PER_MILLE: i64 = 1_000;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Aside {
     pub clock: Vec<(i64, i64)>,
+    /// Stretches of the clock it yields to copies of its play ranked above
+    /// it, see `usage::copies::cut`, sorted and apart. It leaves them out
+    /// too, and keeps their time apart where nothing else leaves it out,
+    /// see `Placed::yielded`.
+    pub yielded: Vec<(i64, i64)>,
     pub beside: Vec<Beside>,
 }
 
@@ -867,7 +910,7 @@ impl Aside {
     pub(crate) fn on_clock(clock: Vec<(i64, i64)>) -> Self {
         Self {
             clock,
-            beside: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -930,6 +973,17 @@ pub fn spans_of(
         live,
         &Aside::on_clock(aside.to_vec()),
     )
+    .spans
+}
+
+/// Where a session's time fell, see `spans_of`, and where the time lies
+/// that it yields to copies of its play, see `Aside::yielded`. The two and
+/// the time set aside add up to the session's totals exactly.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Placed {
+    pub spans: Vec<Span>,
+    /// Stretches of the time it yields, which count nowhere.
+    pub yielded: Vec<Span>,
 }
 
 /// `spans_of` with the time left out that `aside` works out from the
@@ -941,6 +995,16 @@ pub(crate) fn spans_with_aside(
     live: Option<(i64, LiveCounters)>,
     aside: impl FnOnce(Option<(i64, i64)>) -> Result<Aside>,
 ) -> Result<Vec<Span>> {
+    Ok(placed_with_aside(session, events, live, aside)?.spans)
+}
+
+/// `spans_with_aside` with the stretches of the time it yields.
+fn placed_with_aside(
+    session: &Session,
+    events: &[impl TimedEvent],
+    live: Option<(i64, LiveCounters)>,
+    aside: impl FnOnce(Option<(i64, i64)>) -> Result<Aside>,
+) -> Result<Placed> {
     let points = record_points(events);
     let end_ms = match live {
         Some((now, _)) => Some(now),
@@ -1051,22 +1115,23 @@ fn bind((boot, machine): (i64, i64), device_id: &str) -> (i64, i64) {
     )
 }
 
-/// `spans_of` from the `points` of the record, each stretch at its place on
-/// its PC's timeline where both points around it name one.
+/// `placed_with_aside` from the `points` of the record, each stretch at
+/// its place on its PC's timeline where both points around it name one.
 fn spans_from_points(
     session: &Session,
     points: Vec<Point>,
     live: Option<(i64, LiveCounters)>,
     aside: &Aside,
-) -> Vec<Span> {
+) -> Placed {
     let Some((points, (start, end), totals)) = record_until(session, points, live) else {
-        return Vec::new();
+        return Placed::default();
     };
     let mut starts = Starts {
         device_id: &session.device_id,
         bound: Vec::new(),
     };
     let mut spans: Vec<Span> = Vec::new();
+    let mut yielded: Vec<Span> = Vec::new();
     let mut set_aside = [0_i64; MEASURES];
     let mut spread_left = SESSION_SPREAD_MAX_MS;
     // Where a stretch that ends at `to` starts: at `to` itself once the
@@ -1095,12 +1160,13 @@ fn spans_from_points(
         // Between two points the time is all of one kind, so it splits by
         // how long each piece lasted.
         let left_out = aside.for_pair(&from, &to, place);
-        let pieces = split_by(
+        let pieces = pieces_of(
             within_reach(from.wall_ms, to.wall_ms),
             to.wall_ms,
             &left_out,
+            &aside.yielded,
         );
-        if let [(piece_start, piece_end, false)] = pieces[..] {
+        if let [(piece_start, piece_end, Share::Counted)] = pieces[..] {
             spans.push(
                 Span::new(piece_start, piece_end, amounts).placed(placed(piece_start, piece_end)),
             );
@@ -1114,16 +1180,18 @@ fn spans_from_points(
             .iter()
             .map(|amount| apportion(&lengths, *amount))
             .collect();
-        for (slot, &(piece_start, piece_end, beside)) in pieces.iter().enumerate() {
+        for (slot, &(piece_start, piece_end, share)) in pieces.iter().enumerate() {
             let piece = [parts[0][slot], parts[1][slot], parts[2][slot]];
-            if beside {
-                for (total, part) in set_aside.iter_mut().zip(piece) {
-                    *total += part;
+            let span =
+                || Span::new(piece_start, piece_end, piece).placed(placed(piece_start, piece_end));
+            match share {
+                Share::SetAside => {
+                    for (total, part) in set_aside.iter_mut().zip(piece) {
+                        *total += part;
+                    }
                 }
-            } else {
-                spans.push(
-                    Span::new(piece_start, piece_end, piece).placed(placed(piece_start, piece_end)),
-                );
+                Share::Counted => spans.push(span()),
+                Share::Yielded => yielded.push(span()),
             }
         }
     }
@@ -1132,34 +1200,48 @@ fn spans_from_points(
     for (index, total) in totals.iter().enumerate() {
         if *total > 0
             && set_aside[index] == 0
-            && spans.iter().all(|span| span.amounts()[index] <= 0)
+            && spans
+                .iter()
+                .chain(&yielded)
+                .all(|span| span.amounts()[index] <= 0)
         {
             let mut amounts = [0; MEASURES];
             amounts[index] = *total;
             spans.push(Span::new(within_reach(start, end), end, amounts));
         }
     }
-    joined(scaled_to_totals(spans, set_aside, totals))
+    let (spans, yielded) = scaled_to_totals(spans, yielded, set_aside, totals);
+    Placed {
+        spans: joined(spans),
+        yielded: joined(yielded),
+    }
 }
 
-/// `spans` scaled so they and the time `set_aside` add up to `totals`.
+/// `spans` and the stretches of the time yielded to copies, `yielded`,
+/// scaled so they and the time `set_aside` add up to `totals`.
 fn scaled_to_totals(
     mut spans: Vec<Span>,
+    mut yielded: Vec<Span>,
     set_aside: [i64; MEASURES],
     totals: [i64; MEASURES],
-) -> Vec<Span> {
+) -> (Vec<Span>, Vec<Span>) {
     for index in 0..MEASURES {
-        let weights: Vec<i64> = spans.iter().map(|span| span.amounts()[index]).collect();
-        // What counts keeps its share of the session's total, so a
-        // correction that cut the record short scales both alike.
-        let counted: i64 = weights.iter().sum();
-        let whole = i128::from(counted) + i128::from(set_aside[index]);
+        let weights: Vec<i64> = spans
+            .iter()
+            .chain(&yielded)
+            .map(|span| span.amounts()[index])
+            .collect();
+        // What counts or yields keeps its share of the session's total, so
+        // a correction that cut the record short scales both alike.
+        let kept: i64 = weights.iter().sum();
+        let whole = i128::from(kept) + i128::from(set_aside[index]);
         let target = if whole == 0 {
             0
         } else {
-            i64::try_from(i128::from(totals[index]) * i128::from(counted) / whole).unwrap_or(0)
+            i64::try_from(i128::from(totals[index]) * i128::from(kept) / whole).unwrap_or(0)
         };
-        for (span, part) in spans.iter_mut().zip(apportion(&weights, target)) {
+        let parts = apportion(&weights, target);
+        for (span, part) in spans.iter_mut().chain(yielded.iter_mut()).zip(parts) {
             match index {
                 0 => span.runtime_ms = part,
                 1 => span.active_ms = part,
@@ -1168,7 +1250,8 @@ fn scaled_to_totals(
         }
     }
     spans.retain(|span| span.amounts() != [0; MEASURES]);
-    spans
+    yielded.retain(|span| span.amounts() != [0; MEASURES]);
+    (spans, yielded)
 }
 
 /// Neighboring stretches that go on in the same way, as one, so a session
@@ -1318,27 +1401,6 @@ pub(crate) fn extent_of(
     end_ms: i64,
 ) -> Option<(i64, i64)> {
     clock_extent(session, &record_points(events), end_ms)
-}
-
-/// What the stored `session` keeps when it yields nothing to copies of its
-/// play: its runtime, active and idle time without only the time set aside,
-/// an open one up to its last event, see `place_session`.
-pub(crate) fn kept_unyielded(
-    conn: &Connection,
-    session: &Session,
-    now_ms: i64,
-) -> Result<[i64; 3]> {
-    let events = placing_events(conn, &session.id)?;
-    let until = if session.ended_at_wall.is_none() {
-        last_point(session, &events)
-    } else {
-        None
-    };
-    let stepping = stepping_games(conn)?;
-    let spans = spans_with_aside(session, &events, until, |extent| {
-        aside_stretches(conn, session, extent, now_ms, &stepping)
-    })?;
-    Ok(sum_of(&slices_from(&spans)))
 }
 
 /// Whether the stored slices follow the current counting and the trust
@@ -2257,12 +2319,15 @@ fn record_showings(conn: &Connection, id: &str, device_id: &str) -> Result<Optio
 /// Stores the slices and stretches of a session that has none, with the
 /// games that step aside, `stepping`, without the time it yields to copies
 /// of its play, `yielded`, see `usage::copies::cut`, which stays in its
-/// record but counts nowhere. An open session is stored up to its last
-/// event, as no tracker here adds to it, but for one the tracker here runs,
-/// which keeps none, as every read places it up to the latest tick, see
-/// `sessions::running_here`. Time added by hand takes its place from the
-/// records of the PC's other sessions, those that noted a step of the clock
-/// read once in `strays`, see `place_by_hand`.
+/// record but counts nowhere. That time keeps stretches of its own, which
+/// count nothing and hold what it yields (`yielded_*`), so a read tells it
+/// from the time set aside without placing the session again. An open
+/// session is stored up to its last event, as no tracker here adds to it,
+/// but for one the tracker here runs, which keeps none, as every read
+/// places it up to the latest tick, see `sessions::running_here`. Time
+/// added by hand takes its place from the records of the PC's other
+/// sessions, those that noted a step of the clock read once in `strays`,
+/// see `place_by_hand`.
 fn place_session(
     conn: &Connection,
     session_id: &str,
@@ -2283,38 +2348,45 @@ fn place_session(
         None
     };
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let spans = spans_with_aside(&session, &events, until, |extent| {
+    let mut placed = placed_with_aside(&session, &events, until, |extent| {
         let mut aside = aside_stretches(conn, &session, extent, now_ms, stepping)?;
-        if !yielded.is_empty() {
-            aside.clock.extend_from_slice(yielded);
-            aside.clock = join_stretches(aside.clock);
-        }
+        aside.yielded = join_stretches(yielded.to_vec());
         Ok(aside)
     })?;
-    let spans = if added_by_hand(conn, session_id)? {
-        place_by_hand(conn, &session, spans, strays)?
-    } else {
-        spans
-    };
+    if added_by_hand(conn, session_id)? {
+        placed.spans = place_by_hand(conn, &session, placed.spans, strays)?;
+    }
     let mut insert_span = conn.prepare_cached(
         "INSERT INTO play_spans (session_id, span_start, span_end, runtime_ms, active_ms, idle_ms,
-                 timeline_boot, timeline_machine, timeline_start, timeline_end)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 timeline_boot, timeline_machine, timeline_start, timeline_end,
+                 yielded_runtime_ms, yielded_active_ms, yielded_idle_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
     )?;
-    for span in &spans {
+    // A stretch of yielded time counts nothing and holds what it yields.
+    let mut store = |span: &Span, counts: [i64; MEASURES], yields: [i64; MEASURES]| {
         insert_span.execute(params![
             session_id,
             span.start_ms,
             span.end_ms,
-            span.runtime_ms,
-            span.active_ms,
-            span.idle_ms,
+            counts[0],
+            counts[1],
+            counts[2],
             span.place.map(|place| place.start),
             span.place.map(|place| place.machine),
             span.place.map(|place| place.from_ms),
-            span.place.map(|place| place.to_ms)
-        ])?;
+            span.place.map(|place| place.to_ms),
+            yields[0],
+            yields[1],
+            yields[2]
+        ])
+    };
+    for span in &placed.spans {
+        store(span, span.amounts(), [0; MEASURES])?;
     }
+    for span in &placed.yielded {
+        store(span, [0; MEASURES], span.amounts())?;
+    }
+    let spans = placed.spans;
     let mut insert = conn.prepare_cached(
         "INSERT INTO play_slices (session_id, slice_start, runtime_ms, active_ms, idle_ms)
              VALUES (?1, ?2, ?3, ?4, ?5)",

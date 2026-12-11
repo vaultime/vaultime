@@ -103,6 +103,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0022_play_span_real_time",
         include_str!("../../migrations/0022_play_span_real_time.sql"),
     ),
+    (
+        "0023_play_span_yields",
+        include_str!("../../migrations/0023_play_span_yields.sql"),
+    ),
 ];
 
 /// Names of all migrations this build knows about.
@@ -266,6 +270,7 @@ mod tests {
             ("0018_logical_clock", 2),
             ("0019_device_phone_id", 3),
             ("0022_play_span_real_time", 4),
+            ("0023_play_span_yields", 5),
         ];
         // Each later migration that writes rows but keeps what they mean,
         // like one that removes settings nothing reads any more.
