@@ -431,11 +431,17 @@ mod tests {
         ]
     }
 
+    /// How long a probe tries to reach the fake server, which takes a
+    /// connection at once while it runs. Windows takes two seconds to refuse
+    /// one whose answers all went.
+    const PROBE_REACH: std::time::Duration = std::time::Duration::from_millis(250);
+
     /// Sends a probe to the fake server at `address`, which takes the next
     /// answer, so the requests before it are all that came. A server whose
     /// answers all went takes none.
     fn probe(address: &str) {
-        let Ok(mut probe) = TcpStream::connect(address.trim_start_matches("http://")) else {
+        let server = address.trim_start_matches("http://").parse().unwrap();
+        let Ok(mut probe) = TcpStream::connect_timeout(&server, PROBE_REACH) else {
             return;
         };
         let _ = probe.write_all(b"GET /probe HTTP/1.1\r\nHost: probe\r\nContent-Length: 0\r\n\r\n");

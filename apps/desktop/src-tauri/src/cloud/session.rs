@@ -1302,9 +1302,12 @@ mod tests {
         ]);
         let until = Utc::now() + TimeDelta::days(1);
         end_on_server(&address, "/v2/auth/logout", "kept-token", until);
-        // One that ran out on the server is never kept.
+        // One that ran out on the server is never kept. Its server hangs up,
+        // as Windows takes two seconds to refuse a port nothing listens on.
         let gone = Utc::now() - TimeDelta::days(SIGN_OUT_RETRY_DAYS);
-        end_on_server("http://127.0.0.1:9", "/v2/auth/logout", "gone", gone);
+        let (silent, heard) = serve(vec![(super::super::fake::NO_ANSWER, String::new())]);
+        end_on_server(&silent, "/v2/auth/logout", "gone", gone);
+        assert_eq!(heard.join().unwrap().len(), 1);
         assert_eq!(pending_sign_outs().unwrap().len(), 1);
         end_pending_sign_outs();
         assert_eq!(
