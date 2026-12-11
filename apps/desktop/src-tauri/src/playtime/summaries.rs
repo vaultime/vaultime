@@ -441,7 +441,8 @@ fn started_sessions<Tz: TimeZone>(
 }
 
 /// The session that counts the most time of `sessions`, by the game it
-/// counts as.
+/// counts as, as the list of every session shows it: one no tracker here
+/// runs up to where it counts, with where it was left open.
 fn longest_of(conn: &rusqlite::Connection, sessions: &[Session]) -> Result<Option<Session>> {
     let Some(longest) = sessions
         .iter()
@@ -451,6 +452,8 @@ fn longest_of(conn: &rusqlite::Connection, sessions: &[Session]) -> Result<Optio
     };
     let mut shown = [longest.clone()];
     show_linked_games(conn, &mut shown)?;
+    let here = integrity::ledger::this_device()?;
+    crate::db::repo::sessions::show_running_elsewhere_in(conn, &here, &mut shown)?;
     let [shown] = shown;
     Ok(Some(shown))
 }
@@ -1217,6 +1220,22 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn longest_ends_at_last_event() {
+        let db = database();
+        let one = game(&db, "One");
+        left_open_on_laptop(&db, &one, "2026-09-28T18:00:00Z", 45);
+        played(&db, &one, "2026-09-29T18:00:00Z", 30);
+        for longest in [year_2026(&db).longest_session, recent(&db).longest_session] {
+            let longest = longest.unwrap();
+            assert_eq!(
+                longest.ended_at_wall.as_deref(),
+                Some("2026-09-28T18:45:00.000Z")
+            );
+            assert_eq!(longest.still_running_on.as_deref(), Some("laptop"));
+        }
     }
 
     #[test]
