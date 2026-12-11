@@ -44,9 +44,15 @@ uuid = { version = "1", features = ["serde", "v4"] }
 # Tests against PostgreSQL, see scripts/api-tests.sh.
 db-tests = []
 
-# The tests sign, verify and hash with every request and log in to
-# PostgreSQL many times, which is slow unoptimized. Only these crates build
-# optimized there.
+# The tests sign, verify and hash with every request, check the password
+# hash an account of 0.7 kept and log in to PostgreSQL many times, which is
+# slow unoptimized. Only these crates build optimized there.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
 [profile.dev.package.sha2]
 opt-level = 3
 
