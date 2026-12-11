@@ -3513,11 +3513,16 @@ mod tests {
         // unchecked: the first on the app's connection, which works out the
         // ledgers once for all readers, and, as a database in memory has no
         // readers, the others there too. It remembers them for the next.
+        // Other tests forget remembered checks at any time, so the steps
+        // that hang on them assert only while none did.
+        let generation = integrity::check_generation();
         let quick = crate::commands::sessions::session_list(&db, &live, 7, false).unwrap();
         assert!(!quick.unchecked.is_empty());
         let before = db.takes();
         crate::commands::sessions::session_list(&db, &live, 7, true).unwrap();
-        assert_eq!(db.takes() - before, 1 + quick.unchecked.len());
+        if integrity::check_generation() == generation {
+            assert_eq!(db.takes() - before, 1 + quick.unchecked.len());
+        }
         let once = |page: &str, read: &mut dyn FnMut()| {
             let before = db.takes();
             read();
@@ -3542,9 +3547,11 @@ mod tests {
             let next = date("2026-10-03");
             play_totals(&db, &live, &tz, today, next, Bucket::Day, None, now).unwrap();
         });
-        once("sessions", &mut || {
-            crate::commands::sessions::session_list(&db, &live, 7, true).unwrap();
-        });
+        let before = db.takes();
+        crate::commands::sessions::session_list(&db, &live, 7, true).unwrap();
+        if integrity::check_generation() == generation {
+            assert_eq!(db.takes() - before, 1, "sessions");
+        }
         once("live bar", &mut || {
             crate::commands::sessions::active_sessions(&db, &live).unwrap();
         });
