@@ -479,7 +479,19 @@ export async function checkPopup(
     const { findings, texts } = await page.evaluate(probe, { phone: options.phone, textScale: size.textScale ?? 1, root });
     return { texts, failing: findings.filter((finding) => !finding.allowed) };
   };
+  // Judged as it shows, so its picture shows the same.
+  const judge = async (size: Size, label: string, failing: Finding[]) => {
+    if (failing.length && (options.gate || size === first)) {
+      await info.attach(label, { body: await shotWithBoxes(page, failing), contentType: "image/png" });
+    }
+    const described = failing.map(describe);
+    if (options.gate) expect.soft(described, `layout findings of ${popup.name} at ${label}`).toEqual([]);
+    else if (described.length) {
+      info.annotations.push({ type: "reported", description: `${label}: ${described.length} findings:\n${described.join("\n")}` });
+    }
+  };
   for (const size of sizes) {
+    const label = size.textScale ? `${size.name}, text at ${Math.round(size.textScale * 100)}%` : size.name;
     if (size !== first) await page.setViewportSize({ width: size.width, height: size.height });
     await tellEnvironment(page, size);
     // A page may lay out anew for this size, like the year's calendar, so
@@ -498,24 +510,13 @@ export async function checkPopup(
     await page.locator(root).first().waitFor();
     await page.evaluate(scrollPopup, { selector: root, end: false });
     await settle(page);
-    const label = size.textScale ? `${size.name}, text at ${Math.round(size.textScale * 100)}%` : size.name;
     const top = await measure(size);
     expect.soft(top.texts, `${popup.name} open at ${label}`).toBeGreaterThan(0);
-    const views = [{ label, failing: top.failing }];
+    await judge(size, label, top.failing);
     // A popup taller than the window is measured again at its end.
     if (await page.evaluate(scrollPopup, { selector: root, end: true })) {
       await settle(page);
-      views.push({ label: `${label}, at its end`, failing: (await measure(size)).failing });
-    }
-    for (const view of views) {
-      if (view.failing.length && (options.gate || size === first)) {
-        await info.attach(view.label, { body: await shotWithBoxes(page, view.failing), contentType: "image/png" });
-      }
-      const described = view.failing.map(describe);
-      if (options.gate) expect.soft(described, `layout findings of ${popup.name} at ${view.label}`).toEqual([]);
-      else if (described.length) {
-        info.annotations.push({ type: "reported", description: `${view.label}: ${described.length} findings:\n${described.join("\n")}` });
-      }
+      await judge(size, `${label}, at its end`, (await measure(size)).failing);
     }
   }
   expect.soft(errors, "errors the page logged").toEqual([]);
