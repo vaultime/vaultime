@@ -20,7 +20,6 @@ use uuid::Uuid;
 
 use super::auth::{
     NO_NEW_ACCOUNTS, SessionKind, below_account_cap, insert_refresh_token, lock_sign_ups, rotate,
-    user_agent,
 };
 use super::devices::{NewDevice, upsert};
 use crate::AppState;
@@ -128,7 +127,7 @@ pub async fn sign_up(
         return Err(AppError::conflict("that username is taken"));
     }
     let account_id = sqlx::query_scalar::<_, Uuid>(
-        "INSERT INTO cloud_accounts (username, last_login_at) VALUES ($1, NOW()) RETURNING id",
+        "INSERT INTO cloud_accounts (username) VALUES ($1) RETURNING id",
     )
     .bind(&username)
     .fetch_one(&mut *tx)
@@ -138,7 +137,7 @@ pub async fn sign_up(
         id: account_id,
         username,
     };
-    let session = open_session(&mut tx, &state, &headers, account, device).await?;
+    let session = open_session(&mut tx, &state, account, device).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(session)))
 }
@@ -172,8 +171,10 @@ pub async fn upgrade(
     .await?;
 
     let mut tx = state.db.begin().await?;
+    // Held until the move commits, so a renewal of 0.7 waits for it and its
+    // token ends with the rest.
     let username = sqlx::query_scalar::<_, String>(
-        "UPDATE cloud_accounts SET last_login_at = NOW() WHERE id = $1 RETURNING username",
+        "SELECT username FROM cloud_accounts WHERE id = $1 FOR NO KEY UPDATE",
     )
     .bind(account.account_id)
     .fetch_one(&mut *tx)
@@ -194,7 +195,7 @@ pub async fn upgrade(
         id: account.account_id,
         username,
     };
-    let session = open_session(&mut tx, &state, &headers, account, device).await?;
+    let session = open_session(&mut tx, &state, account, device).await?;
     tx.commit().await?;
     Ok(Json(session))
 }
@@ -322,13 +323,10 @@ impl<'a> NewKeys<'a> {
 async fn open_session(
     tx: &mut Transaction<'_, Postgres>,
     state: &AppState,
-    headers: &HeaderMap,
     account: AccountResponse,
     device: NewDevice,
 ) -> AppResult<SessionResponse> {
-    Ok(open_session_family(tx, state, headers, account, device)
-        .await?
-        .0)
+    Ok(open_session_family(tx, state, account, device).await?.0)
 }
 
 /// `open_session`, with the family of the session's refresh tokens, which
@@ -336,7 +334,6 @@ async fn open_session(
 pub(super) async fn open_session_family(
     tx: &mut Transaction<'_, Postgres>,
     state: &AppState,
-    headers: &HeaderMap,
     account: AccountResponse,
     device: NewDevice,
 ) -> AppResult<(SessionResponse, Uuid)> {
@@ -353,7 +350,6 @@ pub(super) async fn open_session_family(
         account.id,
         session.family_id,
         &hash_refresh_token(&refresh_token, &state.config.refresh_token_pepper),
-        user_agent(headers),
         refresh_expires_at,
         Some(device.id),
     )
@@ -452,19 +448,17 @@ pub async fn register_device(
     .await?;
     let account_id = signed.account_id;
     let mut tx = state.db.begin().await?;
-    // The update below locks the account as strongly.
-    signed.hold(&mut tx, Lock::NoKeyUpdate).await?;
-    let username = sqlx::query_scalar::<_, String>(
-        "UPDATE cloud_accounts SET last_login_at = NOW() WHERE id = $1 RETURNING username",
-    )
-    .bind(account_id)
-    .fetch_one(&mut *tx)
-    .await?;
+    signed.hold(&mut tx, Lock::Share).await?;
+    let username =
+        sqlx::query_scalar::<_, String>("SELECT username FROM cloud_accounts WHERE id = $1")
+            .bind(account_id)
+            .fetch_one(&mut *tx)
+            .await?;
     let account = AccountResponse {
         id: account_id,
         username,
     };
-    let session = open_session(&mut tx, &state, &headers, account, device).await?;
+    let session = open_session(&mut tx, &state, account, device).await?;
     tx.commit().await?;
     Ok(Json(session))
 }
@@ -473,13 +467,11 @@ pub async fn register_device(
 pub async fn refresh(
     State(state): State<AppState>,
     Client(client): Client,
-    headers: HeaderMap,
     Json(payload): Json<RefreshRequest>,
 ) -> AppResult<Json<TokensResponse>> {
     let rotated = rotate(
         &state,
         (&payload.refresh_token, &client),
-        user_agent(&headers),
         SessionKind::Device,
     )
     .await?;

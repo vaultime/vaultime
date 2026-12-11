@@ -3,7 +3,6 @@
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::{HeaderMap, header};
 use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;
 use uuid::Uuid;
@@ -48,13 +47,11 @@ pub(super) async fn below_account_cap<'e>(
 pub async fn refresh(
     State(state): State<AppState>,
     Client(client): Client,
-    headers: HeaderMap,
     Json(payload): Json<RefreshRequest>,
 ) -> AppResult<Json<AuthResponse>> {
     let rotated = rotate(
         &state,
         (&payload.refresh_token, &client),
-        user_agent(&headers),
         SessionKind::Legacy,
     )
     .await?;
@@ -92,7 +89,6 @@ pub(super) struct Rotated {
 pub(super) async fn rotate(
     state: &AppState,
     (presented, client): (&str, &Ladder),
-    user_agent: Option<&str>,
     kind: SessionKind,
 ) -> AppResult<Rotated> {
     let pepper = &state.config.refresh_token_pepper;
@@ -199,7 +195,7 @@ pub(super) async fn rotate(
     // below takes as when it was made, so `handed_out_unused` finds it.
     sqlx::query(
         "UPDATE cloud_refresh_tokens
-         SET revoked_at = COALESCE(revoked_at, NOW()), replaced_at = NOW(), last_used_at = NOW()
+         SET revoked_at = COALESCE(revoked_at, NOW()), replaced_at = NOW()
          WHERE id = $1",
     )
     .bind(row.id)
@@ -211,7 +207,6 @@ pub(super) async fn rotate(
         row.account_id,
         row.family_id,
         &hash_refresh_token(&refresh_token, pepper),
-        user_agent,
         refresh_expires_at,
         row.device_id,
     )
@@ -275,7 +270,7 @@ pub async fn logout(
     sqlx::query(
         r#"
         UPDATE cloud_refresh_tokens
-        SET revoked_at = COALESCE(revoked_at, NOW()), last_used_at = NOW()
+        SET revoked_at = COALESCE(revoked_at, NOW())
         WHERE family_id = (SELECT family_id FROM cloud_refresh_tokens WHERE token_hash = $1)
         "#,
     )
@@ -315,32 +310,24 @@ pub(super) async fn insert_refresh_token<'e>(
     account_id: Uuid,
     family_id: Uuid,
     token_hash: &str,
-    user_agent: Option<&str>,
     expires_at: DateTime<Utc>,
     device_id: Option<Uuid>,
 ) -> AppResult<()> {
     sqlx::query(
         r#"
-        INSERT INTO cloud_refresh_tokens (account_id, family_id, token_hash, user_agent, expires_at, device_id)
-        VALUES ($1, $2, $3, $4, $5, $6)
+        INSERT INTO cloud_refresh_tokens (account_id, family_id, token_hash, expires_at, device_id)
+        VALUES ($1, $2, $3, $4, $5)
         "#,
     )
     .bind(account_id)
     .bind(family_id)
     .bind(token_hash)
-    .bind(user_agent)
     .bind(expires_at)
     .bind(device_id)
     .execute(executor)
     .await?;
 
     Ok(())
-}
-
-pub(super) fn user_agent(headers: &HeaderMap) -> Option<&str> {
-    headers
-        .get(header::USER_AGENT)
-        .and_then(|value| value.to_str().ok())
 }
 
 #[cfg(all(test, feature = "db-tests"))]
@@ -625,6 +612,37 @@ mod tests {
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         let (status, _) = server.refresh(&third.refresh).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "the whole family ended");
+    }
+
+    #[sqlx::test]
+    async fn last_uses_not_kept(db: PgPool) {
+        let columns = |table: &'static str| {
+            sqlx::query_scalar::<_, String>(
+                "SELECT column_name::TEXT FROM information_schema.columns
+                 WHERE table_name = $1 ORDER BY column_name",
+            )
+            .bind(table)
+            .fetch_all(&db)
+        };
+        assert_eq!(
+            columns("cloud_refresh_tokens").await.unwrap(),
+            [
+                "account_id",
+                "created_at",
+                "device_id",
+                "expires_at",
+                "family_id",
+                "id",
+                "replaced_at",
+                "revoked_at",
+                "token_hash"
+            ]
+        );
+        let accounts = columns("cloud_accounts").await.unwrap();
+        assert!(
+            !accounts.iter().any(|column| column == "last_login_at"),
+            "{accounts:?}"
+        );
     }
 
     #[sqlx::test]

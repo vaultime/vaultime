@@ -224,7 +224,6 @@ pub async fn join(
 pub async fn claim(
     State(state): State<AppState>,
     Client(client): Client,
-    headers: HeaderMap,
     Json(payload): Json<ClaimLinkRequest>,
 ) -> AppResult<Response> {
     let id = link_id(&payload.token)?;
@@ -281,8 +280,7 @@ pub async fn claim(
         return Err(gone());
     }
     let (username, access_state) = sqlx::query_as::<_, (String, String)>(
-        "UPDATE cloud_accounts SET last_login_at = NOW() WHERE id = $1
-         RETURNING username, access_state",
+        "SELECT username, access_state FROM cloud_accounts WHERE id = $1",
     )
     .bind(account_id)
     .fetch_one(&mut *tx)
@@ -306,7 +304,7 @@ pub async fn claim(
         username,
     };
     let (session, family) =
-        open_session_family(&mut tx, &state, &headers, account, NewDevice::of(&device)?).await?;
+        open_session_family(&mut tx, &state, account, NewDevice::of(&device)?).await?;
     sqlx::query("UPDATE cloud_links SET state = 'claimed', session_family = $2 WHERE id = $1")
         .bind(&id)
         .bind(family)

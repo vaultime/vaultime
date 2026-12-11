@@ -85,7 +85,7 @@ old_account() {
   hash=$(printf '%s%s' "$pepper" "$refresh" | sha256sum | cut -d' ' -f1)
   id=$(docker exec "$db" psql -U vaultime -d vaultime -tAq -v ON_ERROR_STOP=1 -c "
     WITH account AS (
-      INSERT INTO cloud_accounts (username, last_login_at) VALUES ('$1', NOW()) RETURNING id
+      INSERT INTO cloud_accounts (username) VALUES ('$1') RETURNING id
     ), password AS (
       INSERT INTO cloud_account_passwords (account_id, password_hash)
       SELECT id, '$old_password_hash' FROM account

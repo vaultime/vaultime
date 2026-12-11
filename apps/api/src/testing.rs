@@ -440,13 +440,12 @@ impl Server {
     /// and the session of its app, as a server of 0.7 left them. No route
     /// makes one any more.
     pub async fn old_account(&self, email: &str) -> Session {
-        let account_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO cloud_accounts (username, last_login_at) VALUES ($1, NOW()) RETURNING id",
-        )
-        .bind(email)
-        .fetch_one(&self.db)
-        .await
-        .unwrap();
+        let account_id: Uuid =
+            sqlx::query_scalar("INSERT INTO cloud_accounts (username) VALUES ($1) RETURNING id")
+                .bind(email)
+                .fetch_one(&self.db)
+                .await
+                .unwrap();
         sqlx::query(
             "INSERT INTO cloud_account_passwords (account_id, password_hash) VALUES ($1, $2)",
         )
