@@ -149,6 +149,11 @@ pub enum Status {
     Ended {
         reason: End,
     },
+    /// This PC failed on its own side after the player let the device in,
+    /// as `message` says.
+    Failed {
+        message: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -468,11 +473,37 @@ pub fn serve<S: Read + Write>(
             Ok(false) => Status::Ended {
                 reason: End::KnownDevice,
             },
-            Err(VaultimeError::Busy(_)) => Status::Ended { reason: End::Busy },
-            Err(_) => Status::Ended { reason: End::Lost },
+            Err(unwelcome) => unwelcome.status(),
         },
     );
-    welcomed.map(|_| ())
+    welcomed.map(drop).map_err(Unwelcome::into_error)
+}
+
+/// How a welcome went wrong: the device went or stopped pairing, or this
+/// side failed on its own, as its error says.
+enum Unwelcome {
+    Lost(VaultimeError),
+    Own(VaultimeError),
+}
+
+impl Unwelcome {
+    /// How the code ends: a ledger a backup kept busy as busy, any other
+    /// failure of this side with its own message.
+    fn status(&self) -> Status {
+        match self {
+            Self::Lost(_) => Status::Ended { reason: End::Lost },
+            Self::Own(VaultimeError::Busy(_)) => Status::Ended { reason: End::Busy },
+            Self::Own(error) => Status::Failed {
+                message: error.user_message(),
+            },
+        }
+    }
+
+    fn into_error(self) -> VaultimeError {
+        match self {
+            Self::Lost(error) | Self::Own(error) => error,
+        }
+    }
 }
 
 /// Introduces the host to the guest the player let in, and pins it once it
@@ -489,21 +520,22 @@ fn welcome<S: Read + Write>(
     code: u64,
     app_dir: &Path,
     ledger: &dyn Ledger,
-) -> Result<bool> {
-    let mine = proven(me, Side::Host, channel, ledger)?;
-    channel.send(WELCOME, &json(&mine))?;
-    match channel.receive()? {
+) -> std::result::Result<bool, Unwelcome> {
+    use Unwelcome::{Lost, Own};
+    let mine = proven(me, Side::Host, channel, ledger).map_err(Own)?;
+    channel.send(WELCOME, &json(&mine)).map_err(Lost)?;
+    match channel.receive().map_err(Lost)? {
         (ACCEPTED, _) => {}
         (TURNED_AWAY, reason) if reason == KNOWN_REASON => return Ok(false),
         (TURNED_AWAY, _) => {
-            return Err(VaultimeError::Invalid(
+            return Err(Lost(VaultimeError::Invalid(
                 "The other device stopped pairing.".into(),
-            ));
+            )));
         }
         _ => {
-            return Err(VaultimeError::Invalid(
+            return Err(Lost(VaultimeError::Invalid(
                 "The other device sent no answer.".into(),
-            ));
+            )));
         }
     }
     // A code the player closed meanwhile turns the device away, the last
@@ -514,13 +546,13 @@ fn welcome<S: Read + Write>(
         .is_none_or(|open| open.code != code)
     {
         let _ = channel.send(TURNED_AWAY, b"turned away");
-        return Err(VaultimeError::Invalid(
+        return Err(Lost(VaultimeError::Invalid(
             "You closed the code before the device paired.".into(),
-        ));
+        )));
     }
     // Weighed again, as a merge while the player decided may have brought
     // keys for the id it names.
-    let Some(stands) = claim(me, guest, Side::Guest, channel, app_dir, ledger)? else {
+    let Some(stands) = claim(me, guest, Side::Guest, channel, app_dir, ledger).map_err(Own)? else {
         let _ = channel.send(TURNED_AWAY, KNOWN_REASON);
         return Ok(false);
     };
@@ -541,10 +573,10 @@ fn welcome<S: Read + Write>(
             _ => FAILED_REASON,
         };
         let _ = channel.send(TURNED_AWAY, reason);
-        return Err(error);
+        return Err(Own(error));
     }
     let pin = pin_of(Role::Guest, guest, channel.remote());
-    let replaced = pins::update(app_dir, |pins| pins.pin(pin.clone()))?;
+    let replaced = pins::update(app_dir, |pins| pins.pin(pin.clone())).map_err(Own)?;
     let confirmed = channel
         .send(KEPT, &[])
         .and_then(|()| match channel.receive()?.0 {
@@ -556,8 +588,8 @@ fn welcome<S: Read + Write>(
     if let Err(error) = confirmed {
         // A guest whose confirmation got lost finds this computer answering
         // it no more, which its row says.
-        pins::update(app_dir, |pins| pins.unpin(&pin, replaced))?;
-        return Err(error);
+        pins::update(app_dir, |pins| pins.unpin(&pin, replaced)).map_err(Own)?;
+        return Err(Lost(error));
     }
     Ok(true)
 }

@@ -335,7 +335,13 @@ fn a_ledger_that_fails_ends_the_pairing_without_calling_it_busy() {
         served,
         Err(crate::error::VaultimeError::Database(_))
     ));
-    assert_eq!(codes.status(), Some(Status::Ended { reason: End::Lost }));
+    // The page says what failed here, never that the device went.
+    assert_eq!(
+        codes.status(),
+        Some(Status::Failed {
+            message: "Disk full".into()
+        })
+    );
     let Err(error) = joined else {
         panic!("the guest pairs not");
     };
