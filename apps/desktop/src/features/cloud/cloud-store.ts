@@ -580,9 +580,9 @@ export class CloudStore {
 
   readonly getStorage = async () => this.signedIn(cloudStorage);
 
-  readonly uploadRemoteBackup = async (label?: string | null) => {
+  readonly uploadRemoteBackup = async () => {
     const generation = this.generation;
-    const result = await this.signedIn(() => cloudUpload(label ?? null));
+    const result = await this.signedIn(cloudUpload);
     this.setFor(generation, { writerMoved: null });
     return result;
   };

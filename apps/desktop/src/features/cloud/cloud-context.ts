@@ -92,7 +92,7 @@ export interface CloudSessionContextValue {
   removeDevice: (deviceId: string) => Promise<void>;
   listBackups: () => Promise<CloudBackupRecord[]>;
   getStorage: () => Promise<CloudStorage>;
-  uploadRemoteBackup: (label?: string | null) => Promise<CloudBackupUploadResult>;
+  uploadRemoteBackup: () => Promise<CloudBackupUploadResult>;
   /** With `takeOver`, a fresh install continues as the PC that made the backup. */
   restoreRemoteBackup: (backupId: string, takeOver: boolean) => Promise<CloudBackupRestoreResult>;
   deleteBackup: (backupId: string) => Promise<void>;

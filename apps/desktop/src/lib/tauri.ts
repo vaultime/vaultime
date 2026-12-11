@@ -394,8 +394,8 @@ export async function cloudStorage(): Promise<CloudStorage> {
   return invoke<CloudStorage>("cloud_storage");
 }
 
-export async function cloudUpload(label: string | null): Promise<CloudBackupUploadResult> {
-  return invoke<CloudBackupUploadResult>("cloud_upload", { label });
+export async function cloudUpload(): Promise<CloudBackupUploadResult> {
+  return invoke<CloudBackupUploadResult>("cloud_upload");
 }
 
 /** With `takeOver`, a fresh install continues as the PC that made the backup. */

@@ -92,13 +92,10 @@ pub async fn cloud_storage() -> Result<CloudStorage, VaultimeError> {
 }
 
 #[tauri::command]
-pub async fn cloud_upload(
-    app: AppHandle,
-    label: Option<String>,
-) -> Result<RemoteBackupUploadResult, VaultimeError> {
+pub async fn cloud_upload(app: AppHandle) -> Result<RemoteBackupUploadResult, VaultimeError> {
     on_blocking_pool(move || {
         crate::integrity::ledger::share_as_player(&app.state::<Arc<Database>>())?;
-        signed_in(|cloud| upload(&app, cloud, label.as_deref()))
+        signed_in(|cloud| upload(&app, cloud))
     })
     .await
 }
@@ -284,18 +281,13 @@ fn merge_due(app: &AppHandle, cloud: &Cloud) -> Result<Vec<AutoMerge>, VaultimeE
     Ok(done)
 }
 
-fn upload(
-    app: &AppHandle,
-    cloud: &Cloud,
-    label: Option<&str>,
-) -> Result<RemoteBackupUploadResult, VaultimeError> {
+fn upload(app: &AppHandle, cloud: &Cloud) -> Result<RemoteBackupUploadResult, VaultimeError> {
     let db = app.state::<Arc<Database>>();
     let result = backup::remote::upload_remote_backup(
         &db,
         &app.state::<AssetManager>(),
         &app.state::<AppContext>(),
         cloud,
-        label,
     )?;
     note_upload(&db, &result);
     Ok(result)

@@ -287,6 +287,11 @@ pub const DEVICE_NAME_MAX_CHARS: usize = 40;
 /// their length. Sealed it comes to 400 hex characters, under the server's
 /// `MAX_SEALED_NAME_CHARS`.
 pub const SEALED_NAME_BYTES: usize = DEVICE_NAME_MAX_CHARS * 4;
+/// Longest device id a server took in the clear, as earlier PCs went by
+/// their computer name, in characters. A backup's sealed summary is padded
+/// to hold one. Same as `MAX_DEVICE_FIELD_CHARS` in the API's
+/// `constants.rs`.
+pub const DEVICE_ID_MAX_CHARS: usize = 200;
 
 // Window
 

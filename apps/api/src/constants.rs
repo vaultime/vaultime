@@ -208,7 +208,9 @@ pub const MAX_DEVICES_PER_ACCOUNT: i64 = 50;
 /// forget the keys of the PC without backups whose newest key came first.
 pub const MAX_LEDGER_PCS_PER_ACCOUNT: i64 = 500;
 /// Longest device id, name, platform, app version or backup label, in
-/// characters.
+/// characters. Same as `DEVICE_ID_MAX_CHARS` in the desktop core's
+/// `constants.rs`, which pads a backup's sealed summary to hold the
+/// longest id.
 pub const MAX_DEVICE_FIELD_CHARS: usize = 200;
 /// Length of the tag a device names itself by, in hex characters: an
 /// HMAC-SHA256 its account's key makes of its id. Same as the app's
@@ -219,11 +221,11 @@ pub const DEVICE_TAG_HEX_CHARS: usize = 64;
 pub const MAX_TAG_MOVES_PER_REQUEST: usize =
     (MAX_DEVICES_PER_ACCOUNT + MAX_LEDGER_PCS_PER_ACCOUNT) as usize;
 /// Largest metadata of a backup, as every list writes it, in bytes. The
-/// app sends about 1.8 KiB, its PC's tag, its sealed summary and its sealed
-/// name, so this leaves room for four times that. It counts toward no
-/// storage, and every list of backups carries it, so it stays small. Same
-/// as `CLOUD_BACKUP_METADATA_MAX_BYTES` in the desktop core's
-/// `constants.rs`, whose test builds the largest the app sends.
+/// app sends about 4.2 KiB, its PC's tag, its sealed summary padded to the
+/// widest and its sealed name, so this leaves room for nearly twice that.
+/// It counts toward no storage, and every list of backups carries it, so it
+/// stays small. Same as `CLOUD_BACKUP_METADATA_MAX_BYTES` in the desktop
+/// core's `constants.rs`, whose test builds the largest the app sends.
 pub const MAX_BACKUP_METADATA_BYTES: usize = 8 * 1024;
 /// Longest sealed PC name, in hex characters: the longest name in UTF-8,
 /// which the app pads every name to, sealed.

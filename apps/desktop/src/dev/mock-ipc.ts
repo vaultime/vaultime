@@ -945,7 +945,7 @@ mockIPC((cmd, payload) => {
         backup_path: `${String(args.destinationDir)}\\vaultime-backup-20261117T180000Z`,
       };
     case "cloud_upload": {
-      const backup = cloudBackup("backup-3", String(args.label ?? "Backup"), 0, allGames.length, allSessions.length);
+      const backup = cloudBackup("backup-3", "Backup", 0, allGames.length, allSessions.length);
       return { backup, payload_summary: backup.metadata_json, artwork_uploaded: 0 };
     }
     default:

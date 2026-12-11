@@ -58,7 +58,7 @@ use crate::constants::{
     CLOUD_LEAST_TRANSFER_BYTES_PER_SEC, CLOUD_LEDGER_KEY_LIST_MAX_BYTES,
     CLOUD_MISSED_ARTWORK_SETTING, CLOUD_PACE_MAX_SECS, CLOUD_REQUEST_TIMEOUT, CLOUD_TRANSFER_GRACE,
     CLOUD_UPLOAD_LOCK_WAIT, CLOUD_UPLOADED_SETTING, CLOUD_WRITER_LIST_MAX_BYTES, DATABASE_FILE,
-    MAX_LEDGER_KEYS_PER_PC, PHONE_CLOUD_BACKUP_INTERVAL_SECS,
+    DEVICE_ID_MAX_CHARS, MAX_LEDGER_KEYS_PER_PC, PHONE_CLOUD_BACKUP_INTERVAL_SECS,
 };
 use crate::db::connection::Database;
 use crate::db::repo::{devices, settings};
@@ -668,7 +668,6 @@ pub fn upload_remote_backup(
     asset_manager: &AssetManager,
     app_context: &AppContext,
     cloud: &Cloud,
-    label: Option<&str>,
 ) -> Result<RemoteBackupUploadResult> {
     // The server and the devices that read it would know a key or pins this
     // PC may not keep.
@@ -679,7 +678,7 @@ pub fn upload_remote_backup(
     let fingerprint = Known::of(db, &cloud.0.key).and_then(|known| {
         fingerprint::of_upload(db, asset_manager.cache_dir(), &in_account(&listed, &known))
     });
-    let result = upload(db, asset_manager, app_context, cloud, &listed, label)?;
+    let result = upload(db, asset_manager, app_context, cloud, &listed, None)?;
     match fingerprint {
         Ok(fingerprint) => remember_upload(db, &result.backup.id, &fingerprint),
         Err(error) => warn!("no fingerprint for the cloud backup: {error}"),
@@ -1619,7 +1618,40 @@ struct Sealed {
     label: Option<String>,
 }
 
-/// The summary of a backup and its label, sealed with `key` for its archive.
+/// The summary of a backup at its widest: every field at its longest, the
+/// PC by an id as long as the server took one in the clear, and the
+/// longest label Vaultime gives a backup.
+fn widest_summary() -> Sealed {
+    use sha2::Digest;
+    // A SHA-256 digest in hex.
+    let hex = "a".repeat(sha2::Sha256::output_size() * 2);
+    Sealed {
+        payload: RemoteBackupPayloadSummary {
+            local_backup_id: uuid::Uuid::nil().to_string(),
+            backup_version: u32::MAX,
+            created_at: crate::integrity::format_timestamp(DateTime::<Utc>::MAX_UTC),
+            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            // A character at its widest in JSON, which escapes a control
+            // character to six bytes, as the server counts it.
+            source_device_id: '\u{1}'.to_string().repeat(DEVICE_ID_MAX_CHARS),
+            overall_checksum: hex.clone(),
+            games_count: i64::MAX,
+            sessions_count: i64::MAX,
+            assets_count: i64::MAX,
+            asset_file_count: usize::MAX,
+            archive_format: ARCHIVE_FORMAT.to_owned(),
+            encryption: crypto::SCHEME_PADDED.to_owned(),
+            archive_checksum: hex,
+            archive_size_bytes: u64::MAX,
+            artwork_bytes: u64::MAX,
+        },
+        label: Some(AUTOMATIC_LABEL.to_owned()),
+    }
+}
+
+/// The summary of a backup and its label, padded with spaces to the length
+/// of the widest, so its sealed length tells the server nothing of its
+/// label, counts or PC, and sealed with `key` for its archive.
 fn seal_summary(
     payload: &RemoteBackupPayloadSummary,
     label: Option<&str>,
@@ -1632,10 +1664,21 @@ fn seal_summary(
             .filter(|label| !label.is_empty())
             .map(str::to_owned),
     };
-    let json = serde_json::to_string(&sealed).map_err(|error| {
-        VaultimeError::Cloud(format!("failed to write the backup's summary: {error}"))
-    })?;
-    crypto::seal_summary(&json, key, &payload.archive_checksum)
+    let written = |sealed: &Sealed| {
+        serde_json::to_string(sealed).map_err(|error| {
+            VaultimeError::Cloud(format!("failed to write the backup's summary: {error}"))
+        })
+    };
+    let json = written(&sealed)?;
+    let widest = written(&widest_summary())?.len();
+    // One longer would tell its length, and none Vaultime writes is.
+    if json.len() > widest {
+        return Err(VaultimeError::Cloud(
+            "the backup's summary is longer than any Vaultime writes".into(),
+        ));
+    }
+    let padded = format!("{json}{}", " ".repeat(widest - json.len()));
+    crypto::seal_summary(&padded, key, &payload.archive_checksum)
 }
 
 /// Opens the sealed summary of `backup` with `key` into its metadata, label
@@ -2128,35 +2171,53 @@ mod tests {
         };
 
         let key = [3; BACKUP_KEY_BYTES];
-        // A character at its widest in UTF-8 and a digest.
-        let widest = |chars: usize| "\u{1F3AE}".repeat(chars);
-        let hex = "a".repeat(64);
-        // Every field at its longest, the PC by an id as long as the server
-        // took one in the clear.
-        let payload = RemoteBackupPayloadSummary {
-            local_backup_id: uuid::Uuid::nil().to_string(),
-            backup_version: u32::MAX,
-            created_at: crate::integrity::format_timestamp(DateTime::<Utc>::MAX_UTC),
-            app_version: env!("CARGO_PKG_VERSION").to_owned(),
-            source_device_id: widest(200),
-            overall_checksum: hex.clone(),
-            games_count: i64::MAX,
-            sessions_count: i64::MAX,
-            assets_count: i64::MAX,
-            asset_file_count: usize::MAX,
-            archive_format: ARCHIVE_FORMAT.to_owned(),
-            encryption: crypto::SCHEME_PADDED.to_owned(),
-            archive_checksum: hex,
-            archive_size_bytes: u64::MAX,
-            artwork_bytes: u64::MAX,
-        };
-        // The longest label Vaultime gives a backup.
-        let summary = seal_summary(&payload, Some(AUTOMATIC_LABEL), &key).unwrap();
-        let name = crypto::seal_pc_name(&widest(DEVICE_NAME_MAX_CHARS), &key).unwrap();
+        let widest = widest_summary();
+        let summary = seal_summary(&widest.payload, widest.label.as_deref(), &key).unwrap();
+        // A character at its widest in UTF-8.
+        let name = char::MAX.to_string().repeat(DEVICE_NAME_MAX_CHARS);
+        let name = crypto::seal_pc_name(&name, &key).unwrap();
         let tag = "a".repeat(DEVICE_TAG_HEX_CHARS);
         let metadata = backup_metadata(&tag, &summary, Some(&name));
         let bytes = serde_json::to_vec(&metadata).unwrap().len();
         assert!(bytes <= CLOUD_BACKUP_METADATA_MAX_BYTES, "{bytes} bytes");
+    }
+
+    #[test]
+    fn summaries_seal_to_one_length() {
+        let key = [3; BACKUP_KEY_BYTES];
+        let short = RemoteBackupPayloadSummary {
+            local_backup_id: uuid::Uuid::nil().to_string(),
+            backup_version: 1,
+            created_at: "2026-12-11T09:00:00Z".to_owned(),
+            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            source_device_id: "pc".to_owned(),
+            overall_checksum: String::new(),
+            games_count: 0,
+            sessions_count: 0,
+            assets_count: 0,
+            asset_file_count: 0,
+            archive_format: ARCHIVE_FORMAT.to_owned(),
+            encryption: crypto::SCHEME_PADDED.to_owned(),
+            archive_checksum: "a".repeat(64),
+            archive_size_bytes: 0,
+            artwork_bytes: 0,
+        };
+        let long = RemoteBackupPayloadSummary {
+            source_device_id: "a-computer-with-a-long-name".to_owned(),
+            games_count: 1_234,
+            sessions_count: 98_765,
+            ..short.clone()
+        };
+        let sealed = [
+            seal_summary(&short, None, &key).unwrap(),
+            seal_summary(&long, Some(AUTOMATIC_LABEL), &key).unwrap(),
+        ];
+        assert_eq!(sealed[0].len(), sealed[1].len());
+        // It opens as it was.
+        let opened = crypto::open_summary(&sealed[1], &key, &long.archive_checksum).unwrap();
+        let opened: Sealed = serde_json::from_str(&opened).unwrap();
+        assert_eq!(opened.payload.sessions_count, 98_765);
+        assert_eq!(opened.label.as_deref(), Some(AUTOMATIC_LABEL));
     }
 
     #[test]
@@ -3002,7 +3063,7 @@ mod tests {
 
         // The upload gets as far as the server.
         let cloud = Cloud(&online);
-        let refused = upload_remote_backup(&db, &assets, &context, &cloud, None).unwrap_err();
+        let refused = upload_remote_backup(&db, &assets, &context, &cloud).unwrap_err();
         assert_ne!(refused.kind(), "integrity", "{refused}");
         reclaim_pc(&db, &online).unwrap();
 
@@ -3055,7 +3116,7 @@ mod tests {
         let (address, served) = serve(answers);
         let online = crate::cloud::fake::signed_in(&address, "account-1", &key);
 
-        let uploaded = upload_remote_backup(&db, &assets, &context, &Cloud(&online), None).unwrap();
+        let uploaded = upload_remote_backup(&db, &assets, &context, &Cloud(&online)).unwrap();
         assert_eq!(uploaded.artwork_uploaded, 1);
         let requests = served.join().unwrap();
         let created = sent(&requests, "POST /v2/backups ");
@@ -3191,7 +3252,7 @@ mod tests {
         let (address, served) = serve(answers);
         let online = crate::cloud::fake::signed_in(&address, "account-1", &key);
 
-        upload_remote_backup(&db, &assets, &context, &Cloud(&online), None).unwrap_err();
+        upload_remote_backup(&db, &assets, &context, &Cloud(&online)).unwrap_err();
         let requests = served.join().unwrap();
         let created = sent(&requests, "POST /v2/backups ");
         let ids = json!([own("one/banner.jpg"), of_0_7("one/cover.jpg")]);
@@ -3392,7 +3453,7 @@ mod tests {
         ]);
         let (address, served) = serve(answers);
         let online = crate::cloud::fake::signed_in(&address, "account-1", &key);
-        upload_remote_backup(&db, &assets, &context, &Cloud(&online), None).unwrap_err();
+        upload_remote_backup(&db, &assets, &context, &Cloud(&online)).unwrap_err();
 
         let requests = served.join().unwrap();
         assert_eq!(
@@ -3435,7 +3496,7 @@ mod tests {
         ]);
         let (address, served) = serve(answers);
         let online = signed_in(address, "account-1");
-        upload_remote_backup(&db, &assets, &context, &Cloud(&online), None).unwrap_err();
+        upload_remote_backup(&db, &assets, &context, &Cloud(&online)).unwrap_err();
 
         let requests = served.join().unwrap();
         let tags = Tags::of(&online.key);
@@ -3498,7 +3559,7 @@ mod tests {
         let (address, served) = serve(answers);
         let online = crate::cloud::fake::signed_in(&address, "account-1", &key);
 
-        let refused = upload_remote_backup(&db, &assets, &context, &Cloud(&online), None);
+        let refused = upload_remote_backup(&db, &assets, &context, &Cloud(&online));
         assert_eq!(refused.unwrap_err().kind(), "writer_moved");
         assert_eq!(served.join().unwrap().len(), 4);
         assert_eq!(db.with_conn(ledger::this_tail).unwrap(), before);
@@ -3544,7 +3605,7 @@ mod tests {
         let key = AccountKey::new().unwrap();
         let online = crate::cloud::fake::signed_in(&address, "account-1", &key);
 
-        upload_remote_backup(&db, &assets, &context, &Cloud(&online), None).unwrap();
+        upload_remote_backup(&db, &assets, &context, &Cloud(&online)).unwrap();
         reclaim_pc(&db, &online).unwrap();
         assert_eq!(served.join().unwrap().len(), 10);
         assert!(
@@ -3701,7 +3762,7 @@ mod tests {
         fs::write(artwork(&root, "one/cover.jpg"), b"cover-a").unwrap();
         fs::write(artwork(&root, "one/banner.jpg"), b"shared").unwrap();
         fs::write(artwork(&root, "two/banner.jpg"), b"shared").unwrap();
-        let upload = || upload_remote_backup(&db, &assets, &context, &cloud, None);
+        let upload = || upload_remote_backup(&db, &assets, &context, &cloud);
 
         let first = upload().unwrap();
         assert_eq!(first.artwork_uploaded, 2, "the shared image goes up once");

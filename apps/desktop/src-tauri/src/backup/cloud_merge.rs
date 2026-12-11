@@ -809,8 +809,7 @@ mod tests {
 
         fn upload(&self, cloud: &Cloud) -> remote::RemoteBackupUploadResult {
             self.act();
-            remote::upload_remote_backup(&self.db, &self.assets, &self.context, cloud, None)
-                .unwrap()
+            remote::upload_remote_backup(&self.db, &self.assets, &self.context, cloud).unwrap()
         }
 
         fn merge_due(&self, cloud: &Cloud) -> Vec<AutoMerge> {
@@ -1068,9 +1067,8 @@ mod tests {
         // The copy's ledger forked from the laptop's, so the server, which
         // holds the laptop's newest entry, turns it away.
         copy.play(&hades);
-        let refused =
-            remote::upload_remote_backup(&copy.db, &copy.assets, &copy.context, &cloud, None)
-                .unwrap_err();
+        let refused = remote::upload_remote_backup(&copy.db, &copy.assets, &copy.context, &cloud)
+            .unwrap_err();
         assert_eq!(refused.kind(), "writer_moved", "{refused}");
 
         a_restore_hands_the_laptop_over(
@@ -1139,7 +1137,7 @@ mod tests {
         laptop.play(game);
         laptop.act();
         let refused =
-            remote::upload_remote_backup(&laptop.db, &laptop.assets, &laptop.context, cloud, None)
+            remote::upload_remote_backup(&laptop.db, &laptop.assets, &laptop.context, cloud)
                 .unwrap_err();
         assert_eq!(refused.kind(), "writer_moved", "{refused}");
         remote::reclaim_pc(&laptop.db, cloud.0).unwrap();
