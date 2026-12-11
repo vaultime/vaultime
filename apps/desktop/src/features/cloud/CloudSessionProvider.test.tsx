@@ -158,7 +158,7 @@ describe("the automatic cloud backup", () => {
     const { seen, element } = watch();
     start({ cloud_backup: "true" }, true, element);
     await waitUntil(() => expect(cloudMergeDue).toHaveBeenCalledOnce());
-    // Turning the daily backup off and on checks at once each time.
+    // Turning the automatic backup off and on checks at once each time.
     await act(async () => {
       await seen.current!.setAutoBackup(false);
       await seen.current!.setAutoBackup(true);
@@ -168,10 +168,14 @@ describe("the automatic cloud backup", () => {
     expect(cloudMergeDue).toHaveBeenCalledOnce();
     expect(cloudBackUpIfDue).not.toHaveBeenCalled();
 
+    // Both checks that joined bring one more after it.
     await act(async () => finish());
-    await waitUntil(() => expect(cloudBackUpIfDue).toHaveBeenCalledOnce());
+    await waitUntil(() => expect(cloudBackUpIfDue).toHaveBeenCalledTimes(2));
+    await settle();
+    expect(cloudMergeDue).toHaveBeenCalledTimes(2);
     await act(async () => seen.current!.setAutoBackup(false));
-    await waitUntil(() => expect(cloudMergeDue).toHaveBeenCalledTimes(2));
+    await waitUntil(() => expect(cloudMergeDue).toHaveBeenCalledTimes(3));
+    expect(cloudBackUpIfDue).toHaveBeenCalledTimes(2);
   });
 
   it("checks once play settled on a PC", async () => {
@@ -181,6 +185,20 @@ describe("the automatic cloud backup", () => {
     await act(async () => events.get(AFTER_PLAY_EVENT)?.());
     await waitUntil(() => expect(cloudBackUpIfDue).toHaveBeenCalledTimes(2));
     expect(cloudMergeDue).toHaveBeenCalledTimes(2);
+  });
+
+  it("checks again after a join", async () => {
+    let answer: (uploaded: null) => void = () => {};
+    vi.mocked(cloudBackUpIfDue).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    start({ cloud_backup: "true" });
+    await waitUntil(() => expect(cloudBackUpIfDue).toHaveBeenCalledOnce());
+    // Play settled while the check that started first still runs.
+    await act(async () => events.get(AFTER_PLAY_EVENT)?.());
+    await act(async () => answer(null));
+    await waitUntil(() => expect(cloudBackUpIfDue).toHaveBeenCalledTimes(2));
+    await settle();
+    expect(cloudMergeDue).toHaveBeenCalledTimes(2);
+    expect(cloudBackUpIfDue).toHaveBeenCalledTimes(2);
   });
 
   it("lets a phone's read of its usage history go first, so the upload carries it", async () => {

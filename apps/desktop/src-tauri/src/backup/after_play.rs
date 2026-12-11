@@ -309,11 +309,6 @@ impl AfterPlay {
                 CloudCheck::Failed => {}
             }
         }
-        // The pages' check for play that settled meanwhile joined this one,
-        // which may have read the floor before it, so they look again.
-        if state.settled > owed.settled {
-            state.cloud_again = Some(now);
-        }
     }
 
     /// Runs `hand` on a thread of its own, the `work` that `of` picks, once
@@ -596,20 +591,19 @@ mod tests {
     }
 
     #[test]
-    fn play_settled_meanwhile_looks_again() {
+    fn newer_play_stays_owed() {
         let told = told();
         let start = Instant::now();
         told.after_play.tick_at(false, start);
         let owed = told.after_play.cloud_owed();
-        // Play settled while the check ran, whose own check joined it.
+        // Play settled while the check ran. The pages run their check once
+        // more after it, which then finds that play still owed.
         told.settle_from(start + Duration::from_secs(10));
         assert_eq!(told.cloud_checks(), 2);
         let later = start + AFTER_PLAY_SETTLE * 2;
         told.after_play
             .cloud_checked_at(owed, CloudCheck::Carried, later);
         assert!(told.after_play.cloud_owed().due);
-        told.after_play.tick_at(false, later);
-        assert_eq!(told.cloud_checks(), 1);
     }
 
     impl Told {

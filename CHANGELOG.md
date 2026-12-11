@@ -241,6 +241,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixes
 
+- **A restore brings the newer play of your other devices at once.** Right after a restore Vaultime checks the cloud for newer play of your other devices, but while a check already ran it joined that one, which may have looked before, so that play waited for the next check within the hour. Vaultime now checks once more right after, as for every check asked for while one runs.
 - **A clock that ran ahead keeps the newest play in the sync folder.** A PC whose clock ran ahead gave its backups in the sync folder later times than the ones it made once the clock was right again, so each new one went right after it went in, and the folder carried no newer play of that PC until real time passed those times. A copy now never deletes the backup it just put there.
 - **Play added by hand on a phone counts once.** Play you added by hand and the phone then read from its usage history counted twice. The time you added now steps aside for the play the phone read, as it does for play another device recorded.
 - **Play held open counts the same everywhere.** A session another device holds open, as play a phone read a moment ago, now keeps where its time fell like a finished one, so the journal, the stats, a game's page and time you added by hand beside it all count it from one record, also where it meets another copy of the same play.

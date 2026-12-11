@@ -131,6 +131,8 @@ export class CloudStore {
   private serverChecks = 0;
   /** The cloud check that runs, which a timer or the page joins. */
   private cloudCheck: Promise<void> | null = null;
+  /** Whether a check was asked for while one ran, which then checks once more. */
+  private checkAgain = false;
   // Counts sign-ins and sign-outs, so an answer about the account before is dropped.
   private generation = 0;
   private reconnected = false;
@@ -276,22 +278,37 @@ export class CloudStore {
   /**
    * Brings in the newer backups of the devices merged here before, then
    * uploads this device's backup when it is due and something changed,
-   * which the core decides.
+   * which the core decides. One asked for while a check runs joins it and
+   * has it check once more after.
    */
   readonly checkCloud = () => {
-    this.cloudCheck ??= this.runCloudChecks().finally(() => {
-      this.cloudCheck = null;
-    });
+    if (this.cloudCheck) {
+      this.checkAgain = true;
+      return this.cloudCheck;
+    }
+    this.cloudCheck = this.runCloudChecks();
     return this.cloudCheck;
   };
 
-  /** Checks again for an account that signed in meanwhile, as its first check joined this one. */
+  /**
+   * Checks again for an account that signed in meanwhile, as its first check
+   * joined this one, and for a check asked for meanwhile, as the one running
+   * may have looked before what it was asked for, like play that settled
+   * or a restore.
+   */
   private async runCloudChecks() {
-    let generation: number;
-    do {
-      generation = this.generation;
-      await this.runCloudCheck();
-    } while (generation !== this.generation && this.state.account);
+    try {
+      let again: boolean;
+      do {
+        const generation = this.generation;
+        this.checkAgain = false;
+        await this.runCloudCheck();
+        again = this.checkAgain || generation !== this.generation;
+      } while (again && this.state.account);
+    } finally {
+      // In the same step as the last look, so no ask joins a check that ended.
+      this.cloudCheck = null;
+    }
   }
 
   private async runCloudCheck() {
