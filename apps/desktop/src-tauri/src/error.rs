@@ -15,12 +15,22 @@ const UNTRUSTED_CERTIFICATE: &str = concat!(
     device!(),
     " does not trust yet."
 );
-/// The same when the address had another certificate the player trusted.
-const CHANGED_CERTIFICATE: &str = concat!(
-    "This server answers with another certificate than the one this ",
-    device!(),
-    " trusted for it."
-);
+/// The same when the address had another certificate the player trusted. A
+/// phone trusts the one a code named, which only a new code renews, so it
+/// says how.
+const CHANGED_CERTIFICATE: &str = if cfg!(target_os = "android") {
+    concat!(
+        "This server answers with another certificate than the one this ",
+        device!(),
+        " trusted for it. Sign out and scan a new code from your computer."
+    )
+} else {
+    concat!(
+        "This server answers with another certificate than the one this ",
+        device!(),
+        " trusted for it."
+    )
+};
 /// The same when the QR code named another certificate, the one the PC that
 /// shows the code trusts for the address.
 const CODE_CERTIFICATE: &str =

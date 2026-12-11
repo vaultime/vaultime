@@ -110,6 +110,22 @@ describe("a phone and its server at home", () => {
     expect(openAppSettings).toHaveBeenCalled();
   });
 
+  it("asks for a new code", async () => {
+    const fingerprint = Array.from({ length: 32 }, () => "AB").join(":");
+    vi.mocked(cloudAccount).mockResolvedValue(null);
+    vi.mocked(allowServer).mockResolvedValue(true);
+    vi.mocked(checkCloudServer).mockRejectedValue({
+      kind: "untrusted_certificate",
+      message: "This server answers with another certificate.",
+      fingerprint,
+      changed: true,
+    });
+    start(<ServerForm />);
+    fireEvent.change(await screen.findByLabelText("Server address"), { target: { value: "192.168.1.20" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    expect(await screen.findByText(/scan a new code from your computer/)).toBeTruthy();
+  });
+
   it("waits signed in until the player allows it, then backs up and merges", async () => {
     vi.mocked(cloudAccount).mockResolvedValue(HOME);
     vi.mocked(mayReachServer).mockResolvedValue(false);

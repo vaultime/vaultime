@@ -11,7 +11,7 @@ import { useCheckedForm } from "@/features/cloud/checked-form";
 import { useCloudSession } from "@/features/cloud/cloud-context";
 import { useSettings } from "@/features/settings/settings-context";
 import { VAULTIME_URL } from "@/lib/constants";
-import { openUrl } from "@/lib/platform";
+import { PHONE, openUrl } from "@/lib/platform";
 import { SETTINGS } from "@/lib/settings";
 import { logFailure } from "@/lib/utils";
 import { formatServerAddress } from "./backups";
@@ -19,6 +19,15 @@ import { HomeNetworkNotice } from "./HomeNetworkNotice";
 
 /** The page of the documentation on setting up a server. */
 const OWN_SERVER_DOCS = `${VAULTIME_URL}/docs/own-server/`;
+
+/**
+ * What a certificate that changed since it was trusted says. A phone that joined by a code trusts
+ * the one certificate the computer saw, also one an authority of the player's issued, and only a
+ * new code brings the one that authority renews it with.
+ */
+const CHANGED_CERTIFICATE = PHONE
+  ? "The certificate of this server changed since you trusted it, as when its certificate folder was reset or an authority your computer trusts gave it a new one. Trust the new one only if this fingerprint is the one your server shows in its log. Else scan a new code from your computer."
+  : "The certificate of this server changed since you trusted it, which happens only when its certificate folder was reset. Trust the new one only if this fingerprint is the one your server shows in its log.";
 
 /** Picks the server to sign in to, the one of the last sign-in to begin with. */
 export function ServerForm() {
@@ -96,7 +105,7 @@ function AddressForm({ saved }: { saved: string }) {
         <Notice tone="warning">
           <span>
             {refused.changed
-              ? "The certificate of this server changed since you trusted it, which happens only when its certificate folder was reset. Trust the new one only if this fingerprint is the one your server shows in its log."
+              ? CHANGED_CERTIFICATE
               : "This server answers with a certificate of its own. Trust it only if this fingerprint is the one your server shows in its log."}
             <span className="mt-2 block font-mono text-meta text-text [overflow-wrap:anywhere]">{refused.fingerprint}</span>
           </span>
