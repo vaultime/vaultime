@@ -9,9 +9,9 @@ use crate::auth::signup_code_digest;
 use crate::constants::{
     DEFAULT_MAX_ACCOUNT_BYTES, DEFAULT_MAX_BACKUP_BYTES, DEFAULT_MAX_COMPLETE_BACKUPS_PER_ACCOUNT,
     DEFAULT_MAX_PENDING_BACKUPS_PER_ACCOUNT, DEFAULT_MIN_BACKUP_INTERVAL_SECS,
-    DEFAULT_OPEN_SIGNUPS, DEFAULT_OWN_CERTIFICATE, DEFAULT_REFRESH_REUSE_GRACE_SECS,
-    DEFAULT_STALE_PENDING_BACKUP_SECS, MAX_COMPLETE_BACKUPS_PER_ACCOUNT, MAX_SIGNUP_CODE_CHARS,
-    MIN_SECRET_CHARS, MIN_SIGNUP_CODE_CHARS, UNSTARTED_UPLOAD_SECS,
+    DEFAULT_OPEN_SIGNUPS, DEFAULT_OWN_CERTIFICATE, DEFAULT_STALE_PENDING_BACKUP_SECS,
+    MAX_COMPLETE_BACKUPS_PER_ACCOUNT, MAX_SIGNUP_CODE_CHARS, MIN_SECRET_CHARS,
+    MIN_SIGNUP_CODE_CHARS, UNSTARTED_UPLOAD_SECS,
 };
 use crate::error::AppError;
 use crate::limits::AddressRange;
@@ -52,12 +52,23 @@ pub struct Config {
     /// wait. Never shorter than an upload may pause, or the server would
     /// drop a backup that is still coming in.
     pub stale_pending_backup_secs: i64,
-    pub refresh_reuse_grace_secs: i64,
 }
+
+/// Settings an earlier server read that this one leaves alone, each with
+/// why, which the server says at its start while one is set.
+const RETIRED_SETTINGS: [(&str, &str); 1] = [(
+    "VAULTIME_REFRESH_REUSE_GRACE_SECONDS",
+    "a renewal whose answer got lost now renews again for as long as the token it handed out was never used, so it needs no grace",
+)];
 
 impl Config {
     pub fn from_env() -> Result<Self, AppError> {
         Self::read(&Vars(&|name| env::var(name)))
+    }
+
+    /// What the server says of each setting of `RETIRED_SETTINGS` that is set.
+    pub fn retired_settings() -> Vec<String> {
+        retired(&Vars(&|name| env::var(name)))
     }
 
     fn read(vars: &Vars<'_>) -> Result<Self, AppError> {
@@ -125,13 +136,17 @@ impl Config {
                 DEFAULT_STALE_PENDING_BACKUP_SECS,
                 UNSTARTED_UPLOAD_SECS,
             )?,
-            refresh_reuse_grace_secs: vars.number(
-                "VAULTIME_REFRESH_REUSE_GRACE_SECONDS",
-                DEFAULT_REFRESH_REUSE_GRACE_SECS,
-                0,
-            )?,
         })
     }
+}
+
+/// `Config::retired_settings` of `vars`.
+fn retired(vars: &Vars<'_>) -> Vec<String> {
+    RETIRED_SETTINGS
+        .iter()
+        .filter(|(name, _)| !matches!(vars.get(name), Err(env::VarError::NotPresent)))
+        .map(|(name, why)| format!("{name} no longer does anything, remove it from .env: {why}"))
+        .collect()
 }
 
 /// Where the settings come from: the environment, or a test's list.
@@ -318,7 +333,6 @@ impl Config {
             max_complete_backups_per_account: 30,
             min_backup_interval_secs: 900,
             stale_pending_backup_secs: 3600,
-            refresh_reuse_grace_secs: 0,
         }
     }
 }
@@ -353,6 +367,27 @@ mod tests {
                 .ok_or(env::VarError::NotPresent)
         };
         Config::read(&Vars(&lookup))
+    }
+
+    #[test]
+    fn retired_setting_says_so() {
+        let lookup = |set: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                set.iter()
+                    .find(|(set_name, _)| *set_name == name)
+                    .map(|(_, value)| (*value).to_owned())
+                    .ok_or(env::VarError::NotPresent)
+            }
+        };
+        assert!(retired(&Vars(&lookup(&[]))).is_empty());
+        let said = retired(&Vars(&lookup(&[(
+            "VAULTIME_REFRESH_REUSE_GRACE_SECONDS",
+            "0",
+        )])));
+        assert_eq!(said.len(), 1);
+        assert!(
+            said[0].starts_with("VAULTIME_REFRESH_REUSE_GRACE_SECONDS no longer does anything")
+        );
     }
 
     #[test]

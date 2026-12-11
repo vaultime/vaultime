@@ -4,7 +4,7 @@
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, header};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
@@ -113,6 +113,15 @@ pub(super) async fn rotate(
     .bind(&presented_hash)
     .execute(&mut *tx)
     .await?;
+    // One renewal of a session at a time, so each sees the tokens the one
+    // before it handed out and set aside.
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('refresh family:' || family_id::text, 0))
+         FROM cloud_refresh_tokens WHERE token_hash = $1",
+    )
+    .bind(&presented_hash)
+    .execute(&mut *tx)
+    .await?;
     let row = sqlx::query_as::<_, RefreshTokenAccountRow>(
         r#"
         SELECT t.id, t.family_id, t.revoked_at, t.replaced_at, t.account_id,
@@ -139,59 +148,35 @@ pub(super) async fn rotate(
         return Err(AppError::too_many_requests());
     }
 
-    // A token that a refresh replaced came back, so someone else holds a copy
-    // of this session. Ending the whole family locks both out. Right after
-    // the refresh, while its replacement went unused, the app most likely
-    // never got the answer, so that replacement goes and this token renews
-    // once more. A token that signing out or a password change revoked is
-    // only refused.
-    let grace = Duration::seconds(state.config.refresh_reuse_grace_secs);
-    let retried = match row.replaced_at {
-        Some(replaced_at) if replaced_at + grace > Utc::now() => {
-            // The replacement still stands, unused, and nobody signed out.
-            sqlx::query_scalar::<_, bool>(
-                "SELECT NOT EXISTS (
-                     SELECT 1 FROM cloud_refresh_tokens
-                     WHERE family_id = $1 AND replaced_at > $2
-                 ) AND EXISTS (
-                     SELECT 1 FROM cloud_refresh_tokens
-                     WHERE family_id = $1 AND revoked_at IS NULL
-                 )",
-            )
-            .bind(row.family_id)
-            .bind(replaced_at)
-            .fetch_one(&mut *tx)
-            .await?
+    // A token that a renewal replaced came back. While no token that renewal
+    // handed out was presented and the session goes on, the app most likely
+    // never got the answer, so it renews once more, as often as answers get
+    // lost, and the unused token is set aside. Any other token that is no
+    // longer live, one presented after a token it handed out renewed, or one
+    // set aside, which only a copy of a lost answer holds, means someone
+    // else holds a copy of this session, and the whole family ends, which
+    // locks both out. One that signing out or a password change revoked
+    // ended with its family already.
+    let renews = match (row.replaced_at, row.revoked_at) {
+        (None, None) => true,
+        (Some(replaced_at), _) => {
+            handed_out_unused(&mut tx, row.family_id, row.id, replaced_at).await?
         }
-        _ => false,
+        (None, Some(_)) => false,
     };
-    if retried {
-        // Marked as replaced, so the unused token counts as reused should it
-        // ever come back, as it would in the hands of someone else.
-        sqlx::query(
-            "UPDATE cloud_refresh_tokens SET revoked_at = NOW(), replaced_at = NOW()
+    if !renews {
+        let ended = sqlx::query(
+            "UPDATE cloud_refresh_tokens SET revoked_at = NOW()
              WHERE family_id = $1 AND revoked_at IS NULL",
         )
         .bind(row.family_id)
         .execute(&mut *tx)
-        .await?;
-        tracing::info!(account_id = %row.account_id, "a refresh came again right after it renewed, its unused token was replaced");
-    } else if row.replaced_at.is_some() {
-        sqlx::query(
-            "UPDATE cloud_refresh_tokens SET revoked_at = COALESCE(revoked_at, NOW())
-             WHERE family_id = $1",
-        )
-        .bind(row.family_id)
-        .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected();
         tx.commit().await?;
-        tracing::warn!(account_id = %row.account_id, "a replaced refresh token came back, its session was ended");
-        return Err(AppError::unauthorized(
-            "refresh token is invalid or expired",
-        ));
-    }
-
-    if row.revoked_at.is_some() && !retried {
+        if ended > 0 {
+            tracing::warn!(account_id = %row.account_id, "a refresh token that was no longer live came back, its session was ended");
+        }
         return Err(AppError::unauthorized(
             "refresh token is invalid or expired",
         ));
@@ -199,13 +184,22 @@ pub(super) async fn rotate(
     if row.access_state != "active" {
         return Err(AppError::forbidden("this account is locked"));
     }
+    if row.replaced_at.is_some() {
+        sqlx::query(
+            "UPDATE cloud_refresh_tokens SET revoked_at = NOW()
+             WHERE family_id = $1 AND revoked_at IS NULL",
+        )
+        .bind(row.family_id)
+        .execute(&mut *tx)
+        .await?;
+        tracing::info!(account_id = %row.account_id, "a renewal came again before its answer was used, its unused token was set aside");
+    }
 
-    // A retried token keeps when it was first replaced, so the grace never
-    // grows.
+    // Stamped with the time of this transaction, which the token handed out
+    // below takes as when it was made, so `handed_out_unused` finds it.
     sqlx::query(
         "UPDATE cloud_refresh_tokens
-         SET revoked_at = COALESCE(revoked_at, NOW()), replaced_at = COALESCE(replaced_at, NOW()),
-             last_used_at = NOW()
+         SET revoked_at = COALESCE(revoked_at, NOW()), replaced_at = NOW(), last_used_at = NOW()
          WHERE id = $1",
     )
     .bind(row.id)
@@ -233,6 +227,28 @@ pub(super) async fn rotate(
         refresh_token,
         refresh_expires_at,
     })
+}
+
+/// Whether the session of `family_id` goes on and no token that the last
+/// renewal of `token_id`, at `replaced_at`, handed out was presented. Those
+/// were made in that renewal's transaction, so they carry its time.
+async fn handed_out_unused(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    family_id: Uuid,
+    token_id: Uuid,
+    replaced_at: DateTime<Utc>,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar::<_, bool>(
+        "SELECT COALESCE(BOOL_OR(revoked_at IS NULL), FALSE)
+            AND NOT COALESCE(BOOL_OR(replaced_at IS NOT NULL), FALSE)
+         FROM cloud_refresh_tokens
+         WHERE family_id = $1 AND id <> $2 AND created_at = $3",
+    )
+    .bind(family_id)
+    .bind(token_id)
+    .bind(replaced_at)
+    .fetch_one(&mut **tx)
+    .await?)
 }
 
 pub async fn logout(
@@ -600,33 +616,42 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{answer}");
         let second = Session::of(&answer);
         assert_ne!(second.refresh, first.refresh);
+        let (status, answer) = server.refresh(&second.refresh).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let third = Session::of(&answer);
 
+        // The token it handed out renewed, so the old one is a copy.
         let (status, _) = server.refresh(&first.refresh).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
-        let (status, _) = server.refresh(&second.refresh).await;
+        let (status, _) = server.refresh(&third.refresh).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "the whole family ended");
     }
 
     #[sqlx::test]
-    async fn a_refresh_retried_within_the_grace_renews_once(db: PgPool) {
-        let server = Server::with(db, |config| config.refresh_reuse_grace_secs = 60);
+    async fn lost_renewals_renew_again(db: PgPool) {
+        let server = Server::new(db);
         let first = server.old_account("player@example.com").await;
-        let (status, _) = server.refresh(&first.refresh).await;
-        assert_eq!(status, StatusCode::OK);
-
-        // The app never got the answer and tries the same token again.
         let (status, answer) = server.refresh(&first.refresh).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
-        let retried = Session::of(&answer);
-        let (status, answer) = server.refresh(&retried.refresh).await;
+        let lost = Session::of(&answer);
+
+        // The app never got the answer, nor that of its retry.
+        for _ in 0..2 {
+            let (status, answer) = server.refresh(&first.refresh).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+        }
+        let (status, answer) = server.refresh(&first.refresh).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let kept = Session::of(&answer);
+        let (status, answer) = server.refresh(&kept.refresh).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
         let newest = Session::of(&answer);
 
-        // Once the session moved on, the old token is a copy in other hands.
-        let (status, _) = server.refresh(&first.refresh).await;
+        // A token set aside comes back only in other hands.
+        let (status, _) = server.refresh(&lost.refresh).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         let (status, _) = server.refresh(&newest.refresh).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "the whole family ended");
     }
 
     #[sqlx::test]

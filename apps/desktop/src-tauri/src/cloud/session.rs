@@ -479,11 +479,25 @@ impl Online {
         once_more(secure_storage::check_writes)?;
         // The server says when the sign-in ran out, as this device's clock
         // may be set ahead.
-        let renewed: Answer<Tokens> = self.server.send(
+        let request = || {
             self.server
                 .request(Method::POST, "/v2/auth/refresh", None)
-                .json(&json!({ "refresh_token": presented.refresh_token })),
-        )?;
+                .json(&json!({ "refresh_token": presented.refresh_token }))
+        };
+        // A renewal whose answer got lost goes again at once, which the
+        // server renews while the token it handed out was never presented.
+        // One lost again leaves the old token, which renews the same way
+        // the next time.
+        let renewed: Answer<Tokens> = match self.server.send_once(request())? {
+            Once::Answered(answer) => answer,
+            Once::Lost(error) => {
+                log::warn!("the answer to a renewal got lost, sending it again: {error}");
+                match self.server.send_once(request())? {
+                    Once::Answered(answer) => answer,
+                    Once::Lost(error) => return Err(error),
+                }
+            }
+        };
         let writes = writes();
         let still_kept = once_more(kept)?.is_some_and(|now| {
             now.account_id == presented.account_id && now.refresh_token == presented.refresh_token
@@ -538,8 +552,7 @@ impl Online {
 
 /// Runs `step` on the credential store once more when it fails, as new
 /// tokens kept in memory alone are lost when Vaultime closes, and the old
-/// refresh token signs this device out once the server's short grace for
-/// it ran out.
+/// refresh token signs this device out once a renewal presented the new one.
 fn once_more<T>(step: impl Fn() -> Result<T>) -> Result<T> {
     step().or_else(|error| {
         log::warn!("the credential store failed during a renewal, trying once more: {error}");
@@ -1019,6 +1032,30 @@ mod tests {
             Some("Bearer new-access")
         );
         assert_eq!(kept().unwrap().unwrap().refresh_token, "new-refresh");
+    }
+
+    #[test]
+    fn lost_renewal_goes_again() {
+        let lost = || ("502 Bad Gateway", String::new());
+        let (address, served) = serve(vec![lost(), ("200 OK", tokens()), lost(), lost()]);
+        signed_in(&address, TimeDelta::seconds(5));
+        assert_eq!(Online::open().unwrap().tokens().access_token, "new-access");
+
+        // Lost twice, the old token stays for the next try.
+        let (stored, key) = signed_in(&address, TimeDelta::seconds(5));
+        let error = Online::open().err().unwrap();
+        assert_ne!(error.kind(), "signed_out");
+        assert_eq!(kept().unwrap(), Some(stored));
+        assert_eq!(
+            secure_storage::load_account_key("account-1").unwrap(),
+            Some(key.stored())
+        );
+        let requests = served.join().unwrap();
+        assert_eq!(requests.len(), 4);
+        for request in &requests {
+            assert!(request.head.starts_with("POST /v2/auth/refresh "));
+            assert_eq!(request.json()["refresh_token"], "old-refresh");
+        }
     }
 
     #[test]

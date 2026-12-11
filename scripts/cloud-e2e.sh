@@ -20,11 +20,6 @@ network=vaultime-e2e
 db=vaultime-e2e-db
 api=vaultime-e2e-api
 port=19005
-# A second API with a short grace for a retried refresh, so the test can
-# wait it out.
-grace_api=vaultime-e2e-api-grace
-grace_port=19006
-grace_secs=2
 # A third API that leaves sign-ups closed, as they are by default, then
 # takes accounts only with a sign-up code.
 closed_api=vaultime-e2e-api-closed
@@ -47,7 +42,7 @@ python=$(command -v python3 || command -v python)
 
 # Removing with -v takes the /data volume of each API along.
 cleanup() {
-  docker rm -f -v "$api" "$grace_api" "$closed_api" "$tls_api" "$db" >/dev/null 2>&1 || true
+  docker rm -f -v "$api" "$closed_api" "$tls_api" "$db" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
   [ -n "$prebuilt" ] || docker image rm "$image" >/dev/null 2>&1 || true
 }
@@ -188,20 +183,33 @@ start_api "$closed_api" "$closed_port" -e VAULTIME_OPEN_SIGNUPS=true -e VAULTIME
 no_errors "$closed_api"
 docker rm -f -v "$closed_api" >/dev/null
 
-# The round trip needs two kept backups. A reused refresh token ends its
-# session at once here, the grace for a retry has its own check further down.
-start_api "$api" "$port" -e VAULTIME_OPEN_SIGNUPS=true \
-  -e VAULTIME_MAX_COMPLETE_BACKUPS_PER_ACCOUNT=2 -e VAULTIME_REFRESH_REUSE_GRACE_SECONDS=0
+# The round trip needs two kept backups.
+start_api "$api" "$port" -e VAULTIME_OPEN_SIGNUPS=true -e VAULTIME_MAX_COMPLETE_BACKUPS_PER_ACCOUNT=2
 
 echo "== refresh token reuse"
-refresh() { curl -s -o /dev/null -w '%{http_code}' -X POST "$url/v1/auth/refresh" \
+renew() { curl -s -w '\n%{http_code}' -X POST "$url/v1/auth/refresh" \
   -H "content-type: application/json" -d "{\"refresh_token\":\"$1\"}"; }
+refresh() { renew "$1" | tail -1; }
+renewed() { renew "$1" | head -1 | field refresh_token; }
 old=$(old_account reuse@example.com)
 read -r _ first <<<"$old"
-second=$(curl -fsS -X POST "$url/v1/auth/refresh" -H "content-type: application/json" \
-  -d "{\"refresh_token\":\"$first\"}" | field refresh_token)
-[ "$(refresh "$first")" = 401 ] || { echo "a used refresh token was taken again"; exit 1; }
-[ "$(refresh "$second")" = 401 ] || { echo "reusing a token did not end its session"; exit 1; }
+second=$(renewed "$first")
+third=$(renewed "$second")
+[ "$(refresh "$first")" = 401 ] || { echo "a token whose renewal was used renewed again"; exit 1; }
+[ "$(refresh "$third")" = 401 ] || { echo "reusing a token did not end its session"; exit 1; }
+
+echo "== a renewal whose answer got lost"
+old=$(old_account retry@example.com)
+read -r _ first <<<"$old"
+lost=$(renewed "$first")
+# The answer of its retry got lost too.
+renewed "$first" >/dev/null
+again=$(renewed "$first")
+next=$(renewed "$again")
+# The token of the first answer coming back is a copy in someone else's
+# hands, so the whole session ends.
+[ "$(refresh "$lost")" = 401 ] || { echo "the unused token of the first renewal still renews"; exit 1; }
+[ "$(refresh "$next")" = 401 ] || { echo "a copied token did not end its session"; exit 1; }
 [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$url/v2/auth/login" -H "content-type: application/json" \
   -d "{\"username\":\"nobody\",\"login_key\":\"$(secret)\"}")" = 401 ] \
   || { echo "an unknown account did not get 401"; exit 1; }
@@ -269,28 +277,7 @@ await_api "$tls_api" curl -fsSk "https://127.0.0.1:$tls_port/healthz"
 [ "$(docker logs "$tls_api" 2>&1 | grep -oE "([0-9A-F]{2}:){31}[0-9A-F]{2}" | sort -u)" = "$fingerprint" ] \
   || { echo "the API made a new certificate when it started again"; exit 1; }
 
-echo "== a refresh retried right after it renewed"
-grace_url="http://127.0.0.1:$grace_port"
-start_api "$grace_api" "$grace_port" -e VAULTIME_REFRESH_REUSE_GRACE_SECONDS="$grace_secs"
-renew() { curl -s -w '\n%{http_code}' -X POST "$grace_url/v1/auth/refresh" \
-  -H "content-type: application/json" -d "{\"refresh_token\":\"$1\"}"; }
-old=$(old_account retry@example.com)
-read -r _ first <<<"$old"
-lost=$(renew "$first" | head -1 | field refresh_token)
-retry=$(renew "$first")
-[ "$(tail -1 <<<"$retry")" = 200 ] || { echo "a quick retry of a refresh was refused"; exit 1; }
-again=$(head -1 <<<"$retry" | field refresh_token)
-next=$(renew "$again")
-[ "$(tail -1 <<<"$next")" = 200 ] || { echo "the retried session was ended"; exit 1; }
-next=$(head -1 <<<"$next" | field refresh_token)
-# The unused token of the first refresh coming back later is a copy in
-# someone else's hands, so the whole session ends.
-sleep $((grace_secs + 1))
-[ "$(renew "$lost" | tail -1)" = 401 ] || { echo "the unused token of the first refresh still renews"; exit 1; }
-[ "$(renew "$next" | tail -1)" = 401 ] || { echo "a copied token did not end its session"; exit 1; }
-
-# The reused refresh token above is expected to log a warning, not an error.
+# The reused refresh tokens above are expected to log a warning, not an error.
 no_errors "$api"
-no_errors "$grace_api"
 no_errors "$tls_api"
 echo "Cloud round trip passed"

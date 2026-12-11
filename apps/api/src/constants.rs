@@ -200,10 +200,6 @@ pub const UNSTARTED_UPLOAD_SECS: i64 = (UPLOAD_LOCK_WAIT_SECS + UPLOAD_IDLE_SECS
 pub const UPLOAD_WRITE_BUFFER_BYTES: usize = 1024 * 1024;
 /// Bytes read from disk per chunk of a download.
 pub const DOWNLOAD_CHUNK_BYTES: usize = 64 * 1024;
-/// How long a refresh token that a refresh replaced still renews once, in
-/// seconds, for an app that never got the answer to that refresh. Within it
-/// the unused replacement is revoked instead of the whole session.
-pub const DEFAULT_REFRESH_REUSE_GRACE_SECS: i64 = 30;
 /// Devices one account may register, and PCs it keeps backups of at a time.
 pub const MAX_DEVICES_PER_ACCOUNT: i64 = 50;
 /// PCs whose ledger keys one account keeps. Keys stay for merges once a PC's

@@ -51,6 +51,9 @@ async fn main() -> Result<(), AppError> {
         .init();
 
     let config = Arc::new(Config::from_env()?);
+    for retired in Config::retired_settings() {
+        warn!("{retired}");
+    }
 
     // Signals count from the start. As PID 1 in a container the server
     // would ignore them otherwise while it waits for its database.
