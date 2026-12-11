@@ -132,10 +132,9 @@ pub(super) fn act_on(
     );
 }
 
-/// Opens a session for each game that began running. Its live clock starts
-/// at zero as of its start.
 /// Starts a session for each running game without one, but the games
-/// `withheld`, which still have one open that did not close.
+/// `withheld`, which still have one open that did not close. Its live clock
+/// starts at zero as of its start.
 pub(super) fn start_sessions(
     db: &Database,
     device_id: &str,
