@@ -31,7 +31,7 @@ use crate::db::connection::Database;
 use crate::db::repo::sessions::stored_session;
 use crate::error::Result;
 use crate::hex;
-use crate::integrity::{self, STATUS_MANUAL, ledger};
+use crate::integrity::{self, ledger};
 use crate::playtime::slices::{join_stretches, wall_ms};
 
 /// One copy of a phone's play, as far as which copy counts.
@@ -174,20 +174,18 @@ pub(crate) fn place_of(
     })
 }
 
-/// The column of a read session's end as it was read: its first end, or
-/// its newest event while it is open, as `import::covered` measures it, so a
-/// correction that shortened it since changes nothing of it as a copy. One
-/// that ended without an end, which no read writes, ends at its row's end.
+/// The column of a read session's end as it was read, from its events: its
+/// first end, or else its newest event but a correction, as an open one
+/// holds, which `import::covered` measures alike, so neither a correction
+/// that shortened it since nor a change of its row moves it as a copy.
 pub(crate) fn read_end_column() -> &'static str {
     "COALESCE(
         (SELECT ended.event_time_wall FROM session_events AS ended
           WHERE ended.session_id = sessions.id AND ended.event_type = 'ended'
           ORDER BY ended.sequence LIMIT 1),
-        CASE WHEN sessions.ended_at_wall IS NULL THEN
-            (SELECT last.event_time_wall FROM session_events AS last
-              WHERE last.session_id = sessions.id ORDER BY last.sequence DESC LIMIT 1)
-        END,
-        sessions.ended_at_wall, sessions.started_at_wall)"
+        (SELECT last.event_time_wall FROM session_events AS last
+          WHERE last.session_id = sessions.id AND last.event_type != 'corrected'
+          ORDER BY last.sequence DESC LIMIT 1))"
 }
 
 /// Whether the session `id` here passes its check, as only then may it
@@ -474,9 +472,10 @@ pub(crate) fn copies_of(conn: &Connection, ids: &[String]) -> Result<HashMap<Str
 /// The sessions here a phone's usage read wrote, but those the player
 /// added by hand, that `filter` picks, an SQL condition on `sessions` and
 /// the first event, `started`, which takes `param` as its one parameter.
+/// Each takes its start from that event, as its row may have been changed.
 fn members_where(conn: &Connection, filter: &str, param: Option<&str>) -> Result<Vec<Member>> {
     let mut stmt = conn.prepare_cached(&format!(
-        "SELECT sessions.id, sessions.started_at_wall, {},
+        "SELECT sessions.id, started.event_time_wall, {},
                 sessions.ended_at_wall IS NULL, sessions.device_id,
                 COALESCE(json_extract(started.payload_json, '$.package'), ''),
                 json_extract(started.payload_json, '$.{PHONE_ID_FIELD}'),
@@ -484,8 +483,7 @@ fn members_where(conn: &Connection, filter: &str, param: Option<&str>) -> Result
            FROM session_events AS started
            JOIN sessions ON sessions.id = started.session_id
           WHERE {READ_START}
-            {filter}
-            AND sessions.integrity_status != '{STATUS_MANUAL}'",
+            {filter}",
         read_end_column(),
         place_columns()
     ))?;
@@ -844,7 +842,7 @@ pub(crate) fn met_here(
 /// read of, None for one no phone read or whose times do not read.
 pub(crate) fn copy_of(conn: &Connection, session_id: &str) -> Result<Option<(PlayCopy, ReadOf)>> {
     let mut stmt = conn.prepare_cached(&format!(
-        "SELECT sessions.started_at_wall, {},
+        "SELECT started.event_time_wall, {},
                 sessions.ended_at_wall IS NULL,
                 COALESCE(json_extract(started.payload_json, '$.package'), ''),
                 sessions.device_id,
@@ -892,7 +890,7 @@ pub(crate) fn copy_of(conn: &Connection, session_id: &str) -> Result<Option<(Pla
 /// those the player added by hand.
 pub(crate) fn copies_in(conn: &Connection, of: &ReadOf, except: &str) -> Result<Vec<PlayCopy>> {
     let mut stmt = conn.prepare_cached(&format!(
-        "SELECT sessions.id, sessions.started_at_wall, {},
+        "SELECT sessions.id, started.event_time_wall, {},
                 sessions.ended_at_wall IS NULL, sessions.device_id,
                 {}
            FROM sessions
@@ -902,12 +900,12 @@ pub(crate) fn copies_in(conn: &Connection, of: &ReadOf, except: &str) -> Result<
             AND json_extract(started.payload_json, '$.package') = ?1
             AND (sessions.device_id = ?2
                  OR json_extract(started.payload_json, '$.{PHONE_ID_FIELD}') = ?3)
-            AND sessions.id != ?4 AND sessions.integrity_status != ?5",
+            AND sessions.id != ?4",
         read_end_column(),
         place_columns()
     ))?;
     let rows = stmt.query_map(
-        params![of.package, of.device_id, of.phone_id, except, STATUS_MANUAL],
+        params![of.package, of.device_id, of.phone_id, except],
         |row| {
             Ok((
                 [row.get::<_, String>(0)?, row.get(1)?, row.get(2)?],

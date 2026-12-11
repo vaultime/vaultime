@@ -262,13 +262,16 @@ fn sort_candidates(
 /// What tells apart the sessions of the backup a phone read from its usage
 /// history: the app each was read for, the phone its start names, which
 /// every install of Vaultime on that phone shares, its place on that
-/// phone's timeline, and up to where it was read.
+/// phone's timeline, and from and up to where it was read, as its events
+/// say.
 pub(super) struct Reads {
     reads: HashMap<String, Read>,
 }
 
 /// One session a phone read, as its start and its events say.
 struct Read {
+    /// When it began, as its start event says.
+    start: String,
     package: String,
     phone_id: Option<String>,
     /// Up to where it was read, see `copies::read_end_column`.
@@ -285,7 +288,7 @@ impl Reads {
                         COALESCE(json_extract(started.payload_json, '$.package'), ''),
                         json_extract(started.payload_json, '$.{PHONE_ID_FIELD}'),
                         {},
-                        sessions.started_at_wall,
+                        started.event_time_wall,
                         {}
                    FROM session_events AS started
                    JOIN sessions ON sessions.id = started.session_id
@@ -303,6 +306,7 @@ impl Reads {
                 Ok((
                     row.get::<_, String>(0)?,
                     Read {
+                        start: started,
                         package: row.get(1)?,
                         phone_id: row.get(2)?,
                         end: row.get(3)?,
@@ -327,7 +331,7 @@ impl Reads {
             PlayCopy {
                 id: session.id.clone(),
                 device_id: session.device_id.clone(),
-                start_ms: wall_ms(&session.started_at_wall)?,
+                start_ms: wall_ms(&read.start)?,
                 end_ms: wall_ms(&read.end)?,
                 open: session.ended_at_wall.is_none(),
                 place: read.place,
@@ -728,6 +732,7 @@ mod tests {
             ..Session::default()
         };
         let read = Read {
+            start: at(start),
             package: "com.example.drift".into(),
             phone_id: Some("pixel".into()),
             end: at(end),
@@ -754,6 +759,7 @@ mod tests {
             reads.insert(
                 planned.session.id.clone(),
                 Read {
+                    start: read.start.clone(),
                     package: read.package.clone(),
                     phone_id: read.phone_id.clone(),
                     end: read.end.clone(),

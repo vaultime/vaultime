@@ -971,6 +971,55 @@ fn journal_folds_copy_counting_nothing() {
     assert_eq!(shown(&long).copy_overlap_ms, 0);
 }
 
+#[test]
+fn changed_copy_yields_to_sound_one() {
+    // A database tool marks the later copy Manual, moves its start two
+    // hours or closes the longer one a minute in, which leaves the events
+    // of each as they were.
+    let manual = "UPDATE sessions SET integrity_status = 'manual' WHERE id = ?1";
+    let moved = "UPDATE sessions
+        SET started_at_wall = strftime('%Y-%m-%dT%H:%M:%fZ', started_at_wall, '+2 hours')
+        WHERE id = ?1";
+    let closed = "UPDATE sessions
+        SET ended_at_wall = strftime('%Y-%m-%dT%H:%M:%fZ', started_at_wall, '+1 minute')
+        WHERE id = ?1";
+    for (later, change) in [(true, manual), (true, moved), (false, closed)] {
+        let held = HeldThenRestored::new();
+        let desktop = Pc::new("desktop");
+        desktop.merge(&held.longer_copy(50), &[]);
+        desktop.merge(&held.restore_and_read(), &[]);
+        assert_eq!(played_that_day(&desktop, HELD_EVENING), 62 * MINUTE);
+        desktop.act();
+        let changed = sessions::list_all_sessions(&desktop.db)
+            .unwrap()
+            .into_iter()
+            .find(|session| session.ended_at_wall.is_some() == later)
+            .unwrap();
+        let copy = || {
+            desktop
+                .db
+                .with_conn(|conn| crate::tracking::usage::copies::copy_of(conn, &changed.id))
+                .unwrap()
+                .map(|(copy, _)| (copy.start_ms, copy.end_ms))
+        };
+        let read = copy();
+        desktop
+            .db
+            .with_conn(|conn| conn.execute(change, [&changed.id]).map_err(map_db))
+            .unwrap();
+        // As a copy it lies where its events put it, and it fails its check.
+        assert_eq!(copy(), read, "{change}");
+        if later {
+            crate::playtime::slices::rebuild_all(&desktop.db).unwrap();
+            assert_eq!(
+                played_that_day(&desktop, HELD_EVENING),
+                62 * MINUTE,
+                "{change}"
+            );
+        }
+    }
+}
+
 /// Two installs' copies of one evening's play, the other's read from
 /// `first` to `last` after 18:00, this one's from `from` to `to`, in
 /// milliseconds: this install once it merged the other's, with the ids of
