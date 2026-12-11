@@ -31,10 +31,11 @@ const click = (name: string | RegExp) => async (page: Page) => {
 const last = (name: string | RegExp) => async (page: Page) => {
   await page.getByRole("button", { name }).last().click();
 };
+// The hover scrolls its target into view as a scroll of its own would, and
+// finds it again where the page drew it anew meanwhile, which a scroll alone
+// fails on.
 const hover = (selector: string, pick: "first" | "last" = "first") => async (page: Page) => {
-  const target = page.locator(selector)[pick]();
-  await target.scrollIntoViewIfNeeded();
-  await target.hover();
+  await page.locator(selector)[pick]().hover();
 };
 const none = async () => {};
 // Opens a dialog that scans a code and waits for the notice of a camera another app holds.
