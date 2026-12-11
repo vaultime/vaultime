@@ -1,6 +1,6 @@
 # Your data and privacy
 
-Everything Vaultime records stays in one folder on your device. It has no analytics and no telemetry, and it only reaches out to look for updates and, if you use them, for cloud backup and the devices you paired at home.
+Everything Vaultime records stays on your device, in its data folder and its log folder, with its keys in the system's credential store. It has no analytics and no telemetry, and it only reaches out to look for updates and, if you use them, for cloud backup and the devices you paired at home.
 
 ## Where your data lives
 
