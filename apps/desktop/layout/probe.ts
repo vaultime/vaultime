@@ -111,6 +111,12 @@ export interface ProbeOptions {
   textScale?: number;
   /** Measures only what is inside the first element this selector finds, like an open popup. */
   root?: string;
+  /**
+   * The window width the check asked for. A phone zooms out to a page wider
+   * than its screen and lays it out that wide, so nothing inside overflows
+   * and only this width shows how much wider it got.
+   */
+  width?: number;
 }
 
 export interface ProbeResult {
@@ -219,6 +225,10 @@ export function focusStop(mark: string): FocusStop {
 export function probe(options: ProbeOptions): ProbeResult {
   // How far text may poke out of a box that clips it, for rounding.
   const EDGE_SLACK_PX = 1.5;
+  // How much wider than the window a page may lay out, as its widths round a fraction up.
+  const WIDTH_SLACK_PX = 1;
+  // Boxes whose right edges lie this close reach as far.
+  const REACH_SLACK_PX = 0.5;
   // A line's text box is taller than a tight line, so a box that clips it
   // above and below may cut this share of the font size without cutting ink.
   const LINE_SLACK_SHARE = 0.25;
@@ -599,6 +609,30 @@ export function probe(options: ProbeOptions): ProbeResult {
     return null;
   }
 
+  /**
+   * The box that widens the page most: the one that reaches furthest right,
+   * as far as the boxes around it that clip or scroll let it, and of those
+   * that reach as far the innermost, so a popup names itself rather than
+   * what places it. Boxes fixed to the window widen nothing, as they only
+   * grow with the window a phone zoomed out to.
+   */
+  function furthestRight(): { el: Element; rect: Rect; reach: number } | null {
+    let far: { el: Element; rect: Rect; reach: number } | null = null;
+    for (const el of document.body.querySelectorAll("*")) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 && rect.height <= 0) continue;
+      let reach: number | null = rect.right;
+      for (let node: Element | null = el; node && node !== document.body && reach !== null; node = node.parentElement) {
+        if (css(node).position === "fixed") reach = null;
+        else if (node !== el && css(node).overflowX !== "visible") reach = Math.min(reach, node.getBoundingClientRect().right);
+      }
+      if (reach === null) continue;
+      const further = !far || reach > far.reach + REACH_SLACK_PX;
+      if (further || (far && reach >= far.reach - REACH_SLACK_PX && far.el.contains(el))) far = { el, rect, reach };
+    }
+    return far;
+  }
+
   function measure(): ProbeResult {
     const scope = options.root ? document.querySelector(options.root) : document.body;
     if (!scope) return { findings, texts: 0 };
@@ -611,10 +645,26 @@ export function probe(options: ProbeOptions): ProbeResult {
       }
     }
 
-    // The page itself never scrolls sideways, and a box inside it only when
-    // it is a strip meant to.
+    // The page itself never lays out wider than the window, and a box inside
+    // it scrolls sideways only when it is a strip meant to. A page wider than
+    // a phone's screen makes the phone zoom out and lay it out that wide, so
+    // its width shows against the width asked for, not against the window.
     const root = document.scrollingElement ?? document.documentElement;
-    if (root.scrollWidth > root.clientWidth + 1) add("page-overflow", document.body, `${root.scrollWidth - root.clientWidth}px wider than the window`);
+    const overflow = root.scrollWidth - root.clientWidth;
+    const asked = options.width;
+    const widened = asked === undefined ? 0 : Math.max(innerWidth, root.scrollWidth) - asked;
+    if (Math.max(overflow, widened) > WIDTH_SLACK_PX) {
+      const zoomed = asked !== undefined && widened > WIDTH_SLACK_PX;
+      const edge = zoomed ? asked : root.clientWidth;
+      const wider = zoomed ? `${widened}px wider than the ${edge}px window` : `${overflow}px wider than the window`;
+      const far = furthestRight();
+      // A phone keeps the width it zoomed out to while a popup placed again
+      // in that wider window holds it, so what widened the page may lie
+      // inside the window by now, and a pseudo-element, which has no box
+      // of its own here, may reach past it. Then what it measures is named.
+      if (far && far.reach > edge + WIDTH_SLACK_PX) add("page-overflow", far.el, `${wider}, by the box that reaches furthest right`, far.rect);
+      else add("page-overflow", scope, `${wider}, with no box past the window now`);
+    }
     for (const el of [scope, ...scope.querySelectorAll("*")]) {
       if (scrollsSideways(el) && shown(el)) add("sideways-scroll", el, `${el.scrollWidth - el.clientWidth}px wider than it shows`);
     }

@@ -964,8 +964,10 @@ one-line comment, never into the name.
   `layout/probe.ts` measures every sample page and every popup of
   `layout/popups.ts` in Edge, WebKit and as the Android app in Chromium,
   across the window presets, the text sizes, and phone, tablet, foldable and
-  Chromebook sizes by touch or mouse, and walks every page with Tab. It fails
-  for overflow, clipped or overlapping text, text shortened in a control or
+  Chromebook sizes by touch or mouse, a menu also as it stays open while the
+  window changes, and walks every page with Tab. It fails for overflow, also
+  of a page a phone zooms out to fit, which it measures against the size it
+  asked for, clipped or overlapping text, text shortened in a control or
   in text marked `data-layout-whole` (like a tab's label), edges a pixel
   apart, icons off center, sentences about play with room for over 75
   characters a line or, below display size, under 20 at the default text

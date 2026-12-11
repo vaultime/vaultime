@@ -428,7 +428,7 @@ async function checkSize(page: Page, info: TestInfo, size: Size, options: { phon
   const found = new Map<string, Finding>();
   let shot = false;
   const measure = async (screen: string) => {
-    const { findings } = await page.evaluate(probe, { phone: options.phone, textScale: size.textScale ?? 1 });
+    const { findings } = await page.evaluate(probe, { phone: options.phone, textScale: size.textScale ?? 1, width: size.width });
     const fresh = findings.filter((finding) => !found.has(describe(finding)));
     for (const finding of fresh) found.set(describe(finding), finding);
     const failing = fresh.filter((finding) => !finding.allowed);
@@ -476,7 +476,7 @@ export async function checkPopup(
   // same frame this way, though nothing went wrong.
   const errors = await openStill(page, path, popup.text, /ResizeObserver loop/);
   const measure = async (size: Size) => {
-    const { findings, texts } = await page.evaluate(probe, { phone: options.phone, textScale: size.textScale ?? 1, root });
+    const { findings, texts } = await page.evaluate(probe, { phone: options.phone, textScale: size.textScale ?? 1, root, width: size.width });
     return { texts, failing: findings.filter((finding) => !finding.allowed) };
   };
   // Judged as it shows, so its picture shows the same.
@@ -490,7 +490,7 @@ export async function checkPopup(
       info.annotations.push({ type: "reported", description: `${label}: ${described.length} findings:\n${described.join("\n")}` });
     }
   };
-  for (const size of sizes) {
+  for (const [index, size] of sizes.entries()) {
     const label = size.textScale ? `${size.name}, text at ${Math.round(size.textScale * 100)}%` : size.name;
     if (size !== first) await page.setViewportSize({ width: size.width, height: size.height });
     await tellEnvironment(page, size);
@@ -498,11 +498,18 @@ export async function checkPopup(
     // what opens the popup is found once that is done.
     if (size !== first || size.textScale) await settle(page);
     // A dialog opens once and keeps to the middle of the window. A menu
-    // closes and a card leaves with the pointer, and each opens again where
-    // this size puts what opened it.
+    // stays open as the window changes, as when a phone turns, and is
+    // measured so. A phone's text may grow meanwhile too, as Android tells
+    // the page, while a desktop's grows only in Settings, which closes the
+    // menu. Then it closes and a card leaves with the pointer, and each
+    // opens again where this size puts what opened it.
     if (size !== first && popup.placed) {
-      if (popup.placed === "trigger") await page.keyboard.press("Escape");
-      else await page.mouse.move(0, 0);
+      if (popup.placed === "trigger") {
+        if (options.phone || size.textScale === sizes[index - 1].textScale) {
+          await judge(size, `${label}, kept open as the window changed`, (await measure(size)).failing);
+        }
+        await page.keyboard.press("Escape");
+      } else await page.mouse.move(0, 0);
       await page.locator(root).first().waitFor({ state: "hidden" });
     }
     if (size === first || popup.placed) await popup.open(page);

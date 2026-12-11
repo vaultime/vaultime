@@ -30,6 +30,22 @@ test.describe("the probe", () => {
     expect(await broken(page, `<div>Fits</div>`)).toEqual([]);
   });
 
+  test.describe("on a phone", () => {
+    test.use({ isMobile: true, hasTouch: true, viewport: { width: 360, height: 780 } });
+
+    test("finds a zoomed out page", async ({ page }) => {
+      // A menu past the edge of the screen, which a phone zooms out to show
+      // whole, and a bar fixed to the window, which grows with it.
+      const bar = `<nav style="position: fixed; inset: auto 0 0; height: 48px"><span style="float: right">Library</span></nav>`;
+      const menu = `<div style="position: absolute; top: 40px; left: 200px; width: 222px">A menu</div>`;
+      await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><body style="margin: 0">${bar}${menu}</body>`);
+      const { findings } = await page.evaluate(probe, { phone: false, width: 360 });
+      expect(findings.map(({ rule, detail, path }) => ({ rule, detail, path }))).toEqual([
+        { rule: "page-overflow", detail: "62px wider than the 360px window, by the box that reaches furthest right", path: "html > body > div" },
+      ]);
+    });
+  });
+
   test("finds content pushed past a panel inside the page's scroll area", async ({ page }) => {
     // A box that scrolls up and down scrolls sideways too, so the header
     // pushed past the panel makes the page's scroll area wider than it shows.
