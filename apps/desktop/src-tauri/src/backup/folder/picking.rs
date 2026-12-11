@@ -2694,7 +2694,8 @@ pub(super) mod tests {
         let picked = laptop.context.app_dir.join("Dropbox");
         pick(&laptop, &picked).unwrap();
         let _stalled = super::super::tests::stalled(&picked);
-        super::super::probe_for(Duration::from_millis(200));
+        // The folder never answers, so a short look ends each step as a long one does.
+        super::super::probe_for(Duration::from_millis(50));
         let ended = [
             choose(db, &picked, || Ok(())).map(|_| ()),
             open_with_recovery(db, "typed", || Ok(())),
