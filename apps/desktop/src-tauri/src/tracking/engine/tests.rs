@@ -304,6 +304,90 @@ fn a_game_added_while_tracking_counts_from_the_next_tick() {
 }
 
 #[test]
+fn quit_in_wait_counts_to_look() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    devices::ensure_device(&db, "device", "test", "0.1.0").unwrap();
+    // This test's own program stands in for a game, and for a second one
+    // whose start in the next tick waits for the database.
+    let exe = std::env::current_exe()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let game = |title: &str| {
+        games::create_game(
+            &db,
+            &CreateGame {
+                title: title.into(),
+                executable_path: Some(exe.clone()),
+                install_folder: None,
+                launcher_source: None,
+            },
+        )
+        .unwrap()
+        .id
+    };
+    let first = game("First");
+    let live = LiveSessions::default();
+    let (mut kept, mut seen, mut active) =
+        (Kept::default(), SeenPrograms::default(), HashMap::new());
+    let begun = Instant::now();
+    poll_tick(
+        &db,
+        "device",
+        &HashSet::new(),
+        &live,
+        &mut kept,
+        &mut seen,
+        &mut active,
+    )
+    .unwrap();
+    game("Second");
+    let looked = look(&db, "device", &mut kept).unwrap();
+    let looked_at = Instant::now();
+    // A merge holds the database meanwhile, up to when it lets go.
+    let held = Duration::from_millis(200);
+    let (taken, holding) = std::sync::mpsc::channel();
+    let merge = {
+        let db = Arc::clone(&db);
+        std::thread::spawn(move || {
+            db.with_conn(|_| {
+                taken.send(()).unwrap();
+                std::thread::sleep(held);
+                Ok(Instant::now())
+            })
+            .unwrap()
+        })
+    };
+    holding.recv().unwrap();
+    act_on(
+        &db,
+        "device",
+        &HashSet::new(),
+        &live,
+        &mut seen,
+        &mut active,
+        &looked,
+    );
+    let acted = Instant::now();
+    let let_go = merge.join().unwrap();
+    assert!(acted > let_go, "the second game's start waited");
+    assert_eq!(active.len(), 2);
+    // The first game quit during the wait, so it counts up to the look.
+    let up_to_look = i64::try_from((looked_at - begun).as_millis()).unwrap();
+    let missing = HashMap::new();
+    for _ in 0..MISSED_TICKS_BEFORE_END {
+        end_finished_sessions(&db, &live, &mut active, &missing, &Clocks::read());
+    }
+    let ended = sessions::list_all_sessions(&db)
+        .unwrap()
+        .into_iter()
+        .find(|session| session.game_id == first)
+        .unwrap();
+    assert!(ended.ended_at_wall.is_some());
+    assert!(ended.runtime_ms <= up_to_look, "{} ms", ended.runtime_ms);
+}
+
+#[test]
 fn a_changed_tracking_setting_reaches_the_kept_library() {
     let db = Database::open_in_memory().unwrap();
     let folders = &mut FolderCache::default();

@@ -30,6 +30,32 @@ pub(super) fn poll_tick(
     seen: &mut SeenPrograms,
     active: &mut HashMap<String, ActiveSession>,
 ) -> crate::error::Result<()> {
+    let looked = look(db, device_id, kept)?;
+    act_on(db, device_id, withheld, live, seen, active, &looked);
+    kept.library = Some(looked.library);
+    Ok(())
+}
+
+/// What a tick saw, with the clocks read right after it, see `look`.
+pub(super) struct Looked {
+    library: Library,
+    processes: Vec<RunningProcess>,
+    activity: ActivitySnapshot,
+    observed: HashMap<String, GameObservation>,
+    clocks: Clocks,
+}
+
+/// Looks at the library, the running processes, the activity and which
+/// games run, and reads the clocks right after, so the tick ends where the
+/// games were seen. A wait for the database later in the tick, as while a
+/// merge runs, then counts for a game only once the next tick sees it
+/// still running. All clocks are read together, as reading them apart
+/// would look like a clock change.
+pub(super) fn look(
+    db: &Database,
+    device_id: &str,
+    kept: &mut Kept,
+) -> crate::error::Result<Looked> {
     kept.folders.expire();
     let library = Library::current(db, kept.library.take(), &mut kept.folders)?;
     let processes = kept.processes.refresh();
@@ -46,56 +72,64 @@ pub(super) fn poll_tick(
         .into_iter()
         .filter(|process| !library.ignored.any(process))
         .collect();
-    let activity_snapshot = capture_activity_snapshot();
-
-    let observed_games = observe_games(
+    let activity = capture_activity_snapshot();
+    let observed = observe_games(
         &library.games,
         &library.index,
         &processes,
-        &activity_snapshot,
+        &activity,
         &mut kept.processes,
     );
+    let clocks = Clocks::read().on_pc(device_id);
+    Ok(Looked {
+        library,
+        processes,
+        activity,
+        observed,
+        clocks,
+    })
+}
 
-    let game_in_front = observed_games
+/// Acts on what a tick saw, `looked`: notes a program from a game folder in
+/// front, starts a session for each game that began running, counts the
+/// tick of those that run and ends those whose game is gone.
+pub(super) fn act_on(
+    db: &Database,
+    device_id: &str,
+    withheld: &HashSet<String>,
+    live: &LiveSessions,
+    seen: &mut SeenPrograms,
+    active: &mut HashMap<String, ActiveSession>,
+    looked: &Looked,
+) {
+    let Looked {
+        library,
+        processes,
+        activity,
+        observed,
+        clocks,
+    } = looked;
+    let game_in_front = observed
         .values()
         .any(|observation| observation.has_foreground_window);
-    seen.note(
-        db,
-        &processes,
-        &activity_snapshot,
-        game_in_front,
-        &library.programs,
-    );
-
-    start_sessions(db, device_id, withheld, live, active, &observed_games);
-
-    // All clocks are read together after the work above, which can wait on
-    // the database while a backup runs. Reading them apart would look like a
-    // clock change.
-    let clocks = Clocks::read().on_pc(device_id);
+    seen.note(db, processes, activity, game_in_front, &library.programs);
+    start_sessions(db, device_id, withheld, live, active, observed);
     count_running_sessions(
         db,
         live,
         active,
-        &observed_games,
+        observed,
         &library.settings,
-        &activity_snapshot,
-        &clocks,
+        activity,
+        clocks,
     );
-    end_finished_sessions(db, live, active, &observed_games, &clocks);
-
+    end_finished_sessions(db, live, active, observed, clocks);
     debug!(
         "poll tick: {} tracked, {} running, {} active sessions",
         library.games.len(),
-        observed_games
-            .values()
-            .filter(|state| state.is_running)
-            .count(),
+        observed.values().filter(|state| state.is_running).count(),
         active.len(),
     );
-
-    kept.library = Some(library);
-    Ok(())
 }
 
 /// Opens a session for each game that began running. Its live clock starts

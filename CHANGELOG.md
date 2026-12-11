@@ -219,6 +219,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Very long sessions stay Local.** Each check dropped a sliver of a millisecond, so the clock check flagged an honest session as Suspicious after about 125 hours.
 - **Helpers with long names on Linux.** Linux shortens program names to 15 characters, so a helper in a game's folder could pass as the game and keep its session running. Vaultime now tells them apart by their file names.
 - **Discover takes the right program.** A game whose folder name starts like a neighbor's, as GTA beside GTAV, could take the neighbor's program.
+- **A game that quits during a long merge stops counting there.** A game that quit while Vaultime waited for its database, as during a merge, counted the whole wait. Vaultime now reads its clocks the moment it sees which games run, so such a game counts up to then.
 
 ### Interface
 

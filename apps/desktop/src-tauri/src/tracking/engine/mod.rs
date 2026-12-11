@@ -80,6 +80,8 @@ use tick::end_finished_sessions;
 use tick::poll_tick;
 #[cfg(test)]
 use tick::start_sessions;
+#[cfg(test)]
+use tick::{act_on, look};
 
 /// Tracks a currently running game session.
 struct ActiveSession {
