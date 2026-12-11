@@ -128,15 +128,18 @@ security-framework = "3"
 [target.'cfg(windows)'.dependencies]
 # Already in the build through Tauri, for the webview's memory in the tray.
 webview2-com = "0.39"
-# Already in the build through Tauri, for the shell's shortcut interfaces.
-windows = { version = "0.62", features = [
+# The shell's shortcut interfaces.
+windows = { version = "0.101", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-windows-registry = "0.100"
-windows-sys = { version = "0.61", features = [
+# Already in the build through webview2-com, whose interfaces cast only
+# through the version it builds on.
+windows-core = "0.62"
+windows-registry = "0.101"
+windows-sys = { version = "0.101", features = [
     "Wdk_System_SystemInformation",
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Foundation",

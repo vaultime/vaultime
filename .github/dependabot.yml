@@ -35,6 +35,11 @@ updates:
       interval: monthly
     commit-message:
       prefix: desktop
+    ignore:
+      # webview2-com casts its interfaces only through the windows-core it
+      # builds on. Drop this once it moves past 0.62.
+      - dependency-name: windows-core
+        versions: [">=0.63"]
     groups:
       desktop-crates:
         patterns: ["*"]

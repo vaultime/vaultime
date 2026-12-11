@@ -386,7 +386,8 @@ fn set_webview_memory<R: Runtime>(webview: &Webview<R>, low: bool) {
         COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
         ICoreWebView2_19,
     };
-    use windows::core::Interface;
+    // The windows-core that webview2-com builds on, which casts its interfaces.
+    use windows_core::Interface;
 
     let level = if low {
         COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW

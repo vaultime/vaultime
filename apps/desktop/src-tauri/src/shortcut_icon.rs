@@ -306,7 +306,7 @@ fn loads_later(error: &windows::core::Error) -> bool {
         || code == HRESULT(STG_E_LOCKVIOLATION)
         || LOADS_LATER
             .iter()
-            .any(|later| code == HRESULT::from_win32(*later))
+            .any(|later| code == windows::core::WIN32_ERROR(*later).to_hresult())
 }
 
 /// COM for this thread, as long as the value lives.

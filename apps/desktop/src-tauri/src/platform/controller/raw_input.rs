@@ -457,7 +457,7 @@ impl Described {
         let values = value_caps
             .iter()
             // Arrays of values are no stick. A range is one value per usage.
-            .filter(|cap| cap.IsRange || cap.ReportCount == 1)
+            .filter(|cap| cap.IsRange != 0 || cap.ReportCount == 1)
             .flat_map(ValueField::of)
             .collect();
         // SAFETY: plain query of the preparsed data, 0 asks for every page.
@@ -523,7 +523,7 @@ impl Described {
 
 impl ValueField {
     fn of(cap: &HIDP_VALUE_CAPS) -> Vec<Self> {
-        let usages = if cap.IsRange {
+        let usages = if cap.IsRange != 0 {
             // SAFETY: `IsRange` says which half of the union is set.
             let range = unsafe { cap.Anonymous.Range };
             range.UsageMin..=range.UsageMax
