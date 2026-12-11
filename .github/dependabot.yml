@@ -40,6 +40,14 @@ updates:
       # builds on. Drop this once it moves past 0.62.
       - dependency-name: windows-core
         versions: [">=0.63"]
+      # zbus-secret-service-keyring-store builds on secret-service 5 and
+      # zbus 5, and the core reads the errors of that store as errors of its
+      # own secret-service, which those of another version never match,
+      # though it builds. Drop this once the store moves.
+      - dependency-name: secret-service
+        versions: [">=6"]
+      - dependency-name: zbus
+        versions: [">=6"]
     groups:
       desktop-crates:
         patterns: ["*"]

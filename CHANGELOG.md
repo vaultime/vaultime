@@ -98,6 +98,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A lost answer no longer loses a new recovery key.** When the server's answer to a new recovery key got lost, the app said to make another one and never showed the key the server may have taken. Vaultime now asks the server whether the new key works and sends it again if it does not. When the server does not answer, it shows the key and asks to keep it beside the old one.
 - **A backup Vaultime cannot read says so.** A cloud backup whose summary does not open, or whose details the server cleared as longer than it now takes, says "Contents unknown" on the Cloud page and in the restore in place of its games and sessions, and still restores.
 - **Long lists come through a slow line.** Every request to the server gave up after 30 seconds, so a slow line never got a long list of backups, devices or keys, and a server that misbehaved could send more than any list holds. Vaultime now waits for each list as long as its largest takes at the server's least rate and refuses anything longer.
+- **Post-quantum key exchange with your server.** Vaultime now leads with the post-quantum key exchange X25519MLKEM768 on every connection to your server. A server or proxy that does not take it still connects with a classic key exchange.
 
 ### Backups
 
