@@ -101,12 +101,15 @@ fn networks<R: tauri::Runtime>(_: &tauri::AppHandle<R>) -> Vec<HomeNet> {
 /// The devices this one paired with, once it let go of the removals no
 /// one heard in time. A backup that waited for the player shows as
 /// waiting only while nothing as new of its device came in another way
-/// since.
+/// since, and play this device kept back for its ledger's key shows as kept
+/// back only while it may not share, as only the next sync with that
+/// device writes its pin again.
 pub fn list(db: &Database, app: &AppContext) -> Result<Vec<PairedDevice>> {
     if let Err(error) = sweep(app) {
         warn!("could not let go of the removed pairings: {error}");
     }
     let app_dir = &app.app_dir;
+    let shares = ledger::may_share().unwrap_or(false);
     Ok(pins::load(app_dir)?
         .devices
         .iter()
@@ -115,9 +118,23 @@ pub fn list(db: &Database, app: &AppContext) -> Result<Vec<PairedDevice>> {
             if device.waiting.is_some() && !paired::still_waits(db, app_dir, &pin.device_id) {
                 device.waiting = None;
             }
+            if shares {
+                device.last_error = device.last_error.as_deref().and_then(shared_again);
+            }
             device
         })
         .collect())
+}
+
+/// `note` without what a sync said of play this device kept back for its
+/// ledger's key, which a sync adds last, none when nothing else is left.
+fn shared_again(note: &str) -> Option<String> {
+    let left = [ledger::KEY_WAITS, ledger::KEY_UNKEPT]
+        .into_iter()
+        .find_map(|kept| note.strip_suffix(kept))
+        .unwrap_or(note)
+        .trim_end();
+    (!left.is_empty()).then(|| left.to_owned())
 }
 
 /// Lets go of what `device_id` handed over unless a pairing with it still
