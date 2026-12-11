@@ -259,6 +259,7 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         commands::playtime::get_all_time_play,
         commands::playtime::get_launcher_play,
         commands::playtime::get_recent_play,
+        commands::playtime::get_first_play,
         commands::playtime::get_steps_aside_hint,
         commands::games::set_game_steps_aside,
         commands::games::get_folder_match,

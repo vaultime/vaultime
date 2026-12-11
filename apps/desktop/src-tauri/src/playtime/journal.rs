@@ -22,8 +22,8 @@ use crate::integrity;
 use crate::playtime::slices::{Span, apportion, slice_of, span_columns, span_from, wall_ms};
 use crate::playtime::strip::{PlayRun, SideBySideGroup, StripPart, play_runs, side_by_side};
 use crate::playtime::totals::{
-    DayTotals, Sharing, counted_until, day_start_ms, day_totals_in, name_holders_among,
-    running_ids, running_spans, show_counted_in, show_linked_games,
+    DayTotals, Sharing, counted_until, day_start_ms, day_totals_in, first_play_ms,
+    name_holders_among, running_ids, running_spans, show_counted_in, show_linked_games,
 };
 use crate::tracking::live::LiveSessions;
 use crate::tracking::usage::copies::OwnCopy;
@@ -149,7 +149,9 @@ pub struct JournalWeek {
     /// with the rest, so a line never weighs its session against play of
     /// another read.
     pub before: BTreeMap<String, PlayBefore>,
-    /// When the first session of all began, which no week before reaches.
+    /// Where the first play of all lies, which no week before reaches: the
+    /// first session's start, or play before it a clock set back placed,
+    /// see `totals::first_play_ms`.
     pub first_start: Option<String>,
 }
 
@@ -948,11 +950,9 @@ fn read_week<Tz: TimeZone>(
         .map(|each| &each.session)
         .collect();
     let before = play_before(conn, live, &links, &started, now_ms)?;
-    let first_start = conn
-        .query_row("SELECT MIN(started_at_wall) FROM sessions", [], |row| {
-            row.get(0)
-        })
-        .map_err(crate::db::repo::map_db)?;
+    let first_start = first_play_ms(conn, None)?
+        .and_then(DateTime::from_timestamp_millis)
+        .map(integrity::format_timestamp);
     Ok(WeekRead {
         placed,
         copies,

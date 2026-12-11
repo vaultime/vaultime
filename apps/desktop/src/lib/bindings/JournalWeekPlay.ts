@@ -87,6 +87,8 @@ sessions: Array<Session>,
  */
 before: { [key in string]: PlayBefore }, 
 /**
- * When the first session of all began, which no week before reaches.
+ * Where the first play of all lies, which no week before reaches: the
+ * first session's start, or play before it a clock set back placed,
+ * see `totals::first_play_ms`.
  */
 first_start: string | null, };

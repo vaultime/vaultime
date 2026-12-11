@@ -53,6 +53,56 @@ pub struct PlayTotal {
     pub idle_ms: i64,
 }
 
+/// Where the first play lies, of all or of `game_id` and the games linked
+/// to it, in milliseconds: the earliest start of a session, or the quarter
+/// hour of play before it, where a clock set back while it ran placed some.
+/// Pages that reach back to the start of play reach back to there. None
+/// without sessions.
+pub(crate) fn first_play_ms(
+    conn: &rusqlite::Connection,
+    game_id: Option<&str>,
+) -> Result<Option<i64>> {
+    let read = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?));
+    let (start, slice): (Option<String>, Option<i64>) = match game_id {
+        None => conn.query_row(
+            "SELECT (SELECT MIN(started_at_wall) FROM sessions),
+                    (SELECT MIN(slice_start) FROM play_slices WHERE runtime_ms > 0)",
+            [],
+            read,
+        ),
+        Some(game_id) => conn.query_row(
+            "SELECT (SELECT MIN(started_at_wall) FROM sessions
+                     WHERE sessions.game_id = ?1 OR sessions.game_id IN
+                         (SELECT game_id FROM game_links WHERE linked_game_id = ?1)),
+                    (SELECT MIN(play_slices.slice_start)
+                     FROM sessions CROSS JOIN play_slices
+                         ON play_slices.session_id = sessions.id
+                     WHERE (sessions.game_id = ?1 OR sessions.game_id IN
+                         (SELECT game_id FROM game_links WHERE linked_game_id = ?1))
+                       AND play_slices.runtime_ms > 0)",
+            [game_id],
+            read,
+        ),
+    }
+    .map_err(map_db)?;
+    Ok(start
+        .as_deref()
+        .and_then(wall_ms)
+        .into_iter()
+        .chain(slice)
+        .min())
+}
+
+/// Where the first play lies, of all or of `game_id` as shown, see
+/// `first_play_ms`, as a timestamp, so a page reaches back to its year.
+pub fn first_play(db: &Database, game_id: Option<&str>) -> Result<Option<String>> {
+    db.with_conn(|conn| {
+        Ok(first_play_ms(conn, game_id)?
+            .and_then(DateTime::from_timestamp_millis)
+            .map(crate::integrity::format_timestamp))
+    })
+}
+
 /// The first moment of the local day `date`, in milliseconds. Where the
 /// clocks jump forward at midnight, the day starts at the first hour that
 /// exists.

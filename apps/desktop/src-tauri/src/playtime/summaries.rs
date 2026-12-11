@@ -26,8 +26,8 @@ use crate::playtime::journal::{GameTime, TopGame, game_times, local_day, split_t
 use crate::playtime::slices::{slices_from, wall_ms};
 use crate::playtime::totals::{
     Bucket, LauncherPlay, PeriodPlay, PlayTotal, StatsTotals, day_start_ms, day_totals_in,
-    launcher_play, placed_until, running_ids, running_sessions, running_spans, show_counted_in,
-    show_linked_games, stats_totals,
+    first_play_ms, launcher_play, placed_until, running_ids, running_sessions, running_spans,
+    show_counted_in, show_linked_games, stats_totals,
 };
 use crate::tracking::live::LiveSessions;
 
@@ -204,30 +204,22 @@ fn current_streak<Tz: TimeZone>(
     (today, now_ms): (NaiveDate, i64),
     first_look: i64,
 ) -> Result<i64> {
-    let (first_play, first_open) = conn
+    let first_open: Option<String> = conn
         .query_row(
-            "SELECT MIN(started_at_wall),
-                    MIN(CASE WHEN ended_at_wall IS NULL THEN started_at_wall END)
-             FROM sessions",
+            "SELECT MIN(CASE WHEN ended_at_wall IS NULL THEN started_at_wall END) FROM sessions",
             [],
-            |row| {
-                Ok((
-                    row.get::<_, Option<String>>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                ))
-            },
+            |row| row.get(0),
         )
         .map_err(map_db)?;
-    let day_of = |wall: Option<String>| {
-        wall.as_deref()
-            .and_then(crate::playtime::slices::wall_ms)
-            .and_then(|ms| local_day(tz, ms))
-    };
-    let Some(first_day) = day_of(first_play) else {
+    let Some(first_day) = first_play_day(conn, tz)? else {
         return Ok(0);
     };
     let yesterday = today - TimeDelta::days(1);
-    let open_from = day_of(first_open).map_or(yesterday, |day| day.min(yesterday));
+    let open_from = first_open
+        .as_deref()
+        .and_then(wall_ms)
+        .and_then(|ms| local_day(tz, ms))
+        .map_or(yesterday, |day| day.min(yesterday));
     let mut look = first_look;
     loop {
         let from = today - TimeDelta::days(look);
@@ -278,7 +270,7 @@ pub fn year_play<Tz: TimeZone>(
     })
 }
 
-/// Every day from the first session up to today, for the stats page's all
+/// Every day from the first play up to today, for the stats page's all
 /// time view, counted as a year is.
 pub fn all_time_play<Tz: TimeZone>(
     db: &Database,
@@ -290,7 +282,7 @@ pub fn all_time_play<Tz: TimeZone>(
     // One copy of the counters, so a tick meanwhile moves no part of it.
     let live = &live.snapshot();
     db.with_transaction(|conn| {
-        let first = first_session_day(conn, tz)?.map_or(today, |day| day.min(today));
+        let first = first_play_day(conn, tz)?.map_or(today, |day| day.min(today));
         play_between(
             conn,
             live,
@@ -315,7 +307,7 @@ pub fn all_time_launchers<Tz: TimeZone>(
     // One copy of the counters, so a tick meanwhile moves no part of it.
     let live = &live.snapshot();
     db.with_transaction(|conn| {
-        let first = first_session_day(conn, tz)?.map_or(today, |day| day.min(today));
+        let first = first_play_day(conn, tz)?.map_or(today, |day| day.min(today));
         let links = games::links_in(conn)?;
         launcher_play(
             conn,
@@ -328,19 +320,10 @@ pub fn all_time_launchers<Tz: TimeZone>(
     })
 }
 
-/// The local day the earliest session started on, of any PC.
-fn first_session_day<Tz: TimeZone>(
-    conn: &rusqlite::Connection,
-    tz: &Tz,
-) -> Result<Option<NaiveDate>> {
-    let earliest: Option<String> = conn
-        .query_row("SELECT MIN(started_at_wall) FROM sessions", [], |row| {
-            row.get(0)
-        })
-        .map_err(map_db)?;
-    Ok(earliest
-        .and_then(|wall| chrono::DateTime::parse_from_rfc3339(&wall).ok())
-        .and_then(|time| local_day(tz, time.timestamp_millis())))
+/// The local day the first play of all lies on, of any device, see
+/// `first_play_ms`.
+fn first_play_day<Tz: TimeZone>(conn: &rusqlite::Connection, tz: &Tz) -> Result<Option<NaiveDate>> {
+    Ok(first_play_ms(conn, None)?.and_then(|ms| local_day(tz, ms)))
 }
 
 /// The stats page's numbers for the local days `first` up to but not
@@ -1225,6 +1208,63 @@ mod tests {
             db.with_conn(|conn| played_on(conn, &live, &Berlin, date("2026-09-30"), now))
                 .unwrap(),
             0
+        );
+    }
+
+    #[test]
+    fn all_time_starts_at_first_play() {
+        use crate::playtime::testing::{Mark, recorded};
+        let db = database();
+        let one = game(&db, "One");
+        // The first session, Monday the 12th at 10:00 in Berlin, set back
+        // five days at 10:30, ended Wednesday the 7th at 11:00.
+        recorded(
+            &db,
+            &one,
+            "device",
+            "2026-10-12T08:00:00Z",
+            &[
+                Mark::Check(30, 30, 30),
+                Mark::Step(30, -5 * 24 * 60),
+                Mark::Check(60, 60, 60),
+            ],
+        );
+        let live = LiveSessions::default();
+        let now = utc("2026-10-14T10:00:00Z").timestamp_millis();
+        let today = date("2026-10-14");
+        let all = all_time_play(&db, &live, &Berlin, today, now).unwrap();
+        assert_eq!(all.played_ms, 60 * MINUTE);
+        let launchers = all_time_launchers(&db, &live, &Berlin, today, now).unwrap();
+        let by_launchers: i64 = launchers.iter().map(|each| each.runtime_ms).sum();
+        assert_eq!(by_launchers, 60 * MINUTE);
+        // The journal pages back to the week of that play.
+        let week =
+            crate::playtime::journal::journal_week(&db, &live, &Berlin, date("2026-10-12"), now)
+                .unwrap();
+        let first = week.first_start.as_deref().and_then(wall_ms);
+        assert_eq!(first, Some(utc("2026-10-07T08:30:00Z").timestamp_millis()));
+        // The pages reach back there too, and for a game to its own first
+        // play, that of the copies linked to it included.
+        let first_of = |game_id: Option<&str>| {
+            crate::playtime::totals::first_play(&db, game_id)
+                .unwrap()
+                .as_deref()
+                .and_then(wall_ms)
+        };
+        assert_eq!(first_of(None), first);
+        assert_eq!(first_of(Some(&one)), first);
+        let (two, copy) = (game(&db, "Two"), game(&db, "Two elsewhere"));
+        games::link_game(&db, &copy, Some(&two)).unwrap();
+        recorded(
+            &db,
+            &copy,
+            "device",
+            "2026-10-13T08:00:00Z",
+            &[Mark::Check(30, 30, 30)],
+        );
+        assert_eq!(
+            first_of(Some(&two)),
+            Some(utc("2026-10-13T08:00:00Z").timestamp_millis())
         );
     }
 

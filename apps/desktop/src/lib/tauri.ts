@@ -687,6 +687,11 @@ export async function getRecentPlay(days: number): Promise<RecentPlay> {
   return invoke<RecentPlay>("get_recent_play", { days });
 }
 
+/** Where the first play lies, of all or of the game `gameId` as shown, so a page reaches back to its year. */
+export async function getFirstPlay(gameId?: string): Promise<string | null> {
+  return invoke<string | null>("get_first_play", { gameId: gameId ?? null });
+}
+
 /** Why a game's page should suggest stepping aside, or null. */
 export async function getStepsAsideHint(gameId: string): Promise<StepsAsideHint | null> {
   return invoke<StepsAsideHint | null>("get_steps_aside_hint", { gameId });

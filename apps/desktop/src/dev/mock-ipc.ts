@@ -701,6 +701,13 @@ mockIPC((cmd, payload) => {
       return estimateAllTimePlay(sessionsNow(), Date.now(), allGames).launchers;
     case "get_recent_play":
       return estimateRecentPlay(sessionsNow(), Number(args.days));
+    case "get_first_play":
+      return (
+        shownSessions()
+          .filter((session) => args.gameId == null || session.game_id === args.gameId)
+          .map((session) => session.started_at_wall)
+          .sort()[0] ?? null
+      );
     case "get_steps_aside_hint":
       return null;
 

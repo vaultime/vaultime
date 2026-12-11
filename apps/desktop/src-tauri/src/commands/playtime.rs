@@ -133,6 +133,16 @@ pub fn get_recent_play(
     )
 }
 
+/// Where the first play lies, of all or of the game `game_id` as shown, so
+/// a page reaches back to the year it lies in.
+#[tauri::command(async)]
+pub fn get_first_play(
+    db: State<'_, Arc<Database>>,
+    game_id: Option<String>,
+) -> Result<Option<String>, VaultimeError> {
+    playtime::totals::first_play(&db, game_id.as_deref())
+}
+
 /// Why a game's page should suggest that it counts only while no other game
 /// runs, or None.
 #[tauri::command(async)]
