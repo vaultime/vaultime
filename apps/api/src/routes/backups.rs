@@ -402,7 +402,7 @@ async fn store_backup(
     .ok_or_else(|| AppError::not_found("backup not found"))?;
     let max_account_bytes = state.config.max_account_bytes;
     if !fits_beside_what_stays(&mut tx, max_account_bytes, account_id, backup_id).await? {
-        return Err(storage_full(max_account_bytes));
+        return Err(no_room_beside_newest(max_account_bytes));
     }
     tx.commit().await?;
     Ok(row)
@@ -891,6 +891,17 @@ async fn rotate_complete_backups(
         tracing::info!(%account_id, backup_id = %backup.id, "rotated out old backup");
     }
     Ok(())
+}
+
+/// The refusal of a backup that does not fit beside the newest backup of
+/// every other PC, which deleting older backups never helps.
+fn no_room_beside_newest(max_account_bytes: i64) -> AppError {
+    AppError::storage_full(format!(
+        "this account's {} of cloud storage cannot hold this backup beside the newest \
+         backup of every other PC. Delete the backups of a PC you no longer use, or ask \
+         whoever runs the server for more space.",
+        in_units(max_account_bytes)
+    ))
 }
 
 /// Whether the backup `backup_id` fits `max_account_bytes` beside the
@@ -1730,7 +1741,10 @@ mod db_tests {
         let id = created["id"].as_str().unwrap();
         let (status, answer) = server.upload(&token, id, &[5; 1000]).await;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{answer}");
-        assert_eq!(error_of(&answer).0, "storage_full");
+        let (code, message) = error_of(&answer);
+        assert_eq!(code, "storage_full");
+        // Older backups take no room it needs, so the words name what does.
+        assert!(message.contains("a PC you no longer use"), "{message}");
         assert_eq!(ids(&listed(&server, &token).await), newest);
 
         // A PC that has a backup there makes room with its own older one.
