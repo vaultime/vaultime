@@ -348,6 +348,8 @@ pub struct WriterResponse {
 #[derive(Debug, Serialize)]
 pub struct StorageResponse {
     pub backup_bytes: i64,
+    /// Each image counted as `IMAGE_BLOCK_BYTES` at least, as it fills the
+    /// storage.
     pub artwork_bytes: i64,
     pub limit_bytes: i64,
     /// For how many seconds of the server's clock its hourly cleanup of the

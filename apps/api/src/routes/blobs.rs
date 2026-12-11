@@ -26,7 +26,7 @@ use super::backups::{
 use crate::AppState;
 use crate::auth::{AccountSession, DeviceSession};
 use crate::config::Config;
-use crate::constants::{BLOB_PAGE_IDS, BYTES_PER_GIB, BYTES_PER_MIB};
+use crate::constants::{BLOB_PAGE_IDS, BYTES_PER_GIB, BYTES_PER_MIB, IMAGE_BLOCK_BYTES};
 use crate::error::{AppError, AppResult};
 use crate::models::StorageResponse;
 use crate::requests::{Work, paced_body};
@@ -77,8 +77,9 @@ pub async fn upload_blob(
     if declared.is_some_and(|bytes| bytes > max_blob_bytes) {
         return Err(too_large(max_blob_bytes));
     }
+    // An image takes a block at least.
     let room = upload_room(&state, account_id).await?;
-    if room <= 0 || declared.is_some_and(|bytes| bytes > room) {
+    if room < IMAGE_BLOCK_BYTES || declared.is_some_and(|bytes| bytes > room) {
         return Err(storage_full(state.config.max_account_bytes));
     }
 
@@ -428,48 +429,54 @@ fn room_beside(config: &Config, usage: i64) -> i64 {
 }
 
 /// Storage taken by artwork no backup refers to, as a backup that referred
-/// to it went.
+/// to it went, each image a block at least.
 async fn unreferenced_usage(state: &AppState, account_id: Uuid) -> AppResult<i64> {
     Ok(sqlx::query_scalar::<_, i64>(
-        "SELECT COALESCE(SUM(b.size_bytes), 0)::BIGINT FROM cloud_blobs b
+        "SELECT COALESCE(SUM(GREATEST(b.size_bytes, $2)), 0)::BIGINT FROM cloud_blobs b
          WHERE b.account_id = $1 AND NOT EXISTS (
              SELECT 1 FROM cloud_backup_blobs r
              WHERE r.account_id = b.account_id AND r.blob_id = b.id
          )",
     )
     .bind(account_id)
+    .bind(IMAGE_BLOCK_BYTES)
     .fetch_one(&state.db)
     .await?)
 }
 
-/// Storage the account keeps: its backups and the artwork they refer to.
-/// Artwork no backup needs any more goes with the next cleanup.
+/// Storage the account keeps: its backups and the artwork they refer to,
+/// each image a block at least. Artwork no backup needs any more goes with
+/// the next cleanup.
 pub(super) async fn kept_usage(state: &AppState, account_id: Uuid) -> AppResult<i64> {
     Ok(sqlx::query_scalar::<_, i64>(
         "SELECT
              COALESCE((SELECT SUM(size_bytes) FROM cloud_backups WHERE account_id = $1), 0)::BIGINT
-           + COALESCE((SELECT SUM(b.size_bytes) FROM cloud_blobs b
+           + COALESCE((SELECT SUM(GREATEST(b.size_bytes, $2)) FROM cloud_blobs b
                        WHERE b.account_id = $1 AND EXISTS (
                            SELECT 1 FROM cloud_backup_blobs r
                            WHERE r.account_id = b.account_id AND r.blob_id = b.id
                        )), 0)::BIGINT",
     )
     .bind(account_id)
+    .bind(IMAGE_BLOCK_BYTES)
     .fetch_one(&state.db)
     .await?)
 }
 
-/// The bytes of the account's backups and of its artwork, and for how many
-/// seconds of the server's clock its cleanup has failed, if it does.
+/// The bytes of the account's backups and of its artwork, each image a
+/// block at least, and for how many seconds of the server's clock its
+/// cleanup has failed, if it does.
 async fn usage_parts(state: &AppState, account_id: Uuid) -> AppResult<(i64, i64, Option<i64>)> {
     Ok(sqlx::query_as::<_, (i64, i64, Option<i64>)>(
         "SELECT
              COALESCE((SELECT SUM(size_bytes) FROM cloud_backups WHERE account_id = $1), 0)::BIGINT,
-             COALESCE((SELECT SUM(size_bytes) FROM cloud_blobs WHERE account_id = $1), 0)::BIGINT,
+             COALESCE((SELECT SUM(GREATEST(size_bytes, $2)) FROM cloud_blobs
+                       WHERE account_id = $1), 0)::BIGINT,
              (SELECT FLOOR(EXTRACT(EPOCH FROM NOW() - cleanup_failed_at))::BIGINT
               FROM cloud_accounts WHERE id = $1)",
     )
     .bind(account_id)
+    .bind(IMAGE_BLOCK_BYTES)
     .fetch_one(&state.db)
     .await?)
 }
@@ -569,7 +576,7 @@ mod db_tests {
     use sqlx::PgPool;
     use tower::ServiceExt;
 
-    use crate::constants::BLOB_PAGE_IDS;
+    use crate::constants::{BLOB_PAGE_IDS, IMAGE_BLOCK_BYTES};
     use crate::testing::{NewAccount, Pc, Server, Session, error_of, held_body, until_held_up};
 
     fn id(index: u8) -> String {
@@ -777,11 +784,12 @@ mod db_tests {
         let (_, storage) = server
             .send(Method::GET, "/v2/storage", Some(&token), None)
             .await;
+        // Each image takes a block of the storage.
         assert_eq!(
             storage,
             json!({
-                "backup_bytes": 3, "artwork_bytes": 15, "limit_bytes": 4096,
-                "cleanup_failing_secs": null,
+                "backup_bytes": 3, "artwork_bytes": 2 * IMAGE_BLOCK_BYTES,
+                "limit_bytes": 16 * IMAGE_BLOCK_BYTES, "cleanup_failing_secs": null,
             })
         );
     }
@@ -1042,19 +1050,23 @@ mod db_tests {
 
     #[sqlx::test]
     async fn artwork_fits_past_storage(db: PgPool) {
-        let server = Server::new(db);
+        // Storage of four blocks, and an upload may pass it by one backup's
+        // worth, a block.
+        let server = Server::with(db, |config| {
+            config.max_account_bytes = 4 * IMAGE_BLOCK_BYTES;
+            config.max_backup_bytes = IMAGE_BLOCK_BYTES;
+        });
         let (_, desk, mut pc) = anna(&server).await;
-        // 4096 bytes of storage, and an upload may pass it by one backup's
-        // worth, 1024 bytes.
         let (backup, _) = create(&server, &desk.access, &mut pc, b"one", &ids(1..=6)).await;
+        // Each image takes a block, an empty one too.
         for index in 1..=5 {
             assert_eq!(
-                put(&server, &desk.access, &id(index), &[7; 1000]).await,
+                put(&server, &desk.access, &id(index), b"").await,
                 StatusCode::CREATED
             );
         }
         assert_eq!(
-            put(&server, &desk.access, &id(6), &[7; 1000]).await,
+            put(&server, &desk.access, &id(6), b"").await,
             StatusCode::PAYLOAD_TOO_LARGE
         );
         // Even without the image that found no room, the backup does not fit
@@ -1074,21 +1086,23 @@ mod db_tests {
 
     #[sqlx::test]
     async fn artwork_no_backup_needs_counts_against_a_backup_past_one_backup(db: PgPool) {
-        let server = Server::with(db, |config| config.min_backup_interval_secs = 0);
+        let server = Server::with(db, |config| {
+            config.min_backup_interval_secs = 0;
+            config.max_account_bytes = IMAGE_BLOCK_BYTES;
+        });
         let (anna, desk, mut pc) = anna(&server).await;
         server
             .back_up(&anna, &desk.access, &mut pc, &[1; 100])
             .await;
-        // A stored backup of 1200 bytes, and 4000 bytes of images that
-        // removed backups left behind.
+        // A stored backup of 1200 bytes, and an image of 10 bytes that a
+        // removed backup left behind, which takes a block.
         sqlx::query("UPDATE cloud_backups SET size_bytes = 1200")
             .execute(&server.db)
             .await
             .unwrap();
         sqlx::query(
             "INSERT INTO cloud_blobs (account_id, id, storage_key, size_bytes)
-             SELECT $1, lpad(n::text, 64, '0'), 'left-' || n, 1000
-             FROM generate_series(1, 4) AS n",
+             VALUES ($1, repeat('0', 64), 'left', 10)",
         )
         .bind(server.account_id("anna").await)
         .execute(&server.db)
@@ -1121,7 +1135,8 @@ mod db_tests {
         let (_, storage) = server
             .send(Method::GET, "/v2/storage", Some(&phone.access), None)
             .await;
-        assert_eq!(storage["artwork_bytes"], 6);
+        // The image counts as a block.
+        assert_eq!(storage["artwork_bytes"], IMAGE_BLOCK_BYTES);
         // The phone's own backup takes the image the account holds.
         let mut own = server.pc(&anna, "phone-anna").await;
         server.register_pc(&anna, &phone.access, &mut own).await;

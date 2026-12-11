@@ -84,7 +84,7 @@ Every account gets the same limits, so that no account can fill the server. Add 
 
 | Setting | Default |
 | --- | --- |
-| `VAULTIME_MAX_ACCOUNT_BYTES` | 1 GiB for the backups and artwork of an account, past which older ones make room, first those that free the most, `1073741824` |
+| `VAULTIME_MAX_ACCOUNT_BYTES` | 1 GiB for the backups and artwork of an account, each image at least 4 KiB, past which older ones make room, first those that free the most, also at the start after an update that counts more, `1073741824` |
 | `VAULTIME_MAX_COMPLETE_BACKUPS_PER_ACCOUNT` | 30 backups, past which older ones make room, first those of the device with the most, at most `100` |
 | `VAULTIME_MAX_BACKUP_BYTES` | 512 MiB for one backup, `536870912` |
 | `VAULTIME_MIN_BACKUP_INTERVAL_SECONDS` | 15 minutes between two backups of a PC, `900` |

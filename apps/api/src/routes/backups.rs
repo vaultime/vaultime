@@ -31,9 +31,10 @@ use crate::AppState;
 use crate::auth::{AccountSession, DeviceSession};
 use crate::challenges::{Lock, Signed, signed_by_session};
 use crate::constants::{
-    BYTES_PER_MIB, DOWNLOAD_CHUNK_BYTES, MAINTENANCE_INTERVAL_SECS, MAX_BACKUP_METADATA_BYTES,
-    MAX_BLOB_IDS_PER_BACKUP, MAX_DEVICE_FIELD_CHARS, MAX_DEVICES_PER_ACCOUNT, MAX_LISTED_BACKUPS,
-    SECS_PER_MINUTE, UNSTARTED_UPLOAD_SECS, UPLOAD_WRITE_BUFFER_BYTES,
+    BYTES_PER_MIB, DOWNLOAD_CHUNK_BYTES, IMAGE_BLOCK_BYTES, MAINTENANCE_INTERVAL_SECS,
+    MAX_BACKUP_METADATA_BYTES, MAX_BLOB_IDS_PER_BACKUP, MAX_DEVICE_FIELD_CHARS,
+    MAX_DEVICES_PER_ACCOUNT, MAX_LISTED_BACKUPS, SECS_PER_MINUTE, UNSTARTED_UPLOAD_SECS,
+    UPLOAD_WRITE_BUFFER_BYTES,
 };
 use crate::error::{AppError, AppResult};
 use crate::models::{
@@ -705,7 +706,7 @@ struct Complete {
     /// Whether it is the newest of the PC that made it, which rotation keeps.
     newest: bool,
     /// The bytes removing it frees: its own and those of the artwork that no
-    /// other backup refers to.
+    /// other backup refers to, each image a block at least.
     frees: i64,
 }
 
@@ -728,7 +729,7 @@ async fn complete_backups(state: &AppState, account_id: Uuid) -> AppResult<Vec<C
                    ORDER BY b.taken_order DESC
                ) = 1) IS TRUE AS newest,
                (b.size_bytes + COALESCE((
-                   SELECT SUM(art.size_bytes)
+                   SELECT SUM(GREATEST(art.size_bytes, $3))
                    FROM cloud_backup_blobs mine
                    JOIN cloud_blobs art
                      ON art.account_id = mine.account_id AND art.id = mine.blob_id
@@ -747,6 +748,7 @@ async fn complete_backups(state: &AppState, account_id: Uuid) -> AppResult<Vec<C
     )
     .bind(account_id)
     .bind(SOURCE_PC_FIELD)
+    .bind(IMAGE_BLOCK_BYTES)
     .fetch_all(&state.db)
     .await?)
 }
@@ -825,7 +827,8 @@ async fn rotate_complete_backups(
 
 /// Whether the backup `backup_id` fits `max_account_bytes` beside the
 /// newest backup of every other PC that registered its keys, which rotation
-/// never removes, with the artwork all of them refer to.
+/// never removes, with the artwork all of them refer to, each image a block
+/// at least.
 async fn fits_beside_what_stays(
     connection: &mut sqlx::PgConnection,
     max_account_bytes: i64,
@@ -849,7 +852,7 @@ async fn fits_beside_what_stays(
         )
         SELECT
             COALESCE((SELECT SUM(size_bytes) FROM kept), 0)::BIGINT
-          + COALESCE((SELECT SUM(b.size_bytes) FROM cloud_blobs b
+          + COALESCE((SELECT SUM(GREATEST(b.size_bytes, $4)) FROM cloud_blobs b
                       WHERE b.account_id = $1 AND EXISTS (
                           SELECT 1 FROM cloud_backup_blobs r
                           WHERE r.account_id = b.account_id AND r.blob_id = b.id
@@ -860,6 +863,7 @@ async fn fits_beside_what_stays(
     .bind(account_id)
     .bind(backup_id)
     .bind(SOURCE_PC_FIELD)
+    .bind(IMAGE_BLOCK_BYTES)
     .fetch_one(connection)
     .await?;
     Ok(staying <= max_account_bytes)
@@ -1605,7 +1609,10 @@ mod db_tests {
 
     #[sqlx::test]
     async fn room_is_made_first_from_a_large_old_backup(db: PgPool) {
-        let server = Server::with(db, |config| config.min_backup_interval_secs = 0);
+        let server = Server::with(db, |config| {
+            config.min_backup_interval_secs = 0;
+            config.max_account_bytes = 4096;
+        });
         let (anna, desk) = anna(&server).await;
         let token = desk.access;
         let mut pc = server.pc(&anna, "pc").await;
@@ -1632,7 +1639,10 @@ mod db_tests {
 
     #[sqlx::test]
     async fn a_backup_that_does_not_fit_beside_the_newest_of_every_pc_goes(db: PgPool) {
-        let server = Server::with(db, |config| config.min_backup_interval_secs = 0);
+        let server = Server::with(db, |config| {
+            config.min_backup_interval_secs = 0;
+            config.max_account_bytes = 4096;
+        });
         let (anna, desk) = anna(&server).await;
         let token = desk.access;
         // Four PCs of 1000 bytes each fill most of the 4096 bytes of storage.

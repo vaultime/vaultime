@@ -356,6 +356,10 @@ pub const DEFAULT_MAX_BACKUP_BYTES: i64 = 512 * BYTES_PER_MIB;
 /// Storage one account may use for backups and artwork together, in bytes,
 /// counted as stored: compressed and encrypted.
 pub const DEFAULT_MAX_ACCOUNT_BYTES: i64 = BYTES_PER_GIB;
+/// Storage an image counts for at least, in bytes: a block of a common file
+/// system, which its file takes however small it is. So the storage of an
+/// account also holds how many images, rows and files it keeps.
+pub const IMAGE_BLOCK_BYTES: i64 = 4 * 1024;
 /// Unfinished uploads allowed per account at the same time.
 pub const DEFAULT_MAX_PENDING_BACKUPS_PER_ACCOUNT: i64 = 1;
 /// Complete backups kept per account before the oldest are rotated out.

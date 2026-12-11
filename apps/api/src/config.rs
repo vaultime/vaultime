@@ -312,7 +312,8 @@ impl Config {
             signup_code_digest: None,
             max_accounts: None,
             max_backup_bytes: 1024,
-            max_account_bytes: 4096,
+            // Room for a few images, as each takes a block.
+            max_account_bytes: 16 * crate::constants::IMAGE_BLOCK_BYTES,
             max_pending_backups_per_account: 1,
             max_complete_backups_per_account: 30,
             min_backup_interval_secs: 900,
