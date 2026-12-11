@@ -18,8 +18,8 @@ use serde_json::{Value, json};
 
 use super::binding::{self, Kept};
 use super::identity::{
-    key_from, list_own_keys, public_of, random_seed, replace_private, store_seed, this_device,
-    with_identity,
+    key_from, list_own_keys, public_of, random_seed, read_optional, remove_durably,
+    replace_private, store_seed, this_device, with_identity,
 };
 use super::pins::{self, StoredPin};
 use super::{CHECKPOINT_PIN_FIELD, ENTRY_PINNED_LATE};
@@ -406,6 +406,12 @@ pub fn begin_anew(db: &Database, as_player: bool) -> Result<KeyState> {
             Kept::File
         }
     };
+    // What the key file held before, to put back should the new key fail.
+    let key_file = app_dir
+        .as_deref()
+        .filter(|_| kept == Kept::File)
+        .map(|dir| dir.join(DEVICE_KEY_FILE));
+    let file_before = key_file.as_deref().map(read_optional).transpose()?;
     warn!("this PC's ledger goes on under a new key, as the old one does not read");
     let public = public_of(&key);
     // Its ledger begins as the old one's would have, with the pins it owes.
@@ -418,22 +424,29 @@ pub fn begin_anew(db: &Database, as_player: bool) -> Result<KeyState> {
     })?;
     // Named next to the database before anything signs with it.
     let named = app_dir.as_deref().map_or(Ok(()), |dir| {
-        if kept == Kept::File {
-            replace_private(
-                &dir.join(DEVICE_KEY_FILE),
-                &crate::hex::encode(&key.to_bytes()),
-            )?;
+        if let Some(path) = &key_file {
+            replace_private(path, &crate::hex::encode(&key.to_bytes()))?;
         }
         list_own_keys(dir, [old.clone(), public.clone()])?;
         try_write_binding()
     });
     if let Err(error) = named.and_then(|()| settle(db, key)) {
-        // The old key stays, to read again later.
+        // The old key stays, to read again later. A key file the binding
+        // does not name would read as an older Vaultime's at the next start.
         with_identity(|identity| {
             identity.current = old;
             identity.kept = Kept::Store;
         })?;
         write_binding();
+        if let (Some(path), Some(before)) = (key_file, file_before) {
+            let put_back = match before {
+                Some(contents) => replace_private(&path, &contents),
+                None => remove_durably(&path),
+            };
+            if let Err(undone) = put_back {
+                warn!("the new key's file stays: {undone}");
+            }
+        }
         return Err(error);
     }
     key_state()

@@ -1578,6 +1578,33 @@ mod tests {
     }
 
     #[test]
+    fn failed_new_key_leaves_no_file() {
+        let dir = crate::test_support::scratch("new-key-fails");
+        drop(boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap());
+        let key = integrity::ledger::key_id().unwrap();
+        crate::secure_storage::forget_held();
+        crate::secure_storage::lock_quietly(true);
+        let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        crate::secure_storage::lock_quietly(false);
+        // Sign with a new key, which no store takes, and whose ledger
+        // cannot begin.
+        execute(
+            &started.database,
+            "CREATE TRIGGER refused BEFORE INSERT ON ledger_entries
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        );
+        crate::secure_storage::fail_next(1, false);
+        assert!(integrity::ledger::begin_anew(&started.database, true).is_err());
+        assert!(!dir.join(DEVICE_KEY_FILE).exists());
+        execute(&started.database, "DROP TRIGGER refused");
+        drop(started);
+        // The next start goes on with the key the binding names.
+        drop(boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap());
+        assert_eq!(integrity::ledger::key_id().unwrap(), key);
+        integrity::ledger::act_as(None);
+    }
+
+    #[test]
     fn unbegun_ledger_stops_start() {
         let dir = crate::test_support::scratch("ledger-unbegun");
         fs::create_dir_all(&dir).unwrap();
