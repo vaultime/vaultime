@@ -1003,6 +1003,51 @@ fn a_reboot_in_the_middle_of_play_ends_the_session_where_the_record_ends() {
 }
 
 #[test]
+fn restart_ends_session_before_log() {
+    // A phone that keeps no clock log yet restarted at 20:22, between play
+    // from 20:00 to 20:20 and from 20:25 to 20:40.
+    let (db, _) = phone_with(&[GAME]);
+    let history = [
+        resumed(at(0), GAME),
+        paused(at(20), GAME),
+        startup(at(22)),
+        resumed(at(25), GAME),
+        paused(at(40), GAME),
+    ];
+    assert_eq!(read_at(&db, &history, 60).sessions, 2);
+    let ends: Vec<(String, Option<String>)> = all_sessions(&db)
+        .into_iter()
+        .map(|session| (session.started_at_wall, session.ended_at_wall))
+        .collect();
+    assert_eq!(
+        ends,
+        [(wall(0), Some(wall(20))), (wall(25), Some(wall(40)))]
+    );
+
+    // Play a read held open goes on in a session of its own after one.
+    let (db, _) = phone_with(&[GAME]);
+    assert_eq!(read_at(&db, &[resumed(at(0), GAME)], 20).sessions, 1);
+    let later = [
+        resumed(at(0), GAME),
+        startup(at(22)),
+        resumed(at(25), GAME),
+        paused(at(40), GAME),
+    ];
+    read_at(&db, &later, 60);
+    let ends: Vec<(String, Option<String>)> = all_sessions(&db)
+        .into_iter()
+        .map(|session| (session.started_at_wall, session.ended_at_wall))
+        .collect();
+    assert_eq!(
+        ends,
+        [(wall(0), Some(wall(20))), (wall(25), Some(wall(40)))]
+    );
+    for session in all_sessions(&db) {
+        assert_sound(&db, &session);
+    }
+}
+
+#[test]
 fn play_across_midnight_is_one_session_on_both_days() {
     let (db, _) = phone_with(&[GAME]);
     // 23:30 to 00:40 in UTC, and in every other zone some hour.

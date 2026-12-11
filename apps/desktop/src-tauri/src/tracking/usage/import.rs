@@ -468,7 +468,8 @@ pub fn read(
                 package: &session.package,
                 waiting: session.waiting,
             };
-            tally.changed += write_runs(conn, &reader, &play, &pieces, None, blind, now_ms)?;
+            let runs = placing.runs(&pieces);
+            tally.changed += write_runs(conn, &reader, &play, &runs, None, blind, now_ms)?;
         }
         // Even before the place, as a read that follows the clock starts
         // only a minute before it.
@@ -637,9 +638,12 @@ fn go_on_with(
         let session = found.remove(index);
         let new = past(&placing.pieces(&session.stretches), tail.listed_ms);
         tally.guessed(&new, blind);
+        // It goes on in the clock it counts in, never past a restart.
         let split = new
             .iter()
-            .position(|piece| !alike(piece.clock, tail.clock))
+            .position(|piece| {
+                !alike(piece.clock, tail.clock) || placing.restarted(tail.listed_ms, piece.listed.0)
+            })
             .unwrap_or(new.len());
         let (same, rest) = new.split_at(split);
         if go_on(
@@ -665,7 +669,8 @@ fn go_on_with(
                 waiting: session.waiting,
             };
             let set = set_between(ended, next);
-            tally.changed += write_runs(conn, reader, &play, rest, set, blind, now_ms)?;
+            let runs = placing.runs(rest);
+            tally.changed += write_runs(conn, reader, &play, &runs, set, blind, now_ms)?;
         }
         if session.waiting {
             tally.waits(session.as_waiting(&held.game_id));
@@ -972,15 +977,44 @@ struct Placing<'a> {
     /// When each event came that the read could not move into the clock
     /// now, in order, see `RawUsageEvent::unplaced`.
     unplaced: Vec<i64>,
+    /// When the phone started each time the history tells, in the clock
+    /// now, in order.
+    restarts: Vec<i64>,
 }
 
 impl<'a> Placing<'a> {
     fn new(following: Option<&'a Following>, events: &[RawUsageEvent]) -> Self {
+        let mut restarts: Vec<i64> = events
+            .iter()
+            .filter(|event| event.usage_kind() == Some(UsageKind::Startup))
+            .map(|event| event.at_ms)
+            .collect();
+        restarts.sort_unstable();
         Self {
             following,
             current_from: current_start_in(events),
             unplaced: unplaced_in(events),
+            restarts,
         }
+    }
+
+    /// Whether the phone started again from `from_ms` to `to_ms` in the
+    /// clock now, so play on either side is no one session.
+    fn restarted(&self, from_ms: i64, to_ms: i64) -> bool {
+        let next = self.restarts.partition_point(|&at| at < from_ms);
+        self.restarts.get(next).is_some_and(|&at| at <= to_ms)
+    }
+
+    /// `pieces` in the runs a read writes as one session each: a new one
+    /// each time the clock they ran in changes or the phone started again,
+    /// so no session reaches over a set of the clock or a restart, also one
+    /// the clock does not tell, as before the clock log began.
+    fn runs<'p>(&self, pieces: &'p [Piece]) -> Vec<&'p [Piece]> {
+        pieces
+            .chunk_by(|one, next| {
+                alike(one.clock, next.clock) && !self.restarted(one.listed.1, next.listed.0)
+            })
+            .collect()
     }
 
     /// `stretches`, as Android lists them now, as the read writes them:
@@ -1266,8 +1300,7 @@ struct Play<'a> {
     waiting: bool,
 }
 
-/// Writes `pieces` of `play` as sessions, a new one each time the clock
-/// they ran in changes, so no session reaches over a set of the clock. Each
+/// Writes the `runs` of `play`, see `Placing::runs`, as sessions. Each
 /// names how far the clock was set since the one before, the first `set`,
 /// from play before it a session ended at. The last stays open while the
 /// play waits. `blind` says the read may meet play read before, see
@@ -1276,14 +1309,11 @@ fn write_runs(
     conn: &Connection,
     reader: &Reader,
     play: &Play,
-    pieces: &[Piece],
+    runs: &[&[Piece]],
     mut set: Option<i64>,
     blind: bool,
     now_ms: i64,
 ) -> Result<usize> {
-    let runs: Vec<&[Piece]> = pieces
-        .chunk_by(|one, next| alike(one.clock, next.clock))
-        .collect();
     for (index, run) in runs.iter().enumerate() {
         let last = index + 1 == runs.len();
         let writing = Writing {
