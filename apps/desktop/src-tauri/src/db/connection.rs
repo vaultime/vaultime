@@ -206,6 +206,10 @@ impl Database {
         if conn.total_changes() != before && !LIVE_WRITES.get() {
             self.bump_revision();
         }
+        // Hands the connection to a thread that waits for it, as parking_lot
+        // lets this one take it again first, which would keep a waiting
+        // tracker out of a loop that takes it once a round.
+        parking_lot::MutexGuard::unlock_fair(conn);
         result
     }
 
@@ -417,6 +421,61 @@ mod tests {
         // Another thread's wait is its own.
         let other = std::thread::spawn(Database::lock_waited).join().unwrap();
         assert!(other < held_for / 2, "{other:?}");
+    }
+
+    /// Whether a thread waits parked for the connection. A thread that
+    /// waits for it spins and yields first, which a busy PC can draw out.
+    fn waiter_parked(db: &Database) -> bool {
+        // SAFETY: only the address of the lock is read, the key parking_lot
+        // parks its waiters under.
+        let key = std::ptr::from_ref(unsafe { db.conn.raw() }).addr();
+        // SAFETY: the filter and the callback unpark nothing, call nothing
+        // of parking_lot and cannot unwind.
+        unsafe {
+            parking_lot_core::unpark_filter(
+                key,
+                |_| parking_lot_core::FilterOp::Stop,
+                |_| parking_lot_core::DEFAULT_UNPARK_TOKEN,
+            )
+        }
+        .have_more_threads
+    }
+
+    #[test]
+    fn a_waiter_gets_in_between_takes() {
+        // A waiter that a plain unlock wakes races the loop for the
+        // connection and mostly loses, so it wins every try only by chance.
+        const TRIES: usize = 20;
+        let patience = Duration::from_secs(10);
+        let db = Database::open_in_memory().unwrap();
+        for attempt in 0..TRIES {
+            let takes = std::sync::atomic::AtomicUsize::new(0);
+            let (held, holding) = std::sync::mpsc::channel();
+            let got_in_after = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    for take in 0..2 {
+                        db.with_conn(|_| {
+                            if take == 0 {
+                                held.send(()).unwrap();
+                                let since = Instant::now();
+                                while !waiter_parked(&db) {
+                                    assert!(since.elapsed() < patience, "no waiter parked");
+                                    std::thread::yield_now();
+                                }
+                            }
+                            takes.fetch_add(1, Ordering::SeqCst);
+                            Ok(())
+                        })
+                        .unwrap();
+                    }
+                });
+                holding.recv().unwrap();
+                let waiter =
+                    scope.spawn(|| db.with_conn(|_| Ok(takes.load(Ordering::SeqCst))).unwrap());
+                waiter.join().unwrap()
+            });
+            assert_eq!(got_in_after, 1, "try {attempt} of {TRIES}");
+        }
     }
 
     #[test]
