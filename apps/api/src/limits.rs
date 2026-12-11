@@ -589,36 +589,69 @@ impl Drop for AccountRequest {
 }
 
 /// The client a request counts against, see `client`. A reverse proxy that
-/// the operator listed in `VAULTIME_TRUSTED_PROXIES` puts the client's
-/// address last in `X-Forwarded-For`. Anyone else could make that header
-/// up, so their own address counts, and so does every address when the
-/// server answers over https itself, as then no proxy sits in front.
+/// the operator listed in `VAULTIME_TRUSTED_PROXIES` adds the address it
+/// took the request from to `X-Forwarded-For`, see `forwarded_client`.
+/// Anyone else could make that header up, so their own address counts, and
+/// so does every address when the server answers over https itself, as then
+/// no proxy sits in front.
 pub fn client_key(config: &Config, peer: SocketAddr, headers: &HeaderMap) -> LimitKey {
     LimitKey::client(client_ladder(config, peer, headers))
 }
 
 /// The ladder of the client a request comes from, see `client_key`.
 pub fn client_ladder(config: &Config, peer: SocketAddr, headers: &HeaderMap) -> Ladder {
-    let from_proxy = !config.own_certificate
-        && config
+    let listed = |address: IpAddr| {
+        config
             .trusted_proxies
             .iter()
-            .any(|proxy| proxy.contains(peer.ip()));
+            .any(|proxy| proxy.contains(address))
+    };
+    let from_proxy = !config.own_certificate && listed(peer.ip());
     if !from_proxy && !config.own_certificate && headers.contains_key("x-forwarded-for") {
         unlisted_proxy();
     }
-    // A proxy that adds a line of its own instead of extending the one it got
-    // leaves a made up line first, so the last line counts.
-    let address = headers
-        .get_all("x-forwarded-for")
-        .iter()
-        .next_back()
-        .filter(|_| from_proxy)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.rsplit(',').next())
-        .and_then(|value| value.trim().parse::<IpAddr>().ok())
+    let address = from_proxy
+        .then(|| forwarded_client(headers, listed))
+        .flatten()
         .unwrap_or(peer.ip());
     Ladder::of(address, config.own_certificate)
+}
+
+/// The client a chain of proxies passed a request on for. Each proxy adds
+/// the address it took the request from to the end of `X-Forwarded-For`,
+/// so the header is read from its end past the proxies `listed`, and the
+/// first address that is none of them is the client's. Those before it
+/// came from the client, which may make them up. Where every address is a
+/// proxy's, or one before them reads as no address, the client is the last
+/// proxy passed. None where the end names no address.
+fn forwarded_client(headers: &HeaderMap, listed: impl Fn(IpAddr) -> bool) -> Option<IpAddr> {
+    // From the last line, as a proxy may add a line of its own instead of
+    // extending the one it got.
+    let entries = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .rev()
+        .flat_map(|line| {
+            let addresses: Vec<Option<IpAddr>> = match line.to_str() {
+                Ok(text) => text
+                    .rsplit(',')
+                    .map(|entry| entry.trim().parse().ok())
+                    .collect(),
+                Err(_) => vec![None],
+            };
+            addresses
+        });
+    let mut proxy = None;
+    for entry in entries {
+        let Some(address) = entry else {
+            break;
+        };
+        if !listed(address) {
+            return Some(address);
+        }
+        proxy = Some(address);
+    }
+    proxy
 }
 
 /// The ladder of the client a request comes from, for a key of what the
@@ -1141,6 +1174,31 @@ mod tests {
         lines.append("x-forwarded-for", HeaderValue::from_static("6.6.6.6"));
         lines.append("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
         assert_eq!(key("172.18.0.5", &lines), "203.0.113.9");
+    }
+
+    #[test]
+    fn chained_proxies_walked_past() {
+        // A proxy elsewhere, such as a CDN, in front of Caddy.
+        let config = Config {
+            trusted_proxies: vec![range("172.18.0.5"), range("198.51.100.0/24")],
+            ..Config::for_tests()
+        };
+        let key = |lines: &[&'static str]| {
+            let mut headers = HeaderMap::new();
+            for line in lines {
+                headers.append("x-forwarded-for", HeaderValue::from_static(line));
+            }
+            let peer = SocketAddr::new("172.18.0.5".parse().unwrap(), 4000);
+            client_key(&config, peer, &headers).own
+        };
+        assert_eq!(key(&["6.6.6.6, 203.0.113.9, 198.51.100.20"]), "203.0.113.9");
+        assert_eq!(
+            key(&["6.6.6.6, 203.0.113.9", "198.51.100.20"]),
+            "203.0.113.9"
+        );
+        assert_eq!(key(&["198.51.100.30, 198.51.100.20"]), "198.51.100.30");
+        assert_eq!(key(&["unknown, 198.51.100.20"]), "198.51.100.20");
+        assert_eq!(key(&["203.0.113.9, unknown"]), "172.18.0.5");
     }
 
     #[test]
