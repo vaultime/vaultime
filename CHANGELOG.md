@@ -208,6 +208,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Interface
 
+- **Home says how fresh your other devices are.** Under the game at the top, a line for each device whose backups came in says up to when its play is here, like "Play from Kim's laptop up to 16:00", by when its newest backup was made on its own clock.
 - **A first look at the journal and stats.** Before your first session they show the shape of a week and of the year, say what will fill them and offer Discover games, instead of an empty page. A year without play leaves out Year in games and Share your year.
 - **Keyboard shortcuts.** Ctrl+1 to Ctrl+4 open Home, the journal, the stats and the library, Ctrl+, opens Settings, and the brackets or the arrow keys step through the weeks of the journal and the years of the stats. On a Mac they take Command. Ctrl+/ lists them all, and the command palette shows a page's shortcut beside it.
 - **More room for the sentences of the journal.** The tools to note or correct a session now show under its trust badge when you point at it, so the sentence and your note no longer wrap every few words in a small window.

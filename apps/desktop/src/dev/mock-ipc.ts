@@ -320,6 +320,10 @@ mockIPC((cmd, payload) => {
       return thisPc;
     case "list_devices":
       return devices;
+    case "list_shared_play":
+      return devices.flatMap((device) =>
+        device.id !== "preview" && device.merged_at ? [{ device_id: device.id, made_at: device.merged_at }] : [],
+      );
     case "list_game_links":
       return gameLinks;
     case "link_game": {

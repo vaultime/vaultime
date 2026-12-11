@@ -11,7 +11,7 @@ use tauri::State;
 
 use crate::AppContext;
 use crate::assets::AssetManager;
-use crate::backup::merge::{GameChoice, MergePreview, MergeSummary};
+use crate::backup::merge::{GameChoice, MergePreview, MergeSummary, SharedPlay};
 use crate::backup::{self};
 use crate::db::connection::Database;
 use crate::db::models::Device;
@@ -23,6 +23,13 @@ use crate::integrity::ledger::{self, LedgerReport};
 #[tauri::command(async)]
 pub fn list_devices(db: State<'_, Arc<Database>>) -> Result<Vec<Device>, VaultimeError> {
     devices::list_devices(&db)
+}
+
+/// Up to when the play of each other device whose backups came in is here,
+/// by when the newest one merged was made, for Home.
+#[tauri::command(async)]
+pub fn list_shared_play(db: State<'_, Arc<Database>>) -> Result<Vec<SharedPlay>, VaultimeError> {
+    backup::merge::shared_play(&db, &ledger::this_device()?)
 }
 
 /// What merging another PC's backup would bring in.

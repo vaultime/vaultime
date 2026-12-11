@@ -61,6 +61,14 @@ describe("a phone of the sample data", () => {
   });
 });
 
+describe("home with the sample data", () => {
+  // So the layout checks measure the line, as the laptop's backups came in.
+  it("shows another device's line", { timeout: 20_000 }, async () => {
+    open("/home");
+    expect(await screen.findByText(/^Play from Laptop up to/, undefined, { timeout: 8000 })).toBeTruthy();
+  });
+});
+
 describe("a game picked among a phone's apps", () => {
   it("has no folder to scan and says how it counts", { timeout: 20_000 }, async () => {
     open("/library/game-6");

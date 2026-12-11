@@ -189,6 +189,7 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         commands::pcs::unlock_ledger_key,
         commands::pcs::sign_with_new_key,
         commands::pcs::list_devices,
+        commands::pcs::list_shared_play,
         commands::games::list_game_links,
         commands::games::link_game,
         commands::pcs::preview_merge,

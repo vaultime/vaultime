@@ -30,6 +30,7 @@ import type {
   LauncherTime,
   Session,
   SessionList,
+  SharedPlay,
 } from "@/lib/types";
 import * as api from "@/lib/tauri";
 import { usePageVisible } from "@/lib/use-page-visible";
@@ -96,6 +97,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const [statusChanges, setStatusChanges] = useState<GameStatusChange[]>([]);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [devices, setDevices] = useState<Device[]>([]);
+  const [sharedPlay, setSharedPlay] = useState<SharedPlay[]>([]);
   const [thisDeviceId, setThisDeviceId] = useState<string | null>(null);
   const [links, setLinks] = useState<GameLink[]>([]);
   const [covers, setCovers] = useState<Record<string, string>>({});
@@ -141,22 +143,34 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     try {
       // The sessions come with the chain checks the core remembers, so the
       // pages show before every chain is checked after a start.
-      const [nextGames, quick, assets, nextEarlier, nextChanges, nextNotes, nextDevices, nextLinks, deviceId] =
-        await Promise.all([
-          api.listGames(),
-          api.listSessions(TRUST_BADGE_RECENT_DAYS, false),
-          api.listPreferredGameAssets(),
-          api.listEarlierPlaytime(),
-          api.listStatusChanges(),
-          api.listSessionNotes(),
-          api.listDevices(),
-          api.listGameLinks(),
-          api.getDeviceId(),
-        ]);
+      const [
+        nextGames,
+        quick,
+        assets,
+        nextEarlier,
+        nextChanges,
+        nextNotes,
+        nextDevices,
+        nextShared,
+        nextLinks,
+        deviceId,
+      ] = await Promise.all([
+        api.listGames(),
+        api.listSessions(TRUST_BADGE_RECENT_DAYS, false),
+        api.listPreferredGameAssets(),
+        api.listEarlierPlaytime(),
+        api.listStatusChanges(),
+        api.listSessionNotes(),
+        api.listDevices(),
+        api.listSharedPlay(),
+        api.listGameLinks(),
+        api.getDeviceId(),
+      ]);
       // A newer load brings newer lists.
       if (load !== loads.current) return;
       history = quick;
       setDevices(nextDevices);
+      setSharedPlay(nextShared);
       setLinks(nextLinks);
       setThisDeviceId(deviceId);
       setGames(nextGames);
@@ -396,6 +410,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       statusChanges,
       notes,
       devices,
+      sharedPlay,
       thisDeviceId,
       links,
       today,
@@ -420,6 +435,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       statusChanges,
       notes,
       devices,
+      sharedPlay,
       thisDeviceId,
       links,
       today,

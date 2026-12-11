@@ -13,6 +13,7 @@ import * as api from "@/lib/tauri";
 import type { RecentPlay } from "@/lib/types";
 import { useRefreshWhile } from "@/lib/use-refresh-while";
 import { LibraryHero } from "./components/LibraryHero";
+import { SharedPlayLines } from "./components/SharedPlay";
 import { RecentStats } from "./components/RecentStats";
 import { Shelf } from "./components/Shelf";
 import { useLibrary, usePlaying } from "./library-context";
@@ -104,6 +105,7 @@ export function HomePage() {
       )}
 
       {PHONE && <ReadStatus className="border-b border-rule px-(--gutter) py-3" />}
+      <SharedPlayLines className="border-b border-rule px-(--gutter) py-3" />
 
       {featured && recent && <RecentStats recent={recent} summaries={summaries} />}
 

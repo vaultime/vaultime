@@ -350,6 +350,7 @@ fn take_in_restored(
             &merge::Restored {
                 device: &manifest.source_device_id,
                 backup_id: &manifest.backup_id,
+                made_at: &manifest.created_at,
                 cloud: cloud_id,
                 entries: &source_entries,
                 head: source_head

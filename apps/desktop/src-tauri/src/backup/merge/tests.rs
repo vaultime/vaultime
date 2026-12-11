@@ -6943,3 +6943,53 @@ fn failed_slices_keep_merge_out() {
         .unwrap();
     assert_eq!(counted, 20 * MINUTE);
 }
+
+/// When the backup at `backup` was made, as its manifest says.
+fn made_at(backup: &Path) -> String {
+    let manifest: LocalBackupManifest =
+        serde_json::from_str(&fs::read_to_string(backup.join(BACKUP_MANIFEST_FILE)).unwrap())
+            .unwrap();
+    manifest.created_at
+}
+
+/// The devices `pc` shows play of up to a time, with that time.
+fn shared(pc: &Pc) -> Vec<(String, String)> {
+    shared_play(&pc.db, &pc.context.device_id)
+        .unwrap()
+        .into_iter()
+        .map(|shared| (shared.device_id, shared.made_at))
+        .collect()
+}
+
+#[test]
+fn shared_play_names_merged_devices() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let deck = Pc::new("deck");
+    let game = deck.game("Celeste", None);
+    deck.play(&game, 10);
+    let from_deck = deck.back_up();
+    laptop.merge(&from_deck, &[]);
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    let backup = laptop.back_up();
+    assert!(shared(&desktop).is_empty());
+
+    // The deck's play came along, but no backup of the deck was merged here.
+    desktop.merge(&backup, &[]);
+    assert_eq!(shared(&desktop), [("laptop".to_owned(), made_at(&backup))]);
+    assert_eq!(shared(&laptop), [("deck".to_owned(), made_at(&from_deck))]);
+
+    // A restore brings the backup's own records and its time.
+    laptop.play(&game, 5);
+    let newer = laptop.back_up();
+    desktop.act();
+    import_local_backup(&desktop.db, &desktop.assets, &desktop.context, &newer, true).unwrap();
+    assert_eq!(
+        shared(&desktop),
+        [
+            ("deck".to_owned(), made_at(&from_deck)),
+            ("laptop".to_owned(), made_at(&newer)),
+        ]
+    );
+}

@@ -277,9 +277,10 @@ export function setGameLinks(links: GameLink[]) {
   gameLinks = links;
 }
 
-// ?pcs=1 adds sessions merged from a laptop: some of a game linked to Hades II
-// here, one game that came along on its own, and one that failed its check.
-if (params.get("pcs") === "1") {
+// A laptop whose backups come in, so Home says up to when its play is here,
+// and whose play ?pcs=1 adds below. The demo needs no other PCs, see
+// `CAN.meetOtherPcs`.
+if (params.get("pcs") === "1" || (!DEMO && scenario !== "empty" && scenario !== "unplayed")) {
   devices.push({
     id: "laptop",
     platform: "windows",
@@ -289,6 +290,11 @@ if (params.get("pcs") === "1") {
     name: "Laptop",
     merged_at: iso(now - 2 * DAY_MS),
   });
+}
+
+// ?pcs=1 adds sessions merged from that laptop: some of a game linked to Hades
+// II here, one game that came along on its own, and one that failed its check.
+if (params.get("pcs") === "1") {
   games.push({
     id: "laptop-sun-haven",
     title: "Sun Haven",

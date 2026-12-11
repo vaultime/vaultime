@@ -4,7 +4,7 @@ Home shows what you play now, All games holds every game, and the rail on the le
 
 ## Home
 
-Home leads with the game you play now, or the one you played last, in the colors of its cover, and says how far its next [hour mark](game-pages.md#totals) is once it gets close. Below it are your last seven days in numbers, with the time played, the share of it that was active, the sessions and the longest one, and a shelf of the games you played lately, which ends with a link to all your games.
+Home leads with the game you play now, or the one you played last, in the colors of its cover, and says how far its next [hour mark](game-pages.md#totals) is once it gets close. Under it a line for each of your other devices whose backups came in says up to when its play is here, like "Play from Kim's laptop up to 16:00": the time its newest backup that came in was made, by that device's clock, so a device whose clock is off shows that time as it is. A device whose play only came along in another device's backup has no line of its own, unless a backup you restored took its backups in, see [Adding and replacing devices](devices.md#pick-a-way-to-share). Below that are your last seven days in numbers, with the time played, the share of it that was active, the sessions and the longest one, and a shelf of the games you played lately, which ends with a link to all your games.
 
 With no games yet, Home says **Start your library** and offers **Discover games** and, on a PC, **Add a game**. With games that were never played, it says **Nothing played yet**: on a PC that starting one is enough, on a phone that Vaultime counts them from its usage history.
 

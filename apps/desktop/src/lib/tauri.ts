@@ -65,6 +65,7 @@ import type {
   SessionList,
   SessionNote,
   Setting,
+  SharedPlay,
   ShownKey,
   StartNotice,
   SteamPlaytimePreview,
@@ -114,6 +115,11 @@ export async function signWithNewKey(): Promise<ThisPc> {
 /** Every PC this database knows, this one included. */
 export async function listDevices(): Promise<Device[]> {
   return invoke<Device[]>("list_devices");
+}
+
+/** Up to when the play of each other device whose backups came in is here, for Home. */
+export async function listSharedPlay(): Promise<SharedPlay[]> {
+  return invoke<SharedPlay[]>("list_shared_play");
 }
 
 export async function listGameLinks(): Promise<GameLink[]> {

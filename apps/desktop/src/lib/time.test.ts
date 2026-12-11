@@ -17,6 +17,7 @@ import {
   formatHoursMinutes,
   formatHoursShort,
   formatMomentOnDay,
+  isNearDay,
   formatNearDay,
   formatRelativeDay,
   formatSessionStart,
@@ -216,6 +217,16 @@ describe("formatClockTime", () => {
     } finally {
       format.mockRestore();
     }
+  });
+});
+
+describe("isNearDay", () => {
+  it("holds for a week either way", () => {
+    const day = new Date(2026, 9, 14, 12, 0);
+    expect(isNearDay(new Date(2026, 9, 8, 0, 5), day)).toBe(true);
+    expect(isNearDay(new Date(2026, 9, 7, 23, 55), day)).toBe(false);
+    expect(isNearDay(new Date(2026, 9, 20, 23, 55), day)).toBe(true);
+    expect(isNearDay(new Date(2026, 9, 21, 0, 5), day)).toBe(false);
   });
 });
 

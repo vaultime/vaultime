@@ -14,6 +14,7 @@ import type {
   GameStatusChange,
   PlayBefore,
   Session,
+  SharedPlay,
 } from "@/lib/types";
 
 export interface GameSummary {
@@ -85,6 +86,8 @@ interface LibraryState {
   notes: Record<string, string>;
   /** Every PC whose sessions are here, this one included. */
   devices: Device[];
+  /** Up to when the play of each other device whose backups came in is here, by its own clock. */
+  sharedPlay: SharedPlay[];
   /** This PC's id, null until it is known. */
   thisDeviceId: string | null;
   /** Games of other PCs that count as games of this PC. */

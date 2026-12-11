@@ -4,7 +4,7 @@ Vaultime keeps one history across your PCs and phones. Each device records its o
 
 ## Pick a way to share
 
-Three ways bring your devices together, and you can use more than one at a time. Each backup that comes in goes through the same checks as a [merge](several-pcs.md#which-sessions-count), whichever way it took.
+Three ways bring your devices together, and you can use more than one at a time. Each backup that comes in goes through the same checks as a [merge](several-pcs.md#which-sessions-count), whichever way it took. Home then says up to when the play of each device whose backups came in is here, see [Home](library.md#home).
 
 | | Devices at home | Sync folder | Cloud backup |
 |---|---|---|---|

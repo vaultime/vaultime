@@ -76,9 +76,12 @@ use copy::copy_from;
 use copy::copy_in;
 use copy::copy_relayed_ledgers;
 use linking::{chosen_links, take_links};
+pub use merged::SharedPlay;
 #[cfg(test)]
 use merged::merged_heads;
-pub(crate) use merged::{BeforeRestore, Restored, after_restore, left_open_elsewhere, merged};
+pub(crate) use merged::{
+    BeforeRestore, Restored, after_restore, left_open_elsewhere, merged, shared_play,
+};
 use plan::plan;
 
 /// The schema name a backup is attached under while it is copied.

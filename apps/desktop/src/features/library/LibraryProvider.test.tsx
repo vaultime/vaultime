@@ -40,6 +40,7 @@ vi.mock("@/lib/tauri", () => ({
   listStatusChanges: vi.fn(async () => []),
   listSessionNotes: vi.fn(async () => []),
   listDevices: vi.fn(async () => []),
+  listSharedPlay: vi.fn(async () => []),
   listGameLinks: vi.fn(async () => []),
   getDeviceId: vi.fn(async () => "this-pc"),
 }));

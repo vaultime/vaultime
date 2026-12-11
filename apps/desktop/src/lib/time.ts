@@ -258,9 +258,14 @@ export function formatClockTime(value: Date): string {
   return formatDate(value, { hour: "2-digit", minute: "2-digit" }).replaceAll(" ", "\u00a0");
 }
 
+/** Whether `date` is within a week of `day`, where its weekday names it. */
+export function isNearDay(date: Date, day: Date): boolean {
+  return Math.abs(calendarDaysAgo(date, day)) < WEEKDAY_NAME_DAYS;
+}
+
 /** "Sun" for a day within a week of `day`, "3 Oct" further away. */
 export function formatNearDay(date: Date, day: Date): string {
-  return Math.abs(calendarDaysAgo(date, day)) < WEEKDAY_NAME_DAYS
+  return isNearDay(date, day)
     ? formatDate(date, { weekday: "short" })
     : formatDate(date, { day: "numeric", month: "short" });
 }

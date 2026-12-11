@@ -6,8 +6,9 @@
 //! merged backup held, and apart from that the newest ones the cloud gave.
 //! By key, as a device that was set up again signs with a new key, which
 //! goes on from an older entry of its old key's ledger. Also the sessions
-//! an automatic merge left out for their own device's backup, and those a
-//! restore brought back open on their device.
+//! an automatic merge left out for their own device's backup, those a
+//! restore brought back open on their device, and when the newest backup
+//! merged of it was made, which Home shows and nothing decides by.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -56,6 +57,12 @@ pub(crate) struct Merged {
     /// so the set only grows, see `usage::copies::left_by_a_restore`.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) left_open: BTreeSet<String>,
+    /// When the newest backup merged of it was made, by its own clock, so
+    /// Home says up to when its play is here. Only shown, as a clock may
+    /// run ahead or behind, while what is newer goes by the ids and the
+    /// ledgers above, see `made_after`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) made_at: Option<String>,
     /// What a newer Vaultime notes beside these, kept as it is.
     #[serde(flatten)]
     pub(crate) newer: serde_json::Map<String, serde_json::Value>,
@@ -203,12 +210,13 @@ enum StoredHeads {
 }
 
 /// A record as stored, or when the backup merged last was made, as Vaultime
-/// 0.7 kept it, which leaves the next backup of each way to a look inside.
+/// 0.7 kept it, which leaves the next backup of each way to a look inside
+/// and is shown as the time of that backup.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Stored {
     Record(Merged),
-    Made(#[expect(dead_code, reason = "read only to tell the two apart")] String),
+    Made(String),
 }
 
 impl Default for Stored {
@@ -221,7 +229,10 @@ impl From<Stored> for Merged {
     fn from(stored: Stored) -> Self {
         match stored {
             Stored::Record(record) => record,
-            Stored::Made(_) => Self::default(),
+            Stored::Made(made_at) => Self {
+                made_at: Some(made_at),
+                ..Self::default()
+            },
         }
     }
 }
@@ -277,6 +288,33 @@ pub(crate) fn merged_of(conn: &Connection, device: &str) -> crate::error::Result
 pub(crate) fn merged_heads_of(conn: &Connection, device: &str) -> crate::error::Result<Vec<Head>> {
     let map = stored_map(conn, MERGED_HEADS_SETTING)?;
     Ok(entry_of::<StoredHeads>(&map, MERGED_HEADS_SETTING, device)?.into())
+}
+
+/// When the newest backup merged here of another device was made, by its
+/// own clock, which Home shows as up to when its play is here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct SharedPlay {
+    pub device_id: String,
+    pub made_at: String,
+}
+
+/// `SharedPlay` of each device but `this` whose record notes when a backup
+/// merged of it was made, by device. None when the whole record does not
+/// read, as `merged` reads it.
+pub(crate) fn shared_play(db: &Database, this: &str) -> crate::error::Result<Vec<SharedPlay>> {
+    let mut shared: Vec<SharedPlay> = merged(db)?
+        .into_iter()
+        .filter(|(device, _)| device != this)
+        .filter_map(|(device_id, record)| {
+            Some(SharedPlay {
+                device_id,
+                made_at: record.made_at?,
+            })
+        })
+        .collect();
+    shared.sort_by(|a, b| a.device_id.cmp(&b.device_id));
+    Ok(shared)
 }
 
 /// The sessions of a phone's usage read that a restore brought back open
@@ -342,6 +380,8 @@ impl BeforeRestore {
 pub(crate) struct Restored<'a> {
     pub(crate) device: &'a str,
     pub(crate) backup_id: &'a str,
+    /// When the backup was made, by its device's clock.
+    pub(crate) made_at: &'a str,
     /// The server's id of the backup, when it came from the cloud.
     pub(crate) cloud: Option<&'a str>,
     pub(crate) entries: &'a [Head],
@@ -396,6 +436,8 @@ pub(crate) fn after_restore(
             .extend(left_by_a_restore(staged, restored.device, &keys)?);
         record.folder = Some(restored.backup_id.to_owned());
         record.paired = Some(restored.backup_id.to_owned());
+        // The library is that backup's now, whatever came here before.
+        record.made_at = Some(restored.made_at.to_owned());
         if let Some(cloud) = restored.cloud {
             record.cloud = Some(cloud.to_owned());
         }
@@ -483,6 +525,10 @@ pub(super) fn remember(
     }
     record.waiting.clone_from(&plan.left_out);
     record.left_open.extend(plan.left_open.iter().cloned());
+    let further = head.is_some_and(|head| {
+        of_key(&record.heads, &head.key).is_none_or(|known| head.sequence > known.sequence)
+    });
+    record.made_at = made_after(record.made_at.take(), &manifest.created_at, further);
     if let Some(head) = head {
         note(&mut record.heads, &plan.key_entries, &head.key);
     }
@@ -493,6 +539,24 @@ pub(super) fn remember(
         store_entry(conn, MERGED_HEADS_SETTING, device, &heads)?;
     }
     Ok(())
+}
+
+/// When the newest backup merged of a device was made, noted as `known`,
+/// once one made at `made` came in: that one's time when its ledger went
+/// further than any merged here before, as it then holds all their play,
+/// even where the clock that named the one before ran ahead. Else the later
+/// of the two, as a backup that ends where the ledger stood may still hold
+/// checkpoints written after it, and one that merged nothing new leaves
+/// what is here as it was. A time that does not read gives way.
+fn made_after(known: Option<String>, made: &str, further: bool) -> Option<String> {
+    let keeps = |known: &str| {
+        !further
+            && instant(known).is_some_and(|known| instant(made).is_none_or(|made| known > made))
+    };
+    match known {
+        Some(known) if keeps(&known) => Some(known),
+        _ => Some(made.to_owned()),
+    }
 }
 
 /// Notes the sessions the automatic merge `plan` is for leaves out for their
@@ -544,6 +608,34 @@ mod tests {
         assert!(
             matches!(&read["phone"], Stored::Record(record) if record.cloud.as_deref() == Some("b1"))
         );
+        let records = records(read);
+        assert_eq!(
+            records["laptop"].made_at.as_deref(),
+            Some("2026-11-20T10:00:00Z")
+        );
+        assert_eq!(records["laptop"].cloud, None);
+    }
+
+    #[test]
+    fn made_at_goes_by_the_ledger_first() {
+        let noted = Some("2026-12-11T16:00:00Z".to_owned());
+        let earlier = "2026-12-11T09:00:00Z";
+        let later = "2026-12-11T17:00:00Z";
+        // A ledger that went further brings its time, also an earlier one,
+        // as the clock behind the noted one ran ahead.
+        assert_eq!(
+            made_after(noted.clone(), earlier, true).as_deref(),
+            Some(earlier)
+        );
+        // As far as before, the later stays.
+        assert_eq!(made_after(noted.clone(), earlier, false), noted);
+        assert_eq!(
+            made_after(noted.clone(), later, false).as_deref(),
+            Some(later)
+        );
+        assert_eq!(made_after(None, earlier, false).as_deref(), Some(earlier));
+        let unread = Some("not a time".to_owned());
+        assert_eq!(made_after(unread, earlier, false).as_deref(), Some(earlier));
     }
 
     #[test]
