@@ -14,6 +14,7 @@ use crate::db::repo::{games, settings};
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
 use crate::platform::clock::{self, SinceBoot};
+use crate::tracking::timeline;
 
 /// The game timed and when the timer started, as the clock shows it now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,8 +35,9 @@ struct Kept {
     /// When it started, by the clock then.
     started_at: String,
     /// The time since the device started, when it started, so a change of
-    /// the clock meanwhile neither lengthens nor shortens the play. None for
-    /// a timer of an older version and where the system tells no such time.
+    /// the clock meanwhile neither lengthens nor shortens the play, with the
+    /// key of that start, see `since_boot`. None for a timer of an older
+    /// version and where the system tells no such time.
     #[serde(default)]
     since_boot: Option<SinceBoot>,
 }
@@ -79,8 +81,22 @@ impl Kept {
     }
 }
 
-/// The running timer, if any. One whose game was deleted since is dropped.
-pub fn current(db: &Database) -> Result<Option<AwayTimer>> {
+/// The time since this device, `device_id`, started, with the key of that
+/// start in place of the system's name of it, see `timeline::boot_key`, as
+/// the timer's setting goes along in backups and the name never leaves the
+/// device. Two readings of one start still name it alike. None where the
+/// system tells no such time or the key cannot be worked out.
+fn since_boot(device_id: &str) -> Option<SinceBoot> {
+    let reading = SinceBoot::now()?;
+    Some(SinceBoot {
+        boot: timeline::boot_key(&reading.boot, device_id)?,
+        ms: reading.ms,
+    })
+}
+
+/// The running timer of this device, `device_id`, if any. One whose game
+/// was deleted since is dropped.
+pub fn current(db: &Database, device_id: &str) -> Result<Option<AwayTimer>> {
     let Some(value) =
         settings::get_setting(db, AWAY_TIMER_SETTING)?.filter(|value| !value.is_empty())
     else {
@@ -94,7 +110,7 @@ pub fn current(db: &Database) -> Result<Option<AwayTimer>> {
     match games::get_game(db, &kept.game_id) {
         Ok(_) => Ok(Some(kept.shown(
             Utc::now(),
-            SinceBoot::now().as_ref(),
+            since_boot(device_id).as_ref(),
             clock::BOOT_ID_VOUCHES,
         ))),
         Err(VaultimeError::NotFound(_)) => {
@@ -108,7 +124,7 @@ pub fn current(db: &Database) -> Result<Option<AwayTimer>> {
 /// Starts timing `game_id` now. One timer runs at a time, and a game of
 /// another PC gets its play on that PC.
 pub fn start(db: &Database, game_id: &str, device_id: &str) -> Result<AwayTimer> {
-    if current(db)?.is_some() {
+    if current(db, device_id)?.is_some() {
         return Err(VaultimeError::Invalid("a timer is running already".into()));
     }
     let game = games::get_game(db, game_id)?;
@@ -129,7 +145,7 @@ pub fn start(db: &Database, game_id: &str, device_id: &str) -> Result<AwayTimer>
     let kept = Kept {
         game_id: game_id.to_owned(),
         started_at: integrity::now_timestamp(),
-        since_boot: SinceBoot::now(),
+        since_boot: since_boot(device_id),
     };
     if kept.since_boot.is_none() {
         log::warn!(
@@ -160,12 +176,29 @@ mod tests {
     fn a_timer_runs_until_it_is_cleared() {
         let db = database();
         let hades = game(&db, "Hades");
-        assert_eq!(current(&db).unwrap(), None);
+        assert_eq!(current(&db, "device").unwrap(), None);
         let timer = start(&db, &hades, "device").unwrap();
-        assert_eq!(current(&db).unwrap(), Some(timer));
+        assert_eq!(current(&db, "device").unwrap(), Some(timer));
         assert!(start(&db, &hades, "device").is_err(), "one timer at a time");
         clear(&db).unwrap();
-        assert_eq!(current(&db).unwrap(), None);
+        assert_eq!(current(&db, "device").unwrap(), None);
+    }
+
+    #[test]
+    fn timer_keeps_no_boot_name() {
+        let db = database();
+        let hades = game(&db, "Hades");
+        start(&db, &hades, "device").unwrap();
+        let value = settings::get_setting(&db, AWAY_TIMER_SETTING)
+            .unwrap()
+            .unwrap();
+        let kept: Kept = serde_json::from_str(&value).unwrap();
+        let name = clock::boot_id().expect("the system names its start");
+        let boot = kept.since_boot.unwrap().boot;
+        assert_ne!(boot, name);
+        assert_eq!(Some(boot), timeline::boot_key(&name, "device"));
+        // A reading of the same start still tells the length.
+        assert!(current(&db, "device").unwrap().unwrap().length_known);
     }
 
     #[test]
@@ -236,7 +269,7 @@ mod tests {
         let hades = game(&db, "Hades");
         let older = format!(r#"{{"game_id":"{hades}","started_at":"2026-12-07T18:00:00.000Z"}}"#);
         settings::set_setting(&db, AWAY_TIMER_SETTING, &older).unwrap();
-        let timer = current(&db).unwrap().unwrap();
+        let timer = current(&db, "device").unwrap().unwrap();
         assert_eq!(timer.started_at, "2026-12-07T18:00:00.000Z");
     }
 
@@ -246,7 +279,7 @@ mod tests {
         let hades = game(&db, "Hades");
         start(&db, &hades, "device").unwrap();
         games::delete_game(&db, &hades).unwrap();
-        assert_eq!(current(&db).unwrap(), None);
+        assert_eq!(current(&db, "device").unwrap(), None);
         assert_eq!(
             settings::get_setting(&db, AWAY_TIMER_SETTING).unwrap(),
             Some(String::new())

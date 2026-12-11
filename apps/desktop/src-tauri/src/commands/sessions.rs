@@ -269,7 +269,7 @@ pub fn discard_session(
 /// The timer running for play away from this PC, if any.
 #[tauri::command(async)]
 pub fn get_away_timer(db: State<'_, Arc<Database>>) -> Result<Option<AwayTimer>, VaultimeError> {
-    away::current(&db)
+    away::current(&db, &ledger::this_device()?)
 }
 
 /// Starts timing play of `game_id` away from this PC.
