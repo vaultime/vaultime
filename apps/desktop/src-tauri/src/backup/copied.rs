@@ -19,7 +19,8 @@ use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::constants::{
     AUTO_BACKUP_DIR, COPIED_BACKUP_PREFIX, DATABASE_FILE, DEVICE_ID_FILE, DEVICE_KEY_FILE,
-    DEVICE_KEY_PREVIOUS_FILE, DEVICE_KEYS_FILE, PAIRING_DIR, SYNC_PUBLISHED_FILE,
+    DEVICE_KEY_PASSING_FILE, DEVICE_KEY_PREVIOUS_FILE, DEVICE_KEYS_FILE, PAIRING_DIR,
+    SYNC_PUBLISHED_FILE,
 };
 use crate::db::connection::Database;
 use crate::error::{Result, VaultimeError};
@@ -37,10 +38,16 @@ const SET_ASIDE: [&str; 4] = [
 ];
 
 /// The key files of an older Vaultime or of a machine without a store,
-/// which hold the old PC's private keys. They go before the binding names
-/// the new key, as a key file the binding does not name would read as an
-/// older Vaultime's key after a downgrade.
-const KEY_FILES: [&str; 2] = [DEVICE_KEY_FILE, DEVICE_KEY_PREVIOUS_FILE];
+/// which hold the old PC's private keys, each also as a write that went
+/// down before its move left it staged, see `ledger::staged_path`, and the
+/// key of a first start whose removal after its move into the store failed.
+/// They go before the binding names the new key, as a key file the binding
+/// does not name would read as an older Vaultime's key after a downgrade.
+const KEY_FILES: [&str; 3] = [
+    DEVICE_KEY_FILE,
+    DEVICE_KEY_PREVIOUS_FILE,
+    DEVICE_KEY_PASSING_FILE,
+];
 
 /// Turns the copied data folder at `app_dir`, whose device id file names
 /// `device_id`, into a new device, before its database opens. Saves the
@@ -69,7 +76,9 @@ pub fn convert(app_dir: &Path, device_id: &str, assets: &AssetManager) -> Result
         set_aside(&app_dir.join(name))?;
     }
     for name in KEY_FILES {
-        ledger::remove_durably(&app_dir.join(name))?;
+        let path = app_dir.join(name);
+        ledger::remove_durably(&ledger::staged_path(&path))?;
+        ledger::remove_durably(&path)?;
     }
     // A start that went down after the new id kept it.
     let id = if device_id == from.device_id {

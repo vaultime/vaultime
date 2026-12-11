@@ -243,12 +243,18 @@ pub(super) fn read_optional(path: &Path) -> Result<Option<String>> {
     }
 }
 
+/// Where `replace_private` writes the new contents of `path` before it
+/// moves them in place, which a crash in between leaves there.
+pub(crate) fn staged_path(path: &Path) -> PathBuf {
+    let mut staged = path.as_os_str().to_owned();
+    staged.push(".new");
+    PathBuf::from(staged)
+}
+
 /// Replaces a file only this user may read, so a crash or a power cut
 /// leaves either the old contents or the new ones, both on the disk.
 pub(super) fn replace_private(path: &Path, contents: &str) -> Result<()> {
-    let mut staged = path.as_os_str().to_owned();
-    staged.push(".new");
-    let staged = PathBuf::from(staged);
+    let staged = staged_path(path);
     let _ = fs::remove_file(&staged);
     write_private(&staged, contents)?;
     crate::backup::move_durably(&staged, path).map_err(|error| {

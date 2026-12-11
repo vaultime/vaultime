@@ -86,6 +86,7 @@ use identity::restore_identity;
 pub(crate) use identity::sign;
 pub(crate) use identity::sign_as;
 use identity::signing_key;
+pub(crate) use identity::staged_path;
 #[cfg(test)]
 use identity::switch_identity;
 #[cfg(test)]

@@ -848,7 +848,7 @@ fn own_public_keys(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::constants::DEVICE_KEY_BINDING_FILE;
+    use crate::constants::{DEVICE_KEY_BINDING_FILE, DEVICE_KEY_PREVIOUS_FILE};
     use rusqlite::OptionalExtension;
 
     #[test]
@@ -1293,12 +1293,21 @@ mod tests {
         let old = first.context.device_id.clone();
         assert!(dir.join(DEVICE_KEY_FILE).exists());
         drop(first);
+        // Writes that went down before their move left keys staged too, as
+        // a removal that failed left the key of a first start.
+        let staged = [DEVICE_KEY_FILE, DEVICE_KEY_PREVIOUS_FILE]
+            .map(|name| integrity::ledger::staged_path(&dir.join(name)));
+        let passing = dir.join(DEVICE_KEY_PASSING_FILE);
+        for path in staged.iter().chain([&passing]) {
+            fs::copy(dir.join(DEVICE_KEY_FILE), path).unwrap();
+        }
         integrity::ledger::act_on_machine(Some("other-machine"));
         let second = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
         assert_ne!(second.context.device_id, old);
         assert!(!dir.join(format!("{DEVICE_KEY_FILE}.copied")).exists());
         // The new key is in the store, so no key file is left.
         assert!(!dir.join(DEVICE_KEY_FILE).exists());
+        assert!(staged.iter().all(|path| !path.exists()));
         integrity::ledger::act_on_machine(Some("test-machine"));
         integrity::ledger::act_as(None);
     }
