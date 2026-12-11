@@ -18,6 +18,7 @@ use log::warn;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
 use super::checks::has_fresh_schema;
+use super::merge::copy_notes;
 use super::restore::create_dir;
 use super::snapshot::table_columns;
 use crate::assets::is_plain_name;
@@ -334,17 +335,9 @@ fn copy_one(conn: &Connection, found: &Checked, source: &str) -> Result<()> {
         conn.execute(&events, params![id, found.from_sequence])?,
         newer,
     )?;
-    conn.execute(
-        &format!(
-            "INSERT INTO main.session_notes (session_id, note, updated_at)
-             SELECT session_id, note, updated_at FROM {DAMAGED}.session_notes
-             WHERE session_id = ?1
-             ON CONFLICT(session_id) DO UPDATE SET note = excluded.note,
-                 updated_at = excluded.updated_at
-             WHERE excluded.updated_at > main.session_notes.updated_at"
-        ),
-        [id],
-    )?;
+    // By the logical clock, as every merge, so a note that comes in later
+    // from another device stays out where this one is newer.
+    conn.execute(&copy_notes(DAMAGED, "session_id = ?1"), [id])?;
     let changed =
         || VaultimeError::Backup("it read differently from one moment to the next".into());
     if event_hashes(conn, "main", id)? != found.hashes {
@@ -425,8 +418,9 @@ fn expect(written: usize, expected: usize) -> Result<()> {
 mod tests {
     use super::*;
     use crate::backup::testing::{MINUTE, Pc};
-    use crate::db::repo::{games, sessions};
+    use crate::db::repo::{annotations, games, sessions};
     use crate::integrity::{STATUS_LOCAL, STATUS_RECOVERED};
+    use rusqlite::OptionalExtension;
 
     /// Starts `pc` again from `backup` in a new database, after its database
     /// as it is now, changed by `damage`, did not open.
@@ -524,6 +518,43 @@ mod tests {
         };
         assert_eq!(counted(&grown), 40 * MINUTE);
         assert_eq!(counted(&new), 20 * MINUTE);
+    }
+
+    /// The note of session `id` in `db` with its logical clock.
+    fn note_of(db: &Database, id: &str) -> Option<(String, i64)> {
+        db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT note, clock FROM session_notes WHERE session_id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(map_db)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn notes_keep_their_clock() {
+        let pc = Pc::new("desktop");
+        let game = pc.game("Hades", None);
+        let grown = sessions::create_session(&pc.db, &game, "desktop")
+            .unwrap()
+            .id;
+        annotations::set_session_note(&pc.db, &grown, "Before the backup").unwrap();
+        let backup = pc.back_up();
+        annotations::set_session_note(&pc.db, &grown, "After it").unwrap();
+        sessions::end_session(&pc.db, &grown, 40 * MINUTE, 40 * MINUTE, 0, STATUS_LOCAL).unwrap();
+        let new = pc.play(&game, 20);
+        annotations::set_session_note(&pc.db, &new, "A new one").unwrap();
+        let held = |id: &str| note_of(&pc.db, id);
+        let (grown_held, new_held) = (held(&grown), held(&new));
+
+        let (fresh, rescued) = started_again(&pc, &backup, |_| {});
+        assert_eq!(rescued.taken, 2);
+        // So an older note a merge brings from another device stays out.
+        assert_eq!(note_of(&fresh, &grown), grown_held);
+        assert_eq!(note_of(&fresh, &new), new_held);
     }
 
     #[test]

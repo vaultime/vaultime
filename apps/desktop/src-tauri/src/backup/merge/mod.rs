@@ -74,6 +74,7 @@ use copy::copy_annotations;
 use copy::copy_artwork;
 use copy::copy_from;
 use copy::copy_in;
+pub(in crate::backup) use copy::copy_notes;
 use copy::copy_relayed_ledgers;
 use linking::{chosen_links, take_links};
 pub use merged::SharedPlay;

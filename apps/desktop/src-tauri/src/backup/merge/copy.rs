@@ -387,19 +387,26 @@ pub(super) fn copy_annotations(conn: &Connection) -> Result<()> {
         [],
     )?;
     conn.execute(
-        &format!(
-            "INSERT INTO main.session_notes (session_id, note, updated_at, clock)
-             SELECT session_id, note, updated_at, clock FROM {SOURCE}.session_notes
-             WHERE session_id IN (SELECT id FROM main.sessions)
-             ON CONFLICT(session_id) DO UPDATE SET note = excluded.note,
-                 updated_at = excluded.updated_at, clock = excluded.clock
-             WHERE excluded.clock > main.session_notes.clock
-                OR (excluded.clock = main.session_notes.clock
-                    AND excluded.note > main.session_notes.note)"
-        ),
+        &copy_notes(SOURCE, "session_id IN (SELECT id FROM main.sessions)"),
         [],
     )?;
     Ok(())
+}
+
+/// `INSERT` of the session notes of the database attached as `schema` that
+/// `filter` picks, so the newest on any device stays by the logical clock,
+/// the one with the larger text where two share a number.
+pub(in crate::backup) fn copy_notes(schema: &str, filter: &str) -> String {
+    format!(
+        "INSERT INTO main.session_notes (session_id, note, updated_at, clock)
+         SELECT session_id, note, updated_at, clock FROM {schema}.session_notes
+         WHERE {filter}
+         ON CONFLICT(session_id) DO UPDATE SET note = excluded.note,
+             updated_at = excluded.updated_at, clock = excluded.clock
+         WHERE excluded.clock > main.session_notes.clock
+            OR (excluded.clock = main.session_notes.clock
+                AND excluded.note > main.session_notes.note)"
+    )
 }
 
 /// Sessions and their events as they are, and the missing events of
