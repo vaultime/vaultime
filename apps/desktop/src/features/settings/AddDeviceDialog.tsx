@@ -38,6 +38,13 @@ const ENDED: Record<PairingEnd, string> = {
   unreachable: `This ${DEVICE} could take no connections for the code, as when its address in your network changed. Show a new code.`,
 };
 
+/** Why a code ended without a pairing, none while it goes on or paired. */
+function endedWith(status: PairingStatus | null): string | null {
+  if (status?.state === "ended") return ENDED[status.reason];
+  if (status?.state === "failed") return status.message;
+  return null;
+}
+
 /** States of a code the page keeps asking the core about. */
 const LIVE = new Set<PairingStatus["state"]>(["open", "asking", "welcoming"]);
 
@@ -272,11 +279,10 @@ function AddDeviceContent({
       <DialogHeader>
         <DialogTitle>Add a device</DialogTitle>
         <DialogDescription>
-          {status?.state === "ended"
-            ? ENDED[status.reason]
-            : code
+          {endedWith(status) ??
+            (code
               ? `Scan this code with Vaultime on your phone, or type it on another ${ANY_DEVICE}. It works for one device and only for a few minutes.`
-              : `A phone or another ${ANY_DEVICE} pairs with this one over your network at home and syncs its play with it, without a server. Your system may ask whether Vaultime may take connections. Allow it for your network at home.`}
+              : `A phone or another ${ANY_DEVICE} pairs with this one over your network at home and syncs its play with it, without a server. Your system may ask whether Vaultime may take connections. Allow it for your network at home.`)}
         </DialogDescription>
       </DialogHeader>
       {showingCode && code && exposed && !shownAnyway && (
