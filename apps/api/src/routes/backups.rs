@@ -23,7 +23,7 @@ use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
 use super::blobs::{
-    attach_blobs, collect_unreferenced_blobs, in_units, kept_usage, still_wanted, storage_full,
+    attach_blobs, collect_unreferenced_blobs, complete_usage, in_units, still_wanted, storage_full,
     upload_room, validate_blob_ids,
 };
 use super::writers::{self, Head};
@@ -968,12 +968,12 @@ fn next_to_make_room(backups: &[Complete], keep_id: Uuid) -> Option<&Complete> {
 }
 
 /// Rotates out complete backups in the order of `next_to_make_room` until
-/// what the account keeps fits its storage, keeping `keep_id`, the backup
-/// just stored, and the newest backup of every PC. What each frees is read
-/// again after every removal, as artwork that two backups shared is freed
-/// by removing the second.
+/// what the account's complete backups keep fits its storage, keeping
+/// `keep_id`, the backup just stored, and the newest backup of every PC.
+/// What each frees is read again after every removal, as artwork that two
+/// backups shared is freed by removing the second.
 async fn make_room(state: &AppState, account_id: Uuid, keep_id: Uuid) -> AppResult<()> {
-    while kept_usage(state, account_id).await? > state.config.max_account_bytes {
+    while complete_usage(state, account_id).await? > state.config.max_account_bytes {
         let backups = complete_backups(state, account_id).await?;
         let Some(backup) = next_to_make_room(&backups, keep_id) else {
             break;
@@ -1276,8 +1276,8 @@ mod db_tests {
     use uuid::Uuid;
 
     use crate::constants::{
-        MAINTENANCE_INTERVAL_SECS, MAX_BACKUP_METADATA_BYTES, MAX_DEVICES_PER_ACCOUNT,
-        MAX_LISTED_BACKUPS, UNSTARTED_UPLOAD_SECS,
+        IMAGE_BLOCK_BYTES, MAINTENANCE_INTERVAL_SECS, MAX_BACKUP_METADATA_BYTES,
+        MAX_DEVICES_PER_ACCOUNT, MAX_LISTED_BACKUPS, UNSTARTED_UPLOAD_SECS,
     };
     use crate::testing::{
         NewAccount, Pc, Server, Session, error_of, held_body, refuse_deletes, tag,
@@ -1635,6 +1635,49 @@ mod db_tests {
             .unwrap();
         let list = listed(&server, &token).await;
         assert_eq!(ids(&list), [a2.as_str(), b1.as_str()]);
+    }
+
+    #[sqlx::test]
+    async fn incoming_artwork_costs_no_backup(db: PgPool) {
+        let server = Server::with(db, |config| {
+            config.min_backup_interval_secs = 0;
+            config.max_account_bytes = 4 * IMAGE_BLOCK_BYTES;
+            config.max_backup_bytes = 4 * IMAGE_BLOCK_BYTES;
+        });
+        let (anna, desk) = anna(&server).await;
+        let token = desk.access;
+        let mut pc = server.pc(&anna, "pc").await;
+        let a1 = server.back_up(&anna, &token, &mut pc, &[1; 1000]).await;
+        let a2 = server.back_up(&anna, &token, &mut pc, &[2; 1000]).await;
+        // A phone's first backup sent its covers, which pass the storage
+        // beside the PC's backups, and its content is still to come.
+        let mut phone = registered(&server, &anna, &token, "phone").await;
+        let covers: Vec<String> = (1..=4_u8).map(|n| format!("{n:02x}").repeat(32)).collect();
+        let (status, created) = server
+            .create_backup(&token, &mut phone, b"phone", &covers)
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        for cover in &covers {
+            let path = format!("/v2/blobs/{cover}");
+            let (status, _) = server
+                .raw(
+                    Method::PUT,
+                    &path,
+                    Some(&token),
+                    "application/octet-stream",
+                    b"cover".to_vec(),
+                )
+                .await;
+            assert_eq!(status, StatusCode::CREATED);
+        }
+
+        // The hourly round.
+        super::rotate_account(&server.state, server.account_id("anna").await)
+            .await
+            .unwrap();
+        let list = listed(&server, &token).await;
+        let pending = created["id"].as_str().unwrap();
+        assert_eq!(ids(&list), [pending, a2.as_str(), a1.as_str()]);
     }
 
     #[sqlx::test]

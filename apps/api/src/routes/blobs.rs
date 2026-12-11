@@ -449,18 +449,37 @@ async fn unreferenced_usage(state: &AppState, account_id: Uuid) -> AppResult<i64
 /// Storage the account keeps: its backups and the artwork they refer to,
 /// each image a block at least. Artwork no backup needs any more goes with
 /// the next cleanup.
-pub(super) async fn kept_usage(state: &AppState, account_id: Uuid) -> AppResult<i64> {
+async fn kept_usage(state: &AppState, account_id: Uuid) -> AppResult<i64> {
+    usage_of(state, account_id, false).await
+}
+
+/// Storage the account's complete backups keep, with the artwork they
+/// refer to, each image a block at least. Old backups make room only for
+/// these, so artwork of a backup still coming in never costs one, as its
+/// upload may yet fail.
+pub(super) async fn complete_usage(state: &AppState, account_id: Uuid) -> AppResult<i64> {
+    usage_of(state, account_id, true).await
+}
+
+/// `kept_usage`, or with `complete_only` `complete_usage`.
+async fn usage_of(state: &AppState, account_id: Uuid, complete_only: bool) -> AppResult<i64> {
     Ok(sqlx::query_scalar::<_, i64>(
-        "SELECT
-             COALESCE((SELECT SUM(size_bytes) FROM cloud_backups WHERE account_id = $1), 0)::BIGINT
+        "WITH kept AS (
+             SELECT id, size_bytes FROM cloud_backups
+             WHERE account_id = $1 AND (NOT $3 OR status = 'complete')
+         )
+         SELECT
+             COALESCE((SELECT SUM(size_bytes) FROM kept), 0)::BIGINT
            + COALESCE((SELECT SUM(GREATEST(b.size_bytes, $2)) FROM cloud_blobs b
                        WHERE b.account_id = $1 AND EXISTS (
                            SELECT 1 FROM cloud_backup_blobs r
                            WHERE r.account_id = b.account_id AND r.blob_id = b.id
+                             AND r.backup_id IN (SELECT id FROM kept)
                        )), 0)::BIGINT",
     )
     .bind(account_id)
     .bind(IMAGE_BLOCK_BYTES)
+    .bind(complete_only)
     .fetch_one(&state.db)
     .await?)
 }
