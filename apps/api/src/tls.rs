@@ -60,17 +60,16 @@ pub fn own_certificate(data_dir: &Path) -> Result<OwnCertificate, AppError> {
     let cert = CertificateDer::from_pem_file(&cert_path).map_err(unreadable)?;
     let key = PrivateKeyDer::from_pem_file(&key_path).map_err(unreadable)?;
     let fingerprint = fingerprint(&cert);
-    let mut config =
-        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
-            .and_then(|builder| {
-                builder
-                    .with_no_client_auth()
-                    .with_single_cert(vec![cert], key)
-            })
-            .map_err(|error| {
-                AppError::configuration(format!("the certificate cannot be used: {error}"))
-            })?;
+    let mut config = ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .and_then(|builder| {
+        builder
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+    })
+    .map_err(|error| AppError::configuration(format!("the certificate cannot be used: {error}")))?;
     // The server speaks HTTP/1.1 only, and a client told h2 would use it.
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(OwnCertificate {
@@ -346,12 +345,13 @@ mod tests {
             .unwrap();
         let mut roots = RootCertStore::empty();
         roots.add(cert).unwrap();
-        let client =
-            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_root_certificates(roots)
-                .with_no_client_auth();
+        let client = ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
         TlsConnector::from(Arc::new(client))
             .connect(ServerName::try_from(CERTIFICATE_NAME).unwrap(), stream)
             .await
@@ -802,12 +802,13 @@ mod tests {
             .unwrap();
         let mut roots = RootCertStore::empty();
         roots.add(cert).unwrap();
-        let mut client =
-            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_root_certificates(roots)
-                .with_no_client_auth();
+        let mut client = ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
         // As the app's client offers both.
         client.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         let stream = TcpStream::connect(address).await.unwrap();
@@ -949,12 +950,13 @@ mod tests {
         let address = serve(&dir, app, (LONG, LONG)).await;
         // A client that trusts no certificate, as a device before its player
         // compared the fingerprint.
-        let client =
-            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_root_certificates(RootCertStore::empty())
-                .with_no_client_auth();
+        let client = ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(RootCertStore::empty())
+        .with_no_client_auth();
         let connector = TlsConnector::from(Arc::new(client));
         // Each Connect refuses it again until the player trusts it.
         for _ in 0..2 {
