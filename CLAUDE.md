@@ -167,13 +167,18 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   `SAME_START_SLACK_MS` and `CLOCK_DRIFT_PPM` of the time since the start,
   as when Windows' count of starts missed a restart, counts as of another
   start of its machine (`slices::same_start`), a guard that runs on every
-  platform. Other PCs, the other machine of a PC that took one over, time
-  added by hand and sessions without a place, of older versions or where
-  the clock or the id of the machine does not read, compare on the clock.
-  Time a launcher set aside for another game, where that game's spans on
-  the same PC lie, stays in the record but counts nowhere, and launchers
-  are placed after the games beside them, those added by hand included,
-  and built again when those change (`slices::rebuild_around`). Time added by hand is set aside where another
+  platform. Time added by hand names no place and takes, in each moment,
+  the place where its PC showed that moment last in one start, from the
+  records of the PC's other sessions, launchers' too
+  (`slices::place_by_hand`), and is placed again when those change. Other
+  PCs, the other machine of a PC that took one over, time added by hand
+  that two starts or none showed and sessions without a place, of older
+  versions or where the clock or the id of the machine does not read,
+  compare on the clock. Time a launcher set aside for another game, where
+  that game's spans on the same PC lie, stays in the record but counts
+  nowhere, and launchers are placed after the games beside them, those
+  added by hand included, and built again when those change
+  (`slices::rebuild_around`). Time added by hand is set aside where another
   device recorded active play of the same shown game, or any device's read of
   a phone's usage history read it, its own included
   (`slices::recorded_elsewhere`), and is placed after the recorded sessions

@@ -19,11 +19,41 @@ use crate::integrity;
 use crate::playtime::{slices, totals};
 use crate::tracking::live::LiveSessions;
 
+/// How a session of the perf library strays, see `extent::strays`.
+#[derive(Clone, Copy)]
+enum Stray {
+    /// A step of a second ahead noted halfway.
+    Step,
+    /// A clock flag of an older version halfway.
+    Flag,
+}
+
 /// Writes a closed session of `minutes`, with a timing event every
-/// `step_secs`, as the tracker of that time would have.
-fn write_session(db: &Database, game_id: &str, start: DateTime<Utc>, minutes: i64, step_secs: i64) {
+/// `step_secs`, as the tracker of that time would have, and where `place`
+/// gives where it began on the PC's timeline, naming the places of its
+/// start and checkpoints as this version does, and halfway what `stray`
+/// names. Returns its id.
+fn write_session(
+    db: &Database,
+    game_id: &str,
+    start: DateTime<Utc>,
+    (minutes, step_secs): (i64, i64),
+    place: Option<i64>,
+    stray: Option<Stray>,
+) -> String {
+    // The payload with the place `at` into the session, where it has one.
+    let placed = |mut payload: serde_json::Value, at: i64| {
+        if let Some(began_ms) = place {
+            payload["place"] = json!({
+                "boot": "0123456789abcdef",
+                "machine": "fedcba9876543210",
+                "ms": began_ms + at,
+            });
+        }
+        payload.to_string()
+    };
+    let id = uuid::Uuid::new_v4().to_string();
     db.with_transaction(|conn| {
-        let id = uuid::Uuid::new_v4().to_string();
         let started = integrity::format_timestamp(start);
         conn.execute(
             "INSERT INTO sessions (id, game_id, device_id, started_at_wall, elapsed_monotonic_ms,
@@ -37,29 +67,41 @@ fn write_session(db: &Database, game_id: &str, start: DateTime<Utc>, minutes: i6
             "started",
             &started,
             Some(0),
-            &json!({ "game_id": game_id, "device_id": "device", "integrity_status": "local" })
-                .to_string(),
+            &placed(
+                json!({ "game_id": game_id, "device_id": "device", "integrity_status": "local" }),
+                0,
+            ),
         )?;
         let total_ms = minutes * 60_000;
         let mut at = 0;
+        // What a step moved the clock by from there on.
+        let mut moved_ms = 0;
+        let mut stray = stray;
         while at + step_secs * 1_000 < total_ms {
             at += step_secs * 1_000;
+            if at >= total_ms / 2
+                && let Some(stray) = stray.take()
+            {
+                moved_ms = write_stray(conn, &id, start + TimeDelta::milliseconds(at), at, stray)?;
+            }
             let (active, idle) = (at * 4 / 5, at - at * 4 / 5);
             integrity::append_session_event(
                 conn,
                 &id,
                 "heartbeat",
-                &integrity::format_timestamp(start + TimeDelta::milliseconds(at)),
+                &integrity::format_timestamp(start + TimeDelta::milliseconds(at + moved_ms)),
                 Some(at),
-                &json!({
-                    "runtime_ms": at, "active_ms": active, "idle_ms": idle,
-                    "wall_elapsed_ms": at, "drift_ms": 0, "integrity_status": "local",
-                })
-                .to_string(),
+                &placed(
+                    json!({
+                        "runtime_ms": at, "active_ms": active, "idle_ms": idle,
+                        "wall_elapsed_ms": at, "drift_ms": 0, "integrity_status": "local",
+                    }),
+                    at,
+                ),
             )?;
         }
         let (active, idle) = (total_ms * 4 / 5, total_ms - total_ms * 4 / 5);
-        let end = integrity::format_timestamp(start + TimeDelta::milliseconds(total_ms));
+        let end = integrity::format_timestamp(start + TimeDelta::milliseconds(total_ms + moved_ms));
         integrity::append_session_event(
             conn,
             &id,
@@ -80,6 +122,38 @@ fn write_session(db: &Database, game_id: &str, start: DateTime<Utc>, minutes: i6
         Ok(())
     })
     .unwrap();
+    id
+}
+
+/// Writes into the session `id` what `stray` names at `wall`, `at` into
+/// it, and returns how far it moved the clock.
+fn write_stray(
+    conn: &rusqlite::Connection,
+    id: &str,
+    wall: DateTime<Utc>,
+    at: i64,
+    stray: Stray,
+) -> crate::error::Result<i64> {
+    let (kind, payload, moved_ms) = match stray {
+        Stray::Step => {
+            let moved_ms = 1_000;
+            let after = wall + TimeDelta::milliseconds(moved_ms);
+            let payload = json!({
+                "wall_before": integrity::format_timestamp(wall),
+                "wall_after": integrity::format_timestamp(after),
+                "step_ms": moved_ms,
+                "offset_ms": moved_ms,
+            });
+            ("clock_step", payload, moved_ms)
+        }
+        Stray::Flag => {
+            let payload = json!({ "reason": "wall_clock_drift_exceeded", "drift_ms": 180_000 });
+            ("integrity_flagged", payload, 0)
+        }
+    };
+    let time = integrity::format_timestamp(wall + TimeDelta::milliseconds(moved_ms));
+    integrity::append_session_event(conn, id, kind, &time, Some(at), &payload.to_string())?;
+    Ok(moved_ms)
 }
 
 /// Ten years, two sessions of 90 minutes a day over 20 games. The oldest
@@ -109,7 +183,7 @@ fn build_history(db: &Database) -> Vec<String> {
             let start = first + TimeDelta::days(day) + TimeDelta::hours(18 + 2 * play);
             let step = if day < 365 * 2 { 5 } else { 30 };
             let game = &game_ids[usize::try_from((day * 7 + play * 3) % 20).unwrap()];
-            write_session(db, game, start, 90, step);
+            write_session(db, game, start, (90, step), None, None);
         }
     }
     game_ids
@@ -528,7 +602,7 @@ fn add_launcher(db: &Database, years: i64) -> String {
     let first = Utc::now() - TimeDelta::days(365 * years);
     for day in 0..365 * years {
         let start = first + TimeDelta::days(day) + TimeDelta::minutes(17 * 60 + 30);
-        write_session(db, &launcher, start, MINUTES, STEP_SECS);
+        write_session(db, &launcher, start, (MINUTES, STEP_SECS), None, None);
     }
     launcher
 }
@@ -540,7 +614,7 @@ fn launcher_and_open_elsewhere_timings(
     game_ids: &[String],
     live: &LiveSessions,
     timed: &dyn Fn(&str, &mut dyn FnMut() -> String),
-) {
+) -> String {
     use crate::playtime::summaries;
     let years = 10;
     let launcher = add_launcher(db, years);
@@ -573,6 +647,7 @@ fn launcher_and_open_elsewhere_timings(
             format!("{} sessions", ids.len())
         },
     );
+    one_session_timings(db, game_ids, &launcher, timed);
     let now_ms = Utc::now().timestamp_millis();
     let today = summaries::today_of(&tz, now_ms);
     timed("live bar, open elsewhere", &mut || {
@@ -610,6 +685,147 @@ fn launcher_and_open_elsewhere_timings(
         .unwrap();
         format!("{} rows", rows.len())
     });
+    launcher
+}
+
+/// Strays every fifth day of the history at noon, sessions with a noted
+/// step and with a clock flag of an older version in turn, and time added
+/// by hand inside the launcher every thirtieth evening, then what builds
+/// again with them.
+fn stray_and_by_hand_timings(
+    db: &Database,
+    game_ids: &[String],
+    launcher: &str,
+    timed: &dyn Fn(&str, &mut dyn FnMut() -> String),
+) {
+    let years = 10;
+    let first = Utc::now() - TimeDelta::days(365 * years);
+    timed("write strays", &mut || {
+        let mut written = 0;
+        for day in (0..365 * years).step_by(5) {
+            let stray = if day % 2 == 0 {
+                Stray::Step
+            } else {
+                Stray::Flag
+            };
+            let start = first + TimeDelta::days(day) + TimeDelta::hours(12);
+            write_session(db, &game_ids[8], start, (60, 30), None, Some(stray));
+            written += 1;
+        }
+        format!("{written} strays")
+    });
+    let mut added = Vec::new();
+    timed("add time by hand inside the launcher", &mut || {
+        for day in (0..365 * years).step_by(30) {
+            let start = first + TimeDelta::days(day) + TimeDelta::minutes(19 * 60 + 35);
+            let session = crate::db::repo::corrections::add_manual_session(
+                db,
+                &game_ids[7],
+                "device",
+                &integrity::format_timestamp(start),
+                20 * 60_000,
+                "Played",
+                None,
+            )
+            .unwrap();
+            added.push(session.id);
+        }
+        format!("{} sessions", added.len())
+    });
+    timed(
+        "rebuild all slices, strays and time added by hand",
+        &mut || format!("{} sessions", slices::rebuild_all(db).unwrap()),
+    );
+    let last = added.last().cloned().unwrap_or_default();
+    let around: String = db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT launcher.id FROM sessions launcher, sessions added
+                     WHERE added.id = ?1 AND launcher.game_id = ?2
+                       AND launcher.started_at_wall < added.started_at_wall
+                     ORDER BY launcher.started_at_wall DESC LIMIT 1",
+                params![last, launcher],
+                |row| row.get(0),
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+    let rebuilt = |id: &str| {
+        db.with_transaction(|conn| slices::rebuild_session_and_around(conn, id))
+            .unwrap();
+        String::new()
+    };
+    timed(
+        "rebuild the launcher around time added by hand, strays",
+        &mut || rebuilt(&around),
+    );
+    timed("rebuild time added by hand, strays", &mut || rebuilt(&last));
+}
+
+/// What builds again once one session changed, in the history with a
+/// launcher over all of it: a game's session inside the launcher, a
+/// launcher's, and a day before the history a launcher evening with places,
+/// a game in it and time added by hand beside them, which the records of
+/// the other two place.
+fn one_session_timings(
+    db: &Database,
+    game_ids: &[String],
+    launcher: &str,
+    timed: &dyn Fn(&str, &mut dyn FnMut() -> String),
+) {
+    let latest = |game_id: &str| -> String {
+        db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT id FROM sessions WHERE game_id = ?1 ORDER BY started_at_wall DESC LIMIT 1",
+                [game_id],
+                |row| row.get(0),
+            )
+            .map_err(map_db)
+        })
+        .unwrap()
+    };
+    let (game_session, launcher_session) = (latest(&game_ids[5]), latest(launcher));
+    let evening = Utc::now() - TimeDelta::days(365 * 10 + 1);
+    let since_boot_ms = 60 * 60_000;
+    let placed_launcher =
+        write_session(db, launcher, evening, (270, 300), Some(since_boot_ms), None);
+    write_session(
+        db,
+        &game_ids[5],
+        evening + TimeDelta::minutes(30),
+        (90, 30),
+        Some(since_boot_ms + 30 * 60_000),
+        None,
+    );
+    let by_hand = crate::db::repo::corrections::add_manual_session(
+        db,
+        &game_ids[6],
+        "device",
+        &integrity::format_timestamp(evening + TimeDelta::minutes(150)),
+        60 * 60_000,
+        "Played",
+        None,
+    )
+    .unwrap()
+    .id;
+    let rebuilt = |id: &str| {
+        db.with_transaction(|conn| slices::rebuild_session_and_around(conn, id))
+            .unwrap();
+        String::new()
+    };
+    timed("rebuild one session inside the launcher", &mut || {
+        rebuilt(&game_session)
+    });
+    timed("rebuild one launcher session", &mut || {
+        rebuilt(&launcher_session)
+    });
+    timed("rebuild the session added by hand", &mut || {
+        rebuilt(&by_hand)
+    });
+    timed(
+        "rebuild a launcher session with time added by hand beside it",
+        &mut || rebuilt(&placed_launcher),
+    );
 }
 
 /// The session listings: quick, cold, warm, and warm after a checkpoint
@@ -939,7 +1155,8 @@ fn large_history() {
     week_event_timings(&db, &timed);
     let live = page_timings(&db, &game_ids, &timed);
     poll_timings(&db, &game_ids, &live, &timed);
-    launcher_and_open_elsewhere_timings(&db, &game_ids, &live, &timed);
+    let launcher = launcher_and_open_elsewhere_timings(&db, &game_ids, &live, &timed);
+    stray_and_by_hand_timings(&db, &game_ids, &launcher, &timed);
     let bytes = std::fs::metadata(&path).map_or(0, |meta| meta.len());
     println!("database file: {} MB", bytes / 1_000_000);
     drop(db);

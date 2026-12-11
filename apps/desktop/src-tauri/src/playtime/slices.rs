@@ -14,7 +14,9 @@
 //! of two sessions of one start of the PC goes by when they really ran.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use chrono::DateTime;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -1740,6 +1742,7 @@ fn rebuild_around(
     conn: &Connection,
     ids: std::collections::BTreeSet<String>,
     stepping: &Stepping,
+    strays: &Strays,
 ) -> Result<()> {
     let mut first = Vec::new();
     for id in &ids {
@@ -1752,18 +1755,18 @@ fn rebuild_around(
     }
     let now_ms = chrono::Utc::now().timestamp_millis();
     let asked: Vec<&str> = first.iter().map(String::as_str).collect();
-    let mut spans = spans_beside_with(conn, &asked, now_ms, stepping)?;
+    let mut spans = spans_beside_with(conn, &asked, now_ms)?;
     let cuts = copies::cuts_for(conn, Some(&first))?;
     for id in &first {
-        rebuild_session_with(conn, id, stepping, &cuts)?;
+        rebuild_session_with(conn, id, stepping, &cuts, strays)?;
     }
-    spans.extend(spans_beside_with(conn, &asked, now_ms, stepping)?);
+    spans.extend(spans_beside_with(conn, &asked, now_ms)?);
     let mut rest = ids;
     rest.extend(launchers_around(conn, &spans, stepping)?);
     let rest: Vec<String> = rest.into_iter().filter(|id| !first.contains(id)).collect();
     let cuts = copies::cuts_for(conn, Some(&rest))?;
     for id in &rest {
-        rebuild_session_with(conn, id, stepping, &cuts)?;
+        rebuild_session_with(conn, id, stepping, &cuts, strays)?;
     }
     Ok(())
 }
@@ -1782,18 +1785,19 @@ fn span_of(conn: &Connection, session_id: &str) -> Result<Option<Bounds>> {
 }
 
 /// Works out the slices of a session again, and of the copies of its play
-/// beside it, and of the sessions that step aside around it, around an
-/// open one up to where it ends for them, see `spans_beside_sessions`. One
-/// the tracker here runs keeps none, see `place_session`. Games that step
-/// aside never set time aside for each other, so a session of one leaves
-/// the others as they are.
+/// beside it, and of the sessions that step aside or were added by hand
+/// around it, around an open one up to where it ends for them, see
+/// `spans_beside_sessions`. One the tracker here runs keeps none, see
+/// `place_session`. A launcher's record tells where time added by hand
+/// around it lies too, see `place_by_hand`, so a change of a launcher
+/// reaches those and the launchers around them.
 pub fn rebuild_session_and_around(conn: &Connection, session_id: &str) -> Result<()> {
-    let stepping = stepping_games(conn)?;
-    rebuild_with(conn, session_id, &stepping)?;
+    let (stepping, strays) = (stepping_games(conn)?, Strays::default());
+    rebuild_with(conn, session_id, &stepping, &strays)?;
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let spans = spans_beside_with(conn, &[session_id], now_ms, &stepping)?;
+    let spans = spans_beside_with(conn, &[session_id], now_ms)?;
     let around = aside_sessions_around(conn, &spans, &stepping)?;
-    rebuild_around(conn, around, &stepping)
+    rebuild_around(conn, around, &stepping, &strays)
 }
 
 /// Works out, in a merge's transaction, the slices of the sessions `ids` it
@@ -1812,7 +1816,7 @@ pub fn rebuild_merged_in(
     vouched: &[&str],
     before: &[(String, String, String)],
 ) -> Result<()> {
-    let stepping = stepping_games(conn)?;
+    let (stepping, strays) = (stepping_games(conn)?, Strays::default());
     let mut around = aside_sessions_around(conn, before, &stepping)?;
     // The copies of phone play among them and beside them weighed at once,
     // each app read once.
@@ -1836,24 +1840,24 @@ pub fn rebuild_merged_in(
     }
     changed.sort_by_key(|id| order.get(id).copied().unwrap_or_default());
     for id in &changed {
-        rebuild_session_with(conn, id, &stepping, &cuts)?;
+        rebuild_session_with(conn, id, &stepping, &cuts, &strays)?;
     }
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let after = spans_beside_with(conn, &changed, now_ms, &stepping)?;
+    let after = spans_beside_with(conn, &changed, now_ms)?;
     around.extend(aside_sessions_around(conn, &after, &stepping)?);
     let changed: std::collections::HashSet<&str> = changed.into_iter().collect();
     let around = around
         .into_iter()
         .filter(|id| !changed.contains(id.as_str()))
         .collect();
-    rebuild_around(conn, around, &stepping)
+    rebuild_around(conn, around, &stepping, &strays)
 }
 
 /// The clock spans and PCs of the sessions of a game and of the games
 /// linked to it, open ones up to where they end for the sessions around
-/// them, so the sessions that stepped aside for them can be built again
-/// once they are gone. Games that step aside are left out, since those
-/// never set time aside for each other.
+/// them, so the sessions that stepped aside for them, and time added by
+/// hand that took its place from their records, see `place_by_hand`, can
+/// be built again once they are gone.
 #[cfg(test)]
 pub fn spans_beside(db: &Database, game_id: &str) -> Result<Vec<(String, String, String)>> {
     db.with_conn(|conn| spans_beside_in(conn, game_id))
@@ -1865,12 +1869,8 @@ pub(crate) fn spans_beside_in(
     game_id: &str,
 ) -> Result<Vec<(String, String, String)>> {
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let stepping = stepping_games(conn)?;
     let mut spans = Vec::new();
     for id in crate::db::repo::games::with_linked(conn, game_id)? {
-        if stepping.contains(&id) {
-            continue;
-        }
         for (_, start, end, device) in counted_sessions(conn, &id, now_ms)? {
             spans.push((start, end, device));
         }
@@ -1904,9 +1904,11 @@ fn counted_sessions(
 }
 
 /// The stretch of the clock the play of the session `id`, which `start`
-/// and `end` bound as stored, covers, see `extent::play_extent`, as stored
-/// times. The two as they are where it is gone or does not read, an open
-/// one's start for its end.
+/// and `end` bound as stored, covers, see `extent::play_extent`, or for a
+/// stray every moment its record names, see `extent::record_extent`, as a
+/// pass of it that stepped aside in full keeps no stretch, as stored times.
+/// The two as they are where it is gone or does not read, an open one's
+/// start for its end.
 fn extent_bounds(
     conn: &Connection,
     id: &str,
@@ -1915,6 +1917,9 @@ fn extent_bounds(
     ends: &extent::Ends,
 ) -> Result<(String, String)> {
     let extent = match extent::session(conn, id)? {
+        Some(session) if extent::is_stray(conn, id)? => {
+            extent::record_extent(conn, &session, ends)?
+        }
         Some(session) => extent::play_extent(conn, &session, ends)?,
         None => None,
     };
@@ -1926,34 +1931,32 @@ fn extent_bounds(
     Ok((start, end))
 }
 
-/// The clock spans and PCs of the sessions among `ids` whose games do not
-/// step aside, so the sessions that stepped aside for them there can be
-/// built again once they changed: the stretch each one's play covers, see
+/// The clock spans and PCs of the sessions among `ids`, so the sessions
+/// that stepped aside for them there, and time added by hand that took its
+/// place from their records, see `place_by_hand`, can be built again once
+/// they changed: the stretch each one's play covers, see
 /// `extent::play_extent`.
 pub fn spans_beside_sessions(
     conn: &Connection,
     ids: &[&str],
     now_ms: i64,
 ) -> Result<Vec<(String, String, String)>> {
-    spans_beside_with(conn, ids, now_ms, &stepping_games(conn)?)
+    spans_beside_with(conn, ids, now_ms)
 }
 
-/// `spans_beside_sessions` with the games that step aside, `stepping`.
+/// `spans_beside_sessions` as a caller that reads the games that step
+/// aside does.
 fn spans_beside_with(
     conn: &Connection,
     ids: &[&str],
     now_ms: i64,
-    stepping: &Stepping,
 ) -> Result<Vec<(String, String, String)>> {
     let ends = extent::Ends::new(conn, now_ms, None)?;
     let mut spans = Vec::new();
     for id in ids {
-        let Some((start, end, game_id, device)) = span_of(conn, id)? else {
+        let Some((start, end, _, device)) = span_of(conn, id)? else {
             continue;
         };
-        if stepping.contains(&game_id) {
-            continue;
-        }
         let (start, end) = extent_bounds(conn, id, start, end, &ends)?;
         spans.push((start, end, device));
     }
@@ -1972,9 +1975,9 @@ pub(crate) fn rebuild_aside_around_spans_in(
     conn: &Connection,
     spans: &[(String, String, String)],
 ) -> Result<()> {
-    let stepping = stepping_games(conn)?;
+    let (stepping, strays) = (stepping_games(conn)?, Strays::default());
     let ids = aside_sessions_around(conn, spans, &stepping)?;
-    rebuild_around(conn, ids, &stepping)
+    rebuild_around(conn, ids, &stepping, &strays)
 }
 
 /// The copies of phone play of other games beside the sessions of the
@@ -1997,10 +2000,10 @@ pub(crate) fn copies_beside_games(conn: &Connection, game_ids: &[String]) -> Res
 /// Works out the slices of the sessions `ids` again, the copies of phone
 /// play among them weighed at once, see `usage::copies::cuts_for`.
 pub(crate) fn rebuild_sessions_in(conn: &Connection, ids: &[String]) -> Result<()> {
-    let stepping = stepping_games(conn)?;
+    let (stepping, strays) = (stepping_games(conn)?, Strays::default());
     let cuts = copies::cuts_for(conn, Some(ids))?;
     for id in ids {
-        rebuild_session_with(conn, id, &stepping, &cuts)?;
+        rebuild_session_with(conn, id, &stepping, &cuts, &strays)?;
     }
     Ok(())
 }
@@ -2009,29 +2012,38 @@ pub(crate) fn rebuild_sessions_in(conn: &Connection, ids: &[String]) -> Result<(
 /// beside it, whose cuts change with it, see `usage::copies::cut`. One the
 /// tracker here runs keeps none, see `place_session`.
 pub fn rebuild_session(conn: &Connection, session_id: &str) -> Result<()> {
-    rebuild_with(conn, session_id, &stepping_games(conn)?)
+    rebuild_with(conn, session_id, &stepping_games(conn)?, &Strays::default())
 }
 
-/// `rebuild_session` with the games that step aside, `stepping`.
-fn rebuild_with(conn: &Connection, session_id: &str, stepping: &Stepping) -> Result<()> {
+/// `rebuild_session` with the games that step aside, `stepping`, and what
+/// the records of the sessions that noted a step of the clock show,
+/// `strays`.
+fn rebuild_with(
+    conn: &Connection,
+    session_id: &str,
+    stepping: &Stepping,
+    strays: &Strays,
+) -> Result<()> {
     let cuts = copies::cuts_for(conn, Some(&[session_id.to_owned()]))?;
-    rebuild_session_with(conn, session_id, stepping, &cuts)?;
+    rebuild_session_with(conn, session_id, stepping, &cuts, strays)?;
     for id in &cuts.beside {
-        rebuild_session_with(conn, id, stepping, &cuts)?;
+        rebuild_session_with(conn, id, stepping, &cuts, strays)?;
     }
     Ok(())
 }
 
 /// `rebuild_session` of one session, with the games that step aside,
-/// `stepping`, and what the copies of its play leave it in `cuts`.
+/// `stepping`, what the copies of its play leave it in `cuts` and what the
+/// records of the sessions that noted a step of the clock show, `strays`.
 fn rebuild_session_with(
     conn: &Connection,
     session_id: &str,
     stepping: &Stepping,
     cuts: &Cuts,
+    strays: &Strays,
 ) -> Result<()> {
     clear_session(conn, session_id)?;
-    place_session(conn, session_id, stepping, cuts.of(session_id))
+    place_session(conn, session_id, stepping, cuts.of(session_id), strays)
 }
 
 /// Removes the slices and stretches of a session.
@@ -2045,18 +2057,218 @@ fn clear_session(conn: &Connection, session_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// A stretch of the clock between two points of a record, with where it
+/// lay on its PC's timeline, see `place_by_hand`.
+type Showing = (Point, Point, SpanPlace);
+
+/// The stretches of the records of a PC's sessions that noted a step of the
+/// clock, see `record_showings`, by session.
+type StrayShowings = BTreeMap<String, Vec<Showing>>;
+
+/// The sessions of each PC that noted a step of the clock, with what their
+/// records show, read once for a batch of sessions the first time it places
+/// time added by hand on that PC, as each such session looks through all
+/// of them, see `shown_on_device`, and no record changes while slices are
+/// built.
+#[derive(Default)]
+struct Strays(RefCell<std::collections::HashMap<String, Rc<StrayShowings>>>);
+
+impl Strays {
+    /// Those of the PC `device_id`.
+    fn on(&self, conn: &Connection, device_id: &str) -> Result<Rc<StrayShowings>> {
+        if let Some(known) = self.0.borrow().get(device_id) {
+            return Ok(Rc::clone(known));
+        }
+        let mut read = StrayShowings::new();
+        for id in extent::strays(conn)? {
+            if let Some(shown) = record_showings(conn, &id, device_id)? {
+                read.insert(id, shown);
+            }
+        }
+        let read = Rc::new(read);
+        self.0
+            .borrow_mut()
+            .insert(device_id.to_owned(), Rc::clone(&read));
+        Ok(read)
+    }
+}
+
+/// Where the time `spans` of `session`, a session added by hand, which
+/// names no place, lies on its PC's timeline: in each moment, where the PC
+/// showed it last in one start, as the records of the PC's other sessions
+/// tell, see `latest_showing`. So it meets the play of that pass of the
+/// clock alone, for a launcher, see `Aside::for_pair`, and in the stats,
+/// see `totals::Layered`. A moment that two starts or none showed keeps no
+/// place and compares on the clock. The sessions that noted a step of the
+/// clock come from `strays`.
+fn place_by_hand(
+    conn: &Connection,
+    session: &Session,
+    spans: Vec<Span>,
+    strays: &Strays,
+) -> Result<Vec<Span>> {
+    let low = spans.iter().map(|span| span.start_ms).min();
+    let high = spans.iter().map(|span| span.end_ms).max();
+    let (Some(low), Some(high)) = (low, high) else {
+        return Ok(spans);
+    };
+    let shown = shown_on_device(conn, session, (low, high), strays)?;
+    if shown.is_empty() {
+        return Ok(spans);
+    }
+    let mut placed = Vec::with_capacity(spans.len());
+    for span in spans {
+        if span.end_ms <= span.start_ms {
+            placed.push(span);
+            continue;
+        }
+        // Each piece between two ends of what the PC showed lies in one
+        // showing or none of each.
+        let mut cuts: Vec<i64> = shown
+            .iter()
+            .flat_map(|(from, to, _)| [from.wall_ms, to.wall_ms])
+            .filter(|ms| *ms > span.start_ms && *ms < span.end_ms)
+            .chain([span.start_ms, span.end_ms])
+            .collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        let lengths: Vec<i64> = cuts.windows(2).map(|cut| cut[1] - cut[0]).collect();
+        let parts: Vec<Vec<i64>> = span
+            .amounts()
+            .iter()
+            .map(|amount| apportion(&lengths, *amount))
+            .collect();
+        for (slot, cut) in cuts.windows(2).enumerate() {
+            let piece = [parts[0][slot], parts[1][slot], parts[2][slot]];
+            let place = latest_showing(&shown, (cut[0], cut[1]));
+            placed.push(Span::new(cut[0], cut[1], piece).placed(place));
+        }
+    }
+    Ok(joined(placed))
+}
+
+/// Where the stretch from `from` to `to` of the clock lay where the PC
+/// showed it last among `shown`, see `place_by_hand`: the latest on the
+/// timeline of the one start that showed all of it, None where two starts
+/// or none did, as which of two starts came later the clock cannot tell.
+fn latest_showing(shown: &[Showing], (from, to): (i64, i64)) -> Option<SpanPlace> {
+    let mut latest: Option<SpanPlace> = None;
+    for (start, end, place) in shown
+        .iter()
+        .filter(|(start, end, _)| start.wall_ms <= from && end.wall_ms >= to)
+    {
+        let here = place.of_piece(start, end, (from, to))?;
+        match latest {
+            Some(known) if (known.start, known.machine) != (here.start, here.machine) => {
+                return None;
+            }
+            Some(known) if known.to_ms >= here.to_ms => {}
+            _ => latest = Some(here),
+        }
+    }
+    latest
+}
+
+/// The stretches of the clock between two points of the records of the
+/// other sessions of `session`'s PC that name a place there and reach into
+/// the clock from `low` to `high`, see `record_showings`: of those that began
+/// before `high` and ended after `low` or have not ended, and of those that
+/// noted a step of the clock, whose record may reach past their start and
+/// end, see `extent::strays`, read once for the batch in `strays`.
+fn shown_on_device(
+    conn: &Connection,
+    session: &Session,
+    (low, high): (i64, i64),
+    strays: &Strays,
+) -> Result<Vec<Showing>> {
+    let format = |ms: i64| {
+        DateTime::from_timestamp_millis(ms).map_or_else(String::new, integrity::format_timestamp)
+    };
+    let mut ids: std::collections::BTreeSet<String> = conn
+        .prepare_cached(
+            "SELECT id FROM sessions
+                 WHERE device_id = ?1 AND started_at_wall < ?3
+                   AND (ended_at_wall IS NULL OR ended_at_wall > ?2)",
+        )?
+        .query_map(
+            params![session.device_id, format(low), format(high)],
+            |row| row.get(0),
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    let stray_showings = strays.on(conn, &session.device_id)?;
+    ids.extend(stray_showings.keys().cloned());
+    ids.remove(&session.id);
+    let mut shown = Vec::new();
+    for id in ids {
+        let read;
+        let of_session = if let Some(known) = stray_showings.get(&id) {
+            known
+        } else {
+            read = record_showings(conn, &id, &session.device_id)?.unwrap_or_default();
+            &read
+        };
+        shown.extend(
+            of_session
+                .iter()
+                .filter(|(from, to, _)| to.wall_ms > low && from.wall_ms < high),
+        );
+    }
+    Ok(shown)
+}
+
+/// The stretches of the clock between two points of the record of the
+/// session `id` that name a place in one start of the PC `device_id`, see
+/// `Showing`. A stretch after a step of the clock or where it stood still
+/// or went back shows nothing. None where the session is gone or of
+/// another PC.
+fn record_showings(conn: &Connection, id: &str, device_id: &str) -> Result<Option<Vec<Showing>>> {
+    let Some(session) = stored_session(conn, id).optional()? else {
+        return Ok(None);
+    };
+    if session.device_id != device_id {
+        return Ok(None);
+    }
+    let events = placing_events(conn, id)?;
+    let until = if session.ended_at_wall.is_none() {
+        last_point(&session, &events)
+    } else {
+        None
+    };
+    let mut shown = Vec::new();
+    let Some((points, ..)) = record_until(&session, record_points(&events), until) else {
+        return Ok(Some(shown));
+    };
+    let mut starts = Starts {
+        device_id: &session.device_id,
+        bound: Vec::new(),
+    };
+    for pair in points.windows(2) {
+        let (from, to) = (pair[0], pair[1]);
+        if to.skipped || to.wall_ms <= from.wall_ms {
+            continue;
+        }
+        if let Some(place) = starts.between(&from, &to) {
+            shown.push((from, to, place));
+        }
+    }
+    Ok(Some(shown))
+}
+
 /// Stores the slices and stretches of a session that has none, with the
 /// games that step aside, `stepping`, without the time it yields to copies
 /// of its play, `yielded`, see `usage::copies::cut`, which stays in its
 /// record but counts nowhere. An open session is stored up to its last
 /// event, as no tracker here adds to it, but for one the tracker here runs,
 /// which keeps none, as every read places it up to the latest tick, see
-/// `sessions::running_here`.
+/// `sessions::running_here`. Time added by hand takes its place from the
+/// records of the PC's other sessions, those that noted a step of the clock
+/// read once in `strays`, see `place_by_hand`.
 fn place_session(
     conn: &Connection,
     session_id: &str,
     stepping: &Stepping,
     yielded: &[(i64, i64)],
+    strays: &Strays,
 ) -> Result<()> {
     let Some(session) = stored_session(conn, session_id).optional()? else {
         return Ok(());
@@ -2079,6 +2291,11 @@ fn place_session(
         }
         Ok(aside)
     })?;
+    let spans = if added_by_hand(conn, session_id)? {
+        place_by_hand(conn, &session, spans, strays)?
+    } else {
+        spans
+    };
     let mut insert_span = conn.prepare_cached(
         "INSERT INTO play_spans (session_id, span_start, span_end, runtime_ms, active_ms, idle_ms,
                  timeline_boot, timeline_machine, timeline_start, timeline_end)
@@ -2124,7 +2341,7 @@ pub fn rebuild_for_game(db: &Database, game_id: &str) -> Result<()> {
 /// `rebuild_for_game` on `conn`, as in a transaction of the caller.
 pub(crate) fn rebuild_for_game_in(conn: &Connection, game_id: &str) -> Result<()> {
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let stepping = stepping_games(conn)?;
+    let (stepping, strays) = (stepping_games(conn)?, Strays::default());
     // Time added by hand counts around play recorded elsewhere, so it is
     // placed once the recorded sessions of these games have their spans.
     let (mut spans, mut by_hand) = (Vec::new(), Vec::new());
@@ -2142,7 +2359,7 @@ pub(crate) fn rebuild_for_game_in(conn: &Connection, game_id: &str) -> Result<()
     // Whether a game steps aside changes no copy's cut.
     let cuts = copies::cuts_for(conn, Some(&ids))?;
     for id in &ids {
-        rebuild_session_with(conn, id, &stepping, &cuts)?;
+        rebuild_session_with(conn, id, &stepping, &cuts, &strays)?;
     }
     // The sessions around all of them, where they lay before, read once.
     let placed: Vec<(String, String, String)> = spans
@@ -2153,7 +2370,7 @@ pub(crate) fn rebuild_for_game_in(conn: &Connection, game_id: &str) -> Result<()
     for id in &ids {
         around.remove(id);
     }
-    rebuild_around(conn, around, &stepping)
+    rebuild_around(conn, around, &stepping, &strays)
 }
 
 /// Builds the slices of every session again but those the tracker here
@@ -2169,7 +2386,7 @@ pub(crate) fn rebuild_all_in(conn: &Connection) -> Result<usize> {
     // their time, and before them sessions added by hand, as their time set
     // aside follows where the time of other devices' sessions fell, which
     // never reads a launcher's.
-    let stepping = stepping_games(conn)?;
+    let (stepping, strays) = (stepping_games(conn)?, Strays::default());
     let mut ids: Vec<(String, bool, bool)> = {
         let mut stmt = conn.prepare(
             "SELECT sessions.id, sessions.game_id, EXISTS(SELECT 1 FROM session_events first
@@ -2186,7 +2403,7 @@ pub(crate) fn rebuild_all_in(conn: &Connection) -> Result<usize> {
     // The copies of phone play weighed once for all, each app at a time.
     let cuts = copies::cuts_for(conn, None)?;
     for (id, ..) in &ids {
-        place_session(conn, id, &stepping, cuts.of(id))?;
+        place_session(conn, id, &stepping, cuts.of(id), &strays)?;
     }
     let built = [
         (PLAY_SLICES_VERSION_SETTING, PLAY_SLICES_VERSION.to_string()),
@@ -3918,6 +4135,108 @@ mod tests {
         // Built again with the recorded session first.
         rebuild_all(&db).unwrap();
         assert_eq!(counted(&db, &added), 0);
+        ledger::act_as(None);
+    }
+
+    #[test]
+    fn by_hand_meets_later_pass() {
+        use crate::db::repo::corrections;
+        use crate::integrity::ledger;
+        use crate::playtime::testing::Mark::{Check, Step};
+        use crate::playtime::testing::{database, game, placed};
+
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        let db = database();
+        let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
+        crate::db::repo::games::set_steps_aside(&db, &client, true).unwrap();
+        // Added by hand from 17:10 to 17:40.
+        let added = corrections::add_manual_session(
+            &db,
+            &match_game,
+            "device",
+            "2026-10-02T17:10:00.000Z",
+            30 * MINUTE,
+            "Played",
+            None,
+        )
+        .unwrap()
+        .id;
+        // The launcher from 17:00, set back an hour at 18:00 and on up to
+        // 17:50, the later pass of the clock the time added by hand takes
+        // its place in, so the launcher steps aside for it there alone.
+        let id = placed(
+            &db,
+            &client,
+            "device",
+            ("2026-10-02T17:00:00Z", 60 * MINUTE),
+            &[Check(60, 60, 60), Step(60, -60), Check(110, 110, 110)],
+        );
+        let places = |db: &Database| -> Vec<(Option<i64>, Option<i64>)> {
+            db.with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT timeline_start, timeline_end FROM play_spans WHERE session_id = ?1",
+                )?;
+                let rows = stmt.query_map([&added], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            })
+            .unwrap()
+        };
+        // Where the later pass showed it, 70 to 100 minutes into the
+        // launcher, which began an hour into the start.
+        let later = [(Some(130 * MINUTE), Some(160 * MINUTE))];
+        assert_eq!(places(&db), later);
+        assert_eq!(counted(&db, &id) / MINUTE, 80);
+        rebuild_all(&db).unwrap();
+        assert_eq!(places(&db), later);
+        assert_eq!(counted(&db, &id) / MINUTE, 80);
+        assert_eq!(counted(&db, &added) / MINUTE, 30);
+        ledger::act_as(None);
+    }
+
+    #[test]
+    fn stray_launcher_places_by_hand() {
+        use crate::db::repo::corrections;
+        use crate::integrity::ledger;
+        use crate::playtime::testing::Mark::{Check, Step};
+        use crate::playtime::testing::{database, game, placed};
+
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        let db = database();
+        let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
+        crate::db::repo::games::set_steps_aside(&db, &client, true).unwrap();
+        // Added by hand from 15:30 to 16:00, where no session ran yet.
+        let added = corrections::add_manual_session(
+            &db,
+            &match_game,
+            "device",
+            "2026-10-02T15:30:00.000Z",
+            30 * MINUTE,
+            "Played",
+            None,
+        )
+        .unwrap()
+        .id;
+        // The launcher from 17:00, set back two hours at 17:30, on to 16:00,
+        // set back half an hour and on to 16:00 again, whose last pass the
+        // time added by hand takes. Its close places that time, so the
+        // launcher steps aside in that pass alone, before any rebuild.
+        let id = placed(
+            &db,
+            &client,
+            "device",
+            ("2026-10-02T17:00:00Z", 60 * MINUTE),
+            &[
+                Check(30, 30, 30),
+                Step(30, -120),
+                Check(60, 60, 60),
+                Step(60, -30),
+                Check(90, 90, 90),
+            ],
+        );
+        assert_eq!(counted(&db, &id) / MINUTE, 60);
+        assert_eq!(counted(&db, &added) / MINUTE, 30);
+        rebuild_all(&db).unwrap();
+        assert_eq!(counted(&db, &id) / MINUTE, 60);
         ledger::act_as(None);
     }
 

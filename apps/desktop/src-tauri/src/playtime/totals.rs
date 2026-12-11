@@ -2495,11 +2495,13 @@ mod tests {
         games::delete_game(&db, &match_game).unwrap();
         crate::playtime::slices::rebuild_aside_around_spans(&db, &spans).unwrap();
         assert_eq!(day_minutes(&db, &client), 180);
-        // A game that steps aside sets no time aside for others.
-        assert!(
+        // A game that steps aside sets no time aside for others, but its
+        // record places time added by hand around it.
+        assert_eq!(
             crate::playtime::slices::spans_beside(&db, &client)
                 .unwrap()
-                .is_empty()
+                .len(),
+            1
         );
     }
 
@@ -2754,6 +2756,109 @@ mod tests {
         ]);
         assert_eq!(layered.covered_ms(), 8 * MINUTE);
         assert_eq!(layered.overlap(RUNTIME), MINUTE);
+    }
+
+    #[test]
+    fn by_hand_plays_in_later_pass() {
+        use crate::db::repo::corrections;
+        use crate::integrity::ledger;
+        use crate::playtime::testing::Mark::{Check, Step};
+
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        let db = testing::database();
+        let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
+        games::set_steps_aside(&db, &client, true).unwrap();
+        // Added by hand from 17:10 to 17:40, which takes its place in the
+        // later pass of a launcher from 17:00, set back an hour at 18:00 and
+        // on up to 17:50, which steps aside for it there.
+        corrections::add_manual_session(
+            &db,
+            &match_game,
+            "device",
+            "2026-10-02T17:10:00.000Z",
+            30 * MINUTE,
+            "Played",
+            None,
+        )
+        .unwrap();
+        testing::placed(
+            &db,
+            &client,
+            "device",
+            ("2026-10-02T17:00:00Z", 60 * MINUTE),
+            &[Check(60, 60, 60), Step(60, -60), Check(110, 110, 110)],
+        );
+        let totals = day_totals(
+            &db,
+            &LiveSessions::default(),
+            &FixedOffset::east_opt(0).unwrap(),
+            date("2026-10-02"),
+            date("2026-10-03"),
+            0,
+        )
+        .unwrap();
+        let part = |game: &str| totals.split[game][RUNTIME] / MINUTE;
+        assert_eq!(
+            (
+                totals.played_ms() / MINUTE,
+                part(&client),
+                part(&match_game)
+            ),
+            (110, 80, 30)
+        );
+        ledger::act_as(None);
+    }
+
+    #[test]
+    fn by_hand_follows_trim() {
+        use crate::db::repo::corrections;
+        use crate::integrity::ledger;
+        use crate::playtime::testing::Mark::{Check, Step};
+
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        let db = testing::database();
+        let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
+        games::set_steps_aside(&db, &client, true).unwrap();
+        corrections::add_manual_session(
+            &db,
+            &match_game,
+            "device",
+            "2026-10-02T17:10:00.000Z",
+            30 * MINUTE,
+            "Played",
+            None,
+        )
+        .unwrap();
+        let launcher = testing::placed(
+            &db,
+            &client,
+            "device",
+            ("2026-10-02T17:00:00Z", 60 * MINUTE),
+            &[Check(60, 60, 60), Step(60, -60), Check(110, 110, 110)],
+        );
+        // Cut at 17:05 in its later pass, which leaves the time added by
+        // hand to the first, where the launcher steps aside for it.
+        corrections::trim_session(&db, &launcher, "2026-10-02T17:05:00.000Z", "Fell asleep")
+            .unwrap();
+        let totals = day_totals(
+            &db,
+            &LiveSessions::default(),
+            &FixedOffset::east_opt(0).unwrap(),
+            date("2026-10-02"),
+            date("2026-10-03"),
+            0,
+        )
+        .unwrap();
+        let part = |game: &str| totals.split[game][RUNTIME] / MINUTE;
+        assert_eq!(
+            (
+                totals.played_ms() / MINUTE,
+                part(&client),
+                part(&match_game)
+            ),
+            (65, 35, 30)
+        );
+        ledger::act_as(None);
     }
 
     #[test]
