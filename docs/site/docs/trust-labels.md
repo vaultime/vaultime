@@ -17,7 +17,7 @@ Edited
 : Tracked, then corrected by you. The old times and your reason stay in the session's log.
 
 Manual
-: Added by you for play Vaultime did not see, like a session on another PC. It counts as active time.
+: Added by you for play Vaultime did not see, like a session on another PC. It counts as active time unless recorded play of the game covers it, see [Add play Vaultime did not see](journal-and-stats.md#add-play-vaultime-did-not-see).
 
 Once its window opens after a start, Vaultime checks the record of each session again, several at a time, as it keeps no checks from one start to the next. Until a session's record is checked its label says **Checking**, never Local, while one already marked Suspicious says so right away. With years of play this takes a second or two, and the pages do not wait for it.
 

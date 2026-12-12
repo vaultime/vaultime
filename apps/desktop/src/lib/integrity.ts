@@ -48,7 +48,7 @@ export function getIntegrityMeta(status: string): IntegrityMeta {
     case "manual":
       return {
         label: "Manual",
-        description: "Added by you, not tracked. It counts as active time.",
+        description: "Added by you, not tracked. It counts as active time unless recorded play of the game covers it.",
       };
     case "local":
     default:

@@ -44,6 +44,11 @@ describe("trust labels", () => {
       expect(getIntegrityMeta(status).description).not.toMatch(/verified|guarantee|proof/i);
     }
   });
+
+  it("says recorded play covers manual time", () => {
+    // A device that recorded the same play counts it, and the time added steps aside.
+    expect(getIntegrityMeta("manual").description).toMatch(/unless recorded play of the game covers it/);
+  });
 });
 
 describe("session log", () => {

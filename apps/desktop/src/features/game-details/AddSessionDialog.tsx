@@ -110,10 +110,10 @@ export function AddSessionDialog({
             <DialogTitle>{timedFrom ? "Save the timed play" : "Add a session"}</DialogTitle>
             <DialogDescription>
               {!timedFrom
-                ? `Play of ${gameTitle} that Vaultime did not see. It counts as active time and is labeled Manual.`
+                ? `Play of ${gameTitle} that Vaultime did not see. It counts as active time unless recorded play of the game covers it, and is labeled Manual.`
                 : timedLengthKnown
-                  ? `Play of ${gameTitle} away from this ${DEVICE}. Change the length if the timer ran on after you stopped playing. It counts as active time and is labeled Manual.`
-                  : `Play of ${gameTitle} away from this ${DEVICE}. The clock changed while the timer ran, so enter how long you played. It counts as active time and is labeled Manual.`}
+                  ? `Play of ${gameTitle} away from this ${DEVICE}. Change the length if the timer ran on after you stopped playing. It counts as active time unless recorded play of the game covers it, and is labeled Manual.`
+                  : `Play of ${gameTitle} away from this ${DEVICE}. The clock changed while the timer ran, so enter how long you played. It counts as active time unless recorded play of the game covers it, and is labeled Manual.`}
             </DialogDescription>
           </DialogHeader>
 
