@@ -125,10 +125,12 @@ pub fn discover_steam_games(db: &Database) -> Result<Vec<DiscoveredGame>> {
         info!("Steam installation not found");
         return Ok(Vec::new());
     };
-    info!("found Steam root: {}", root.display());
+    let libraries = find_library_folders(&root);
+    // Their number alone, as a path may name the player.
+    info!("found Steam with {} libraries", libraries.len());
 
     let existing = library_executables(db)?;
-    let manifests: Vec<(PathBuf, PathBuf)> = find_library_folders(&root)
+    let manifests: Vec<(PathBuf, PathBuf)> = libraries
         .into_iter()
         .flat_map(|library| {
             let steamapps = library.join("steamapps");

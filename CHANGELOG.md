@@ -258,6 +258,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixes
 
+- **The log names no account of the PC.** It named the folder Steam lies in, and other lines named paths in your home folder, which hold your account's name. Every line now writes the home folder as `~`, and the line about Steam says only how many libraries it found.
 - **A game Wine runs counts by its folder on Linux.** Vaultime counts any game program in the folder of a game whose launcher gives each game a folder of its own, but for a game Heroic, Lutris or Steam's Proton runs through Wine it looked only at Wine's own program, so such a game counted only while the program in your library ran. It now reads the Windows program Wine runs, as it does for a native game.
 - **A running game counts once.** When a restore and a merge brought back a second row of a game beside the one in your library, or two rows named one program, a run of the game recorded a session in each, and both counted. A running program now counts for one game: the one it is the program of before one whose folder holds it, then the one added first. Installs you linked to one game still count once together, as before.
 - **A full cloud account says what makes room.** A backup that did not fit beside the newest backup of every other PC was told to delete older backups, which never made room for it. It now says to delete the backups of a PC you no longer use, or to ask whoever runs the server for more space.

@@ -156,9 +156,24 @@ pub fn run() {
     });
 }
 
-/// Logs to the console and to rotated files in the app's log folder.
+/// Logs to the console and to rotated files in the app's log folder, each
+/// line as the plugin writes it but with the home folder written as `~`.
 fn log_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
     tauri_plugin_log::Builder::new()
+        .format(|out, message, record| {
+            let message = message.to_string();
+            let message = crate::paths::without_home(&message);
+            #[cfg(desktop)]
+            out.finish(format_args!(
+                "{}[{}][{}] {}",
+                chrono::Utc::now().format("[%Y-%m-%d][%H:%M:%S]"),
+                record.target(),
+                record.level(),
+                message
+            ));
+            #[cfg(mobile)]
+            out.finish(format_args!("[{}] {}", record.target(), message));
+        })
         .level(LevelFilter::Info)
         .targets([
             Target::new(TargetKind::Stdout),
