@@ -65,7 +65,8 @@ fn place(db: &Database) -> PathBuf {
 }
 
 /// Keeps the newest key of `ring` on the account's server when this PC is
-/// signed in and the server keeps none of that folder or an older one. A
+/// signed in, uses cloud backup, see `credentials::cloud_backup_on`, and
+/// the server keeps none of that folder or an older one. A
 /// key whose recovery key the player has not said they keep stays off it,
 /// as the pick or the change that made it may still go back, see
 /// `picking::unconfirmed`. Fails quietly, as the folder works without it,
@@ -91,6 +92,7 @@ pub(super) fn share(
     let key = ring.newest();
     if !ring.key_file_of_newest().is_some_and(|file| file.account)
         || super::picking::unconfirmed(db).contains(&key.check_hex())
+        || !crate::credentials::cloud_backup_on(db)
     {
         return None;
     }
@@ -255,11 +257,18 @@ pub(super) fn refused(db: &Database, ring: &Ring) -> Option<String> {
 /// folders in use. It runs on a thread of its own, so the pick answers
 /// first, and reads the credential store only without asking. A copy of
 /// another key stays, as another device still uses that folder, and so
-/// does one where the server cannot be asked. Its thread, none for an id
-/// that is not a folder id.
-pub(super) fn drop_copy(folder: &str, check: &str) -> Option<std::thread::JoinHandle<()>> {
+/// does one where the server cannot be asked or cloud backup is off. Its
+/// thread, none for an id that is not a folder id or without cloud backup.
+pub(super) fn drop_copy(
+    db: &Database,
+    folder: &str,
+    check: &str,
+) -> Option<std::thread::JoinHandle<()>> {
     if !key::is_folder_id(folder) {
         warn!("an earlier note names no folder id, so no copy of the account's goes");
+        return None;
+    }
+    if !crate::credentials::cloud_backup_on(db) {
         return None;
     }
     let (folder, check) = (folder.to_owned(), check.to_owned());
@@ -291,10 +300,13 @@ fn drop_now(folder: &str, check: &str) {
 /// before it takes the lock of the steps, see `picking::open_with_account`,
 /// and a copy in the background before it takes the lock of its folder, see
 /// `super::account_copies`, so no lock waits for the server. None where
-/// this PC is not signed in or the server does not answer, and those that
-/// came before one did not. An error only where the store would have to
-/// ask the player first.
-pub(super) fn copies(root: &Path) -> Result<Vec<FolderKey>> {
+/// this PC is not signed in, cloud backup is off or the server does not
+/// answer, and those that came before one did not. An error only where the
+/// store would have to ask the player first.
+pub(super) fn copies(db: &Database, root: &Path) -> Result<Vec<FolderKey>> {
+    if !crate::credentials::cloud_backup_on(db) {
+        return Ok(Vec::new());
+    }
     let online = match Online::open() {
         Ok(online) => online,
         Err(error @ VaultimeError::Locked(_)) => return Err(error),
@@ -456,7 +468,7 @@ mod tests {
     /// The key of the sync folder at `root`, picked as `picked`, taken from
     /// the account's copies as a copy in the background takes it.
     fn open(db: &Database, picked: &Path, root: &Path, reading: Reading) -> Result<bool> {
-        take_copy(db, picked, root, copies(root)?, reading)
+        take_copy(db, picked, root, copies(db, root)?, reading)
     }
 
     /// The sync folder of `pc` as picked.
@@ -1049,7 +1061,36 @@ mod tests {
 
     #[test]
     fn bad_folder_id_drops_nothing() {
-        assert!(drop_copy("../../etc", &"ab".repeat(16)).is_none());
+        let laptop = Pc::new("laptop");
+        assert!(drop_copy(&laptop.db, "../../etc", &"ab".repeat(16)).is_none());
+    }
+
+    #[test]
+    fn cloud_off_asks_no_server() {
+        let laptop = Pc::new("laptop");
+        let (root, _) = encrypted(&laptop);
+        let desktop = Pc::new("desktop");
+        sync_folder(&desktop, &laptop.context.app_dir.join("Dropbox"));
+        // A sign-in kept past turning cloud backup off, as with a store
+        // locked at login.
+        for pc in [&laptop, &desktop] {
+            crate::db::repo::settings::set_setting(
+                &pc.db,
+                crate::constants::CLOUD_BACKUP_SETTING,
+                "false",
+            )
+            .unwrap();
+        }
+        let (server, address) = silent_server();
+        signed_in(&address, &AccountKey::new().unwrap());
+        laptop.act();
+        let ring = ring_of(&laptop, &root);
+        shared_by(&laptop, &ring);
+        let newest = ring.newest();
+        assert!(drop_copy(&laptop.db, newest.folder(), &newest.check_hex()).is_none());
+        desktop.act();
+        assert!(!picking::open_with_account(&desktop.db, true, || Ok(())).unwrap());
+        assert!(server.accept().is_err(), "the server was asked");
     }
 
     #[test]

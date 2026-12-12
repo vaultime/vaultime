@@ -766,7 +766,9 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   folder. Letting in a code past its request leaves it as it is.
 - A PC signed in to a cloud account keeps the newest key on its server,
   sealed with a key from the account key (`account.rs`), and one of the
-  account that lacks it takes it from there. Settings tries that without
+  account that lacks it takes it from there, both only while cloud backup
+  is on (`credentials::cloud_backup_on`), as a locked store may hide a
+  sign-in, which keeps the switch on. Settings tries that without
   asking too, and a store that would ask waits for the player's Unlock. A
   key whose recovery key nobody said they keep stays off the server, as the
   step that made it can still go back. Only a copy of this key or of a newer

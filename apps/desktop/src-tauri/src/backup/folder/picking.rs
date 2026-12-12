@@ -322,7 +322,7 @@ pub fn choose(
             && at == picked_text
             && before_id != made_id
         {
-            super::account::drop_copy(before_id, check);
+            super::account::drop_copy(db, before_id, check);
         }
         if let Err(error) = key::settle(db, key::Wait::Never) {
             log::warn!("could not drop the key of the sync folder before: {error}");
@@ -733,9 +733,9 @@ fn account_way_in(db: &Database, asked: bool, copy: impl FnOnce() -> Result<()>)
     super::answers(&picked)?;
     let root = root_in(&picked);
     let copies = if asked {
-        super::account::copies(&root)
+        super::account::copies(db, &root)
     } else {
-        secure_storage::quietly(|| super::account::copies(&root))
+        secure_storage::quietly(|| super::account::copies(db, &root))
     }?;
     if copies.is_empty() {
         return Ok(false);

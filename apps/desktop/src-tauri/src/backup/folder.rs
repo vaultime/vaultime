@@ -879,7 +879,7 @@ fn account_copies(db: &Database, picked: &Path) -> Vec<key::FolderKey> {
     let root = root_in(picked);
     match key::access_at(db, picked, &root, key::Reading::Background) {
         Ok(key::Access::Locked | key::Access::Behind(..)) => {
-            account::copies(&root).unwrap_or_default()
+            account::copies(db, &root).unwrap_or_default()
         }
         _ => Vec::new(),
     }

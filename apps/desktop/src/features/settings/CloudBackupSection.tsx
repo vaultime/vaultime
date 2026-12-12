@@ -12,10 +12,16 @@ import { DEVICE } from "@/lib/platform";
 
 /** Whether this PC uses cloud backup, which brings the Cloud page into the menu. */
 export function CloudBackupSection({ onError }: { onError: (message: string | null) => void }) {
-  const { enabled, account, oldAccount } = useCloudSession();
+  const { enabled, account, oldAccount, locked } = useCloudSession();
   const { save } = useSettings();
   // An account of 0.7 waiting to move keeps the Cloud page, where it moves.
-  const signedIn = account !== null || oldAccount !== null;
+  // A locked store may hide a sign-in, which only the Cloud page shows.
+  const signedIn = account !== null || oldAccount !== null || locked;
+  const cloudPage = (
+    <Link to="/cloud" className="underline underline-offset-2 hover:text-soft">
+      Cloud page
+    </Link>
+  );
 
   async function change(next: boolean) {
     try {
@@ -32,14 +38,13 @@ export function CloudBackupSection({ onError }: { onError: (message: string | nu
         label="Use cloud backup"
         htmlFor="use-cloud-backup"
         hint={
-          signedIn ? (
+          account === null && oldAccount === null && locked ? (
             <>
-              This {DEVICE} is signed in. Sign out on the{" "}
-              <Link to="/cloud" className="underline underline-offset-2 hover:text-soft">
-                Cloud page
-              </Link>{" "}
-              to turn it off.
+              The credential store keeps the sign-in of this {DEVICE} locked. Unlock it on the {cloudPage} to turn
+              cloud backup off.
             </>
+          ) : signedIn ? (
+            <>This {DEVICE} is signed in. Sign out on the {cloudPage} to turn it off.</>
           ) : enabled ? (
             "Connect and sign in on the Cloud page in the menu."
           ) : (

@@ -48,6 +48,15 @@ pub fn load_in_front(app_dir: &Path, cloud: bool) -> Loaded {
     Loaded { pairing, cloud }
 }
 
+/// Whether this device uses cloud backup, the only time the core reads the
+/// cloud sign-in or reaches the account's server. Unset on PCs from before
+/// the switch, whose start decides it, it counts as on, and a setting that
+/// does not read as off.
+pub fn cloud_backup_on(db: &crate::db::connection::Database) -> bool {
+    crate::db::repo::settings::get_setting(db, crate::constants::CLOUD_BACKUP_SETTING)
+        .is_ok_and(|setting| setting.as_deref() != Some("false"))
+}
+
 /// Reads the keys the background needs the first time the window comes in
 /// front in this run, and tells the pages what it read.
 #[cfg(desktop)]
@@ -65,12 +74,8 @@ pub fn on_front<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         .name("vaultime-credentials".into())
         .spawn(move || {
             let app_dir = app.state::<crate::AppContext>().app_dir.clone();
-            // Unset on PCs from before the switch, whose start decides it.
-            let cloud = crate::db::repo::settings::get_setting(
-                &app.state::<std::sync::Arc<crate::db::connection::Database>>(),
-                crate::constants::CLOUD_BACKUP_SETTING,
-            )
-            .is_ok_and(|setting| setting.as_deref() != Some("false"));
+            let cloud =
+                cloud_backup_on(&app.state::<std::sync::Arc<crate::db::connection::Database>>());
             let loaded = load_in_front(&app_dir, cloud);
             // Quietly, after the reads that may have unlocked the store.
             crate::boot::retry_key(
