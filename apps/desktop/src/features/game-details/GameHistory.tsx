@@ -13,7 +13,7 @@ import { GAME_HISTORY_DAYS, GAME_HISTORY_MONTHS, LIVE_TOTALS_REFRESH_MS } from "
 import { markColors, type GameTint } from "@/lib/game-tint";
 import { groupByBucket } from "@/lib/play-totals";
 import * as api from "@/lib/tauri";
-import { parseVaultimeDate, startOfDay, toDayKey, UI_LOCALE } from "@/lib/time";
+import { parseVaultimeDate, startOfDay, toDayKey, UI_LOCALE, weekdayOf } from "@/lib/time";
 import type { PlayBucket, PlayTotal, Session } from "@/lib/types";
 import { useRefreshWhile } from "@/lib/use-refresh-while";
 import { describeError } from "@/lib/utils";
@@ -58,7 +58,7 @@ function queryOf(range: Range, now: Date, firstYear: number): [string, string, P
   }
 }
 
-/** The columns of a range, oldest first, with nothing played filled in as zero. */
+/** The columns of a range, oldest first, with nothing played filled in as zero, the days named on each Monday. */
 function pointsOf(range: Exclude<Range, "calendar">, totals: PlayTotal[], now: Date, firstYear: number): PlayPoint[] {
   const byKey = new Map(totals.map((total) => [total.bucket, total]));
   const point = (key: string, label: string, name: string): PlayPoint => ({
@@ -71,7 +71,7 @@ function pointsOf(range: Exclude<Range, "calendar">, totals: PlayTotal[], now: D
   if (range === "days") {
     return Array.from({ length: GAME_HISTORY_DAYS }, (_, index) => {
       const day = startOfDay(now, -(GAME_HISTORY_DAYS - 1 - index));
-      return point(toDayKey(day), DAY_LABEL.format(day), DAY_NAME.format(day));
+      return { ...point(toDayKey(day), DAY_LABEL.format(day), DAY_NAME.format(day)), mark: weekdayOf(day) === 0 };
     });
   }
   if (range === "months") {
@@ -182,6 +182,8 @@ export function GameHistory({
           />
         ) : (
           <PlayBars
+            // Each range starts with no column marked.
+            key={range}
             points={pointsOf(range, totals, now, firstYear)}
             label={
               range === "days"
@@ -190,9 +192,10 @@ export function GameHistory({
                   ? `Active and idle time in each of the last ${numberWords(GAME_HISTORY_MONTHS)} months`
                   : "Active and idle time in each year"
             }
-            axis={range === "days" ? "ends" : "all"}
+            axis={range === "days" ? "marks" : "all"}
             lastLabel={range === "days" ? "Today" : undefined}
             empty={range === "days" ? "Not played on any of these days." : "Not played in this time."}
+            onOpenDay={range === "days" ? (day) => navigate(`/journal?day=${day.key}`) : undefined}
           />
         ))}
     </section>

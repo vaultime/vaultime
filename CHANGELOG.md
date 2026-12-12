@@ -249,6 +249,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Less memory in the tray on Windows.** While Vaultime waits in the tray, its window gives back the memory it can spare, and takes it again when it opens.
 - **Report a problem from Settings.** Settings, About copies the details a report needs, the version, the system, how Vaultime detects play and the size of the window and its text, without any game, folder or account, opens the bug report form on GitHub and, on a PC, the folder of the log files.
 - **Screen readers name more.** Repeated pickers and the buttons of a row say which row they belong to, the live bar's stop button says what it stops, each hour of the week clock has a name, and the focus moves on when the control that held it goes away.
+- **A game's last 30 days read at a glance.** Each day of a game's History has a faint slot, also one without play, the day you point at or move to with the arrow keys lights up from top to bottom, and each Monday's date sits under its own column, with today at the end. Clicking or tapping a day with play opens it in the journal, as the calendar of every day does.
 
 ### Website
 

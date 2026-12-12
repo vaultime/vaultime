@@ -208,6 +208,8 @@ export const GAME_HISTORY_MONTHS = 12;
 
 /** Shortest visible bar in a chart, in percent of its height, so small days still show. */
 export const CHART_MIN_BAR_PERCENT = 3;
+/** Least room between two names under a chart's columns, in pixels, or the earlier one is left out. */
+export const AXIS_LABEL_GAP_PX = 8;
 
 /** How often charts read the totals again while a game runs. */
 export const LIVE_TOTALS_REFRESH_MS = MINUTE_MS;

@@ -6,7 +6,7 @@ Every game has a page in the colors of its cover, with its history, its totals a
 
 ## History
 
-**History** charts the game's active and idle time over the last **30 days**, **12 months** or all **Years**. **Every day** shows a calendar of the year for this game alone, and clicking a day opens that day in the journal.
+**History** charts the game's active and idle time over the last **30 days**, **12 months** or all **Years**. Each day, month or year has a faint slot, also one without play, and the one you point at, or move to with the arrow keys, lights up from top to bottom beside a card with its time. The 30 days name each Monday under its own column, as many as fit, and today at the end, and clicking or tapping a day with play opens that day in the journal, as Enter does. **Every day** shows a calendar of the year for this game alone, and clicking a day opens that day in the journal.
 
 ## Sessions and the event log
 

@@ -372,7 +372,7 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     text: "Sessions",
     sources: ["components/charts/PlayBars.tsx"],
     // The newest bar, whose card stands at the right edge.
-    open: hover('ol[aria-label^="Active and idle time"] > li[tabindex]', "last"),
+    open: hover('[role="grid"][aria-label^="Active and idle time"] [role="gridcell"]', "last"),
     placed: "pointer",
   },
   {
