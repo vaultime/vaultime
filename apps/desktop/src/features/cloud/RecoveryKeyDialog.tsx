@@ -14,7 +14,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { CAN, DEVICE, saveFile } from "@/lib/platform";
+import { ANY_DEVICE, CAN, saveFile } from "@/lib/platform";
 import { cloudSaveRecoveryKey, syncFolderSaveRecoveryKey } from "@/lib/tauri";
 import { describeError } from "@/lib/utils";
 import { useCloudSession } from "./cloud-context";
@@ -37,7 +37,7 @@ const KINDS: Record<
   },
   "sync-folder": {
     title: "Recovery key of the sync folder",
-    opens: `It opens the backups in the sync folder on a new ${DEVICE} when none of yours that use the folder is at hand. Without this key or a ${DEVICE} that has the folder's key nobody can open these backups, Vaultime included.`,
+    opens: `It opens the backups in the sync folder on a new ${ANY_DEVICE} when none of yours that use the folder is at hand. Without this key or a ${ANY_DEVICE} that has the folder's key nobody can open these backups, Vaultime included.`,
     replaced: "The earlier recovery key opens no new backups.",
     file: "Vaultime sync folder recovery key.txt",
     save: (path, key) => syncFolderSaveRecoveryKey(path, key),

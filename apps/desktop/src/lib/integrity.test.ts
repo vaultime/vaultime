@@ -160,15 +160,15 @@ describe("session log", () => {
 
   it("tells how long a gap was and how far the clock was off", () => {
     expect(getIntegrityEventDetail(event("tracking_gap", { wall_gap_ms: 90 * 60_000 }))).toBe(
-      "1h 30m not counted while the PC slept or tracking paused",
+      "1h 30m not counted while the computer slept or tracking paused",
     );
     expect(getIntegrityEventDetail(event("tracking_gap"))).toBe(
-      "Time while the PC slept or tracking paused was not counted",
+      "Time while the computer slept or tracking paused was not counted",
     );
     // The real length of a pause the clock that counts through sleep measured.
     const stepped = { wall_gap_ms: 2 * 3_600_000 + 40_000, since_boot_gap_ms: 2 * 3_600_000, clock_step_ms: 40_000 };
     expect(getIntegrityEventDetail(event("tracking_gap", stepped))).toBe(
-      "2h 00m not counted while the PC slept or tracking paused, and the system clock was set 40s ahead meanwhile",
+      "2h 00m not counted while the computer slept or tracking paused, and the system clock was set 40s ahead meanwhile",
     );
     expect(getIntegrityEventDetail(event("started"))).toBe("First entry in the session's record");
     expect(getIntegrityEventDetail(event("ended"))).toBe("Session closed cleanly");

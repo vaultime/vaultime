@@ -238,8 +238,8 @@ export function getIntegrityEventDetail(event: LoggedEvent): string {
       const step = typeof payload?.clock_step_ms === "number" ? payload.clock_step_ms : 0;
       const moved = step === 0 ? "" : `, and the system clock was set ${clockChange(step)} meanwhile`;
       return gapMs === null
-        ? "Time while the PC slept or tracking paused was not counted"
-        : `${formatHoursMinutes(gapMs)} not counted while the PC slept or tracking paused${moved}`;
+        ? "Time while the computer slept or tracking paused was not counted"
+        : `${formatHoursMinutes(gapMs)} not counted while the computer slept or tracking paused${moved}`;
     }
     case "clock_step": {
       const step = typeof payload?.step_ms === "number" ? payload.step_ms : null;

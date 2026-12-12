@@ -87,7 +87,7 @@ class PicturesTest {
   @Test
   fun unreadablePhotoSaysWhatToDo() {
     val avifBeforeTwelve = Pictures.unreadable(PhotoType.AVIF, Build.VERSION_CODES.R)
-    assertEquals("This phone's Android cannot read AVIF pictures. Save it as PNG or JPEG and pick that.", avifBeforeTwelve)
+    assertEquals("Android 11 and earlier cannot read AVIF pictures. Save it as PNG or JPEG and pick that.", avifBeforeTwelve)
     val damaged = Pictures.unreadable(PhotoType.AVIF, Build.VERSION_CODES.S)
     assertTrue(damaged.startsWith("Android could not read this picture"))
     assertEquals(damaged, Pictures.unreadable(PhotoType.HEIF, Build.VERSION_CODES.Q))

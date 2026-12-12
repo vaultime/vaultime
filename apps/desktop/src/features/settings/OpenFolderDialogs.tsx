@@ -263,7 +263,7 @@ function DeletePlain({
       <DialogHeader>
         <DialogTitle>Delete these backups?</DialogTitle>
         <DialogDescription>
-          The backups of {pc.name ?? `this ${ANY_DEVICE}`} in the sync folder are not encrypted. They go from the folder
+          The backups of {pc.name ?? `that ${ANY_DEVICE}`} in the sync folder are not encrypted. They go from the folder
           for every {ANY_DEVICE} that uses it. Do this for a {ANY_DEVICE} you no longer use. Your sync service may keep
           them in its version history for a while.
         </DialogDescription>

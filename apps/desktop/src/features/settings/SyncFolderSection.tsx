@@ -99,7 +99,7 @@ function keyNotice(state: FolderKeyState | null, shows: boolean): string | null 
           !shows &&
           "Vaultime closed before you said you keep the sync folder's new recovery key, which may not have shown at all. Change the key to get a new one.",
         state.key_file_gone &&
-          `The key file of the sync folder is gone, so a new ${DEVICE} cannot open the folder with its recovery key. Change the key to write a new one.`,
+          `The key file of the sync folder is gone, so a new ${ANY_DEVICE} cannot open the folder with its recovery key. Change the key to write a new one.`,
         state.forged.length > 0 &&
           `Vaultime ignores ${state.forged.length === 1 ? "a key file" : "key files"} in the sync folder that no ${ANY_DEVICE} with the key wrote: ${state.forged.join(", ")}.`,
       ].filter(Boolean);

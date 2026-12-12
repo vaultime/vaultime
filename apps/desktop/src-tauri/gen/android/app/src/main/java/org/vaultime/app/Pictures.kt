@@ -88,7 +88,7 @@ object Pictures {
   /** What a photo of [type] says that Android at API level [sdk] could not read. */
   fun unreadable(type: PhotoType, sdk: Int): String =
     if (type == PhotoType.AVIF && sdk < Build.VERSION_CODES.S) {
-      "This phone's Android cannot read AVIF pictures. Save it as PNG or JPEG and pick that."
+      "Android 11 and earlier cannot read AVIF pictures. Save it as PNG or JPEG and pick that."
     } else {
       "Android could not read this picture, which may be damaged. Save it as PNG or JPEG in another app and pick that."
     }
