@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { ErrorLine } from "@/components/layout/ErrorLine";
+import { Notice } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import { useHeldBack } from "@/features/phone/held-back";
 import { ReadStatus } from "@/features/phone/ReadStatus";
@@ -12,21 +13,12 @@ import { PHONE } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import type { RecentPlay } from "@/lib/types";
 import { useRefreshWhile } from "@/lib/use-refresh-while";
+import { describeError } from "@/lib/utils";
 import { LibraryHero } from "./components/LibraryHero";
 import { SharedPlayLines } from "./components/SharedPlay";
 import { RecentStats } from "./components/RecentStats";
 import { Shelf } from "./components/Shelf";
 import { useLibrary, usePlaying } from "./library-context";
-
-/** Shown when the core cannot sum up the last days, so the page still opens. */
-const NO_RECENT_PLAY: RecentPlay = {
-  played_ms: 0,
-  active_ms: 0,
-  sessions_count: 0,
-  days_count: 0,
-  games: [],
-  longest_session: null,
-};
 
 /** The game you play now or last, the last days in numbers and the games to go back to. */
 export function HomePage() {
@@ -38,23 +30,28 @@ export function HomePage() {
   const openDiscover = () => void navigate("/library?discover=1");
   const openAdd = () => void navigate("/library?add=1");
 
-  // Read again whenever a session starts or ends, on a new day, and while a game runs.
+  // Read again whenever a session starts or ends, on a new day, while a
+  // game runs and on Try again. A failed read says so in place of the numbers.
   const [recent, setRecent] = useState<RecentPlay | null>(null);
+  const [recentError, setRecentError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const refreshed = useRefreshWhile(playing.size > 0, LIVE_TOTALS_REFRESH_MS);
   useEffect(() => {
     let cancelled = false;
     api
       .getRecentPlay(RECENT_DAYS)
       .then((next) => {
-        if (!cancelled) setRecent(next);
+        if (cancelled) return;
+        setRecent(next);
+        setRecentError(null);
       })
-      .catch(() => {
-        if (!cancelled) setRecent((current) => current ?? NO_RECENT_PLAY);
+      .catch((readError) => {
+        if (!cancelled) setRecentError(describeError(readError));
       });
     return () => {
       cancelled = true;
     };
-  }, [sessions, today, refreshed]);
+  }, [sessions, today, refreshed, attempt]);
 
   // A phone's play its read holds open comes before the play it ended.
   const featured =
@@ -65,7 +62,7 @@ export function HomePage() {
   const shelf = visible.filter((summary) => summary.lastPlayedAt && summary !== featured);
 
   // Waits for the last days too, so the hero's sentence does not change as it shows.
-  if (!loaded || (featured && !recent)) return null;
+  if (!loaded || (featured && !recent && !recentError)) return null;
 
   // Nothing came in, which says nothing about whether there are games.
   if (error && summaries.length === 0) {
@@ -106,7 +103,20 @@ export function HomePage() {
       {PHONE && <ReadStatus className="border-b border-rule px-(--gutter) py-3" />}
       <SharedPlayLines className="border-b border-rule px-(--gutter) py-3" />
 
-      {featured && recent && <RecentStats recent={recent} summaries={summaries} />}
+      {featured && recentError ? (
+        <div className="border-b border-rule px-(--gutter) py-3">
+          <Notice tone="warning">
+            <span>
+              The past {RECENT_DAYS} days could not be read: {recentError}
+            </span>
+            <Button variant="outline" size="sm" onClick={() => setAttempt((count) => count + 1)}>
+              Try again
+            </Button>
+          </Notice>
+        </div>
+      ) : (
+        featured && recent && <RecentStats recent={recent} summaries={summaries} />
+      )}
 
       {shelf.length > 0 && (
         <Shelf games={shelf} playing={playing} totalCount={visible.length} onShowAll={() => void navigate("/library")} />
