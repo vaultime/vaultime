@@ -55,7 +55,7 @@ Settings, Export saves every finished session:
 - **Export as CSV** for a spreadsheet,
 - **Export as JSON** for other tools. The file names its format, `vaultime-sessions`, and a version.
 
-Times are in your time zone and durations in seconds. On a phone, Android's file picker asks where the file goes.
+Times are in your time zone and durations in seconds. Each session has its record, `runtime_seconds`, `active_seconds` and `idle_seconds`, which keeps time that counts elsewhere too: time set aside for another game, time you added that recorded play covers, and time counted with another copy of the game, as two installs at once or two reads of the same play on a phone. What it adds to the stats is in `counted_runtime_seconds`, `counted_active_seconds` and `counted_idle_seconds`, and `counts_as_play` says whether it counts as a session. Add up the counted columns to match the stats, never the record. The JSON file names version 3. On a phone, Android's file picker asks where the file goes.
 
 ## What goes online
 

@@ -221,11 +221,18 @@ pub fn get_notable_events_for_sessions(
 #[tauri::command(async)]
 pub fn export_sessions(
     db: State<'_, Arc<Database>>,
+    live: State<'_, Arc<LiveSessions>>,
     app_context: State<'_, AppContext>,
     path: String,
     format: crate::export::ExportFormat,
 ) -> Result<usize, VaultimeError> {
-    crate::export::export_sessions(&db, Path::new(&path), format, &app_context.app_version)
+    crate::export::export_sessions(
+        &db,
+        &live,
+        Path::new(&path),
+        format,
+        &app_context.app_version,
+    )
 }
 
 /// Counts a closed session only up to `ended_at`, with a reason, in the

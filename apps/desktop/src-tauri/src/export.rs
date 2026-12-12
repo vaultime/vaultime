@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Sessions as a CSV or JSON file for spreadsheets and other tools. A session
-//! that still runs is left out until it ends.
+//! that still runs is left out until it ends. Each keeps its record beside
+//! what counts of it, which the stats and totals add up.
 
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use chrono::{DateTime, Local, SecondsFormat};
@@ -14,17 +16,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::constants::{EXPORT_FORMAT_NAME, EXPORT_FORMAT_VERSION};
 use crate::db::connection::Database;
-use crate::db::models::Game;
+use crate::db::models::{Game, Session};
 use crate::db::repo::{annotations, games, sessions};
 use crate::earlier;
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
+use crate::playtime::totals;
+use crate::tracking::live::LiveSessions;
 
 /// Lets spreadsheet apps read the file as UTF-8.
 const UTF8_BOM: &str = "\u{feff}";
 /// Line ending of CSV, as RFC 4180 sets it.
 const CSV_LINE_END: &str = "\r\n";
-const CSV_COLUMNS: [&str; 13] = [
+/// The record's columns first, as before, and what counts of it last, so
+/// a sheet that reads columns by place keeps working.
+const CSV_COLUMNS: [&str; 17] = [
     "game",
     "started_at",
     "ended_at",
@@ -38,6 +44,10 @@ const CSV_COLUMNS: [&str; 13] = [
     "recorded_as",
     "launcher",
     "recorded_game_id",
+    "counted_runtime_seconds",
+    "counted_active_seconds",
+    "counted_idle_seconds",
+    "counts_as_play",
 ];
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -62,9 +72,18 @@ struct ExportedSession {
     launcher: Option<String>,
     started_at: String,
     ended_at: String,
+    /// The record, which keeps time that counts elsewhere too, so it is
+    /// never summed.
     runtime_seconds: u64,
     active_seconds: u64,
     idle_seconds: u64,
+    /// What the session adds to the stats and totals: its record without
+    /// the time set aside and the time counted with another copy of its game.
+    counted_runtime_seconds: u64,
+    counted_active_seconds: u64,
+    counted_idle_seconds: u64,
+    /// Whether it counts as a session of play, as it adds time.
+    counts_as_play: bool,
     /// The trust label, such as `local` or `edited`.
     trust: String,
     note: Option<String>,
@@ -94,17 +113,76 @@ struct JsonExport {
     sessions: Vec<ExportedSession>,
 }
 
+/// What an export holds, read in one transaction, so what counts of each
+/// session agrees with its row and the games it shows as.
+struct Library {
+    games: Vec<Game>,
+    links: HashMap<String, String>,
+    /// Newest first, each with what counts of it, see `totals::show_counted_in`.
+    sessions: Vec<Session>,
+    notes: HashMap<String, String>,
+    /// The latest status of each game.
+    statuses: HashMap<String, String>,
+    /// Each game's playtime from before Vaultime, with its source.
+    earlier: HashMap<String, (i64, String)>,
+}
+
+/// Reads every session with what counts of it, as every page counts it,
+/// with `live` the tracker's counters, and the library around them, then
+/// checks the chains it left unchecked.
+fn read_library(db: &Database, live: &LiveSessions) -> Result<Library> {
+    // One full listing at a time, as `sessions::list_sessions_checked` takes it.
+    let _full = db
+        .listing_lock()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    // One copy of the counters, so a tick meanwhile moves no part of it.
+    let live = &live.snapshot();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let (mut listing, mut library) = db.with_transaction(|conn| {
+        let mut listing = sessions::listed_in(conn)?;
+        for session in &mut listing.sessions {
+            live.apply(session);
+        }
+        totals::show_counted_in(conn, live, &mut listing.sessions, now_ms)?;
+        // Changes come oldest first, so the last one per game is its status.
+        let mut statuses = HashMap::new();
+        for change in annotations::counted_changes(conn)? {
+            statuses.insert(change.game_id, change.status);
+        }
+        let library = Library {
+            games: games::list_all_games_in(conn)?,
+            links: games::links_in(conn)?,
+            sessions: Vec::new(),
+            notes: annotations::session_notes_in(conn)?
+                .into_iter()
+                .map(|note| (note.session_id, note.note))
+                .collect(),
+            statuses,
+            earlier: earlier::earlier_playtime_in(conn)?
+                .into_iter()
+                .map(|entry| (entry.game_id, (entry.earlier_ms, entry.source)))
+                .collect(),
+        };
+        Ok((listing, library))
+    })?;
+    sessions::check_listed(db, &mut listing)?;
+    library.sessions = listing.sessions;
+    Ok(library)
+}
+
 /// Writes every finished session to `path`, oldest first, and returns how
-/// many it wrote.
+/// many it wrote. `live` holds the tracker's counters, so a game that runs
+/// sets aside what it sets aside on the pages.
 pub fn export_sessions(
     db: &Database,
+    live: &LiveSessions,
     path: &Path,
     format: ExportFormat,
     app_version: &str,
 ) -> Result<usize> {
-    let games = games::list_all_games(db)?;
-    let links = games::links(db)?;
-    let sessions = exported_sessions(db, &games, &links)?;
+    let library = read_library(db, live)?;
+    let sessions = exported_sessions(&library);
     let count = sessions.len();
     let contents = match format {
         ExportFormat::Csv => to_csv(&sessions),
@@ -114,7 +192,7 @@ pub fn export_sessions(
                 version: EXPORT_FORMAT_VERSION,
                 exported_at: local_time(&integrity::now_timestamp()),
                 app_version: app_version.to_string(),
-                games: exported_games(db, games, &links)?,
+                games: exported_games(library),
                 sessions,
             };
             serde_json::to_string_pretty(&export).map_err(|error| {
@@ -127,23 +205,21 @@ pub fn export_sessions(
     Ok(count)
 }
 
-/// Each finished session, with `games` and `links` as the library has them.
-fn exported_sessions(
-    db: &Database,
-    games: &[Game],
-    links: &HashMap<String, String>,
-) -> Result<Vec<ExportedSession>> {
-    let games: HashMap<&str, &Game> = games.iter().map(|game| (game.id.as_str(), game)).collect();
-    let title = |id: &str| games.get(id).map_or_default(|game| game.title.clone());
-    let notes: HashMap<String, String> = annotations::list_session_notes(db)?
-        .into_iter()
-        .map(|note| (note.session_id, note.note))
+/// Each finished session of `library`, oldest first.
+fn exported_sessions(library: &Library) -> Vec<ExportedSession> {
+    let games: HashMap<&str, &Game> = library
+        .games
+        .iter()
+        .map(|game| (game.id.as_str(), game))
         .collect();
-    let mut exported: Vec<ExportedSession> = sessions::list_all_sessions(db)?
-        .into_iter()
+    let title = |id: &str| games.get(id).map_or_default(|game| game.title.clone());
+    let mut exported: Vec<ExportedSession> = library
+        .sessions
+        .iter()
         .filter_map(|session| {
             let ended_at = session.ended_at_wall.as_deref().map(local_time)?;
-            let shown = links
+            let shown = library
+                .links
                 .get(&session.game_id)
                 .cloned()
                 .unwrap_or_else(|| session.game_id.clone());
@@ -154,37 +230,35 @@ fn exported_sessions(
                 launcher: games
                     .get(session.game_id.as_str())
                     .and_then(|game| game.launcher_source.clone()),
-                recorded_game_id: session.game_id,
+                recorded_game_id: session.game_id.clone(),
                 started_at: local_time(&session.started_at_wall),
                 ended_at,
                 runtime_seconds: seconds(session.runtime_ms),
                 active_seconds: seconds(session.active_ms),
                 idle_seconds: seconds(session.idle_ms),
-                trust: session.integrity_status,
-                note: notes.get(&session.id).cloned(),
-                id: session.id,
+                counted_runtime_seconds: seconds(session.counted_runtime_ms),
+                counted_active_seconds: seconds(session.counted_active_ms),
+                counted_idle_seconds: seconds(session.counted_idle_ms),
+                counts_as_play: session.counts_as_play,
+                trust: session.integrity_status.clone(),
+                note: library.notes.get(&session.id).cloned(),
+                id: session.id.clone(),
             })
         })
         .collect();
     exported.reverse();
-    Ok(exported)
+    exported
 }
 
-fn exported_games(
-    db: &Database,
-    games: Vec<Game>,
-    links: &HashMap<String, String>,
-) -> Result<Vec<ExportedGame>> {
-    // Changes come oldest first, so the last one per game is its status.
-    let mut statuses = HashMap::new();
-    for change in annotations::list_status_changes(db)? {
-        statuses.insert(change.game_id, change.status);
-    }
-    let earlier: HashMap<String, (i64, String)> = earlier::earlier_playtime(db)?
-        .into_iter()
-        .map(|entry| (entry.game_id, (entry.earlier_ms, entry.source)))
-        .collect();
-    Ok(games
+fn exported_games(library: Library) -> Vec<ExportedGame> {
+    let Library {
+        games,
+        links,
+        statuses,
+        earlier,
+        ..
+    } = library;
+    games
         .into_iter()
         .map(|game| {
             let earlier = earlier.get(&game.id).filter(|(ms, _)| *ms > 0);
@@ -202,7 +276,7 @@ fn exported_games(
                 id: game.id,
             }
         })
-        .collect())
+        .collect()
 }
 
 /// Local time with its offset, which spreadsheets and people read more easily
@@ -226,12 +300,23 @@ fn to_csv(sessions: &[ExportedSession]) -> String {
     csv.push_str(&CSV_COLUMNS.join(","));
     csv.push_str(CSV_LINE_END);
     for session in sessions {
-        let [runtime, active, idle] = [
+        let [
+            runtime,
+            active,
+            idle,
+            counted_runtime,
+            counted_active,
+            counted_idle,
+        ] = [
             session.runtime_seconds,
             session.active_seconds,
             session.idle_seconds,
+            session.counted_runtime_seconds,
+            session.counted_active_seconds,
+            session.counted_idle_seconds,
         ]
         .map(|seconds| seconds.to_string());
+        let counts_as_play = session.counts_as_play.to_string();
         let row = [
             session.game.as_str(),
             &session.started_at,
@@ -246,6 +331,10 @@ fn to_csv(sessions: &[ExportedSession]) -> String {
             &session.recorded_as,
             session.launcher.as_deref().unwrap_or_default(),
             &session.recorded_game_id,
+            &counted_runtime,
+            &counted_active,
+            &counted_idle,
+            &counts_as_play,
         ];
         let fields: Vec<String> = row.into_iter().map(csv_field).collect();
         csv.push_str(&fields.join(","));
@@ -314,7 +403,14 @@ mod tests {
         sessions::create_session(&db, &game_id, DEVICE).unwrap();
 
         let path = dir.join("sessions.csv");
-        let count = export_sessions(&db, &path, ExportFormat::Csv, "0.1.0").unwrap();
+        let count = export_sessions(
+            &db,
+            &LiveSessions::default(),
+            &path,
+            ExportFormat::Csv,
+            "0.1.0",
+        )
+        .unwrap();
         assert_eq!(count, 2);
 
         let csv = fs::read_to_string(&path).unwrap();
@@ -339,7 +435,14 @@ mod tests {
         annotations::set_game_status(&db, &game_id, "finished").unwrap();
 
         let path = dir.join("sessions.json");
-        export_sessions(&db, &path, ExportFormat::Json, "0.1.0").unwrap();
+        export_sessions(
+            &db,
+            &LiveSessions::default(),
+            &path,
+            ExportFormat::Json,
+            "0.1.0",
+        )
+        .unwrap();
         let json: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
 
@@ -371,7 +474,14 @@ mod tests {
         games::link_game(&db, &gog.id, Some(&game_id)).unwrap();
 
         let path = dir.join("sessions.json");
-        export_sessions(&db, &path, ExportFormat::Json, "0.1.0").unwrap();
+        export_sessions(
+            &db,
+            &LiveSessions::default(),
+            &path,
+            ExportFormat::Json,
+            "0.1.0",
+        )
+        .unwrap();
         let json: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         let session = &json["sessions"][0];
@@ -388,9 +498,52 @@ mod tests {
         assert_eq!(linked["counts_as"], game_id.as_str());
 
         let csv_path = dir.join("sessions.csv");
-        export_sessions(&db, &csv_path, ExportFormat::Csv, "0.1.0").unwrap();
+        export_sessions(
+            &db,
+            &LiveSessions::default(),
+            &csv_path,
+            ExportFormat::Csv,
+            "0.1.0",
+        )
+        .unwrap();
         let csv = fs::read_to_string(&csv_path).unwrap();
-        assert!(csv.contains(&format!(",Hades II (GOG),gog,{}\r\n", gog.id)));
+        assert!(csv.contains(&format!(
+            ",Hades II (GOG),gog,{},3600,3600,0,true\r\n",
+            gog.id
+        )));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn counted_columns_add_up() {
+        use crate::playtime::testing;
+        let db = testing::database();
+        let (client, match_game) = (testing::game(&db, "Client"), testing::game(&db, "Match"));
+        games::set_steps_aside(&db, &client, true).unwrap();
+        // The client from 18:00 to 21:00, a match inside it from 19:00 to 20:00.
+        testing::played(&db, &client, "2026-10-02T18:00:00Z", 180);
+        testing::played(&db, &match_game, "2026-10-02T19:00:00Z", 60);
+        let dir = crate::test_support::scratch("export-counted");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sessions.json");
+        let live = LiveSessions::default();
+        export_sessions(&db, &live, &path, ExportFormat::Json, "0.1.0").unwrap();
+        let json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let rows = json["sessions"].as_array().unwrap();
+        let client_row = rows.iter().find(|row| row["game"] == "Client").unwrap();
+        assert_eq!(client_row["runtime_seconds"], 180 * 60);
+        assert_eq!(client_row["counted_runtime_seconds"], 120 * 60);
+        assert_eq!(client_row["counted_active_seconds"], 120 * 60);
+        assert_eq!(client_row["counts_as_play"], true);
+        // The counted columns add up to the time played, the record does not.
+        let sum = |column: &str| {
+            rows.iter()
+                .map(|row| row[column].as_u64().unwrap())
+                .sum::<u64>()
+        };
+        assert_eq!(sum("counted_runtime_seconds"), 180 * 60);
+        assert_eq!(sum("runtime_seconds"), 240 * 60);
         fs::remove_dir_all(dir).unwrap();
     }
 

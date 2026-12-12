@@ -308,6 +308,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A hidden game stays hidden while it runs.** The live bar, the timer for play away, the foot of the rail, the tray menu and the menu bar of a Mac named a game you hid, with its cover and colors, and Home named it as your longest session. They now call it a hidden game, without its title, cover or colors.
 - **A game you hid no longer lights the other pages.** A game picked under Your game in Settings, Appearance went on coloring every page after you hid it. It now lights only its own page, and the other pages take the game you play or played last.
 - **The longest session is the same on every device.** When two sessions counted the same time, the stats, the library's recent play and the year could name either one as the longest, and two devices could name different ones. The one that began first now counts as the longest, and of two that began together always the same one, on every device and in the journal.
+- **The export says what counts.** Each session in the CSV and JSON export now carries what it adds to the stats beside its record, in `counted_runtime_seconds`, `counted_active_seconds`, `counted_idle_seconds` and `counts_as_play`, so their sum matches the stats. The record also holds time set aside for another game and time counted with another copy of the same play, as two reads of a phone's play, so a sum of it could count an evening twice. The JSON file names version 3.
 
 ## [0.7.1] - 2026-11-18
 

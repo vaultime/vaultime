@@ -113,12 +113,15 @@ pub fn set_game_status(
 }
 
 pub fn list_session_notes(db: &Database) -> Result<Vec<SessionNote>> {
-    db.with_conn(|conn| {
-        let mut stmt =
-            conn.prepare("SELECT * FROM session_notes WHERE note != '' ORDER BY session_id")?;
-        let rows = stmt.query_map([], row_to_note)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(map_db)
-    })
+    db.with_conn(session_notes_in)
+}
+
+/// `list_session_notes` on `conn`, as in a transaction of the caller.
+pub(crate) fn session_notes_in(conn: &rusqlite::Connection) -> Result<Vec<SessionNote>> {
+    let mut stmt =
+        conn.prepare("SELECT * FROM session_notes WHERE note != '' ORDER BY session_id")?;
+    let rows = stmt.query_map([], row_to_note)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(map_db)
 }
 
 /// Sets the note of a session. An empty note clears it, kept as an empty

@@ -1015,7 +1015,7 @@ pub const STEAM_SCREENSHOT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// Name of the JSON session export, so tools can tell it apart.
 pub const EXPORT_FORMAT_NAME: &str = "vaultime-sessions";
 /// Version of the JSON session export, raised when its fields change.
-pub const EXPORT_FORMAT_VERSION: u32 = 2;
+pub const EXPORT_FORMAT_VERSION: u32 = 3;
 /// Largest year card the page may hand over to be saved, in bytes.
 pub const SHARE_IMAGE_MAX_BYTES: usize = 32 * 1024 * 1024;
 /// Bytes of the key check stored with each cloud backup, enough to tell two
