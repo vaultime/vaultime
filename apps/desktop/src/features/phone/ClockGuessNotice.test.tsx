@@ -32,7 +32,7 @@ describe("the line about play that may show twice", () => {
     expect(screen.getByText(/may show twice/).textContent).toBe(
       "This PC's clock may have been set while Vaultime could not follow it, so play from 3 to 5 December may show twice. Check those days in the journal.",
     );
-    fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+    fireEvent.click(screen.getByRole("button", { name: "Hide the line about the clock" }));
     await waitFor(() => expect(screen.queryByText(/may show twice/)).toBeNull());
     expect(core.hideClockGuess).toHaveBeenCalledWith(guess([day(3), day(5)]));
   });
@@ -41,7 +41,7 @@ describe("the line about play that may show twice", () => {
     core.hideClockGuess.mockResolvedValueOnce(guess([day(3), day(7)]));
     act(() => noteUsage({ clockGuess: guess([day(3), day(5)]) }));
     render(<Notice />);
-    fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+    fireEvent.click(screen.getByRole("button", { name: "Hide the line about the clock" }));
     await waitFor(() => expect(screen.getByText(/may show twice/).textContent).toContain("from 3 to 7 December"));
   });
 

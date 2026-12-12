@@ -57,7 +57,7 @@ describe("the line about Android pausing Vaultime", () => {
   it("stays hidden once the player hides it, where a phone never pauses apps", async () => {
     core.pausesWhenUnused.mockResolvedValueOnce(true);
     render(<Notice />);
-    fireEvent.click(await screen.findByRole("button", { name: "Hide" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Hide the line about pausing" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Open settings" })).toBeNull());
     expect(screen.getByTestId("stored").textContent).toBe('{"pause_notice_hidden":"true"}');
 

@@ -30,7 +30,7 @@ export function ClockGuessNotice({ className }: { className?: string }) {
         This {DEVICE}&apos;s clock may have been set while Vaultime could not follow it, so play{" "}
         {guessedDays(clockGuess.plays)} may show twice. Check those days in the journal.
       </p>
-      <Button variant="ghost" size="sm" onClick={() => void hide()}>
+      <Button variant="ghost" size="sm" aria-label="Hide the line about the clock" onClick={() => void hide()}>
         Hide
       </Button>
     </div>

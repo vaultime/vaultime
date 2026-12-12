@@ -53,6 +53,7 @@ export function PauseNotice({ className }: { className?: string }) {
         <Button
           variant="ghost"
           size="sm"
+          aria-label="Hide the line about pausing"
           onClick={() => void save(SETTINGS.pauseNoticeHidden, true).catch(logFailure("hiding the line about pausing"))}
         >
           Hide

@@ -22,7 +22,7 @@ const EVENING = new Date(2026, 10, 28, 20, 14).getTime();
 describe("the read status", () => {
   afterEach(() => {
     vi.useRealTimers();
-    act(() => noteUsage({ access: null, countedUntilMs: null }));
+    act(() => noteUsage({ access: null, countedUntilMs: null, clockGuess: null }));
   });
 
   it("shows nothing before Vaultime asked about access", () => {
@@ -49,6 +49,15 @@ describe("the read status", () => {
     render(<ReadStatus />);
     expect(screen.getByText(/is counted up to/).textContent).toContain("20:14");
     expect(screen.queryByRole("button", { name: "Allow usage access" })).toBeNull();
+  });
+
+  it("names each Hide by its line", async () => {
+    vi.mocked(api.pausesWhenUnused).mockResolvedValueOnce(true);
+    const guess = { plays: [{ from_ms: EVENING - 60_000, until_ms: EVENING }] };
+    act(() => noteUsage({ access: true, countedUntilMs: EVENING, clockGuess: guess }));
+    render(<ReadStatus />);
+    expect(await screen.findByRole("button", { name: "Hide the line about pausing" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Hide the line about the clock" })).toBeDefined();
   });
 
   it("says when nothing was counted yet", () => {
