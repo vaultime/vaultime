@@ -52,9 +52,11 @@ class UsageJournalWorker(context: Context, params: WorkerParameters) : Worker(co
       // where Android moved the history since.
       start.clock?.let { copiedIn -> events.forEach { CopiedUntil.note(it, copiedIn) } }
       val lines = events.joinToString(separator = "\n", postfix = "\n") { it.toString() }
-      day.appendText(JournalLines.lead(day) + lines)
+      // On the disk before the note of where the copy ended moves past
+      // them, so a power off never loses lines the next copy skips.
+      DurableFiles.appendLines(day, lines)
     }
-    copiedFile.writeText(CopiedUntil.line(now, start.clock))
+    DurableFiles.replaceWhole(copiedFile, CopiedUntil.line(now, start.clock))
     return Result.success()
   }
 

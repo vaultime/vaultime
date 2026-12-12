@@ -4,7 +4,6 @@
 package org.vaultime.app
 
 import java.io.File
-import java.io.FileOutputStream
 import kotlin.math.abs
 
 /**
@@ -229,10 +228,7 @@ object ClockLog {
    * A log grown too long is cut to [kept] and moved in place whole.
    */
   fun append(file: File, line: Line) {
-    FileOutputStream(file, true).use { out ->
-      out.write((JournalLines.lead(file) + line + "\n").toByteArray())
-      out.fd.sync()
-    }
+    DurableFiles.appendLines(file, "$line\n")
     val lines = linesOf(file.readText())
     val kept = kept(lines)
     if (kept.size == lines.size) return
@@ -241,11 +237,6 @@ object ClockLog {
 
   /** Writes [lines] to [file] whole, synced and moved in place. */
   private fun replaceWhole(file: File, lines: List<String>) {
-    val passing = File(file.parentFile, "$FILE.tmp")
-    FileOutputStream(passing).use { out ->
-      out.write(lines.joinToString(separator = "\n", postfix = "\n").toByteArray())
-      out.fd.sync()
-    }
-    if (!passing.renameTo(file)) passing.delete()
+    DurableFiles.replaceWhole(file, lines.joinToString(separator = "\n", postfix = "\n"))
   }
 }
