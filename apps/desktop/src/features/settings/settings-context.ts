@@ -19,6 +19,9 @@ export interface SettingsState {
   reloads: number;
 }
 
+/** Why a save is refused while the settings could not be read. */
+export const SETTINGS_UNREAD = "Vaultime could not read your settings, so it saves none until it can read them.";
+
 export const SettingsContext = createContext<SettingsState | null>(null);
 
 export function useSettings(): SettingsState {

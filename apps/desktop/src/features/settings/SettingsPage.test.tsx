@@ -30,6 +30,18 @@ afterEach(() => {
 const heading = () => screen.findByRole("heading", { level: 1, name: "Settings" }, { timeout: 8000 });
 
 describe("the settings page", () => {
+  it("saves nothing over unread settings", { timeout: 20_000 }, async () => {
+    failing.add("list_settings");
+    openApp("/settings");
+    expect(await screen.findByText(/could not read your settings/, undefined, { timeout: 8000 })).toBeTruthy();
+    // No switch shows a default as if it were saved.
+    expect(screen.queryByRole("switch")).toBeNull();
+    failing.clear();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("switch", { name: "Keep tracking when the window is closed" })).toBeTruthy();
+    expect(calls.filter(([cmd]) => cmd === "set_setting")).toEqual([]);
+  });
+
   it("runs an address request once", { timeout: 20_000 }, async () => {
     const { at } = openApp("/settings?do=export-csv#export");
     await heading();

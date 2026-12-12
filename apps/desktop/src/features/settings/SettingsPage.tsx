@@ -8,7 +8,7 @@ import { Notice, PageHeader, PageRow, PageSection } from "@/components/layout/Pa
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useLibrary } from "@/features/library/library-context";
-import { useSettings, type SettingsState } from "@/features/settings/settings-context";
+import { SETTINGS_UNREAD, useSettings, type SettingsState } from "@/features/settings/settings-context";
 import { AboutSection } from "@/features/settings/AboutSection";
 import { AppearanceSection } from "@/features/settings/AppearanceSection";
 import { CloudBackupSection } from "@/features/settings/CloudBackupSection";
@@ -65,7 +65,51 @@ function switchesFrom(get: SettingsState["get"]) {
   };
 }
 
+/**
+ * Settings, which shows no switch over settings that could not be read, as
+ * it would show the defaults as saved and save over the real ones.
+ */
 export function SettingsPage() {
+  const { read } = useSettings();
+  return read ? <SettingsRead /> : <SettingsUnread />;
+}
+
+/** Says the settings could not be read, with Try again. */
+function SettingsUnread() {
+  const { reload } = useSettings();
+  const [problem, setProblem] = useState<string | null>(null);
+  const [reading, setReading] = useState(false);
+
+  async function readAgain() {
+    setReading(true);
+    try {
+      await reload();
+    } catch (readError) {
+      setProblem(describeError(readError));
+    } finally {
+      setReading(false);
+    }
+  }
+
+  return (
+    <div className="pb-16">
+      <PageHeader overline="Vaultime" title="Settings" />
+      <div className="px-(--gutter)">
+        <Notice tone="warning" className="mt-6">
+          <span>
+            {SETTINGS_UNREAD}
+            {problem && ` ${problem}`}
+          </span>
+          <Button variant="outline" size="sm" onClick={() => void readAgain()} disabled={reading}>
+            Try again
+          </Button>
+        </Notice>
+      </div>
+    </div>
+  );
+}
+
+function SettingsRead() {
   const { refresh, summaries } = useLibrary();
   const { get, save, reloads } = useSettings();
   // Read once when the page opens, as the switches keep their own state.
