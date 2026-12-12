@@ -127,10 +127,6 @@ function GamesStep({ onStep }: { onStep: (step: Step) => void }) {
       <p className="mt-4 font-prose text-lead text-soft">
         Apps that call themselves games come first. Vaultime brings in what Android still knows of their last days.
       </p>
-      <p className="mt-3 text-ui text-faint">
-        Setting Vaultime up again on this {DEVICE}? Tap Not now, pair it or join your account first, then pick your
-        games, so the days it counted before count only once.
-      </p>
       {phone.error && (
         <ErrorLine className="mt-4 text-ui text-destructive">{phone.error}</ErrorLine>
       )}
