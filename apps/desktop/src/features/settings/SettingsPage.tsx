@@ -46,6 +46,10 @@ const TRAY_HINTS: Record<TrayStatus, string> = {
 /** The value of a read the page can do without, or why it failed, so the page says so in its place. */
 type Read<T> = { value: T; error: null } | { value: null; error: string };
 
+/** A device that waits nowhere in the background, as a phone, whose core answers neither read. */
+const NO_TRAY: Read<TrayStatus> = { value: "none", error: null };
+const NO_LOGIN_ITEM: Read<LoginItem> = { value: "off", error: null };
+
 function read<T>(promise: Promise<T>): Promise<Read<T>> {
   return promise.then(
     (value) => ({ value, error: null }),
@@ -141,9 +145,9 @@ function SettingsRead() {
   const [appVersion, setAppVersion] = useState<Read<string> | null>(null);
   const [release, setRelease] = useState<Release | null>(null);
   const [showingWhatsNew, setShowingWhatsNew] = useState(false);
-  const [tray, setTray] = useState<Read<TrayStatus>>({ value: "none", error: null });
+  const [tray, setTray] = useState(NO_TRAY);
   const [closeToTray, setCloseToTray] = useState(initial.closeToTray);
-  const [startsAtLogin, setStartsAtLogin] = useState<Read<LoginItem>>({ value: "off", error: null });
+  const [startsAtLogin, setStartsAtLogin] = useState(NO_LOGIN_ITEM);
   const [autoDiscover, setAutoDiscover] = useState(initial.autoDiscover);
   const [journalScreenshots, setJournalScreenshots] = useState(initial.journalScreenshots);
   // A restore replaces these settings, and the switches take the restored ones.
@@ -165,8 +169,8 @@ function SettingsRead() {
       read(api.getTrackingDiagnostics()),
       read(api.listBackupSnapshots()),
       read(api.getAppVersion()),
-      read(api.trayStatus()),
-      read(loginItem()),
+      CAN.runInBackground ? read(api.trayStatus()) : NO_TRAY,
+      CAN.runInBackground ? read(loginItem()) : NO_LOGIN_ITEM,
       read(api.getAutoBackupFolder()),
     ])
       .then(([nextDiagnostics, nextSnapshots, version, tray, nextLoginItem, backupFolder]) => {
