@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { DiscoveredGame } from "@/lib/types";
-import { foundGamesText, offeredPaths, otherDialogOpen } from "./found-games";
+import { addedGamesText, foundGamesText, offeredPaths, otherDialogOpen } from "./found-games";
 
 function found(title: string, alreadyAdded = false): DiscoveredGame {
   return {
@@ -19,7 +19,14 @@ function found(title: string, alreadyAdded = false): DiscoveredGame {
 
 describe("offeredPaths", () => {
   it("leaves out games already in the library", () => {
-    expect(offeredPaths([found("Celeste"), found("Balatro", true)])).toEqual(["C:/Games/Celeste/Celeste.exe"]);
+    expect(offeredPaths([found("Celeste"), found("Balatro", true)])).toEqual([
+      "C:/Games/Celeste/Celeste.exe",
+      "C:/Games/Celeste",
+    ]);
+  });
+
+  it("names a program without its folder", () => {
+    expect(offeredPaths([{ ...found("Celeste"), install_folder: null }])).toEqual(["C:/Games/Celeste/Celeste.exe"]);
   });
 });
 
@@ -36,15 +43,22 @@ describe("otherDialogOpen", () => {
 });
 
 describe("foundGamesText", () => {
-  it("says the games are new since last time once discovery showed some before", () => {
-    const text = foundGamesText({ games: [found("Celeste"), found("Balatro")], since_last: true });
+  it("speaks of several games", () => {
+    const text = foundGamesText({ games: [found("Celeste"), found("Balatro")], unpicked: [], added: [] });
     expect(text.title).toBe("New games found");
-    expect(text.description).toContain("found these since last time");
+    expect(text.description).toContain("These are installed but not in your library yet.");
   });
 
-  it("speaks of the library the first time and of one game alone", () => {
-    const text = foundGamesText({ games: [found("Celeste")], since_last: false });
+  it("speaks of one game alone", () => {
+    const text = foundGamesText({ games: [found("Celeste")], unpicked: [], added: [] });
     expect(text.title).toBe("A new game found");
-    expect(text.description).toContain("This game is installed but not in your library yet.");
+    expect(text.description).toContain("This is installed but not in your library yet.");
+  });
+});
+
+describe("addedGamesText", () => {
+  it("speaks of one game or several", () => {
+    expect(addedGamesText(1)).toContain("its play counts from when it was added");
+    expect(addedGamesText(2)).toContain("their play counts from when they were added");
   });
 });

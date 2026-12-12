@@ -64,6 +64,14 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     only: "desktop",
   },
   {
+    name: "games a look added",
+    path: "/library?autodiscover=added",
+    text: "Added to your library",
+    sources: ["features/library/components/AddedGamesDialog.tsx"],
+    open: none,
+    only: "desktop",
+  },
+  {
     name: "add a game",
     path: "/library",
     text: "All games",

@@ -133,7 +133,7 @@ describe("programs seen running in Discover", () => {
     vi.mocked(api.discoverSteamGames).mockResolvedValue([]);
     let finish = () => {};
     vi.mocked(api.discoverLauncherGames).mockReturnValueOnce(new Promise((resolve) => (finish = () => resolve([tunic]))));
-    render(<DiscoverGamesDialog open onOpenChange={() => {}} onImported={() => {}} found={{ games: [tunic], since_last: false }} />);
+    render(<DiscoverGamesDialog open onOpenChange={() => {}} onImported={() => {}} found={{ games: [tunic], unpicked: [], added: [] }} />);
     const list = await screen.findByRole("region", { name: "Seen running" });
     expect(within(list).getByText("Hades")).toBeTruthy();
     expect(within(list).queryByText("Tunic")).toBeNull();
@@ -147,12 +147,30 @@ describe("programs seen running in Discover", () => {
     expect(screen.getByText("Epic Games")).toBeTruthy();
   });
 
+  it("leaves software it found unpicked", async () => {
+    const tunic = { ...seen("Tunic"), source: "steam", source_id: "553420" };
+    const wallpaper = { ...seen("Wallpaper Engine"), source: "steam", source_id: "431960" };
+    vi.mocked(api.listSeenGames).mockResolvedValue([]);
+    render(
+      <DiscoverGamesDialog
+        open
+        onOpenChange={() => {}}
+        onImported={() => {}}
+        found={{ games: [tunic, wallpaper], unpicked: [wallpaper.executable_path], added: [] }}
+      />,
+    );
+    const row = (title: string) => screen.getByText(title).closest("button");
+    expect(row("Tunic")?.getAttribute("aria-pressed")).toBe("true");
+    expect(row("Wallpaper Engine")?.getAttribute("aria-pressed")).toBe("false");
+    await waitFor(() => expect(api.listSeenGames).toHaveBeenCalled());
+  });
+
   it("forgets a found game that is no game under seen running too", async () => {
     const tunic = { ...seen("Tunic"), source: "epic", source_id: "tunic" };
     vi.mocked(api.listSeenGames).mockResolvedValue([seen("Tunic")]);
     const changed = vi.fn();
     window.addEventListener("vaultime-seen-changed", changed);
-    render(<DiscoverGamesDialog open onOpenChange={() => {}} onImported={() => {}} found={{ games: [tunic], since_last: false }} />);
+    render(<DiscoverGamesDialog open onOpenChange={() => {}} onImported={() => {}} found={{ games: [tunic], unpicked: [], added: [] }} />);
     await waitFor(() => expect(api.listSeenGames).toHaveBeenCalled());
     fireEvent.click(await screen.findByRole("button", { name: "Not a game" }));
     await waitFor(() => expect(changed).toHaveBeenCalled());

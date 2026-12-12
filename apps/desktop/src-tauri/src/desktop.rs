@@ -148,7 +148,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     boot::start_backfills(app.handle().clone(), Arc::clone(&database), core.assets());
 
     app.manage(discovery::auto::FoundGames::default());
-    discovery::auto::start(app.handle().clone(), Arc::clone(&database));
+    discovery::auto::start(app.handle().clone(), Arc::clone(&database), core.assets());
 
     // Earlier versions colored the shortcuts, and the launcher on Linux, in
     // the accent. Development builds never touched them.

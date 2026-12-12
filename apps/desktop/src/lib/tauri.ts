@@ -1135,12 +1135,22 @@ export async function getDefaultScanPaths(): Promise<string[]> {
   return invoke<string[]>("get_default_scan_paths");
 }
 
-/** The games the look at start found that are still new. */
+/** The games looks offer that are still new, and the games looks added that wait for an answer. */
 export async function listFoundGames(): Promise<NewGames> {
   return invoke<NewGames>("list_found_games");
 }
 
-/** Remembers that discovery showed these programs, so the look at start never offers them again. */
+/** Stops asking about these added games, as the player answered. */
+export async function keepAddedGames(gameIds: string[]): Promise<void> {
+  return invoke<void>("keep_added_games", { gameIds });
+}
+
+/** Makes an added game count as the game it seemed to be another install of, or as the game that one counts as by now. */
+export async function linkAddedGame(gameId: string, sameGameId: string): Promise<void> {
+  return invoke<void>("link_added_game", { gameId, sameGameId });
+}
+
+/** Remembers that discovery showed these programs and install folders, so the look for new games neither offers nor adds them. */
 export async function rememberOfferedGames(paths: string[]): Promise<number> {
   return invoke<number>("remember_offered_games", { paths });
 }

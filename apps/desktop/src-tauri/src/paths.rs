@@ -34,6 +34,14 @@ pub fn path_key(path: &str) -> String {
     path.to_owned()
 }
 
+/// `path_key` of a folder or a program without a separator at its end, so a
+/// folder named with one is the folder named without.
+pub(crate) fn folder_key(path: &str) -> String {
+    path_key(path.trim())
+        .trim_end_matches(['/', '\\'])
+        .to_owned()
+}
+
 /// `text` with the player's home folder written as `~`, so a log the player
 /// shares names no account, whatever path a line holds.
 pub(crate) fn without_home(text: &str) -> Cow<'_, str> {

@@ -696,7 +696,7 @@ fn name_key(name: &str) -> String {
 
 /// Whether `path` names a folder below the root of a drive, a share or the
 /// file system.
-fn below_a_root(path: &str) -> bool {
+pub(crate) fn below_a_root(path: &str) -> bool {
     Path::new(path)
         .components()
         .any(|component| matches!(component, Component::Normal(_)))

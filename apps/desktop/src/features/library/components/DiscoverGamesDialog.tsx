@@ -37,9 +37,19 @@ function pathKey(path: string): string {
   return path.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
 }
 
-/** Games found at start, by title. All of them come from launchers, so all start selected. */
+/** Games a look found and offers, by title. */
 function foundResults(found: NewGames | null | undefined): DiscoveredGame[] {
   return [...(found?.games ?? [])].sort((a, b) => compareTitles(a.title, b.title));
+}
+
+/** The found games that start picked: all come from launchers, but not those that may be no game. */
+function foundPicked(found: NewGames | null | undefined): Set<string> {
+  const unpicked = new Set(found?.unpicked ?? []);
+  return new Set(
+    foundResults(found)
+      .map((game) => game.executable_path)
+      .filter((path) => !unpicked.has(path)),
+  );
 }
 
 export function DiscoverGamesDialog({
@@ -51,15 +61,13 @@ export function DiscoverGamesDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onImported: () => void;
-  /** Games the look at start found. The dialog opens with them instead of a scan. */
+  /** Games a look found and offers. The dialog opens with them instead of a scan. */
   found?: NewGames | null;
 }) {
   const [scanning, setScanning] = useState(false);
   const [importing, setImporting] = useState(false);
   const [results, setResults] = useState<DiscoveredGame[]>(() => foundResults(found));
-  const [selected, setSelected] = useState<Set<string>>(
-    () => new Set(foundResults(found).map((game) => game.executable_path)),
-  );
+  const [selected, setSelected] = useState<Set<string>>(() => foundPicked(found));
   const [scanned, setScanned] = useState(Boolean(found));
   const scanButton = useRef<HTMLButtonElement>(null);
   // The found games while the dialog shows them, until a full scan. Kept
@@ -93,9 +101,8 @@ export function DiscoverGamesDialog({
   if (open !== wasOpen) {
     setWasOpen(open);
     if (open) {
-      const initial = foundResults(found);
-      setResults(initial);
-      setSelected(new Set(initial.map((game) => game.executable_path)));
+      setResults(foundResults(found));
+      setSelected(foundPicked(found));
       setScanned(Boolean(found));
       setShownFound(found ?? null);
       setApart(new Set());
@@ -106,7 +113,7 @@ export function DiscoverGamesDialog({
 
   // One row for each program, whichever list came first. A launcher's row of
   // a program seen running wins, as it knows the launcher, also in the games
-  // the look at start found and while a scan runs. A folder find of one gives
+  // a look found and while a scan runs. A folder find of one gives
   // way to its row under Seen running, also when that list came after the scan.
   const launcherKnows = new Set(
     [...(found?.games ?? []), ...results]
@@ -173,7 +180,7 @@ export function DiscoverGamesDialog({
         a.already_added !== b.already_added ? (a.already_added ? 1 : -1) : compareTitles(a.title, b.title),
       );
       setResults(merged);
-      // What the player saw here never comes back as found at start.
+      // What the player saw here the look for new games neither offers nor adds.
       api.rememberOfferedGames(offeredPaths(merged)).catch((rememberError) => {
         console.warn("offered games not remembered", rememberError);
       });

@@ -521,13 +521,71 @@ export function discovered(title: string, path: string, source: string, alreadyA
   };
 }
 
-/** Games the look at start found, offered once with ?autodiscover=1 or ?autodiscover=first. */
+/** Games the first look found, offered once with ?autodiscover=1, or added by a later look with ?autodiscover=added. */
 export const autoDiscover = params.get("autodiscover");
 export const foundAtStart = [
   discovered("Alan Wake 2", "C:/Epic Games/AlanWake2/AlanWake2.exe", "epic"),
   discovered("Diablo IV", "D:/BlizzardLibrary/Diablo IV/Diablo IV.exe", "battlenet"),
   discovered("Slay the Spire 2", "C:/Steam/steamapps/common/Slay the Spire 2/SlayTheSpire2.exe", "steam"),
 ];
+
+/** Steam software the first look found, which the offer leaves unpicked as it may be no game. */
+export const softwareAtStart = [
+  discovered("Wallpaper Engine", "C:/Steam/steamapps/common/wallpaper_engine/wallpaper32.exe", "steam"),
+];
+
+/**
+ * The games a later look added, in the library already: the first look's
+ * finds, the Steam one played for 40 minutes since, and an Epic copy of the
+ * fifth game, which may count as it.
+ */
+export const addedAtStart =
+  autoDiscover === "added"
+    ? [
+        ...foundAtStart,
+        discovered(games[4].title, `C:/Epic Games/${games[4].title}/Game.exe`, "epic", false, {
+          game_id: games[4].id,
+          title: games[4].title,
+          launcher_source: games[4].launcher_source,
+        }),
+      ].map((found, index) => {
+        const game = addGame({
+          title: found.title,
+          executable_path: found.executable_path,
+          install_folder: found.install_folder,
+          launcher_source: found.source,
+        });
+        return {
+          game_id: game.id,
+          title: found.title,
+          executable_path: found.executable_path,
+          source: found.source,
+          same_game: found.same_game,
+          // The Steam one was played since.
+          sessions: index === 2 ? 1 : 0,
+          installs_going: 0,
+          linked_elsewhere: 0,
+        };
+      })
+    : [];
+if (addedAtStart.length > 0) {
+  const start = now - 2 * HOUR_MS;
+  const played = 40 * MINUTE_MS;
+  allSessions.push({
+    id: "added-play",
+    game_id: addedAtStart[2].game_id,
+    device_id: "preview",
+    started_at_wall: iso(start),
+    ended_at_wall: iso(start + played),
+    elapsed_monotonic_ms: played,
+    record_active_ms: played,
+    record_idle_ms: 0,
+    record_runtime_ms: played,
+    integrity_status: "local",
+    closed_cleanly: true,
+  });
+  allSessions.sort((a, b) => b.started_at_wall.localeCompare(a.started_at_wall));
+}
 
 /**
  * The revision of the sample library, which moves when a session starts or

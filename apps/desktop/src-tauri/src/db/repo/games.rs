@@ -12,7 +12,7 @@ use crate::db::models::{CreateGame, Game, GameMetadata, UpdateGame};
 use crate::db::repo::{clock, map_db, settings};
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
-use crate::paths::path_key;
+use crate::paths::folder_key;
 
 fn row_to_game(row: &Row) -> rusqlite::Result<Game> {
     Ok(Game {
@@ -32,8 +32,13 @@ fn row_to_game(row: &Row) -> rusqlite::Result<Game> {
 /// The games of this PC, the ones the tracker watches and discovery knows.
 /// Games that came with sessions of another PC are left out.
 pub fn list_local_games(db: &Database) -> Result<Vec<Game>> {
+    db.with_conn(list_local_games_in)
+}
+
+/// `list_local_games` on `conn`, as in a transaction of the caller.
+pub(crate) fn list_local_games_in(conn: &rusqlite::Connection) -> Result<Vec<Game>> {
     let this = integrity::ledger::this_device().ok();
-    Ok(list_all_games(db)?
+    Ok(list_all_games_in(conn)?
         .into_iter()
         .filter(|game| game.origin_device_id.is_none() || game.origin_device_id == this)
         .collect())
@@ -364,22 +369,26 @@ pub(crate) fn delete_in(conn: &rusqlite::Connection, id: &str) -> Result<bool> {
     }
     let mut deleted = false;
     for game_id in &ids {
-        let found: Option<(Option<String>, Option<String>)> = conn
+        let found: Option<(Option<String>, Option<String>, Option<String>)> = conn
             .query_row(
-                "SELECT executable_path, origin_device_id FROM games WHERE id = ?1",
+                "SELECT executable_path, install_folder, origin_device_id FROM games WHERE id = ?1",
                 [game_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        // A game of another PC names a path on that PC.
-        let program = found
-            .filter(|(_, origin)| origin.is_none() || *origin == this)
-            .and_then(|(program, _)| program);
-        if let Some(program) = program.filter(|path| !path.trim().is_empty()) {
-            conn.execute(
-                "INSERT OR IGNORE INTO offered_programs (path_key) VALUES (?1)",
-                [path_key(program.trim())],
-            )?;
+        // A game of another PC names paths on that PC. Its folder too, so an
+        // update that changes the program a launcher names keeps it out.
+        let paths = found
+            .filter(|(_, _, origin)| origin.is_none() || *origin == this)
+            .map(|(program, folder, _)| [program, folder]);
+        for path in paths.into_iter().flatten().flatten() {
+            let key = folder_key(&path);
+            if !key.is_empty() {
+                conn.execute(
+                    "INSERT OR IGNORE INTO offered_programs (path_key) VALUES (?1)",
+                    [key],
+                )?;
+            }
         }
         let sessions: Vec<String> = {
             let mut stmt = conn
@@ -634,7 +643,7 @@ mod tests {
         assert!(
             crate::db::repo::offered::keys(&db)
                 .unwrap()
-                .contains(&path_key("C:/Games/Doomed/doomed.exe"))
+                .contains(&folder_key("C:/Games/Doomed/doomed.exe"))
         );
     }
 

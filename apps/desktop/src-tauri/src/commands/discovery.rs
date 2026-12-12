@@ -44,7 +44,8 @@ pub fn discover_launcher_games(
     discovery::offer_launcher_games(&db, discovery::discover_launcher_games(&db)?)
 }
 
-/// The games the look at start found that are still new.
+/// The games looks offer that are still new, and the games looks added that
+/// wait for the player's answer.
 #[tauri::command(async)]
 pub fn list_found_games(
     db: State<'_, Arc<Database>>,
@@ -53,8 +54,30 @@ pub fn list_found_games(
     discovery::auto::new_games(&db, &found)
 }
 
-/// Remembers that discovery showed these programs, so the look at start
-/// never offers them again. Returns how many were not shown before.
+/// Keeps the added games the player answered about, so the window no longer
+/// asks about them.
+#[tauri::command(async)]
+pub fn keep_added_games(
+    db: State<'_, Arc<Database>>,
+    game_ids: Vec<String>,
+) -> Result<(), VaultimeError> {
+    discovery::auto::keep_added(&db, &game_ids)
+}
+
+/// Makes a game a look added count as the library game it seemed to be
+/// another install of, or as the game that one counts as by now.
+#[tauri::command(async)]
+pub fn link_added_game(
+    db: State<'_, Arc<Database>>,
+    game_id: String,
+    same_game_id: String,
+) -> Result<(), VaultimeError> {
+    crate::library::link_game_to_shown(&db, &game_id, &same_game_id)
+}
+
+/// Remembers that discovery showed these programs and install folders, so
+/// the look for new games neither offers nor adds them. Returns how many
+/// were not shown before.
 #[tauri::command(async)]
 pub fn remember_offered_games(
     db: State<'_, Arc<Database>>,

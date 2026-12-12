@@ -6,6 +6,7 @@
 
 #[cfg(windows)]
 pub mod amazon;
+mod appinfo;
 pub mod auto;
 #[cfg(windows)]
 mod battlenet;
@@ -47,15 +48,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::assets::{self, AssetManager};
 use crate::constants::{
-    EXECUTABLE_SCAN_DEPTH, LAUNCHER_IDS_BACKFILL_SETTING, LAUNCHER_IDS_BACKFILL_VERSION,
-    PROGRAM_LOOKUP_THREADS_MAX, SEEN_RUNNING_MIN, SHIPPING_BONUS_BYTES, STEAM_SOURCE,
-    TITLE_MATCH_BONUS_BYTES, TITLE_WORD_MIN_CHARS, TOP_LEVEL_BONUS_BYTES,
+    EXECUTABLE_SCAN_DEPTH, FOLDER_MATCH_LAUNCHERS, LAUNCHER_IDS_BACKFILL_SETTING,
+    LAUNCHER_IDS_BACKFILL_VERSION, PROGRAM_LOOKUP_THREADS_MAX, SEEN_RUNNING_MIN,
+    SHIPPING_BONUS_BYTES, STEAM_SOURCE, TITLE_MATCH_BONUS_BYTES, TITLE_WORD_MIN_CHARS,
+    TOP_LEVEL_BONUS_BYTES,
 };
 use crate::db::connection::Database;
 use crate::db::models::{CreateGame, Game};
 use crate::db::repo::{games, seen, settings};
 use crate::error::Result;
-use crate::paths::path_key;
+use crate::paths::{folder_key, path_key};
+use crate::platform::process::below_a_root;
 
 /// A program from the game folders that ran in front long enough, as a
 /// candidate Discover offers, with how long it had the foreground.
@@ -180,29 +183,110 @@ pub struct SameGame {
     pub launcher_source: Option<String>,
 }
 
+/// An install as the rule of one install compares it: its program and its
+/// install folder as path keys. Two are one install where their programs or
+/// their folders are one, or where one's program lies in the other's folder
+/// and that folder is a game's own, as its launcher gives every game a
+/// folder of its own. A folder the player or a scan named may hold other
+/// games, and a whole drive is no game's own folder. So two launchers that
+/// name one folder, or a launcher that names the root of a game seen
+/// running, give one game.
+pub(crate) struct Install {
+    program: Option<String>,
+    folder: Option<String>,
+    /// Whether a program in `folder` is part of this install.
+    holds: bool,
+}
+
+impl Install {
+    pub(crate) fn of_game(game: &Game) -> Self {
+        Self::new(
+            game.executable_path.as_deref(),
+            game.install_folder.as_deref(),
+            game.launcher_source.as_deref(),
+        )
+    }
+
+    pub(crate) fn of_candidate(candidate: &DiscoveredGame) -> Self {
+        Self::new(
+            Some(&candidate.executable_path),
+            candidate.install_folder.as_deref(),
+            Some(&candidate.source),
+        )
+    }
+
+    fn new(program: Option<&str>, folder: Option<&str>, source: Option<&str>) -> Self {
+        fn named(path: Option<&str>) -> Option<&str> {
+            path.map(str::trim).filter(|path| !path.is_empty())
+        }
+        let folder_text = named(folder);
+        Self {
+            program: named(program).map(path_key),
+            folder: folder_text.map(folder_key).filter(|key| !key.is_empty()),
+            holds: folder_text.is_some_and(below_a_root)
+                && source.is_some_and(|source| FOLDER_MATCH_LAUNCHERS.contains(&source)),
+        }
+    }
+
+    /// Its install folder as a path key, without a separator at its end.
+    pub(crate) fn folder(&self) -> Option<&str> {
+        self.folder.as_deref()
+    }
+
+    /// Whether this and `other` are one install.
+    pub(crate) fn is_one_with(&self, other: &Self) -> bool {
+        let same = |a: &Option<String>, b: &Option<String>| a.is_some() && a == b;
+        same(&self.program, &other.program)
+            || same(&self.folder, &other.folder)
+            || self.holds_program_of(other)
+            || other.holds_program_of(self)
+    }
+
+    fn holds_program_of(&self, other: &Self) -> bool {
+        let (true, Some(folder), Some(program)) = (self.holds, &self.folder, &other.program) else {
+            return false;
+        };
+        program
+            .strip_prefix(folder.as_str())
+            .is_some_and(|rest| rest.starts_with(['/', '\\']))
+    }
+}
+
 /// Marks each new candidate that has the title of exactly one library game
 /// from another launcher as another install of it. Kept conservative: a
 /// title that a game from the candidate's own launcher has too, that fits
 /// two games, or a candidate inside the matched game's install folder, marks
-/// nothing. A candidate whose install folder is a library game's counts as
-/// added, like a game whose launcher put in a new program, as at start.
-pub fn mark_same_games(
+/// nothing. A candidate that is one install with a library game, see
+/// `Install`, counts as added, like a game whose launcher put in a new
+/// program.
+pub fn mark_same_games(db: &Database, found: Vec<DiscoveredGame>) -> Result<Vec<DiscoveredGame>> {
+    mark_same_games_without(db, found, &HashSet::new())
+}
+
+/// `mark_same_games` against the library without the games `left_out`.
+pub(crate) fn mark_same_games_without(
     db: &Database,
-    mut found: Vec<DiscoveredGame>,
+    found: Vec<DiscoveredGame>,
+    left_out: &HashSet<String>,
 ) -> Result<Vec<DiscoveredGame>> {
-    let library = games::list_local_games(db)?;
-    let links = games::links(db)?;
-    let folders: HashSet<String> = library
-        .iter()
-        .filter_map(|game| game.install_folder.as_deref())
-        .map(path_key)
+    db.with_conn(|conn| mark_same_games_in(conn, found, left_out))
+}
+
+/// `mark_same_games_without` on `conn`, as in a read of the caller.
+pub(crate) fn mark_same_games_in(
+    conn: &rusqlite::Connection,
+    mut found: Vec<DiscoveredGame>,
+    left_out: &HashSet<String>,
+) -> Result<Vec<DiscoveredGame>> {
+    let library: Vec<Game> = games::list_local_games_in(conn)?
+        .into_iter()
+        .filter(|game| !left_out.contains(&game.id))
         .collect();
+    let links = games::links_in(conn)?;
+    let installs: Vec<Install> = library.iter().map(Install::of_game).collect();
     for candidate in &mut found {
-        if candidate
-            .install_folder
-            .as_deref()
-            .is_some_and(|folder| folders.contains(&path_key(folder)))
-        {
+        let install = Install::of_candidate(candidate);
+        if installs.iter().any(|other| other.is_one_with(&install)) {
             candidate.already_added = true;
         }
     }
@@ -329,37 +413,27 @@ fn import_with(
     picked: &[DiscoveredGame],
     launchers: &[DiscoveredGame],
 ) -> Result<Vec<Game>> {
-    // What the page knew may be old, as after a double click or with one
-    // program in two lists, so the library is asked again.
-    let mut existing = library_executables(db)?;
+    let candidates: Vec<DiscoveredGame> = picked
+        .iter()
+        .filter(|candidate| !candidate.already_added)
+        .map(|found| {
+            let key = path_key(&found.executable_path);
+            let known = launchers
+                .iter()
+                .filter(|_| found.source == "folder_scan")
+                .find(|game| path_key(&game.executable_path) == key);
+            known.map_or_else(
+                || found.clone(),
+                |game| DiscoveredGame {
+                    same_game: found.same_game.clone(),
+                    ..game.clone()
+                },
+            )
+        })
+        .collect();
+    let created = db.with_transaction(|conn| create_in(conn, &candidates))?;
     let mut imported = Vec::new();
-    for found in picked.iter().filter(|candidate| !candidate.already_added) {
-        let key = path_key(&found.executable_path);
-        if !existing.insert(key.clone()) {
-            continue;
-        }
-        let known = launchers
-            .iter()
-            .filter(|_| found.source == "folder_scan")
-            .find(|game| path_key(&game.executable_path) == key);
-        let candidate = known.map_or_else(
-            || found.clone(),
-            |game| DiscoveredGame {
-                same_game: found.same_game.clone(),
-                ..game.clone()
-            },
-        );
-        let input = CreateGame {
-            title: candidate.title.clone(),
-            executable_path: Some(candidate.executable_path.clone()),
-            install_folder: candidate.install_folder.clone(),
-            launcher_source: Some(candidate.source.clone()),
-        };
-        // Found, not made by the player.
-        let mut game = db.with_conn(|conn| games::create_game_in(conn, &input))?;
-        if let Some(launcher_id) = candidate.source_id.as_deref().filter(|id| !id.is_empty()) {
-            game = games::set_launcher_id(db, &game.id, launcher_id)?;
-        }
+    for (game, candidate) in created {
         // Its own cover too, so it looks right should it be unlinked.
         if let Err(error) = assets::scan_game_assets(db, asset_manager, &game.id) {
             warn!("artwork scan failed for {}: {error}", game.title);
@@ -377,6 +451,42 @@ fn import_with(
         imported.push(game);
     }
     Ok(imported)
+}
+
+/// Adds each candidate that is no install of a game of this PC, see
+/// `Install`, the first of two that are one install, with its launcher id,
+/// as found rather than made by the player. Returns each game with the
+/// candidate it came from. The library is read in the caller's transaction,
+/// as what the page knew may be old, as after a double click, and the look
+/// for new games may add games too.
+pub(crate) fn create_in<'a>(
+    conn: &rusqlite::Connection,
+    candidates: &'a [DiscoveredGame],
+) -> Result<Vec<(Game, &'a DiscoveredGame)>> {
+    let mut installs: Vec<Install> = games::list_local_games_in(conn)?
+        .iter()
+        .map(Install::of_game)
+        .collect();
+    let mut created = Vec::new();
+    for candidate in candidates {
+        let install = Install::of_candidate(candidate);
+        if installs.iter().any(|other| other.is_one_with(&install)) {
+            continue;
+        }
+        installs.push(install);
+        let input = CreateGame {
+            title: candidate.title.clone(),
+            executable_path: Some(candidate.executable_path.clone()),
+            install_folder: candidate.install_folder.clone(),
+            launcher_source: Some(candidate.source.clone()),
+        };
+        let mut game = games::create_game_in(conn, &input)?;
+        if let Some(launcher_id) = candidate.source_id.as_deref().filter(|id| !id.is_empty()) {
+            game = games::set_launcher_id_in(conn, &game.id, launcher_id)?;
+        }
+        created.push((game, candidate));
+    }
+    Ok(created)
 }
 
 /// Games from every launcher other than Steam whose data exists here.

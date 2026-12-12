@@ -394,7 +394,7 @@ function SettingsRead() {
             <PageRow
               label="Look for new games when Vaultime starts"
               htmlFor="auto-discover"
-              hint="Asks about games your launchers newly installed."
+              hint={`Adds the games your launchers newly installed so their play counts, and offers them while this ${DEVICE} has no game of yours.`}
             >
               <Switch
                 id="auto-discover"

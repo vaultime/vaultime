@@ -79,8 +79,6 @@ export const AFTER_PLAY_EVENT = "after-play";
 /** Event the core sends when the key of this device's ledger changed where it stands, as once it read after waiting for the credential store. Same as LEDGER_KEY_CHANGED_EVENT in constants.rs. */
 export const LEDGER_KEY_CHANGED_EVENT = "ledger-key-changed";
 
-/** Event the core sends when the look at start found new games. Same as FOUND_GAMES_EVENT in constants.rs. */
-export const FOUND_GAMES_EVENT = "found-games";
 
 /** Event the core sends when Settings in the app menu of a Mac was picked. Same as OPEN_SETTINGS_EVENT in constants.rs. */
 export const OPEN_SETTINGS_EVENT = "open-settings";

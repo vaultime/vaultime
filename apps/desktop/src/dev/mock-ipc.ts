@@ -32,8 +32,8 @@
 // format and ?sharegames=0 leaves titles and covers off. ?quiet=1 leaves a
 // year with little play. /stats/year?chapter=<n> shows the n-th chapter of
 // Year in games.
-// ?autodiscover=1 offers games the look at start found since last time, and
-// ?autodiscover=first as on the first look. They come once, as in the app.
+// ?autodiscover=1 offers games the first look found, and ?autodiscover=added
+// asks about games a later look added. They come once, as in the app.
 // The fourth game has a GOG install linked to it, and ?discover=1&scan=1&same=1
 // shows a discovered Xbox copy of it marked as the same game.
 // ?loadfail=1 fails to load the library, as the core reports it.
@@ -74,10 +74,12 @@ import {
   addGame,
   allGames,
   allSessions,
+  addedAtStart,
   autoDiscover,
   devices,
   discovered,
   foundAtStart,
+  softwareAtStart,
   gameLinks,
   games,
   libraryRevision,
@@ -216,6 +218,7 @@ let statusChanges: GameStatusChange[] =
 let earlierPlaytime: EarlierPlaytime[] = params.get("earlier") === "1" ? steamPreview.games.map(toEarlier) : [];
 
 let foundOffered = false;
+let addedKept = false;
 
 /** Programs ignored in the preview, ?ignored=1 starts with one. */
 let ignoredPrograms: IgnoredProgram[] =
@@ -838,9 +841,16 @@ mockIPC((cmd, payload) => {
         discovered("StardewModdingAPI", "C:/GOG Games/Stardew Valley/StardewModdingAPI.exe", "folder_scan"),
       ];
     case "list_found_games":
-      return autoDiscover && !foundOffered
-        ? { games: foundAtStart, since_last: autoDiscover !== "first" }
-        : { games: [], since_last: false };
+      return {
+        games: autoDiscover === "1" && !foundOffered ? [...foundAtStart, ...softwareAtStart] : [],
+        unpicked: autoDiscover === "1" && !foundOffered ? softwareAtStart.map((game) => game.executable_path) : [],
+        added: addedKept ? [] : addedAtStart.filter((found) => allGames.some((game) => game.id === found.game_id)),
+      };
+    case "keep_added_games":
+      addedKept = true;
+      return null;
+    case "link_added_game":
+      return null;
     case "remember_offered_games":
       foundOffered = true;
       return (args.paths as string[]).length;

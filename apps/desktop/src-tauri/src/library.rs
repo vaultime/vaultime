@@ -17,10 +17,21 @@ use crate::playtime::slices;
 /// out once more where the time of every game it now counts with fell, since
 /// whether they step aside follows the game shown.
 pub fn link_game(db: &Database, game_id: &str, linked_game_id: Option<&str>) -> Result<()> {
+    db.with_transaction(|conn| link_in(conn, game_id, linked_game_id))
+}
+
+/// `link_game` to the game `linked_game_id` counts as by now, for a list
+/// read before a link the player made since, as discovery imports.
+pub fn link_game_to_shown(db: &Database, game_id: &str, linked_game_id: &str) -> Result<()> {
     db.with_transaction(|conn| {
-        games::link_by_player(conn, game_id, linked_game_id)?;
-        slices::rebuild_for_game_in(conn, &games::shown_id(conn, game_id)?)
+        let shown = games::shown_id(conn, linked_game_id)?;
+        link_in(conn, game_id, Some(&shown))
     })
+}
+
+fn link_in(conn: &rusqlite::Connection, game_id: &str, linked_game_id: Option<&str>) -> Result<()> {
+    games::link_by_player(conn, game_id, linked_game_id)?;
+    slices::rebuild_for_game_in(conn, &games::shown_id(conn, game_id)?)
 }
 
 /// Makes a game count only while no other game runs, like a launcher, or

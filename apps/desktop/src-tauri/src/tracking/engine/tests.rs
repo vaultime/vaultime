@@ -582,6 +582,51 @@ fn sleep_in_start_wait_left_out() {
 }
 
 #[test]
+fn added_games_count_next_tick() {
+    let db = Database::open_in_memory().unwrap();
+    devices::ensure_device(&db, "device", "test", "0.1.0").unwrap();
+    let live = LiveSessions::default();
+    let (mut kept, mut seen, mut active) =
+        (Kept::default(), SeenPrograms::default(), HashMap::new());
+    let mut tick = |kept: &mut Kept, active: &mut HashMap<String, ActiveSession>| {
+        poll_tick(
+            &db,
+            "device",
+            &HashSet::new(),
+            &live,
+            kept,
+            &mut seen,
+            active,
+        )
+        .unwrap();
+    };
+    tick(&mut kept, &mut active);
+    assert!(active.is_empty());
+
+    // A launcher's find of this test's own program, which stands in for a game.
+    let find = crate::discovery::DiscoveredGame {
+        title: "This test".into(),
+        executable_path: std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        install_folder: None,
+        source: "epic".into(),
+        source_id: None,
+        already_added: false,
+        same_game: None,
+    };
+    let cache = crate::test_support::scratch("look-adds");
+    let assets = crate::assets::AssetManager::new(cache.to_path_buf());
+    let added = crate::discovery::auto::add(&db, &assets, vec![find]).unwrap();
+    tick(&mut kept, &mut active);
+    drop(tick);
+    let session = active.values().next().unwrap();
+    assert_eq!(session.game_id, added[0].id);
+    end_all_sessions(&db, &live, active);
+}
+
+#[test]
 fn a_changed_tracking_setting_reaches_the_kept_library() {
     let db = Database::open_in_memory().unwrap();
     let folders = &mut FolderCache::default();

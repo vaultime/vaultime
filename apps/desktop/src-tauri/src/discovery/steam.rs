@@ -130,21 +130,43 @@ pub fn discover_steam_games(db: &Database) -> Result<Vec<DiscoveredGame>> {
     info!("found Steam with {} libraries", libraries.len());
 
     let existing = library_executables(db)?;
-    let manifests: Vec<(PathBuf, PathBuf)> = libraries
+    let steamapps: Vec<PathBuf> = libraries
         .into_iter()
-        .flat_map(|library| {
-            let steamapps = library.join("steamapps");
-            find_app_manifests(&steamapps)
-                .into_iter()
-                .map(move |manifest| (manifest, steamapps.clone()))
-        })
+        .map(|library| library.join("steamapps"))
         .collect();
-    let results = look_up_all(&manifests, |(manifest, steamapps)| {
-        parse_app_manifest(manifest, steamapps, &existing)
-    });
+    let results = games_in(&steamapps, &existing);
 
     info!("Steam discovery found {} game(s)", results.len());
     Ok(results)
+}
+
+/// The type Steam's app cache gives each of `ids`, lowercase, like `game`,
+/// `application` or `tool`, for the ids it holds. Tests never read the
+/// Steam of the PC they run on.
+pub(crate) fn app_types(ids: &HashSet<u32>) -> HashMap<u32, String> {
+    if cfg!(test) || ids.is_empty() {
+        return HashMap::new();
+    }
+    let Some(root) = find_steam_root() else {
+        return HashMap::new();
+    };
+    super::appinfo::types(&root.join("appcache").join("appinfo.vdf"), ids)
+}
+
+/// The games the manifests in these `steamapps` folders name, without
+/// Steam's tools, marked as added where `existing` holds their program.
+pub(crate) fn games_in(steamapps: &[PathBuf], existing: &HashSet<String>) -> Vec<DiscoveredGame> {
+    let manifests: Vec<(PathBuf, &PathBuf)> = steamapps
+        .iter()
+        .flat_map(|folder| {
+            find_app_manifests(folder)
+                .into_iter()
+                .map(move |manifest| (manifest, folder))
+        })
+        .collect();
+    look_up_all(&manifests, |(manifest, folder)| {
+        parse_app_manifest(manifest, folder, existing)
+    })
 }
 
 pub(crate) fn find_steam_root() -> Option<PathBuf> {

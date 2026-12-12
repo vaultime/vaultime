@@ -43,11 +43,14 @@ pub fn list(db: &Database) -> Result<Vec<IgnoredProgram>> {
 
 /// The path keys of every ignored program.
 pub fn keys(db: &Database) -> Result<HashSet<String>> {
-    db.with_conn(|conn| {
-        let mut stmt = conn.prepare_cached("SELECT path_key FROM ignored_programs")?;
-        let rows = stmt.query_map([], |row| row.get(0))?;
-        rows.collect::<rusqlite::Result<_>>().map_err(map_db)
-    })
+    db.with_conn(keys_in)
+}
+
+/// `keys` on `conn`, as in a transaction of the caller.
+pub(crate) fn keys_in(conn: &rusqlite::Connection) -> Result<HashSet<String>> {
+    let mut stmt = conn.prepare_cached("SELECT path_key FROM ignored_programs")?;
+    let rows = stmt.query_map([], |row| row.get(0))?;
+    rows.collect::<rusqlite::Result<_>>().map_err(map_db)
 }
 
 /// The paths of all ignored programs, for the tracker to match like games.

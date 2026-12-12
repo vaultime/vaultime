@@ -499,6 +499,9 @@ pub const WINDOW_MANAGER_NAME_MAX_WORDS: u32 = 255;
 /// Setting that turns the look for new games at start off with `false`.
 /// Same as `SETTINGS.autoDiscover` in `lib/settings.ts`.
 pub const AUTO_DISCOVER_SETTING: &str = "auto_discover_on_start";
+/// Setting that holds, as a JSON list, the ids of the games a look added
+/// that the player did not answer about yet.
+pub const FOUND_GAMES_ADDED_SETTING: &str = "found_games_added";
 /// File in which a distribution package names what brings its updates, like
 /// `the AUR`, below the folder above the program's own. The app then leaves
 /// updates to it.
@@ -516,9 +519,15 @@ pub const JOURNAL_SCREENSHOTS_SETTING: &str = "journal_steam_screenshots";
 /// Wait after start before looking for new games, so the window, the tracker
 /// and the other start work go first.
 pub const AUTO_DISCOVERY_DELAY: Duration = Duration::from_secs(10);
-/// Event that tells the frontend the look at start found new games. Same as
-/// `FOUND_GAMES_EVENT` in `lib/constants.ts`.
-pub const FOUND_GAMES_EVENT: &str = "found-games";
+/// An entry of Steam's app cache larger than this is taken as a broken
+/// file. Real ones hold a few kilobytes.
+pub const STEAM_APPINFO_ENTRY_MAX_BYTES: u32 = 16 * 1024 * 1024;
+/// Strings in the key table of Steam's app cache past which it is taken as
+/// a broken file. Real ones hold a few thousand.
+pub const STEAM_APPINFO_STRINGS_MAX: u32 = 1_000_000;
+/// Maps nested deeper than this in an entry of Steam's app cache are taken
+/// as a broken file. Real ones nest a few levels.
+pub const STEAM_APPINFO_DEPTH_MAX: usize = 32;
 
 // Artwork
 

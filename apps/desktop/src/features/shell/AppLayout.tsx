@@ -5,6 +5,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Outlet, useLocation, useNavigate, useSearchParams } from "react-router";
 import { Backdrop } from "@/features/appearance/Backdrop";
 import { useShowGameInFront } from "@/features/appearance/game-in-front";
+import { AddedGamesDialog } from "@/features/library/components/AddedGamesDialog";
 import { DiscoverGamesDialog } from "@/features/library/components/DiscoverGamesDialog";
 import { useLibrary } from "@/features/library/library-context";
 import { useFoundGames } from "@/features/library/use-found-games";
@@ -59,6 +60,9 @@ export function AppLayout() {
   const location = useLocation();
   const { refresh } = useLibrary();
   const { found, dismiss } = useFoundGames(otherDialogOpen(searchParams, paletteOpen));
+  // A look's offer comes first, the games looks added once it closes.
+  const offered = found && found.games.length > 0 ? found : null;
+  const added = found && !offered && found.added.length > 0 ? found.added : null;
   // In the address, as the palette opens it, and in place of the page, so it leaves no step in the history.
   const shortcutsOpen = searchParams.get("shortcuts") === "1";
   const setShortcutsOpen = (open: boolean) =>
@@ -186,13 +190,14 @@ export function AppLayout() {
         listLaunchers={windowClass !== "expanded"}
       />
       <DiscoverGamesDialog
-        open={found !== null}
-        found={found}
+        open={offered !== null}
+        found={offered}
         onOpenChange={(open) => {
           if (!open) dismiss();
         }}
         onImported={() => void refresh()}
       />
+      <AddedGamesDialog added={added} onClose={dismiss} onChanged={() => void refresh()} />
     </div>
   );
 }
