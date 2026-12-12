@@ -1,13 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::counting::{
-    Clocks, apply_observation, parse_wall_timestamp, store_pending_flag, waited_for_database_ms,
-};
+use super::counting::{Clocks, apply_observation, parse_wall_timestamp, store_pending_flag};
 use super::observe::observe_games;
 use super::{ActiveSession, GameObservation, Kept, Library, TrackingSettings};
 use crate::constants::MISSED_TICKS_BEFORE_END;
 use crate::db::connection::Database;
+use crate::db::models::Session;
 use crate::db::repo::sessions;
 use crate::error::VaultimeError;
 use crate::integrity;
@@ -19,7 +18,6 @@ use crate::tracking::timeline;
 use chrono::{DateTime, Utc};
 use log::{debug, error, info};
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
 
 pub(super) fn poll_tick(
     db: &Database,
@@ -145,26 +143,13 @@ pub(super) fn start_sessions(
 ) {
     for (game_id, observation) in observed_games {
         if observation.is_running && !active.contains_key(game_id) && !withheld.contains(game_id) {
-            let (started, started_wall) = (Instant::now(), Utc::now());
-            let since_boot = crate::platform::clock::since_boot_ms();
-            let place = timeline::place(timeline::keys_now(device_id), since_boot);
-            // As of its start, so its first tick leaves out a wait to create it.
-            let waited_ms = waited_for_database_ms();
-            match sessions::start_session(db, game_id, device_id, started_wall, place.as_ref()) {
+            let at = Clocks::read();
+            let place = timeline::place(timeline::keys_now(device_id), at.since_boot_ms);
+            match sessions::start_session(db, game_id, device_id, at.wall, place.as_ref()) {
                 Ok(session) => {
                     info!("session started for game {game_id}: {}", session.id);
-                    let mut active_session = ActiveSession::new(
-                        session.id,
-                        game_id.clone(),
-                        started,
-                        parse_wall_timestamp(&session.started_at_wall),
-                        session.integrity_status.clone(),
-                    );
-                    active_session.last_waited_ms = waited_ms;
-                    active_session.last_since_boot_ms = since_boot;
-                    if observation.has_foreground_window {
-                        active_session.last_foreground_at = Some(started);
-                    }
+                    let active_session =
+                        opened(session, game_id, &at, observation.has_foreground_window);
                     live.update(
                         &active_session.session_id,
                         active_session.counters(),
@@ -178,6 +163,32 @@ pub(super) fn start_sessions(
             }
         }
     }
+}
+
+/// The running session `session` of `game_id`, with the clocks of its
+/// start, `at`, read before the write that opened it, so its first tick
+/// leaves out a wait to open it and a sleep during that wait. `in_front`
+/// says whether the game had the window in front.
+pub(super) fn opened(
+    session: Session,
+    game_id: &str,
+    at: &Clocks,
+    in_front: bool,
+) -> ActiveSession {
+    let mut active_session = ActiveSession::new(
+        session.id,
+        game_id.to_owned(),
+        at.now,
+        parse_wall_timestamp(&session.started_at_wall),
+        session.integrity_status,
+    );
+    active_session.last_since_boot_ms = at.since_boot_ms;
+    active_session.last_asleep_ms = at.asleep_ms;
+    active_session.last_waited_ms = at.waited_ms;
+    if in_front {
+        active_session.last_foreground_at = Some(at.now);
+    }
+    active_session
 }
 
 /// Counts the tick of `clocks` for each session whose game runs. A session

@@ -81,7 +81,7 @@ use tick::poll_tick;
 #[cfg(test)]
 use tick::start_sessions;
 #[cfg(test)]
-use tick::{act_on, look};
+use tick::{act_on, look, opened};
 
 /// Tracks a currently running game session.
 struct ActiveSession {

@@ -388,6 +388,50 @@ fn quit_in_wait_counts_to_look() {
 }
 
 #[test]
+fn sleep_in_start_wait_left_out() {
+    // A game starts while a merge holds the database, and the PC sleeps for
+    // an hour of that wait, which the monotonic clock counts, as on Windows.
+    let (db, game_id) = library_with("Started Game");
+    let ms = |span: Duration| i64::try_from(span.as_millis()).unwrap();
+    let (hour, waited) = (
+        Duration::from_hours(1),
+        Duration::from_hours(1) + POLL_INTERVAL,
+    );
+    let at = Clocks {
+        now: Instant::now().checked_sub(waited).unwrap(),
+        wall: Utc::now() - chrono::Duration::from_std(waited).unwrap(),
+        since_boot_ms: Some(BOOT_MS),
+        asleep_ms: Some(0),
+        waited_ms: 0,
+        boot: OnceCell::from(None),
+        device_id: None,
+    };
+    let session = sessions::create_session_at(&db, &game_id, "device", at.wall).unwrap();
+    let mut active = opened(session, &game_id, &at, true);
+    let after_wait = Clocks {
+        now: Instant::now(),
+        wall: Utc::now(),
+        since_boot_ms: Some(BOOT_MS + ms(waited)),
+        asleep_ms: Some(ms(hour)),
+        waited_ms: ms(hour),
+        boot: OnceCell::from(None),
+        device_id: None,
+    };
+    apply_observation(
+        &db,
+        &mut active,
+        PLAYING,
+        &settings(),
+        &desktop(Duration::ZERO),
+        &after_wait,
+    )
+    .unwrap();
+    // A sleep, not play.
+    assert_eq!(active.runtime_ms, 0);
+    assert_eq!(active.paused_ms, ms(waited));
+}
+
+#[test]
 fn a_changed_tracking_setting_reaches_the_kept_library() {
     let db = Database::open_in_memory().unwrap();
     let folders = &mut FolderCache::default();
