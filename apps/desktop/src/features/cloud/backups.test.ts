@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CloudBackupRecord } from "@/lib/types";
 import {
   backupContents,
@@ -10,6 +10,7 @@ import {
   formatByteSize,
   formatServerAddress,
   formatTimestamp,
+  persistCachedBackups,
 } from "./backups";
 
 function record(overrides: Partial<CloudBackupRecord> = {}): CloudBackupRecord {
@@ -59,6 +60,19 @@ describe("backups", () => {
     expect(backupSource(record())).toBeNull();
     const named = record({ metadata_json: { source_device_id: "desktop" } as CloudBackupRecord["metadata_json"] });
     expect(backupSource(named)).toBe("desktop");
+  });
+});
+
+describe("the list kept for when the server is away", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("survives full storage", () => {
+    const setItem = vi.fn(() => {
+      throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+    });
+    vi.stubGlobal("window", { localStorage: { setItem } });
+    expect(() => persistCachedBackups("account-1", [record()])).not.toThrow();
+    expect(setItem).toHaveBeenCalledTimes(1);
   });
 });
 

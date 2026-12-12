@@ -77,6 +77,11 @@ export function loadCachedBackups(accountId: string): CloudBackupRecord[] | null
   }
 }
 
+/** Keeps the list for those times. Storage that is full or blocked keeps none, and the list still shows. */
 export function persistCachedBackups(accountId: string, backups: CloudBackupRecord[]) {
-  window.localStorage.setItem(cacheKey(accountId), JSON.stringify(backups));
+  try {
+    window.localStorage.setItem(cacheKey(accountId), JSON.stringify(backups));
+  } catch {
+    // Without it, a server out of reach shows no list instead of the last one.
+  }
 }
