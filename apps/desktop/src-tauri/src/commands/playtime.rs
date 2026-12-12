@@ -138,9 +138,11 @@ pub fn get_recent_play(
 #[tauri::command(async)]
 pub fn get_first_play(
     db: State<'_, Arc<Database>>,
+    live: State<'_, Arc<LiveSessions>>,
     game_id: Option<String>,
 ) -> Result<Option<String>, VaultimeError> {
-    playtime::totals::first_play(&db, game_id.as_deref())
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    playtime::totals::first_play(&db, &live, game_id.as_deref(), now_ms)
 }
 
 /// Why a game's page should suggest that it counts only while no other game

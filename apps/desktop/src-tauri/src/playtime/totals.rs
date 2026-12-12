@@ -54,50 +54,73 @@ pub struct PlayTotal {
 }
 
 /// Where the first play lies, of all or of `game_id` and the games linked
-/// to it, in milliseconds: the earliest start of a session, or the quarter
-/// hour of play before it, where a clock set back while it ran placed some.
-/// Pages that reach back to the start of play reach back to there. None
-/// without sessions.
+/// to it, in milliseconds: the first quarter hour that counts time, or the
+/// start of a session before it that is play (`counts_as_play`), as one
+/// whose time counts only from later on or one that just started. Running
+/// sessions count as of `live`. Pages that reach back to the start of play
+/// reach back to there. None without play.
 pub(crate) fn first_play_ms(
     conn: &rusqlite::Connection,
+    live: &LiveSessions,
     game_id: Option<&str>,
+    now_ms: i64,
 ) -> Result<Option<i64>> {
-    let read = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?));
-    let (start, slice): (Option<String>, Option<i64>) = match game_id {
+    let slice: Option<i64> = match game_id {
         None => conn.query_row(
-            "SELECT (SELECT MIN(started_at_wall) FROM sessions),
-                    (SELECT MIN(slice_start) FROM play_slices WHERE runtime_ms > 0)",
+            "SELECT MIN(slice_start) FROM play_slices WHERE runtime_ms > 0",
             [],
-            read,
+            |row| row.get(0),
         ),
         Some(game_id) => conn.query_row(
-            "SELECT (SELECT MIN(started_at_wall) FROM sessions
-                     WHERE sessions.game_id = ?1 OR sessions.game_id IN
-                         (SELECT game_id FROM game_links WHERE linked_game_id = ?1)),
-                    (SELECT MIN(play_slices.slice_start)
-                     FROM sessions CROSS JOIN play_slices
-                         ON play_slices.session_id = sessions.id
-                     WHERE (sessions.game_id = ?1 OR sessions.game_id IN
-                         (SELECT game_id FROM game_links WHERE linked_game_id = ?1))
-                       AND play_slices.runtime_ms > 0)",
+            "SELECT MIN(play_slices.slice_start)
+             FROM sessions CROSS JOIN play_slices
+                 ON play_slices.session_id = sessions.id
+             WHERE (sessions.game_id = ?1 OR sessions.game_id IN
+                 (SELECT game_id FROM game_links WHERE linked_game_id = ?1))
+               AND play_slices.runtime_ms > 0",
             [game_id],
-            read,
+            |row| row.get(0),
         ),
     }
     .map_err(map_db)?;
-    Ok(start
-        .as_deref()
-        .and_then(wall_ms)
-        .into_iter()
-        .chain(slice)
-        .min())
+    // Past every stored time, which all start with a four digit year.
+    let before = slice
+        .and_then(DateTime::from_timestamp_millis)
+        .map_or_else(|| "~".to_owned(), crate::integrity::format_timestamp);
+    // The sessions that start before it, earliest first, until one is play.
+    // A finished one without time never is, and most start in or after the
+    // quarter hour of their first play, so few are weighed.
+    let mut earlier = conn.prepare_cached(
+        "SELECT * FROM sessions
+         WHERE started_at_wall < ?1 AND (ended_at_wall IS NULL OR runtime_ms > 0)
+           AND (?2 IS NULL OR sessions.game_id = ?2 OR sessions.game_id IN
+               (SELECT game_id FROM game_links WHERE linked_game_id = ?2))
+         ORDER BY started_at_wall, id",
+    )?;
+    let mut rows = earlier.query(params![before, game_id])?;
+    while let Some(row) = rows.next()? {
+        let mut session = [crate::db::repo::sessions::row_to_session(row)?];
+        live.apply(&mut session[0]);
+        show_counted_in(conn, live, &mut session, now_ms)?;
+        if session[0].counts_as_play {
+            return Ok(wall_ms(&session[0].started_at_wall).or(slice));
+        }
+    }
+    Ok(slice)
 }
 
 /// Where the first play lies, of all or of `game_id` as shown, see
 /// `first_play_ms`, as a timestamp, so a page reaches back to its year.
-pub fn first_play(db: &Database, game_id: Option<&str>) -> Result<Option<String>> {
-    db.with_conn(|conn| {
-        Ok(first_play_ms(conn, game_id)?
+pub fn first_play(
+    db: &Database,
+    live: &LiveSessions,
+    game_id: Option<&str>,
+    now_ms: i64,
+) -> Result<Option<String>> {
+    // One copy of the counters, so a tick meanwhile moves no part of it.
+    let live = &live.snapshot();
+    db.with_transaction(|conn| {
+        Ok(first_play_ms(conn, live, game_id, now_ms)?
             .and_then(DateTime::from_timestamp_millis)
             .map(crate::integrity::format_timestamp))
     })

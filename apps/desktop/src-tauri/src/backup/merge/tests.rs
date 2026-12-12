@@ -14,7 +14,7 @@ use crate::backup::{
 };
 use crate::constants::{
     MERGED_BACKUPS_SETTING, PLAY_SLICES_VERSION, PLAY_SLICES_VERSION_SETTING,
-    RELAYED_SESSION_WAIT_SECS,
+    RELAYED_SESSION_WAIT_SECS, USAGE_TIMELINE_SLACK_MS,
 };
 use crate::db::models::CreateGame;
 use crate::db::repo::sessions::Checkpoint;
@@ -969,6 +969,38 @@ fn journal_folds_copy_counting_nothing() {
     assert_eq!(shown(&short).copy_overlap_device, None);
     assert!(!shown(&short).counts_as_play && shown(&late).counts_as_play);
     assert_eq!(shown(&long).copy_overlap_ms, 0);
+}
+
+#[test]
+fn first_play_skips_copy_counting_nothing() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    // One install read play from just before 18:00 to 18:30, the other from
+    // 18:00 to 18:50, which counts all of the first but for the slack.
+    let (old, new) = two_installs();
+    let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+    let early = at(0) - USAGE_TIMELINE_SLACK_MS / 2;
+    for (phone, from, to) in [(&old, early, at(30)), (&new, at(0), at(50))] {
+        let play = [resumed(from, SET_BACK_GAME), paused(to, SET_BACK_GAME)];
+        assert_eq!(phone.read_usage(&play, to + 15 * MINUTE).sessions, 1);
+    }
+    let desktop = Pc::new("desktop");
+    for phone in [&old, &new] {
+        desktop.merge(&phone.back_up(), &[]);
+    }
+    desktop.act();
+    let live = LiveSessions::default();
+    let now = HELD_EVENING + DAY_MS;
+    let mut all = sessions::list_all_sessions(&desktop.db).unwrap();
+    totals::as_shown(&desktop.db, &live, &mut all, now).unwrap();
+    let wall_ms = crate::playtime::slices::wall_ms;
+    let short = all
+        .iter()
+        .find(|session| wall_ms(&session.started_at_wall) == Some(early))
+        .unwrap();
+    assert!(!short.counts_as_play);
+    // Play first lies where the copy that counts it begins.
+    let first = totals::first_play(&desktop.db, &live, None, now).unwrap();
+    assert_eq!(first.as_deref().and_then(wall_ms), Some(at(0)));
 }
 
 #[test]

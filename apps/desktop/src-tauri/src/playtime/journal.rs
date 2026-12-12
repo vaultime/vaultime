@@ -150,8 +150,8 @@ pub struct JournalWeek {
     /// another read.
     pub before: BTreeMap<String, PlayBefore>,
     /// Where the first play of all lies, which no week before reaches: the
-    /// first session's start, or play before it a clock set back placed,
-    /// see `totals::first_play_ms`.
+    /// first quarter hour that counts time, or the start of a session that
+    /// is play before it, see `totals::first_play_ms`.
     pub first_start: Option<String>,
 }
 
@@ -950,7 +950,7 @@ fn read_week<Tz: TimeZone>(
         .map(|each| &each.session)
         .collect();
     let before = play_before(conn, live, &links, &started, now_ms)?;
-    let first_start = first_play_ms(conn, None)?
+    let first_start = first_play_ms(conn, live, None, now_ms)?
         .and_then(DateTime::from_timestamp_millis)
         .map(integrity::format_timestamp);
     Ok(WeekRead {
