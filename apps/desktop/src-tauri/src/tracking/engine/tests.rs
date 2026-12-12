@@ -154,7 +154,7 @@ fn games_are_matched_as_one_by_one() {
         ),
     ];
     let mut folders = FolderCache::default();
-    let found = GameIndex::new(&library, &mut folders).processes_of(&processes);
+    let found = GameIndex::new(&library, &HashMap::new(), &mut folders).processes_of(&processes);
     let pids =
         |list: &[&RunningProcess]| list.iter().map(|process| process.pid).collect::<Vec<_>>();
     for (game, found) in library.iter().zip(&found) {
@@ -171,6 +171,119 @@ fn games_are_matched_as_one_by_one() {
     assert_eq!(pids_of("Same name"), [5]);
     assert!(pids_of("No program").is_empty());
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn one_process_counts_once() {
+    let db = Database::open_in_memory().unwrap();
+    let root = crate::test_support::scratch("once-test");
+    let file = |rest: &str| {
+        let path = root.join(rest);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"").unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let add = |title: &str, exe: &str, folder: Option<&str>, launcher: Option<&str>, at: &str| {
+        let game = games::create_game(
+            &db,
+            &CreateGame {
+                title: title.into(),
+                executable_path: Some(file(exe)),
+                install_folder: folder.map(|rest| root.join(rest).to_string_lossy().into_owned()),
+                launcher_source: launcher.map(Into::into),
+            },
+        )
+        .unwrap();
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE games SET created_at = ?1 WHERE id = ?2",
+                [at, &game.id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        game.id
+    };
+    // A row a merge brought back beside the one a look added, on one program.
+    let first = add(
+        "Tunic",
+        "Tunic/Tunic.exe",
+        None,
+        None,
+        "2026-01-01 10:00:00",
+    );
+    let again = add(
+        "Tunic",
+        "Tunic/Tunic.exe",
+        None,
+        None,
+        "2026-02-01 10:00:00",
+    );
+    // Older, but it only holds the program in its folder.
+    let folder = add(
+        "Tunic Steam",
+        "Tunic/Launch.exe",
+        Some("Tunic"),
+        Some("steam"),
+        "2025-01-01 10:00:00",
+    );
+    // Another install that counts as the first keeps it too.
+    let install = add(
+        "Tunic GOG",
+        "Tunic/Tunic.exe",
+        None,
+        Some("gog"),
+        "2026-03-01 10:00:00",
+    );
+    games::link_game(&db, &install, Some(&first)).unwrap();
+
+    let library = games::list_local_games(&db).unwrap();
+    let mut folders = FolderCache::default();
+    let index = GameIndex::new(&library, &games::links(&db).unwrap(), &mut folders);
+    let tunic = RunningProcess::new(1, "Tunic.exe".into(), Some(file("Tunic/Tunic.exe")), None);
+    let found = index.processes_once(std::slice::from_ref(&tunic));
+    let took = |id: &str| !found[library.iter().position(|game| game.id == id).unwrap()].is_empty();
+    assert!(took(&first) && took(&install));
+    assert!(!took(&again) && !took(&folder));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn two_rows_record_one_session() {
+    let db = Database::open_in_memory().unwrap();
+    devices::ensure_device(&db, "device", "test", "0.1.0").unwrap();
+    // This test's own program stands in for a game two rows name.
+    let exe = std::env::current_exe()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    for _ in 0..2 {
+        games::create_game(
+            &db,
+            &CreateGame {
+                title: "This test".into(),
+                executable_path: Some(exe.clone()),
+                install_folder: None,
+                launcher_source: None,
+            },
+        )
+        .unwrap();
+    }
+    let live = LiveSessions::default();
+    let (mut kept, mut seen, mut active) =
+        (Kept::default(), SeenPrograms::default(), HashMap::new());
+    poll_tick(
+        &db,
+        "device",
+        &HashSet::new(),
+        &live,
+        &mut kept,
+        &mut seen,
+        &mut active,
+    )
+    .unwrap();
+    assert_eq!(active.len(), 1);
+    end_all_sessions(&db, &live, active);
 }
 
 #[test]
@@ -341,7 +454,9 @@ fn quit_in_wait_counts_to_look() {
         &mut active,
     )
     .unwrap();
-    game("Second");
+    // Another install of it, as one process counts for one game of its own.
+    let second = game("Second");
+    games::link_game(&db, &second, Some(&first)).unwrap();
     let looked = look(&db, "device", &mut kept).unwrap();
     let looked_at = Instant::now();
     // A merge holds the database meanwhile, up to when it lets go.
@@ -630,12 +745,12 @@ fn tick_timings() {
     let snapshot = capture_activity_snapshot();
     println!("{} processes", processes.len());
     time("index", &mut || {
-        GameIndex::new(&tracked, &mut folders);
+        GameIndex::new(&tracked, &HashMap::new(), &mut folders);
     });
     time("index, folders resolved anew", &mut || {
-        GameIndex::new(&tracked, &mut FolderCache::default());
+        GameIndex::new(&tracked, &HashMap::new(), &mut FolderCache::default());
     });
-    let index = GameIndex::new(&tracked, &mut folders);
+    let index = GameIndex::new(&tracked, &HashMap::new(), &mut folders);
     time("observe", &mut || {
         observe_games(&tracked, &index, &processes, &snapshot, &mut list);
     });
@@ -1668,7 +1783,7 @@ fn a_failed_idle_read_measures_the_cpu_of_games() {
     let (db, _) = library_with("Busy Game");
     let library = games::list_local_games(&db).unwrap();
     let mut folders = FolderCache::default();
-    let index = GameIndex::new(&library, &mut folders);
+    let index = GameIndex::new(&library, &HashMap::new(), &mut folders);
     let mut list = ProcessList::default();
     let this = RunningProcess::new(
         std::process::id(),

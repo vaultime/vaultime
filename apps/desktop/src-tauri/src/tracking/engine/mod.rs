@@ -257,6 +257,8 @@ struct Library {
     revision: u64,
     settings: TrackingSettings,
     games: Vec<Game>,
+    /// The game each game counts as, by id, for the games linked to one.
+    links: HashMap<String, String>,
     /// `path_key` of each game's program.
     programs: HashSet<String>,
     /// Programs the player said are no game.
@@ -280,7 +282,7 @@ impl Library {
         let revision = db.revision();
         if let Some(mut kept) = kept.filter(|kept| kept.revision == revision) {
             if !kept.index.is_current(folders) {
-                kept.index = GameIndex::new(&kept.games, folders);
+                kept.index = GameIndex::new(&kept.games, &kept.links, folders);
             }
             return Ok(kept);
         }
@@ -289,17 +291,19 @@ impl Library {
         // player chose.
         let settings = TrackingSettings::load(db)?;
         let games = games::list_local_games(db)?;
+        let links = games::links(db)?;
         let ignored = ExecutableIndex::new(ignored::paths(db)?.iter().map(String::as_str));
         Ok(Self {
             revision,
             settings,
-            index: GameIndex::new(&games, folders),
+            index: GameIndex::new(&games, &links, folders),
             programs: games
                 .iter()
                 .filter_map(|game| game.executable_path.as_deref())
                 .map(path_key)
                 .collect(),
             games,
+            links,
             ignored,
         })
     }

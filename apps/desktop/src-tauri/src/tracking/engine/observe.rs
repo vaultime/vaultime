@@ -27,7 +27,7 @@ pub(super) fn observe_games(
 ) -> HashMap<String, GameObservation> {
     let matched: Vec<(&str, Vec<&RunningProcess>)> = games
         .iter()
-        .zip(index.processes_of(processes))
+        .zip(index.processes_once(processes))
         .filter(|(game, _)| game.executable_path.is_some())
         .map(|(game, found)| (game.id.as_str(), found))
         .collect();
@@ -63,12 +63,22 @@ pub(super) struct GameIndex {
     games: usize,
     executables: ExecutableIndex,
     own_folders: FolderIndex,
+    /// The game each game counts as, by position, from `links`.
+    shown: Vec<String>,
+    /// When each game was added and its id, by position, so the oldest
+    /// comes first.
+    age: Vec<(String, String)>,
     /// When `FolderCache` resolved the folders it holds.
     resolved_at: Instant,
 }
 
 impl GameIndex {
-    pub(super) fn new(games: &[Game], folders: &mut FolderCache) -> Self {
+    /// The index of `games`, which count as the games `links` names.
+    pub(super) fn new(
+        games: &[Game],
+        links: &HashMap<String, String>,
+        folders: &mut FolderCache,
+    ) -> Self {
         let executables = ExecutableIndex::new(
             games
                 .iter()
@@ -86,6 +96,14 @@ impl GameIndex {
             games: games.len(),
             executables,
             own_folders,
+            shown: games
+                .iter()
+                .map(|game| links.get(&game.id).unwrap_or(&game.id).clone())
+                .collect(),
+            age: games
+                .iter()
+                .map(|game| (game.created_at.clone(), game.id.clone()))
+                .collect(),
             resolved_at: folders.resolved_at,
         }
     }
@@ -99,24 +117,63 @@ impl GameIndex {
     /// that run its executable and, where its launcher gives it a folder of
     /// its own, the game programs in that folder. A game without an
     /// executable has none.
+    #[cfg(test)]
     pub(super) fn processes_of<'a>(
         &self,
         processes: &'a [RunningProcess],
     ) -> Vec<Vec<&'a RunningProcess>> {
         let mut found = vec![Vec::new(); self.games];
         for process in processes {
-            let mut positions = self.executables.matches(process);
-            let in_own_folders = self.own_folders.containing(process);
-            if !in_own_folders.is_empty() && runs_a_game_program(process) {
-                positions.extend(in_own_folders);
-                positions.sort_unstable();
-                positions.dedup();
-            }
-            for position in positions {
+            for position in self.positions(process).1 {
                 found[position].push(process);
             }
         }
         found
+    }
+
+    /// `processes_of`, but each process for one game, as a process runs one
+    /// game and two rows that both took it would count its play twice, as
+    /// after a restore and a merge brought a second row of one program.
+    /// Where games that count as different games take it, the one that runs
+    /// it as its program goes before one whose folder holds it, then the
+    /// oldest. Installs that count as one game all keep it, as their copies
+    /// count once.
+    pub(super) fn processes_once<'a>(
+        &self,
+        processes: &'a [RunningProcess],
+    ) -> Vec<Vec<&'a RunningProcess>> {
+        let mut found = vec![Vec::new(); self.games];
+        for process in processes {
+            let (by_program, positions) = self.positions(process);
+            let Some(first) = positions
+                .iter()
+                .copied()
+                .min_by_key(|position| (!by_program.contains(position), &self.age[*position]))
+            else {
+                continue;
+            };
+            let shown = &self.shown[first];
+            for position in positions {
+                if self.shown[position] == *shown {
+                    found[position].push(process);
+                }
+            }
+        }
+        found
+    }
+
+    /// The games that run the process as their program, and those with the
+    /// games whose own folder holds it as a game program, by position.
+    fn positions(&self, process: &RunningProcess) -> (Vec<usize>, Vec<usize>) {
+        let by_program = self.executables.matches(process);
+        let mut positions = by_program.clone();
+        let in_own_folders = self.own_folders.containing(process);
+        if !in_own_folders.is_empty() && runs_a_game_program(process) {
+            positions.extend(in_own_folders);
+            positions.sort_unstable();
+            positions.dedup();
+        }
+        (by_program, positions)
     }
 }
 

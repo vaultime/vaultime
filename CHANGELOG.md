@@ -258,6 +258,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixes
 
+- **A running game counts once.** When a restore and a merge brought back a second row of a game beside the one in your library, or two rows named one program, a run of the game recorded a session in each, and both counted. A running program now counts for one game: the one it is the program of before one whose folder holds it, then the one added first. Installs you linked to one game still count once together, as before.
 - **A full cloud account says what makes room.** A backup that did not fit beside the newest backup of every other PC was told to delete older backups, which never made room for it. It now says to delete the backups of a PC you no longer use, or to ask whoever runs the server for more space.
 - **A clock that ran ahead keeps the newest play in the sync folder.** A PC whose clock ran ahead gave its backups in the sync folder later times than the ones it made once the clock was right again, so each new one went right after it went in, and the folder carried no newer play of that PC until real time passed those times. A copy now never deletes the backup it just put there.
 - **Play held open counts the same everywhere.** A session another device holds open, as play a phone read a moment ago, now keeps where its time fell like a finished one, so the journal, the stats, a game's page and time you added by hand beside it all count it from one record, also where it meets another copy of the same play.
