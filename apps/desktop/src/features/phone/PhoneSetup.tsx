@@ -47,11 +47,15 @@ export function PhoneSetupGate({ children }: { children: ReactNode }) {
   return <PhoneSetup step={step} onStep={setStep} />;
 }
 
+// The panel fills a tall window, where the list of apps scrolls on its own,
+// and scrolls as a whole in a short one, so its buttons stay in reach.
 function PhoneSetup({ step, onStep }: { step: "access" | "games"; onStep: (step: Step) => void }) {
   return (
-    <main className="flex min-h-screen items-center justify-center bg-window p-4 text-text">
-      <section aria-labelledby="setup-title" className="panel flex max-h-[calc(100vh-2rem)] w-full max-w-lg flex-col p-7">
-        {step === "access" ? <AccessStep onStep={onStep} /> : <GamesStep onStep={onStep} />}
+    <main className="flex h-dvh overflow-y-auto bg-window p-4 text-text">
+      <section aria-labelledby="setup-title" className="panel m-auto flex max-h-full w-full max-w-lg flex-col">
+        <div className="flex min-h-0 flex-col overflow-y-auto p-7">
+          {step === "access" ? <AccessStep onStep={onStep} /> : <GamesStep onStep={onStep} />}
+        </div>
       </section>
     </main>
   );
@@ -130,10 +134,10 @@ function GamesStep({ onStep }: { onStep: (step: Step) => void }) {
       {phone.error && (
         <ErrorLine className="mt-4 text-ui text-destructive">{phone.error}</ErrorLine>
       )}
-      <div className="mt-4 min-h-0 flex-1 overflow-y-auto">
+      <div className="mt-4 min-h-28 flex-1 overflow-y-auto">
         <PhoneAppList apps={phone.apps ? phone.shown : null} picked={phone.picked} onToggle={phone.toggle} />
       </div>
-      <label className="mt-3 flex items-center gap-2 text-ui text-soft">
+      <label className="mt-3 flex shrink-0 items-center gap-2 text-ui text-soft pointer-coarse:min-h-12">
         <input
           type="checkbox"
           checked={phone.everyApp}

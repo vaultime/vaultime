@@ -46,10 +46,10 @@ export function PhoneGamesDialog({
           </DialogDescription>
         </DialogHeader>
         {phone.error && <Notice tone="warning">{phone.error}</Notice>}
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="min-h-28 flex-1 overflow-y-auto">
           <PhoneAppList apps={phone.apps ? phone.shown : null} picked={phone.picked} onToggle={phone.toggle} />
         </div>
-        <label className="flex items-center gap-2 text-ui text-soft pointer-coarse:min-h-12">
+        <label className="flex shrink-0 items-center gap-2 text-ui text-soft pointer-coarse:min-h-12">
           <input
             type="checkbox"
             checked={phone.everyApp}

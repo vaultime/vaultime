@@ -59,8 +59,8 @@ export function StartScreen({
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-window p-4 text-text">
-      <section aria-labelledby="start-title" className="panel w-full max-w-lg p-7">
+    <main className="flex h-dvh overflow-y-auto bg-window p-4 text-text">
+      <section aria-labelledby="start-title" className="panel m-auto w-full max-w-lg p-7">
         <h1 id="start-title" className="font-display text-title leading-tight">
           {TITLES[notice.kind]}
         </h1>

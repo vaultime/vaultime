@@ -56,6 +56,28 @@ for (const pass of ANDROID_PASSES.filter((each) => each.touch)) {
   });
 }
 
+// The screens a phone shows before the library, in every pass: the start
+// notices of a database that did not open, and the setup's steps for usage
+// access and for picking games, which a phone without games of its own opens on.
+const FIRST_SCREENS: [state: string, text: string][] = [
+  [`${PHONE_STATES[0]}&start=asks`, "Restore the backup"],
+  [`${PHONE_STATES[0]}&start=stopped`, "Vaultime cannot start"],
+  [`${PHONE_STATES[0]}&start=restored`, "Started from a backup"],
+  [`${PHONE_STATES[0]}&access=off`, "Give usage access"],
+  ["mock=empty&android=1", "Pick your games"],
+];
+for (const pass of ANDROID_PASSES) {
+  test.describe(`first screens on ${pass.name}`, () => {
+    test.use({ isMobile: pass.touch, hasTouch: pass.touch, deviceScaleFactor: pass.deviceScale });
+    FIRST_SCREENS.forEach(([state, text], index) => {
+      test(state, async ({ page }, info) => {
+        const sizes = withTextScales(pass, index);
+        await checkPage(page, info, withState("/home", state), text, sizes, { phone: pass.touch, gate: pass.gate });
+      });
+    });
+  });
+}
+
 // The popups at the sizes and text scales of a phone, the narrowest and the
 // lowest window always. A tablet and a Chromebook window show them as a
 // desktop window does.
