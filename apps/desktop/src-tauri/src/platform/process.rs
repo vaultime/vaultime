@@ -31,19 +31,58 @@ pub struct RunningProcess {
     /// `path_key` of `exe_path`, worked out once for all the install folders
     /// a tick checks it against.
     exe_key: Option<String>,
+    /// The Windows program Wine runs from its drive Z, which is the root of
+    /// the file system, as a path here with its `path_key`.
+    wine_program: Option<(String, String)>,
 }
 
 impl RunningProcess {
     pub fn new(pid: u32, name: String, exe_path: Option<String>, command: Option<String>) -> Self {
         let exe_key = exe_path.as_deref().map(path_key);
+        let wine_program = command.as_deref().and_then(wine_path).map(|path| {
+            let key = path_key(&path);
+            (path, key)
+        });
         Self {
             pid,
             name,
             exe_path,
             command,
             exe_key,
+            wine_program,
         }
     }
+
+    /// `path_key` of its program's own path.
+    pub fn exe_key(&self) -> Option<&str> {
+        self.exe_key.as_deref()
+    }
+
+    /// The path and the path key of the program it runs: the Windows program
+    /// Wine runs from drive Z, else its own, so a game Wine runs lies in its
+    /// folder as a native one does.
+    pub fn program(&self) -> Option<(&str, &str)> {
+        if let Some((path, key)) = &self.wine_program {
+            return Some((path, key));
+        }
+        Some((self.exe_path.as_deref()?, self.exe_key.as_deref()?))
+    }
+}
+
+/// The path here of a Windows path on Wine's drive Z, the root of the file
+/// system.
+#[cfg(unix)]
+fn wine_path(command: &str) -> Option<String> {
+    let rest = command
+        .strip_prefix("Z:")
+        .or_else(|| command.strip_prefix("z:"))?;
+    rest.starts_with('\\').then(|| rest.replace('\\', "/"))
+}
+
+/// Wine runs no Windows program on Windows.
+#[cfg(not(unix))]
+fn wine_path(_command: &str) -> Option<String> {
+    None
 }
 
 /// The running processes, read once per tick.
@@ -541,7 +580,7 @@ impl InstallFolder {
     /// depth. The tracker asks a `FolderIndex`, which the tests hold to this.
     #[cfg(test)]
     pub fn contains(&self, process: &RunningProcess) -> bool {
-        let Some(exe) = &process.exe_key else {
+        let Some((_, exe)) = process.program() else {
             return false;
         };
         self.keys.iter().any(|folder| is_inside(exe, folder))
@@ -628,7 +667,7 @@ impl FolderIndex {
     /// The positions of the folders the process runs a program from, at any
     /// depth, as `InstallFolder::contains` decides.
     pub fn containing(&self, process: &RunningProcess) -> Vec<usize> {
-        let Some(exe) = &process.exe_key else {
+        let Some((_, exe)) = process.program() else {
             return Vec::new();
         };
         let mut found: Vec<usize> = exe
@@ -915,6 +954,28 @@ mod tests {
             "/home/me/Games/SomeVeryLongGameName.exe"
         ));
         assert!(!matches_executable(&proc, "/home/me/Games/OtherGame.exe"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wine_program_is_windows_one() {
+        let proc = RunningProcess::new(
+            13,
+            "Tunic.exe".into(),
+            Some("/usr/bin/wine64-preloader".into()),
+            Some(r"Z:\home\me\Games\Tunic\Tunic.exe".into()),
+        );
+        assert_eq!(
+            proc.program().map(|(path, _)| path),
+            Some("/home/me/Games/Tunic/Tunic.exe")
+        );
+        let other = RunningProcess::new(
+            14,
+            "x".into(),
+            Some("/bin/x".into()),
+            Some("C:\\x.exe".into()),
+        );
+        assert_eq!(other.program().map(|(path, _)| path), Some("/bin/x"));
     }
 
     #[test]

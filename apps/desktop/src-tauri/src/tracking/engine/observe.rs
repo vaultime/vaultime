@@ -178,12 +178,12 @@ impl GameIndex {
 }
 
 /// Whether the program a process runs is named like a game. Its file name
-/// decides, as Linux cuts the process name to 15 characters.
+/// decides, as Linux cuts the process name to 15 characters, and for Wine
+/// the Windows program it runs.
 fn runs_a_game_program(process: &RunningProcess) -> bool {
     process
-        .exe_path
-        .as_deref()
-        .and_then(file_name)
+        .program()
+        .and_then(|(path, _)| file_name(path))
         .is_some_and(is_likely_game_executable)
 }
 

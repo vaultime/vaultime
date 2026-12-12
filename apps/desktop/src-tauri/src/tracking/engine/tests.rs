@@ -173,6 +173,41 @@ fn games_are_matched_as_one_by_one() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn wine_game_counts_by_folder() {
+    let db = Database::open_in_memory().unwrap();
+    games::create_game(
+        &db,
+        &CreateGame {
+            title: "Tunic".into(),
+            executable_path: Some("/home/kim/Games/Heroic/Tunic/Launcher.exe".into()),
+            install_folder: Some("/home/kim/Games/Heroic/Tunic".into()),
+            launcher_source: Some("heroic".into()),
+        },
+    )
+    .unwrap();
+    let library = games::list_local_games(&db).unwrap();
+    let mut folders = FolderCache::default();
+    let index = GameIndex::new(&library, &HashMap::new(), &mut folders);
+    let wine = |command: &str| {
+        RunningProcess::new(
+            1,
+            "Tunic.exe".into(),
+            Some("/opt/wine/bin/wine64-preloader".into()),
+            Some(command.into()),
+        )
+    };
+    let game = wine(r"Z:\home\kim\Games\Heroic\Tunic\Tunic.exe");
+    assert_eq!(
+        index.processes_once(std::slice::from_ref(&game))[0].len(),
+        1
+    );
+    // Wine's own programs on drive C lie in no game's folder.
+    let service = wine(r"C:\windows\system32\services.exe");
+    assert!(index.processes_once(&[service])[0].is_empty());
+}
+
 #[test]
 fn one_process_counts_once() {
     let db = Database::open_in_memory().unwrap();
