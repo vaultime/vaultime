@@ -158,22 +158,25 @@ export function withTextScales(pass: AndroidPass, n: number): Size[] {
 /** The evening every sample page is opened on, so times and relative dates stay put. */
 const SAMPLE_TIME = "2026-11-28T20:14:00+01:00";
 // A page that loaded or changed size has settled once its document stayed
-// unchanged this long, as observers of its size may wait on timers.
+// unchanged this long, also after the last frame below, as observers of its
+// size may wait on timers.
 const QUIET_MS = 150;
-// And for this many frames, counted once the window has its new size, as a
-// shape an observer of a size picks comes a frame and a render after it.
+// And for this many frames the browser draws, counted once the window has
+// its new size, as a shape an observer of a size picks comes a frame and a
+// render after it.
 const QUIET_FRAMES = 3;
-// It waits at most this long for that.
+// The document may keep changing at most this long, and the window take
+// this long to have its size.
 const SETTLE_MAX_MS = 3000;
 // A scrolled page has settled once this many rounds of its task queue went
 // by without a change, so the renders the scroll started have run.
 const SCROLL_QUIET_ROUNDS = 2;
-// WebKit tells a page of a scroll in its next rendering update, which came
-// over 3 s late on a busy runner and 6.1 s late with four browsers on one
-// CPU, while the page sat idle. A page cannot change with a scroll it has
-// not heard of, so it may wait this long to hear of it, and SETTLE_MAX_MS
-// counts from then.
-const SCROLL_HEARD_MAX_MS = 15_000;
+// WebKit tells a page of a scroll and runs its observers of sizes only in
+// its next rendering update, which came over 3 s late on a busy runner and
+// 6.1 s late with four browsers on one CPU, while the page sat idle. A page
+// cannot change with what it has not been told, so a settle waits this long
+// for each such update, and SETTLE_MAX_MS leaves that wait out.
+const UPDATE_MAX_MS = 15_000;
 // A page that keeps loading after it settled is settled again, at most this often.
 const LOAD_ROUNDS = 5;
 // The page's own scroll area is probed at this many screens at most, and a
@@ -187,27 +190,30 @@ const BOX_COLOR = "#ff3b5c";
 
 /**
  * Waits until the window has the size the check set and the document then
- * stopped changing, see `settled`. A page that still changes after
- * SETTLE_MAX_MS fails, as it would be measured halfway.
+ * stopped changing, see `settled`. A page that keeps changing for
+ * SETTLE_MAX_MS fails, as it would be measured halfway, and so does a frame
+ * the browser does not draw within UPDATE_MAX_MS.
  */
 async function settle(page: Page) {
   const size = page.viewportSize();
   if (!size) throw new Error("the checks set the window's size before they settle a page");
-  const { sized, settled: quiet } = await page.evaluate(settled, {
+  const { sized, drawn, settled: quiet } = await page.evaluate(settled, {
     ...size,
     quietMs: QUIET_MS,
     quietFrames: QUIET_FRAMES,
+    updateMaxMs: UPDATE_MAX_MS,
     maxMs: SETTLE_MAX_MS,
   });
   expect.soft(sized, `the window took ${size.width}x${size.height} within ${SETTLE_MAX_MS} ms at ${page.url()}`).toBe(true);
-  expect.soft(quiet || !sized, `the page settled within ${SETTLE_MAX_MS} ms at ${page.url()}`).toBe(true);
+  expect.soft(drawn, `the browser drew each frame of the settle within ${UPDATE_MAX_MS} ms at ${page.url()}`).toBe(true);
+  expect.soft(quiet || !sized || !drawn, `the page settled after less than ${SETTLE_MAX_MS} ms of changes at ${page.url()}`).toBe(true);
 }
 
 /**
  * Scrolls the marked areas, the page's own to a step or the others to their
  * end, and waits until the page took it in, see `scrolled`. A page still
  * changing SETTLE_MAX_MS after it heard of its scroll fails, and so does a
- * scroll it does not hear of within SCROLL_HEARD_MAX_MS.
+ * scroll it does not hear of within UPDATE_MAX_MS.
  */
 async function scrollAndSettle(page: Page, which: "page" | "other", step = 0) {
   const { heard, settled: quiet } = await page.evaluate(scrolled, {
@@ -215,10 +221,10 @@ async function scrollAndSettle(page: Page, which: "page" | "other", step = 0) {
     step,
     share: SCROLL_SHARE,
     quietRounds: SCROLL_QUIET_ROUNDS,
-    hearMaxMs: SCROLL_HEARD_MAX_MS,
+    updateMaxMs: UPDATE_MAX_MS,
     maxMs: SETTLE_MAX_MS,
   });
-  expect.soft(heard, `the page heard of a scroll within ${SCROLL_HEARD_MAX_MS} ms at ${page.url()}`).toBe(true);
+  expect.soft(heard, `the page heard of a scroll within ${UPDATE_MAX_MS} ms at ${page.url()}`).toBe(true);
   expect.soft(quiet || !heard, `the page settled within ${SETTLE_MAX_MS} ms after a scroll at ${page.url()}`).toBe(true);
 }
 

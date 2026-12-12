@@ -28,57 +28,119 @@ export interface SettleOptions {
    */
   width: number;
   height: number;
-  /** How long the document has to stay unchanged, in milliseconds. */
+  /** How long the document has to stay unchanged, also after the last of those frames, in milliseconds. */
   quietMs: number;
-  /** How many frames it has to stay unchanged as well. */
+  /** How many frames the browser draws it has to stay unchanged for as well. */
   quietFrames: number;
-  /** How long it waits at most, in milliseconds. */
+  /** How long it waits for the browser to draw each of them, in milliseconds. */
+  updateMaxMs: number;
+  /** How long the document may keep changing, and the window take to have the size, in milliseconds. */
   maxMs: number;
 }
 
-/** Whether the window took the asked size, and whether the document then stopped changing. */
+/**
+ * Whether the window took the asked size, whether the browser drew each
+ * frame the settle waited for, and whether the document then stopped changing.
+ */
 export interface Settled {
   sized: boolean;
+  drawn: boolean;
   settled: boolean;
 }
 
 /**
  * Waits in the page until the window has the size the check asked for, then
- * until the document stayed unchanged for `quietMs` and `quietFrames`
- * frames. A busy machine lets a new size reach the page a few frames after
- * the call that set it, and a shape that an observer of a size picks comes
- * a render after that, so neither a timer alone nor frames alone see it
- * coming. Gives up after `maxMs`.
+ * until the document stayed unchanged for `quietFrames` frames and for
+ * `quietMs`, counted again from the last of those frames. A busy machine
+ * lets a new size reach the page a few frames after the call that set it,
+ * and a shape that an observer of a size picks comes a frame and a render
+ * after that, so neither a timer alone nor frames alone see it coming.
+ *
+ * The frames are those the browser draws, each told by an observer of a
+ * size, which runs in the frame with the page's own. Playwright's clock puts
+ * a timer in place of `requestAnimationFrame`, which ran on while WebKit
+ * held its frame back, so the page was measured before its observers ran.
+ * WebKit on a busy runner held a frame back for seconds while the page sat
+ * idle, so `maxMs` counts only how long the document keeps changing, each
+ * change the time since the one before, `quietMs` at most, and each frame
+ * the settle waits for alone has `updateMaxMs`.
  */
 export function settled(options: SettleOptions): Promise<Settled> {
   return new Promise((resolve) => {
     const size = matchMedia(`(width: ${options.width}px) and (height: ${options.height}px)`);
-    let sized = false;
-    let changedAt = performance.now();
+    const started = performance.now();
+    let sized = size.matches;
     let frames = 0;
-    const observer = new MutationObserver(() => {
-      changedAt = performance.now();
-      frames = 0;
-    });
+    let changing = 0;
+    let changedAt = started;
+    let still = setTimeout(calm, options.quietMs);
+    // Runs while the settle waits for a frame alone.
+    let held: ReturnType<typeof setTimeout> | undefined;
+    let watch: ResizeObserver | undefined;
+    // Asks for the next frame outside an observer's call, where the browser would report a loop of observers.
+    const next = new MessageChannel();
+    next.port1.onmessage = ask;
+    const observer = new MutationObserver(changed);
     observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
-    const limit = setTimeout(() => done(false), options.maxMs);
-    let frame = requestAnimationFrame(function tick() {
-      const now = performance.now();
+    ask();
+
+    function ask() {
+      watch = new ResizeObserver(drew);
+      watch.observe(document.documentElement);
+    }
+    function drew() {
+      watch?.disconnect();
+      next.port2.postMessage(null);
       if (!sized) {
-        sized = size.matches;
-        changedAt = now;
-        frames = 0;
-      } else if (++frames >= options.quietFrames && now - changedAt >= options.quietMs) {
-        done(true);
-        return;
-      }
-      frame = requestAnimationFrame(tick);
-    });
-    function done(quiet: boolean) {
+        if (size.matches) look();
+      } else if (++frames === options.quietFrames) {
+        go();
+        restart();
+      } else if (held) wait();
+    }
+    function changed() {
+      const now = performance.now();
+      changing += Math.min(now - changedAt, options.quietMs);
+      changedAt = now;
+      if (changing > options.maxMs) return done(false);
+      go();
+      frames = 0;
+      restart();
+    }
+    // The document stayed unchanged for quietMs.
+    function calm() {
+      if (!sized) {
+        // Looks again after quietMs while the window lacks the size.
+        if (size.matches) look();
+        else if (performance.now() - started > options.maxMs) done(false);
+        else restart();
+      } else if (frames >= options.quietFrames) done(true);
+      else wait();
+    }
+    function wait() {
+      clearTimeout(held);
+      held = setTimeout(() => done(false, false), options.updateMaxMs);
+    }
+    function go() {
+      clearTimeout(held);
+      held = undefined;
+    }
+    function look() {
+      sized = true;
+      frames = 0;
+      restart();
+    }
+    function restart() {
+      clearTimeout(still);
+      still = setTimeout(calm, options.quietMs);
+    }
+    function done(calmed: boolean, drawn = true) {
       observer.disconnect();
-      clearTimeout(limit);
-      cancelAnimationFrame(frame);
-      resolve({ sized, settled: sized && quiet });
+      watch?.disconnect();
+      next.port1.close();
+      clearTimeout(still);
+      clearTimeout(held);
+      resolve({ sized, drawn, settled: sized && drawn && calmed });
     }
   });
 }
@@ -92,7 +154,7 @@ export interface ScrollOptions {
   /** How many rounds of the task queue have to go by without a change. */
   quietRounds: number;
   /** How long the page may take to hear of its scroll, in milliseconds. */
-  hearMaxMs: number;
+  updateMaxMs: number;
   /** How long it may keep changing once it heard of it, in milliseconds. */
   maxMs: number;
 }
@@ -112,7 +174,7 @@ export interface Scrolled {
  * A browser tells a page of a scroll only in its next rendering update,
  * which WebKit on a busy runner held back for over 3 s while the page sat
  * idle, so `maxMs` counts from when the page heard of it, and the wait
- * before has `hearMaxMs` of its own.
+ * before has `updateMaxMs` of its own.
  */
 export function scrolled(options: ScrollOptions): Promise<Scrolled> {
   return new Promise((resolve) => {
@@ -121,7 +183,7 @@ export function scrolled(options: ScrollOptions): Promise<Scrolled> {
     let unheard = 0;
     const observer = new MutationObserver(() => (changed = true));
     observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
-    let limit = setTimeout(() => done(false), options.hearMaxMs);
+    let limit = setTimeout(() => done(false), options.updateMaxMs);
     const queue = new MessageChannel();
     queue.port1.onmessage = () => {
       calm = changed ? 0 : calm + 1;

@@ -331,32 +331,83 @@ test.describe("the settle", () => {
     const change = () => { shape.textContent = innerWidth < 800 ? "months" : "rows" };
     new ResizeObserver(() => ${later}).observe(document.documentElement);
   </script>`;
-  const options = { width: 700, height: 600, quietMs: 50, quietFrames: 3, maxMs: 3000 };
-  // What the settle answers, with the box's shape at that moment, as the check measures then.
-  const settleAndLook = (page: Page, options: SettleOptions) =>
-    page.evaluate(`(${settled})(${JSON.stringify(options)}).then((answer) => ({ ...answer, shape: shape.textContent }))`);
+  // The same box, which takes its shape `frames` frames after the observer
+  // heard of the size, each frame told by an observer of its own.
+  const shapedLater = (frames: number) => `<div id="shape">rows</div><script>
+    const ask = new MessageChannel();
+    let left = 0;
+    ask.port1.onmessage = () => new ResizeObserver((_, watch) => {
+      watch.disconnect();
+      if (--left > 0) ask.port2.postMessage(null);
+      else shape.textContent = innerWidth < 800 ? "months" : "rows";
+    }).observe(document.documentElement);
+    new ResizeObserver(() => { left = ${frames}; ask.port2.postMessage(null) }).observe(document.documentElement);
+  </script>`;
+  const options = { width: 700, height: 600, quietMs: 50, quietFrames: 3, updateMaxMs: 3000, maxMs: 3000 };
+  // Begins a settle in the page, which answers with the box's shape at that moment, as the check measures then.
+  const begin = (page: Page, options: SettleOptions) =>
+    page.evaluate(
+      `void (window.answer = (${settled})(${JSON.stringify(options)}).then((answer) => ({ ...answer, shape: document.getElementById("shape")?.textContent })))`,
+    );
+  const answer = (page: Page) => page.evaluate("window.answer");
 
   test("waits for a late size and its shape", async ({ page }) => {
     await page.setViewportSize({ width: 1000, height: 700 });
     await page.setContent(shaped("setTimeout(change)"));
     // The size reaches the page well after the settle began, as on a busy machine.
-    const waiting = settleAndLook(page, options);
+    await begin(page, options);
     await page.waitForTimeout(400);
     await page.setViewportSize({ width: options.width, height: options.height });
-    expect(await waiting).toEqual({ sized: true, settled: true, shape: "months" });
+    expect(await answer(page)).toEqual({ sized: true, drawn: true, settled: true, shape: "months" });
   });
 
   test("waits frames for a shape after the size", async ({ page }) => {
     await page.setViewportSize({ width: 1000, height: 700 });
     await page.setContent(shaped("requestAnimationFrame(() => requestAnimationFrame(change))"));
-    const waiting = settleAndLook(page, { ...options, quietMs: 0 });
+    await begin(page, { ...options, quietMs: 0 });
     await page.setViewportSize({ width: options.width, height: options.height });
-    expect(await waiting).toEqual({ sized: true, settled: true, shape: "months" });
+    expect(await answer(page)).toEqual({ sized: true, drawn: true, settled: true, shape: "months" });
+  });
+
+  test("counts the frames the browser draws", async ({ page }) => {
+    // The checks fix the clock, which puts a timer in place of requestAnimationFrame.
+    await page.clock.install();
+    await page.setViewportSize({ width: 1000, height: 700 });
+    const frames = 6;
+    await page.setContent(shapedLater(frames));
+    await begin(page, { ...options, quietFrames: frames + 2 });
+    await page.setViewportSize({ width: options.width, height: options.height });
+    // The clock's timers run ahead of the frames, as they did while WebKit held a frame back.
+    await page.clock.runFor(4 * options.quietMs);
+    expect(await answer(page)).toEqual({ sized: true, drawn: true, settled: true, shape: "months" });
+  });
+
+  test("leaves its waits for frames out of its limit", async ({ page }) => {
+    await page.clock.install();
+    await page.setViewportSize({ width: options.width, height: options.height });
+    await page.setContent("<p>Still</p>");
+    await begin(page, { ...options, maxMs: 300 });
+    // Runs the clock far past the limit while the settle waits for frames alone.
+    await page.clock.runFor(1000);
+    expect(await answer(page)).toEqual({ sized: true, drawn: true, settled: true });
+  });
+
+  test("fails a page that keeps changing", async ({ page }) => {
+    await page.setViewportSize({ width: options.width, height: options.height });
+    await page.setContent(`<p id="shape">0</p><script>setInterval(() => shape.textContent++, 20)</script>`);
+    expect(await page.evaluate(settled, { ...options, maxMs: 300 })).toEqual({ sized: true, drawn: true, settled: false });
   });
 
   test("tells a size the window never takes", async ({ page }) => {
     await page.setContent("<p>Still</p>");
-    expect(await page.evaluate(settled, { ...options, width: 123, maxMs: 300 })).toEqual({ sized: false, settled: false });
+    expect(await page.evaluate(settled, { ...options, width: 123, maxMs: 300 })).toEqual({ sized: false, drawn: true, settled: false });
+  });
+
+  test("tells a frame the browser never draws", async ({ page }) => {
+    await page.setViewportSize({ width: options.width, height: options.height });
+    // An observer of sizes that never reports, as a browser that holds its frames back for good.
+    await page.setContent(`<p>Still</p><script>window.ResizeObserver = class { observe() {} disconnect() {} }</script>`);
+    expect(await page.evaluate(settled, { ...options, updateMaxMs: 300 })).toEqual({ sized: true, drawn: false, settled: false });
   });
 });
 
@@ -366,7 +417,7 @@ test.describe("the scroll settle", () => {
     <div id="tall" style="height: 2000px">top</div>
   </main><script>document.querySelector("main").addEventListener("scroll", ${listener})</script>`;
   // The settle waits for a frame once the page heard of its scroll, which a busy runner may give late.
-  const options: ScrollOptions = { which: "page", step: 1, share: 0.9, quietRounds: 2, hearMaxMs: 3000, maxMs: 1000 };
+  const options: ScrollOptions = { which: "page", step: 1, share: 0.9, quietRounds: 2, updateMaxMs: 3000, maxMs: 1000 };
   // What the scroll settle answers, the page's thread kept busy for `busyMs`
   // after the scroll, so the page hears of it that much later.
   const scrollAndWait = (page: Page, options: ScrollOptions, busyMs = 0) =>
@@ -397,6 +448,6 @@ test.describe("the scroll settle", () => {
   test("tells a scroll the page never heard of", async ({ page }) => {
     // Runs before the check's own listener and keeps the scroll from it.
     await page.setContent(area(`(event) => event.stopImmediatePropagation()`));
-    expect(await scrollAndWait(page, { ...options, hearMaxMs: 300 })).toEqual({ heard: false, settled: false });
+    expect(await scrollAndWait(page, { ...options, updateMaxMs: 300 })).toEqual({ heard: false, settled: false });
   });
 });
