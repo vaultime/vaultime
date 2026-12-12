@@ -12,6 +12,7 @@ import * as api from "@/lib/tauri";
 import { formatLongDate } from "@/lib/time";
 import type { CloudPc, GameChoice, MergePreview, MergeSummary } from "@/lib/types";
 import { backupHint } from "@/lib/merge";
+import { countsAsPlay } from "@/lib/sessions";
 import { describeError } from "@/lib/utils";
 import { plural } from "@/lib/words";
 import { MergeDialog } from "./MergeDialog";
@@ -55,11 +56,14 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
     [],
   );
 
+  // A device shows while it holds sessions here, and counts those that are play.
   const others = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const session of sessions) counts.set(session.device_id, (counts.get(session.device_id) ?? 0) + 1);
+    for (const session of sessions) {
+      counts.set(session.device_id, (counts.get(session.device_id) ?? 0) + (countsAsPlay(session) ? 1 : 0));
+    }
     return devices
-      .filter((device) => device.id !== thisDeviceId && (counts.get(device.id) ?? 0) > 0)
+      .filter((device) => device.id !== thisDeviceId && counts.has(device.id))
       .map((device) => ({ device, sessions: counts.get(device.id) ?? 0 }));
   }, [devices, thisDeviceId, sessions]);
 

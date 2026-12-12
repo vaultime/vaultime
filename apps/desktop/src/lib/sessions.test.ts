@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { MINUTE_MS } from "@/lib/constants";
 import { at, session } from "@/test/sessions";
-import { countsAsPlay, sessionLines } from "./sessions";
+import { countsAsPlay, sessionLines, showAllLines } from "./sessions";
 
 describe("countsAsPlay", () => {
   it("reads what the core tells", () => {
@@ -27,6 +27,16 @@ describe("countsAsPlay", () => {
 
   it("skips time all taken out", () => {
     expect(countsAsPlay(session(at(2026, 10, 5, 18), 0))).toBe(false);
+  });
+});
+
+describe("showAllLines", () => {
+  it("counts only lines that are play", () => {
+    // A launcher's run that a game set aside whole beside one that counts.
+    const aside = session(at(2026, 10, 5, 18), 30, { id: "aside", set_aside_ms: 30 * MINUTE_MS });
+    const played = session(at(2026, 10, 5, 19), 30, { id: "played" });
+    expect(showAllLines([aside, played])).toBe("Show all 1 session");
+    expect(showAllLines([aside])).toBe("Show all");
   });
 });
 

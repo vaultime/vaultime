@@ -30,7 +30,7 @@ import { runtimeByHour } from "@/lib/play-totals";
 import { gamePlaytime } from "@/lib/sentences";
 import { stepsAside } from "@/lib/game-metadata";
 import * as api from "@/lib/tauri";
-import { sessionLines } from "@/lib/sessions";
+import { sessionLines, showAllLines } from "@/lib/sessions";
 import { formatCalendarDay, formatHoursMinutes, parseVaultimeDate, startOfDay, toDayKey } from "@/lib/time";
 import type { FolderMatch, Game, GameAssetView, SessionEvent } from "@/lib/types";
 import { describeError, logFailure } from "@/lib/utils";
@@ -356,7 +356,7 @@ function GamePage({ gameId }: { gameId: string }) {
                 onClick={() => setShowAll((value) => !value)}
                 className="mt-4 text-sm text-accent hover:text-text focus-visible:underline focus-visible:outline-none"
               >
-                {showAll ? "Show recent sessions only" : `Show all ${sessions.length} sessions`}
+                {showAll ? "Show recent sessions only" : showAllLines(sessions)}
               </button>
             )}
           </section>

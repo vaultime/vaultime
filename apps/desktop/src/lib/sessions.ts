@@ -3,6 +3,7 @@
 
 import { compareTimes } from "@/lib/time";
 import type { OwnCopy, Session } from "@/lib/types";
+import { plural } from "@/lib/words";
 
 /** Copies of a phone's play that count nothing, as the core folds them for the lists of every session. */
 export interface FoldedCopies {
@@ -55,4 +56,10 @@ export function sessionLines(
  */
 export function countsAsPlay(session: Session): boolean {
   return session.counts_as_play;
+}
+
+/** What the button that shows every one of `lines` says, which counts those that are play, as Totals does. */
+export function showAllLines(lines: Session[]): string {
+  const play = lines.filter(countsAsPlay).length;
+  return play > 0 ? `Show all ${plural(play, "session")}` : "Show all";
 }

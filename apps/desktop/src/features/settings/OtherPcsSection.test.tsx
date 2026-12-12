@@ -7,7 +7,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { describe, expect, it, vi } from "vitest";
 import { CloudSessionContext, type CloudSessionContextValue } from "@/features/cloud/cloud-context";
 import { LibraryContext } from "@/features/library/library-context";
-import type { CloudPc, MergePreview } from "@/lib/types";
+import type { CloudPc, Device, MergePreview, Session } from "@/lib/types";
+import { at, session } from "@/test/sessions";
 import { OtherPcsSection } from "./OtherPcsSection";
 
 const can = vi.hoisted(() => ({ useFiles: true, saveFiles: true }));
@@ -46,8 +47,11 @@ const PREVIEW: MergePreview = {
   games: [],
 };
 
-function renderSection(signedIn: Partial<CloudSessionContextValue> = {}) {
-  const library = { devices: [], games: [], thisDeviceId: "this", sessions: [], refresh: vi.fn() } as unknown as ContextType<
+function renderSection(
+  signedIn: Partial<CloudSessionContextValue> = {},
+  { devices = [], sessions = [] }: { devices?: Device[]; sessions?: Session[] } = {},
+) {
+  const library = { devices, games: [], thisDeviceId: "this", sessions, refresh: vi.fn() } as unknown as ContextType<
     typeof LibraryContext
   >;
   const cloud = {
@@ -67,6 +71,17 @@ function renderSection(signedIn: Partial<CloudSessionContextValue> = {}) {
 }
 
 describe("the backups of other devices", () => {
+  it("count only sessions that are play", () => {
+    const laptop = { id: "laptop", name: "Laptop", merged_at: null } as unknown as Device;
+    // Two reads of one evening, of which the second counts nothing.
+    const sessions = [
+      session(at(2026, 12, 1, 18), 60, { device_id: "laptop" }),
+      session(at(2026, 12, 1, 18, 5), 50, { device_id: "laptop", id: "copy", copy_overlap_ms: 50 * 60_000 }),
+    ];
+    renderSection({}, { devices: [laptop], sessions });
+    expect(screen.getByText("1 session")).toBeTruthy();
+  });
+
   it("come from a folder or a file the player picks on a desktop", () => {
     can.useFiles = true;
     can.saveFiles = true;
