@@ -11,6 +11,7 @@ import {
   launcherPlaytime,
   ledgerSentence,
   libraryPlaytime,
+  noSessionsYet,
   sideBySideSentence,
   statusSentence,
   weekSentence,
@@ -113,6 +114,12 @@ describe("gamePlaytime", () => {
     // A game of another device, or one without a program to watch.
     expect(gamePlaytime({ runtimeMs: 0, sessionsCount: 0 }, [], false)).toEqual({ before: "Not played yet." });
   });
+
+  it("says when sessions come in", () => {
+    expect(noSessionsYet(true)).toBe("No sessions yet. They appear here as soon as you play.");
+    // Only other devices play it.
+    expect(noSessionsYet(false)).toBe("No sessions yet.");
+  });
 });
 
 describe("gamePlaytime on a phone", () => {
@@ -130,6 +137,16 @@ describe("gamePlaytime on a phone", () => {
       before: "Not played yet. Vaultime counts it from the usage history of this device once you play it.",
     });
     expect(phone.gamePlaytime({ runtimeMs: 0, sessionsCount: 0 }, [], false)).toEqual({ before: "Not played yet." });
+  });
+
+  it("says sessions come in with the next read", async () => {
+    vi.resetModules();
+    vi.stubEnv("TAURI_ENV_PLATFORM", "android");
+    const phone = await import("./sentences");
+    expect(phone.noSessionsYet(true)).toBe(
+      "No sessions yet. They appear here when you come back to Vaultime after you play.",
+    );
+    expect(phone.noSessionsYet(false)).toBe("No sessions yet.");
   });
 });
 

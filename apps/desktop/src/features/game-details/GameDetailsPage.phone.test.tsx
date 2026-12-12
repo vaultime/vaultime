@@ -55,4 +55,11 @@ describe("the page of a game never played, on a phone", () => {
     expect(await sentenceOf("game-2")).toBe("Not played yet.");
     expect(errors).not.toHaveBeenCalled();
   });
+
+  it("says its sessions come with the next read", { timeout: 20_000 }, async () => {
+    openApp("/library/game-6");
+    expect(
+      await screen.findByText(/^No sessions yet\./, undefined, { timeout: 8000 }).then((line) => line.textContent),
+    ).toBe("No sessions yet. They appear here when you come back to Vaultime after you play.");
+  });
 });

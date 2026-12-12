@@ -77,6 +77,18 @@ export function gamePlaytime(
   return { before: `${lead} You mostly play it `, em: DAY_PART_WORDS[habit].adverb, after: "." };
 }
 
+/**
+ * What the list of a game's sessions says before it holds one: when they
+ * come in where this device counts the game, as `countedHere` says, and
+ * nothing more for one that only other devices count.
+ */
+export function noSessionsYet(countedHere: boolean): string {
+  if (!countedHere) return "No sessions yet.";
+  return CAN.trackLive
+    ? "No sessions yet. They appear here as soon as you play."
+    : "No sessions yet. They appear here when you come back to Vaultime after you play.";
+}
+
 /** The part of the day that holds most of the playtime, when there is a clear one. */
 function habitOf(hours: number[]): DayPart | null {
   const byPart = new Map<DayPart, number>();

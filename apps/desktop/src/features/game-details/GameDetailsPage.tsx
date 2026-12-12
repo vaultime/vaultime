@@ -27,7 +27,7 @@ import { ANDROID_LAUNCHER, GAME_RECENT_SESSIONS, MINUTE_MS } from "@/lib/constan
 import { COUNTED_ON_ANDROID } from "@/lib/launchers";
 import { countedBySteam, launchersOf, whereFrom } from "@/lib/links";
 import { runtimeByHour } from "@/lib/play-totals";
-import { gamePlaytime } from "@/lib/sentences";
+import { gamePlaytime, noSessionsYet } from "@/lib/sentences";
 import { stepsAside } from "@/lib/game-metadata";
 import * as api from "@/lib/tauri";
 import { sessionLines, showAllLines } from "@/lib/sessions";
@@ -348,7 +348,7 @@ function GamePage({ gameId }: { gameId: string }) {
               </Notice>
             )}
             {sessions.length === 0 ? (
-              <p className="py-3.5 text-faint">No sessions yet. They appear here as soon as you play.</p>
+              <p className="py-3.5 text-faint">{noSessionsYet(countedHere)}</p>
             ) : (
               shown.map((session) => (
                 <SessionLine
