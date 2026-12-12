@@ -46,8 +46,12 @@ const DONE: u8 = 6;
 const KNOWN_REASON: &[u8] = b"known device";
 /// What a host that turns a guest away because its ledger stayed busy says.
 const BUSY_REASON: &[u8] = b"busy";
-/// What a host that turns a guest away because its ledger failed says.
+/// What a host that turns a guest away because it failed on its own side
+/// says.
 const FAILED_REASON: &[u8] = b"failed";
+/// What a guest says when the computer failed on its own side, which the
+/// computer shows there.
+pub(super) const FAILED_THERE: &str = "The computer could not finish the pairing on its side and says why there. Try again with a new code.";
 
 /// What each side tells the other when they pair.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -506,6 +510,17 @@ impl Unwelcome {
     }
 }
 
+/// Tells the guest that this side failed on its own, before the welcome
+/// ends with `error`, so it stops waiting at once and pins nothing either.
+fn failed_here<S: Read + Write>(channel: &mut Channel<S>, error: VaultimeError) -> Unwelcome {
+    let reason = match &error {
+        VaultimeError::Busy(_) => BUSY_REASON,
+        _ => FAILED_REASON,
+    };
+    let _ = channel.send(TURNED_AWAY, reason);
+    Unwelcome::Own(error)
+}
+
 /// Introduces the host to the guest the player let in, and pins it once it
 /// accepts, trusting its keys as far as its standing lets it, while the
 /// code stays open. False when the guest turned the host away as known by
@@ -521,8 +536,9 @@ fn welcome<S: Read + Write>(
     app_dir: &Path,
     ledger: &dyn Ledger,
 ) -> std::result::Result<bool, Unwelcome> {
-    use Unwelcome::{Lost, Own};
-    let mine = proven(me, Side::Host, channel, ledger).map_err(Own)?;
+    use Unwelcome::Lost;
+    let mine =
+        proven(me, Side::Host, channel, ledger).map_err(|error| failed_here(channel, error))?;
     channel.send(WELCOME, &json(&mine)).map_err(Lost)?;
     match channel.receive().map_err(Lost)? {
         (ACCEPTED, _) => {}
@@ -552,7 +568,9 @@ fn welcome<S: Read + Write>(
     }
     // Weighed again, as a merge while the player decided may have brought
     // keys for the id it names.
-    let Some(stands) = claim(me, guest, Side::Guest, channel, app_dir, ledger).map_err(Own)? else {
+    let Some(stands) = claim(me, guest, Side::Guest, channel, app_dir, ledger)
+        .map_err(|error| failed_here(channel, error))?
+    else {
         let _ = channel.send(TURNED_AWAY, KNOWN_REASON);
         return Ok(false);
     };
@@ -567,16 +585,10 @@ fn welcome<S: Read + Write>(
         Ok(())
     };
     if let Err(error) = trusted {
-        // The guest stops waiting at once and pins nothing either.
-        let reason = match &error {
-            VaultimeError::Busy(_) => BUSY_REASON,
-            _ => FAILED_REASON,
-        };
-        let _ = channel.send(TURNED_AWAY, reason);
-        return Err(Own(error));
+        return Err(failed_here(channel, error));
     }
     let pin = pin_of(Role::Guest, guest, channel.remote());
-    let replaced = pins::pin_anew(app_dir, &pin).map_err(Own)?;
+    let replaced = pins::pin_anew(app_dir, &pin).map_err(|error| failed_here(channel, error))?;
     let confirmed = channel
         .send(KEPT, &[])
         .and_then(|()| match channel.receive()?.0 {
@@ -588,7 +600,8 @@ fn welcome<S: Read + Write>(
     if let Err(error) = confirmed {
         // A guest whose confirmation got lost finds this computer answering
         // it no more, which its row says.
-        pins::update(app_dir, |pins| pins.unpin(&pin, replaced)).map_err(Own)?;
+        pins::update(app_dir, |pins| pins.unpin(&pin, replaced))
+            .map_err(|error| failed_here(channel, error))?;
         return Err(Lost(error));
     }
     Ok(true)
@@ -629,6 +642,9 @@ pub fn ask<S: Read + Write>(
     channel.send(ASK, &json(&mine))?;
     let host = match channel.receive()? {
         (WELCOME, data) => introduction(&data)?,
+        (TURNED_AWAY, reason) if reason == FAILED_REASON => {
+            return Err(VaultimeError::Invalid(FAILED_THERE.into()));
+        }
         (TURNED_AWAY, _) => {
             return Err(VaultimeError::Invalid(
                 "The computer did not let this device pair.".into(),
@@ -663,6 +679,9 @@ pub fn ask<S: Read + Write>(
                 "The computer was busy with a backup and did not finish the pairing. Try again in a moment."
                     .into(),
             ));
+        }
+        (TURNED_AWAY, reason) if reason == FAILED_REASON => {
+            return Err(VaultimeError::Invalid(FAILED_THERE.into()));
         }
         _ => {
             return Err(VaultimeError::Invalid(
