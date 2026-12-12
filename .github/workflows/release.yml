@@ -503,6 +503,12 @@ jobs:
             packaging/android/release-certificate-sha256.txt
           sparse-checkout-cone-mode: false
 
+      # For the check of each updater signature against the key of
+      # tauri.conf.json, which installed apps hold.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 26
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: vaultime-*

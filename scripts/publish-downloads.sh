@@ -11,9 +11,9 @@
 # The folder holds what the builds made: the installers, their .sig files
 # and the Android app. latest.json is written into it, for the GitHub release as well.
 # --check stops before the upload, so a manual run tests everything else.
-# Needs rsync, jq, the apksigner of the Android SDK and an SSH key that
-# signs in as the upload user. The server limits that user to its download
-# folder, so remote paths are relative to it.
+# Needs rsync, jq, Node.js, the apksigner of the Android SDK and an SSH key
+# that signs in as the upload user. The server limits that user to its
+# download folder, so remote paths are relative to it.
 set -euo pipefail
 shopt -s nullglob
 
@@ -82,12 +82,10 @@ for kind in "${!installers[@]}"; do
   file=$(one "${installers[$kind]}")
   name=${file##*/}
   signature=$(one "$name.sig")
-  # The signed comment names the file, so a signature of another file or
-  # version is caught before an updater refuses it.
-  if ! base64 -d "$signature" | grep -q "^trusted comment: .*file:$name"$'\t'"version:$version\$"; then
-    echo "$name.sig does not sign $name $version" >&2
-    exit 1
-  fi
+  # Checked with the key installed apps hold, and the signed comment names
+  # the file and version, so a signature of another key, file or version is
+  # caught before an updater refuses it.
+  node "$repo/scripts/check-update-signature.mjs" "$repo/apps/desktop/src-tauri/tauri.conf.json" "$version" "$file"
   cp "$file" "$signature" "$stage/$version/"
   cp "$file" "$stage/latest/${aliases[$kind]}"
   for platform in "${!platforms[@]}"; do

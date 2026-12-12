@@ -47,6 +47,8 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test
+      - name: Release script tests
+        run: node --test ../../scripts/*.test.mjs
       - run: npm run build
       # The site takes its fonts from node_modules, so it builds here.
       - name: Website

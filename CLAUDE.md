@@ -943,10 +943,11 @@ one-line comment, never into the name.
   Before every dev and build run Tauri runs
   `scripts/third-party-notices.mjs`, which writes the gitignored
   `public/third-party-notices.txt` that Settings, About shows.
-- Tests live next to the code. Logic tests (`*.test.ts`) run in six time
-  zones with a German locale (`vitest.config.ts`) so local and UTC mix-ups
-  fail, except files whose code reads no clock (`ZONE_FREE`), which run in
-  one. Component tests (`*.test.tsx`) render with Testing Library in
+- Tests live next to the code, those of the release scripts as
+  `scripts/*.test.mjs` for `node --test`. Logic tests (`*.test.ts`) run in
+  six time zones with a German locale (`vitest.config.ts`) so local and UTC
+  mix-ups fail, except files whose code reads no clock (`ZONE_FREE`), which
+  run in one. Component tests (`*.test.tsx`) render with Testing Library in
   happy-dom and run in one time zone. Logic tests share one module cache: a
   test that mocks a module imports it and the code under test after
   `vi.resetModules()` and resets in `afterEach`, as `platform.test.ts` does,
