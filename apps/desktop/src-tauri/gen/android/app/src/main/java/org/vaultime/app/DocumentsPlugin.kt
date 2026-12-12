@@ -62,7 +62,7 @@ class DocumentsPlugin(private val activity: Activity) : Plugin(activity) {
   fun saveTo(invoke: Invoke) {
     val args = invoke.parseArgs(DocumentArgs::class.java)
     inBackground(invoke) {
-      val uri = Uri.parse(args.uri)
+      val uri = picked(args.uri)
       val output = writer(uri)
       try {
         output.use { File(args.path).inputStream().use { input -> input.copyTo(it) } }
@@ -83,7 +83,7 @@ class DocumentsPlugin(private val activity: Activity) : Plugin(activity) {
   fun removeUnsaved(invoke: Invoke) {
     val args = invoke.parseArgs(DocumentArgs::class.java)
     inBackground(invoke) {
-      val uri = Uri.parse(args.uri)
+      val uri = picked(args.uri)
       if (queried(uri, OpenableColumns.SIZE) { it.getLong(0) } == 0L) remove(uri)
       invoke.resolve()
     }
@@ -98,7 +98,7 @@ class DocumentsPlugin(private val activity: Activity) : Plugin(activity) {
   fun openFrom(invoke: Invoke) {
     val args = invoke.parseArgs(DocumentArgs::class.java)
     inBackground(invoke) {
-      val uri = Uri.parse(args.uri)
+      val uri = picked(args.uri)
       copyIn(uri, File(args.path), args.maxBytes, BoundedCopy.TOO_LARGE)
       invoke.resolve(JSObject().put("name", displayName(uri)))
     }
@@ -114,13 +114,22 @@ class DocumentsPlugin(private val activity: Activity) : Plugin(activity) {
   fun openPictureFrom(invoke: Invoke) {
     val args = invoke.parseArgs(DocumentArgs::class.java)
     inBackground(invoke) {
-      val uri = Uri.parse(args.uri)
+      val uri = picked(args.uri)
       val picture = File(args.path)
       copyIn(uri, picture, args.maxBytes, Pictures.tooLarge(args.maxBytes))
       val type = picture.inputStream().use { Pictures.type(Pictures.head(it)) }
       if (type != null) turnIntoPng(picture, type, args.maxSidePx)
       invoke.resolve(JSObject().put("name", displayName(uri)).put("png", type != null))
     }
+  }
+
+  /** The document at [address], which the picker handed over, see [PickedDocuments.accepts]. */
+  private fun picked(address: String): Uri {
+    val uri = Uri.parse(address)
+    if (!PickedDocuments.accepts(uri.scheme, uri.authority, activity.packageName)) {
+      throw IOException(PickedDocuments.REFUSED)
+    }
+    return uri
   }
 
   /** Copies the document at [uri] into [file], at most [maxBytes] of it, else says [tooLarge]. */
