@@ -179,10 +179,28 @@ export function StatsPage() {
   }, [shown, byGame, titleOf, accentHues, mode]);
   const openDay = useCallback((day: Date) => navigate(`/journal?day=${toDayKey(day)}`), [navigate]);
 
-  const earliest = sessions.filter(countsAsPlay).reduce(
-    (min, session) => Math.min(min, parseVaultimeDate(session.started_at_wall).getFullYear()),
-    askedYear,
-  );
+  // The year play first lies in, as the core finds it, which a clock set
+  // back while a session ran may place before the first session's start.
+  const [firstYear, setFirstYear] = useState<number | null>(null);
+  const [firstError, setFirstError] = useState<string | null>(null);
+  const [firstAttempt, setFirstAttempt] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    api.getFirstPlay().then(
+      (first) => {
+        if (cancelled) return;
+        setFirstYear(first ? parseVaultimeDate(first).getFullYear() : null);
+        setFirstError(null);
+      },
+      (error) => {
+        if (!cancelled) setFirstError(describeError(error));
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [sessions, firstAttempt]);
+  const earliest = Math.min(firstYear ?? askedYear, askedYear);
   const stepYear = (by: -1 | 1) => {
     if (view === "year" && (by < 0 ? earliest < askedYear : askedYear < thisYear)) goToYear(askedYear + by);
   };
@@ -319,6 +337,17 @@ export function StatsPage() {
       )}
 
       {failed && <div className="px-(--gutter) pt-6">{failed}</div>}
+
+      {!failed && firstError && view === "year" && (
+        <div className="px-(--gutter) pt-6">
+          <Notice tone="warning">
+            <span>How far back your play goes could not be read: {firstError}</span>
+            <Button variant="outline" size="sm" onClick={() => setFirstAttempt((count) => count + 1)}>
+              Try again
+            </Button>
+          </Notice>
+        </div>
+      )}
 
       {!failed && !sessions.some(countsAsPlay) && (
         <FirstPlay shape="year" title="Your year fills in as you play" hasGames={summaries.length > 0}>

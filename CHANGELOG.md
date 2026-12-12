@@ -313,6 +313,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Home's active share counts games side by side once.** Active share on Home set each game's own active time against each game's own time, so three hours of one game played beside another left idle read 50 %. It now takes the active part of the time played, as the stats do, and reads 100 % there.
 - **The busiest month is the same on the card.** The picture Share your year makes picked its busiest month by active time, while Stats goes by the time played, so a month with more idle time could lose on the card. Both now go by the time played.
 - **Your top five keep their places.** Under a hidden game, Year in games numbered the games it names from 1, so the second played read as first, and a sixth could take the free place. Each now keeps its place among all games, hidden ones included.
+- **Previous year reaches all your play.** Where a clock set back while your first session ran placed some of its play in the year before, the stats and a game's History stopped at the year the session started in, so that play could not be reached. Both now reach back to the year your play first lies in, and say so when they cannot read it.
 
 ## [0.7.1] - 2026-11-18
 

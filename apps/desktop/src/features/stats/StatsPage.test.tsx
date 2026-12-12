@@ -198,6 +198,37 @@ describe("the stats page", () => {
     await heading("This year");
   });
 
+  it("reaches back to the first play", { timeout: 20_000 }, async () => {
+    type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+    const answer = internals.invoke;
+    const firstYear = new Date((await answer("get_first_play", { gameId: null })) as string).getFullYear();
+    // A clock set back while the first session ran placed play on the evening before its year.
+    const earlier = new Date(firstYear - 1, 11, 31, 23, 40).toISOString();
+    internals.invoke = (cmd, args) => (cmd === "get_first_play" ? Promise.resolve(earlier) : answer(cmd, args));
+    try {
+      await openStats();
+      const previous = () => screen.getByRole("button", { name: "Previous year" });
+      for (let year = new Date().getFullYear(); year >= firstYear; year--) {
+        await waitFor(() => expect(previous().getAttribute("aria-disabled")).toBeNull());
+        fireEvent.click(previous());
+      }
+      await heading(firstYear === new Date().getFullYear() ? "Last year" : String(firstYear - 1));
+      expect(previous().getAttribute("aria-disabled")).toBe("true");
+    } finally {
+      internals.invoke = answer;
+    }
+  });
+
+  it("reads a failed first play again", { timeout: 20_000 }, async () => {
+    failing.add("get_first_play");
+    await openStats();
+    expect(await screen.findByText(/How far back your play goes could not be read/)).toBeTruthy();
+    failing.clear();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByText(/How far back your play goes/)).toBeNull());
+  });
+
   it("heads a view that cannot be read and keeps its steps", { timeout: 20_000 }, async () => {
     await openStats();
     failing.add("get_all_time_play");

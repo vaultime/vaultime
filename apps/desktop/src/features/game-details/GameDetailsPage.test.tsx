@@ -18,6 +18,33 @@ describe("a game's page", () => {
     await waitFor(() => expect(screen.queryByText(/The history could not be read/)).toBeNull());
   });
 
+  it("reads a failed first play again", { timeout: 20_000 }, async () => {
+    failing.add("get_first_play");
+    openApp("/library/game-1");
+    expect(await screen.findByText(/The history could not be read/, undefined, { timeout: 8000 })).toBeTruthy();
+    failing.clear();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByText(/The history could not be read/)).toBeNull());
+  });
+
+  it("reaches back to the game's first play", { timeout: 20_000 }, async () => {
+    type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+    const answer = internals.invoke;
+    const firstYear = new Date((await answer("get_first_play", { gameId: "game-1" })) as string).getFullYear();
+    // A clock set back while its first session ran placed play on the evening before its year.
+    const earlier = new Date(firstYear - 1, 11, 31, 23, 40).toISOString();
+    internals.invoke = (cmd, args) =>
+      cmd === "get_first_play" && args?.gameId === "game-1" ? Promise.resolve(earlier) : answer(cmd, args);
+    try {
+      openApp("/library/game-1");
+      fireEvent.click(await screen.findByRole("button", { name: "Years" }, { timeout: 8000 }));
+      expect(await screen.findByRole("gridcell", { name: new RegExp(`^${firstYear - 1},`) })).toBeTruthy();
+    } finally {
+      internals.invoke = answer;
+    }
+  });
+
   it("reads why sessions are flagged again", { timeout: 20_000 }, async () => {
     failing.add("get_notable_events_for_game");
     openApp("/library/game-1");

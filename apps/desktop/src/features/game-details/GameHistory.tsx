@@ -114,10 +114,28 @@ export function GameHistory({
   // Counts Try again, which reads once more.
   const [attempt, setAttempt] = useState(0);
   const now = new Date();
-  const firstYear = sessions.reduce(
-    (year, session) => Math.min(year, parseVaultimeDate(session.started_at_wall).getFullYear()),
-    now.getFullYear(),
-  );
+  // The year the game's play first lies in, as the core finds it, which a
+  // clock set back while it ran may place before its first session's start.
+  const [first, setFirst] = useState<{ gameId: string; year: number | null } | null>(null);
+  const [firstError, setFirstError] = useState<string | null>(null);
+  const firstYear = Math.min(first?.gameId === gameId ? (first.year ?? now.getFullYear()) : now.getFullYear(), now.getFullYear());
+
+  useEffect(() => {
+    let cancelled = false;
+    api.getFirstPlay(gameId).then(
+      (found) => {
+        if (cancelled) return;
+        setFirst({ gameId, year: found ? parseVaultimeDate(found).getFullYear() : null });
+        setFirstError(null);
+      },
+      (readError) => {
+        if (!cancelled) setFirstError(describeError(readError));
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [gameId, sessions, attempt]);
 
   useEffect(() => {
     let cancelled = false;
@@ -163,9 +181,9 @@ export function GameHistory({
           </div>
         </div>
       </div>
-      {error && (
+      {(error ?? firstError) && (
         <Notice tone="warning">
-          <span>The history could not be read: {error}</span>
+          <span>The history could not be read: {error ?? firstError}</span>
           <Button variant="outline" size="sm" onClick={() => setAttempt((count) => count + 1)}>
             Try again
           </Button>
