@@ -643,7 +643,8 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
       )}
       {folder && !autoBackup && (
         <Notice tone="warning" className="mt-4">
-          Automatic backups are off, so no new backup of this {DEVICE} reaches the folder.
+          Automatic backups are off, so no new backup of this {DEVICE} reaches the folder by itself, only when you
+          choose, encrypt or open the folder or change its key here.
         </Notice>
       )}
       {pcs.map((pc) => {

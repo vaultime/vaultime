@@ -1138,7 +1138,9 @@ describe("the sync folder in Settings", () => {
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
     renderSection({ [SETTINGS.autoBackup.key]: "false" });
 
-    expect(await screen.findByText(/Automatic backups are off/)).toBeTruthy();
+    const notice = await screen.findByText(/Automatic backups are off/);
+    // The steps the player takes copy a backup all the same.
+    expect(notice.textContent).toContain("only when you choose, encrypt or open the folder or change its key here.");
     expect(screen.getByText("No backups in the folder yet.")).toBeTruthy();
   });
 
