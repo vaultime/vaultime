@@ -5,6 +5,8 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { ActiveIdleLegend, PlayBars, type PlayPoint } from "@/components/charts/PlayBars";
 import { YearHeatmap } from "@/components/charts/YearHeatmap";
+import { Notice } from "@/components/layout/Page";
+import { Button } from "@/components/ui/button";
 import { useAppearance } from "@/features/appearance/appearance-context";
 import { usePlaying } from "@/features/library/library-context";
 import { GAME_HISTORY_DAYS, GAME_HISTORY_MONTHS, LIVE_TOTALS_REFRESH_MS } from "@/lib/constants";
@@ -109,6 +111,8 @@ export function GameHistory({
   const [range, setRange] = useState<Range>("days");
   const [loaded, setLoaded] = useState<{ range: Range; totals: PlayTotal[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Counts Try again, which reads once more.
+  const [attempt, setAttempt] = useState(0);
   const now = new Date();
   const firstYear = sessions.reduce(
     (year, session) => Math.min(year, parseVaultimeDate(session.started_at_wall).getFullYear()),
@@ -131,7 +135,7 @@ export function GameHistory({
     return () => {
       cancelled = true;
     };
-  }, [range, gameId, firstYear, sessions, refreshed]);
+  }, [range, gameId, firstYear, sessions, refreshed, attempt]);
 
   const totals = loaded?.range === range ? loaded.totals : null;
   return (
@@ -159,7 +163,14 @@ export function GameHistory({
           </div>
         </div>
       </div>
-      {error && <p className="text-sm text-amber [overflow-wrap:anywhere]">The history could not be read: {error}</p>}
+      {error && (
+        <Notice tone="warning">
+          <span>The history could not be read: {error}</span>
+          <Button variant="outline" size="sm" onClick={() => setAttempt((count) => count + 1)}>
+            Try again
+          </Button>
+        </Notice>
+      )}
       {totals &&
         (range === "calendar" ? (
           <YearHeatmap

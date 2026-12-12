@@ -39,6 +39,8 @@ function YearStory() {
   const { sessions, summaries, covers, statusChanges, loaded } = useLibrary();
   const [play, setPlay] = useState<{ year: number; play: YearPlay } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Counts Try again, which reads once more.
+  const [attempt, setAttempt] = useState(0);
   // The chapter shown, by name, so one coming or going keeps it in place.
   const [shown, setShown] = useState<YearChapter | null>(null);
   // Chapters already shown, whose numbers sit still when they come back.
@@ -60,7 +62,7 @@ function YearStory() {
     return () => {
       cancelled = true;
     };
-  }, [year, valid, sessions]);
+  }, [year, valid, sessions, attempt]);
 
   const byGame = useMemo(() => new Map(summaries.map((summary) => [summary.game.id, summary])), [summaries]);
   const told = useMemo(() => {
@@ -171,7 +173,10 @@ function YearStory() {
           )}
           {error && (
             <Notice tone="warning" className="mt-6">
-              {error}
+              <span>{error}</span>
+              <Button variant="outline" size="sm" onClick={() => setAttempt((count) => count + 1)}>
+                Try again
+              </Button>
             </Notice>
           )}
         </div>

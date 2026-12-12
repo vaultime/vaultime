@@ -90,19 +90,25 @@ function GamePage({ gameId }: { gameId: string }) {
   );
   const playing = usePlaying().has(gameId);
 
-  // Events explain flagged sessions. Reload them whenever the sessions change.
+  // Events explain flagged sessions. Reload them whenever the sessions change, and on Try again.
+  const [eventsError, setEventsError] = useState<string | null>(null);
+  const [eventsAttempt, setEventsAttempt] = useState(0);
   useEffect(() => {
     let cancelled = false;
     api
       .getNotableEventsForGame(gameId)
       .then((next) => {
-        if (!cancelled) setEvents(next);
+        if (cancelled) return;
+        setEvents(next);
+        setEventsError(null);
       })
-      .catch(logFailure("loading what explains the game's flagged sessions"));
+      .catch((readError) => {
+        if (!cancelled) setEventsError(describeError(readError));
+      });
     return () => {
       cancelled = true;
     };
-  }, [gameId, sessions]);
+  }, [gameId, sessions, eventsAttempt]);
 
   // When the game is played, from the core, for the sentence under its title.
   const firstPlayedAt = summary?.firstPlayedAt ?? null;
@@ -333,6 +339,14 @@ function GamePage({ gameId }: { gameId: string }) {
                 </div>
               )}
             </div>
+            {eventsError && (
+              <Notice tone="warning" className="my-3">
+                <span>Vaultime could not read why sessions of this game are flagged: {eventsError}</span>
+                <Button variant="outline" size="sm" onClick={() => setEventsAttempt((count) => count + 1)}>
+                  Try again
+                </Button>
+              </Notice>
+            )}
             {sessions.length === 0 ? (
               <p className="py-3.5 text-faint">No sessions yet. They appear here as soon as you play.</p>
             ) : (

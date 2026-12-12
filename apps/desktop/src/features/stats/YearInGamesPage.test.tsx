@@ -2,16 +2,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { fireEvent, screen } from "@testing-library/react";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { YearPlay } from "@/lib/types";
-import { loadSampleData, openApp } from "@/test/app";
+import { failing, loadSampleData, openApp } from "@/test/app";
 
 beforeAll(() => loadSampleData());
+afterEach(() => failing.clear());
 
 describe("Year in games", () => {
   it("leads back to Stats by name", { timeout: 20_000 }, async () => {
     openApp("/stats/year");
     expect(await screen.findByRole("link", { name: "Year in games, back to Stats" }, { timeout: 8000 })).toBeTruthy();
+  });
+
+  it("reads a failed year again", { timeout: 20_000 }, async () => {
+    failing.add("get_year_play");
+    openApp("/stats/year");
+    expect(await screen.findByText("Your year did not load.", undefined, { timeout: 8000 })).toBeTruthy();
+    failing.clear();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: "Next chapter" })).toBeTruthy();
   });
 
   it("says nearly all for nearly all", { timeout: 20_000 }, async () => {
