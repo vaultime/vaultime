@@ -83,6 +83,75 @@ export function settled(options: SettleOptions): Promise<Settled> {
   });
 }
 
+/** The areas the scroll settle scrolls, and how long it waits for the page to take it in. */
+export interface ScrollOptions {
+  /** The page's own area, scrolled `step` times `share` of a screen, or the others, scrolled to their end. */
+  which: "page" | "other";
+  step: number;
+  share: number;
+  /** How many rounds of the task queue have to go by without a change. */
+  quietRounds: number;
+  /** How long the page may take to hear of its scroll, in milliseconds. */
+  hearMaxMs: number;
+  /** How long it may keep changing once it heard of it, in milliseconds. */
+  maxMs: number;
+}
+
+/** Whether every area scrolled heard of it, and whether the document then stopped changing. */
+export interface Scrolled {
+  heard: boolean;
+  settled: boolean;
+}
+
+/**
+ * Scrolls the areas marked `data-layout-scroller` and waits in the page
+ * until it took the scroll in: each area told of its scroll, then
+ * `quietRounds` rounds of the page's task queue without a change. React
+ * queues the renders a scroll starts on that same queue, so they have run
+ * by then, and nothing waits for a quiet spell that a scroll seldom needs.
+ * A browser tells a page of a scroll only in its next rendering update,
+ * which WebKit on a busy runner held back for over 3 s while the page sat
+ * idle, so `maxMs` counts from when the page heard of it, and the wait
+ * before has `hearMaxMs` of its own.
+ */
+export function scrolled(options: ScrollOptions): Promise<Scrolled> {
+  return new Promise((resolve) => {
+    let changed = false;
+    let calm = 0;
+    let unheard = 0;
+    const observer = new MutationObserver(() => (changed = true));
+    observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+    let limit = setTimeout(() => done(false), options.hearMaxMs);
+    const queue = new MessageChannel();
+    queue.port1.onmessage = () => {
+      calm = changed ? 0 : calm + 1;
+      changed = false;
+      if (calm >= options.quietRounds) done(true);
+      else queue.port2.postMessage(null);
+    };
+    const drain = () => {
+      clearTimeout(limit);
+      limit = setTimeout(() => done(false), options.maxMs);
+      requestAnimationFrame(() => queue.port2.postMessage(null));
+    };
+    for (const area of document.querySelectorAll(`[data-layout-scroller=${options.which}]`)) {
+      const before = area.scrollTop;
+      area.scrollTop = options.which === "page" ? options.step * area.clientHeight * options.share : area.scrollHeight;
+      if (area.scrollTop === before) continue;
+      unheard++;
+      // Runs after the page's own listeners, so the renders they start are queued.
+      area.addEventListener("scroll", () => --unheard || drain(), { once: true });
+    }
+    if (!unheard) drain();
+    function done(quiet: boolean) {
+      observer.disconnect();
+      clearTimeout(limit);
+      queue.port1.close();
+      resolve({ heard: unheard === 0, settled: quiet });
+    }
+  });
+}
+
 /** A box in window pixels. */
 export interface Box {
   x: number;

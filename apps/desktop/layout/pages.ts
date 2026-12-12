@@ -4,7 +4,7 @@
 import { expect, type Page, type TestInfo } from "@playwright/test";
 import { TEXT_SIZE_CHOICES_PERCENT } from "../src/lib/constants";
 import { CARD_ROOT, POPUP_ROOT, type SamplePopup } from "./popups";
-import { focusStop, probe, settled, type Finding } from "./probe";
+import { focusStop, probe, scrolled, settled, type Finding } from "./probe";
 
 export interface Size {
   name: string;
@@ -168,6 +168,12 @@ const SETTLE_MAX_MS = 3000;
 // A scrolled page has settled once this many rounds of its task queue went
 // by without a change, so the renders the scroll started have run.
 const SCROLL_QUIET_ROUNDS = 2;
+// WebKit tells a page of a scroll in its next rendering update, which came
+// over 3 s late on a busy runner and 6.1 s late with four browsers on one
+// CPU, while the page sat idle. A page cannot change with a scroll it has
+// not heard of, so it may wait this long to hear of it, and SETTLE_MAX_MS
+// counts from then.
+const SCROLL_HEARD_MAX_MS = 15_000;
 // A page that keeps loading after it settled is settled again, at most this often.
 const LOAD_ROUNDS = 5;
 // The page's own scroll area is probed at this many screens at most, and a
@@ -199,49 +205,21 @@ async function settle(page: Page) {
 
 /**
  * Scrolls the marked areas, the page's own to a step or the others to their
- * end, and waits until the page took it in: each area told of its scroll,
- * then a few rounds of the page's task queue without a change. React
- * queues the renders a scroll starts on that same queue, so they have run
- * by then, and nothing waits for a quiet spell that a scroll seldom needs.
- * A page still changing after SETTLE_MAX_MS fails.
+ * end, and waits until the page took it in, see `scrolled`. A page still
+ * changing SETTLE_MAX_MS after it heard of its scroll fails, and so does a
+ * scroll it does not hear of within SCROLL_HEARD_MAX_MS.
  */
 async function scrollAndSettle(page: Page, which: "page" | "other", step = 0) {
-  const calmed = await page.evaluate(
-    ({ which, step, share, rounds, max }) =>
-      new Promise<boolean>((resolve) => {
-        let changed = false;
-        let calm = 0;
-        let unheard = 0;
-        const observer = new MutationObserver(() => (changed = true));
-        observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
-        const limit = setTimeout(() => done(false), max);
-        const queue = new MessageChannel();
-        queue.port1.onmessage = () => {
-          calm = changed ? 0 : calm + 1;
-          changed = false;
-          if (calm >= rounds) done(true);
-          else queue.port2.postMessage(null);
-        };
-        const drain = () => requestAnimationFrame(() => queue.port2.postMessage(null));
-        for (const area of document.querySelectorAll(`[data-layout-scroller=${which}]`)) {
-          const before = area.scrollTop;
-          area.scrollTop = which === "page" ? step * area.clientHeight * share : area.scrollHeight;
-          if (area.scrollTop === before) continue;
-          unheard++;
-          // Runs after the page's own listeners, so the renders they start are queued.
-          area.addEventListener("scroll", () => --unheard || drain(), { once: true });
-        }
-        if (!unheard) drain();
-        function done(calmed: boolean) {
-          observer.disconnect();
-          clearTimeout(limit);
-          queue.port1.close();
-          resolve(calmed);
-        }
-      }),
-    { which, step, share: SCROLL_SHARE, rounds: SCROLL_QUIET_ROUNDS, max: SETTLE_MAX_MS },
-  );
-  expect.soft(calmed, `the page settled within ${SETTLE_MAX_MS} ms after a scroll at ${page.url()}`).toBe(true);
+  const { heard, settled: quiet } = await page.evaluate(scrolled, {
+    which,
+    step,
+    share: SCROLL_SHARE,
+    quietRounds: SCROLL_QUIET_ROUNDS,
+    hearMaxMs: SCROLL_HEARD_MAX_MS,
+    maxMs: SETTLE_MAX_MS,
+  });
+  expect.soft(heard, `the page heard of a scroll within ${SCROLL_HEARD_MAX_MS} ms at ${page.url()}`).toBe(true);
+  expect.soft(quiet || !heard, `the page settled within ${SETTLE_MAX_MS} ms after a scroll at ${page.url()}`).toBe(true);
 }
 
 /**

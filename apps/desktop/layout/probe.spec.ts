@@ -3,7 +3,7 @@
 
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import { focusStop, probe, settled, type Finding, type Rule, type SettleOptions } from "./probe";
+import { focusStop, probe, scrolled, settled, type Finding, type Rule, type ScrollOptions, type SettleOptions } from "./probe";
 
 /** What the probe finds on a page made of `body`. */
 async function probed(page: Page, body: string, phone = false, textScale = 1): Promise<Finding[]> {
@@ -357,5 +357,46 @@ test.describe("the settle", () => {
   test("tells a size the window never takes", async ({ page }) => {
     await page.setContent("<p>Still</p>");
     expect(await page.evaluate(settled, { ...options, width: 123, maxMs: 300 })).toEqual({ sized: false, settled: false });
+  });
+});
+
+test.describe("the scroll settle", () => {
+  // An area marked as the check marks the page's own, and what the page does as it scrolls.
+  const area = (listener: string) => `<main data-layout-scroller="page" style="height: 200px; overflow-y: auto">
+    <div id="tall" style="height: 2000px">top</div>
+  </main><script>document.querySelector("main").addEventListener("scroll", ${listener})</script>`;
+  // The settle waits for a frame once the page heard of its scroll, which a busy runner may give late.
+  const options: ScrollOptions = { which: "page", step: 1, share: 0.9, quietRounds: 2, hearMaxMs: 3000, maxMs: 1000 };
+  // What the scroll settle answers, the page's thread kept busy for `busyMs`
+  // after the scroll, so the page hears of it that much later.
+  const scrollAndWait = (page: Page, options: ScrollOptions, busyMs = 0) =>
+    page.evaluate(`(() => {
+      const answer = (${scrolled})(${JSON.stringify(options)});
+      for (const end = performance.now() + ${busyMs}; performance.now() < end; );
+      return answer;
+    })()`);
+
+  test("counts from when the page heard of it", async ({ page }) => {
+    await page.setContent(area(`() => (tall.textContent = "scrolled")`));
+    expect(await scrollAndWait(page, options, 1.5 * options.maxMs)).toEqual({ heard: true, settled: true });
+    await expect(page.locator("#tall")).toHaveText("scrolled");
+  });
+
+  test("fails a page that keeps changing", async ({ page }) => {
+    // Changes in every task from the scroll on, as a page that renders again and again.
+    await page.setContent(
+      area(`() => {
+        const queue = new MessageChannel();
+        queue.port1.onmessage = () => ((tall.dataset.n = Math.random()), queue.port2.postMessage(null));
+        queue.port2.postMessage(null);
+      }`),
+    );
+    expect(await scrollAndWait(page, options)).toEqual({ heard: true, settled: false });
+  });
+
+  test("tells a scroll the page never heard of", async ({ page }) => {
+    // Runs before the check's own listener and keeps the scroll from it.
+    await page.setContent(area(`(event) => event.stopImmediatePropagation()`));
+    expect(await scrollAndWait(page, { ...options, hearMaxMs: 300 })).toEqual({ heard: false, settled: false });
   });
 });
