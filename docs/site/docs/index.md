@@ -13,7 +13,7 @@ Three kinds of time
 : Runtime is how long a game was open, active time is how long you actually played and idle time is the rest. See [How playtime is counted](counting.md).
 
 A history you can check
-: Every session keeps a log that only grows, and each PC keeps a signed ledger of its sessions. Changes made outside Vaultime show up as a label. See [Trust labels](trust-labels.md).
+: Every session keeps a log that only grows, and each PC keeps a signed ledger of its sessions. Changes made outside Vaultime show up as a label, and sessions removed outside it as Sessions missing under Settings, This PC. See [Trust labels](trust-labels.md).
 
 Windows, Linux and Android
 : Windows and Linux are supported the same way, with notes for Wayland, and the Android app counts your phone games from Android's usage history. See [Platforms and Linux](platforms.md).
