@@ -18,6 +18,7 @@ vi.mock("@/lib/tauri", () => ({
   startAwayTimer: vi.fn(),
   clearAwayTimer: vi.fn(async () => {}),
   addManualSession: vi.fn(async () => ({})),
+  saveAwayPlay: vi.fn(async () => ({})),
 }));
 
 const refresh = vi.fn(async () => {});
@@ -82,10 +83,24 @@ describe("the timer for play away from this PC", () => {
     expect((screen.getByLabelText("Hours") as HTMLInputElement).value).toBe("1");
     expect((screen.getByLabelText("Minutes") as HTMLInputElement).value).toBe("35");
     fireEvent.click(screen.getByRole("button", { name: "Save session" }));
-    await waitFor(() => expect(api.clearAwayTimer).toHaveBeenCalled());
-    expect(api.addManualSession).toHaveBeenCalledWith("hades", expect.any(String), 95 * MINUTE_MS, "", null);
-    expect(refresh).toHaveBeenCalled();
     expect(await screen.findByText("No timer")).toBeTruthy();
+    // One step of the core saves the play and stops the timer.
+    expect(api.saveAwayPlay).toHaveBeenCalledWith("hades", expect.any(String), 95 * MINUTE_MS, "", null);
+    expect(api.clearAwayTimer).not.toHaveBeenCalled();
+    expect(api.addManualSession).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalled();
+  });
+
+  it("keeps timing when the save fails", async () => {
+    vi.mocked(api.saveAwayPlay).mockRejectedValueOnce({ kind: "database", message: "the disk is full" });
+    renderWith(running());
+    await screen.findByText("Timing hades");
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Save session" }));
+    expect(await screen.findByText(/disk is full/)).toBeTruthy();
+    expect(screen.getByText("Timing hades")).toBeTruthy();
+    expect(api.clearAwayTimer).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
   });
 
   it("drops the timer of a game deleted since", async () => {
@@ -104,8 +119,9 @@ describe("the timer for play away from this PC", () => {
     await screen.findByText("Timing hades");
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
     fireEvent.click(await screen.findByRole("button", { name: "Save session" }));
-    await waitFor(() => expect(api.clearAwayTimer).toHaveBeenCalled());
-    expect(api.addManualSession).toHaveBeenCalledWith("hades", expect.any(String), 95 * MINUTE_MS, "", null);
+    await waitFor(() =>
+      expect(api.saveAwayPlay).toHaveBeenCalledWith("hades", expect.any(String), 95 * MINUTE_MS, "", null),
+    );
     // Once as the page opens and once as the timer stops, never for the link.
     expect(api.getAwayTimer).toHaveBeenCalledTimes(2);
   });

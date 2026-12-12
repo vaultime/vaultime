@@ -59,10 +59,6 @@ export function AwayTimerProvider({ children }: { children: ReactNode }) {
   }, [loaded, timer, game]);
 
   const earlier = summaries.find((summary) => summary.game.id === shown?.game_id)?.earlier;
-  const finish = async () => {
-    await api.clearAwayTimer();
-    setTimer(null);
-  };
 
   return (
     <AwayTimerContext.Provider
@@ -91,12 +87,16 @@ export function AwayTimerProvider({ children }: { children: ReactNode }) {
           open
           onOpenChange={setSaving}
           onAdded={() => {
-            finish().catch(logFailure("stopping the timer for play away"));
+            // The core stopped the timer as it saved the play.
+            setTimer(null);
             void refresh();
           }}
           onDiscard={() => {
             setSaving(false);
-            finish().catch(logFailure("stopping the timer for play away"));
+            api
+              .clearAwayTimer()
+              .then(() => setTimer(null))
+              .catch(logFailure("stopping the timer for play away"));
           }}
         />
       )}

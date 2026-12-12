@@ -555,6 +555,24 @@ fn insert_manual_session(
     reason: &str,
     launcher: Option<&str>,
 ) -> Result<Session> {
+    db.with_transaction(|conn| {
+        insert_manual_in(
+            conn, game_id, device_id, started_at, runtime_ms, reason, launcher,
+        )
+    })
+}
+
+/// Adds a Manual session in the caller's transaction, while it holds the
+/// ledger lock, as saving timed play stops its timer in the same one.
+pub(crate) fn insert_manual_in(
+    conn: &rusqlite::Connection,
+    game_id: &str,
+    device_id: &str,
+    started_at: &str,
+    runtime_ms: i64,
+    reason: &str,
+    launcher: Option<&str>,
+) -> Result<Session> {
     let reason = check_text(reason, false)?;
     if launcher.is_some_and(|name| name != STEAM_SOURCE) {
         return Err(VaultimeError::Invalid(
@@ -581,49 +599,46 @@ fn insert_manual_session(
     );
     let id = uuid::Uuid::new_v4().to_string();
 
-    db.with_transaction(|conn| {
-        check_free_for_play(conn, game_id, device_id, &started_at_wall, &ended_at_wall)?;
-
-        conn.execute(
-            "INSERT INTO sessions
-                (id, game_id, device_id, started_at_wall, ended_at_wall,
-                 elapsed_monotonic_ms, active_ms, idle_ms, runtime_ms,
-                 integrity_status, closed_cleanly)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 0, ?6, ?7, 1)",
-            params![
-                id,
-                game_id,
-                device_id,
-                started_at_wall,
-                ended_at_wall,
-                runtime_ms,
-                STATUS_MANUAL
-            ],
-        )?;
-        integrity::append_session_event(
-            conn,
-            &id,
-            "added_manually",
-            &integrity::now_timestamp(),
-            Some(runtime_ms),
-            &json!({
-                "reason": reason,
-                "started_at_wall": started_at_wall,
-                "ended_at_wall": ended_at_wall,
-                "runtime_ms": runtime_ms,
-                "active_ms": runtime_ms,
-                "idle_ms": 0,
-                "integrity_status": STATUS_MANUAL,
-                "closed_cleanly": true,
-                "launcher": launcher,
-                "game_id": game_id,
-                "device_id": device_id,
-            })
-            .to_string(),
-        )?;
-        slices::rebuild_session_and_around(conn, &id)?;
-        load(conn, &id)
-    })
+    check_free_for_play(conn, game_id, device_id, &started_at_wall, &ended_at_wall)?;
+    conn.execute(
+        "INSERT INTO sessions
+            (id, game_id, device_id, started_at_wall, ended_at_wall,
+             elapsed_monotonic_ms, active_ms, idle_ms, runtime_ms,
+             integrity_status, closed_cleanly)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 0, ?6, ?7, 1)",
+        params![
+            id,
+            game_id,
+            device_id,
+            started_at_wall,
+            ended_at_wall,
+            runtime_ms,
+            STATUS_MANUAL
+        ],
+    )?;
+    integrity::append_session_event(
+        conn,
+        &id,
+        "added_manually",
+        &integrity::now_timestamp(),
+        Some(runtime_ms),
+        &json!({
+            "reason": reason,
+            "started_at_wall": started_at_wall,
+            "ended_at_wall": ended_at_wall,
+            "runtime_ms": runtime_ms,
+            "active_ms": runtime_ms,
+            "idle_ms": 0,
+            "integrity_status": STATUS_MANUAL,
+            "closed_cleanly": true,
+            "launcher": launcher,
+            "game_id": game_id,
+            "device_id": device_id,
+        })
+        .to_string(),
+    )?;
+    slices::rebuild_session_and_around(conn, &id)?;
+    load(conn, &id)
 }
 
 #[cfg(test)]

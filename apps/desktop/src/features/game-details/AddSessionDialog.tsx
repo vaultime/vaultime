@@ -53,6 +53,7 @@ export function AddSessionDialog({
   steamGame: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Once the play is saved, for timed play with its timer stopped. */
   onAdded: () => void;
   /** When the timer for play away started, which fills in the start and the length. */
   timedFrom?: string;
@@ -86,7 +87,8 @@ export function AddSessionDialog({
     setSaving(true);
     setError(null);
     try {
-      await api.addManualSession(
+      // Timed play stops its timer in the same step, so neither half is left without the other.
+      await (timedFrom ? api.saveAwayPlay : api.addManualSession)(
         gameId,
         start.toISOString(),
         runtimeMs,

@@ -6,11 +6,13 @@
 //! player saves the play as a Manual session when it stops.
 
 use chrono::{DateTime, Utc};
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
 use crate::constants::{AWAY_CLOCK_TOLERANCE_MS, AWAY_TIMER_SETTING, CLOCK_DRIFT_PPM, PER_MILLION};
 use crate::db::connection::Database;
-use crate::db::repo::{games, settings};
+use crate::db::models::Session;
+use crate::db::repo::{corrections, games, settings};
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
 use crate::platform::clock::{self, SinceBoot};
@@ -162,15 +164,138 @@ pub fn start(db: &Database, game_id: &str, device_id: &str) -> Result<AwayTimer>
     })
 }
 
-/// Stops the timer, once its play was saved or set aside.
+/// Stops the timer, once its play was set aside.
 pub fn clear(db: &Database) -> Result<()> {
     settings::set_setting(db, AWAY_TIMER_SETTING, "")
+}
+
+/// Saves the timed play as a Manual session of `game_id`, the timer's game
+/// or the game it counts as, and stops the timer, both in one transaction,
+/// so a failure or a crash leaves the timer running and nothing saved. One
+/// that finds the timer stopped saves nothing, as its play was saved or set
+/// aside already. `launcher` names Steam where it counted the play too.
+pub fn save(
+    db: &Database,
+    game_id: &str,
+    started_at: &str,
+    runtime_ms: i64,
+    reason: &str,
+    launcher: Option<&str>,
+) -> Result<Session> {
+    let _ledger = crate::backup::ledger_moves(db);
+    let device_id = integrity::ledger::this_device()?;
+    db.with_transaction(|conn| {
+        let kept = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [AWAY_TIMER_SETTING],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .and_then(|value| serde_json::from_str::<Kept>(&value).ok());
+        let Some(kept) = kept else {
+            return Err(VaultimeError::Invalid(
+                "the timer has stopped already".into(),
+            ));
+        };
+        if !games::linked_set(conn, game_id)?.contains(&kept.game_id) {
+            return Err(VaultimeError::Invalid(
+                "the timer counts another game".into(),
+            ));
+        }
+        let session = corrections::insert_manual_in(
+            conn, game_id, &device_id, started_at, runtime_ms, reason, launcher,
+        )?;
+        settings::put_setting(conn, AWAY_TIMER_SETTING, "")?;
+        Ok(session)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::playtime::testing::{database, game};
+    use crate::db::repo::sessions;
+    use crate::integrity::ledger;
+    use crate::playtime::testing::{MINUTE, database, game};
+
+    /// The start of an hour of play that ended two hours ago, as the dialog sends it.
+    fn played_from() -> String {
+        integrity::format_timestamp(Utc::now() - chrono::Duration::hours(3))
+    }
+    const HOUR_MS: i64 = 60 * MINUTE;
+
+    #[test]
+    fn save_stops_the_timer() {
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        let db = database();
+        let hades = game(&db, "Hades");
+        start(&db, &hades, "device").unwrap();
+        let saved = save(&db, &hades, &played_from(), HOUR_MS, "", None).unwrap();
+        assert_eq!(saved.runtime_ms, HOUR_MS);
+        assert_eq!(current(&db, "device").unwrap(), None);
+        // A second save finds the timer stopped and adds nothing.
+        assert!(save(&db, &hades, &played_from(), HOUR_MS, "", None).is_err());
+        assert_eq!(
+            sessions::list_sessions_for_game(&db, &hades).unwrap().len(),
+            1
+        );
+        ledger::act_as(None);
+    }
+
+    #[test]
+    fn refused_save_keeps_the_timer() {
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        let db = database();
+        let hades = game(&db, "Hades");
+        let timer = start(&db, &hades, "device").unwrap();
+        // Play that would end in the future.
+        let ahead = integrity::format_timestamp(Utc::now());
+        assert!(save(&db, &hades, &ahead, HOUR_MS, "", None).is_err());
+        assert_eq!(current(&db, "device").unwrap(), Some(timer));
+        assert!(
+            sessions::list_sessions_for_game(&db, &hades)
+                .unwrap()
+                .is_empty()
+        );
+        ledger::act_as(None);
+    }
+
+    #[test]
+    fn failed_stop_saves_nothing() {
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        let db = database();
+        let hades = game(&db, "Hades");
+        let timer = start(&db, &hades, "device").unwrap();
+        // The stop fails after the session went in, as a full disk would.
+        db.with_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TRIGGER stop_fails BEFORE UPDATE ON settings
+                 WHEN NEW.key = 'away_timer' BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(save(&db, &hades, &played_from(), HOUR_MS, "", None).is_err());
+        assert_eq!(current(&db, "device").unwrap(), Some(timer));
+        assert!(
+            sessions::list_sessions_for_game(&db, &hades)
+                .unwrap()
+                .is_empty()
+        );
+        ledger::act_as(None);
+    }
+
+    #[test]
+    fn save_takes_only_the_timed_game() {
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        let db = database();
+        let hades = game(&db, "Hades");
+        let celeste = game(&db, "Celeste");
+        start(&db, &hades, "device").unwrap();
+        assert!(save(&db, &celeste, &played_from(), HOUR_MS, "", None).is_err());
+        assert!(current(&db, "device").unwrap().is_some());
+        ledger::act_as(None);
+    }
 
     #[test]
     fn a_timer_runs_until_it_is_cleared() {

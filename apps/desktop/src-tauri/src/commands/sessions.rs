@@ -288,10 +288,32 @@ pub fn start_away_timer(
     away::start(&db, &game_id, &ledger::this_device()?)
 }
 
-/// Stops the timer, once its play was saved or set aside.
+/// Stops the timer, once its play was set aside.
 #[tauri::command(async)]
 pub fn clear_away_timer(db: State<'_, Arc<Database>>) -> Result<(), VaultimeError> {
     away::clear(&db)
+}
+
+/// Saves the timed play as a Manual session and stops the timer, both or
+/// neither. `launcher` is `steam` when Steam counted the play too.
+#[tauri::command(async)]
+pub fn save_away_play(
+    db: State<'_, Arc<Database>>,
+    game_id: String,
+    started_at: String,
+    runtime_ms: i64,
+    reason: String,
+    launcher: Option<String>,
+) -> Result<Session, VaultimeError> {
+    crate::integrity::ledger::read_key_for_player(&db)?;
+    away::save(
+        &db,
+        &game_id,
+        &started_at,
+        runtime_ms,
+        &reason,
+        launcher.as_deref(),
+    )
 }
 
 /// Adds play Vaultime did not see, labeled Manual. `launcher` is `steam`

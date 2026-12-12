@@ -805,6 +805,18 @@ mockIPC((cmd, payload) => {
     case "clear_away_timer":
       awayTimer = null;
       return null;
+    case "save_away_play": {
+      if (!awayTimer) throw { kind: "invalid", message: "the timer has stopped already" };
+      const saved = addManual(
+        String(args.gameId),
+        String(args.startedAt),
+        Number(args.runtimeMs),
+        String(args.reason ?? ""),
+        typeof args.launcher === "string" ? args.launcher : null,
+      );
+      awayTimer = null;
+      return saved;
+    }
     // ?seen=1: a game from the games folder ran for a while.
     case "list_seen_games":
       return params.has("seen")

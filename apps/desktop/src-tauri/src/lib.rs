@@ -352,6 +352,7 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         commands::sessions::get_away_timer,
         commands::sessions::start_away_timer,
         commands::sessions::clear_away_timer,
+        commands::sessions::save_away_play,
         commands::games::list_status_changes,
         commands::games::set_game_status,
         commands::sessions::list_session_notes,

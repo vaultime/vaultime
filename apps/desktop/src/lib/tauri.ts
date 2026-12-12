@@ -903,6 +903,17 @@ export async function getAwayTimer(): Promise<AwayTimer | null> {
   return invoke<AwayTimer | null>("get_away_timer");
 }
 
+/** Saves the timed play as a Manual session and stops the timer, both or neither. */
+export async function saveAwayPlay(
+  gameId: string,
+  startedAt: string,
+  runtimeMs: number,
+  reason: string,
+  launcher: string | null,
+): Promise<Session> {
+  return invoke<Session>("save_away_play", { gameId, startedAt, runtimeMs, reason, launcher });
+}
+
 /** Starts timing play of a game away from this PC. */
 export async function startAwayTimer(gameId: string): Promise<AwayTimer> {
   return invoke<AwayTimer>("start_away_timer", { gameId });
