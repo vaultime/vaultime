@@ -34,6 +34,8 @@ struct FakeLedger {
     busy: bool,
     /// Fails to write.
     broken: bool,
+    /// Signs nothing, as while the ledger's key waits.
+    fails_proof: bool,
     /// Keys a merge brings for an id while the player decides, which it
     /// knows from its second read on.
     learns: Option<(String, HashSet<String>)>,
@@ -90,6 +92,9 @@ impl Ledger for FakeLedger {
     }
 
     fn prove(&self, side: Side, me: &Introduction, transcript: &[u8]) -> Result<Vec<Proof>> {
+        if self.fails_proof {
+            return Err(crate::integrity::ledger::key_waits());
+        }
         crate::integrity::ledger::prove(side, &me.device_id, &me.ledger_keys, transcript)
     }
 }
@@ -361,6 +366,52 @@ fn the_ledger_lets_a_pairing_wait_only_until_it_runs_out() {
     assert!(asked.elapsed() >= Duration::from_millis(100));
     drop(held);
     Ledger::trust(&db, "phone", &keys, Instant::now() + SOON).unwrap();
+}
+
+#[test]
+fn own_failure_reaches_guest() {
+    // A proof that fails, before the welcome, and a pin that does not
+    // write, after the guest accepted.
+    for (name, fails_proof) in [("own-proof", true), ("own-pin", false)] {
+        let codes = Arc::new(Codes::default());
+        let (host_dir, guest_dir) = (
+            folder(&format!("{name}-host")),
+            folder(&format!("{name}-guest")),
+        );
+        if !fails_proof {
+            fs::create_dir(host_dir.join(format!("{}.new", pins::PINS_FILE))).unwrap();
+        }
+        let ledger = FakeLedger {
+            fails_proof,
+            ..FakeLedger::default()
+        };
+        let (address, served) = host(&codes, &host_dir, ledger);
+        let shown = codes
+            .open(
+                vec![address],
+                wire::public_of(&HOST_KEY),
+                introduction("pc", "pc-key"),
+            )
+            .unwrap();
+        let player = player(&codes, true);
+        let joined = guest(
+            address,
+            Pattern::Scanned,
+            Some(&shown.scan.host),
+            &shown.scan.secret,
+            &guest_dir,
+            &FakeLedger::default(),
+        );
+        let said = joined.unwrap_err().user_message();
+        assert_eq!(said, pair::FAILED_THERE, "{name}");
+        player.join().unwrap();
+        assert!(served.join().unwrap().0.is_err());
+        assert!(
+            matches!(codes.status(), Some(Status::Failed { .. })),
+            "{name}"
+        );
+        assert_eq!(pins::load(&guest_dir).unwrap().hosts().count(), 0);
+    }
 }
 
 #[test]
