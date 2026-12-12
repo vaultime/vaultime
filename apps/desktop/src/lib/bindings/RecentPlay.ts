@@ -9,7 +9,12 @@ export type RecentPlay = {
 /**
  * Clock time with a game running, games side by side counted once.
  */
-played_ms: number, runtime_ms: number, active_ms: number, 
+played_ms: number, 
+/**
+ * Of that, the time some game was played actively, the active parts
+ * of each game's part of it, see `totals::split_by_game`.
+ */
+active_ms: number, 
 /**
  * Sessions that started in those days.
  */

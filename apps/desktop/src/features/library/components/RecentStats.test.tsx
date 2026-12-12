@@ -11,7 +11,6 @@ import { RecentStats } from "./RecentStats";
 const session = { id: "s1", game_id: "g1", started_at_wall: "2026-11-25 20:10:00", counted_runtime_ms: 3 * HOUR_MS } as Session;
 const recent: RecentPlay = {
   played_ms: 3 * HOUR_MS,
-  runtime_ms: 3 * HOUR_MS,
   active_ms: 2 * HOUR_MS,
   sessions_count: 1,
   days_count: 1,

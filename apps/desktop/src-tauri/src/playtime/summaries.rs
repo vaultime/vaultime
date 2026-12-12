@@ -101,7 +101,8 @@ pub struct YearPlay {
 pub struct RecentPlay {
     /// Clock time with a game running, games side by side counted once.
     pub played_ms: i64,
-    pub runtime_ms: i64,
+    /// Of that, the time some game was played actively, the active parts
+    /// of each game's part of it, see `totals::split_by_game`.
     pub active_ms: i64,
     /// Sessions that started in those days.
     pub sessions_count: usize,
@@ -481,8 +482,7 @@ pub fn recent_play<Tz: TimeZone>(
     let games = game_times(&totals);
     Ok(RecentPlay {
         played_ms: totals.played_ms(),
-        runtime_ms: games.iter().map(|game| game.runtime_ms).sum(),
-        active_ms: games.iter().map(|game| game.active_ms).sum(),
+        active_ms: split_times(&totals).iter().map(|part| part.active_ms).sum(),
         sessions_count: started.len(),
         days_count: totals.days_played().len(),
         games,
@@ -533,7 +533,7 @@ mod tests {
 
     use super::*;
     use crate::db::repo::games;
-    use crate::playtime::testing::{MINUTE, database, game, played, utc};
+    use crate::playtime::testing::{MINUTE, Mark, database, game, played, recorded, utc};
     use crate::playtime::totals::{Bucket, play_totals};
 
     fn date(text: &str) -> NaiveDate {
@@ -566,7 +566,7 @@ mod tests {
         let recent = recent(&db);
         assert_eq!(recent.sessions_count, 3);
         assert_eq!(recent.days_count, 3);
-        assert_eq!(recent.runtime_ms, 360 * MINUTE);
+        assert_eq!(recent.played_ms, 360 * MINUTE);
         let by_game: Vec<(&str, i64)> = recent
             .games
             .iter()
@@ -586,8 +586,29 @@ mod tests {
         played(&db, &a, "2026-09-29T12:00:00Z", 250);
         played(&db, &b, "2026-09-29T14:30:00Z", 190);
         let recent = recent(&db);
-        assert_eq!(recent.runtime_ms, 440 * MINUTE);
+        let each: i64 = recent.games.iter().map(|time| time.runtime_ms).sum();
+        assert_eq!(each, 440 * MINUTE);
         assert_eq!(recent.played_ms, 340 * MINUTE);
+    }
+
+    #[test]
+    fn recent_active_comes_from_split() {
+        let db = database();
+        let (hades, celeste) = (game(&db, "Hades"), game(&db, "Celeste"));
+        let stardew = game(&db, "Stardew");
+        // Three hours of Hades and Celeste at once, beside Stardew left idle.
+        played(&db, &hades, "2026-09-29T12:00:00Z", 180);
+        played(&db, &celeste, "2026-09-29T12:00:00Z", 180);
+        recorded(
+            &db,
+            &stardew,
+            "device",
+            "2026-09-29T12:00:00Z",
+            &[Mark::Check(180, 180, 0)],
+        );
+        let recent = recent(&db);
+        assert_eq!(recent.played_ms, 180 * MINUTE);
+        assert_eq!(recent.active_ms, 180 * MINUTE);
     }
 
     #[test]

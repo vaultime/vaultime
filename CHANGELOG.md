@@ -309,6 +309,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A game you hid no longer lights the other pages.** A game picked under Your game in Settings, Appearance went on coloring every page after you hid it. It now lights only its own page, and the other pages take the game you play or played last.
 - **The longest session is the same on every device.** When two sessions counted the same time, the stats, the library's recent play and the year could name either one as the longest, and two devices could name different ones. The one that began first now counts as the longest, and of two that began together always the same one, on every device and in the journal.
 - **The export says what counts.** Each session in the CSV and JSON export now carries what it adds to the stats beside its record, in `counted_runtime_seconds`, `counted_active_seconds`, `counted_idle_seconds` and `counts_as_play`, so their sum matches the stats. The record also holds time set aside for another game and time counted with another copy of the same play, as two reads of a phone's play, so a sum of it could count an evening twice. The JSON file names version 3.
+- **Home's active share counts games side by side once.** Active share on Home set each game's own active time against each game's own time, so three hours of one game played beside another left idle read 50 %. It now takes the active part of the time played, as the stats do, and reads 100 % there.
 
 ## [0.7.1] - 2026-11-18
 

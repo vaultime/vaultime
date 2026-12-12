@@ -708,8 +708,7 @@ export function estimateRecentPlay(sessions: Session[], days: number, now = Date
   const longest = started.reduce<Session | null>((best, session) => (!best || session.counted_runtime_ms > best.counted_runtime_ms ? session : best), null);
   return {
     played_ms: playedBetween(spans, from.getTime(), to.getTime()),
-    runtime_ms: games.reduce((sum, game) => sum + game.runtime_ms, 0),
-    active_ms: games.reduce((sum, game) => sum + game.active_ms, 0),
+    active_ms: dayPlayOf(spans, from, to).reduce((sum, day) => sum + day.active_ms, 0),
     sessions_count: started.length,
     days_count: [...playedDays(counting, now)].filter((day) => day >= toDayKey(from)).length,
     games,

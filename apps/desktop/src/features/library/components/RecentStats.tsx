@@ -18,7 +18,7 @@ export function RecentStats({ recent, summaries }: { recent: RecentPlay; summari
   // A game the player hid shows by no title, as Home leaves it out.
   const longestName = runningName(summaries.find((summary) => summary.game.id === longest?.game_id)?.game);
   const longestTitle = longestName && capitalize(longestName);
-  const activeShare = percentOf(recent.active_ms, recent.runtime_ms);
+  const activeShare = percentOf(recent.active_ms, recent.played_ms);
 
   const stats: StatTile[] = [
     {
@@ -30,7 +30,7 @@ export function RecentStats({ recent, summaries }: { recent: RecentPlay; summari
       label: "Active share",
       value: `${activeShare} %`,
       note: "of runtime, idle left out",
-      accent: recent.runtime_ms > 0,
+      accent: recent.played_ms > 0,
     },
     {
       label: "Sessions",

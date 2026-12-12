@@ -21,7 +21,6 @@ import { useLibrary, usePlaying } from "./library-context";
 /** Shown when the core cannot sum up the last days, so the page still opens. */
 const NO_RECENT_PLAY: RecentPlay = {
   played_ms: 0,
-  runtime_ms: 0,
   active_ms: 0,
   sessions_count: 0,
   days_count: 0,
