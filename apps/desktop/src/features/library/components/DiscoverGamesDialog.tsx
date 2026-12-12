@@ -180,7 +180,7 @@ export function DiscoverGamesDialog({
         a.already_added !== b.already_added ? (a.already_added ? 1 : -1) : compareTitles(a.title, b.title),
       );
       setResults(merged);
-      // What the player saw here the look for new games neither offers nor adds.
+      // What the player saw here the look for new games offers no more and adds once it runs.
       api.rememberOfferedGames(offeredPaths(merged)).catch((rememberError) => {
         console.warn("offered games not remembered", rememberError);
       });

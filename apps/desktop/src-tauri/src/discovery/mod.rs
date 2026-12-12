@@ -233,6 +233,18 @@ impl Install {
         self.folder.as_deref()
     }
 
+    /// Whether the program with the path key `program` is part of this
+    /// install: its program, or one in its folder where that is the game's
+    /// own.
+    pub(crate) fn covers(&self, program: &str) -> bool {
+        self.program.as_deref() == Some(program)
+            || self.holds_program_of(&Self {
+                program: Some(program.to_owned()),
+                folder: None,
+                holds: false,
+            })
+    }
+
     /// Whether this and `other` are one install.
     pub(crate) fn is_one_with(&self, other: &Self) -> bool {
         let same = |a: &Option<String>, b: &Option<String>| a.is_some() && a == b;

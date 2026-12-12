@@ -117,6 +117,10 @@ pub fn set_setting(
         )));
     }
     settings::set_setting(&db, &key, &value)?;
+    // Turned on, the look covers the programs that asked while it was off.
+    if key == crate::constants::AUTO_DISCOVER_SETTING && value != "false" {
+        crate::discovery::auto::look_again().ask();
+    }
     #[cfg(desktop)]
     crate::tray::setting_saved(&app, &key, &value);
     #[cfg(mobile)]

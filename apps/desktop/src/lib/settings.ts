@@ -107,7 +107,7 @@ export const SETTINGS = {
   librarySort: choice("rail_sort", Object.keys(GAME_SORTS) as GameSort[], "recent"),
   /** How All games groups the games. */
   libraryGroup: choice("library_group", Object.keys(GAME_GROUPS) as GameGroup[], "none"),
-  /** Looking for new games at start. */
+  /** Looking for new games in the launchers, at start and when an unknown game runs. */
   autoDiscover: flag("auto_discover_on_start", true),
   /** Steam screenshots in the journal. */
   journalScreenshots: flag("journal_steam_screenshots", true),

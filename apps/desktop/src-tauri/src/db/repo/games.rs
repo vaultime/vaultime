@@ -342,8 +342,8 @@ pub fn update_game(db: &Database, id: &str, input: &UpdateGame) -> Result<Game> 
 /// Returns `false` when there was no such game. Other installs of this PC
 /// linked to it go too, as the library showed their sessions as its own,
 /// while games of other PCs stay with their play. The ledger notes each
-/// session as removed by the player, and the look for new games at start
-/// leaves their programs out.
+/// session as removed by the player, and the look for new games never adds
+/// their programs or folders again.
 pub fn delete_game(db: &Database, id: &str) -> Result<bool> {
     // The removals are signed with this PC's key, which a restore swaps.
     let _ledger = crate::backup::ledger_moves(db);
@@ -384,10 +384,7 @@ pub(crate) fn delete_in(conn: &rusqlite::Connection, id: &str) -> Result<bool> {
         for path in paths.into_iter().flatten().flatten() {
             let key = folder_key(&path);
             if !key.is_empty() {
-                conn.execute(
-                    "INSERT OR IGNORE INTO offered_programs (path_key) VALUES (?1)",
-                    [key],
-                )?;
+                crate::db::repo::offered::mark_removed_in(conn, &key)?;
             }
         }
         let sessions: Vec<String> = {

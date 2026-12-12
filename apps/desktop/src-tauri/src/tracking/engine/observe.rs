@@ -175,6 +175,13 @@ impl GameIndex {
         }
         (by_program, positions)
     }
+
+    /// Whether a game of the library runs the process, as `processes_of`
+    /// matches it.
+    pub(super) fn claims(&self, process: &RunningProcess) -> bool {
+        self.executables.any(process)
+            || (!self.own_folders.containing(process).is_empty() && runs_a_game_program(process))
+    }
 }
 
 /// Whether the program a process runs is named like a game. Its file name

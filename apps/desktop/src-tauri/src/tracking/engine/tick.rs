@@ -89,7 +89,8 @@ pub(super) fn look(
 }
 
 /// Acts on what a tick saw, `looked`: notes a program from a game folder in
-/// front, starts a session for each game that began running, counts the
+/// front, asks for a look for new games when one no game of the library
+/// runs, starts a session for each game that began running, counts the
 /// tick of those that run and ends those whose game is gone.
 pub(super) fn act_on(
     db: &Database,
@@ -111,6 +112,7 @@ pub(super) fn act_on(
         .values()
         .any(|observation| observation.has_foreground_window);
     seen.note(db, processes, activity, game_in_front, &library.programs);
+    seen.look_for_new(processes, |process| library.index.claims(process));
     start_sessions(db, device_id, withheld, live, active, observed);
     count_running_sessions(
         db,

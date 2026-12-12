@@ -27,6 +27,7 @@ use crate::db::connection::Database;
 use crate::db::models::Game;
 use crate::db::repo::sessions::Checkpoint;
 use crate::db::repo::{games, ignored, sessions, settings};
+use crate::discovery::auto::LookAgain;
 #[cfg(test)]
 use crate::discovery::metadata::is_likely_game_executable;
 use crate::error::VaultimeError;
@@ -339,9 +340,15 @@ pub struct TrackingEngine {
 impl TrackingEngine {
     /// Spawns the tracker on a background thread. It keeps `live` up to date
     /// with the counters of the running sessions, tells `after_play` at each
-    /// tick whether one runs, and tracks as the PC the ledger names at each
-    /// tick.
-    pub fn start(db: Arc<Database>, live: Arc<LiveSessions>, after_play: Arc<AfterPlay>) -> Self {
+    /// tick whether one runs, asks `look_again` for a look for new games when
+    /// a program it does not know runs from a Steam library or a game folder,
+    /// and tracks as the PC the ledger names at each tick.
+    pub fn start(
+        db: Arc<Database>,
+        live: Arc<LiveSessions>,
+        after_play: Arc<AfterPlay>,
+        look_again: Arc<LookAgain>,
+    ) -> Self {
         let running = Arc::new(AtomicBool::new(true));
         let paused = Arc::new(AtomicBool::new(false));
         let tick_lock = Arc::new(Mutex::new(()));
@@ -357,7 +364,19 @@ impl TrackingEngine {
                 .spawn(move || {
                     crate::secure_storage::quietly(|| {
                         crate::integrity::ledger::recording(|| {
-                            poll_loop(&db, &live, &after_play, &running, &paused, &tick_lock);
+                            let tracker = Tracker {
+                                seen: SeenPrograms::asking(look_again),
+                                ..Tracker::default()
+                            };
+                            poll_loop(
+                                &db,
+                                &live,
+                                &after_play,
+                                &running,
+                                &paused,
+                                &tick_lock,
+                                tracker,
+                            );
                         });
                     });
                 })
@@ -483,8 +502,8 @@ fn poll_loop(
     running: &AtomicBool,
     paused: &AtomicBool,
     tick_lock: &Mutex<()>,
+    mut tracker: Tracker,
 ) {
-    let mut tracker = Tracker::default();
     while running.load(Ordering::SeqCst) {
         if !paused.load(Ordering::SeqCst) {
             let _tick = tick_lock.lock().unwrap_or_else(PoisonError::into_inner);

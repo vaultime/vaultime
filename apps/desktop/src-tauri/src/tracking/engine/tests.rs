@@ -616,13 +616,58 @@ fn added_games_count_next_tick() {
         already_added: false,
         same_game: None,
     };
-    let cache = crate::test_support::scratch("look-adds");
-    let assets = crate::assets::AssetManager::new(cache.to_path_buf());
-    let added = crate::discovery::auto::add(&db, &assets, vec![find]).unwrap();
+    let added = crate::discovery::auto::add(&db, vec![find], &HashSet::new()).unwrap();
     tick(&mut kept, &mut active);
     drop(tick);
     let session = active.values().next().unwrap();
     assert_eq!(session.game_id, added[0].id);
+    end_all_sessions(&db, &live, active);
+}
+
+#[test]
+fn new_program_tracked_after_look() {
+    let db = Database::open_in_memory().unwrap();
+    devices::ensure_device(&db, "device", "test", "0.1.0").unwrap();
+    let live = LiveSessions::default();
+    // This test's own program stands in for a game installed into a game
+    // folder after the start.
+    let exe = std::env::current_exe().unwrap();
+    let look_again = Arc::new(crate::discovery::auto::LookAgain::default());
+    let mut seen = SeenPrograms::in_folders(
+        &[exe.parent().unwrap().to_path_buf()],
+        Arc::clone(&look_again),
+    );
+    let (mut kept, mut active) = (Kept::default(), HashMap::new());
+    let mut tick = |kept: &mut Kept, active: &mut HashMap<String, ActiveSession>| {
+        poll_tick(
+            &db,
+            "device",
+            &HashSet::new(),
+            &live,
+            kept,
+            &mut seen,
+            active,
+        )
+        .unwrap();
+    };
+    tick(&mut kept, &mut active);
+    assert!(active.is_empty());
+    assert!(look_again.take());
+
+    // The look finds it in a launcher's records and adds it.
+    let find = crate::discovery::DiscoveredGame {
+        title: "This test".into(),
+        executable_path: exe.to_string_lossy().into_owned(),
+        install_folder: None,
+        source: "epic".into(),
+        source_id: None,
+        already_added: false,
+        same_game: None,
+    };
+    crate::discovery::auto::add(&db, vec![find], &HashSet::new()).unwrap();
+    tick(&mut kept, &mut active);
+    drop(tick);
+    assert_eq!(active.len(), 1);
     end_all_sessions(&db, &live, active);
 }
 
@@ -714,7 +759,12 @@ fn tracks_a_real_game() {
         },
     )
     .unwrap();
-    let engine = TrackingEngine::start(Arc::clone(&db), Arc::default(), Arc::default());
+    let engine = TrackingEngine::start(
+        Arc::clone(&db),
+        Arc::default(),
+        Arc::default(),
+        Arc::default(),
+    );
 
     let mut child = std::process::Command::new(&exe)
         .current_dir(std::path::Path::new(&exe).parent().unwrap())
@@ -872,7 +922,12 @@ fn shutdown_closes_running_sessions_without_waiting_for_a_tick() {
     )
     .unwrap();
 
-    let engine = TrackingEngine::start(Arc::clone(&db), Arc::default(), Arc::default());
+    let engine = TrackingEngine::start(
+        Arc::clone(&db),
+        Arc::default(),
+        Arc::default(),
+        Arc::default(),
+    );
     let deadline = Instant::now() + POLL_INTERVAL;
     while sessions::get_active_sessions(&db, ENGINE_PC)
         .unwrap()
@@ -964,7 +1019,12 @@ fn a_restore_waits_for_running_games_and_tracking_goes_on_after() {
     let (db, game_id) = library_with("Restored Game");
     let db = Arc::new(db);
     // The engine's thread acts as a PC of its own, so it leaves the session alone.
-    let engine = TrackingEngine::start(Arc::clone(&db), Arc::default(), Arc::default());
+    let engine = TrackingEngine::start(
+        Arc::clone(&db),
+        Arc::default(),
+        Arc::default(),
+        Arc::default(),
+    );
     let open = sessions::create_session(&db, &game_id, "device").unwrap();
 
     let refused = engine.while_paused(&db, || Ok(()));

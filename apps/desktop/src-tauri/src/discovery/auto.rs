@@ -1,9 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The look for new games, a few seconds after Vaultime starts. It reads
-//! Steam and the other launchers but not the folder scan, whose finds are
-//! guesses. While this PC holds no game of its own and may still continue
+//! The look for new games, a few seconds after Vaultime starts and again
+//! whenever the tracker asks, as a program it does not know runs from a
+//! Steam library or a game folder, and when the player turns the look on or
+//! a restore changed the library. It reads Steam and the other launchers but
+//! not the folder scan, whose finds are guesses. While this PC holds no game
+//! of its own and may still continue
 //! another PC by restoring its backup, the look offers what it found, so a
 //! new player picks from the games already installed and no game the player
 //! never picked records play that would end that. Else it adds the new
@@ -11,10 +14,14 @@
 //! from its next tick, and keeps them in `FOUND_GAMES_ADDED_SETTING` until
 //! the window asked about them. It adds only games: a Steam app that Steam's
 //! app cache names as software, a tool or anything but a game, or whose type
-//! does not read, is offered instead.
+//! does not read, is offered instead. A program's ask holds until a look
+//! that read every launcher covered it, so a look that failed in part, or
+//! one the switch kept from running, uses up no ask.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use log::{info, warn};
 use rusqlite::{Connection, OptionalExtension};
@@ -23,14 +30,16 @@ use tauri::{AppHandle, Manager};
 
 use crate::assets::{self, AssetManager};
 use crate::constants::{
-    AUTO_DISCOVER_SETTING, AUTO_DISCOVERY_DELAY, FOUND_GAMES_ADDED_SETTING, STEAM_SOURCE,
+    AUTO_DISCOVER_SETTING, AUTO_DISCOVERY_DELAY, FOLDER_MATCH_LAUNCHERS, FOUND_GAMES_ADDED_SETTING,
+    LOOK_RETRY_INTERVAL, STEAM_SOURCE,
 };
 use crate::db::connection::Database;
 use crate::db::models::Game;
 use crate::db::repo::{games, ignored, offered, settings};
 use crate::error::{Result, VaultimeError};
 use crate::integrity::ledger;
-use crate::paths::path_key;
+use crate::paths::{folder_key, path_key};
+use crate::platform::process::below_a_root;
 
 use super::{DiscoveredGame, Install, SameGame};
 
@@ -85,6 +94,140 @@ impl FoundGames {
     }
 }
 
+/// The asks for a look while Vaultime runs, from the tracker for programs
+/// that run, from the settings and from a restore, and what the last whole
+/// look found of the folders the launchers install games in. Asks that come
+/// while a look runs make one more look after it.
+#[derive(Default)]
+pub struct LookAgain {
+    asks: Mutex<Asks>,
+    wake: Condvar,
+}
+
+#[derive(Default)]
+struct Asks {
+    /// Whether a look was asked for that has not begun.
+    asked: bool,
+    /// The path keys of the programs that asked and that no whole look
+    /// covered yet.
+    open: HashSet<String>,
+    /// The folders the launchers install games in, by the last whole look.
+    libraries: Vec<String>,
+    /// Counts the whole looks that set `libraries`.
+    libraries_read: u64,
+    /// When the last whole look began, so a folder made since may hold a
+    /// game it did not see.
+    whole_look_began: Option<SystemTime>,
+}
+
+static LOOK_AGAIN: LazyLock<Arc<LookAgain>> = LazyLock::new(Arc::default);
+
+/// The asks of this run.
+pub fn look_again() -> Arc<LookAgain> {
+    Arc::clone(&LOOK_AGAIN)
+}
+
+impl LookAgain {
+    fn asks(&self) -> std::sync::MutexGuard<'_, Asks> {
+        self.asks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Asks for a look, as the player turned it on or a restore changed the
+    /// library, which may have dropped a game a look added.
+    pub fn ask(&self) {
+        self.asks().asked = true;
+        self.wake.notify_one();
+    }
+
+    /// Asks for a look that covers the program with the path key `program`,
+    /// which runs. The ask holds until a whole look covered it.
+    pub fn ask_for(&self, program: String) {
+        let mut asks = self.asks();
+        asks.open.insert(program);
+        asks.asked = true;
+        self.wake.notify_one();
+    }
+
+    /// Begins a look: takes the ask and returns the programs it covers.
+    fn begin(&self) -> HashSet<String> {
+        let mut asks = self.asks();
+        asks.asked = false;
+        asks.open.clone()
+    }
+
+    /// Notes that a look that read every launcher, which began at `began`,
+    /// covered `programs` and found the launchers' folders in `libraries`.
+    fn covered(&self, programs: &HashSet<String>, libraries: Vec<String>, began: SystemTime) {
+        let mut asks = self.asks();
+        asks.open.retain(|program| !programs.contains(program));
+        asks.whole_look_began = Some(began);
+        if asks.libraries != libraries {
+            asks.libraries = libraries;
+            asks.libraries_read += 1;
+        }
+    }
+
+    /// Waits for an ask and takes it, or at most `retry` while programs
+    /// wait for a look that failed.
+    fn wait(&self, retry: Option<Duration>) {
+        let mut asks = self.asks();
+        while !asks.asked {
+            match retry.filter(|_| !asks.open.is_empty()) {
+                Some(retry) => {
+                    let (back, waited) = self
+                        .wake
+                        .wait_timeout(asks, retry)
+                        .unwrap_or_else(PoisonError::into_inner);
+                    asks = back;
+                    if waited.timed_out() {
+                        return;
+                    }
+                }
+                None => {
+                    asks = self.wake.wait(asks).unwrap_or_else(PoisonError::into_inner);
+                }
+            }
+        }
+    }
+
+    /// The folders the launchers install games in, as the last whole look
+    /// found them, with how many whole looks changed them, so a reader
+    /// tells when they changed.
+    pub fn libraries(&self) -> (u64, Vec<String>) {
+        let asks = self.asks();
+        (asks.libraries_read, asks.libraries.clone())
+    }
+
+    /// When the last look that read every launcher began, none before one.
+    pub fn whole_look_began(&self) -> Option<SystemTime> {
+        self.asks().whole_look_began
+    }
+
+    /// Whether a look was asked for since the last call.
+    #[cfg(test)]
+    pub(crate) fn take(&self) -> bool {
+        std::mem::take(&mut self.asks().asked)
+    }
+
+    /// The programs whose ask holds.
+    #[cfg(test)]
+    pub(crate) fn open(&self) -> HashSet<String> {
+        self.asks().open.clone()
+    }
+
+    /// As a whole look that found the launchers' folders in `libraries`.
+    #[cfg(test)]
+    pub(crate) fn found_libraries(&self, libraries: Vec<String>) {
+        self.covered(&HashSet::new(), libraries, SystemTime::now());
+    }
+
+    /// As a whole look that began at `began`.
+    #[cfg(test)]
+    pub(crate) fn looked_whole_at(&self, began: SystemTime) {
+        self.asks().whole_look_began = Some(began);
+    }
+}
+
 /// What the window may show right now.
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
@@ -136,8 +279,10 @@ struct Known {
     /// The installs of the library's games.
     installs: Vec<Install>,
     ignored: HashSet<String>,
-    /// The path keys of the programs and install folders shown or removed.
-    offered: HashSet<String>,
+    /// The path keys of the programs and install folders shown in a list.
+    shown: HashSet<String>,
+    /// The path keys of the programs and install folders of removed games.
+    removed: HashSet<String>,
 }
 
 impl Known {
@@ -146,14 +291,27 @@ impl Known {
     }
 
     fn load_in(conn: &Connection) -> Result<Self> {
+        let marks = offered::marks_in(conn)?;
         Ok(Self {
             installs: games::list_local_games_in(conn)?
                 .iter()
                 .map(Install::of_game)
                 .collect(),
             ignored: ignored::keys_in(conn)?,
-            offered: offered::keys_in(conn)?,
+            shown: marks.shown,
+            removed: marks.removed,
         })
+    }
+
+    /// Whether `game`'s program or folder is among `keys`.
+    fn names(keys: &HashSet<String>, game: &DiscoveredGame, install: &Install) -> bool {
+        keys.contains(&path_key(&game.executable_path))
+            || install.folder().is_some_and(|folder| keys.contains(folder))
+    }
+
+    /// Whether a list showed `game` already.
+    fn shown(&self, game: &DiscoveredGame) -> bool {
+        Self::names(&self.shown, game, &Install::of_candidate(game))
     }
 }
 
@@ -165,36 +323,129 @@ pub fn enabled(db: &Database) -> bool {
         .is_none_or(|value| value != "false")
 }
 
-/// Looks for new games once, `AUTO_DISCOVERY_DELAY` after start, on a thread
-/// of its own, and keeps what it found for the window.
+/// Looks for new games `AUTO_DISCOVERY_DELAY` after start and again each
+/// time `look_again` is asked, on a thread of its own, and keeps what it
+/// found for the window. A look that did not read every launcher runs again
+/// after `LOOK_RETRY_INTERVAL` while programs wait for it.
 pub fn start(app: AppHandle, db: Arc<Database>, assets: AssetManager) {
+    let again = look_again();
     let spawned = std::thread::Builder::new()
         .name("vaultime-auto-discovery".into())
         .spawn(move || {
             std::thread::sleep(AUTO_DISCOVERY_DELAY);
-            if !enabled(&db) {
-                return;
-            }
             let found = app.state::<FoundGames>();
-            let looked = look_kind(&db).and_then(|look| {
-                let candidates = find(&db)?;
-                take(
-                    &db,
-                    &assets,
-                    &found,
-                    candidates,
-                    look,
-                    super::steam::app_types,
-                )
-            });
-            match looked {
-                Ok(taken) => info!("the look for new games {taken}"),
-                Err(error) => warn!("looking for new games failed: {error}"),
+            loop {
+                let asked = again.begin();
+                let whole = !enabled(&db) || {
+                    let (whole, added) =
+                        look_once(&db, &found, &again, &asked, find, super::steam::app_types);
+                    scan_artwork(&db, &assets, added);
+                    whole
+                };
+                again.wait((!whole).then_some(LOOK_RETRY_INTERVAL));
             }
         });
     if let Err(error) = spawned {
         warn!("could not start looking for new games: {error}");
     }
+}
+
+/// One look that covers the programs `asked`, with the launchers `find`
+/// reads and the types `steam_types` reads. Returns whether it read every
+/// launcher, which a panic in a reader ends too, without ending the looks
+/// that follow, and the games it added, whose artwork the caller reads on a
+/// thread of its own, so the next ask waits for none of it.
+fn look_once(
+    db: &Database,
+    found: &FoundGames,
+    again: &LookAgain,
+    asked: &HashSet<String>,
+    find: impl FnOnce(&Database) -> Result<(Vec<DiscoveredGame>, bool)>,
+    steam_types: impl Fn(&HashSet<u32>) -> HashMap<u32, String>,
+) -> (bool, Vec<Game>) {
+    let looked = catch_unwind(AssertUnwindSafe(|| -> Result<(bool, Vec<Game>)> {
+        let began = SystemTime::now();
+        let look = look_kind(db)?;
+        let (candidates, whole) = find(db)?;
+        let libraries = libraries_of(&candidates);
+        let taken = take(db, found, candidates, look, asked, steam_types)?;
+        info!("the look for new games {taken}");
+        if whole {
+            again.covered(asked, libraries, began);
+        }
+        Ok((whole, taken.games))
+    }));
+    match looked {
+        Ok(Ok(done)) => done,
+        Ok(Err(error)) => {
+            warn!("looking for new games failed: {error}");
+            (false, Vec::new())
+        }
+        Err(panic) => {
+            let message = panic
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            warn!("looking for new games stopped short: {message}");
+            (false, Vec::new())
+        }
+    }
+}
+
+/// Reads the artwork of `games` on a thread of its own.
+fn scan_artwork(db: &Arc<Database>, assets: &AssetManager, games: Vec<Game>) {
+    if games.is_empty() {
+        return;
+    }
+    let (db, assets) = (
+        Arc::clone(db),
+        AssetManager::new(assets.cache_dir().to_path_buf()),
+    );
+    let spawned = std::thread::Builder::new()
+        .name("vaultime-found-artwork".into())
+        .spawn(move || {
+            for game in &games {
+                if let Err(error) = assets::scan_game_assets(&db, &assets, &game.id) {
+                    warn!("artwork scan failed for {}: {error}", game.title);
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        warn!("could not read the artwork of the games found: {error}");
+    }
+}
+
+/// The folders the launchers that give each game a folder of its own
+/// install games in, as the folders around their games' folders, so a game
+/// one of them installs later lies in one. Steam's libraries are left out,
+/// as the tracker knows them anywhere, and so are folders that hold every
+/// program, like a drive or the system's folders for programs, where a game
+/// a launcher puts straight in asks as its own folder is new instead.
+fn libraries_of(candidates: &[DiscoveredGame]) -> Vec<String> {
+    let every_program = super::scanner::folders_of_every_program();
+    let mut libraries: Vec<String> = Vec::new();
+    for game in candidates {
+        if game.source == STEAM_SOURCE || !FOLDER_MATCH_LAUNCHERS.contains(&game.source.as_str()) {
+            continue;
+        }
+        let Some(parent) = game
+            .install_folder
+            .as_deref()
+            .and_then(|folder| std::path::Path::new(folder.trim()).parent())
+        else {
+            continue;
+        };
+        let parent = parent.to_string_lossy().into_owned();
+        let key = folder_key(&parent);
+        if below_a_root(&parent)
+            && !every_program.contains(&key)
+            && !libraries.iter().any(|known| folder_key(known) == key)
+        {
+            libraries.push(parent);
+        }
+    }
+    libraries
 }
 
 /// What a look does now. It offers while this PC holds no game of its own
@@ -220,30 +471,31 @@ fn look_kind(db: &Database) -> Result<Look> {
     })
 }
 
-/// The games of Steam and the other launchers, those in the library too.
-fn find(db: &Database) -> Result<Vec<DiscoveredGame>> {
+/// The games of Steam and the other launchers, those in the library too,
+/// and whether every launcher read.
+fn find(db: &Database) -> Result<(Vec<DiscoveredGame>, bool)> {
     let found = from_launchers(
         super::steam::discover_steam_games(db),
         super::discover_launcher_games(db),
     )?;
-    super::learn_launcher_ids(db, &found);
+    super::learn_launcher_ids(db, &found.0);
     Ok(found)
 }
 
-/// Both lists, or the one that worked when the other failed. Fails only
-/// when both did.
+/// Both lists, or the one that worked when the other failed, with whether
+/// both did. Fails only when both failed.
 fn from_launchers(
     steam: Result<Vec<DiscoveredGame>>,
     launchers: Result<Vec<DiscoveredGame>>,
-) -> Result<Vec<DiscoveredGame>> {
+) -> Result<(Vec<DiscoveredGame>, bool)> {
     match (steam, launchers) {
         (Ok(mut steam), Ok(launchers)) => {
             steam.extend(launchers);
-            Ok(steam)
+            Ok((steam, true))
         }
         (Ok(games), Err(error)) | (Err(error), Ok(games)) => {
             warn!("part of the look for new games failed: {error}");
-            Ok(games)
+            Ok((games, false))
         }
         (Err(error), Err(other)) => {
             warn!("reading the other launchers failed: {other}");
@@ -252,44 +504,55 @@ fn from_launchers(
     }
 }
 
-/// What one look did, for the log.
-#[derive(Debug, Default, PartialEq, Eq)]
+/// What one look did: the games it added, and how many it offered.
+#[derive(Debug, Default)]
 struct Taken {
-    added: usize,
+    games: Vec<Game>,
     offered: usize,
 }
 
 impl std::fmt::Display for Taken {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "added {} and offered {}", self.added, self.offered)
+        write!(f, "added {} and offered {}", self.games.len(), self.offered)
     }
 }
 
 /// Offers or adds the new games among `candidates`, as `look` says. An Add
 /// adds only the games among them, by the types `steam_types` reads for
-/// Steam's apps, and offers the rest, which an offer leaves unpicked.
+/// Steam's apps, and offers the rest, which an offer leaves unpicked. A
+/// game a list showed before is added once a program it holds runs, one of
+/// `asked`, but never offered again.
 fn take(
     db: &Database,
-    assets: &AssetManager,
     found: &FoundGames,
     candidates: Vec<DiscoveredGame>,
     look: Look,
+    asked: &HashSet<String>,
     steam_types: impl Fn(&HashSet<u32>) -> HashMap<u32, String>,
 ) -> Result<Taken> {
-    let new = still_new(db, candidates)?;
+    let known = Known::load(db)?;
+    let new = filter_new(candidates, &known, asked);
     let types = steam_types(&steam_ids(&new));
     let (games, others): (Vec<_>, Vec<_>) =
         new.into_iter().partition(|game| is_a_game(game, &types));
+    let fresh = |games: Vec<DiscoveredGame>| -> Vec<DiscoveredGame> {
+        games
+            .into_iter()
+            .filter(|game| !known.shown(game))
+            .collect()
+    };
+    let others = fresh(others);
     let mut taken = Taken {
-        added: 0,
+        games: Vec::new(),
         offered: others.len(),
     };
     match look {
         Look::Offer => {
+            let games = fresh(games);
             taken.offered += games.len();
             found.add(games, false);
         }
-        Look::Add => taken.added = add(db, assets, games)?.len(),
+        Look::Add => taken.games = add(db, games, asked)?,
     }
     found.add(others, true);
     Ok(taken)
@@ -322,18 +585,17 @@ fn is_a_game(game: &DiscoveredGame, types: &HashMap<u32, String>) -> bool {
 /// player's, so a PC holds nothing of its own until one is played. Their
 /// programs are not noted as offered, so a game a restore drops comes back
 /// with the next look, while a removal notes its program and folder. Their
-/// ids wait for the player's answer, and their artwork is read once they
-/// are in.
+/// ids wait for the player's answer, and the caller reads their artwork.
 pub(crate) fn add(
     db: &Database,
-    assets: &AssetManager,
     candidates: Vec<DiscoveredGame>,
+    asked: &HashSet<String>,
 ) -> Result<Vec<Game>> {
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
     let added = db.with_transaction(|conn| {
-        let new = filter_new(candidates, &Known::load_in(conn)?);
+        let new = filter_new(candidates, &Known::load_in(conn)?, asked);
         let added: Vec<Game> = super::create_in(conn, &new)?
             .into_iter()
             .map(|(game, _)| game)
@@ -352,21 +614,19 @@ pub(crate) fn add(
             "the look for new games added {} from {launcher}",
             game.title
         );
-        if let Err(error) = assets::scan_game_assets(db, assets, &game.id) {
-            warn!("artwork scan failed for {}: {error}", game.title);
-        }
     }
     Ok(added)
 }
 
 /// The candidates that are new: no install of the library's games, see
-/// `Install`, not ignored, not shown or removed by program or folder, each
-/// install once.
-fn still_new(db: &Database, candidates: Vec<DiscoveredGame>) -> Result<Vec<DiscoveredGame>> {
-    Ok(filter_new(candidates, &Known::load(db)?))
-}
-
-fn filter_new(candidates: Vec<DiscoveredGame>, known: &Known) -> Vec<DiscoveredGame> {
+/// `Install`, not ignored, not removed and not shown in a list, by program
+/// or folder, each install once. One a list showed is new again once a
+/// program it holds runs, one of `asked`.
+fn filter_new(
+    candidates: Vec<DiscoveredGame>,
+    known: &Known,
+    asked: &HashSet<String>,
+) -> Vec<DiscoveredGame> {
     let mut kept: Vec<Install> = Vec::new();
     candidates
         .into_iter()
@@ -376,10 +636,9 @@ fn filter_new(candidates: Vec<DiscoveredGame>, known: &Known) -> Vec<DiscoveredG
             }
             let install = Install::of_candidate(game);
             let program = path_key(&game.executable_path);
-            let marked = known.offered.contains(&program)
-                || install
-                    .folder()
-                    .is_some_and(|folder| known.offered.contains(folder));
+            let runs = asked.iter().any(|asked| install.covers(asked));
+            let marked = Known::names(&known.removed, game, &install)
+                || (!runs && Known::names(&known.shown, game, &install));
             let new = !marked
                 && !known.ignored.contains(&program)
                 && !known
@@ -440,7 +699,7 @@ fn offered_now(db: &Database, found: &FoundGames) -> Result<Vec<DiscoveredGame>>
     if pending.is_empty() {
         return Ok(Vec::new());
     }
-    let games = filter_new(pending, &Known::load(db)?);
+    let games = filter_new(pending, &Known::load(db)?, &HashSet::new());
     found.keep(games.clone());
     // Marked as they are shown, against the library of that moment.
     super::mark_same_games(db, games)
@@ -565,38 +824,39 @@ mod tests {
             .collect()
     }
 
-    /// Runs one look over `candidates`, with a cache of artwork of its own
-    /// and Steam's app cache naming every app a game, and returns how many
-    /// games it added and offered.
+    /// Runs one look over `candidates` that no program asked for, with
+    /// Steam's app cache naming every app a game, and returns how many games
+    /// it added and offered.
     fn look(
         db: &Database,
         found: &FoundGames,
         candidates: Vec<DiscoveredGame>,
         look: Look,
     ) -> usize {
-        let taken = take_with(db, found, candidates, look, &HashMap::new());
-        taken.added + taken.offered
+        let taken = take_with(db, found, candidates, look, &HashMap::new(), &[]);
+        taken.games.len() + taken.offered
     }
 
-    /// One look with Steam's app cache holding `types` and every other app
-    /// a game but the one `MISSING` names, which it does not hold.
+    /// One look for the programs `asked`, with Steam's app cache holding
+    /// `types` and every other app a game but the one `MISSING` names, which
+    /// it does not hold.
     fn take_with(
         db: &Database,
         found: &FoundGames,
         candidates: Vec<DiscoveredGame>,
         look: Look,
         types: &HashMap<u32, &str>,
+        asked: &[&str],
     ) -> Taken {
         const MISSING: u32 = 4_000_000;
-        let cache = crate::test_support::scratch("auto-look");
-        let assets = AssetManager::new(cache.to_path_buf());
         let read = |ids: &HashSet<u32>| {
             ids.iter()
                 .filter(|id| **id != MISSING)
                 .map(|id| (*id, types.get(id).copied().unwrap_or("game").to_owned()))
                 .collect()
         };
-        take(db, &assets, found, candidates, look, read).unwrap()
+        let asked = asked.iter().map(|program| path_key(program)).collect();
+        take(db, found, candidates, look, &asked, read).unwrap()
     }
 
     fn waiting(db: &Database) -> Vec<String> {
@@ -644,6 +904,7 @@ mod tests {
                 candidate("/lib/h/h2.exe", "/lib/h"),
             ],
             &Known::load(&db).unwrap(),
+            &HashSet::new(),
         );
 
         assert_eq!(exes(&new), ["/lib/f/f.exe", "/lib/g/g.exe"]);
@@ -672,6 +933,7 @@ mod tests {
                 candidate("/games/celeste/celeste.exe", "/games/celeste"),
             ],
             &Known::load(&db).unwrap(),
+            &HashSet::new(),
         );
         assert_eq!(
             exes(&new),
@@ -705,9 +967,13 @@ mod tests {
         let failed = || Err(VaultimeError::Invalid("unreadable".into()));
         let found = || Ok(vec![candidate("/lib/a/a.exe", "/lib/a")]);
 
-        assert_eq!(from_launchers(found(), found()).unwrap().len(), 2);
-        assert_eq!(from_launchers(failed(), found()).unwrap().len(), 1);
-        assert_eq!(from_launchers(found(), failed()).unwrap().len(), 1);
+        let read = |steam, launchers| {
+            let (games, whole) = from_launchers(steam, launchers).unwrap();
+            (games.len(), whole)
+        };
+        assert_eq!(read(found(), found()), (2, true));
+        assert_eq!(read(failed(), found()), (1, false));
+        assert_eq!(read(found(), failed()), (1, false));
         assert!(from_launchers(failed(), failed()).is_err());
     }
 
@@ -737,14 +1003,14 @@ mod tests {
         // Shown once, never again, also not on the next start.
         offered::remember(&db, &["/lib/c/c.exe".into()]).unwrap();
         assert!(new_games(&db, &found).unwrap().games.is_empty());
-        let next_start = still_new(
-            &db,
+        let next_start = filter_new(
             vec![
                 candidate("/lib/c/c.exe", "/lib/c"),
                 candidate("/lib/d/d.exe", "/lib/d"),
             ],
-        )
-        .unwrap();
+            &Known::load(&db).unwrap(),
+            &HashSet::new(),
+        );
         assert_eq!(exes(&next_start), ["/lib/d/d.exe"]);
     }
 
@@ -839,15 +1105,9 @@ mod tests {
         ];
         let types = HashMap::from([(431_960, "application"), (2_394_010, "tool")]);
 
-        let taken = take_with(&db, &found, finds, Look::Add, &types);
+        let taken = take_with(&db, &found, finds, Look::Add, &types, &[]);
 
-        assert_eq!(
-            taken,
-            Taken {
-                added: 1,
-                offered: 3
-            }
-        );
+        assert_eq!((taken.games.len(), taken.offered), (1, 3));
         assert_eq!(waiting(&db), ["/lib/tunic/Tunic.exe"]);
         let offer = new_games(&db, &found).unwrap();
         let software = [
@@ -868,7 +1128,7 @@ mod tests {
             steam("/lib/we/wallpaper32.exe", "/lib/we", 431_960),
         ];
         let types = HashMap::from([(431_960, "application")]);
-        take_with(&db, &found, finds, Look::Offer, &types);
+        take_with(&db, &found, finds, Look::Offer, &types, &[]);
         let offer = new_games(&db, &found).unwrap();
         assert_eq!(offer.games.len(), 2);
         assert_eq!(offer.unpicked, ["/lib/we/wallpaper32.exe"]);
@@ -1011,6 +1271,131 @@ mod tests {
 
         assert_eq!(look(&db, &FoundGames::default(), finds, Look::Add), 1);
         assert_eq!(waiting(&db), ["TUNIC"]);
+    }
+
+    #[test]
+    fn whole_looks_cover_asks() {
+        let pc = Pc::new("desktop");
+        library_game(&pc.db, "/lib/b/b.exe", "/lib/b", "epic");
+        let (again, found) = (LookAgain::default(), FoundGames::default());
+        again.ask_for("tunic".into());
+        let asked = again.begin();
+        let types = |_: &HashSet<u32>| HashMap::new();
+        let finds = || vec![candidate("/lib/a/a.exe", "/lib/a")];
+
+        // One launcher failed, so it covers nothing but adds what it read.
+        let (whole, added) = look_once(
+            &pc.db,
+            &found,
+            &again,
+            &asked,
+            |_| Ok((finds(), false)),
+            types,
+        );
+        assert!(!whole);
+        assert_eq!(added.len(), 1);
+        assert_eq!(again.open(), asked);
+        // A reader that panics ends that look alone.
+        let broken = |_: &Database| -> Result<(Vec<DiscoveredGame>, bool)> {
+            panic!("a launcher file that does not read")
+        };
+        assert!(!look_once(&pc.db, &found, &again, &asked, broken, types).0);
+        assert_eq!(again.open(), asked);
+        let (whole, _) = look_once(
+            &pc.db,
+            &found,
+            &again,
+            &asked,
+            |_| Ok((finds(), true)),
+            types,
+        );
+        assert!(whole);
+        assert!(again.open().is_empty());
+    }
+
+    #[test]
+    fn shown_game_comes_once_run() {
+        let db = Database::open_in_memory().unwrap();
+        let found = FoundGames::default();
+        let tunic = steam("/lib/tunic/Tunic.exe", "/lib/tunic", 553_420);
+        let wallpaper = steam("/lib/we/wallpaper32.exe", "/lib/we", 431_960);
+        let types = HashMap::from([(431_960, "application")]);
+        offered::remember(
+            &db,
+            &[
+                "/lib/tunic/Tunic.exe".into(),
+                "/lib/we/wallpaper32.exe".into(),
+            ],
+        )
+        .unwrap();
+        let finds = || vec![tunic.clone(), wallpaper.clone()];
+        let taken = take_with(&db, &found, finds(), Look::Add, &types, &[]);
+        assert_eq!((taken.games.len(), taken.offered), (0, 0));
+
+        // A program in its folder runs, which no list offers again.
+        let running = ["/lib/tunic/bin/Tunic-Win64.exe", "/lib/we/wallpaper32.exe"];
+        let taken = take_with(&db, &found, finds(), Look::Add, &types, &running);
+        assert_eq!((taken.games.len(), taken.offered), (1, 0));
+        assert_eq!(waiting(&db), ["/lib/tunic/Tunic.exe"]);
+    }
+
+    #[test]
+    fn a_removed_game_never_comes() {
+        let db = Database::open_in_memory().unwrap();
+        let game = library_game(&db, "/lib/a/a.exe", "/lib/a", "epic");
+        games::delete_game(&db, &game.id).unwrap();
+        let taken = take_with(
+            &db,
+            &FoundGames::default(),
+            vec![candidate("/lib/a/a.exe", "/lib/a")],
+            Look::Add,
+            &HashMap::new(),
+            &["/lib/a/a.exe"],
+        );
+        assert_eq!((taken.games.len(), taken.offered), (0, 0));
+    }
+
+    #[test]
+    fn an_ask_holds_until_covered() {
+        let again = LookAgain::default();
+        again.ask_for("tunic".into());
+        let asked = again.begin();
+        assert!(!again.take(), "the look about to run answers it");
+        // A look that did not read every launcher covers nothing and runs
+        // again while the program waits.
+        again.wait(Some(Duration::from_millis(1)));
+        assert_eq!(again.open(), asked);
+        again.ask_for("hades".into());
+        again.covered(&asked, vec!["/riot".into()], SystemTime::now());
+        assert_eq!(again.open(), HashSet::from(["hades".into()]));
+        assert_eq!(again.libraries(), (1, vec!["/riot".into()]));
+        again.ask();
+        again.ask();
+        again.wait(None);
+        again.begin();
+        assert!(!again.take(), "two asks make one look");
+    }
+
+    #[test]
+    fn launcher_folders_hold_their_games() {
+        let mut riot = candidate("/riot/VALORANT/VALORANT.exe", "/riot/VALORANT");
+        riot.source = "riot".into();
+        let mut league = candidate("/riot/League/League.exe", "/riot/League");
+        league.source = "riot".into();
+        let scan = DiscoveredGame {
+            source: "folder_scan".into(),
+            ..candidate("/scan/x/x.exe", "/scan/x")
+        };
+        let steam = steam(
+            "/lib/steamapps/common/Tunic/Tunic.exe",
+            "/lib/steamapps/common/Tunic",
+            1,
+        );
+        let whole_drive = candidate("/Game.exe", "/");
+        assert_eq!(
+            libraries_of(&[riot, league, scan, steam, whole_drive]),
+            ["/riot"]
+        );
     }
 
     #[test]

@@ -75,9 +75,9 @@ pub fn link_added_game(
     crate::library::link_game_to_shown(&db, &game_id, &same_game_id)
 }
 
-/// Remembers that discovery showed these programs and install folders, so
-/// the look for new games neither offers nor adds them. Returns how many
-/// were not shown before.
+/// Remembers that discovery showed these programs and install folders,
+/// which the look for new games offers no more and adds only once one of
+/// them runs. Returns how many were not shown before.
 #[tauri::command(async)]
 pub fn remember_offered_games(
     db: State<'_, Arc<Database>>,

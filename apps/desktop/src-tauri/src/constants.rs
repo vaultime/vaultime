@@ -496,8 +496,9 @@ pub const ICON_COVER_DIM_PERCENT: u32 = 45;
 /// Longest window manager name read from the X server, in the 32-bit words
 /// X counts property lengths in.
 pub const WINDOW_MANAGER_NAME_MAX_WORDS: u32 = 255;
-/// Setting that turns the look for new games at start off with `false`.
-/// Same as `SETTINGS.autoDiscover` in `lib/settings.ts`.
+/// Setting that turns the look for new games off with `false`, the one at
+/// start and the one a program that runs asks for. Same as
+/// `SETTINGS.autoDiscover` in `lib/settings.ts`.
 pub const AUTO_DISCOVER_SETTING: &str = "auto_discover_on_start";
 /// Setting that holds, as a JSON list, the ids of the games a look added
 /// that the player did not answer about yet.
@@ -519,6 +520,9 @@ pub const JOURNAL_SCREENSHOTS_SETTING: &str = "journal_steam_screenshots";
 /// Wait after start before looking for new games, so the window, the tracker
 /// and the other start work go first.
 pub const AUTO_DISCOVERY_DELAY: Duration = Duration::from_secs(10);
+/// Wait before a look for new games that did not read every launcher runs
+/// again, while a program that runs waits for it.
+pub const LOOK_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 /// An entry of Steam's app cache larger than this is taken as a broken
 /// file. Real ones hold a few kilobytes.
 pub const STEAM_APPINFO_ENTRY_MAX_BYTES: u32 = 16 * 1024 * 1024;
@@ -716,7 +720,7 @@ pub const CROP_BACKDROP_FALLBACK_RGB: [u8; 3] = [0x17, 0x18, 0x19];
 /// is refused. Raise it with every migration that adds or changes a table or
 /// a column or changes what rows mean, so an install a few migrations behind
 /// still reads backups whose newer migrations only touch indexes or clean up.
-pub const BACKUP_VERSION: u32 = 5;
+pub const BACKUP_VERSION: u32 = 6;
 /// Entries shown in the backup history.
 pub const BACKUP_HISTORY_LIMIT: usize = 8;
 /// Folder in Vaultime's data folder for automatic backups, unless the user

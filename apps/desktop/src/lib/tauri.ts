@@ -1150,7 +1150,7 @@ export async function linkAddedGame(gameId: string, sameGameId: string): Promise
   return invoke<void>("link_added_game", { gameId, sameGameId });
 }
 
-/** Remembers that discovery showed these programs and install folders, so the look for new games neither offers nor adds them. */
+/** Remembers that discovery showed these programs and install folders, which the look for new games offers no more and adds only once one runs. */
 export async function rememberOfferedGames(paths: string[]): Promise<number> {
   return invoke<number>("remember_offered_games", { paths });
 }

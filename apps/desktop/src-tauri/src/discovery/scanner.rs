@@ -104,10 +104,42 @@ fn programs_in(root: &Path, games_only: bool) -> Vec<Found> {
 /// Steam libraries are left out because Steam discovery covers them. Tests
 /// never look at the drives of the PC they run on.
 pub fn default_scan_paths() -> Vec<String> {
+    existing_folders(game_folders())
+}
+
+/// The usual install folders of the launchers on this platform, also those
+/// that are not there yet. Tests never look at the drives of the PC they
+/// run on.
+pub(crate) fn game_folders() -> Vec<PathBuf> {
     if cfg!(test) {
         return Vec::new();
     }
-    existing_folders(candidate_paths())
+    candidate_paths()
+}
+
+/// The path keys of the folders that hold the programs of the whole PC, so
+/// none of them stands for one launcher's games: the home folder and, on
+/// Windows, the system's folders for programs and their settings.
+pub(crate) fn folders_of_every_program() -> HashSet<String> {
+    let mut folders: Vec<PathBuf> = dirs::home_dir().into_iter().collect();
+    #[cfg(windows)]
+    for name in [
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "ProgramData",
+        "SystemRoot",
+        "APPDATA",
+        "LOCALAPPDATA",
+    ] {
+        folders.extend(std::env::var_os(name).map(PathBuf::from));
+    }
+    #[cfg(not(windows))]
+    folders.extend(["/usr", "/usr/local", "/opt"].map(PathBuf::from));
+    folders
+        .iter()
+        .map(|folder| crate::paths::folder_key(&folder.to_string_lossy()))
+        .collect()
 }
 
 /// The folders of a Mac that hold every app, so a scan of one and the

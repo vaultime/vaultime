@@ -111,6 +111,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0024_read_start_index_guarded",
         include_str!("../../migrations/0024_read_start_index_guarded.sql"),
     ),
+    (
+        "0025_offered_removals",
+        include_str!("../../migrations/0025_offered_removals.sql"),
+    ),
 ];
 
 /// Names of all migrations this build knows about.
@@ -280,6 +284,7 @@ mod tests {
             ("0019_device_phone_id", 3),
             ("0022_play_span_real_time", 4),
             ("0023_play_span_yields", 5),
+            ("0025_offered_removals", 6),
         ];
         // Each later migration that writes rows but keeps what they mean,
         // like one that removes settings nothing reads any more.

@@ -10,39 +10,194 @@
 //! discovery finds their games, and a Windows game that Wine runs shows as
 //! Wine and is left out too. The app folders of a Mac hold every app, so
 //! from them only a program of a bundle marked as a game is noted.
+//!
+//! A program that runs from a Steam library, a game folder, a folder a
+//! launcher installs its games in or a folder made since the last look that
+//! read every launcher began, without being a game of the library, also
+//! asks for one more look for new games, once in a run, as a launcher may
+//! have installed it since that look. Its ask holds until a look that read
+//! every launcher covered it. Steam's own tools never ask.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
-use log::warn;
+use log::{info, warn};
 
 use crate::constants::{POLL_INTERVAL, SEEN_ROOTS_REFRESH, SEEN_RUNNING_FLUSH};
 use crate::db::connection::Database;
 use crate::db::repo::seen;
+use crate::discovery::auto::LookAgain;
 use crate::discovery::metadata::{infer_title, is_likely_game_executable};
-use crate::discovery::scanner::{app_folders, default_scan_paths, may_offer};
-use crate::paths::path_key;
+use crate::discovery::scanner::{app_folders, game_folders, may_offer};
+use crate::paths::{file_name, path_key};
 use crate::platform::activity::ActivitySnapshot;
 use crate::platform::process::RunningProcess;
 
 #[derive(Default)]
 pub struct SeenPrograms {
+    /// The game folders to read, the usual ones where none are given.
+    folders: Option<Vec<PathBuf>>,
     /// The game folders as `path_key` gives them, each ending in a separator.
     roots: Vec<String>,
+    /// The folders the launchers install games in, as the last look that
+    /// read every launcher found them, the same way.
+    libraries: Vec<String>,
     roots_read: Option<Instant>,
+    /// How many whole looks had changed the launchers' folders as the roots
+    /// were read.
+    libraries_read: u64,
     /// Seconds in front not written yet, with the path, by path key.
     unwritten: HashMap<String, (String, u64)>,
+    /// The programs that asked for a look in this run, by path key, so each
+    /// asks once. Its ask holds until a whole look covered it.
+    asked: HashSet<String>,
+    /// The programs from a Steam library or a game folder that never ask, by
+    /// path key: those named like no game, those that may not be offered
+    /// and Steam's own tools.
+    never: HashSet<String>,
+    /// Where the asks for a look go.
+    look_again: Arc<LookAgain>,
+}
+
+/// The folders in a Steam library's `common` that hold Steam's own tools,
+/// by the start of their names, lowercase: Proton, the Steam Linux Runtime
+/// with pressure-vessel, the redistributables, and `SteamVR`, which runs
+/// beside every VR game. These names are Steam's own.
+const STEAM_TOOL_FOLDERS: [&str; 4] = [
+    "proton",
+    "steamlinuxruntime",
+    "steamworks shared",
+    "steamvr",
+];
+
+/// Where a program lies as Steam's libraries go.
+#[derive(Debug, PartialEq, Eq)]
+enum SteamPlace {
+    /// Outside every Steam library.
+    Outside,
+    /// In the folder of a game in a library's `common`.
+    Game,
+    /// Anywhere else in a library, as with Steam's own tools.
+    Other,
 }
 
 impl SeenPrograms {
-    #[cfg(test)]
-    fn in_folders(folders: &[PathBuf]) -> Self {
+    /// Asks `look_again` for a look when a program it does not know runs.
+    pub fn asking(look_again: Arc<LookAgain>) -> Self {
         Self {
-            roots: keys_of(folders),
-            roots_read: Some(Instant::now()),
-            unwritten: HashMap::new(),
+            look_again,
+            ..Self::default()
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn in_folders(folders: &[PathBuf], look_again: Arc<LookAgain>) -> Self {
+        Self {
+            folders: Some(folders.to_vec()),
+            look_again,
+            ..Self::default()
+        }
+    }
+
+    /// Reads the game folders again once `SEEN_ROOTS_REFRESH` passed, and
+    /// the launchers' folders whenever a look found others.
+    fn read_roots(&mut self) {
+        let (libraries_read, libraries) = self.look_again.libraries();
+        let fresh = self
+            .roots_read
+            .is_some_and(|read| read.elapsed() < SEEN_ROOTS_REFRESH);
+        if fresh && libraries_read == self.libraries_read {
+            return;
+        }
+        if !fresh {
+            let folders = self.folders.clone().unwrap_or_else(game_folders);
+            self.roots = keys_of(&folders);
+            self.roots_read = Some(Instant::now());
+        }
+        let libraries: Vec<PathBuf> = libraries.into_iter().map(PathBuf::from).collect();
+        self.libraries = keys_of(&libraries);
+        self.libraries_read = libraries_read;
+    }
+
+    /// Asks for one more look for new games when a program runs from a Steam
+    /// game's folder, a game folder, a folder a launcher installs its games
+    /// in or a folder made since the last whole look began, that looks like
+    /// a game and that no game of the library runs, as `in_library` tells at
+    /// each tick, so a game a restore dropped asks
+    /// too, once for each program in a run. It reads the process list, not
+    /// the window in front, so it works where that does not read, and takes
+    /// a program Wine runs by its path on drive Z. Ignored programs never
+    /// come here.
+    pub fn look_for_new(
+        &mut self,
+        processes: &[RunningProcess],
+        in_library: impl Fn(&RunningProcess) -> bool,
+    ) {
+        self.read_roots();
+        for process in processes {
+            let Some((path, key)) = process.program() else {
+                continue;
+            };
+            if self.asked.contains(key) || self.never.contains(key) {
+                continue;
+            }
+            let from_a_game_folder = match steam_place(key) {
+                SteamPlace::Game => true,
+                SteamPlace::Other => {
+                    self.never.insert(key.to_owned());
+                    continue;
+                }
+                SteamPlace::Outside => self
+                    .roots
+                    .iter()
+                    .chain(&self.libraries)
+                    .any(|root| key.starts_with(root)),
+            };
+            if !file_name(path).is_some_and(is_likely_game_executable) {
+                self.never.insert(key.to_owned());
+                continue;
+            }
+            if in_library(process) {
+                continue;
+            }
+            if !from_a_game_folder && !self.in_a_new_folder(key, path) {
+                continue;
+            }
+            if !may_offer(Path::new(path), &app_folders()) {
+                self.never.insert(key.to_owned());
+                continue;
+            }
+            // Its name alone, as a path may name the player.
+            info!(
+                "{} runs and is no game of the library, so the launchers are read again",
+                file_name(path).unwrap_or_default()
+            );
+            self.asked.insert(key.to_owned());
+            self.look_again.ask_for(key.to_owned());
+        }
+    }
+
+    /// Whether the folder of the program at `path` was made after the last
+    /// look that read every launcher began, so that look cannot have seen
+    /// what a launcher put there, as Battle.net puts its games straight in
+    /// the system's folder for programs. One from an older folder, or from a
+    /// folder that tells no time it was made, asks no more in this run, as
+    /// its folder stays as old. None asks before the first whole look, which
+    /// reads what was installed before it.
+    fn in_a_new_folder(&mut self, key: &str, path: &str) -> bool {
+        let Some(looked) = self.look_again.whole_look_began() else {
+            return false;
+        };
+        let made = Path::new(path)
+            .parent()
+            .and_then(|folder| std::fs::metadata(folder).ok()?.created().ok());
+        if made.is_some_and(|made| made > looked) {
+            return true;
+        }
+        self.never.insert(key.to_owned());
+        false
     }
 
     /// Counts one tick for the program in front, when it lies in a game
@@ -70,23 +225,10 @@ impl SeenPrograms {
         };
         let key = path_key(&path);
         // Steam discovery finds the games of every Steam library, wherever it lies.
-        if key
-            .split(['/', '\\'])
-            .any(|part| part.eq_ignore_ascii_case("steamapps"))
-        {
+        if in_steam_library(&key) {
             return;
         }
-        if self
-            .roots_read
-            .is_none_or(|read| read.elapsed() >= SEEN_ROOTS_REFRESH)
-        {
-            let folders: Vec<PathBuf> = default_scan_paths()
-                .into_iter()
-                .map(PathBuf::from)
-                .collect();
-            self.roots = keys_of(&folders);
-            self.roots_read = Some(Instant::now());
-        }
+        self.read_roots();
         let in_game_folder = self.roots.iter().any(|root| key.starts_with(root));
         let looks_like_game = Path::new(&path)
             .file_name()
@@ -112,6 +254,37 @@ impl SeenPrograms {
         if let Err(error) = added {
             warn!("could not note a program seen running: {error}");
         }
+    }
+}
+
+/// Whether a program lies in a Steam library, wherever that is.
+fn in_steam_library(key: &str) -> bool {
+    steam_place(key) != SteamPlace::Outside
+}
+
+/// Where a program lies as Steam's libraries go, wherever they are.
+fn steam_place(key: &str) -> SteamPlace {
+    let mut parts = key.split(['/', '\\']);
+    if !parts.any(|part| part.eq_ignore_ascii_case("steamapps")) {
+        return SteamPlace::Outside;
+    }
+    let common = parts
+        .next()
+        .is_some_and(|part| part.eq_ignore_ascii_case("common"));
+    let folder = parts.next().map(str::to_lowercase);
+    // A game's program lies in its folder, not beside it.
+    let in_it = parts.next().is_some();
+    match folder {
+        Some(folder)
+            if common
+                && in_it
+                && !STEAM_TOOL_FOLDERS
+                    .iter()
+                    .any(|tool| folder.starts_with(tool)) =>
+        {
+            SteamPlace::Game
+        }
+        _ => SteamPlace::Other,
     }
 }
 
@@ -207,7 +380,7 @@ mod tests {
     fn notes_a_game_that_runs_in_front_from_a_game_folder() {
         let db = database();
         let games = Path::new("/games");
-        let mut seen = SeenPrograms::in_folders(&[games.to_path_buf()]);
+        let mut seen = SeenPrograms::in_folders(&[games.to_path_buf()], Arc::default());
         let tunic = [process(1, &games.join("Tunic").join("Tunic.exe"))];
         run(&mut seen, &db, &tunic, 5, false);
         assert!(offered(&db).is_empty(), "five minutes are not enough");
@@ -219,7 +392,7 @@ mod tests {
     fn notes_nothing_outside_the_game_folders_or_while_a_game_is_in_front() {
         let db = database();
         let games = Path::new("/games");
-        let mut seen = SeenPrograms::in_folders(&[games.to_path_buf()]);
+        let mut seen = SeenPrograms::in_folders(&[games.to_path_buf()], Arc::default());
         run(
             &mut seen,
             &db,
@@ -274,5 +447,149 @@ mod tests {
             &library,
         );
         assert!(offered(&db).is_empty());
+    }
+
+    /// Whether one look over `processes` asks for a look, beside a library of
+    /// the programs `library` holds by key.
+    fn asks(seen: &mut SeenPrograms, processes: &[RunningProcess], library: &[&Path]) -> bool {
+        let library: HashSet<String> = library
+            .iter()
+            .map(|path| path_key(&path.to_string_lossy()))
+            .collect();
+        seen.look_for_new(processes, |process| {
+            process.exe_key().is_some_and(|key| library.contains(key))
+        });
+        seen.look_again.take()
+    }
+
+    #[test]
+    fn steam_tools_ask_nothing() {
+        let mut seen = SeenPrograms::in_folders(&[], Arc::default());
+        let steam = Path::new("/home/kim/.local/share/Steam/steamapps");
+        for program in [
+            steam.join("common/Proton 9.0/files/bin/wine64-preloader"),
+            steam.join("common/SteamLinuxRuntime_sniper/pressure-vessel/bin/pressure-vessel-wrap"),
+            steam.join("common/SteamVR/bin/win64/vrserver.exe"),
+            steam.join("common/Steamworks Shared/_CommonRedist/x.exe"),
+            steam.join("compatdata/553420/pfx/drive_c/x.exe"),
+            steam.join("common/loose.exe"),
+        ] {
+            assert!(
+                !asks(&mut seen, &[process(1, &program)], &[]),
+                "{}",
+                program.display()
+            );
+        }
+        let tunic = steam.join("common/Tunic/Tunic.x86_64");
+        assert!(asks(&mut seen, &[process(1, &tunic)], &[]));
+    }
+
+    #[test]
+    fn launcher_folders_ask_too() {
+        let look_again = Arc::new(LookAgain::default());
+        let mut seen = SeenPrograms::in_folders(&[], Arc::clone(&look_again));
+        let valorant = process(1, Path::new("/riot/VALORANT/VALORANT.exe"));
+        assert!(!asks(&mut seen, std::slice::from_ref(&valorant), &[]));
+        // A whole look found Riot's games there.
+        look_again.found_libraries(vec!["/riot".into()]);
+        assert!(asks(&mut seen, &[valorant], &[]));
+    }
+
+    #[test]
+    fn new_folders_ask_after_a_look() {
+        let dir = crate::test_support::scratch("seen-new-folder");
+        let folder = dir.join("Hades");
+        std::fs::create_dir_all(&folder).unwrap();
+        let running = [process(1, &folder.join("Hades.exe"))];
+        // A file system that keeps no birth times asks nothing by them.
+        let Ok(made) = std::fs::metadata(&folder).and_then(|meta| meta.created()) else {
+            std::fs::remove_dir_all(&dir).unwrap();
+            return;
+        };
+        let minute = std::time::Duration::from_secs(60);
+        let look_again = Arc::new(LookAgain::default());
+        let mut seen = SeenPrograms::in_folders(&[], Arc::clone(&look_again));
+        // Before any whole look, and once one began after the folder was made.
+        assert!(!asks(&mut seen, &running, &[]));
+        look_again.looked_whole_at(made + minute);
+        assert!(!asks(&mut seen, &running, &[]));
+        // In a later run, after a whole look that began before it was made.
+        let mut seen = SeenPrograms::in_folders(&[], Arc::clone(&look_again));
+        look_again.looked_whole_at(made - minute);
+        assert!(asks(&mut seen, &running, &[]));
+        assert!(!asks(&mut seen, &running, &[]), "once a run");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_dropped_game_asks_again() {
+        let games = Path::new("/games");
+        let mut seen = SeenPrograms::in_folders(&[games.to_path_buf()], Arc::default());
+        let tunic = games.join("Tunic").join("Tunic.exe");
+        let running = [process(1, &tunic)];
+        assert!(!asks(&mut seen, &running, &[tunic.as_path()]));
+        // A restore took the game away.
+        assert!(asks(&mut seen, &running, &[]));
+        assert_eq!(
+            seen.look_again.open(),
+            HashSet::from([path_key(&tunic.to_string_lossy())])
+        );
+    }
+
+    #[test]
+    fn asks_for_a_look_once_per_program() {
+        let games = Path::new("/games");
+        let mut seen = SeenPrograms::in_folders(&[games.to_path_buf()], Arc::default());
+        let tunic = process(1, &games.join("Tunic").join("Tunic.exe"));
+        let hades = process(2, &games.join("Hades").join("Hades.exe"));
+        assert!(asks(&mut seen, std::slice::from_ref(&tunic), &[]));
+        assert!(!asks(&mut seen, std::slice::from_ref(&tunic), &[]));
+        assert!(asks(&mut seen, &[tunic, hades], &[]), "a new one asks");
+    }
+
+    #[test]
+    fn asks_for_steam_games_anywhere() {
+        let mut seen = SeenPrograms::in_folders(&[], Arc::default());
+        for path in [
+            r"D:\SteamLibrary\steamapps\common\Tunic\Tunic.exe",
+            "/home/kim/.local/share/Steam/steamapps/common/Tunic/Tunic.x86_64",
+        ] {
+            let steam = process(1, Path::new(path));
+            assert!(asks(&mut seen, &[steam], &[]), "{path}");
+        }
+    }
+
+    #[test]
+    fn asks_nothing_for_programs_it_knows() {
+        let games = Path::new("/games");
+        let mut seen = SeenPrograms::in_folders(&[games.to_path_buf()], Arc::default());
+        let hades = games.join("Hades").join("Hades.exe");
+        for (program, library) in [
+            (Path::new("/apps/Mail/Mail.exe"), None),
+            (Path::new("/games-old/Tunic/Tunic.exe"), None),
+            (&games.join("Tunic").join("setup.exe"), None),
+            (&hades, Some(hades.as_path())),
+        ] {
+            let library: Vec<&Path> = library.into_iter().collect();
+            assert!(
+                !asks(&mut seen, &[process(1, program)], &library),
+                "{}",
+                program.display()
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn asks_for_a_game_wine_runs() {
+        let games = Path::new("/home/kim/Games");
+        let mut seen = SeenPrograms::in_folders(&[games.to_path_buf()], Arc::default());
+        let wine = RunningProcess::new(
+            1,
+            "Tunic.exe".into(),
+            Some("/opt/wine/bin/wine64-preloader".into()),
+            Some(r"Z:\home\kim\Games\Heroic\Tunic\Tunic.exe".into()),
+        );
+        assert!(asks(&mut seen, &[wine], &[]));
     }
 }

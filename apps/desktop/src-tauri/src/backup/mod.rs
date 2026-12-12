@@ -576,6 +576,8 @@ fn import_with(
     let mut summary = summary_from_manifest(&manifest, &backup_dir);
     let (continues_as, rescued) = result?;
     summary.continues_as = continues_as;
+    // The library it brings may lack a game a look added, which comes back.
+    crate::discovery::auto::look_again().ask();
     Ok((summary, rescued))
 }
 

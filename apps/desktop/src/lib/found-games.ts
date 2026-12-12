@@ -3,7 +3,7 @@
 
 import type { DiscoveredGame, NewGames } from "@/lib/types";
 
-/** Programs and install folders of the games a discovery list shows, which the look for new games then neither offers nor adds. */
+/** Programs and install folders of the games a discovery list shows, which the look for new games then offers no more and adds only once one runs. */
 export function offeredPaths(games: DiscoveredGame[]): string[] {
   return games
     .filter((game) => !game.already_added)
