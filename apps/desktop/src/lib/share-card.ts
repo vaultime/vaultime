@@ -72,8 +72,8 @@ export interface ShareCard {
   gamesCount: number;
   longestStreakDays: number;
   longestSession: { runtimeMs: number; title: string | null } | null;
-  /** January is 0. */
-  busiestMonth: { month: number; activeMs: number } | null;
+  /** The month with the most time played, as Stats picks it. January is 0. */
+  busiestMonth: { month: number; playedMs: number } | null;
   /** The games with the largest part of the active time first, as many as the largest format names, never a hidden one. */
   games: ShareGame[];
   /**
@@ -225,8 +225,11 @@ export function buildShareCard({
   const longestTitle =
     longest && options.showGames && shown(longest.game_id) ? gameInfo(longest.game_id)!.title : null;
   const busiest = stats.months.reduce(
-    (best, month, index) => (month.activeMs > (best?.activeMs ?? 0) ? { month: index, activeMs: month.activeMs } : best),
-    null as { month: number; activeMs: number } | null,
+    (best, month, index) => {
+      const playedMs = month.activeMs + month.idleMs;
+      return playedMs > (best?.playedMs ?? 0) ? { month: index, playedMs } : best;
+    },
+    null as { month: number; playedMs: number } | null,
   );
 
   return {
@@ -241,7 +244,7 @@ export function buildShareCard({
     gamesCount: stats.games.length,
     longestStreakDays: stats.longestStreak?.days ?? 0,
     longestSession: longest ? { runtimeMs: longest.counted_runtime_ms, title: longestTitle } : null,
-    busiestMonth: busiest && busiest.activeMs >= MINUTE_MS ? busiest : null,
+    busiestMonth: busiest && busiest.playedMs >= MINUTE_MS ? busiest : null,
     games,
     topShare,
     days: yearDays(year).map((day) =>

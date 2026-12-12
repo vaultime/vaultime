@@ -236,9 +236,23 @@ describe("buildShareCard", () => {
     expect(card.games.map((game) => game.title)).toEqual(["Celeste"]);
     expect(card.daysPlayed).toBe(2);
     expect(card.longestStreakDays).toBe(2);
-    expect(card.busiestMonth).toEqual({ month: 1, activeMs: 120 * MINUTE_MS });
+    expect(card.busiestMonth).toEqual({ month: 1, playedMs: 120 * MINUTE_MS });
     expect(card.longestSession).toEqual({ runtimeMs: 90 * MINUTE_MS, title: "Celeste" });
     expect(phraseString(card.sentence)).toBe("A quiet year of two days, all of it in Celeste.");
+  });
+
+  it("picks the busiest month by time played", () => {
+    // August all active, September longer with less of it active.
+    const card = cardFor([
+      session(at(2026, 8, 5, 20), 120, { id: "august", game_id: "e" }),
+      session(at(2026, 9, 5, 20), 150, {
+        id: "september",
+        game_id: "e",
+        record_active_ms: 100 * MINUTE_MS,
+        record_idle_ms: 50 * MINUTE_MS,
+      }),
+    ])!;
+    expect(card.busiestMonth).toEqual({ month: 8, playedMs: 150 * MINUTE_MS });
   });
 
   it("lights each day of the year by its time with a game running and leaves days to come dark", () => {
