@@ -12,7 +12,7 @@ Changing an event, removing one or editing the totals breaks the chain or the ma
 
 A chain inside the database can be rebuilt by someone who rewrites the whole database. That is what the ledger is for.
 
-Each PC keeps a ledger, a second chain that it signs with a key of its own. The key is in the system's credential store: the Credential Manager on Windows, kept on this PC alone, the keyring on Linux, the keychain on a Mac and a store sealed by Android's Keystore on a phone. The file `device-key-binding` next to the database names the key, the keys it replaced and a mark of this machine made from its id. Neither goes into a backup or leaves the PC through Vaultime, and a copy of the data folder does not carry the key. A machine whose credential store takes nothing, as a Linux desktop without a keyring service, keeps the key in the file `device-key` next to the database, bound the same way, until a store answers. The ledger:
+Each PC keeps a ledger, a second chain that it signs with a key of its own. The key is in the system's credential store: the Credential Manager on Windows, kept on this PC alone, the keyring on Linux, the keychain on a Mac and a store sealed by Android's Keystore on a phone. The file `device-key-binding` next to the database names the key, the keys it replaced and a mark of this machine made from its id. Neither goes into a backup or leaves the PC through Vaultime, and a copy of the data folder does not carry the key while the store holds it. A machine whose credential store takes nothing, as a Linux desktop without a keyring service, keeps the key in the file `device-key` next to the database, bound the same way, until a store answers. The ledger:
 
 - pins a session's record when the session starts, every five minutes while it runs, idle time included, when it notes a change of the system clock, when it ends and when it is corrected,
 - notes every session you remove, together with its game,
@@ -41,7 +41,7 @@ A new key that a locked store did not take yet, as on a first start, is held in 
 
 When Unlock does not open the store, as after the keyring was removed or its password forgotten, **Sign with a new key** lets the ledger go on under a new key. The waiting play is signed with it. Nothing that could sign a handover is left, so your other devices ask you once to confirm the new key.
 
-Should Vaultime close before the key read, the next run that reads it signs the sessions recorded meanwhile at the state it finds them. They keep the Local label with the note "signed after a restart", as nothing on the PC tells them from sessions added outside Vaultime while the store was locked. Sessions that began while the key waited name no pin interval, so a crash before it reads keeps their recorded time instead of cutting it. The first checkpoint of such a session once the key read names it, so from then on its checkpoints are pinned every five minutes and a crash counts it at most five minutes past the last pin, as any other session.
+Should Vaultime close before the key read, the next run that reads it signs the sessions recorded meanwhile at the state it finds them. They keep the Local label like any other session, though nothing on the PC tells them from sessions added outside Vaultime while the store was locked. Sessions that began while the key waited name no pin interval, so a crash before it reads keeps their recorded time instead of cutting it. The first checkpoint of such a session once the key read names it, so from then on its checkpoints are pinned every five minutes and a crash counts it at most five minutes past the last pin, as any other session.
 
 ## Checking the ledger
 
@@ -72,7 +72,7 @@ Changed
 > [!CAUTION]
 > The ledger shows changes. It does not prevent them, and it is no proof for anyone else.
 
-- Someone with your PC can rewrite the history and the ledger together, and nothing will look wrong. On Windows and Linux any program you run can read the key while the credential store is open, as neither store checks who asks. The store keeps the key out of copies of the data folder and out of backups other tools make.
+- Someone with your PC can rewrite the history and the ledger together, and nothing will look wrong. On Windows and Linux any program you run can read the key while the credential store is open, as neither store checks who asks. While it holds the key, the store keeps it out of copies of the data folder and out of backups other tools make.
 - Sessions recorded while the key waited and signed only after a restart are vouched for as they were found then.
 - Removing the newest sessions together with the newest ledger entries leaves a shorter ledger that still checks out.
 - A made up backup of a PC this one has never seen can bring in made up play, since such a PC is taken at its word, see [Several PCs](several-pcs.md#which-sessions-count).
