@@ -24,11 +24,11 @@ Everything below stays on your device unless you choose to back it up to a sync 
 - **Backups of paired devices.** The newest backup each paired device handed over, with its images, unencrypted like a local backup.
 - **Logs.** Technical log files in the app's log folder, used for troubleshooting.
 
-This data lives in the app's data folder on your device. Vaultime sends it only where you set it up to go: a sync folder, a paired device or a cloud server.
+This data lives in the app's data folder and its log folder on your device. Vaultime sends it only where you set it up to go: a sync folder, a paired device or a cloud server.
 
 **Devices at home (optional).** Once you pair a phone or another PC at home, the paired devices hand each other their newest backup directly over your local network by themselves whenever the device that took the pairing code syncs: a PC when Vaultime starts, every hour and two minutes after a game on it ended, a phone while Vaultime is in front. No server is involved. Before each sync, a device looks for its PC with a few messages in a local network where it reached the PC before, a phone only over Wi-Fi or Ethernet, never over mobile data. A PC whose system does not know the hardware address of the network's router at that moment first sends the router one empty message so that it does. A phone tells networks apart only by their address range, so it also sends them in another network that uses the same range. They name neither device. While a device is paired, a PC hears for these messages on all its addresses and answers only from its address in your local network. It takes connections only while a pairing code shows and for up to 20 seconds after it answered a paired device, and lets in only a device that holds the code or that it paired with.
 
-**Sync folder (optional).** Once you choose a sync folder, Vaultime copies its backups there, so the service or NAS that keeps that folder the same on your devices holds them too. A folder Vaultime encrypted holds them sealed with a key only your PCs keep: the service sees how many PCs share the folder, how many files each keeps, their sizes rounded up and when they change, the folder's random ID, when its key changed and when a PC joined with a code, but no names, games or images. As a PC copies its play there at the start of the hour after a game ended or Vaultime started, those changes tell the service the hours in which play on that PC ended or Vaultime started there. While plain backups of a PC that has not updated remain in the folder, the empty backup each PC that encrypted leaves in its old place names that PC's device ID, which older versions made from the computer's name. A folder of plain backups, like one an earlier version made, holds them unencrypted.
+**Sync folder (optional).** Once you choose a sync folder, Vaultime copies its backups there, so the service or NAS that keeps that folder the same on your devices holds them too. A folder Vaultime encrypted holds them sealed with a key only your PCs keep: the service sees how many PCs share the folder, how many files each keeps, their sizes rounded up and when they change, the folder's random ID, when its key changed and when a PC joined with a code, but no names, games or images. As a PC copies its play there at the start of the hour after a game ended or Vaultime started, those changes tell the service the hours in which play on that PC ended or Vaultime started there. While plain backups of a PC that has not updated remain in the folder, the empty backup each PC that encrypted leaves in its old place names that PC's device ID, which older versions made from the computer's name. A folder of plain backups, like one an earlier version made or one chosen on a system without a keyring, holds them unencrypted.
 
 ## 2. Cloud Backup on a Server You Choose (Optional)
 
@@ -70,7 +70,7 @@ No other third parties, such as analytics, advertising or cloud storage provider
 
 ## 6. Deletion
 
-- Delete local data by removing Vaultime's data folder.
+- Delete local data by removing Vaultime's data folder, its log folder, which on Windows lies apart from it in `%LOCALAPPDATA%\com.vaultime.app\logs`, Vaultime's entries in your system's credential store, which hold its keys and sign-ins, and the backups in a folder you picked for them. On Android, uninstalling Vaultime removes all of it but the files you saved elsewhere.
 - To stop sharing with a paired device, remove it under Settings, Devices at home on either device. Nothing passes between the two from then on. The other device hears of it the next time the two reach each other, and each removes the backups the other handed over.
 - Delete individual cloud backups from the Cloud page in the app.
 - To remove a device from your cloud account, use **Your devices** on the Cloud page. Its backups stay.
@@ -81,7 +81,7 @@ No other third parties, such as analytics, advertising or cloud storage provider
 - Vaultime talks to cloud servers over HTTPS only, and over plain HTTP only to a server on the same device.
 - Paired devices talk only over your local network, encrypted with the Noise protocol, and each one proves itself with a key the other kept when they paired. A PC lets the connection of a sync past its first bytes only with the proof of an answer it just gave that device.
 - Backups are encrypted on your device with XChaCha20-Poly1305 before upload. Each backup carries a check value made from your key, so a wrong key is noticed. It reveals nothing about the key.
-- Your password never leaves your device. Sign-in secrets, the account key and the key that signs the device's ledger are kept in your operating system's credential store.
+- Your password never leaves your device. Sign-in secrets, the account key, the key that signs the device's ledger and the keys of the sync folder and of pairings are kept in your operating system's credential store. A PC whose system has no credential store, such as a Linux desktop without a keyring, keeps the ledger's key in the file `device-key` in the data folder until one answers.
 - Session history is kept in hash chains, so silent edits can be detected. They cannot be prevented.
 
 ## 8. Children
@@ -94,7 +94,7 @@ We may update this policy as the product evolves. Material changes are noted in 
 
 ## 10. Your Rights
 
-The data on your device is yours to read at any time. Settings, Export saves your sessions as CSV or JSON, and a local backup copies all of it.
+The data on your device is yours to read at any time. Settings, Export saves your sessions as CSV or JSON, and a local backup copies your library and history.
 
 For data a cloud server holds about you, contact whoever runs it. For data we hold about you, such as email you sent us, you can ask for a copy, have it corrected or deleted, restrict its processing, receive it in a portable format and object to its processing. Write to [vaultime@outlook.de](mailto:vaultime@outlook.de). You can also complain to a data protection supervisory authority.
 

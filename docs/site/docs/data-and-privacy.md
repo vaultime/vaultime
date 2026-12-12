@@ -84,4 +84,4 @@ On a phone, Vaultime reads the list of apps your launcher shows, so you can pick
 
 ## Remove your data
 
-Delete the data folder to remove your library and history from this PC, or uninstall Vaultime on a phone. Backups you saved elsewhere are not touched. A Vaultime server deletes your account when one of your signed-in devices asks for it with your password, and with it everything it kept of the account: its devices, sign-ins, keys, backups and artwork. Files that an upload held up at that moment go within the hour.
+Delete the data folder to remove your library and history from this PC, and the log folder, which lies apart from it on Windows, to remove the logs. The keys and sign-ins stay in the system's credential store until you delete Vaultime's entries there. On a phone, uninstalling Vaultime removes all of it. Backups you saved elsewhere are not touched. A Vaultime server deletes your account when one of your signed-in devices asks for it with your password, and with it everything it kept of the account: its devices, sign-ins, keys, backups and artwork. Files that an upload held up at that moment go within the hour.
