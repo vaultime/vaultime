@@ -15,6 +15,7 @@ import {
   RecoveryKeyOpenDialog,
   TypeCodeDialog,
 } from "@/features/settings/OpenFolderDialogs";
+import { keyringFirst } from "@/features/settings/keyring-first";
 import { SlowStep } from "@/features/settings/SlowStep";
 import { useStepCalls } from "@/features/settings/step-calls";
 import { RestorePreview } from "@/features/settings/RestorePreview";
@@ -253,6 +254,7 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
     run("folder", async () => {
       if (!leftPick) return;
       setLeftPick(null);
+      await keyringFirst(false);
       await track(() => api.letGoOfSyncFolderPick());
       await pick(leftPick.picked);
     });
@@ -260,6 +262,7 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
   /** Makes `picked` the sync folder, unless an earlier pick that stopped halfway keeps its key. */
   async function pick(picked: string) {
     setLeftPick(null);
+    await keyringFirst(false);
     const chosen = await track(() => api.setSyncFolder(picked)).catch((error: unknown) => {
       if (coreErrorKind(error) !== "pick_left") throw error;
       setLeftPick({ picked, message: describeError(error) });
@@ -410,6 +413,7 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
 
   const encrypt = () =>
     run("folder", async () => {
+      await keyringFirst();
       const key = await track(() => api.encryptSyncFolder());
       await showRecoveryKey(key);
       await readAgain();
@@ -476,7 +480,7 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
   }
 
   function addPc() {
-    const offer = track(() => api.offerSyncFolderCode());
+    const offer = keyringFirst().then(() => track(() => api.offerSyncFolderCode()));
     // Its dialog says why it failed.
     offer.catch(() => {});
     offering.current = offer;
@@ -494,6 +498,7 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
   const stop = () =>
     run("folder", async () => {
       await closeRestore();
+      await keyringFirst(false);
       await track(() => api.setSyncFolder(null));
       setFolder(null);
       setKeyState(null);

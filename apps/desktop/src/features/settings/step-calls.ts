@@ -23,8 +23,9 @@ export type StartStep = <T>(call: () => Promise<T>, timed?: boolean) => StepCall
  * dialogs wait for, so the section locks its buttons while one is in flight
  * (`running`) and times a slow step only while one that waits for the
  * folder is (`timed`), never while a folder picker, a keyring prompt or the
- * account's server waits, for which the section asks the core while one is
- * in flight (`untimed`). One its part let go of unanswered, as a dialog
+ * account's server waits: a step that reads the key as the player reads it
+ * first, see `keyringFirst`, and for the account's server the section asks
+ * the core while one is in flight (`untimed`). One its part let go of unanswered, as a dialog
  * that closed, counts on as a step the core runs, which `onLeft` hands to
  * the section's look at the core with whether it was timed.
  */

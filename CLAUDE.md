@@ -671,7 +671,9 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   buttons while a step is in flight, Merge, Restore and Delete only for one
   that is no try with the account, says while a try asks the account, and
   times a slow step only while one waits for the folder, never while a
-  folder picker, a keyring prompt or the account's server waits. A call it
+  folder picker, a keyring prompt or the account's server waits, as a step
+  that reads the key as the player reads it untimed first
+  (`keyringFirst`). A call it
   lets go of unanswered, as when a dialog closed, counts as running until
   the core says it ended. So it shows a step started before it was shown
   again, its quiet try with the account waits for one that runs, and a try

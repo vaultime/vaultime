@@ -214,6 +214,7 @@ describe("the sync folder in Settings", () => {
     vi.mocked(api.syncFolderKeyState).mockReset();
     vi.mocked(api.syncFolderStepRuns).mockReset();
     vi.mocked(api.openSyncFolderWithAccount).mockReset();
+    vi.mocked(api.unlockSyncFolderKey).mockClear();
   });
 
   it("copies a backup into the folder the player chooses and lists the PCs there", async () => {
@@ -780,6 +781,46 @@ describe("the sync folder in Settings", () => {
     await act(async () => vi.advanceTimersByTime(SYNC_FOLDER_WAIT_MS / 2));
     expect(screen.getByText(/has not answered for a while/)).toBeTruthy();
     vi.useRealTimers();
+  });
+
+  it("times no keyring prompt", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
+    vi.mocked(api.syncFolderKeyState).mockResolvedValue(OPEN);
+    const code = "7KQ2 M9XT RAH4 WP3N ZD8B VC6F EJ1G";
+    vi.mocked(api.lookAtSyncFolderCode).mockResolvedValue({ code, step: { step: "waiting" } });
+    // The keyring asks for a while, as would the step's own read of the key.
+    let answered: () => void = () => {};
+    vi.mocked(api.unlockSyncFolderKey).mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        answered = resolve;
+      }),
+    );
+    vi.mocked(api.offerSyncFolderCode).mockClear().mockReturnValueOnce(new Promise(() => {}));
+    renderSection();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add a PC" }));
+    await act(async () => vi.advanceTimersByTime(2 * SYNC_FOLDER_WAIT_MS));
+    expect(screen.queryByText(/has not answered for a while/)).toBeNull();
+    expect(api.offerSyncFolderCode).not.toHaveBeenCalled();
+    await act(async () => answered());
+    await waitFor(() => expect(api.offerSyncFolderCode).toHaveBeenCalledOnce());
+    vi.useRealTimers();
+  });
+
+  it("ends a step on a dismissed prompt", async () => {
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
+    vi.mocked(api.syncFolderKeyState).mockResolvedValue(OPEN);
+    const locked = "The credential store is locked.";
+    vi.mocked(api.unlockSyncFolderKey).mockRejectedValueOnce({ kind: "locked", message: locked });
+    vi.mocked(api.offerSyncFolderCode).mockClear();
+    renderSection();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add a PC" }));
+    expect(await screen.findByText(locked)).toBeTruthy();
+    expect(api.offerSyncFolderCode).not.toHaveBeenCalled();
   });
 
   it("times no account server", async () => {

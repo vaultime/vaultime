@@ -36,6 +36,7 @@ import type { JoinOffer, JoinStep, NewRecoveryKey } from "@/lib/types";
 import { describeError } from "@/lib/utils";
 import { holdProtection } from "@/lib/window-protection";
 import { SlowStep } from "@/features/settings/SlowStep";
+import { keyringFirst } from "@/features/settings/keyring-first";
 import { type StartStep, useOwnSteps } from "@/features/settings/step-calls";
 
 /**
@@ -72,6 +73,7 @@ function RecoveryKeyOpen({ steps, onOpened }: { steps: StartStep; onOpened: () =
     setBusy(true);
     setProblem(null);
     try {
+      await keyringFirst();
       await track(() => openSyncFolderWithRecoveryKey(typed));
       onOpened();
     } catch (error) {
@@ -164,6 +166,7 @@ function ChangeKey({ steps, onChanged }: { steps: StartStep; onChanged: (recover
     setBusy(true);
     setProblem(null);
     try {
+      await keyringFirst();
       onChanged(await track(() => changeSyncFolderKey(share)));
     } catch (error) {
       setProblem(describeError(error));
@@ -391,6 +394,7 @@ function AddPc({
     setError(null);
     setBusy(true);
     try {
+      await keyringFirst();
       setOffer(await track(() => letInSyncFolderPc()));
     } catch (letError) {
       setError(describeError(letError));
@@ -503,6 +507,7 @@ function TypeCode({ steps, onOpened }: { steps: StartStep; onOpened: () => void 
     event.preventDefault();
     setProblem(null);
     try {
+      await keyringFirst();
       setStep(await track(() => takeSyncFolderCode(typed)));
     } catch (error) {
       setProblem(describeError(error));
