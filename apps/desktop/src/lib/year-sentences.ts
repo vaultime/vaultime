@@ -3,13 +3,23 @@
 
 // The sentences of the stats page and the year card.
 
-import { MINUTE_MS, SHARE_QUIET_MAX_DAYS, WEEKEND_DAYS_PER_WEEK, WORKING_DAYS_PER_WEEK } from "@/lib/constants";
+import {
+  HOUR_MS,
+  MINUTE_MS,
+  SESSION_LONG_MAX_MS,
+  SESSION_PLAIN_MAX_MS,
+  SESSION_QUICK_MAX_MS,
+  SESSION_SHORT_MAX_MS,
+  SHARE_QUIET_MAX_DAYS,
+  WEEKEND_DAYS_PER_WEEK,
+  WORKING_DAYS_PER_WEEK,
+} from "@/lib/constants";
 import type { Phrase } from "@/lib/sentences";
 import { mostlyIn } from "@/lib/shares";
 import type { SessionShape, Streak } from "@/lib/stats";
 import { dayPartOf, formatDate, formatDayRange, type DayPart } from "@/lib/time";
 import { stableHash } from "@/lib/utils";
-import { amountWords, capitalize, countWords, numberWords, type GameName } from "@/lib/words";
+import { amountWords, capitalize, countWords, durationWords, numberWords, type GameName } from "@/lib/words";
 
 /** The part the top game led with, as `rankedPart` gives it: its active part, or its part of the time played where no game was active. */
 export interface TopPart {
@@ -183,12 +193,25 @@ export function busiestYearSentence(years: { year: number; play: { activeMs: num
   return `${busiest.year} was your busiest year, ${amountWords(busiest.play.activeMs + busiest.play.idleMs)}.`;
 }
 
+/** "an hour", "twenty minutes", the length where one sort of session ends. */
+function lengthWords(ms: number): string {
+  return ms === HOUR_MS ? "an hour" : durationWords(ms);
+}
+
+/** "one to two hours", or "twenty minutes to an hour" where the two ends take different units. */
+function lengthsWords(fromMs: number, toMs: number): string {
+  const inHours = (ms: number) => ms >= HOUR_MS && ms % HOUR_MS === 0;
+  if (inHours(fromMs) && inHours(toMs)) return `${numberWords(fromMs / HOUR_MS)} to ${countWords(toMs / HOUR_MS, "hour")}`;
+  if (toMs < HOUR_MS) return `${numberWords(fromMs / MINUTE_MS)} to ${countWords(toMs / MINUTE_MS, "minute")}`;
+  return `${lengthWords(fromMs)} to ${lengthWords(toMs)}`;
+}
+
 const SHAPE_WORDS: Record<SessionShape, string> = {
-  quick: "a quick look under twenty minutes",
-  short: "a short one under an hour",
-  plain: "one to two hours",
-  long: "a long one of two to four hours",
-  marathon: "a marathon of four hours or more",
+  quick: `a quick look under ${lengthWords(SESSION_QUICK_MAX_MS)}`,
+  short: `a short one under ${lengthWords(SESSION_SHORT_MAX_MS)}`,
+  plain: lengthsWords(SESSION_SHORT_MAX_MS, SESSION_PLAIN_MAX_MS),
+  long: `a long one of ${lengthsWords(SESSION_PLAIN_MAX_MS, SESSION_LONG_MAX_MS)}`,
+  marathon: `a marathon of ${lengthWords(SESSION_LONG_MAX_MS)} or more`,
 };
 
 /** "Your most common session was one to two hours." */

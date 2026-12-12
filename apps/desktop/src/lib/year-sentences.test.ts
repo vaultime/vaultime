@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { HOUR_MS } from "@/lib/constants";
+import { SESSION_SHAPES, type SessionShape } from "@/lib/stats";
 import { gameName } from "@/lib/words";
 import { phraseString } from "@/test/phrases";
 import {
@@ -149,5 +150,17 @@ describe("stats sentences", () => {
     );
     expect(shapesSentence({ quick: 0, short: 0, plain: 0, long: 0, marathon: 0 })).toBeNull();
     expect(busiestMonthSentence(months.map(() => ({ activeMs: 0, idleMs: 0 })), 2026)).toBeNull();
+  });
+
+  it("names each session length", () => {
+    const only = (shape: SessionShape) =>
+      shapesSentence({ quick: 0, short: 0, plain: 0, long: 0, marathon: 0, [shape]: 1 });
+    expect(SESSION_SHAPES.map(only)).toEqual([
+      "Your most common session was a quick look under twenty minutes.",
+      "Your most common session was a short one under an hour.",
+      "Your most common session was one to two hours.",
+      "Your most common session was a long one of two to four hours.",
+      "Your most common session was a marathon of four hours or more.",
+    ]);
   });
 });
