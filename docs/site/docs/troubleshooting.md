@@ -32,7 +32,7 @@ Check those days in the journal. A session that shows the same play as one befor
 ### A game runs but no session starts
 
 - Open the game's page and check the program under Tracking. After an update or a move to another drive the game may start from a new path. **Edit** points it at the right one.
-- Some games start through a small launcher program first. If the game came from a launcher Vaultime reads, any game program in its install folder counts. For a game you added by hand, pick the program that runs while you play, not the launcher.
+- Some games start through a small launcher program first. If the game came from a launcher Vaultime reads, other than Legacy Games, Big Fish and Lutris, any game program in its install folder counts. For a game of those three or one you added by hand, pick the program that runs while you play, not the launcher.
 - Check that the program is not listed under Settings, Ignored programs.
 - Games that came from another PC are never tracked here.
 - Settings, Detection should say that tracking runs.
@@ -86,13 +86,13 @@ This version of Vaultime needs a server of 0.8 or later, and until the server is
 
 ### A paired computer does not answer
 
-Under Settings, Devices at home, the device says why it did not reach the computer:
+Under Settings, Devices at home, the device says why it did not reach the computer, a PC calling itself This PC:
 
-- **In no network at home**: connect it to your network at home, a phone over Wi-Fi or Ethernet.
-- **In no network where it reached the computer before**: it looks only in a network where it paired or synced with the computer. Sync in that one, or remove the computer and pair again in this one.
-- **What is meant for the network at home goes elsewhere**: a VPN takes the traffic of your network at home. Let it leave the local network alone, a setting often named local network access or split tunneling.
-- **Vaultime did not find the computer**: check that the computer is on, that Vaultime runs there and that no firewall keeps Vaultime out. Both clocks must show the right time, less than 15 minutes apart, as the ports change with the time. Right after Vaultime started on the computer, a device whose clock runs behind finds it once its clock passed that start. A computer that forgot the device answers it no more: remove the computer on the device, pick **Forget now** and pair again.
-- **The computer answered but did not take the connection**: its firewall lets Vaultime hear the device but keeps the connection out.
+- **This device is in no network at home now**: connect it to your network at home, a phone over Wi-Fi or Ethernet.
+- **This device is in no network where it reached the computer before**: it looks only in a network where it paired or synced with the computer. Sync in that one, or remove the computer and pair again in this one.
+- **This device sends what is meant for the network at home elsewhere**: a VPN takes the traffic of your network at home. Let it leave the local network alone, a setting often named local network access or split tunneling.
+- **Vaultime did not find the computer in this network**: check that the computer is on, that Vaultime runs there and that no firewall keeps Vaultime out. Both clocks must show the right time, less than 15 minutes apart, as the ports change with the time. Right after Vaultime started on the computer, a device whose clock runs behind finds it once its clock passed that start. A computer that forgot the device answers it no more: remove the computer on the device, pick **Forget now** and pair again.
+- **The computer answered in this network but did not take the connection**: its firewall lets Vaultime hear the device but keeps the connection out.
 
 On a Windows computer, a firewall prompt answered with Cancel keeps Vaultime out. Open Windows Security, Firewall and network protection, Allow an app through firewall, and tick Private for Vaultime. A device that finds no way into a Windows computer says so.
 
