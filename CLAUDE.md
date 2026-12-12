@@ -99,8 +99,10 @@ cloud service. Its VPS only hosts the website and the downloads.
   from starting the page anew. Back closes an open dialog, menu or search
   first (`useBackCloses`), and on the first page it is Android's own.
 - macOS asks before pairing or a server at home reach the network at home,
-  and `src-tauri/Info.plist` says why. A Mac and a phone leave updates to the
-  website: Settings, About reads its `latest.json` while open (`updates.rs`).
+  and `src-tauri/Info.plist` says why. A phone leaves updates to the website:
+  Settings, About reads its `latest.json` while open (`updates.rs`). A Mac
+  asks nothing, as the website has no download for it, and About names a new
+  download of the preview.
 - A Mac holds an `NSProcessInfo` activity while Vaultime runs, so App Nap
   never slows the tracker's ticks. An observer of AppKit's activation reports
   keeps the front app for the tracker. A start from the login item launches as
@@ -1080,10 +1082,11 @@ one-line comment, never into the name.
   `AGPL-3.0-or-later` for the server (`apps/api`, `deploy/server`),
   `GPL-3.0-or-later` for everything else. Outside code needs a license that
   fits both. Files that cannot carry the lines, such as JSON, Markdown,
-  images and lock files, are listed in `REUSE.toml`: the logo files and app
+  images and lock files, are listed in `REUSE.toml`, the logo files and app
   icons as `LicenseRef-Vaultime-Brand`, as the licenses do not cover the name
-  and the logo, the AppStream metadata as `CC0-1.0`, and Google's Android
-  robot as `CC-BY-3.0`, credited in the third-party notices.
+  and the logo. Files under other terms carry their own lines: the AppStream
+  metadata `CC0-1.0`, and Google's Android robot `CC-BY-3.0`, credited in the
+  third-party notices.
   `LICENSES/` holds every license text. CI runs `reuse lint`, locally
   `uvx --from "reuse[charset-normalizer]" reuse lint`.
 
