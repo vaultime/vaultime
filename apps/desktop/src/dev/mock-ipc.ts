@@ -650,6 +650,11 @@ mockIPC((cmd, payload) => {
     case "open_app_settings":
     case "trust_server_certificate":
       return null;
+    // The notices the sample UI carries, as a phone build reads its own from the core.
+    case "android_notices":
+      return fetch("/third-party-notices.txt").then((response) =>
+        response.ok ? response.text() : Promise.reject(new Error(String(response.status))),
+      );
     case "list_phone_apps":
       return mockPhone.apps();
     case "add_phone_games":

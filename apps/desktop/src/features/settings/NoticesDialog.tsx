@@ -9,9 +9,22 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { PHONE } from "@/lib/platform";
+import { androidNotices } from "@/lib/tauri";
 
 /** Written by `scripts/third-party-notices.mjs` before every Tauri build. */
 const NOTICES_PATH = "/third-party-notices.txt";
+
+/**
+ * The notices of this build. A phone takes those its Gradle build wrote,
+ * which add the Android libraries it packs, as the pages were built before.
+ */
+function readNotices(): Promise<string> {
+  if (PHONE) return androidNotices();
+  return fetch(NOTICES_PATH).then((response) =>
+    response.ok ? response.text() : Promise.reject(new Error(String(response.status))),
+  );
+}
 
 /** The notices of the fonts and libraries Vaultime bundles, as its build wrote them. */
 export function NoticesDialog({ onClose }: { onClose: () => void }) {
@@ -20,8 +33,7 @@ export function NoticesDialog({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     let cancelled = false;
-    fetch(NOTICES_PATH)
-      .then((response) => (response.ok ? response.text() : Promise.reject(new Error(String(response.status)))))
+    readNotices()
       .then((notices) => {
         if (!cancelled) setText(notices);
       })

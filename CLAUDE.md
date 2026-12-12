@@ -942,7 +942,12 @@ one-line comment, never into the name.
   builds read one data folder.
   Before every dev and build run Tauri runs
   `scripts/third-party-notices.mjs`, which writes the gitignored
-  `public/third-party-notices.txt` that Settings, About shows.
+  `public/third-party-notices.txt` that Settings, About shows. A phone's
+  Gradle build runs it again with the Java and Kotlin libraries each build
+  packs, from its resolved runtime classpath with the licenses their Maven
+  files name (`AndroidNotices` in `app/build.gradle.kts`), into an asset
+  that Settings, About reads there through the core (`phone/notices.rs`),
+  as the pages are built into the core before Gradle runs.
 - Tests live next to the code, those of the release scripts as
   `scripts/*.test.mjs` for `node --test`. Logic tests (`*.test.ts`) run in
   six time zones with a German locale (`vitest.config.ts`) so local and UTC

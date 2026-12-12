@@ -1,6 +1,16 @@
 import com.android.build.api.dsl.ApplicationExtension
+import groovy.json.JsonOutput
 import java.util.Properties
+import javax.inject.Inject
+import javax.xml.parsers.DocumentBuilderFactory
+import org.gradle.api.artifacts.component.ComponentIdentifier
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.result.ResolvedComponentResult
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
+import org.gradle.api.attributes.Category
+import org.gradle.process.ExecOperations
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.w3c.dom.Element
 
 plugins {
     id("com.android.application")
@@ -164,6 +174,208 @@ if (providers.gradleProperty("vaultimeApkPerTarget").isPresent) {
         tasks.named("assembleUniversalRelease") {
             dependsOn(targets.map { "assemble${it.replaceFirstChar(Char::uppercase)}Release" })
         }
+    }
+}
+
+// The Java and Kotlin libraries a build packs join the third-party notices,
+// in an asset that Settings, About reads on a phone through NoticesPlugin.
+// The notices Tauri writes cannot hold them, as the pages are built into the
+// core before Gradle runs. Each library comes with the licenses its Maven
+// file names, so a new one shows up with its license by itself.
+abstract class AndroidNotices : DefaultTask() {
+    /** The libraries the build packs, as Gradle resolved them. */
+    @get:Input
+    abstract val libraries: Property<ResolvedComponentResult>
+
+    /** The Maven files of those libraries and of their parents. */
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val mavenFiles: ConfigurableFileCollection
+
+    /**
+     * Libraries a crate the core links publishes, by group and name, with
+     * that crate, whose license and address the notices take, as the Maven
+     * file may name neither.
+     */
+    @get:Input
+    abstract val crates: MapProperty<String, String>
+
+    /** The script that writes the notices and what it reads of the crates and npm packages. */
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sources: ConfigurableFileCollection
+
+    /** The root of the repository, where the script runs. */
+    @get:Internal
+    abstract val repository: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val output: DirectoryProperty
+
+    @get:Inject
+    abstract val exec: ExecOperations
+
+    /** What the notices take of a library's Maven file. */
+    data class Pom(val coordinates: String, val parent: String?, val licenses: List<String>, val home: String?)
+
+    companion object {
+        /** The asset the notices go in. Same as NOTICES_ASSET in NoticesPlugin.kt. */
+        const val ASSET = "third-party-notices.txt"
+
+        /**
+         * How many parents up a library's Maven file is followed for its
+         * licenses and address, as many name them only in a parent.
+         */
+        const val PARENT_LEVELS = 4
+
+        /** Gradle's categories of a platform. */
+        val PLATFORMS = setOf(Category.REGULAR_PLATFORM, Category.ENFORCED_PLATFORM)
+
+        /** What a Maven file names, as text without Maven's placeholders. */
+        private fun Element.text(name: String): String? =
+            child(name)?.textContent?.trim()?.takeIf { it.isNotEmpty() && "\${" !in it }
+
+        private fun Element.children(name: String): List<Element> =
+            (0 until childNodes.length).map(childNodes::item).filterIsInstance<Element>().filter { it.tagName == name }
+
+        private fun Element.child(name: String): Element? = children(name).firstOrNull()
+
+        /** What the notices take of the Maven file at `file`. */
+        fun readPom(file: File): Pom {
+            val factory = DocumentBuilderFactory.newInstance().apply {
+                // A Maven file needs no document type, through which it could
+                // reach for other files.
+                setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+                isXIncludeAware = false
+                isExpandEntityReferences = false
+            }
+            val project = factory.newDocumentBuilder().parse(file).documentElement
+            val parent = project.child("parent")
+            val group = project.text("groupId") ?: parent?.text("groupId")
+            val version = project.text("version") ?: parent?.text("version")
+            val licenses = project.child("licenses")?.children("license").orEmpty().mapNotNull { license ->
+                val name = license.text("name")
+                val url = license.text("url")
+                if (name != null && url != null) "$name ($url)" else name ?: url
+            }
+            return Pom(
+                coordinates = "$group:${project.text("artifactId")}:$version",
+                parent = parent?.let { listOf(it.text("groupId"), it.text("artifactId"), it.text("version")) }
+                    ?.takeIf { parts -> parts.all { it != null } }
+                    ?.joinToString(":"),
+                licenses = licenses,
+                home = project.text("url") ?: project.child("scm")?.text("url"),
+            )
+        }
+    }
+
+    @TaskAction
+    fun write() {
+        val poms = mavenFiles.files.map { readPom(it) }.associateBy(Pom::coordinates)
+        // The first of `pom` and its parents that names `what`.
+        fun <T : Any> inherited(pom: Pom, what: (Pom) -> T?): T? =
+            generateSequence(pom) { it.parent?.let(poms::get) }.take(PARENT_LEVELS + 1).firstNotNullOfOrNull(what)
+
+        val seen = mutableSetOf<ComponentIdentifier>()
+        val waiting = ArrayDeque(listOf(libraries.get()))
+        val modules = mutableListOf<ModuleComponentIdentifier>()
+        while (waiting.isNotEmpty()) {
+            val component = waiting.removeFirst()
+            if (!seen.add(component.id)) continue
+            // A platform, like a bill of materials, only aligns versions and
+            // packs nothing.
+            val platform = component.variants.isNotEmpty() && component.variants.all { variant ->
+                val category = variant.attributes.keySet().firstOrNull { it.name == Category.CATEGORY_ATTRIBUTE.name }
+                category?.let { variant.attributes.getAttribute(it).toString() } in PLATFORMS
+            }
+            if (!platform) (component.id as? ModuleComponentIdentifier)?.let(modules::add)
+            component.dependencies.filterIsInstance<ResolvedDependencyResult>()
+                .filterNot { it.isConstraint }
+                .forEach { waiting.add(it.selected) }
+        }
+        val listed = modules.map { id ->
+            val name = "${id.group}:${id.module}"
+            crates.get()[name]?.let { crate ->
+                return@map mapOf("name" to name, "version" to id.version, "crate" to crate)
+            }
+            val coordinates = "$name:${id.version}"
+            val pom = poms[coordinates] ?: throw GradleException("Gradle found no Maven file of $coordinates.")
+            val license = inherited(pom) { it.licenses.takeIf(List<String>::isNotEmpty)?.joinToString(" / ") }
+                ?: throw GradleException(
+                    "$coordinates names no license in its Maven file or the parents it names, so the notices " +
+                        "cannot say under which license the app packs it. Check its license before the app packs " +
+                        "it, and name the crate it comes from in the crates of AndroidNotices if a crate the core " +
+                        "links publishes it.",
+                )
+            mapOf(
+                "name" to name,
+                "version" to id.version,
+                "license" to license,
+                "home" to (inherited(pom, Pom::home) ?: "no address in its Maven files"),
+            )
+        }
+        val list = temporaryDir.resolve("android-libraries.json")
+        list.writeText(JsonOutput.toJson(listed))
+        exec.exec {
+            workingDir(repository.get().asFile)
+            commandLine(
+                "node",
+                "scripts/third-party-notices.mjs",
+                "--android",
+                list.path,
+                output.get().file(ASSET).asFile.path,
+            )
+        }
+    }
+}
+
+/**
+ * The Maven files of the libraries `runtime` resolves and of their parents,
+ * one level a configuration, for the notices of `variant`. Each adds what it
+ * fetches only once Gradle resolves it, so a build without the notices
+ * fetches none.
+ */
+fun noticeMavenFiles(variant: String, runtime: Configuration): List<Configuration> {
+    val levels = mutableListOf(
+        configurations.create("${variant}NoticeMavenFiles") {
+            isCanBeConsumed = false
+            withDependencies {
+                runtime.incoming.resolutionResult.allComponents
+                    .mapNotNull { it.id as? ModuleComponentIdentifier }
+                    .forEach { add(project.dependencies.create("${it.group}:${it.module}:${it.version}@pom")) }
+            }
+        },
+    )
+    repeat(AndroidNotices.PARENT_LEVELS) { level ->
+        val below = levels.last()
+        levels += configurations.create("${variant}NoticeParents$level") {
+            isCanBeConsumed = false
+            withDependencies {
+                below.files.mapNotNull { AndroidNotices.readPom(it).parent }.distinct()
+                    .forEach { add(project.dependencies.create("$it@pom")) }
+            }
+        }
+    }
+    return levels
+}
+
+androidComponents {
+    onVariants { variant ->
+        val runtime = variant.runtimeConfiguration
+        val root = file("../../../../../..")
+        val notices = tasks.register<AndroidNotices>("${variant.name}Notices") {
+            libraries.set(runtime.incoming.resolutionResult.rootComponent)
+            mavenFiles.from(noticeMavenFiles(variant.name, runtime))
+            // The Kotlin half of the certificate checks, see RustlsVersion.
+            crates.put("org.rustls:rustls-platform-verifier", RustlsVersion.CRATE_NAME)
+            repository.set(root)
+            sources.from(
+                root.resolve("scripts/third-party-notices.mjs"),
+                root.resolve("apps/desktop/package-lock.json"),
+                root.resolve("apps/desktop/src-tauri/Cargo.lock"),
+            )
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(notices, AndroidNotices::output)
     }
 }
 

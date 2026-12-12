@@ -401,6 +401,8 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         #[cfg(mobile)]
         phone::network::open_app_settings,
         #[cfg(mobile)]
+        phone::notices::android_notices,
+        #[cfg(mobile)]
         phone::documents::stage_document,
         #[cfg(mobile)]
         phone::documents::save_document,

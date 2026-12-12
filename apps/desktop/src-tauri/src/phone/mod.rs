@@ -10,6 +10,7 @@ pub(crate) mod android;
 pub(crate) mod bars;
 pub(crate) mod documents;
 pub(crate) mod network;
+pub(crate) mod notices;
 pub(crate) mod usage;
 
 use std::path::PathBuf;
@@ -38,6 +39,7 @@ pub(crate) fn builder(log: tauri::plugin::TauriPlugin<Wry>) -> tauri::Builder<Wr
         .plugin(bars::plugin())
         .plugin(documents::plugin())
         .plugin(network::plugin())
+        .plugin(notices::plugin())
         .plugin(usage::plugin())
         .setup(setup)
 }

@@ -504,6 +504,11 @@ export async function openAppSettings(): Promise<void> {
   return invoke<void>("open_app_settings");
 }
 
+/** On a phone, the third-party notices its build wrote, with the Android libraries the app packs. */
+export async function androidNotices(): Promise<string> {
+  return invoke<string>("android_notices");
+}
+
 /** On a phone, a fresh file named `name` in the app's cache for the core to write. */
 export async function stageDocument(name: string): Promise<string> {
   return invoke<string>("stage_document", { name });
