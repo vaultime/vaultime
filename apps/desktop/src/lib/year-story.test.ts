@@ -76,6 +76,7 @@ describe("yearStory", () => {
     expect(story.game).toBeNull();
     expect(story.chapters).not.toContain("game");
     expect(story.top[0].gameId).toBe("elden");
+    expect(story.top.map((game) => game.place)).toEqual([2, 3, 4]);
   });
 
   it("gives the top game its part", () => {
@@ -105,6 +106,9 @@ describe("yearStory", () => {
   it("keeps hidden games out of every list but in the hours", () => {
     const story = storyOf(year, { hidden: ["secret"] });
     expect(story.top.map((game) => game.gameId)).toEqual(["elden", "hades", "balatro"]);
+    // The hidden game keeps its place, so the others keep their numbers.
+    expect(story.top.map((game) => game.place)).toEqual([1, 3, 4]);
+    expect(chapterTitle("top", story)).toBe("Your top four");
     expect(story.longest?.gameId).toBeUndefined();
     expect(story.chapters).not.toContain("longest");
     expect(story.playedMs).toBe(1015 * MINUTE_MS);

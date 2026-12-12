@@ -237,12 +237,12 @@ function TopChapter({ story, game, cover }: ChapterProps) {
     <>
       <Eyebrow>{chapterTitle("top", story)}</Eyebrow>
       <ol className="mt-4 flex flex-col gap-3">
-        {story.top.map((entry, rank) => {
+        {story.top.map((entry) => {
           const summary = game(entry.gameId);
           if (!summary) return null;
           return (
             <li key={entry.gameId} className="flex items-center gap-3">
-              <span className="w-3 shrink-0 text-xs text-faint tabular-nums">{rank + 1}</span>
+              <span className="w-3 shrink-0 text-xs text-faint tabular-nums">{entry.place}</span>
               <Cover
                 title={summary.game.title}
                 src={cover(entry.gameId)}

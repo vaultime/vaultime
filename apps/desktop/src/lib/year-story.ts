@@ -32,6 +32,12 @@ export interface StoryGame {
   share: number;
 }
 
+/** A game of the top chapter, with its place among every game of the year. */
+export interface RankedGame extends StoryGame {
+  /** From 1, hidden games included, so a hidden game above it keeps its number. */
+  place: number;
+}
+
 export interface YearStory {
   year: number;
   /** Time with a game running, games side by side counted once. */
@@ -44,8 +50,8 @@ export interface YearStory {
   lastDay: Date | null;
   /** The game played most, as the core picks it, null when it may not be named. */
   game: GameOfYear | null;
-  /** The games with the largest part of the active time that may be named, the most first. */
-  top: StoryGame[];
+  /** The games of the first places by the part of the active time that may be named, the most first. */
+  top: RankedGame[];
   longest: LongestSession | null;
   /** The week with the most time played, and each game's own active time in it. */
   week: { start: Date; playedMs: number; daysPlayed: number; games: { gameId: string; activeMs: number }[] } | null;
@@ -108,7 +114,10 @@ export function yearStory({
   const share = (ms: number) => shareOf(ms, stats.activeMs);
   // A game left running while the player was away does not win.
   const shown = stats.split.filter((game) => game.activeMs >= MINUTE_MS && named(game.gameId));
-  const top = shown.slice(0, YEAR_STORY_TOP_GAMES).map((game) => storyGame(game, share(game.activeMs)));
+  const top = stats.split
+    .slice(0, YEAR_STORY_TOP_GAMES)
+    .map((game, index) => ({ ...storyGame(game, share(game.activeMs)), place: index + 1 }))
+    .filter((game) => shown.some((each) => each.gameId === game.gameId));
   // A hidden game played most leaves the chapter out, so no other is said to be it.
   const first = stats.split[0];
   const days = [...stats.played]
@@ -162,7 +171,7 @@ export function chapterTitle(chapter: YearChapter, story: YearStory): string {
     case "game":
       return "Game of the year";
     case "top":
-      return `Your top ${numberWords(story.top.length)}`;
+      return `Your top ${numberWords(story.top.at(-1)?.place ?? 0)}`;
     case "longest":
       return story.longest?.night ? "The longest night" : "The longest day";
     case "week":
