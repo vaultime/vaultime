@@ -173,6 +173,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Your own server
 
+- **The setup files come with each release.** Each release on GitHub carries the `compose.yaml` and `env.example` of its server, and the setup links those of the newest release, so they match the server image Docker takes. Before, it linked the files of the code in progress, which could need a server not released yet.
 - **The health check names the version.** `/healthz` says which version of the server runs, so you see whether an update arrived.
 - **The licenses of what the server is built from.** The server image carries the notices and license texts of the libraries it links in, in `/usr/share/doc/vaultime-server`.
 - **A cap on accounts.** `VAULTIME_MAX_ACCOUNTS` sets how many accounts a server keeps. Once they exist, it takes no new ones, even from someone who has the sign-up code, and accounts that exist keep working.

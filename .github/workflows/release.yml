@@ -501,6 +501,8 @@ jobs:
             apps/desktop/src-tauri/tauri.conf.json
             packaging/android/check-signer.sh
             packaging/android/release-certificate-sha256.txt
+            deploy/server/compose.yaml
+            deploy/server/.env.example
           sparse-checkout-cone-mode: false
 
       # For the check of each updater signature against the key of
@@ -514,11 +516,16 @@ jobs:
           pattern: vaultime-*
           path: artifacts
 
-      # The artifacts keep the bundle folders, the script wants one.
+      # The artifacts keep the bundle folders, the script wants one. The
+      # server's compose files go with the release, so operators take those
+      # of the image they run. GitHub renames a file that starts with a
+      # period, so the settings go as env.example.
       - name: Gather the installers
         run: |
           mkdir release
           find artifacts -type f -exec mv -t release {} +
+          cp deploy/server/compose.yaml release/compose.yaml
+          cp deploy/server/.env.example release/env.example
           ls -l release
 
       # A pushed tag publishes its own version. A manual run, on a tag too,

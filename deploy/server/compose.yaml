@@ -1,12 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-# A Vaultime server with its database. Copy .env.example to .env, fill it in
-# and start it with `docker compose up -d`. Add `--profile caddy` on a server
-# of its own, and Caddy in front gets a certificate for VAULTIME_DOMAIN by
-# itself. Behind a reverse proxy you already run, point it at VAULTIME_PORT
-# on this machine instead. At home without an address of its own, it answers
-# over https itself with VAULTIME_OWN_CERTIFICATE and VAULTIME_LISTEN.
+# A Vaultime server with its database. Copy env.example of the release,
+# .env.example in the repository, to .env, fill it in and start it with
+# `docker compose up -d`. Add `--profile caddy` on a server of its own, and
+# Caddy in front gets a certificate for VAULTIME_DOMAIN by itself. Behind a
+# reverse proxy you already run, point it at VAULTIME_PORT on this machine
+# instead. At home without an address of its own, it answers over https
+# itself with VAULTIME_OWN_CERTIFICATE and VAULTIME_LISTEN.
 
 name: vaultime
 
