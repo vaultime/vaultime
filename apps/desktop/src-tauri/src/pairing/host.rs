@@ -297,8 +297,13 @@ pub(super) fn note_merged(pin: &mut pins::Pin, merged: Option<&AutoMerge>, now: 
     pin.last_error = match merged {
         Some(merged) => (merged.outcome == "error").then(|| NOT_MERGED.to_owned()),
         // A backup refused for what it holds stays held and is not asked
-        // for again, so what the pin said of it stands.
-        None => pin.last_error.take().filter(|said| said == NOT_MERGED),
+        // for again, so what the pin said of it stands, also where a failed
+        // half of that sync followed it.
+        None => pin
+            .last_error
+            .take()
+            .filter(|said| said.starts_with(NOT_MERGED))
+            .map(|_| NOT_MERGED.to_owned()),
     };
     if let Some(merged) = merged {
         pin.waiting =
@@ -529,6 +534,29 @@ mod tests {
         drop(held);
         assert!(handshake_place(&local, busy).is_some());
         drop(theirs);
+    }
+
+    #[test]
+    fn combined_note_keeps_not_merged() {
+        let mut pin = pins::Pin {
+            role: pins::Role::Guest,
+            device_id: "phone".into(),
+            name: "Phone".into(),
+            platform: "android".into(),
+            key: String::new(),
+            addresses: Vec::new(),
+            paired_at: "2026-12-03T01:00:00Z".into(),
+            last_sync: None,
+            last_error: Some(NOT_MERGED.into()),
+            waiting: None,
+            networks: Vec::new(),
+            locked: false,
+            removal: None,
+        };
+        // The half of that sync that failed too, as one kept back.
+        note_failed_half(&mut pin, &VaultimeError::Locked("Kept back.".into()));
+        note_merged(&mut pin, None, "later".into());
+        assert_eq!(pin.last_error.as_deref(), Some(NOT_MERGED));
     }
 
     #[test]
