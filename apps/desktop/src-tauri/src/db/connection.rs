@@ -374,7 +374,8 @@ mod tests {
     use crate::db::repo::map_db;
 
     #[test]
-    fn a_standby_during_a_wait_for_the_connection_is_no_wait() {
+    fn standby_during_wait_not_counted() {
+        // The machine slept while a thread waited for the connection.
         let clock = Cell::new(Instant::now());
         let mut tries = 0;
         let ((), waited) = take_in_slices(
@@ -398,7 +399,7 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_counts_how_long_it_waited_for_the_connection() {
+    fn thread_counts_its_connection_wait() {
         let db = Database::open_in_memory().unwrap();
         let (held, holding) = std::sync::mpsc::channel();
         let held_for = Duration::from_millis(150);
@@ -442,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn a_waiter_gets_in_between_takes() {
+    fn waiter_gets_in_between_takes() {
         // A waiter that a plain unlock wakes races the loop for the
         // connection and mostly loses, so it wins every try only by chance.
         const TRIES: usize = 20;
@@ -499,7 +500,8 @@ mod tests {
     }
 
     #[test]
-    fn the_revision_moves_with_writes_and_not_with_reads_or_live_writes() {
+    fn revision_moves_only_with_writes() {
+        // Neither reads nor the tracker's live writes move it.
         let db = Database::open_in_memory().unwrap();
         let write = || {
             db.with_conn(|conn| {
@@ -542,7 +544,8 @@ mod tests {
     }
 
     #[test]
-    fn a_write_of_another_program_moves_the_revision_at_the_next_look() {
+    fn outside_write_moves_revision() {
+        // Another program writes the database, seen at the next look.
         let folder = crate::test_support::scratch("outside");
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join("vaultime.db");
@@ -570,7 +573,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_setting_leaves_the_revision() {
+    fn stored_setting_leaves_revision() {
         let db = Database::open_in_memory().unwrap();
         let start = db.revision();
         crate::db::repo::settings::set_setting(&db, "probe", "a").unwrap();
@@ -583,7 +586,7 @@ mod tests {
     }
 
     #[test]
-    fn a_panic_inside_a_transaction_leaves_the_connection_usable() {
+    fn connection_survives_transaction_panic() {
         let db = Database::open_in_memory().unwrap();
         let write = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             db.with_transaction(|conn| -> Result<()> {

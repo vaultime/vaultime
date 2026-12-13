@@ -231,7 +231,8 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_primary_program_from_the_info_file() {
+    fn reads_primary_program_from_info() {
+        // The folder also holds the info file of a DLC.
         let folder = folder_with(&[
             ("goggame-2000000000.info", DLC),
             ("goggame-1453375253.info", STARDEW),
@@ -251,7 +252,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_a_mac_bundle_by_its_info_file() {
+    fn reads_mac_bundle_info_file() {
         let root = crate::test_support::scratch("gog-mac");
         let game_bundle = root.join("Stardew Valley.app");
         let program = bundle::write_bundle(&game_bundle, "StardewValley");
@@ -269,7 +270,7 @@ mod tests {
     }
 
     #[test]
-    fn takes_the_program_of_a_bundle_its_play_task_names() {
+    fn play_task_names_bundle_program() {
         let folder = folder_with(&[(
             "goggame-1453375253.info",
             &STARDEW.replace("Stardew Valley.exe", "Stardew Valley.app"),
@@ -285,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_the_installs_of_gog_galaxy_from_its_database() {
+    fn lists_gog_galaxy_database_installs() {
         let root = crate::test_support::scratch("galaxy-test");
         // A Mac game with its info file, one without, a Windows layout and
         // an install whose folder is gone.

@@ -753,7 +753,8 @@ mod tests {
     }
 
     #[test]
-    fn each_side_takes_the_others_backup_once() {
+    fn each_side_takes_backup_once() {
+        // Each takes the other side's backup, and one it holds never goes again.
         let host = Pc::new("host");
         let guest = Pc::new("guest");
         let game = host.game("Velvet Static", None);
@@ -787,7 +788,7 @@ mod tests {
     }
 
     #[test]
-    fn a_host_that_cannot_go_on_tells_the_guest_why() {
+    fn failing_host_tells_guest_why() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let unused = std::path::Path::new("unused");
@@ -864,7 +865,8 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_that_cannot_read_the_hosts_backup_says_why_and_still_hands_over_its_own() {
+    fn unreadable_backup_still_hands_over() {
+        // A guest that cannot read the host's newer backup says why.
         let host = Pc::new("host");
         let guest = Pc::new("guest");
         let game = host.game("Velvet Static", None);
@@ -994,7 +996,7 @@ mod tests {
     }
 
     #[test]
-    fn the_halves_of_a_sync_read_as_one_result() {
+    fn sync_halves_read_as_one() {
         let busy = || VaultimeError::Busy("A backup of that device comes in already.".into());
         let newer = || VaultimeError::Invalid(NEWER.into());
         let split = |took, handed| Exchange { took, handed }.split();
@@ -1014,7 +1016,8 @@ mod tests {
     }
 
     #[test]
-    fn a_reason_of_a_newer_vaultime_still_ends_the_sync_with_advice() {
+    fn unknown_refusal_ends_with_advice() {
+        // A reason only a newer Vaultime knows.
         let read = |text: &str| serde_json::from_str::<Refusal>(text).unwrap();
         assert_eq!(read(r#"{"why":"busy"}"#), Refusal::Busy);
         assert_eq!(
@@ -1169,7 +1172,8 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_that_leaves_after_the_handshake_makes_the_host_read_nothing() {
+    fn early_leave_host_reads_nothing() {
+        // The guest leaves right after the handshake.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         thread::scope(|scope| {

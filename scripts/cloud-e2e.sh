@@ -219,21 +219,21 @@ echo "== running the desktop round trip"
 mkdir -p "$repo/apps/desktop/dist"
 cd "$repo/apps/desktop/src-tauri"
 if ! VAULTIME_E2E_API="$url" \
-  cargo test --lib artwork_is_uploaded_once_and_restores -- --ignored --nocapture; then
+  cargo test --lib artwork_uploads_once_and_restores -- --ignored --nocapture; then
   echo "== API log"
   docker logs "$api" 2>&1 | tail -"$log_tail_lines"
   exit 1
 fi
 echo "== two PCs merge through the cloud"
 if ! VAULTIME_E2E_API="$url" \
-  cargo test --lib two_pcs_merge_through_the_cloud -- --ignored --nocapture; then
+  cargo test --lib two_pcs_merge_through_cloud -- --ignored --nocapture; then
   echo "== API log"
   docker logs "$api" 2>&1 | tail -"$log_tail_lines"
   exit 1
 fi
 echo "== two PCs merge through device sign-ins"
 if ! VAULTIME_E2E_API="$url" \
-  cargo test --lib two_pcs_merge_through_device_sign_ins -- --ignored --nocapture; then
+  cargo test --lib merge_through_device_sign_ins -- --ignored --nocapture; then
   echo "== API log"
   docker logs "$api" 2>&1 | tail -"$log_tail_lines"
   exit 1
@@ -260,14 +260,14 @@ start_api "$tls_api" "$tls_port" -e VAULTIME_OWN_CERTIFICATE=true -e VAULTIME_OP
 fingerprint=$(docker logs "$tls_api" 2>&1 | grep -oE "([0-9A-F]{2}:){31}[0-9A-F]{2}" | head -n 1 || true)
 [ -n "$fingerprint" ] || { echo "the API with its own certificate logged no fingerprint"; exit 1; }
 if ! VAULTIME_E2E_API="https://127.0.0.1:$tls_port" VAULTIME_E2E_FINGERPRINT="$fingerprint" \
-  cargo test --lib trusted_by_the_fingerprint_in_its_log -- --ignored --nocapture; then
+  cargo test --lib logged_fingerprint_trusts_real_server -- --ignored --nocapture; then
   echo "== API log"
   docker logs "$tls_api" 2>&1 | tail -"$log_tail_lines"
   exit 1
 fi
 echo "== a phone joins by QR code"
 if ! VAULTIME_E2E_API="https://127.0.0.1:$tls_port" VAULTIME_E2E_FINGERPRINT="$fingerprint" \
-  cargo test --lib a_phone_joins_by_qr_code_through_a_real_server -- --ignored --nocapture; then
+  cargo test --lib phone_joins_through_real_server -- --ignored --nocapture; then
   echo "== API log"
   docker logs "$tls_api" 2>&1 | tail -"$log_tail_lines"
   exit 1

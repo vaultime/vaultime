@@ -466,7 +466,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tells_a_login_item_the_desktop_turned_off() {
+    fn spots_login_item_turned_off() {
+        // The desktop turned the autostart entry off.
         let entry = "[Desktop Entry]\nType=Application\nName=Vaultime\nExec=/usr/bin/vaultime --minimized\n";
         assert!(!desktop_entry_off(entry));
         for off in [
@@ -482,7 +483,8 @@ mod tests {
     }
 
     #[test]
-    fn tells_a_copy_macos_moved_to_start_it() {
+    fn spots_copy_macos_moved() {
+        // A copy that macOS moved elsewhere to start it.
         let moved = |path: &str| moved_by_macos(std::path::Path::new(path));
         assert!(moved(
             "/private/var/folders/x1/0b9k/T/AppTranslocation/0F1E-4C2A/d/Vaultime.app/Contents/MacOS/Vaultime"
@@ -496,7 +498,8 @@ mod tests {
     /// Tailwind 4 needs the `WebKit` of Safari 16.4, which macOS 13.3 is the
     /// first to bring along, and the platforms page names the same macOS.
     #[test]
-    fn a_mac_takes_the_macos_whose_webkit_draws_the_pages() {
+    fn macos_minimum_draws_pages() {
+        // The lowest macOS whose WebKit draws the pages, as the docs name it.
         let config: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         let minimum = config["bundle"]["macOS"]["minimumSystemVersion"]
@@ -520,7 +523,7 @@ mod tests {
     /// objc2's checks of messages for the whole build.
     #[cfg(target_os = "macos")]
     #[test]
-    fn keeps_vaultime_out_of_app_nap() {
+    fn keeps_out_of_app_nap() {
         keep_out_of_app_nap();
     }
 }

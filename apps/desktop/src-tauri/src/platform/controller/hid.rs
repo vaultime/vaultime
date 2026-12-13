@@ -443,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn finds_families_by_vendor_and_product() {
+    fn finds_families_by_vendor_product() {
         assert_eq!(Family::of(VALVE, 0x1302), Some(Family::Steam));
         assert_eq!(Family::of(VALVE, 0x1142), Some(Family::Steam));
         assert_eq!(Family::of(SONY, 0x0CE6), Some(Family::DualSense));
@@ -503,7 +503,7 @@ mod tests {
     }
 
     #[test]
-    fn skips_the_timestamp_of_the_timestamped_triton_state() {
+    fn skips_triton_state_timestamp() {
         let rest = triton(TRITON_STATE_TIMESTAMP, TRITON_PADS_AFTER_TIMESTAMP, |_| {});
         let ticked = triton(TRITON_STATE_TIMESTAMP, TRITON_PADS_AFTER_TIMESTAMP, |r| {
             put(r, 18, &[0xFF, 0x7F]);
@@ -593,7 +593,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_dualshock_4_over_usb_and_bluetooth() {
+    fn reads_dualshock4_usb_and_bluetooth() {
         let usb = |change: fn(&mut [u8; 9])| {
             let mut state = short_state();
             change(&mut state);
@@ -631,7 +631,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_dualsense_short_and_full() {
+    fn reads_dualsense_short_and_full() {
         let mut short = vec![PLAYSTATION_STATE];
         short.extend_from_slice(&short_state());
         assert_eq!(short.len(), DUALSENSE_SHORT_LENS[0]);

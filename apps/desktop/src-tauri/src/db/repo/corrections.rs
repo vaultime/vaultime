@@ -649,7 +649,7 @@ mod stray_tests {
     use crate::playtime::testing::{MINUTE, database, game, running};
 
     #[test]
-    fn refuses_play_where_running_stray_lies() {
+    fn refuses_play_over_running_stray() {
         ledger::act_as(Some(&ledger::test_pc("device")));
         let db = database();
         let match_game = game(&db, "Match");
@@ -740,7 +740,8 @@ mod tests {
     }
 
     #[test]
-    fn trimming_takes_idle_time_first_and_keeps_the_chain_valid() {
+    fn trim_takes_idle_time_first() {
+        // The chain still checks out after the trim.
         let (db, game) = setup();
         let session = played(&db, &game, 300, 120);
         let end = parse_time(session.ended_at_wall.as_deref().unwrap()).unwrap();
@@ -756,7 +757,7 @@ mod tests {
     }
 
     #[test]
-    fn corrections_wait_while_the_ledger_moves() {
+    fn corrections_wait_for_moving_ledger() {
         let (db, game) = setup();
         let trimmed = played(&db, &game, 300, 120);
         let discarded = played(&db, &game, 30, 30);
@@ -792,7 +793,7 @@ mod tests {
     }
 
     #[test]
-    fn discarding_keeps_the_session_with_no_time() {
+    fn discard_keeps_session_without_time() {
         let (db, game) = setup();
         let session = played(&db, &game, 30, 30);
         let discarded = discard_session(&db, &session.id, "Only the launcher ran").unwrap();
@@ -805,7 +806,7 @@ mod tests {
     }
 
     #[test]
-    fn trimming_takes_out_exactly_the_time_after_the_new_end() {
+    fn trim_cuts_exactly_after_end() {
         let (db, game) = setup();
         let session = sessions::create_session(&db, &game, DEVICE).unwrap();
         let start = parse_time(&session.started_at_wall).unwrap();
@@ -878,7 +879,8 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_after_an_older_correction_takes_out_only_its_part() {
+    fn later_cut_takes_own_part() {
+        // A cut after an older correction of the same session.
         let (db, game) = setup();
         let session = sessions::create_session(&db, &game, DEVICE).unwrap();
         let start = parse_time(&session.started_at_wall).unwrap();
@@ -988,7 +990,8 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_correction_that_adds_time_turns_the_session_suspicious() {
+    fn correction_adding_time_is_suspicious() {
+        // A correction recorded past the checks that adds time.
         let (db, game) = setup();
         let session = played(&db, &game, 60, 60);
         // Written past the checks, through the chain, as an edited database could.
@@ -1210,7 +1213,8 @@ mod tests {
     }
 
     #[test]
-    fn changed_timing_without_an_event_is_still_caught() {
+    fn eventless_timing_change_caught() {
+        // Timing changed in the row without an event.
         let (db, game) = setup();
         let session = played(&db, &game, 60, 60);
         discard_session(&db, &session.id, "Never played").unwrap();
@@ -1229,7 +1233,8 @@ mod tests {
     }
 
     #[test]
-    fn manual_sessions_count_as_active_and_say_so() {
+    fn manual_sessions_count_as_active() {
+        // They also carry the manual label.
         let (db, game) = setup();
         let start = integrity::format_timestamp(Utc::now() - chrono::Duration::hours(5));
         let session = add_manual_session(
@@ -1266,7 +1271,7 @@ mod tests {
     }
 
     #[test]
-    fn a_corrected_manual_session_stays_manual() {
+    fn corrected_manual_session_stays_manual() {
         let (db, game) = setup();
         let start = integrity::format_timestamp(Utc::now() - chrono::Duration::hours(5));
         let session =
@@ -1277,7 +1282,7 @@ mod tests {
     }
 
     #[test]
-    fn only_steam_can_count_a_manual_session() {
+    fn only_steam_counts_manual_session() {
         let (db, game) = setup();
         let start = integrity::format_timestamp(Utc::now() - chrono::Duration::hours(5));
         assert!(add_manual_session(&db, &game, DEVICE, &start, MINUTE, "", Some("epic")).is_err());
@@ -1287,7 +1292,7 @@ mod tests {
     }
 
     #[test]
-    fn a_trim_leaves_sleep_out_of_what_it_takes() {
+    fn trim_leaves_sleep_out() {
         let (db, game) = setup();
         let now = Utc::now();
         let minutes_ago =
@@ -1331,7 +1336,8 @@ mod tests {
     }
 
     #[test]
-    fn a_gap_too_long_for_the_clock_is_left_out_of_a_trim() {
+    fn trim_skips_overlong_gaps() {
+        // Gaps too long for the clock, as a damaged record could hold.
         let (db, game) = setup();
         let session = played(&db, &game, 60, 60);
         let end = session.ended_at_wall.clone().unwrap();
@@ -1358,7 +1364,7 @@ mod tests {
     }
 
     #[test]
-    fn a_flag_survives_recovery_and_correction() {
+    fn flag_survives_recovery_and_correction() {
         let (db, game) = setup();
         let session = sessions::create_session(&db, &game, DEVICE).unwrap();
         // A minute on record, so the discard below has time to take out.
@@ -1390,7 +1396,7 @@ mod tests {
     }
 
     #[test]
-    fn a_manual_session_cannot_overlap_play_of_the_same_game() {
+    fn manual_never_overlaps_same_game() {
         let (db, game) = setup();
         let tracked = played(&db, &game, 90, 90);
         let inside = integrity::format_timestamp(Utc::now() - chrono::Duration::minutes(60));
@@ -1401,7 +1407,8 @@ mod tests {
     }
 
     #[test]
-    fn an_open_session_of_another_pc_blocks_only_up_to_its_last_event() {
+    fn blocks_only_to_last_event() {
+        // An open session of another PC blocks play added by hand.
         let (db, game) = setup();
         devices::ensure_device(&db, "laptop", "windows", "0.1.0").unwrap();
         let start = integrity::format_timestamp(Utc::now() - chrono::Duration::hours(3));
@@ -1438,7 +1445,7 @@ mod tests {
     }
 
     #[test]
-    fn a_manual_session_cannot_overlap_play_of_a_linked_install() {
+    fn manual_never_overlaps_linked_install() {
         let (db, game) = setup();
         let other_install = games::create_game(
             &db,
@@ -1484,7 +1491,7 @@ mod tests {
     }
 
     #[test]
-    fn trims_inverted_session_in_either_stretch() {
+    fn trims_inverted_in_either_stretch() {
         use crate::playtime::testing::Mark::{Check, Step};
         use crate::playtime::testing::{database, game, recorded};
 
@@ -1628,7 +1635,7 @@ mod tests {
     }
 
     #[test]
-    fn second_trim_cuts_what_is_left() {
+    fn second_trim_cuts_the_rest() {
         use crate::playtime::testing::Mark::{Check, Step};
         use crate::playtime::testing::{database, game, recorded};
 
@@ -1684,7 +1691,8 @@ mod tests {
     }
 
     #[test]
-    fn bounds_without_checkpoints_are_its_own() {
+    fn shown_bounds_are_its_own() {
+        // Clock steps without checkpoints between them.
         use crate::playtime::testing::Mark::{Check, Step};
         use crate::playtime::testing::{database, game, recorded};
 
@@ -1709,7 +1717,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_play_past_set_back_end() {
+    fn refuses_play_over_set_back() {
         use crate::playtime::testing::Mark::{Check, Step};
         use crate::playtime::testing::{database, game, recorded};
 

@@ -85,7 +85,8 @@ fn processes_one_by_one<'a>(
 }
 
 #[test]
-fn games_are_matched_as_one_by_one() {
+fn games_match_one_by_one() {
+    // The game index, against matching each game alone.
     let db = Database::open_in_memory().unwrap();
     let root = crate::test_support::scratch("match-test");
     // Files that exist, so paths that differ tell games of the same name apart.
@@ -379,7 +380,8 @@ fn empty_process_list_ends_nothing() {
 }
 
 #[test]
-fn a_game_added_while_tracking_counts_from_the_next_tick() {
+fn added_game_tracked_next_tick() {
+    // A game added while tracking runs.
     let db = Database::open_in_memory().unwrap();
     devices::ensure_device(&db, "device", "test", "0.1.0").unwrap();
     let live = LiveSessions::default();
@@ -452,7 +454,8 @@ fn a_game_added_while_tracking_counts_from_the_next_tick() {
 }
 
 #[test]
-fn quit_in_wait_counts_to_look() {
+fn quit_counts_up_to_look() {
+    // The game quits while the start of a second one waits for the database.
     let db = Arc::new(Database::open_in_memory().unwrap());
     devices::ensure_device(&db, "device", "test", "0.1.0").unwrap();
     // This test's own program stands in for a game, and for a second one
@@ -538,7 +541,7 @@ fn quit_in_wait_counts_to_look() {
 }
 
 #[test]
-fn sleep_in_start_wait_left_out() {
+fn sleep_in_start_wait_skipped() {
     // A game starts while a merge holds the database, and the PC sleeps for
     // an hour of that wait, which the monotonic clock counts, as on Windows.
     let (db, game_id) = library_with("Started Game");
@@ -672,7 +675,7 @@ fn new_program_tracked_after_look() {
 }
 
 #[test]
-fn a_changed_tracking_setting_reaches_the_kept_library() {
+fn changed_setting_reaches_kept_library() {
     let db = Database::open_in_memory().unwrap();
     let folders = &mut FolderCache::default();
     let library = Library::current(&db, None, folders).unwrap();
@@ -690,7 +693,8 @@ fn a_changed_tracking_setting_reaches_the_kept_library() {
 }
 
 #[test]
-fn the_kept_library_indexes_its_games_again_once_the_folders_are_resolved_anew() {
+fn kept_library_reindexes_after_refresh() {
+    // A refresh that resolves the install folders anew.
     let (db, _) = library_with("Indexed Game");
     let mut folders = FolderCache::default();
     let library = Library::current(&db, None, &mut folders).unwrap();
@@ -708,7 +712,8 @@ fn the_kept_library_indexes_its_games_again_once_the_folders_are_resolved_anew()
 }
 
 #[test]
-fn the_tracker_reads_what_a_database_tool_wrote() {
+fn tracker_reads_outside_writes() {
+    // A setting that a database tool wrote to the file.
     let folder = crate::test_support::scratch("tracker");
     std::fs::create_dir_all(&folder).unwrap();
     let path = folder.join("vaultime.db");
@@ -729,7 +734,7 @@ fn the_tracker_reads_what_a_database_tool_wrote() {
 }
 
 #[test]
-fn a_failed_read_of_the_settings_fails_the_tick() {
+fn failed_settings_read_fails_tick() {
     let db = Database::open_in_memory().unwrap();
     db.with_conn(|conn| {
         conn.execute_batch("DROP TABLE settings").unwrap();
@@ -903,7 +908,8 @@ fn tick_timings() {
 }
 
 #[test]
-fn shutdown_closes_running_sessions_without_waiting_for_a_tick() {
+fn shutdown_closes_sessions_at_once() {
+    // Running sessions close without waiting for a tick.
     // The test binary itself is the running "game".
     let db = Arc::new(Database::open_in_memory().unwrap());
     devices::ensure_device(&db, ENGINE_PC, "test", "0.1.0").unwrap();
@@ -1014,7 +1020,8 @@ fn tick_waited(f: &Fixture, session: &mut ActiveSession, asleep_ms: Option<i64>,
 }
 
 #[test]
-fn a_restore_waits_for_running_games_and_tracking_goes_on_after() {
+fn restore_waits_for_running_games() {
+    // Tracking goes on after, also as the PC a restore made this one.
     integrity::ledger::act_as(Some(&integrity::ledger::test_pc("device")));
     let (db, game_id) = library_with("Restored Game");
     let db = Arc::new(db);
@@ -1052,7 +1059,7 @@ fn a_restore_waits_for_running_games_and_tracking_goes_on_after() {
 }
 
 #[test]
-fn an_idle_engine_runs_restores_and_never_tracks() {
+fn idle_engine_restores_never_tracks() {
     integrity::ledger::act_as(Some(&integrity::ledger::test_pc("phone")));
     let (db, _) = library_with("Phone Game");
     let engine = TrackingEngine::idle();
@@ -1063,7 +1070,7 @@ fn an_idle_engine_runs_restores_and_never_tracks() {
 }
 
 #[test]
-fn the_tracker_follows_a_takeover_without_a_restart() {
+fn tracker_follows_takeover_without_restart() {
     let db = Database::open_in_memory().unwrap();
     for pc in ["fresh", "desktop"] {
         devices::ensure_device(&db, pc, "test", "0.1.0").unwrap();
@@ -1111,7 +1118,8 @@ fn this_test_as_a_game(db: &Database) -> crate::db::models::Game {
 }
 
 #[test]
-fn the_tracker_tracks_a_game_only_once_its_session_left_open_is_closed() {
+fn tracks_after_left_session_closes() {
+    // A session of the game left open, which the database first refuses to close.
     let db = Database::open_in_memory().unwrap();
     devices::ensure_device(&db, "pc", "test", "0.1.0").unwrap();
     integrity::ledger::act_as(Some(&integrity::ledger::test_pc("pc")));
@@ -1140,7 +1148,8 @@ fn the_tracker_tracks_a_game_only_once_its_session_left_open_is_closed() {
 }
 
 #[test]
-fn a_step_that_fails_or_panics_is_caught() {
+fn failing_step_is_caught() {
+    // A step that returns an error or panics.
     assert_eq!(run_guarded("a step", || Ok(())), Guarded::Done);
     assert_eq!(
         run_guarded("a step", || Err(VaultimeError::Tracking("refused".into()))),
@@ -1197,7 +1206,8 @@ fn counted_at(active: &mut HashMap<String, ActiveSession>, f: &Fixture, wall: Da
 }
 
 #[test]
-fn a_session_ends_only_once_its_game_was_missing_for_several_ticks() {
+fn session_ends_after_missed_ticks() {
+    // Its game must be missing for several ticks in a row.
     let f = fixture();
     let live = LiveSessions::default();
     let mut active = tracked(&f);
@@ -1222,7 +1232,8 @@ fn a_session_ends_only_once_its_game_was_missing_for_several_ticks() {
 }
 
 #[test]
-fn a_session_ends_where_its_game_went_missing_also_across_a_sleep() {
+fn ends_where_game_went_missing() {
+    // Also when the ticks that miss it come only after a sleep.
     let f = fixture();
     let live = LiveSessions::default();
     let mut active = tracked(&f);
@@ -1248,7 +1259,8 @@ fn a_session_ends_where_its_game_went_missing_also_across_a_sleep() {
 }
 
 #[test]
-fn a_game_gone_at_the_first_tick_after_a_sleep_ends_at_its_last_counted_tick() {
+fn ends_at_tick_before_sleep() {
+    // A game gone at the first tick after a sleep, a short one included.
     // Hours on the wall clock alone as Linux sleeps, and half a minute
     // only the time asleep tells, too short for the gap limit.
     for (asleep, slept_ms) in [
@@ -1280,7 +1292,8 @@ fn a_game_gone_at_the_first_tick_after_a_sleep_ends_at_its_last_counted_tick() {
 }
 
 #[test]
-fn a_running_game_ends_before_a_sleep_when_tracking_stops_right_after_it() {
+fn stop_ends_play_before_sleep() {
+    // Tracking stops right after a sleep while the game still runs.
     let f = fixture_from(Utc::now() - chrono::Duration::hours(6));
     let session = session_after(&f, Duration::from_secs(5), chrono::Duration::hours(5));
     let last = session.last_wall_at;
@@ -1294,7 +1307,8 @@ fn a_running_game_ends_before_a_sleep_when_tracking_stops_right_after_it() {
 }
 
 #[test]
-fn a_session_whose_game_went_missing_ends_there_when_tracking_stops() {
+fn stop_ends_where_game_vanished() {
+    // Tracking stops after the game went missing at a tick.
     let f = fixture();
     let live = LiveSessions::default();
     let mut active = tracked(&f);
@@ -1330,7 +1344,8 @@ fn end_leaves_out_unnoted_step() {
 }
 
 #[test]
-fn end_by_monotonic_without_boot_clock() {
+fn ends_by_monotonic_clock_alone() {
+    // No boot clock reads here.
     let f = fixture_from(Utc::now() - chrono::Duration::minutes(1));
     let session = session_after(&f, Duration::from_secs(5), chrono::Duration::seconds(5));
     let last = session.last_wall_at;
@@ -1348,7 +1363,8 @@ fn end_by_monotonic_without_boot_clock() {
 }
 
 #[test]
-fn a_session_the_database_failed_to_close_is_ended_on_a_later_tick() {
+fn failed_end_is_retried_later() {
+    // The database refuses to close the session at first.
     let f = fixture();
     let live = LiveSessions::default();
     let mut active = tracked(&f);
@@ -1375,7 +1391,8 @@ fn a_session_the_database_failed_to_close_is_ended_on_a_later_tick() {
 }
 
 #[test]
-fn a_session_closed_meanwhile_is_let_go() {
+fn closed_session_is_let_go() {
+    // A session closed elsewhere while the tracker held it.
     let f = fixture();
     let live = LiveSessions::default();
     let mut active = tracked(&f);
@@ -1394,7 +1411,8 @@ fn a_session_closed_meanwhile_is_let_go() {
 }
 
 #[test]
-fn a_start_closes_only_the_sessions_this_pc_left_open() {
+fn start_closes_only_own_sessions() {
+    // Sessions another PC left open stay open.
     let f = fixture();
     devices::ensure_device(&f.db, "laptop", "test", "0.1.0").unwrap();
     let theirs = sessions::create_session(&f.db, &f.game_id, "laptop").unwrap();
@@ -1449,7 +1467,7 @@ fn engine_leaves_held_read_open() {
 }
 
 #[test]
-fn a_session_the_tracker_holds_is_left_open() {
+fn start_leaves_held_session_open() {
     let f = fixture();
     let session = session_after(&f, Duration::ZERO, chrono::Duration::zero());
     let tracked = HashMap::from([(f.game_id.clone(), session)]);
@@ -1460,7 +1478,8 @@ fn a_session_the_tracker_holds_is_left_open() {
 }
 
 #[test]
-fn only_a_game_with_a_session_left_open_waits_for_it() {
+fn only_left_open_game_waits() {
+    // Only a game with a session left open waits for it to close.
     let (db, left_open) = library_with("Left Open");
     let other = games::create_game(
         &db,
@@ -1487,7 +1506,7 @@ fn only_a_game_with_a_session_left_open_waits_for_it() {
 }
 
 #[test]
-fn a_new_session_counts_from_its_start() {
+fn new_session_counts_from_start() {
     let (db, game_id) = library_with("New Game");
     let live = LiveSessions::default();
     let mut active = HashMap::new();
@@ -1607,7 +1626,8 @@ fn restart_keeps_place() {
 }
 
 #[test]
-fn checkpoints_leave_the_library_revision_and_a_start_and_an_end_move_it() {
+fn checkpoints_leave_library_revision() {
+    // A start and an end of a session move it.
     let (db, game_id) = library_with("Long Game");
     let live = LiveSessions::default();
     let mut active = HashMap::new();
@@ -1673,7 +1693,7 @@ fn checkpoints_leave_the_library_revision_and_a_start_and_an_end_move_it() {
 }
 
 #[test]
-fn a_missed_tick_keeps_what_the_tick_before_counted() {
+fn missed_tick_keeps_earlier_count() {
     let f = fixture();
     let live = LiveSessions::default();
     let start = clocks_at(Utc::now());
@@ -1747,7 +1767,7 @@ fn regular_tick_counts_active_time() {
 }
 
 #[test]
-fn sleep_gap_is_skipped_without_flagging() {
+fn sleep_gap_is_skipped_unflagged() {
     let f = fixture_from(Utc::now() - chrono::Duration::hours(3));
     // Linux suspend: the wall clock moved two hours, the monotonic clock did not.
     let mut session = session_after(&f, Duration::from_secs(5), chrono::Duration::hours(2));
@@ -1766,7 +1786,7 @@ fn sleep_gap_is_skipped_without_flagging() {
 }
 
 #[test]
-fn windows_style_sleep_gap_is_skipped() {
+fn windows_sleep_gap_is_skipped() {
     let f = fixture_from(Utc::now() - chrono::Duration::hours(2));
     // Both clocks kept running through sleep.
     let mut session = session_after(&f, Duration::from_secs(3_600), chrono::Duration::hours(1));
@@ -1777,7 +1797,8 @@ fn windows_style_sleep_gap_is_skipped() {
 }
 
 #[test]
-fn wayland_focus_elsewhere_counts_only_for_games_that_never_had_it() {
+fn wayland_counts_never_focused_games() {
+    // A Wayland window in front, which the tracker cannot see.
     let f = fixture();
     let session = session_after(&f, Duration::from_secs(5), chrono::Duration::seconds(5));
     let behind = GameObservation {
@@ -1811,7 +1832,7 @@ fn wayland_focus_elsewhere_counts_only_for_games_that_never_had_it() {
 }
 
 #[test]
-fn every_signal_decides_activity_as_documented() {
+fn signals_decide_activity_as_documented() {
     let f = fixture();
     let mut session = session_after(&f, Duration::from_secs(5), chrono::Duration::seconds(5));
     let settings = settings();
@@ -1865,7 +1886,8 @@ fn every_signal_decides_activity_as_documented() {
 }
 
 #[test]
-fn the_last_input_stays_where_the_idle_time_placed_it() {
+fn last_input_stays_where_read() {
+    // The tick that counts it comes long after the idle time was read.
     let f = fixture();
     let session = session_after(&f, Duration::from_secs(5), chrono::Duration::seconds(5));
     let settings = settings();
@@ -1883,7 +1905,8 @@ fn the_last_input_stays_where_the_idle_time_placed_it() {
 }
 
 #[test]
-fn a_failed_idle_read_goes_by_the_last_reading_or_the_cpu() {
+fn failed_idle_read_falls_back() {
+    // A failed idle read goes by the last reading or the game's CPU use.
     let f = fixture();
     let mut session = session_after(&f, Duration::from_secs(5), chrono::Duration::seconds(5));
     let settings = settings();
@@ -1919,7 +1942,7 @@ fn a_failed_idle_read_goes_by_the_last_reading_or_the_cpu() {
 }
 
 #[test]
-fn a_failed_idle_read_measures_the_cpu_of_games() {
+fn failed_idle_measures_game_cpu() {
     let (db, _) = library_with("Busy Game");
     let library = games::list_local_games(&db).unwrap();
     let mut folders = FolderCache::default();
@@ -2000,7 +2023,7 @@ fn noted_steps_follow_the_limits() {
 }
 
 #[test]
-fn a_short_suspend_is_skipped_not_flagged() {
+fn short_suspend_skipped_not_flagged() {
     let f = fixture_from(Utc::now() - chrono::Duration::minutes(1));
     // Half a minute asleep: too short for the gap limit, but the time
     // the PC slept grew by it.
@@ -2013,7 +2036,8 @@ fn a_short_suspend_is_skipped_not_flagged() {
 }
 
 #[test]
-fn a_negative_or_falling_sleep_reading_changes_nothing() {
+fn bad_sleep_reading_changes_nothing() {
+    // A sleep clock reading below zero or below the one before.
     let f = fixture();
     let mut session = session_after(&f, Duration::from_secs(5), chrono::Duration::seconds(5));
     session.last_asleep_ms = Some(-500);
@@ -2036,7 +2060,7 @@ fn awake_session_after(f: &Fixture, mono: Duration, wall: chrono::Duration) -> A
 }
 
 #[test]
-fn a_tick_that_waited_while_awake_counts_in_full() {
+fn awake_wait_counts_in_full() {
     let f = fixture_from(Utc::now() - chrono::Duration::minutes(5));
     // Three minutes on both clocks, without a sleep, as a tick that waited
     // on the database during a long merge.
@@ -2055,7 +2079,8 @@ fn a_tick_that_waited_while_awake_counts_in_full() {
 }
 
 #[test]
-fn a_clock_step_over_a_minute_while_awake_is_flagged() {
+fn awake_clock_step_is_flagged() {
+    // A step of the wall clock over a minute long.
     let f = fixture_from(Utc::now() - chrono::Duration::hours(3));
     // Two hours on the wall clock in one tick that neither slept nor waited.
     let mut session = awake_session_after(&f, Duration::from_secs(5), chrono::Duration::hours(2));
@@ -2074,7 +2099,7 @@ fn a_clock_step_over_a_minute_while_awake_is_flagged() {
 }
 
 #[test]
-fn a_standby_that_froze_the_tracker_inside_a_tick_is_skipped() {
+fn standby_inside_tick_is_skipped() {
     let f = fixture_from(Utc::now() - chrono::Duration::hours(10));
     // Eight hours on both clocks with the lid closed, which the sleep clock
     // of a Modern Standby does not see, all of it inside the tick and none
@@ -2101,7 +2126,8 @@ fn a_standby_that_froze_the_tracker_inside_a_tick_is_skipped() {
 }
 
 #[test]
-fn a_tick_held_up_under_a_minute_counts_in_full() {
+fn brief_hold_counts_in_full() {
+    // A tick held up for under a minute.
     let f = fixture_from(Utc::now() - chrono::Duration::minutes(5));
     // Fifteen seconds since the tick before, as a busy PC or App Nap can
     // hold the tracker back.
@@ -2115,7 +2141,8 @@ fn a_tick_held_up_under_a_minute_counts_in_full() {
 }
 
 #[test]
-fn a_game_gone_after_a_tick_that_waited_ends_at_its_last_counted_tick() {
+fn ends_at_tick_before_wait() {
+    // A game gone after a tick that waited on the database.
     let f = fixture_from(Utc::now() - chrono::Duration::minutes(5));
     let live = LiveSessions::default();
     let mut active = tracked(&f);
@@ -2383,7 +2410,7 @@ fn counters(event: &crate::db::models::SessionEvent) -> (i64, i64, i64) {
 }
 
 #[test]
-fn steady_play_writes_a_checkpoint_every_interval() {
+fn steady_play_checkpoints_every_interval() {
     let mut d = driven();
     let interval_ms = i64::try_from(CHECKPOINT_INTERVAL.as_millis()).unwrap();
     for _ in 0..60 {
@@ -2401,7 +2428,8 @@ fn steady_play_writes_a_checkpoint_every_interval() {
 }
 
 #[test]
-fn time_between_whole_milliseconds_counts_on_the_next_tick() {
+fn fractional_milliseconds_carry_over() {
+    // Time between whole milliseconds counts on the next tick.
     let mut d = driven();
     let step = POLL_INTERVAL + Duration::from_micros(600);
     let wall_step = chrono::Duration::from_std(step).unwrap();
@@ -2415,7 +2443,7 @@ fn time_between_whole_milliseconds_counts_on_the_next_tick() {
 }
 
 #[test]
-fn a_switch_to_idle_closes_the_stretch_at_the_tick_before() {
+fn switch_to_idle_closes_stretch() {
     let mut d = driven();
     d.ticks(4, true);
     d.ticks(7, false);
@@ -2430,7 +2458,8 @@ fn a_switch_to_idle_closes_the_stretch_at_the_tick_before() {
 }
 
 #[test]
-fn a_long_tick_counts_as_active_only_near_the_input_known() {
+fn long_tick_active_near_input() {
+    // Only the threshold after a known input counts as active.
     let f = fixture();
     let minutes = |count: u64| Duration::from_secs(count * 60);
     let ms = |count: i64| count * 60_000;
@@ -2484,7 +2513,7 @@ fn a_long_tick_counts_as_active_only_near_the_input_known() {
 }
 
 #[test]
-fn a_tick_at_the_lowest_threshold_splits_only_when_late() {
+fn lowest_threshold_splits_late_ticks() {
     let f = fixture();
     let mut session = session_after(&f, Duration::ZERO, chrono::Duration::zero());
     let start = Instant::now() + Duration::from_secs(60);
@@ -2561,7 +2590,8 @@ fn idle_after_a_wait(seen: impl Fn(Instant) -> ActivitySnapshot, after: GameObse
 }
 
 #[test]
-fn a_game_seen_played_before_a_wait_counts_from_when_it_was_seen() {
+fn wait_counts_from_seen_play() {
+    // A game seen played before a tick that waited.
     // It left the front during the wait, while input went on elsewhere.
     let behind = GameObservation {
         has_foreground_window: false,
@@ -2582,7 +2612,7 @@ fn a_game_seen_played_before_a_wait_counts_from_when_it_was_seen() {
 }
 
 #[test]
-fn a_long_tick_stores_where_its_active_part_ends() {
+fn long_tick_stores_active_end() {
     let mut d = driven();
     d.ticks(2, true);
     // Ten minutes on both clocks without input, as a tick that waited on
@@ -2602,7 +2632,8 @@ fn a_long_tick_stores_where_its_active_part_ends() {
 }
 
 #[test]
-fn a_long_tick_whose_last_part_fails_leaves_it_to_the_next_one() {
+fn failed_part_waits_next_tick() {
+    // A long tick whose idle part fails to store.
     let mut d = driven();
     d.ticks(2, true);
     d.session.last_asleep_ms = Some(1_000);
@@ -2627,7 +2658,7 @@ fn a_long_tick_whose_last_part_fails_leaves_it_to_the_next_one() {
 }
 
 #[test]
-fn a_failed_write_leaves_the_tick_for_the_next_one() {
+fn failed_write_retries_next_tick() {
     let mut d = driven();
     d.ticks(2, true);
     let before = (
@@ -2684,7 +2715,8 @@ fn allow_flags(d: &Driven) {
 }
 
 #[test]
-fn a_flag_that_fails_to_store_is_raised_again_by_the_next_tick() {
+fn failed_flag_is_raised_again() {
+    // A clock step back whose flag failed to store.
     let mut d = driven().with_boot_clock();
     d.awake_ticks(2);
     let before = (
@@ -2743,7 +2775,7 @@ fn failed_jump_flag_stays_pending() {
 }
 
 #[test]
-fn a_session_that_ends_with_a_flag_pending_ends_flagged() {
+fn pending_flag_ends_session_flagged() {
     let mut d = driven().with_boot_clock();
     d.awake_ticks(2);
     refuse_flags(&d);
@@ -2771,7 +2803,7 @@ fn a_session_that_ends_with_a_flag_pending_ends_flagged() {
 }
 
 #[test]
-fn a_gap_stores_the_time_before_it_first() {
+fn gap_stores_earlier_time_first() {
     let mut d = driven();
     d.ticks(3, true);
     assert!(d.events("heartbeat").is_empty());
@@ -2792,7 +2824,8 @@ fn a_gap_stores_the_time_before_it_first() {
 }
 
 #[test]
-fn a_folder_counts_only_for_launchers_with_folders_of_their_own_and_below_a_drive() {
+fn folder_counts_only_for_launchers() {
+    // Launchers with folders of their own, and never a whole drive.
     let db = Database::open_in_memory().unwrap();
     // A folder of its own, as the temp folder itself is a mount point on
     // systems that keep it in memory.

@@ -77,7 +77,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lists_installed_games_with_their_programs() {
+    fn lists_installed_games_with_programs() {
         let root = crate::test_support::scratch("amazon-test");
         let folder = root.join("Some Game");
         fs::create_dir_all(folder.join("Bin")).unwrap();

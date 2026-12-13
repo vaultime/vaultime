@@ -542,7 +542,7 @@ mod tests {
     }
 
     #[test]
-    fn hidden_games_stay_listed_with_their_flag() {
+    fn hidden_games_stay_listed_flagged() {
         let db = test_db();
         let g1 = create_game(
             &db,
@@ -645,7 +645,7 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_game_waits_while_the_ledger_moves() {
+    fn delete_waits_for_moving_ledger() {
         let db = test_db();
         let game = create_game(
             &db,
@@ -691,7 +691,7 @@ mod tests {
     }
 
     #[test]
-    fn a_favorite_keeps_the_rest_of_the_metadata() {
+    fn favorite_keeps_other_metadata() {
         let db = test_db();
         let hades = titled(&db, "Hades II", "steam");
         set_launcher_id(&db, &hades, "1145350").unwrap();
@@ -707,7 +707,7 @@ mod tests {
     }
 
     #[test]
-    fn metadata_left_as_it_was_is_not_written() {
+    fn unchanged_metadata_not_written() {
         let db = test_db();
         let hades = titled(&db, "Hades II", "steam");
         let old = "2020-01-01 00:00:00";
@@ -724,7 +724,8 @@ mod tests {
     }
 
     #[test]
-    fn two_installs_count_as_one_game_until_unlinked() {
+    fn linked_installs_count_as_one() {
+        // Two installs of one game, until the player unlinks them.
         let db = test_db();
         let steam = titled(&db, "Cyberpunk 2077", "steam");
         let gog = titled(&db, "Cyberpunk 2077", "gog");
@@ -743,7 +744,7 @@ mod tests {
     }
 
     #[test]
-    fn links_never_chain_and_move_along() {
+    fn links_never_chain_move_along() {
         let db = test_db();
         let steam = titled(&db, "Cyberpunk 2077", "steam");
         let gog = titled(&db, "Cyberpunk 2077", "gog");
@@ -791,7 +792,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_link_keeps_the_old_one() {
+    fn refused_link_keeps_old_one() {
         let db = test_db();
         let steam = titled(&db, "Cyberpunk 2077", "steam");
         let gog = titled(&db, "Cyberpunk 2077", "gog");

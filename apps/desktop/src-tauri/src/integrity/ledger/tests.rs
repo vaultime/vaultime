@@ -141,7 +141,7 @@ fn pinned_as(db: &Database, session: &str, entry_type: &str) -> Vec<String> {
 const HOUR_MS: i64 = 3_600_000;
 
 #[test]
-fn pins_a_checkpoint_each_time_play_enters_a_new_interval() {
+fn pins_checkpoint_each_new_interval() {
     let (db, game) = setup();
     let interval = CHECKPOINT_PIN_INTERVAL_SECS;
     let session = crashed_after(&db, &game, 2 * interval + 60);
@@ -153,7 +153,7 @@ fn pins_a_checkpoint_each_time_play_enters_a_new_interval() {
 }
 
 #[test]
-fn an_honest_crash_keeps_its_time_as_recovered() {
+fn honest_crash_keeps_recovered_time() {
     let (db, game) = setup();
     let seconds = CHECKPOINT_PIN_INTERVAL_SECS + 120;
     let session = crashed_after(&db, &game, seconds);
@@ -164,7 +164,8 @@ fn an_honest_crash_keeps_its_time_as_recovered() {
 }
 
 #[test]
-fn a_checkpoint_raised_after_a_crash_counts_one_interval_at_most() {
+fn raised_checkpoint_counts_one_interval() {
+    // The last checkpoint is raised after a crash.
     let (db, game) = setup();
     let interval_ms = CHECKPOINT_PIN_INTERVAL_SECS * 1_000;
     // Pinned at the first interval, then two more minutes unpinned.
@@ -282,7 +283,8 @@ fn capped_recovery_ends_after_sleep() {
 }
 
 #[test]
-fn sessions_from_before_checkpoint_pins_keep_their_time() {
+fn pre_pin_sessions_keep_time() {
+    // Sessions started before checkpoints were pinned.
     let (db, game) = setup();
     // A start as versions before checkpoint pins wrote it.
     let session = uuid::Uuid::new_v4().to_string();
@@ -320,7 +322,7 @@ fn sessions_from_before_checkpoint_pins_keep_their_time() {
 }
 
 #[test]
-fn pins_every_event_of_a_session_but_its_checkpoints() {
+fn pins_every_event_but_checkpoints() {
     let (db, game) = setup();
     let session = played(&db, &game);
     let pinned: Vec<String> = db
@@ -342,7 +344,8 @@ fn pins_every_event_of_a_session_but_its_checkpoints() {
 }
 
 #[test]
-fn finds_a_session_rebuilt_with_a_sound_chain() {
+fn finds_rebuilt_session_chain() {
+    // A session rebuilt with a sound chain but a longer end.
     let (db, game) = setup();
     let session = played(&db, &game);
     lengthen_end(&db, &session);
@@ -388,7 +391,8 @@ fn lengthen_end(db: &Database, session: &str) {
 }
 
 #[test]
-fn a_session_no_ledger_knows_is_suspicious() {
+fn unknown_session_is_suspicious() {
+    // A session that no ledger knows.
     let (db, game) = setup();
     let slipped_in = played(&db, &game);
     let kept = played(&db, &game);
@@ -404,7 +408,7 @@ fn a_session_no_ledger_knows_is_suspicious() {
 }
 
 #[test]
-fn a_changed_entry_breaks_the_ledger() {
+fn changed_entry_breaks_ledger() {
     let (db, game) = setup();
     let session = played(&db, &game);
     outside(
@@ -415,7 +419,7 @@ fn a_changed_entry_breaks_the_ledger() {
 }
 
 #[test]
-fn an_entry_hashed_again_still_needs_the_key() {
+fn rehashed_entry_still_needs_key() {
     let (db, game) = setup();
     let session = played(&db, &game);
     let key_id = key_id().unwrap();
@@ -462,7 +466,7 @@ fn an_entry_hashed_again_still_needs_the_key() {
 }
 
 #[test]
-fn tells_removed_sessions_from_missing_ones() {
+fn tells_removed_from_missing_sessions() {
     let (db, game) = setup();
     let other = add_game(&db, "Other");
     played(&db, &game);
@@ -480,7 +484,8 @@ fn tells_removed_sessions_from_missing_ones() {
 }
 
 #[test]
-fn the_report_reads_the_ledger_under_every_key_of_this_pc() {
+fn report_reads_every_own_key() {
+    // The ledger under every key of this PC, as after a restore.
     act_as(Some(&test_pc(DEVICE)));
     let (db, game) = setup();
     played(&db, &game);
@@ -503,7 +508,8 @@ fn the_report_reads_the_ledger_under_every_key_of_this_pc() {
 }
 
 #[test]
-fn a_damaged_key_file_is_set_aside_for_a_new_key() {
+fn damaged_key_file_set_aside() {
+    // A new key takes the place of the damaged key file.
     let dir = crate::test_support::scratch("key");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join(DEVICE_KEY_FILE), "not a key").unwrap();
@@ -527,7 +533,8 @@ fn a_damaged_key_file_is_set_aside_for_a_new_key() {
 }
 
 #[test]
-fn a_loaded_key_counts_the_keys_this_pc_signed_with_before() {
+fn loaded_key_counts_earlier_keys() {
+    // The keys this PC signed with before count as its own.
     let dir = crate::test_support::scratch("key");
     fs::create_dir_all(&dir).unwrap();
     let earlier = hex::encode(test_pc("before").0.verifying_key().as_bytes());
@@ -599,7 +606,8 @@ fn new_key_replaces_waiting_key() {
 }
 
 #[test]
-fn a_new_key_keeps_the_old_one_to_hand_over_or_puts_it_back() {
+fn new_key_keeps_old_one() {
+    // It hands over from the old key, or puts it back when given up.
     let dir = crate::test_support::scratch("new-key");
     fs::create_dir_all(&dir).unwrap();
     load_key(&dir, "this-pc").unwrap();
@@ -667,7 +675,7 @@ fn restored_once(dir: &Path) -> (Database, String, String, String) {
 }
 
 #[test]
-fn handed_over_keys_survive_lost_list() {
+fn handed_keys_survive_lost_list() {
     let dir = crate::test_support::scratch("own-keys");
     let (db, game, older, old) = restored_once(&dir);
     let later = played(&db, &game);
@@ -693,7 +701,7 @@ fn handed_over_keys_survive_lost_list() {
 }
 
 #[test]
-fn cut_restore_without_list_not_emptied() {
+fn cut_restore_not_emptied() {
     let dir = crate::test_support::scratch("own-keys");
     fs::create_dir_all(&dir).unwrap();
     load_key(&dir, DEVICE).unwrap();
@@ -716,7 +724,7 @@ fn cut_restore_without_list_not_emptied() {
 }
 
 #[test]
-fn taken_over_keys_survive_lost_list() {
+fn taken_keys_survive_lost_list() {
     let dir = crate::test_support::scratch("own-keys");
     fs::create_dir_all(&dir).unwrap();
     load_key(&dir, DEVICE).unwrap();
@@ -949,7 +957,8 @@ fn unbegun_new_key_leaves_nothing() {
 }
 
 #[test]
-fn only_sound_ledgers_name_own_keys() {
+fn only_sound_ledgers_name_keys() {
+    // The keys this PC counts as its own.
     let dir = crate::test_support::scratch("own-keys");
     let (db, _, _, old) = restored_once(&dir);
     let new = key_id().unwrap();
@@ -985,7 +994,8 @@ fn only_sound_ledgers_name_own_keys() {
 }
 
 #[test]
-fn absurd_values_turn_a_session_suspicious_without_a_panic() {
+fn absurd_values_mark_suspicious() {
+    // Out of range numbers in a pin or the chain cause no panic.
     let (db, game) = setup();
     let session = played(&db, &game);
     // A pin at a place no chain reaches, signed with this PC's key.
@@ -1030,7 +1040,8 @@ fn absurd_values_turn_a_session_suspicious_without_a_panic() {
 }
 
 #[test]
-fn a_takeover_given_up_before_it_is_kept_leaves_this_pc_as_it_was() {
+fn dropped_takeover_changes_nothing() {
+    // A takeover given up before it is kept.
     let pc = test_pc("before");
     act_as(Some(&pc));
     let dir = crate::test_support::scratch("takeover");
@@ -1064,7 +1075,7 @@ fn a_takeover_given_up_before_it_is_kept_leaves_this_pc_as_it_was() {
 }
 
 #[test]
-fn the_ledger_names_the_pc_a_takeover_made_this_one() {
+fn ledger_names_taken_over_pc() {
     let pc = test_pc("before");
     act_as(Some(&pc));
     let (db, _) = setup();
@@ -1110,7 +1121,7 @@ fn the_ledger_names_the_pc_a_takeover_made_this_one() {
 }
 
 #[test]
-fn begins_with_the_sessions_it_finds() {
+fn begins_with_found_sessions() {
     let (db, game) = setup();
     let older = played(&db, &game);
     // As before ledgers existed.
@@ -1133,7 +1144,8 @@ fn begins_with_the_sessions_it_finds() {
 }
 
 #[test]
-fn a_key_without_entries_begins_a_ledger_of_its_own_once() {
+fn new_key_begins_ledger_once() {
+    // A key that has no entries yet begins a ledger of its own.
     let (db, game) = setup();
     let older = played(&db, &game);
     let entries = |db: &Database| -> i64 {
@@ -1185,7 +1197,8 @@ fn carried_on_from(db: &Database, earlier: Earlier) -> LedgerState {
 }
 
 #[test]
-fn a_check_carried_on_with_new_entries_agrees_with_a_full_one() {
+fn carried_check_matches_full_one() {
+    // A check carried on with entries written since.
     let (db, game) = setup();
     played(&db, &game);
     let earlier = checked_now(&db);
@@ -1233,7 +1246,7 @@ fn a_check_carried_on_with_new_entries_agrees_with_a_full_one() {
 }
 
 #[test]
-fn an_entry_written_outside_vaultime_is_never_signed_over() {
+fn outside_entry_never_signed_over() {
     let (db, game) = setup();
     played(&db, &game);
     let key_id = key_id().unwrap();
@@ -1254,7 +1267,7 @@ fn an_entry_written_outside_vaultime_is_never_signed_over() {
 }
 
 #[test]
-fn a_gap_filled_later_checks_that_ledger_again() {
+fn filled_gap_rechecks_ledger() {
     let (db, game) = setup();
     played(&db, &game);
     let key_id = key_id().unwrap();
@@ -1306,7 +1319,7 @@ fn a_gap_filled_later_checks_that_ledger_again() {
 }
 
 #[test]
-fn a_check_is_not_carried_on_from_a_row_that_changed() {
+fn changed_row_stops_carried_check() {
     let (db, game) = setup();
     played(&db, &game);
     let earlier = checked_now(&db);
@@ -1333,7 +1346,8 @@ fn a_check_is_not_carried_on_from_a_row_that_changed() {
 }
 
 #[test]
-fn an_old_entry_another_program_changed_shows_at_the_next_look() {
+fn outside_edit_shows_next_look() {
+    // Another program changed an old entry and left its hash.
     let dir = crate::test_support::scratch("ledger-outside");
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("vaultime.db");
@@ -1363,7 +1377,8 @@ fn an_old_entry_another_program_changed_shows_at_the_next_look() {
 }
 
 #[test]
-fn a_device_seen_without_trusted_keys_is_known_by_none() {
+fn untrusted_device_known_by_none() {
+    // A device seen in a merge without keys trusted for it.
     let (db, _) = setup();
     let known = |device: &str| db.with_conn(|conn| known_keys(conn, device)).unwrap();
     assert_eq!(known("phone"), Some(HashSet::new()));
@@ -1384,7 +1399,8 @@ fn a_device_seen_without_trusted_keys_is_known_by_none() {
 }
 
 #[test]
-fn a_backup_comes_after_the_entry_of_its_key_and_past_it_for_a_key_signed_with_before() {
+fn backup_comes_after_key_entry() {
+    // And past it for a key this PC signed with before.
     let (db, _) = setup();
     let head = db
         .with_conn(|conn| backup_head(conn, &this_device()?))
@@ -1457,7 +1473,7 @@ fn owed_pins_sign_late() {
 }
 
 #[test]
-fn key_owing_nothing_asks_no_look() {
+fn no_owed_pins_no_look() {
     act_as(Some(&test_pc(DEVICE)));
     let (db, _) = setup();
     let_key_wait();
@@ -1469,7 +1485,7 @@ fn key_owing_nothing_asks_no_look() {
 }
 
 #[test]
-fn new_key_for_unbegun_ledger_carries() {
+fn new_unbegun_key_carries_sessions() {
     act_as(Some(&test_pc(DEVICE)));
     let db = Database::open_in_memory().unwrap();
     devices::ensure_device(&db, DEVICE, "linux", "0.0.0").unwrap();

@@ -592,7 +592,8 @@ mod tests {
     }
 
     #[test]
-    fn lists_the_newest_backup_of_every_other_pc() {
+    fn lists_newest_backup_per_pc() {
+        // Every other PC, each with whether that backup is newer than one merged.
         let db = database();
         ledger::act_as(Some(&ledger::test_pc("device")));
         let pcs = cloud_pcs(&db, &backups(), &[Zeroizing::new(KEY)], &names()).unwrap();
@@ -675,7 +676,8 @@ mod tests {
     }
 
     #[test]
-    fn a_name_sealed_with_another_key_falls_back_to_the_one_known_here() {
+    fn unreadable_name_takes_known_one() {
+        // A PC name sealed with another key falls back to the name known here.
         let db = database();
         ledger::act_as(Some(&ledger::test_pc("device")));
         devices::rename_device(&db, "laptop", "Old laptop").unwrap();
@@ -692,7 +694,8 @@ mod tests {
     }
 
     #[test]
-    fn a_name_sealed_with_the_key_of_0_7_opens_with_it_after_the_move() {
+    fn name_opens_with_old_key() {
+        // A PC name sealed with the key of 0.7, after the account moved.
         let db = database();
         ledger::act_as(Some(&ledger::test_pc("device")));
         let pcs = cloud_pcs(
@@ -822,7 +825,7 @@ mod tests {
     /// backups, through `scripts/cloud-e2e.sh`.
     #[test]
     #[ignore = "needs a running API with open sign-ups, set VAULTIME_E2E_API"]
-    fn two_pcs_merge_through_the_cloud() {
+    fn two_pcs_merge_through_cloud() {
         let api = std::env::var("VAULTIME_E2E_API").unwrap();
         let name = format!("two-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let device = crate::cloud::account::ThisDevice {
@@ -991,7 +994,7 @@ mod tests {
     /// on writing as it turned away.
     #[test]
     #[ignore = "needs a running API with open sign-ups, set VAULTIME_E2E_API"]
-    fn two_pcs_merge_through_device_sign_ins() {
+    fn merge_through_device_sign_ins() {
         let api = std::env::var("VAULTIME_E2E_API").unwrap();
         let name = format!("e2e-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let device = crate::cloud::account::ThisDevice {
@@ -1312,7 +1315,8 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_refused_after_a_whole_download_is_not_downloaded_again() {
+    fn refused_backup_not_downloaded_again() {
+        // The refusal came after the whole download.
         let (desktop, mut listed) = merged_laptop("laptop-refused");
         // The server hands out a backup of another device as the laptop's.
         let phone = crate::backup::testing::Pc::new("phone-refused");
@@ -1345,7 +1349,8 @@ mod tests {
     }
 
     #[test]
-    fn a_download_cut_short_is_tried_again_at_the_next_check() {
+    fn cut_short_download_tried_again() {
+        // It goes again at the next check and never waits for a newer backup.
         let (desktop, listed) = merged_laptop("laptop-cut");
         for _ in 0..2 {
             let (address, served) =
@@ -1365,7 +1370,8 @@ mod tests {
     }
 
     #[test]
-    fn a_preview_that_fails_after_the_download_lets_the_copy_go() {
+    fn failed_preview_lets_copy_go() {
+        // The preview fails after the download, as the PC's keys never come.
         let laptop = crate::backup::testing::Pc::new("laptop");
         let backup = laptop.back_up();
         let desktop = crate::backup::testing::Pc::new("desktop");
@@ -1390,7 +1396,8 @@ mod tests {
     }
 
     #[test]
-    fn an_automatic_merge_links_new_games_on_the_same_launcher_id_only() {
+    fn auto_links_by_launcher_id() {
+        // An automatic merge links new games only by launcher id, never by title.
         let game = |id: &str, because: Option<&str>, counts_as: Option<&str>| merge::MergeGame {
             game_id: id.into(),
             suggested_game_id: because.map(|_| format!("ours-{id}")),

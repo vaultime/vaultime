@@ -286,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn save_takes_only_the_timed_game() {
+    fn save_takes_only_timed_game() {
         ledger::act_as(Some(&ledger::test_pc("device")));
         let db = database();
         let hades = game(&db, "Hades");
@@ -298,7 +298,7 @@ mod tests {
     }
 
     #[test]
-    fn a_timer_runs_until_it_is_cleared() {
+    fn timer_runs_until_cleared() {
         let db = database();
         let hades = game(&db, "Hades");
         assert_eq!(current(&db, "device").unwrap(), None);
@@ -327,7 +327,7 @@ mod tests {
     }
 
     #[test]
-    fn a_clock_change_during_a_timer_leaves_its_length() {
+    fn clock_change_keeps_timer_length() {
         let started = DateTime::parse_from_rfc3339("2026-12-07T18:00:00.000Z")
             .unwrap()
             .with_timezone(&Utc);
@@ -389,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn a_timer_of_an_older_version_still_reads() {
+    fn older_version_timer_still_reads() {
         let db = database();
         let hades = game(&db, "Hades");
         let older = format!(r#"{{"game_id":"{hades}","started_at":"2026-12-07T18:00:00.000Z"}}"#);
@@ -399,7 +399,7 @@ mod tests {
     }
 
     #[test]
-    fn a_deleted_game_takes_its_timer_along() {
+    fn deleted_game_clears_its_timer() {
         let db = database();
         let hades = game(&db, "Hades");
         start(&db, &hades, "device").unwrap();
@@ -412,7 +412,7 @@ mod tests {
     }
 
     #[test]
-    fn a_game_of_another_pc_is_timed_there() {
+    fn other_pc_game_timed_there() {
         let db = database();
         let hades = game(&db, "Hades");
         db.with_conn(|conn| {

@@ -221,7 +221,8 @@ mod tests {
     }
 
     #[test]
-    fn steps_that_do_not_add_up_fail() {
+    fn unbalanced_steps_fail() {
+        // Clock steps whose walls or offsets do not add up.
         let (db, game_id) = library();
         // Walls a minute apart for a step of two.
         let apart = ten_minutes_in(&db, &game_id);
@@ -350,7 +351,8 @@ mod tests {
     }
 
     #[test]
-    fn step_back_merges_byte_for_byte() {
+    fn step_back_merges_unchanged() {
+        // A session with a clock set back comes in byte for byte.
         let desktop = Pc::new("desktop");
         let laptop = Pc::new("laptop");
         let game = laptop.game("Hades", None);

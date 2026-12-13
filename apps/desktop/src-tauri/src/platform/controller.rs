@@ -595,7 +595,8 @@ mod tests {
     }
 
     #[test]
-    fn pads_count_button_changes_and_real_moves_only() {
+    fn pads_count_only_real_changes() {
+        // Button changes count, held buttons and noise on sticks and triggers do not.
         const BUTTON_A: u32 = 1;
         let mut pad = super::Pad::new(0, [0, 0], [(-32_767, 32_767), (0, 32_767)]);
         assert!(
@@ -611,7 +612,7 @@ mod tests {
     }
 
     #[test]
-    fn pads_start_over_after_changes_left_unread() {
+    fn pads_reset_after_missed_changes() {
         const BUTTON_A: u32 = 1;
         let mut pad = super::Pad::new(0, [0], [(-32_767, 32_767)]);
         assert!(pad.changed(0, [20_000]));
@@ -624,7 +625,7 @@ mod tests {
     }
 
     #[test]
-    fn pads_count_a_press_that_comes_after_changes_left_unread() {
+    fn press_after_missed_changes_counts() {
         const BUTTON_A: u32 = 1;
         let mut pad = super::Pad::new(0, [0], [(-32_767, 32_767)]);
         assert!(pad.changed(0, [20_000]));
@@ -641,7 +642,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn xinput_counts_presses_and_real_moves_only() {
+    fn xinput_counts_only_real_input() {
         use windows_sys::Win32::UI::Input::XboxController::{XINPUT_GAMEPAD_A, XINPUT_STATE};
 
         let rest = XINPUT_STATE::default();
@@ -726,7 +727,7 @@ mod tests {
         }
 
         #[test]
-        fn polls_controllers_and_leaves_keyboards_alone() {
+        fn polls_controllers_not_keyboards() {
             let root = crate::test_support::scratch("controller-test");
             let (sysfs, dev) = (root.join("sys"), root.join("dev"));
             fs::create_dir_all(&dev).unwrap();
@@ -770,7 +771,7 @@ mod tests {
         }
 
         #[test]
-        fn a_controller_that_did_not_open_is_tried_again() {
+        fn unopened_controller_is_tried_again() {
             let root = crate::test_support::scratch("controller-retry");
             let (sysfs, dev) = (root.join("sys"), root.join("dev"));
             fs::create_dir_all(&dev).unwrap();
@@ -790,7 +791,7 @@ mod tests {
         }
 
         #[test]
-        fn a_controller_whose_node_changed_is_opened_again() {
+        fn renewed_node_is_opened_again() {
             let root = crate::test_support::scratch("controller-renewed");
             let (sysfs, dev) = (root.join("sys"), root.join("dev"));
             fs::create_dir_all(&dev).unwrap();
@@ -833,7 +834,7 @@ mod tests {
         }
 
         #[test]
-        fn a_name_another_device_takes_again_is_looked_at_again() {
+        fn reused_name_is_checked_again() {
             let root = crate::test_support::scratch("controller-reuse");
             let (sysfs, dev) = (root.join("sys"), root.join("dev"));
             fs::create_dir_all(&dev).unwrap();
@@ -854,7 +855,7 @@ mod tests {
         }
 
         #[test]
-        fn counts_stick_moves_past_the_noise() {
+        fn counts_stick_moves_past_noise() {
             let path = crate::test_support::scratch("controller-axis");
             fs::write(
                 &path,

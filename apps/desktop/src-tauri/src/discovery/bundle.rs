@@ -158,7 +158,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_the_program_its_plist_names() {
+    fn finds_program_plist_names() {
         let root = crate::test_support::scratch("bundle-test");
         let bundle = root.join("Velvet Static.app");
         let program = write_bundle(&bundle, "VelvetStatic");
@@ -173,7 +173,8 @@ mod tests {
     }
 
     #[test]
-    fn falls_back_to_the_name_or_the_only_program() {
+    fn program_falls_back_without_plist() {
+        // The program named like the bundle, else the only one there.
         let root = crate::test_support::scratch("bundle-plain");
         let named = root.join("Game.app/Contents/MacOS");
         fs::create_dir_all(&named).unwrap();
@@ -199,7 +200,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bundle_is_a_game_by_its_category() {
+    fn bundle_is_game_by_category() {
         let root = crate::test_support::scratch("bundle-category");
         let game = root.join("Velvet Static.app");
         let program = write_bundle_in(
@@ -226,7 +227,8 @@ mod tests {
     }
 
     #[test]
-    fn games_and_each_kind_of_them_count() {
+    fn game_categories_count() {
+        // Every kind of games category counts too, in any letter case.
         for category in [
             "public.app-category.games",
             "public.app-category.role-playing-games",
@@ -270,7 +272,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_strings_from_xml_property_lists() {
+    fn reads_xml_plist_strings() {
         let plist = "<key>CFBundleExecutable</key>\n  <string>Tom &amp; Jerry</string>";
         assert_eq!(
             plist_string(plist, "CFBundleExecutable").as_deref(),

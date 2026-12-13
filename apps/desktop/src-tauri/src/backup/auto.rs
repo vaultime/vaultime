@@ -1544,7 +1544,8 @@ mod tests {
     }
 
     #[test]
-    fn backs_up_once_until_due_and_follows_the_settings() {
+    fn backs_up_once_until_due() {
+        // It also follows the picked folder and the switch in the settings.
         let root = crate::test_support::scratch("auto-run");
         fs::create_dir_all(root.join("asset-cache")).unwrap();
         let context = AppContext {
@@ -1595,7 +1596,7 @@ mod tests {
     }
 
     #[test]
-    fn a_day_without_changes_adds_no_backup() {
+    fn unchanged_day_adds_no_backup() {
         let root = crate::test_support::scratch("auto-same");
         let cache = root.join("asset-cache");
         fs::create_dir_all(cache.join("game")).unwrap();
@@ -1716,7 +1717,8 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_newest_and_never_touches_other_backups() {
+    fn keeps_newest_spares_other_backups() {
+        // Pruning the daily backups beside ones made by hand or unfinished.
         let folder = crate::test_support::scratch("auto-test");
         let me = Some("desktop");
         let oldest = backup(&folder, "vaultime-auto-20260901T010000Z", me);
@@ -1738,7 +1740,8 @@ mod tests {
     }
 
     #[test]
-    fn backups_before_a_merge_leave_the_daily_ones_alone() {
+    fn merge_backups_spare_daily_ones() {
+        // Pruning the backups made before a merge in a folder with a daily one.
         let folder = crate::test_support::scratch("auto-merges");
         let me = Some("desktop");
         let daily = backup(&folder, "vaultime-auto-20260901T010000Z", me);
@@ -1838,7 +1841,8 @@ mod tests {
     }
 
     #[test]
-    fn a_merge_goes_on_while_a_daily_backup_writes_into_a_folder_that_stalls() {
+    fn merge_passes_stalled_daily_backup() {
+        // A daily backup writes into a picked folder that stalls meanwhile.
         let laptop = crate::backup::testing::Pc::new("laptop");
         let theirs = laptop.game("Celeste", None);
         laptop.play(&theirs, 20);
@@ -1877,7 +1881,8 @@ mod tests {
     }
 
     #[test]
-    fn a_daily_backup_a_restore_came_between_is_left_out() {
+    fn restore_midway_drops_daily_backup() {
+        // A restore runs while the daily backup writes.
         // Before the backup looks under the ledger lock, and after, while its
         // manifest goes in place.
         for stop in [&WRITING, &PLACED] {
@@ -1917,7 +1922,8 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_on_quit_carried_over_while_a_merge_repairs_it_keeps_the_repair() {
+    fn carried_quit_backup_keeps_repair() {
+        // A merge repairs the backup on quit while the start carries it over.
         let pc = crate::backup::testing::Pc::new("desktop");
         let game = pc.game("Hades", None);
         pc.play(&game, 30);
@@ -1974,7 +1980,8 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_spelled_two_ways_has_one_lock() {
+    fn two_spellings_share_one_lock() {
+        // One folder reached through two spellings of its path.
         let root = crate::test_support::scratch("two-spellings");
         fs::create_dir_all(root.join("backups")).unwrap();
         fs::create_dir_all(root.join("other")).unwrap();
@@ -1993,7 +2000,8 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_is_deleted_under_the_lock_that_tidies_its_folder() {
+    fn delete_waits_for_tidy_lock() {
+        // Deleting a backup takes the lock that tidies its folder.
         let root = crate::test_support::scratch("deleted-tidily");
         let backup = root.join("vaultime-auto-20260901T010000000Z");
         fs::create_dir_all(&backup).unwrap();
@@ -2021,7 +2029,8 @@ mod tests {
     }
 
     #[test]
-    fn a_prune_waits_for_a_repair_in_its_folder() {
+    fn prune_waits_for_repair() {
+        // The repair is of a backup in the folder the prune tidies.
         let pc = crate::backup::testing::Pc::new("desktop");
         let game = pc.game("Hades", None);
         pc.play(&game, 30);
@@ -2073,7 +2082,8 @@ mod tests {
     }
 
     #[test]
-    fn a_sync_folder_picked_while_the_backup_drive_is_away_is_taken_back_and_waits() {
+    fn sync_pick_waits_for_drive() {
+        // The sync folder is picked again while the backup drive is away.
         let pc = crate::backup::testing::Pc::new("desktop");
         let picked = picked_folder(&pc);
         let game = pc.game("Hades", None);
@@ -2115,7 +2125,8 @@ mod tests {
     }
 
     #[test]
-    fn a_daily_backup_puts_its_manifest_in_place_outside_the_ledger_lock() {
+    fn manifest_placed_outside_ledger_lock() {
+        // The daily backup goes into a picked folder.
         let pc = crate::backup::testing::Pc::new("desktop");
         picked_folder(&pc);
         let game = pc.game("Hades", None);
@@ -2143,7 +2154,8 @@ mod tests {
     }
 
     #[test]
-    fn a_paired_device_gets_a_daily_backup_only_once_it_is_noted() {
+    fn paired_gets_only_noted_daily() {
+        // A paired device asks while the daily backup is in place but not noted.
         let pc = crate::backup::testing::Pc::new("desktop");
         let game = pc.game("Hades", None);
         pc.play(&game, 30);
@@ -2165,7 +2177,8 @@ mod tests {
     }
 
     #[test]
-    fn quitting_leaves_its_backup_out_when_a_merge_takes_the_ledger_meanwhile() {
+    fn quit_backup_yields_to_merge() {
+        // A merge takes the ledger while the backup on quit is written.
         let pc = crate::backup::testing::Pc::new("desktop");
         let game = pc.game("Hades", None);
         pc.play(&game, 30);
@@ -2196,7 +2209,8 @@ mod tests {
     }
 
     #[test]
-    fn quitting_backs_up_to_the_data_folder_while_the_picked_one_stalls() {
+    fn quit_uses_data_folder() {
+        // The picked folder stalls under a daily backup meanwhile.
         let pc = crate::backup::testing::Pc::new("desktop");
         picked_folder(&pc);
         let game = pc.game("Hades", None);
@@ -2227,7 +2241,8 @@ mod tests {
     }
 
     #[test]
-    fn the_next_backup_carries_the_backup_on_quit_into_the_picked_folder() {
+    fn next_start_carries_quit_backup() {
+        // It carries the backup on quit into the picked folder.
         let pc = crate::backup::testing::Pc::new("desktop");
         let picked = picked_folder(&pc);
         let game = pc.game("Hades", None);
@@ -2264,7 +2279,8 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_on_quit_that_changed_since_is_never_carried_and_goes_once_a_newer_one_is_there() {
+    fn changed_quit_backup_never_carried() {
+        // It goes once a newer backup is in the picked folder.
         let pc = crate::backup::testing::Pc::new("desktop");
         let picked = picked_folder(&pc);
         let game = pc.game("Hades", None);
@@ -2292,7 +2308,8 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_on_quit_in_the_data_folder_becomes_a_daily_one_at_the_next_start() {
+    fn quit_backup_becomes_daily_one() {
+        // The backup on quit in the data folder turns daily at the next start.
         let pc = crate::backup::testing::Pc::new("desktop");
         let game = pc.game("Hades", None);
         pc.play(&game, 30);
@@ -2320,7 +2337,8 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_on_quit_that_the_picked_folder_holds_already_goes_without_a_copy() {
+    fn quit_backup_goes_without_copy() {
+        // The picked folder already holds what the backup on quit holds.
         let pc = crate::backup::testing::Pc::new("desktop");
         let picked = picked_folder(&pc);
         let game = pc.game("Hades", None);
@@ -2337,7 +2355,8 @@ mod tests {
     }
 
     #[test]
-    fn quitting_goes_by_the_history_for_a_backup_made_lately_in_the_picked_folder() {
+    fn quit_goes_by_history() {
+        // A backup made lately in the picked folder is noted in the history.
         let pc = crate::backup::testing::Pc::new("desktop");
         picked_folder(&pc);
         let game = pc.game("Hades", None);
@@ -2353,7 +2372,7 @@ mod tests {
     }
 
     #[test]
-    fn quit_counts_daily_of_this_run() {
+    fn quit_counts_daily_this_run() {
         let pc = crate::backup::testing::Pc::new("desktop");
         picked_folder(&pc);
         let game = pc.game("Hades", None);
@@ -2378,7 +2397,8 @@ mod tests {
     }
 
     #[test]
-    fn quitting_counts_no_daily_backup_from_before_a_restore_that_took_over_a_pc() {
+    fn quit_ignores_daily_before_takeover() {
+        // A restore took over a PC, and the daily backup is from before it.
         use crate::backup::testing::MINUTE;
         use crate::db::repo::sessions;
         use crate::integrity::STATUS_LOCAL;
@@ -2428,7 +2448,7 @@ mod tests {
     }
 
     #[test]
-    fn quitting_never_waits_for_a_merge() {
+    fn quit_never_waits_for_merge() {
         let pc = crate::backup::testing::Pc::new("desktop");
         let game = pc.game("Hades", None);
         pc.play(&game, 30);
@@ -2470,7 +2490,8 @@ mod tests {
     }
 
     #[test]
-    fn backups_of_one_second_start_in_the_order_of_their_names() {
+    fn same_second_orders_by_name() {
+        // Two backups started within one second of each other.
         let at = |name: &str| started_at(Path::new(name)).unwrap();
         assert!(
             at("vaultime-paired-20261207T120000571Z") > at("vaultime-auto-20261207T120000212Z")
@@ -2482,7 +2503,8 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_that_finished_ahead_of_the_clock_makes_the_next_one_due() {
+    fn future_backup_makes_next_due() {
+        // A backup that finished ahead of the clock, as one a sync service wrote.
         let pc = crate::backup::testing::Pc::new("desktop");
         let game = pc.game("Hades", None);
         pc.play(&game, 30);
@@ -2602,7 +2624,7 @@ mod tests {
     }
 
     #[test]
-    fn paired_backup_after_clock_set_back() {
+    fn paired_backup_after_clock_back() {
         let phone = crate::backup::testing::Pc::phone("phone");
         let game = phone.game("Velvet Static", None);
         let data = phone.context.app_dir.join(AUTO_BACKUP_DIR);
@@ -2670,7 +2692,7 @@ mod tests {
     }
 
     #[test]
-    fn quit_backup_carried_after_clock_back() {
+    fn quit_carried_after_clock_back() {
         let pc = crate::backup::testing::Pc::new("desktop");
         let picked = picked_folder(&pc);
         let game = pc.game("Hades", None);
@@ -2710,7 +2732,7 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_quitting_skipped_comes_at_the_next_start() {
+    fn start_makes_skipped_quit_backup() {
         let pc = crate::backup::testing::Pc::new("desktop");
         let game = pc.game("Hades", None);
         pc.play(&game, 30);
@@ -2741,7 +2763,7 @@ mod tests {
     }
 
     #[test]
-    fn the_daily_check_waits_for_the_ledger() {
+    fn daily_check_waits_for_ledger() {
         let pc = crate::backup::testing::Pc::new("desktop");
         let game = pc.game("Hades", None);
         pc.play(&game, 30);
@@ -2766,7 +2788,8 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_before_a_restore_pushes_out_the_oldest_once_the_restore_went_through() {
+    fn restore_backups_prune_once_restored() {
+        // The oldest backup before a restore goes only after the restore.
         let pc = crate::backup::testing::Pc::new("desktop");
         let game = pc.game("Hades", None);
         let mut saved = Vec::new();
@@ -2790,7 +2813,8 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_before_a_restore_is_taken_again_or_links_the_artwork_of_the_one_before() {
+    fn restore_backup_reused_or_linked() {
+        // A new backup before a restore links the artwork of the one before.
         let pc = crate::backup::testing::Pc::new("desktop");
         // The daily backups go elsewhere, so the data folder holds no other
         // sort to link from.
@@ -2834,7 +2858,8 @@ mod tests {
     }
 
     #[test]
-    fn backups_that_stay_with_the_device_go_to_the_data_folder() {
+    fn device_backups_use_data_folder() {
+        // Backups that stay with the device, before a merge and for a paired one.
         let pc = crate::backup::testing::Pc::new("desktop");
         let data = pc.context.app_dir.join(AUTO_BACKUP_DIR);
         let away = pc.context.app_dir.join("nas").join("backups");
@@ -2901,7 +2926,8 @@ mod tests {
     }
 
     #[test]
-    fn backups_older_versions_left_in_the_picked_folder_go_as_new_ones_come() {
+    fn new_backups_push_out_leftovers() {
+        // Backups that older versions left in the picked folder.
         let pc = crate::backup::testing::Pc::new("desktop");
         let data = pc.context.app_dir.join(AUTO_BACKUP_DIR);
         let picked = pc.context.app_dir.join("nas");
@@ -2955,7 +2981,8 @@ mod tests {
     }
 
     #[test]
-    fn a_daily_backup_that_fails_shows_first_in_the_history_until_one_gets_through() {
+    fn failed_daily_backup_heads_history() {
+        // It stays first until a daily backup gets through.
         let pc = crate::backup::testing::Pc::new("study");
         let picked = pc.context.app_dir.join("unplugged");
         settings::set_setting(
@@ -3162,7 +3189,7 @@ mod tests {
     }
 
     #[test]
-    fn after_play_goes_to_the_sync_folder() {
+    fn after_play_reaches_sync_folder() {
         let pc = crate::backup::testing::Pc::new("desktop");
         let sync = syncing(&pc);
         let data = pc.context.app_dir.join(AUTO_BACKUP_DIR);
@@ -3240,7 +3267,7 @@ mod tests {
     }
 
     #[test]
-    fn after_play_keeps_to_the_switch() {
+    fn after_play_keeps_to_switch() {
         let pc = crate::backup::testing::Pc::new("desktop");
         let sync = syncing(&pc);
         let game = pc.game("Hades", None);
@@ -3262,7 +3289,7 @@ mod tests {
     }
 
     #[test]
-    fn after_play_waits_for_the_window() {
+    fn after_play_waits_for_window() {
         let pc = crate::backup::testing::Pc::new("desktop");
         let sync = syncing(&pc);
         guarded::guard_for_test(&sync);
@@ -3276,7 +3303,8 @@ mod tests {
     }
 
     #[test]
-    fn guarded_sync_copy_waits_for_window() {
+    fn sync_copy_waits_for_window() {
+        // A sync folder in iCloud Drive, which macOS asks about first.
         let pc = crate::backup::testing::Pc::new("desktop");
         let sync = pc.context.app_dir.join("iCloud Drive");
         fs::create_dir_all(&sync).unwrap();
@@ -3340,7 +3368,8 @@ mod tests {
     }
 
     #[test]
-    fn pcs_sharing_a_folder_keep_their_own_backups() {
+    fn each_pc_keeps_own_backups() {
+        // PCs that share one backup folder.
         let folder = crate::test_support::scratch("auto-shared");
         let mine = backup(&folder, "vaultime-auto-20260901T010000Z", Some("desktop"));
         let theirs = backup(&folder, "vaultime-auto-20260902T010000Z", Some("laptop"));

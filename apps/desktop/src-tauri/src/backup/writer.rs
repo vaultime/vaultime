@@ -142,19 +142,21 @@ mod tests {
     }
 
     #[test]
-    fn a_pc_the_server_does_not_know_is_registered() {
+    fn unknown_pc_is_registered() {
         assert_eq!(step_for(None, false, false, &[]), Step::Register);
     }
 
     #[test]
-    fn the_own_key_continues_only_from_an_entry_of_its_chain() {
+    fn own_key_continues_from_chain() {
+        // Only from an entry of its own chain.
         assert_eq!(step_for(Some(MINE), true, false, &[]), Step::Continue);
         assert_eq!(step_for(Some("AA11"), true, false, &[]), Step::Continue);
         assert_eq!(step_for(Some(MINE), false, false, &[]), Step::Moved);
     }
 
     #[test]
-    fn an_earlier_key_hands_over_and_a_taken_over_one_is_reclaimed() {
+    fn earlier_key_hands_over() {
+        // A key that was taken over is reclaimed.
         assert_eq!(step_for(Some("bb22"), false, true, &[]), Step::HandOver);
         assert_eq!(
             step_for(Some("bb22"), true, false, &["bb22"]),
@@ -182,12 +184,13 @@ mod tests {
     }
 
     #[test]
-    fn a_taken_over_pc_that_went_on_backing_up_is_not_taken_back_by_itself() {
+    fn taken_over_pc_stays_moved() {
+        // A PC taken over that went on backing up is never taken back by itself.
         assert_eq!(step_for(Some("bb22"), false, false, &["bb22"]), Step::Moved);
     }
 
     #[test]
-    fn messages_name_every_part_as_the_server_checks_them() {
+    fn messages_name_every_checked_part() {
         assert_eq!(
             backup_message("acc", "desk", (3, "b3"), (5, "h5"), "sum"),
             "vaultime backup v1\nacc\ndesk\n3:b3\n5:h5\nsum"

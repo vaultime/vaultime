@@ -749,7 +749,8 @@ mod tests {
     use crate::db::models::CreateGame;
 
     #[test]
-    fn offers_the_programs_seen_running_that_are_no_game_yet() {
+    fn offers_seen_running_new_programs() {
+        // Programs already added as a game or gone from the disk are forgotten.
         let db = Database::open_in_memory().unwrap();
         let folder = crate::test_support::scratch("seen");
         let program = |name: &str| {
@@ -789,7 +790,7 @@ mod tests {
     }
 
     #[test]
-    fn a_program_on_a_drive_that_is_away_waits() {
+    fn program_on_away_drive_waits() {
         let db = Database::open_in_memory().unwrap();
         let minutes = i64::try_from(SEEN_RUNNING_MIN.as_secs()).unwrap();
         seen::add_front_time(&db, "X:/Games/Tunic/Tunic.exe", "Tunic", minutes).unwrap();
@@ -798,7 +799,8 @@ mod tests {
     }
 
     #[test]
-    fn of_the_apps_seen_running_in_an_app_folder_only_games_stay() {
+    fn app_folder_keeps_only_games() {
+        // Apps seen running in an app folder, told apart by bundle category.
         let db = Database::open_in_memory().unwrap();
         let apps = crate::test_support::scratch("seen-apps");
         let game = bundle::write_bundle_in(
@@ -825,7 +827,8 @@ mod tests {
     }
 
     #[test]
-    fn games_learn_their_launcher_id_from_a_scan() {
+    fn scan_teaches_launcher_ids() {
+        // Matched by program or folder, and only from their own launcher.
         let db = Database::open_in_memory().unwrap();
         let add = |title: &str, exe: &str, source: Option<&str>| {
             games::create_game(
@@ -874,7 +877,7 @@ mod tests {
     }
 
     #[test]
-    fn launcher_programs_that_point_nowhere_are_left_out() {
+    fn leaves_out_missing_launcher_programs() {
         let candidate = |exe: &str, source: &str| DiscoveredGame {
             title: "Hades".into(),
             executable_path: exe.into(),
@@ -895,7 +898,8 @@ mod tests {
     }
 
     #[test]
-    fn a_launcher_game_with_a_new_program_is_in_the_library() {
+    fn new_program_counts_as_added() {
+        // The launcher's game is in the library under its old program.
         let db = Database::open_in_memory().unwrap();
         games::create_game(
             &db,
@@ -921,7 +925,7 @@ mod tests {
     }
 
     #[test]
-    fn a_game_from_another_launcher_is_marked_as_the_same_game() {
+    fn marks_other_launchers_same_game() {
         let db = Database::open_in_memory().unwrap();
         let add = |title: &str, folder: &str, source: &str| {
             games::create_game(
@@ -985,7 +989,7 @@ mod tests {
     }
 
     #[test]
-    fn looks_up_everything_and_keeps_the_order() {
+    fn looks_up_all_in_order() {
         let items: Vec<u32> = (0..100).collect();
         let odd = look_up_all(&items, |item| (item % 2 == 1).then_some(item * 10));
         assert_eq!(odd, (0..50).map(|n| (2 * n + 1) * 10).collect::<Vec<_>>());
@@ -993,7 +997,7 @@ mod tests {
     }
 
     #[test]
-    fn imports_new_candidates_with_their_launcher_id_and_link() {
+    fn imports_launcher_id_and_link() {
         let db = Database::open_in_memory().unwrap();
         let cache = crate::test_support::scratch("import");
         let assets = AssetManager::new(cache.to_path_buf());
@@ -1104,7 +1108,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn prefers_the_executable_named_like_the_game() {
+    fn prefers_exe_named_like_game() {
         let files = [
             ("Ship/F10.exe", 9_206_784),
             ("Release/F10.exe", 9_206_784),
@@ -1133,7 +1137,8 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn skips_source_engine_tools_and_servers() {
+    fn skips_source_engine_tools() {
+        // Dedicated servers are skipped too.
         let files = [
             ("bin/x64/qc_eyes.exe", 3_694_744),
             ("bin/x64/elementviewer.exe", 3_636_376),
@@ -1160,7 +1165,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn picks_hoyoplay_games_over_their_helpers() {
+    fn picks_hoyoplay_games_over_helpers() {
         let genshin = [
             ("GenshinImpact.exe", 444_260_776),
             ("GenshinImpact_Data/upload_crash.exe", 9_457_480),
@@ -1183,7 +1188,8 @@ mod tests {
     /// shared libraries often are too, and some start through a script.
     #[cfg(unix)]
     #[test]
-    fn picks_the_linux_program_over_libraries_and_data() {
+    fn picks_linux_program_over_libraries() {
+        // Data files are no program either.
         use std::os::unix::fs::PermissionsExt;
 
         let root = crate::test_support::scratch("exe-test");
@@ -1213,7 +1219,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_mac_game_is_the_program_of_its_bundle() {
+    fn mac_game_is_bundle_program() {
         let root = crate::test_support::scratch("exe-bundle");
         let program = bundle::write_bundle(&root.join("Celeste.app"), "Celeste");
         std::fs::write(
@@ -1228,7 +1234,8 @@ mod tests {
     /// its Mac bundle.
     #[cfg(not(target_os = "macos"))]
     #[test]
-    fn the_program_beside_a_mac_bundle_stays_the_game() {
+    fn program_beside_bundle_stays_game() {
+        // A Mac bundle next to the Windows or Linux program.
         let root = crate::test_support::scratch("exe-beside-bundle");
         let mac = bundle::write_bundle(&root.join("Celeste.app"), "Celeste");
         let program = root.join(if cfg!(windows) {
@@ -1260,7 +1267,8 @@ mod tests {
     }
 
     #[test]
-    fn title_words_skip_short_and_filler_words() {
+    fn title_words_skip_filler() {
+        // Short words count as filler too.
         assert_eq!(significant_words("Slay the Spire 2"), ["slay", "spire"]);
         assert_eq!(significant_words("Hades II"), ["hades"]);
     }

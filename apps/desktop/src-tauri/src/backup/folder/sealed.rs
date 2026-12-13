@@ -1152,7 +1152,8 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn after_play_heads_keep_their_own_two() {
+    fn after_play_heads_keep_two() {
+        // Apart from the daily backups, which keep their own count.
         use crate::constants::SYNC_AFTER_PLAY_KEEP;
 
         let laptop = Pc::new("laptop");

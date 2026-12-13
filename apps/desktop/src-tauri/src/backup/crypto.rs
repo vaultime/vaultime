@@ -611,7 +611,7 @@ mod tests {
     }
 
     #[test]
-    fn sealed_texts_open_with_their_key_only() {
+    fn sealed_text_needs_its_key() {
         let key = [7_u8; BACKUP_KEY_BYTES];
         let sealed = seal_text("Laptop", &key).unwrap();
         assert_ne!(
@@ -640,7 +640,7 @@ mod tests {
     }
 
     #[test]
-    fn files_of_any_length_round_trip() {
+    fn any_file_length_round_trips() {
         let dir = scratch();
         for len in [
             0,
@@ -691,7 +691,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_cut_after_a_chunk_does_not_decrypt() {
+    fn file_cut_after_chunk_fails() {
         let dir = scratch();
         let (plain, sealed, opened) = (dir.join("plain"), dir.join("sealed"), dir.join("opened"));
         fs::write(&plain, vec![1_u8; ENCRYPTION_CHUNK_BYTES * 2]).unwrap();
@@ -732,7 +732,7 @@ mod tests {
     }
 
     #[test]
-    fn every_file_gets_its_own_nonce() {
+    fn every_file_gets_own_nonce() {
         let dir = scratch();
         let plain = dir.join("plain");
         fs::write(&plain, b"same content").unwrap();
@@ -764,7 +764,8 @@ mod tests {
     }
 
     #[test]
-    fn a_bound_file_opens_only_as_what_it_was_bound_to() {
+    fn bound_file_needs_its_context() {
+        // It opens only as the account, PC and key it was bound to.
         let dir = scratch();
         let (plain, sealed, opened) = (dir.join("plain"), dir.join("sealed"), dir.join("opened"));
         fs::write(&plain, vec![3_u8; ENCRYPTION_CHUNK_BYTES + 5]).unwrap();
@@ -850,7 +851,8 @@ mod tests {
     }
 
     #[test]
-    fn a_file_of_0_7_opens_with_the_key_of_0_7_alone() {
+    fn old_file_needs_old_key() {
+        // A file sealed by Vaultime 0.7 opens only with the key of 0.7.
         let dir = scratch();
         let (plain, sealed, out) = (dir.join("plain"), dir.join("sealed"), dir.join("out"));
         fs::write(&plain, b"made before the move").unwrap();
@@ -880,7 +882,7 @@ mod tests {
     }
 
     #[test]
-    fn artwork_ids_follow_content_and_key() {
+    fn keyed_artwork_ids_follow_content() {
         let dir = scratch();
         fs::write(dir.join("a"), b"cover").unwrap();
         fs::write(dir.join("b"), b"cover").unwrap();
@@ -904,7 +906,8 @@ mod tests {
     }
 
     #[test]
-    fn sealed_pc_names_are_all_as_long_and_open_trimmed() {
+    fn sealed_pc_names_share_length() {
+        // A name past the limit opens trimmed to it.
         let key = [7_u8; BACKUP_KEY_BYTES];
         let longest = "\u{1F3AE}".repeat(crate::constants::DEVICE_NAME_MAX_CHARS);
         let too_long = format!("{longest}\u{1F3AE}");

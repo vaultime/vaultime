@@ -707,7 +707,8 @@ mod tests {
     }
 
     #[test]
-    fn move_survives_crash_at_each_step() {
+    fn key_move_survives_any_crash() {
+        // Moving key files into the store, down at each step.
         let earlier = test_pc("earlier").0;
         let (dir, key) = old_folder(&[&earlier]);
         // Down after the first entry: the next start writes them again.

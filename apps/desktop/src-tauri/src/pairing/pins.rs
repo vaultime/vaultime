@@ -411,7 +411,8 @@ mod tests {
     }
 
     #[test]
-    fn pins_keep_one_device_per_role_and_survive_a_reload() {
+    fn one_device_per_role() {
+        // Pins survive a reload, and a key belongs to the newest pin that holds it.
         let dir = crate::test_support::scratch("pins");
         fs::create_dir_all(&*dir).unwrap();
         assert_eq!(load(&dir).unwrap(), Pins::default());
@@ -436,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn undo_of_unwritten_pin_keeps_pins() {
+    fn undo_unwritten_pin_keeps_pins() {
         let dir = crate::test_support::scratch("pins-undo");
         fs::create_dir_all(&*dir).unwrap();
         let first = pin(Role::Guest, "phone", 1);
@@ -506,7 +507,8 @@ mod tests {
     }
 
     #[test]
-    fn a_pin_keeps_a_hosts_home_addresses_once_without_a_port() {
+    fn keeps_host_home_addresses_once() {
+        // Kept without a port, never names, public or IPv6 addresses.
         let kept = host_addresses([
             "192.168.1.20",
             "192.168.1.20",
@@ -526,7 +528,8 @@ mod tests {
     }
 
     #[test]
-    fn a_pin_knows_the_newest_networks_by_range_and_router() {
+    fn pin_knows_newest_networks() {
+        // Known by range and router, or by range alone where no router was known.
         let net = |third: u8, router: Option<[u8; 6]>| HomeNet {
             address: Ipv4Addr::new(192, 168, third, 30),
             prefix: 24,
@@ -569,7 +572,8 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_file_is_an_error_never_an_empty_list() {
+    fn damaged_file_is_an_error() {
+        // Never read as an empty list of pins.
         let dir = crate::test_support::scratch("pins-damaged");
         fs::create_dir_all(&*dir).unwrap();
         fs::write(dir.join(PINS_FILE), "{ not json").unwrap();
@@ -579,7 +583,8 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn pins_written_over_a_leftover_staged_file_stay_private() {
+    fn pins_stay_private() {
+        // Written over a staged file left over with wider permissions.
         use std::os::unix::fs::PermissionsExt;
         let dir = crate::test_support::scratch("pins-mode");
         fs::create_dir_all(&*dir).unwrap();

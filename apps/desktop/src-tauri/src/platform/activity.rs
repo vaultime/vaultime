@@ -834,7 +834,7 @@ mod imp {
             use super::*;
 
             #[test]
-            fn reports_tell_when_the_player_left_and_came_back() {
+            fn reports_tell_away_and_back() {
                 let idle = Idle::new();
                 let start = Instant::now();
                 assert_eq!(idle.idle_at(start), Some(Duration::ZERO));
@@ -1059,7 +1059,8 @@ mod tests {
     }
 
     #[test]
-    fn a_uwp_app_in_front_is_the_process_in_its_frame() {
+    fn uwp_app_is_framed_process() {
+        // The process inside the frame window, not the frame host.
         assert_eq!(app_in_frame(10, [10, 42, 43]), Some(42));
         assert_eq!(app_in_frame(10, [10, 10]), None);
         assert_eq!(app_in_frame(10, []), None);
@@ -1070,7 +1071,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     #[ignore = "needs a UWP app in front"]
-    fn reads_the_uwp_app_in_front() {
+    fn reads_uwp_app_in_front() {
         std::thread::sleep(Duration::from_secs(5));
         let pid = imp::foreground_pid().unwrap();
         let mut system = sysinfo::System::new().unwrap();
@@ -1084,7 +1085,8 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_read_goes_by_the_last_reading_aged() {
+    fn failed_read_ages_last_reading() {
+        // A failed idle read goes by the last reading, aged by the time since.
         // A device that never slept meanwhile.
         const AWAKE: Option<i64> = Some(0);
         let (minute, second) = (Duration::from_secs(60), Duration::from_secs(1));
@@ -1123,7 +1125,7 @@ mod tests {
     }
 
     #[test]
-    fn input_seen_through_xwayland_only_bounds_the_idle_time() {
+    fn xwayland_input_only_bounds_idle() {
         let minute = Duration::from_secs(60);
         let mut readings = IdleReadings::new();
         let now = Instant::now() + minute;
@@ -1146,7 +1148,7 @@ mod tests {
     }
 
     #[test]
-    fn input_from_before_a_sleep_proves_no_input() {
+    fn input_before_sleep_proves_nothing() {
         let second = Duration::from_secs(1);
         let mut readings = IdleReadings::new();
         let start = Instant::now() + Duration::from_secs(60);
@@ -1183,7 +1185,8 @@ mod tests {
     }
 
     #[test]
-    fn a_reading_from_before_a_sleep_counts_the_sleep_as_idle() {
+    fn sleep_since_reading_is_idle() {
+        // An idle reading from before a sleep and one taken after it.
         let second = Duration::from_secs(1);
         let mut readings = IdleReadings::new();
         let start = Instant::now() + Duration::from_secs(60);
@@ -1265,7 +1268,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "needs Weston with XWayland"]
-    fn x11_input_survives_an_xwayland_restart() {
+    fn x11_input_survives_xwayland_restart() {
         use std::process::Command;
         use std::thread::sleep;
 
@@ -1295,7 +1298,8 @@ mod tests {
     /// A CI runner has a desktop session, so macOS answers both there too.
     #[cfg(target_os = "macos")]
     #[test]
-    fn macos_reads_the_frontmost_app_and_the_idle_time() {
+    fn macos_reads_focus_and_idle() {
+        // The focus is the frontmost app.
         assert!(imp::foreground_pid().is_some(), "an app is in front");
         assert!(imp::idle_duration().is_some(), "macOS counts the idle time");
     }
@@ -1307,7 +1311,8 @@ mod tests {
     /// the reports of macOS do, so it has to change what the watch keeps.
     #[cfg(target_os = "macos")]
     #[test]
-    fn macos_keeps_the_app_it_reports_in_front() {
+    fn macos_keeps_reported_front_app() {
+        // An activation report of AppKit for another app, posted here.
         use objc2::rc::Retained;
         use objc2_app_kit::{
             NSWorkspace, NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
@@ -1347,7 +1352,7 @@ mod tests {
     /// the front, which is when macOS reports one.
     #[cfg(target_os = "macos")]
     #[test]
-    fn macos_starts_from_the_app_in_front() {
+    fn macos_starts_from_front_app() {
         use objc2_foundation::NSNotificationCenter;
 
         static FRONT: imp::FrontApp = imp::FrontApp::new();

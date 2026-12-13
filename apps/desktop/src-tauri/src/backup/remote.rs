@@ -2103,7 +2103,7 @@ fn map_backup_io(error: std::io::Error) -> VaultimeError {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn sends_the_token_only_over_https_or_to_this_pc() {
+    fn token_only_https_or_local() {
         use super::checked_base_url;
         assert_eq!(
             checked_base_url(" https://vaultime.example/ ").unwrap(),
@@ -2141,7 +2141,8 @@ mod tests {
     }
 
     #[test]
-    fn a_servers_pace_holds_only_its_account_and_at_most_a_day() {
+    fn server_pace_holds_its_account() {
+        // A pace holds at most a day, and the upload after play waits for it.
         // Accounts of its own, as other tests may back up meanwhile.
         let now = Instant::now();
         note_pace("paced-account", i64::MAX);
@@ -2221,7 +2222,7 @@ mod tests {
     }
 
     #[test]
-    fn artwork_paths_stay_inside_the_artwork_folder() {
+    fn artwork_paths_stay_inside_folder() {
         let root = Path::new("extracted");
         assert!(artwork_target(root, "asset-cache/game/cover.jpg").is_ok());
         assert!(artwork_target(root, "asset-cache/../vaultime.db").is_err());
@@ -2257,7 +2258,7 @@ mod tests {
     }
 
     #[test]
-    fn an_image_that_does_not_come_down_leaves_the_next_one_to_come() {
+    fn failed_image_still_fetches_next() {
         let folder = crate::test_support::scratch("artwork-fetch");
         fs::create_dir_all(&*folder).unwrap();
         let db = crate::playtime::testing::database();
@@ -2847,7 +2848,8 @@ mod tests {
     }
 
     #[test]
-    fn the_automatic_backup_waits_a_day_and_for_a_change() {
+    fn auto_backup_waits_for_change() {
+        // It also waits a day after the newest backup.
         let uploaded = |backup_id: &str, fingerprint: &str| Uploaded {
             backup_id: backup_id.into(),
             fingerprint: fingerprint.into(),
@@ -2875,7 +2877,7 @@ mod tests {
     }
 
     #[test]
-    fn a_phone_backs_up_once_the_server_takes_another() {
+    fn phone_backs_up_when_allowed() {
         let due_after = |uploaded_at: &str| {
             let newest = backup_at(uploaded_at);
             due(
@@ -2998,7 +3000,8 @@ mod tests {
     }
 
     #[test]
-    fn names_of_an_account_that_moved_from_0_7_open_with_its_old_key_too() {
+    fn moved_names_open_old_key() {
+        // Names of an account that moved from 0.7 open with the new key too.
         use crate::cloud::keys::AccountKey;
         use crate::cloud::session::{self, Stored};
         use chrono::{TimeDelta, Utc};
@@ -3043,7 +3046,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_key_after_a_damaged_key_file_backs_up_and_takes_the_place_back() {
+    fn new_key_uploads_and_reclaims() {
         use crate::cloud::fake::serve;
 
         let (_root, context, db, assets) = pc("new-key");
@@ -3261,7 +3264,7 @@ mod tests {
     }
 
     #[test]
-    fn a_device_backs_up_by_itself_only_once_it_holds_the_players_own() {
+    fn auto_backup_needs_players_own() {
         use crate::cloud::fake::serve;
         use crate::db::repo::{annotations, devices, games, sessions};
 
@@ -3307,7 +3310,8 @@ mod tests {
     }
 
     #[test]
-    fn a_phone_uploads_for_the_players_changes_and_not_for_play_a_merge_brought() {
+    fn phone_uploads_for_own_changes() {
+        // Play that a merge brought asks for no upload.
         use crate::backup::merge::GameChoice;
         use crate::backup::testing::Pc;
         use crate::cloud::fake::serve;
@@ -3387,7 +3391,8 @@ mod tests {
     }
 
     #[test]
-    fn this_pc_takes_its_place_back_from_its_newest_ledger_entry() {
+    fn reclaim_sends_newest_ledger_entry() {
+        // This PC takes its place back on the server.
         use crate::cloud::fake::serve;
 
         ledger::act_as(Some(&ledger::test_pc("desk")));
@@ -3742,7 +3747,7 @@ mod tests {
     /// `VAULTIME_STALE_PENDING_BACKUP_SECONDS=180`.
     #[test]
     #[ignore = "needs a running API with open sign-ups, set VAULTIME_E2E_API"]
-    fn artwork_is_uploaded_once_and_restores() {
+    fn artwork_uploads_once_and_restores() {
         use crate::cloud::account::{self, ThisDevice};
         use crate::cloud::keys::AccountKey;
         use crate::cloud::session;

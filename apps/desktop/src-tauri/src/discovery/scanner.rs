@@ -251,7 +251,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keeps_only_the_folders_that_exist() {
+    fn keeps_only_existing_folders() {
         let here = std::env::temp_dir();
         let gone = here.join(format!("vaultime-gone-{}", uuid::Uuid::new_v4()));
         assert_eq!(
@@ -261,7 +261,7 @@ mod tests {
     }
 
     #[test]
-    fn offers_from_an_app_folder_only_the_programs_of_games() {
+    fn app_folder_offers_only_games() {
         let apps = crate::test_support::scratch("scan-app-folder");
         let game = bundle::write_bundle_in(
             &apps.join("Velvet Static.app"),
@@ -292,7 +292,7 @@ mod tests {
     }
 
     #[test]
-    fn takes_no_loose_program_where_only_games_count() {
+    fn games_only_skips_loose_programs() {
         let root = crate::test_support::scratch("scan-games-only");
         std::fs::create_dir_all(&root).unwrap();
         let program = root.join(if cfg!(windows) { "Tunic.exe" } else { "Tunic" });
@@ -309,7 +309,8 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn takes_only_games_from_a_folder_of_every_app() {
+    fn takes_only_games_among_apps() {
+        // A folder of every app, unlike one the player picked.
         let root = crate::test_support::scratch("scan-every-app");
         let game = bundle::write_bundle_in(
             &root.join("Velvet Static.app"),
@@ -337,7 +338,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn takes_only_the_program_an_app_bundle_names() {
+    fn takes_only_bundle_named_program() {
         let root = crate::test_support::scratch("scan-bundle");
         let program = bundle::write_bundle(&root.join("Velvet_Static.app"), "VelvetStatic");
         let helpers = root.join("Velvet_Static.app/Contents/Frameworks/Helper.app/Contents/MacOS");
@@ -369,7 +370,7 @@ mod tests {
     /// that runs here, and nothing in the bundle runs off a Mac.
     #[cfg(not(target_os = "macos"))]
     #[test]
-    fn offers_nothing_from_an_app_bundle_off_a_mac() {
+    fn skips_app_bundles_off_mac() {
         let root = crate::test_support::scratch("scan-beside-bundle");
         let mac = bundle::write_bundle(&root.join("Velvet_Static.app"), "VelvetStatic");
         let program = root.join(if cfg!(windows) {

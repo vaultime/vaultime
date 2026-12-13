@@ -102,7 +102,8 @@ mod tests {
     }
 
     #[test]
-    fn a_launcher_counts_its_time_again_once_the_game_beside_it_is_deleted() {
+    fn launcher_counts_again_after_delete() {
+        // The game the launcher set its time aside for is deleted.
         let db = database();
         let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
         played(&db, &client, "2026-09-28T16:00:00Z", 180);
@@ -154,7 +155,7 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_game_removes_its_cached_artwork() {
+    fn delete_removes_cached_artwork() {
         let db = database();
         let (gone, kept) = (game(&db, "Gone"), game(&db, "Kept"));
         let cache = crate::test_support::scratch("library-artwork");
@@ -174,7 +175,8 @@ mod tests {
     }
 
     #[test]
-    fn a_launcher_counts_again_once_the_running_game_beside_it_steps_aside() {
+    fn launcher_counts_beside_stepping_aside() {
+        // The running game beside the launcher then steps aside as well.
         use crate::integrity::ledger;
         let db = database();
         ledger::act_as(Some(&ledger::test_pc("device")));
@@ -244,7 +246,7 @@ mod tests {
     }
 
     #[test]
-    fn a_linked_install_counts_once_beside_the_game_it_counts_as() {
+    fn linked_install_counts_once() {
         let db = database();
         let (steam, gog) = (game(&db, "Steam copy"), game(&db, "GOG copy"));
         played(&db, &steam, "2026-09-28T16:00:00Z", 60);

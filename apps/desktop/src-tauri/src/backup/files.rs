@@ -844,7 +844,8 @@ mod tests {
     }
 
     #[test]
-    fn a_full_sync_the_file_system_refuses_falls_back_to_plain_fsync() {
+    fn refused_full_sync_falls_back() {
+        // A plain fsync takes over where the file system refuses a full one.
         let synced = |full: std::io::Error| {
             let mut plain = false;
             let done = or_plain_fsync(Err(full), || {
@@ -866,7 +867,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_folder_the_file_system_cannot_sync_is_no_failure() {
+    fn refused_folder_sync_is_fine() {
         for refused in [libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP, libc::EBADF] {
             assert!(folder_sync_refused(&std::io::Error::from_raw_os_error(
                 refused
@@ -889,7 +890,8 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_that_climbs_out_is_refused() {
+    fn escaping_entry_is_refused() {
+        // A zip entry whose path climbs out of the folder it unpacks into.
         let root = crate::test_support::scratch("zip-slip");
         fs::create_dir_all(&root).unwrap();
         let archive = root.join("evil.zip");
@@ -912,7 +914,7 @@ mod tests {
     }
 
     #[test]
-    fn unpacks_no_entry_and_no_archive_past_the_caps() {
+    fn unpack_refuses_past_size_caps() {
         let root = crate::test_support::scratch("zip-caps");
         fs::create_dir_all(&root).unwrap();
         let archive = root.join("large.zip");
@@ -934,7 +936,7 @@ mod tests {
     }
 
     #[test]
-    fn unpacks_no_archive_of_more_entries_than_the_cap() {
+    fn unpack_refuses_past_entry_cap() {
         let root = crate::test_support::scratch("zip-entries");
         fs::create_dir_all(&root).unwrap();
         let archive = root.join("many.zip");
@@ -952,7 +954,8 @@ mod tests {
     }
 
     #[test]
-    fn a_symlink_entry_unpacks_as_a_plain_file_and_leads_nowhere() {
+    fn symlink_entry_unpacks_as_file() {
+        // Its target is never followed, also for a file through a linked folder.
         let root = crate::test_support::scratch("zip-symlink");
         fs::create_dir_all(&root).unwrap();
         let outside = root.join("outside.txt");

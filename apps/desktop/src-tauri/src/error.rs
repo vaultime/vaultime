@@ -217,7 +217,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_page_gets_the_kind_and_a_message_without_the_category() {
+    fn page_gets_kind_and_message() {
+        // The message leaves out the category that the text form starts with.
         let error = VaultimeError::NotFound("this session is gone".into());
         assert_eq!(error.to_string(), "not found: this session is gone");
         assert_eq!(
@@ -227,7 +228,8 @@ mod tests {
     }
 
     #[test]
-    fn an_untrusted_certificate_brings_its_fingerprint_and_where_the_trusted_one_came_from() {
+    fn untrusted_certificate_brings_fingerprint() {
+        // It also says where the certificate trusted before came from.
         for (pinned, changed, message) in [
             (None, false, UNTRUSTED_CERTIFICATE),
             (Some(PinnedBy::ThisDevice), true, CHANGED_CERTIFICATE),

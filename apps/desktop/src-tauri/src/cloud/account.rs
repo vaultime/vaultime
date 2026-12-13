@@ -1402,7 +1402,8 @@ mod tests {
     }
 
     #[test]
-    fn a_new_account_signs_itself_and_keeps_its_sign_in() {
+    fn new_account_signed_and_kept() {
+        // The name and the code are trimmed, and the recovery key opens the wrap.
         let (address, served) = serve(vec![("201 Created", session_reply("anna"))]);
         let shown = sign_up_shown(&address, " Anna ", PASSWORD, Some(" code "), &device()).unwrap();
         assert_eq!(shown.unsettled, None);
@@ -1445,7 +1446,8 @@ mod tests {
     }
 
     #[test]
-    fn a_sign_in_opens_the_wrap_and_registers_this_device_over_the_challenge() {
+    fn login_opens_wrap_and_registers() {
+        // The device registers with a change signed over the server's challenge.
         let key = AccountKey::new().unwrap();
         let settings = KdfSettings::new().unwrap();
         let keys = stretch(PASSWORD, &settings).unwrap();
@@ -1482,7 +1484,8 @@ mod tests {
     }
 
     #[test]
-    fn a_credential_store_that_takes_no_writes_stops_a_sign_in_before_the_server_hears_of_it() {
+    fn unwritable_store_stops_sign_in() {
+        // Before the server hears of it, for a sign up, a sign in or a recovery.
         let (address, served) = serve(Vec::new());
         let recovery = RecoveryKey::new().unwrap().display();
         // A store that answers reads but takes no writes is a locked one.
@@ -1528,7 +1531,8 @@ mod tests {
     }
 
     #[test]
-    fn weak_settings_from_the_server_never_get_the_password() {
+    fn weak_settings_get_no_password() {
+        // Settings from the server below the app's own.
         let weak = json!({ "salt": "00".repeat(16), "memory_kib": 1024, "passes": 1, "lanes": 1 });
         let (address, served) = serve(vec![("200 OK", weak.to_string())]);
         let error = sign_in(&address, "anna", PASSWORD, &device()).unwrap_err();
@@ -1538,7 +1542,8 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_password_says_so_and_points_old_accounts_to_the_move() {
+    fn wrong_password_hints_account_move() {
+        // Only a name of 0.7, an email address, gets the hint.
         let settings = serde_json::to_string(&KdfSettings::new().unwrap().wire()).unwrap();
         let refused = r#"{"error":{"message":"invalid username or password"}}"#.to_owned();
         for (name, hint) in [("anna", false), ("anna@example.com", true)] {
@@ -1582,7 +1587,7 @@ mod tests {
     }
 
     #[test]
-    fn sign_in_keeps_earlier_sign_in() {
+    fn sign_in_keeps_earlier_one() {
         let key = AccountKey::new().unwrap();
         let settings = KdfSettings::new().unwrap();
         let keys = stretch(PASSWORD, &settings).unwrap();
@@ -1613,7 +1618,8 @@ mod tests {
     }
 
     #[test]
-    fn the_recovery_key_sets_a_new_password_signed_over_its_challenge() {
+    fn recovery_key_sets_new_password() {
+        // Its change is signed over the recovery's challenge.
         let key = AccountKey::new().unwrap();
         let recovery = RecoveryKey::new().unwrap();
         let reply = json!({
@@ -1660,7 +1666,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mistyped_recovery_key_never_reaches_the_server() {
+    fn mistyped_recovery_key_never_sent() {
         let error = recover(
             "http://127.0.0.1:9",
             "anna",
@@ -2242,7 +2248,8 @@ mod tests {
     }
 
     #[test]
-    fn unkept_sign_in_ends_on_server() {
+    fn unkept_sign_in_signs_out() {
+        // The credential store takes the check but not the sign in's write.
         let key = AccountKey::new().unwrap();
         let settings = KdfSettings::new().unwrap();
         let keys = stretch(PASSWORD, &settings).unwrap();
@@ -2278,7 +2285,8 @@ mod tests {
     }
 
     #[test]
-    fn failed_delete_ends_old_sign_in() {
+    fn failed_delete_ends_old_session() {
+        // A sign in of 0.7 beside the current one.
         let (address, served) = serve(vec![
             ("200 OK", "{}".into()),
             ("200 OK", r#"{"success":true}"#.into()),
@@ -2355,7 +2363,8 @@ mod tests {
     }
 
     #[test]
-    fn a_renamed_device_sends_its_sealed_name_in_a_signed_change() {
+    fn renamed_device_sends_sealed_name() {
+        // The change is signed over the server's challenge.
         let key = AccountKey::new().unwrap();
         let (address, served) = serve(vec![
             ("200 OK", r#"{"challenge":"c4"}"#.into()),
@@ -2382,7 +2391,7 @@ mod tests {
     }
 
     #[test]
-    fn new_passwords_need_length_and_variety() {
+    fn new_passwords_need_length_variety() {
         assert!(new_password_problem("short").is_some());
         assert!(new_password_problem(&"ab".repeat(10)).is_some());
         assert!(new_password_problem(PASSWORD).is_none());
@@ -2428,7 +2437,8 @@ mod tests {
     }
 
     #[test]
-    fn a_server_still_on_0_7_is_named_before_the_move_starts() {
+    fn old_server_named_before_move() {
+        // A server still on 0.7 says so before anything moves.
         let body = json!({ "service": "vaultime-api", "signups_open": true });
         let (address, served) = serve(vec![("200 OK", body.to_string())]);
         signed_in_with_old(&address);
@@ -2450,7 +2460,8 @@ mod tests {
     }
 
     #[test]
-    fn an_old_account_moves_with_a_new_password_and_keeps_its_backup_key() {
+    fn old_account_keeps_backup_key() {
+        // It moves with a new password, and the sign in of 0.8 replaces the old one.
         let (address, served) = serve(vec![
             health(),
             ("200 OK", r#"{"access_token":"renewed"}"#.into()),
@@ -2494,7 +2505,8 @@ mod tests {
     }
 
     #[test]
-    fn a_move_without_the_old_backup_key_takes_its_passphrase_as_the_newest_backup_checks_it() {
+    fn move_checks_passphrase_on_newest() {
+        // The old backup key is missing, so the newest backup checks its passphrase.
         let legacy = signed_in_with_old("http://127.0.0.1:9");
         secure_storage::clear_cloud_backup_key("account-1").unwrap();
         assert!(!old_account().unwrap().unwrap().has_backup_key);
@@ -2552,7 +2564,7 @@ mod tests {
     }
 
     #[test]
-    fn an_account_without_backups_moves_without_an_old_key() {
+    fn account_without_backups_moves_keyless() {
         let (address, served) = serve(vec![
             health(),
             ("200 OK", r#"{"access_token":"renewed"}"#.into()),
@@ -2568,7 +2580,8 @@ mod tests {
     }
 
     #[test]
-    fn a_move_that_fails_keeps_the_renewed_tokens_for_the_next_try() {
+    fn failed_move_keeps_renewed_tokens() {
+        // For the next try, as the server already replaced the old ones.
         let renewed = json!({
             "access_token": "renewed", "refresh_token": "renewed-refresh",
             "expires_at": Utc::now(), "refresh_expires_at": Utc::now() + TimeDelta::days(30),
@@ -2656,7 +2669,8 @@ mod tests {
     }
 
     #[test]
-    fn a_spent_old_sign_in_is_forgotten_and_a_weak_password_asks_nothing() {
+    fn spent_old_sign_in_forgotten() {
+        // A weak new password is refused before the server is asked.
         signed_in_with_old("http://127.0.0.1:9");
         assert!(matches!(
             move_old_account(OLD_PASSWORD, "short", None, &device()),
@@ -2675,7 +2689,8 @@ mod tests {
     }
 
     #[test]
-    fn the_recovery_key_is_saved_as_a_note_that_names_the_account() {
+    fn recovery_key_note_names_account() {
+        // It takes a .txt name, and only the owner may read the file.
         let dir = crate::test_support::scratch("recovery-note");
         fs::create_dir_all(&dir).unwrap();
         let key = String::clone(&RecoveryKey::new().unwrap().display());
@@ -2723,7 +2738,8 @@ mod tests {
     }
 
     #[test]
-    fn signing_out_ends_the_session_and_forgets_the_keys_even_offline() {
+    fn sign_out_forgets_even_offline() {
+        // It ends the session on a server that answers, and keeps no keys.
         let (address, served) = serve(vec![("200 OK", r#"{"success":true}"#.into())]);
         let stored = Stored {
             server: address,
@@ -2756,7 +2772,8 @@ mod tests {
     }
 
     #[test]
-    fn signing_out_forgets_a_sign_in_of_0_7_that_never_moved() {
+    fn sign_out_forgets_unmoved_account() {
+        // A sign in of 0.7 that never moved, with its backup key.
         let (address, served) = serve(vec![("200 OK", r#"{"success":true}"#.into())]);
         signed_in_with_old(&address);
         sign_out().unwrap();

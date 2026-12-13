@@ -660,7 +660,7 @@ mod tests {
     }
 
     #[test]
-    fn a_change_is_signed_as_the_server_checks_it() {
+    fn change_signed_as_server_checks() {
         let (address, handed) = serve(vec![("204 No Content", String::new())]);
         let server = Server::new(&format!("{address}/")).unwrap();
         let signer = SigningKey::from_bytes(&[4; 32]);
@@ -700,7 +700,7 @@ mod tests {
     }
 
     #[test]
-    fn a_server_below_a_prefix_gets_the_path_of_its_api_signed() {
+    fn signed_path_skips_server_prefix() {
         let (address, handed) = serve(vec![("200 OK", "{}".into())]);
         // A proxy that serves the API below /vaultime hands the server /v2/...
         let server = Server::new(&format!("{address}/vaultime")).unwrap();
@@ -727,7 +727,8 @@ mod tests {
     }
 
     #[test]
-    fn refusals_tell_a_sign_out_and_a_moved_writer_apart() {
+    fn refusals_tell_their_kinds_apart() {
+        // A sign out, a moved writer, a wait and a server error each read their own.
         let cases = [
             (
                 "401 Unauthorized",
@@ -778,7 +779,7 @@ mod tests {
     }
 
     #[test]
-    fn a_self_signed_body_carries_only_the_signature() {
+    fn self_signed_carries_only_signature() {
         let (address, served) = serve(vec![("201 Created", "{}".into())]);
         let signer = SigningKey::from_bytes(&[6; 32]);
         let body = json!({ "username": "anna" });
@@ -812,7 +813,7 @@ mod tests {
     }
 
     #[test]
-    fn a_server_that_hangs_up_is_offline() {
+    fn hung_up_server_is_offline() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let served = std::thread::spawn(move || drop(listener.accept().unwrap()));

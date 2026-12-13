@@ -74,7 +74,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_installed_games_but_not_the_launcher() {
+    fn lists_installed_games_not_launcher() {
         let data = [
             install("agent", "agent", "C:/ProgramData/Battle.net/Agent", true),
             install(

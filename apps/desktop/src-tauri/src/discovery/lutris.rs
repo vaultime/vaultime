@@ -112,7 +112,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_the_exe_of_the_game_section() {
+    fn reads_game_section_exe() {
         let yml = "game:\n  args: -windowed\n  exe: /home/me/Games/some-game/drive_c/Game/Game.exe\n  prefix: /home/me/Games/some-game\nsystem:\n  exe: /usr/bin/other\nwine:\n  version: lutris-7\n";
         assert_eq!(
             game_executable(yml).as_deref(),
@@ -126,7 +126,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_installed_games_from_the_database() {
+    fn lists_installed_games_from_database() {
         let scratch = crate::test_support::scratch("lutris-test");
         std::fs::create_dir_all(&scratch).unwrap();
         let path = scratch.join("vaultime.db");

@@ -216,7 +216,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_code_sends_a_device_only_to_an_address_at_home() {
+    fn code_names_home_addresses_only() {
+        // Holds for a scanned code and a typed address alike.
         let code = |address: &str| ScanCode {
             addresses: vec![address.parse().unwrap()],
             host: [7; KEY_BYTES],
@@ -231,7 +232,8 @@ mod tests {
     }
 
     #[test]
-    fn a_scan_code_reads_back_and_other_codes_do_not() {
+    fn scan_code_reads_back() {
+        // Other codes, as a link code, a newer version or five addresses, do not.
         let code = ScanCode {
             addresses: vec![
                 "192.168.1.20:45123".parse().unwrap(),
@@ -261,7 +263,8 @@ mod tests {
     }
 
     #[test]
-    fn a_typed_code_reads_back_as_people_type_it() {
+    fn typed_code_reads_back() {
+        // Typed as people do, in lowercase, with dashes or look-alike letters.
         let code = TypedCode::new().unwrap();
         let shown = code.shown();
         assert_eq!(shown.replace(' ', "").len(), PAIRING_TYPED_SYMBOLS + 1);
@@ -277,7 +280,8 @@ mod tests {
     }
 
     #[test]
-    fn a_typo_in_a_typed_code_fails_before_any_dial() {
+    fn typo_fails_before_dialing() {
+        // Every changed symbol and every swap of two symbols in a typed code.
         for code in [
             TypedCode("0123456789ABCDEFGHJKMNPQRS".into()),
             TypedCode::new().unwrap(),

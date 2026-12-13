@@ -54,7 +54,8 @@ mod tests {
     }
 
     #[test]
-    fn takes_white_on_dark_and_black_on_light() {
+    fn picks_text_color_by_ground() {
+        // White text on dark grounds and black on light ones.
         assert!(light_text_on([0x08, 0x08, 0x09]), "graphite");
         assert!(light_text_on([0x00, 0x00, 0x00]));
         assert!(!light_text_on([0xff, 0xff, 0xff]));

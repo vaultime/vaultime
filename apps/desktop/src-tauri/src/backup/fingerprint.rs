@@ -334,7 +334,8 @@ mod tests {
     use crate::integrity::STATUS_LOCAL;
 
     #[test]
-    fn a_phone_counts_every_change_of_the_player_and_not_the_play_a_merge_brings() {
+    fn phone_print_skips_merged_play() {
+        // Every change of the player shows, also to games of another device.
         let phone = crate::backup::testing::Pc::phone("phone");
         let pc = crate::backup::testing::Pc::new("pc");
         let own = phone.game("Neon Drift", None);
@@ -426,7 +427,7 @@ mod tests {
     }
 
     #[test]
-    fn follows_what_a_backup_holds_and_nothing_else() {
+    fn follows_only_what_backup_holds() {
         let db = Database::open_in_memory().unwrap();
         devices::ensure_device(&db, "pc", "linux", "0.1.0").unwrap();
         let artwork = crate::test_support::scratch("fingerprint");

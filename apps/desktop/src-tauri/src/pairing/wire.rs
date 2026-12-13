@@ -546,7 +546,8 @@ mod tests {
     }
 
     #[test]
-    fn a_connection_says_whether_its_time_ran_out_the_other_side_went_quiet_or_left() {
+    fn connection_says_why_it_ended() {
+        // Out of time, the other side went quiet, or it left.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let ours = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (theirs, _) = listener.accept().unwrap();
@@ -577,7 +578,8 @@ mod tests {
     }
 
     #[test]
-    fn each_pattern_pairs_both_keys_and_carries_frames() {
+    fn each_pattern_carries_frames() {
+        // Each side learns the other's key, for scanned, typed and sync handshakes.
         let (host_key, guest_key, secret) = (key(1), key(2), key(3));
         for pattern in [Pattern::Scanned, Pattern::Typed, Pattern::Sync] {
             let psk = pattern.psk_place().map(|_| secret);
@@ -601,7 +603,8 @@ mod tests {
     }
 
     #[test]
-    fn a_handshake_holds_what_came_before_it_so_a_gate_changed_on_the_way_fails() {
+    fn changed_gate_fails_handshake() {
+        // The handshake holds the opening, so a change on the way shows.
         let (host_key, guest_key) = (key(1), key(2));
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -637,7 +640,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_secret_or_host_key_never_finishes() {
+    fn wrong_secret_or_host_fails() {
         let (host_key, guest_key) = (key(1), key(2));
         let (port, handle) = host(host_key, Some(key(3)), None);
         let wrong = key(4);
@@ -728,7 +731,7 @@ mod tests {
     }
 
     #[test]
-    fn a_host_ends_a_sync_of_a_key_it_did_not_pin() {
+    fn host_ends_unpinned_key_sync() {
         let (host_key, guest_key) = (key(1), key(2));
         let (port, handle) = host(host_key, None, Some(public_of(&key(9))));
         assert!(
@@ -745,7 +748,7 @@ mod tests {
     }
 
     #[test]
-    fn a_host_without_an_open_code_refuses_a_pairing() {
+    fn no_open_code_refuses_pairing() {
         let (port, handle) = host(key(1), None, None);
         assert!(
             dial_to(
@@ -761,7 +764,7 @@ mod tests {
     }
 
     #[test]
-    fn a_peer_that_trickles_bytes_is_cut_at_the_deadline() {
+    fn trickling_peer_cut_at_deadline() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let trickler = thread::spawn(move || {
@@ -785,7 +788,7 @@ mod tests {
     }
 
     #[test]
-    fn a_low_order_key_is_never_usable() {
+    fn low_order_key_unusable() {
         // The identity point, whose shared secret with any key is zero.
         let mut low = [0; KEY_BYTES];
         low[0] = 1;

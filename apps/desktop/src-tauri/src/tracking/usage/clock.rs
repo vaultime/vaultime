@@ -681,7 +681,7 @@ mod tests {
     }
 
     #[test]
-    fn follows_a_set_clock_within_one_start_only() {
+    fn follows_set_clock_within_start() {
         let clock = PhoneClock::new(7, START + 5_000, 5_000);
         assert_eq!(clock.started_ms, START);
         let none = ClockLog::default();
@@ -964,7 +964,8 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_lines_the_phone_writes() {
+    fn reads_phone_clock_log() {
+        // Broken and garbled lines too, and the names that ClockLog.kt shares.
         let text = format!(
             "{}\n\nstart 8 {RESTART} 1 . extra\n{}\n",
             line("start", 7, START),
@@ -1045,7 +1046,8 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_clock_beside_the_place_and_drops_it_without_one() {
+    fn keeps_clock_beside_place() {
+        // Storing none drops it, also with broken and older values.
         let db = crate::db::connection::Database::open_in_memory().unwrap();
         let clock = Kept {
             clock: PhoneClock::new(3, START, 1_000),
@@ -1069,7 +1071,7 @@ mod tests {
     }
 
     #[test]
-    fn the_phone_hands_over_the_clocks_the_core_reads() {
+    fn phone_sends_clocks_core_reads() {
         // The names `Clocks` in phone/usage.rs reads, which builds for Android only.
         let plugin = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

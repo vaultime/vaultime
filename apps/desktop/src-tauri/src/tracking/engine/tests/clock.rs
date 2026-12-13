@@ -124,7 +124,7 @@ fn sleep_drift_stays_unnoted() {
 }
 
 #[test]
-fn sync_after_sleep_counts_as_drift() {
+fn sync_after_sleep_is_drift() {
     // Eight hours asleep, then time sync sets the clock right by what the
     // hardware clock drifted meanwhile, each night after the first minute,
     // which adds up past the limit.
@@ -227,7 +227,7 @@ fn nap_in_window_keeps_drift() {
 }
 
 #[test]
-fn step_back_in_sleep_flags_at_once() {
+fn step_back_asleep_flags_immediately() {
     let mut d = driven().with_boot_clock();
     d.awake_ticks(2);
     // An hour asleep, and the clock set three hours back meanwhile.
@@ -283,7 +283,8 @@ fn small_corrections_stay_local() {
 }
 
 #[test]
-fn large_step_back_flags_in_one_write() {
+fn large_step_back_flags_together() {
+    // The flag goes in with the step, in one write.
     let mut d = driven().with_boot_clock();
     // An hour of play, then the clock set half an hour back.
     d.awake_ticks(720);
@@ -398,7 +399,8 @@ fn monotonic_jump_flags() {
 }
 
 #[test]
-fn steps_measured_by_monotonic_without_boot_clock() {
+fn steps_measured_by_monotonic_alone() {
+    // No boot clock reads here.
     let mut d = driven();
     d.ticks(2, true);
     d.set_clock(seconds(-3)).unwrap();
@@ -439,7 +441,7 @@ fn refused_step_noted_once() {
 }
 
 #[test]
-fn step_kept_when_tick_fails_later() {
+fn step_kept_when_tick_fails() {
     let mut d = driven().with_boot_clock();
     d.awake_ticks(2);
     refuse_flags(&d);
@@ -462,7 +464,8 @@ fn step_kept_when_tick_fails_later() {
 }
 
 #[test]
-fn missing_after_step_ends_on_new_clock() {
+fn ends_on_clock_after_step() {
+    // The game goes missing after the clock was set back.
     let mut d = driven().with_boot_clock();
     d.awake_ticks(12);
     d.set_clock(seconds(-30)).unwrap();
@@ -572,7 +575,8 @@ fn small_corrections_place_no_lump() {
 }
 
 #[test]
-fn large_step_back_places_both_halves() {
+fn step_back_places_both_halves() {
+    // A step back of half an hour.
     let mut d = driven().with_boot_clock();
     d.awake_ticks(720);
     d.set_clock(chrono::Duration::minutes(-30)).unwrap();
@@ -593,7 +597,8 @@ fn large_step_back_places_both_halves() {
 }
 
 #[test]
-fn step_ahead_at_midnight_counts_next_day() {
+fn step_ahead_counts_next_day() {
+    // A step ahead across midnight.
     let mut d = driven_at("2026-10-02T23:50:00.000Z").with_boot_clock();
     d.awake_ticks(114);
     // At 23:59:30, forty seconds ahead.
@@ -615,7 +620,8 @@ fn step_ahead_at_midnight_counts_next_day() {
 }
 
 #[test]
-fn hours_ahead_at_midnight_place_the_same() {
+fn hours_ahead_place_the_same() {
+    // Two hours ahead across midnight, placed as a small step is.
     let mut d = driven_at("2026-10-02T23:20:00.000Z").with_boot_clock();
     d.awake_ticks(120);
     // At 23:30, two hours ahead.
@@ -633,7 +639,8 @@ fn hours_ahead_at_midnight_place_the_same() {
 }
 
 #[test]
-fn step_back_at_midnight_counts_both_days() {
+fn step_back_counts_both_days() {
+    // A step back across midnight.
     let mut d = driven_at("2026-10-02T23:59:00.000Z").with_boot_clock();
     d.awake_ticks(18);
     // At 00:00:30, a minute back.

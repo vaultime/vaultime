@@ -602,7 +602,8 @@ mod tests {
     }
 
     #[test]
-    fn the_listener_hears_the_guests_paired_after_it_last_read_the_pins() {
+    fn listener_hears_newly_paired_guests() {
+        // Paired after it last read the pins, until removed or forgotten.
         let dir = crate::test_support::scratch("listener-guests");
         std::fs::create_dir_all(&*dir).unwrap();
         let mut guests = Guests::default();
@@ -637,7 +638,8 @@ mod tests {
     }
 
     #[test]
-    fn without_its_own_public_key_the_listener_hears_no_guest_and_reads_no_store() {
+    fn keyless_listener_reads_no_store() {
+        // Without its own public key in the pins, it hears no guest either.
         let dir = crate::test_support::scratch("listener-no-own");
         std::fs::create_dir_all(&*dir).unwrap();
         pins::update(&dir, |pins| pins.pin(guest(1))).unwrap();
@@ -649,7 +651,7 @@ mod tests {
     }
 
     #[test]
-    fn ended_code_lets_go_of_its_socket() {
+    fn ended_code_frees_its_socket() {
         let pc = Pc::new("listener-ended");
         let local = test_local(&pc);
         let socket = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -961,7 +963,8 @@ mod tests {
     }
 
     #[test]
-    fn a_listener_takes_connections_only_where_a_code_or_an_answer_needs_them() {
+    fn connections_only_where_needed() {
+        // Needed by an open code or an answer at an address at home.
         let home = Ipv4Addr::new(192, 168, 1, 20);
         let at = SocketAddrV4::new(home, 51_000);
         let homes = [home];
@@ -1018,7 +1021,8 @@ mod tests {
     }
 
     #[test]
-    fn a_listener_takes_a_connection_only_where_it_answered_and_only_by_its_gate() {
+    fn takes_connection_only_by_gate() {
+        // Only where it answered, and no longer once the answer is spent or ran out.
         const ANSWERED: Duration = Duration::from_millis(300);
         let pc = Pc::new("listener");
         let app_dir = pc.context.app_dir.clone();

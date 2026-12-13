@@ -208,7 +208,8 @@ fn player(codes: &Arc<Codes>, allow: bool) -> thread::JoinHandle<Option<Status>>
 }
 
 #[test]
-fn a_phone_pairs_by_the_scanned_code_once_the_player_allows_it() {
+fn phone_pairs_by_scanned_code() {
+    // Once the player allows it, and both sides pin and trust each other.
     let codes = Arc::new(Codes::default());
     let (host_dir, guest_dir) = (folder("pair-host"), folder("pair-guest"));
     let (address, served) = host(&codes, &host_dir, FakeLedger::default());
@@ -311,7 +312,7 @@ fn pair_failing_on(
 }
 
 #[test]
-fn a_ledger_that_stays_busy_fails_the_pairing_before_either_pins() {
+fn busy_ledger_fails_before_pinning() {
     let codes = Arc::new(Codes::default());
     let busy = FakeLedger {
         busy: true,
@@ -328,7 +329,8 @@ fn a_ledger_that_stays_busy_fails_the_pairing_before_either_pins() {
 }
 
 #[test]
-fn a_ledger_that_fails_ends_the_pairing_without_calling_it_busy() {
+fn failing_ledger_not_called_busy() {
+    // A ledger that fails ends the pairing.
     let codes = Arc::new(Codes::default());
     let broken = FakeLedger {
         broken: true,
@@ -355,7 +357,8 @@ fn a_ledger_that_fails_ends_the_pairing_without_calling_it_busy() {
 }
 
 #[test]
-fn the_ledger_lets_a_pairing_wait_only_until_it_runs_out() {
+fn ledger_wait_ends_at_deadline() {
+    // A pairing waits for a held ledger only until its time runs out.
     let db = crate::db::connection::Database::open_in_memory().unwrap();
     let keys = HashSet::from([crate::hex::encode(&[3; 32])]);
     let held = crate::backup::ledger_moves(&db);
@@ -415,7 +418,8 @@ fn own_failure_reaches_guest() {
 }
 
 #[test]
-fn a_pc_pairs_by_the_typed_code_and_learns_the_hosts_key() {
+fn pc_pairs_by_typed_code() {
+    // The guest learns the host's key from the handshake alone.
     let codes = Arc::new(Codes::default());
     let (host_dir, guest_dir) = (folder("typed-host"), folder("typed-guest"));
     let (address, served) = host(&codes, &host_dir, FakeLedger::default());
@@ -443,7 +447,8 @@ fn a_pc_pairs_by_the_typed_code_and_learns_the_hosts_key() {
 }
 
 #[test]
-fn a_device_the_player_turns_away_pins_nothing_on_either_side() {
+fn turned_away_device_pins_nothing() {
+    // Neither the host nor the guest keeps a pin.
     let codes = Arc::new(Codes::default());
     let (host_dir, guest_dir) = (folder("away-host"), folder("away-guest"));
     let (address, served) = host(&codes, &host_dir, FakeLedger::default());
@@ -724,7 +729,8 @@ fn claim_weighed_again_before_trust() {
 }
 
 #[test]
-fn a_device_seen_without_keys_may_pair_and_this_one_never_with_itself() {
+fn seen_keyless_device_may_pair() {
+    // A device never pairs with one that claims its own id.
     let codes = Arc::new(Codes::default());
     let (host_dir, guest_dir) = (folder("seen-host"), folder("seen-guest"));
     // The phone's play came in through another PC, without its keys.
@@ -850,7 +856,8 @@ fn logs_name_no_device() {
 }
 
 #[test]
-fn work_in_the_background_never_makes_a_pairing_key_or_asks_for_one() {
+fn background_never_makes_pairing_key() {
+    // Nor does it ask a locked store for one.
     use super::{KeyTrouble, Reading, forget_key, own_key};
     use crate::secure_storage;
     // The store of this thread is empty, as after a reset of the keyring.
@@ -899,7 +906,8 @@ fn guest_pin(device_id: &str) -> pins::Pin {
 }
 
 #[test]
-fn a_key_made_anew_is_noted_and_ends_the_pairings_made_with_the_old_one() {
+fn new_key_ends_old_pairings() {
+    // Made anew after the store lost the old one, it is noted in the pins.
     use super::{KEY_MISSING, Reading, own_key_noted};
     let dir = scratch("own-noted");
     fs::create_dir_all(&*dir).unwrap();
@@ -923,7 +931,8 @@ fn a_key_made_anew_is_noted_and_ends_the_pairings_made_with_the_old_one() {
 }
 
 #[test]
-fn unlock_reads_the_key_as_the_player_asked_and_clears_what_the_pins_said() {
+fn unlock_clears_locked_pin_notes() {
+    // It reads the key as the player and keeps other errors.
     use super::{KEY_LOCKED, KeyTrouble, Reading, forget_key, own_key, unlock};
     use crate::secure_storage;
     let dir = scratch("unlock");
@@ -969,7 +978,8 @@ fn unlock_reads_the_key_as_the_player_asked_and_clears_what_the_pins_said() {
 }
 
 #[test]
-fn a_device_pairs_only_from_a_network_at_home_it_can_look_in_again() {
+fn pairs_only_from_reachable_home() {
+    // From a network at home it can look in again, not through a VPN.
     use std::net::Ipv4Addr;
 
     use super::device::reachable_from_home;

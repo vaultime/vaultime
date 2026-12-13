@@ -218,7 +218,8 @@ mod tests {
     }
 
     #[test]
-    fn strips_suffixes_after_letters_that_change_length_when_lowercased() {
+    fn strips_suffixes_after_special_letters() {
+        // Letters whose lowercase form takes another number of bytes.
         // The Kelvin sign takes three bytes and its lowercase "k" one.
         assert_eq!(clean_title("\u{212A}ゲーム_x64"), "\u{212A}ゲーム");
         assert_eq!(
@@ -228,7 +229,8 @@ mod tests {
     }
 
     #[test]
-    fn strips_stacked_suffixes_but_keeps_inner_words() {
+    fn strips_stacked_suffixes_only() {
+        // A suffix word inside the title stays.
         assert_eq!(clean_title("Game_x64-launcher"), "Game");
         assert_eq!(
             clean_title("Space Launcher Tycoon"),
@@ -237,7 +239,7 @@ mod tests {
     }
 
     #[test]
-    fn generic_folder_falls_back_to_exe() {
+    fn generic_folder_uses_exe_name() {
         assert_eq!(infer_title("/opt/games/bin/hollow_knight"), "hollow knight");
     }
 

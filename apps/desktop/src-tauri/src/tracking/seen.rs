@@ -314,7 +314,8 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_game_folder_behind_a_link_counts_where_it_leads() {
+    fn linked_folder_counts_its_target() {
+        // A game folder behind a symlink.
         let dir = crate::test_support::scratch("seen");
         let real = dir.join("real");
         std::fs::create_dir_all(&real).unwrap();
@@ -377,7 +378,8 @@ mod tests {
     }
 
     #[test]
-    fn notes_a_game_that_runs_in_front_from_a_game_folder() {
+    fn notes_game_run_from_folder() {
+        // A program that runs in front from a game folder.
         let db = database();
         let games = Path::new("/games");
         let mut seen = SeenPrograms::in_folders(&[games.to_path_buf()], Arc::default());
@@ -389,7 +391,8 @@ mod tests {
     }
 
     #[test]
-    fn notes_nothing_outside_the_game_folders_or_while_a_game_is_in_front() {
+    fn notes_nothing_but_new_games() {
+        // Outside the game folders, under Steam, a setup, a known game, a game in front.
         let db = database();
         let games = Path::new("/games");
         let mut seen = SeenPrograms::in_folders(&[games.to_path_buf()], Arc::default());
@@ -496,7 +499,7 @@ mod tests {
     }
 
     #[test]
-    fn new_folders_ask_after_a_look() {
+    fn new_folders_ask_after_look() {
         let dir = crate::test_support::scratch("seen-new-folder");
         let folder = dir.join("Hades");
         std::fs::create_dir_all(&folder).unwrap();
@@ -537,7 +540,7 @@ mod tests {
     }
 
     #[test]
-    fn asks_for_a_look_once_per_program() {
+    fn asks_look_once_per_program() {
         let games = Path::new("/games");
         let mut seen = SeenPrograms::in_folders(&[games.to_path_buf()], Arc::default());
         let tunic = process(1, &games.join("Tunic").join("Tunic.exe"));
@@ -560,7 +563,8 @@ mod tests {
     }
 
     #[test]
-    fn asks_nothing_for_programs_it_knows() {
+    fn asks_nothing_for_known_programs() {
+        // Programs outside the game folders, a setup and a game in the library.
         let games = Path::new("/games");
         let mut seen = SeenPrograms::in_folders(&[games.to_path_buf()], Arc::default());
         let hades = games.join("Hades").join("Hades.exe");
@@ -581,7 +585,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn asks_for_a_game_wine_runs() {
+    fn asks_for_game_wine_runs() {
         let games = Path::new("/home/kim/Games");
         let mut seen = SeenPrograms::in_folders(&[games.to_path_buf()], Arc::default());
         let wine = RunningProcess::new(

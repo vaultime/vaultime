@@ -1285,7 +1285,8 @@ mod tests {
     }
 
     #[test]
-    fn backfill_runs_once_and_skips_other_games() {
+    fn steam_backfill_runs_once() {
+        // Games from other launchers are skipped.
         let db = Database::open_in_memory().unwrap();
         create_game(&db);
         let (_scratch, cache) = test_cache();
@@ -1315,7 +1316,8 @@ mod tests {
     }
 
     #[test]
-    fn an_icon_is_cached_as_a_whole_png_with_its_transparency() {
+    fn icon_cached_as_whole_png() {
+        // The icon's see-through pixels stay as they are.
         let db = Database::open_in_memory().unwrap();
         let (_scratch, asset_manager) = test_cache();
         let game = create_game(&db);
@@ -1330,7 +1332,7 @@ mod tests {
     }
 
     #[test]
-    fn cover_falls_back_when_the_preferred_file_is_missing() {
+    fn missing_preferred_cover_falls_back() {
         let db = Database::open_in_memory().unwrap();
         let (_scratch, asset_manager) = test_cache();
         let game = create_game(&db);
@@ -1367,7 +1369,7 @@ mod tests {
     }
 
     #[test]
-    fn data_urls_hold_the_covers_of_the_games_asked_for() {
+    fn data_urls_cover_asked_games() {
         let db = Database::open_in_memory().unwrap();
         let (_scratch, asset_manager) = test_cache();
         let game = create_game(&db);
@@ -1404,7 +1406,8 @@ mod tests {
     }
 
     #[test]
-    fn covers_come_with_their_colors_worked_out_once() {
+    fn covers_come_with_kept_colors() {
+        // The colors are worked out once and go with the image.
         let db = Database::open_in_memory().unwrap();
         let (_scratch, asset_manager) = test_cache();
         let game = create_game(&db);
@@ -1507,7 +1510,7 @@ mod tests {
     }
 
     #[test]
-    fn importing_the_same_file_again_recuts_it() {
+    fn reimporting_file_recuts_it() {
         let db = Database::open_in_memory().unwrap();
         let (_scratch, asset_manager) = test_cache();
         let game = create_game(&db);
@@ -1547,7 +1550,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cover_the_player_picks_is_their_own() {
+    fn picked_cover_counts_as_own() {
         let pc = crate::backup::testing::Pc::new("own-cover");
         let (_scratch, asset_manager) = test_cache();
         let game = pc.game("Hades", None);
@@ -1560,7 +1563,8 @@ mod tests {
     }
 
     #[test]
-    fn recropping_uses_the_cached_cover_once_the_original_changed() {
+    fn recrop_falls_back_to_cache() {
+        // The original file changed since the import.
         let db = Database::open_in_memory().unwrap();
         let (_scratch, asset_manager) = test_cache();
         let game = create_game(&db);
@@ -1595,7 +1599,7 @@ mod tests {
     }
 
     #[test]
-    fn recropping_a_scanned_image_keeps_it_through_the_next_scan() {
+    fn recropped_scanned_image_survives_rescan() {
         let db = Database::open_in_memory().unwrap();
         let (_scratch, asset_manager) = test_cache();
         let folder = asset_manager.cache_dir().join("Game Folder");
@@ -1629,7 +1633,7 @@ mod tests {
     }
 
     #[test]
-    fn crops_only_apply_to_images_of_the_game() {
+    fn crop_needs_image_of_game() {
         let db = Database::open_in_memory().unwrap();
         let (_scratch, asset_manager) = test_cache();
         let game = create_game(&db);
@@ -1683,7 +1687,8 @@ mod tests {
     }
 
     #[test]
-    fn deleting_an_image_removes_its_row_and_cached_copy_only() {
+    fn delete_removes_row_and_cache() {
+        // The original image file in the game folder stays.
         let db = Database::open_in_memory().unwrap();
         let (_scratch, asset_manager) = test_cache();
         let (game, cover) = scanned_game(&db, &asset_manager);
@@ -1703,7 +1708,8 @@ mod tests {
     }
 
     #[test]
-    fn deleting_the_cover_in_use_hands_over_to_the_next_image() {
+    fn deleted_cover_hands_over() {
+        // The cover in use goes and the next image takes its place.
         let db = Database::open_in_memory().unwrap();
         let (_scratch, asset_manager) = test_cache();
         let (game, _) = scanned_game(&db, &asset_manager);
@@ -1730,7 +1736,7 @@ mod tests {
     }
 
     #[test]
-    fn a_scan_finds_a_deleted_image_again() {
+    fn scan_finds_deleted_image_again() {
         let db = Database::open_in_memory().unwrap();
         let (_scratch, asset_manager) = test_cache();
         let (game, _) = scanned_game(&db, &asset_manager);
@@ -1747,7 +1753,8 @@ mod tests {
     }
 
     #[test]
-    fn a_scan_keeps_found_images_and_the_cover_in_use() {
+    fn scan_keeps_images_and_cover() {
+        // The cover the player picked stays in use.
         let db = Database::open_in_memory().unwrap();
         let (_scratch, asset_manager) = test_cache();
         let (game, cover) = scanned_game(&db, &asset_manager);
@@ -1782,7 +1789,8 @@ mod tests {
     }
 
     #[test]
-    fn a_scan_that_finds_nothing_keeps_the_cover() {
+    fn empty_scan_keeps_cover() {
+        // A phone's game without a folder and a game whose folder is gone.
         let db = Database::open_in_memory().unwrap();
         let (_scratch, asset_manager) = test_cache();
         // A phone's game: no folder, a cover made from its app icon.
@@ -1815,7 +1823,8 @@ mod tests {
     }
 
     #[test]
-    fn a_scan_drops_images_that_left_the_folder_and_adds_new_ones() {
+    fn scan_drops_images_that_left() {
+        // New images in the folder come in, and the old cached copy goes.
         let db = Database::open_in_memory().unwrap();
         let (_scratch, asset_manager) = test_cache();
         let (game, cover) = scanned_game(&db, &asset_manager);
@@ -1836,7 +1845,7 @@ mod tests {
     }
 
     #[test]
-    fn deleting_never_touches_a_file_outside_the_cache() {
+    fn delete_spares_files_outside_cache() {
         let db = Database::open_in_memory().unwrap();
         let (_scratch, root) = test_cache();
         let asset_manager = AssetManager::new(root.cache_dir().join("cache"));
@@ -1863,7 +1872,7 @@ mod tests {
     }
 
     #[test]
-    fn deleting_needs_an_image_of_the_game() {
+    fn delete_needs_image_of_game() {
         let db = Database::open_in_memory().unwrap();
         let (_scratch, asset_manager) = test_cache();
         let (game, _) = scanned_game(&db, &asset_manager);
@@ -1879,7 +1888,8 @@ mod tests {
     }
 
     #[test]
-    fn cache_removal_ignores_ids_that_are_not_a_folder_name() {
+    fn cache_removal_ignores_path_ids() {
+        // An id that leads out of the cache is no folder name.
         let (_scratch, asset_manager) = test_cache();
         let outside = asset_manager.cache_dir().join("outside");
         let cache = AssetManager::new(asset_manager.cache_dir().join("cache"));
@@ -1909,7 +1919,8 @@ mod tests {
     }
 
     #[test]
-    fn a_scan_caches_a_changed_file_again_under_the_same_id() {
+    fn scan_recaches_changed_file() {
+        // The changed file keeps its id.
         let db = Database::open_in_memory().unwrap();
         let (_scratch, asset_manager) = test_cache();
         let (game, cover) = scanned_game(&db, &asset_manager);
@@ -1933,7 +1944,8 @@ mod tests {
     }
 
     #[test]
-    fn the_same_image_from_a_new_place_keeps_the_new_path() {
+    fn moved_image_keeps_new_path() {
+        // The same image imported again from another place.
         let db = Database::open_in_memory().unwrap();
         let (_scratch, asset_manager) = test_cache();
         let game = create_game(&db);
@@ -1966,7 +1978,7 @@ mod tests {
     }
 
     #[test]
-    fn the_cover_is_read_right_before_it_is_kept() {
+    fn cover_read_right_before_kept() {
         let db = Database::open_in_memory().unwrap();
         let (_scratch, asset_manager) = test_cache();
         let (game, cover) = scanned_game(&db, &asset_manager);
@@ -1986,7 +1998,7 @@ mod tests {
     }
 
     #[test]
-    fn the_sweep_removes_only_old_cached_images_no_asset_uses() {
+    fn sweep_removes_old_unused_images() {
         let db = Database::open_in_memory().unwrap();
         let (_scratch, asset_manager) = test_cache();
         let game = create_game(&db);
@@ -2045,7 +2057,7 @@ mod tests {
     }
 
     #[test]
-    fn metadata_keeps_fields_of_newer_versions() {
+    fn metadata_keeps_newer_fields() {
         let metadata: GameMetadata =
             serde_json::from_str(r#"{"preferred_cover_asset_id":"a","later":{"x":1}}"#).unwrap();
         let written = serde_json::to_value(&metadata).unwrap();
@@ -2054,7 +2066,8 @@ mod tests {
     }
 
     #[test]
-    fn reads_only_regular_files_within_the_limit() {
+    fn reads_regular_files_within_limit() {
+        // Folders, devices and larger files are refused.
         let (_scratch, dir) = test_cache();
         let file = dir.cache_dir().join("small.bin");
         fs::write(&file, [7_u8; 16]).unwrap();
@@ -2073,7 +2086,7 @@ mod tests {
     }
 
     #[test]
-    fn opens_originals_only_on_this_pc() {
+    fn opens_only_local_originals() {
         #[cfg(windows)]
         {
             assert!(is_local_path(Path::new(r"C:\Games\cover.png")));

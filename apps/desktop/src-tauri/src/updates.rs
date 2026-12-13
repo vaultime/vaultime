@@ -79,7 +79,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_website_names_a_newer_version_only_when_there_is_one() {
+    fn website_names_only_newer_versions() {
         let manifest = |version: &str| format!(r#"{{"version":"{version}","platforms":{{}}}}"#);
         assert_eq!(
             newer_in(&manifest("0.9.0"), "0.8.0").as_deref(),
@@ -101,13 +101,13 @@ mod tests {
     }
 
     #[test]
-    fn only_a_phone_asks_the_website_for_a_newer_version() {
+    fn only_phone_asks_website() {
         // A Mac would be told of versions it has no download of.
         assert_eq!(from_website(), cfg!(mobile));
     }
 
     #[test]
-    fn the_address_is_the_one_the_updater_reads() {
+    fn address_matches_updater_endpoint() {
         let config: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         assert_eq!(
@@ -117,7 +117,8 @@ mod tests {
     }
 
     #[test]
-    fn a_package_names_what_brings_its_updates() {
+    fn package_names_its_updater() {
+        // A marker file in the install names the package manager.
         let prefix = crate::test_support::scratch("updates-test");
         let program = prefix.join("bin").join("vaultime");
         assert_eq!(managed_by(&program), None);

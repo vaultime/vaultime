@@ -1025,7 +1025,8 @@ mod tests {
     }
 
     #[test]
-    fn a_payload_part_that_does_not_read_leaves_the_other_part() {
+    fn unreadable_part_keeps_other_part() {
+        // One part of an event payload does not read.
         let status_kept = EventFields::read(
             r#"{"runtime_ms":"x","active_ms":1,"idle_ms":2,"integrity_status":"local"}"#,
         );
@@ -1062,7 +1063,7 @@ mod tests {
     }
 
     #[test]
-    fn event_hash_writes_numbers_in_decimal() {
+    fn event_hash_uses_decimal_numbers() {
         for (sequence, monotonic) in [(1, None), (42, Some(0)), (i64::MAX, Some(i64::MIN))] {
             let previous = (sequence > 1).then_some("previous");
             let mut hasher = Sha256::new();

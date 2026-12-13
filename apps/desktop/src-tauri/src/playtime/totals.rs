@@ -2193,7 +2193,8 @@ mod tests {
     }
 
     #[test]
-    fn a_session_of_a_linked_install_shows_as_the_game_it_counts_as() {
+    fn linked_session_shows_as_target() {
+        // A session of a linked install shows as the game it counts as.
         let db = testing::database();
         let (steam, gog) = (
             testing::game(&db, "Steam copy"),
@@ -2319,7 +2320,7 @@ mod tests {
     }
 
     #[test]
-    fn splits_a_session_at_local_midnight() {
+    fn splits_session_at_local_midnight() {
         let library = library();
         // 23:00 to 02:00 in Berlin, summer time (UTC+2).
         played(&library, "2026-07-10T21:00:00Z", 180);
@@ -2365,7 +2366,7 @@ mod tests {
     }
 
     #[test]
-    fn a_quarter_hour_offset_still_splits_at_midnight() {
+    fn quarter_hour_offset_splits_midnight() {
         let library = library();
         // Kathmandu is UTC+5:45. 23:45 to 00:45 local.
         played(&library, "2026-03-04T18:00:00Z", 60);
@@ -2389,7 +2390,7 @@ mod tests {
     }
 
     #[test]
-    fn a_day_whose_midnight_never_came_starts_at_its_first_hour() {
+    fn skipped_midnight_starts_first_hour() {
         // Santiago's clocks jump from midnight to 01:00 on this day.
         let start = day_start_ms(&Santiago, date("2026-09-06"));
         assert_eq!(start, utc("2026-09-06T04:00:00Z").timestamp_millis());
@@ -2402,7 +2403,7 @@ mod tests {
     }
 
     #[test]
-    fn groups_months_years_and_hours_of_the_week() {
+    fn groups_months_years_week_hours() {
         let library = library();
         let utc_zone = FixedOffset::east_opt(0).unwrap();
         // A Friday evening and the Monday after.
@@ -2434,7 +2435,7 @@ mod tests {
     }
 
     #[test]
-    fn a_running_session_counts_up_to_the_latest_tick() {
+    fn running_counts_to_latest_tick() {
         let library = library();
         let start = "2026-10-02T20:00:00Z";
         // The tracker here runs it.
@@ -2541,7 +2542,7 @@ mod tests {
     }
 
     #[test]
-    fn a_game_that_steps_aside_counts_only_while_nothing_else_runs() {
+    fn game_stepping_aside_counts_alone() {
         let db = Database::open_in_memory().unwrap();
         devices::ensure_device(&db, "device", "test", "0.1.0").unwrap();
         let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
@@ -2570,7 +2571,7 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_game_gives_back_the_time_set_aside_for_it() {
+    fn deleting_game_returns_set_aside() {
         let db = Database::open_in_memory().unwrap();
         devices::ensure_device(&db, "device", "test", "0.1.0").unwrap();
         let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
@@ -2594,7 +2595,8 @@ mod tests {
     }
 
     #[test]
-    fn a_linked_install_counts_for_the_game_shown_and_once_at_a_time() {
+    fn linked_install_counts_once() {
+        // It counts for the game shown, also while both copies run.
         let db = Database::open_in_memory().unwrap();
         devices::ensure_device(&db, "device", "test", "0.1.0").unwrap();
         let (steam, gog) = (game(&db, "Steam copy"), game(&db, "GOG copy"));
@@ -2649,7 +2651,7 @@ mod tests {
     }
 
     #[test]
-    fn set_back_play_shares_its_quarter() {
+    fn set_back_play_shares_quarter() {
         // Sessions of one quarter hour by id: the game that recorded them
         // and their stretches of play, each as minutes from its start and
         // the time it holds.
@@ -2847,7 +2849,7 @@ mod tests {
     }
 
     #[test]
-    fn by_hand_plays_in_later_pass() {
+    fn by_hand_takes_later_pass() {
         use crate::db::repo::corrections;
         use crate::integrity::ledger;
         use crate::playtime::testing::Mark::{Check, Step};
@@ -3104,7 +3106,8 @@ mod tests {
     }
 
     #[test]
-    fn other_pc_copy_compares_on_clock() {
+    fn laptop_copy_compares_on_clock() {
+        // A copy from another PC lies on the first pass of a copy set back here.
         use crate::playtime::testing::Mark::{Check, Step};
         let db = testing::database();
         let (steam, gog) = (game(&db, "Steam copy"), game(&db, "GOG copy"));
@@ -3187,7 +3190,7 @@ mod tests {
     }
 
     #[test]
-    fn set_back_pcs_share_by_clock() {
+    fn set_back_pcs_compare_clocks() {
         use crate::playtime::testing::Mark::Check;
         let db = testing::database();
         crate::db::repo::devices::ensure_device(&db, "desk", "test", "0.1.0").unwrap();
@@ -3300,7 +3303,7 @@ mod tests {
     }
 
     #[test]
-    fn placed_until_covers_play_set_back() {
+    fn placed_until_covers_set_back() {
         use crate::playtime::testing::Mark::{Check, Step};
         crate::integrity::ledger::act_as(Some(&crate::integrity::ledger::test_pc("device")));
         let db = testing::database();
@@ -3325,7 +3328,7 @@ mod tests {
     }
 
     #[test]
-    fn running_copy_shares_play_set_back() {
+    fn running_copy_shares_set_back() {
         use crate::playtime::testing::Mark::{Check, Step};
         crate::integrity::ledger::act_as(Some(&crate::integrity::ledger::test_pc("device")));
         let db = testing::database();
@@ -3349,7 +3352,7 @@ mod tests {
     }
 
     #[test]
-    fn sessions_of_linked_installs_add_up_to_the_totals() {
+    fn linked_sessions_sum_to_totals() {
         let db = Database::open_in_memory().unwrap();
         devices::ensure_device(&db, "device", "test", "0.1.0").unwrap();
         let (steam, gog, other) = (
@@ -3397,7 +3400,8 @@ mod tests {
     }
 
     #[test]
-    fn a_running_copy_shares_its_time_with_the_copy_beside_it() {
+    fn running_copy_shares_its_time() {
+        // A linked copy that ended ran beside it for half an hour.
         let db = Database::open_in_memory().unwrap();
         devices::ensure_device(&db, "device", "test", "0.1.0").unwrap();
         let (steam, gog) = (game(&db, "Steam copy"), game(&db, "GOG copy"));
@@ -3433,7 +3437,8 @@ mod tests {
     }
 
     #[test]
-    fn games_that_step_aside_do_not_set_each_other_aside() {
+    fn stepping_games_keep_their_time() {
+        // Two games that step aside ran side by side.
         let db = Database::open_in_memory().unwrap();
         devices::ensure_device(&db, "device", "test", "0.1.0").unwrap();
         let (one, other) = (game(&db, "Launcher"), game(&db, "Store"));
@@ -3462,7 +3467,7 @@ mod tests {
     }
 
     #[test]
-    fn games_side_by_side_count_once_in_the_time_played() {
+    fn side_by_side_counts_once() {
         let db = testing::database();
         let (a, b) = (game(&db, "A"), game(&db, "B"));
         testing::played(&db, &a, "2026-10-02T18:00:00Z", 120);
@@ -3471,7 +3476,7 @@ mod tests {
     }
 
     #[test]
-    fn games_taking_turns_in_one_quarter_hour_count_in_full() {
+    fn turns_in_quarter_count_fully() {
         let db = testing::database();
         let (a, b) = (game(&db, "A"), game(&db, "B"));
         testing::played(&db, &a, "2026-10-02T18:00:00Z", 5);
@@ -3480,7 +3485,7 @@ mod tests {
     }
 
     #[test]
-    fn one_game_alone_plays_exactly_its_time() {
+    fn lone_game_plays_exact_time() {
         let db = testing::database();
         let a = game(&db, "A");
         testing::recorded(
@@ -3507,7 +3512,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sleep_both_games_slept_through_is_left_out() {
+    fn sleep_through_both_left_out() {
         let db = testing::database();
         let (a, b) = (game(&db, "A"), game(&db, "B"));
         // Both on the clock from 10:00 to 12:00, the PC asleep from 10:30 to 11:30.
@@ -3522,7 +3527,7 @@ mod tests {
     }
 
     #[test]
-    fn time_set_aside_counts_nowhere_in_the_time_played() {
+    fn set_aside_time_counts_nowhere() {
         let db = testing::database();
         let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
         games::set_steps_aside(&db, &client, true).unwrap();
@@ -3532,7 +3537,7 @@ mod tests {
     }
 
     #[test]
-    fn copies_of_one_game_count_once_in_the_time_played() {
+    fn copies_count_once_in_played() {
         let db = testing::database();
         let (steam, gog) = (game(&db, "Steam copy"), game(&db, "GOG copy"));
         games::link_game(&db, &gog, Some(&steam)).unwrap();
@@ -3576,7 +3581,7 @@ mod tests {
     }
 
     #[test]
-    fn idle_copy_beside_play_is_active() {
+    fn idle_copy_beside_play_active() {
         use testing::Mark::Check;
         let db = testing::database();
         let (steam, gog) = (game(&db, "Steam copy"), game(&db, "GOG copy"));
@@ -3591,7 +3596,8 @@ mod tests {
     }
 
     #[test]
-    fn pages_get_what_counts_of_each_session() {
+    fn pages_get_session_counted_parts() {
+        // A launcher, a match and its linked copy that overlap.
         let db = testing::database();
         let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
         let copy = game(&db, "Match copy");

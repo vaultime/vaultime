@@ -66,7 +66,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn removes_every_size_once_and_leaves_other_icons() {
+    fn removes_every_size_once() {
+        // Icons of other apps beside them stay.
         let root = crate::test_support::scratch("launcher-test");
         let theme = root.join("hicolor");
         assert!(!remove_icons(&theme));

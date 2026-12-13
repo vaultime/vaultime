@@ -560,7 +560,7 @@ mod tests {
     }
 
     #[test]
-    fn recent_play_counts_time_on_the_day_it_happened() {
+    fn recent_counts_play_by_day() {
         let db = database();
         let (a, b, c) = (game(&db, "A"), game(&db, "B"), game(&db, "C"));
         played(&db, &a, "2026-09-29T18:00:00Z", 60);
@@ -585,7 +585,8 @@ mod tests {
     }
 
     #[test]
-    fn recent_play_counts_games_side_by_side_once() {
+    fn recent_counts_shared_play_once() {
+        // Two games ran side by side.
         let db = database();
         let (a, b) = (game(&db, "A"), game(&db, "B"));
         played(&db, &a, "2026-09-29T12:00:00Z", 250);
@@ -617,7 +618,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tray_counts_the_recent_days_as_home_does() {
+    fn tray_matches_home_recent_days() {
         let db = database();
         let (a, b) = (game(&db, "A"), game(&db, "B"));
         played(&db, &a, "2026-09-29T12:00:00Z", 250);
@@ -642,7 +643,7 @@ mod tests {
     }
 
     #[test]
-    fn the_longest_shows_its_linked_game() {
+    fn longest_shows_linked_game() {
         let db = database();
         let (steam, gog) = (game(&db, "Steam"), game(&db, "GOG"));
         games::link_game(&db, &gog, Some(&steam)).unwrap();
@@ -654,7 +655,8 @@ mod tests {
     }
 
     #[test]
-    fn the_longest_recent_session_leaves_time_set_aside_out() {
+    fn longest_recent_skips_set_aside() {
+        // A launcher that steps aside ran longer than the match inside it.
         let db = database();
         let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
         games::set_steps_aside(&db, &client, true).unwrap();
@@ -667,7 +669,7 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_longest_streak_and_the_current_one() {
+    fn finds_longest_and_current_streak() {
         let db = database();
         let one = game(&db, "One");
         for day in ["03-01", "03-02", "03-03", "03-05", "09-28", "09-29"] {
@@ -790,7 +792,7 @@ mod tests {
     }
 
     #[test]
-    fn idle_goes_to_the_game_played() {
+    fn idle_goes_to_played_game() {
         use crate::playtime::testing::{Mark, recorded};
         let db = database();
         let (a, b) = (game(&db, "A"), game(&db, "B"));
@@ -820,7 +822,7 @@ mod tests {
     }
 
     #[test]
-    fn the_year_splits_its_time_by_the_launcher_of_each_copy() {
+    fn year_splits_by_copy_launcher() {
         let db = database();
         let steam = game(&db, "Cyberpunk 2077");
         let gog = game(&db, "Cyberpunk 2077 GOG");
@@ -869,7 +871,7 @@ mod tests {
     }
 
     #[test]
-    fn launchers_count_side_by_side_once() {
+    fn launchers_count_shared_play_once() {
         let db = database();
         let (first, second, alone) = (
             game(&db, "Hades"),
@@ -919,7 +921,8 @@ mod tests {
     }
 
     #[test]
-    fn counts_sessions_in_the_year_they_started_by_game_and_length() {
+    fn year_counts_sessions_by_start() {
+        // Sessions also count by game and by length.
         let db = database();
         let (one, two) = (game(&db, "One"), game(&db, "Two"));
         // 23:30 on New Year's Eve in Berlin: it counts in the year it started.
@@ -956,7 +959,8 @@ mod tests {
     }
 
     #[test]
-    fn a_launcher_session_set_aside_whole_is_no_session_of_the_year() {
+    fn set_aside_launcher_not_counted() {
+        // The launcher ran only inside the match, so all of it is set aside.
         let db = database();
         let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
         games::set_steps_aside(&db, &client, true).unwrap();
@@ -986,7 +990,8 @@ mod tests {
     }
 
     #[test]
-    fn all_time_counts_every_year_and_streaks_across_new_year() {
+    fn all_time_streaks_cross_years() {
+        // All time counts the play of every year.
         let db = database();
         let (one, two) = (game(&db, "One"), game(&db, "Two"));
         played(&db, &one, "2024-06-01T18:00:00Z", 60);
@@ -1019,7 +1024,7 @@ mod tests {
     }
 
     #[test]
-    fn all_time_without_sessions_is_empty() {
+    fn all_time_empty_without_sessions() {
         let db = database();
         let today = date("2026-10-01");
         let now = utc("2026-10-01T12:00:00Z").timestamp_millis();
@@ -1030,7 +1035,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_a_streak_across_the_night_the_clocks_change() {
+    fn streak_survives_clock_change_night() {
         let db = database();
         let one = game(&db, "One");
         for day in [28, 29, 30] {
@@ -1050,7 +1055,8 @@ mod tests {
     }
 
     #[test]
-    fn a_current_streak_reaches_back_past_the_first_look() {
+    fn current_streak_looks_further_back() {
+        // The first look covers fewer days than the streak.
         let db = database();
         let one = game(&db, "One");
         let today = date("2026-10-10");
@@ -1073,7 +1079,7 @@ mod tests {
     }
 
     #[test]
-    fn a_current_streak_counts_today_while_a_game_runs() {
+    fn current_streak_counts_running_game() {
         use crate::integrity::ledger;
         let db = database();
         ledger::act_as(Some(&ledger::test_pc("device")));
@@ -1137,7 +1143,7 @@ mod tests {
     }
 
     #[test]
-    fn start_rebuilds_slices_of_old_version() {
+    fn start_rebuilds_old_version_slices() {
         use crate::constants::PLAY_SLICES_VERSION_SETTING;
         let db = database();
         let one = game(&db, "One");
@@ -1167,7 +1173,8 @@ mod tests {
     }
 
     #[test]
-    fn a_session_left_open_elsewhere_counts_up_to_its_last_event() {
+    fn open_counts_to_last_event() {
+        // A laptop left the session open, so no tracker here runs it.
         let db = database();
         let one = game(&db, "One");
         left_open_on_laptop(&db, &one, "2026-03-01T18:00:00Z", 45);
@@ -1238,7 +1245,7 @@ mod tests {
     }
 
     #[test]
-    fn all_time_starts_at_first_play() {
+    fn all_time_from_first_play() {
         use crate::playtime::testing::{Mark, recorded};
         let db = database();
         let one = game(&db, "One");
@@ -1367,7 +1374,7 @@ mod tests {
     }
 
     #[test]
-    fn today_counts_only_the_part_after_midnight() {
+    fn today_counts_after_midnight_only() {
         let db = database();
         let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
         games::set_steps_aside(&db, &client, true).unwrap();

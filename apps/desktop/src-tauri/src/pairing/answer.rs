@@ -569,7 +569,8 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_host_answers_its_guests_probe_with_where_it_takes_connections() {
+    fn answers_guest_probe_with_address() {
+        // The address is where the host takes connections.
         let key = guest(2);
         let epoch = free_epoch(&[key]);
         let mut host = Host::new(&[key], epoch);
@@ -589,7 +590,8 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_stranger_gets_nothing_and_binds_nothing() {
+    fn stranger_gets_and_binds_nothing() {
+        // A stranger sends another pairing's probe, random noise and zeros.
         let key = guest(3);
         let epoch = free_epoch(&[key]);
         let mut host = Host::new(&[key], epoch);
@@ -634,7 +636,8 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn pairings_whose_ports_meet_share_one_socket_and_the_tag_tells_them_apart() {
+    fn shared_socket_tells_pairings_apart() {
+        // Two pairings whose ports meet in one epoch share one socket.
         let (first, second, epoch) = (EPOCH..EPOCH + 1_000)
             .find_map(|epoch| {
                 let mut ports = HashMap::new();
@@ -667,7 +670,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_guest_no_longer_paired_is_heard_no_more() {
+    fn removed_guest_heard_no_more() {
         let (kept, removed) = (guest(30), guest(31));
         let epoch = free_epoch(&[kept, removed]);
         let mut host = Host::new(&[kept, removed], epoch);
@@ -690,7 +693,8 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_port_another_program_holds_is_skipped_until_the_epoch_changes() {
+    fn held_port_skipped_this_epoch() {
+        // Another program holds the port a pairing would hear on.
         let (key, other) = (guest(40), guest(41));
         let epoch = free_epoch(&[key, other]);
         let taken = key.port(epoch);
@@ -710,7 +714,8 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_flood_is_read_in_parts_so_the_listener_gets_to_its_other_work() {
+    fn flood_is_read_in_parts() {
+        // Reading in parts lets the listener get to its other work.
         let key = guest(42);
         let epoch = free_epoch(&[key]);
         let mut host = Host::new(&[key], epoch);
@@ -745,7 +750,8 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_host_answers_only_from_home_only_so_often_and_only_from_an_address_at_home() {
+    fn answers_home_probes_within_limit() {
+        // The host answers only from an address at home, so many times a window.
         let key = guest(2);
         let heard = [(key, EPOCH)];
         let mut answers = Answers::default();
@@ -782,7 +788,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_probe_heard_again_gets_no_answer_however_late() {
+    fn probe_heard_again_never_answered() {
         let key = guest(2);
         let heard = [(key, EPOCH)];
         let mut answers = Answers::default();
@@ -886,7 +892,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_host_answers_one_round_of_a_look_once_and_the_next_round_again() {
+    fn answers_each_look_round_once() {
         let (key, other) = (guest(2), guest(3));
         let mut answers = Answers::default();
         let now = Instant::now();
@@ -904,7 +910,8 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_host_that_takes_no_connections_answers_nothing() {
+    fn closed_host_answers_nothing() {
+        // The host takes no connections at any address.
         let key = guest(2);
         let (_, probe) = key.probe(second_of(EPOCH), HOME).unwrap();
         let mut answers = Answers::default();
@@ -921,7 +928,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_probe_that_went_to_an_address_the_host_had_before_is_answered_nowhere() {
+    fn probe_to_old_address_unanswered() {
         let key = guest(2);
         let heard = [(key, EPOCH)];
         let mut answers = Answers::default();

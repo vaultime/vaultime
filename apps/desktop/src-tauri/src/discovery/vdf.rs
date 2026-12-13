@@ -185,7 +185,7 @@ mod tests {
 "#;
 
     #[test]
-    fn reads_nested_blocks_without_regard_to_case() {
+    fn reads_nested_blocks_ignoring_case() {
         let root = parse(LOCALCONFIG);
         let apps = root
             .path(&["UserLocalConfigStore", "software", "Valve", "steam", "Apps"])

@@ -327,7 +327,8 @@ mod tests {
     }
 
     #[test]
-    fn colors_the_frame_and_hands_and_keeps_the_pivot_light_in_a_gap() {
+    fn colors_icon_keeps_pivot_light() {
+        // The frame and the hands take the accent, a gap rings the pivot.
         let icon = draw_icon("#f08a2c").unwrap();
         assert_eq!(
             (icon.width(), icon.height()),
@@ -349,7 +350,8 @@ mod tests {
     }
 
     #[test]
-    fn a_mac_window_is_the_desktop_window_under_a_see_through_title_bar() {
+    fn mac_window_matches_desktop_window() {
+        // Only the title bar is see-through on a Mac.
         // A platform file replaces the whole list of windows, so the Mac's
         // keeps the rest of the window the same.
         let window = |config: &str| {
@@ -364,7 +366,8 @@ mod tests {
     }
 
     #[test]
-    fn draws_the_menu_bar_mark_in_one_color_with_room_around_it() {
+    fn draws_plain_menu_bar_mark() {
+        // The mark takes one color and keeps room around it.
         let icon = draw_menu_bar_icon().unwrap();
         let size = MENU_BAR_ICON_PX as usize;
         assert_eq!(
@@ -390,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_look_of_the_last_run() {
+    fn keeps_last_run_look() {
         let db = Database::open_in_memory().unwrap();
         assert!(WindowLookState::load(&db).wanted().look.is_none());
 
@@ -416,7 +419,7 @@ mod tests {
     }
 
     #[test]
-    fn takes_the_page_and_home_apart() {
+    fn takes_page_and_home_apart() {
         let page = WindowLook {
             icon_accent: "#f08a2c".into(),
             title_bar: "#140f0b".into(),
@@ -444,7 +447,8 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_mode_and_looks_stored_without_one() {
+    fn reads_mode_and_older_looks() {
+        // A look stored without a mode reads as the system's.
         let colors = r##""iconAccent":"#f08a2c","titleBar":"#140f0b","titleText":"#f3ece6","border":"#f08a2c""##;
         let read = |json: String| serde_json::from_str::<WindowLook>(&json);
         assert_eq!(

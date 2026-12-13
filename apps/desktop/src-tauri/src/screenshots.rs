@@ -247,7 +247,8 @@ mod tests {
     }
 
     #[test]
-    fn a_screenshot_goes_to_the_session_of_its_game_that_ran_when_it_was_taken() {
+    fn screenshot_joins_its_games_session() {
+        // The session of its game that ran when it was taken.
         let ranges = [
             range("evening", "game", 1_000, 2_000),
             range("other game", "other", 1_000, 2_000),
@@ -283,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn screenshots_show_unless_the_player_turned_them_off() {
+    fn screenshots_show_unless_turned_off() {
         let db = Database::open_in_memory().unwrap();
         assert!(shown(&db).unwrap());
         settings::set_setting(&db, JOURNAL_SCREENSHOTS_SETTING, "false").unwrap();
@@ -296,7 +297,8 @@ mod tests {
     }
 
     #[test]
-    fn ranges_cover_only_sessions_of_this_pc_and_run_a_live_one_up_to_now() {
+    fn ranges_cover_only_this_pc() {
+        // A session still running reaches up to now.
         let db = Database::open_in_memory().unwrap();
         let game = games::create_game(
             &db,

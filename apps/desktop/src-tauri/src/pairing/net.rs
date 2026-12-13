@@ -704,7 +704,8 @@ mod tests {
     }
 
     #[test]
-    fn only_a_private_link_whose_default_route_has_a_router_in_it_is_at_home() {
+    fn home_needs_private_routed_link() {
+        // A private link whose default route has a router in its own network.
         let interfaces = [
             interface(1, [192, 168, 1, 30], 24),
             // A tunnel that takes all traffic routes without a router.
@@ -747,7 +748,8 @@ mod tests {
     }
 
     #[test]
-    fn a_router_is_known_only_by_a_hardware_address_of_its_own() {
+    fn router_needs_own_hardware_address() {
+        // Not by a zero, broadcast or multicast address or a neighbor on another link.
         let interfaces = [interface(1, [192, 168, 1, 30], 24)];
         let routes = [route(1, [192, 168, 1, 1])];
         for hardware in [[0; 6], [0xff; 6], [0x01, 0, 0x5e, 0, 0, 1]] {
@@ -770,7 +772,8 @@ mod tests {
     }
 
     #[test]
-    fn a_router_the_system_does_not_know_yet_is_the_one_to_ask() {
+    fn unknown_router_is_asked_for() {
+        // The system has no neighbor entry for it yet.
         let interfaces = [
             interface(1, [192, 168, 1, 30], 24),
             interface(2, [10, 0, 0, 7], 8),
@@ -788,7 +791,8 @@ mod tests {
     }
 
     #[test]
-    fn linux_tables_read_as_the_kernel_writes_them() {
+    fn linux_tables_read_as_written() {
+        // Route and neighbor tables in the kernel's own format.
         let link = |name: &str| {
             ["", "lo", "wlan0", "wg0"]
                 .iter()
@@ -843,7 +847,8 @@ mod tests {
     }
 
     #[test]
-    fn a_bsd_routing_table_reads_as_the_kernel_writes_it() {
+    fn bsd_table_reads_as_written() {
+        // A dump of the kernel's routing messages with a default route and a neighbor.
         // A default route through a router, its mask cut to no bytes.
         let default = bsd_message(
             4,
@@ -897,7 +902,8 @@ mod tests {
     }
 
     #[test]
-    fn this_pc_reads_its_links_and_routes_and_its_networks_without_loopback() {
+    fn reads_own_links_and_networks() {
+        // Links and routes where it reaches outside, home networks without loopback.
         // A machine that reaches outside has a link and a route, which a
         // reader that fails reads as none. A phone reads its networks from
         // Android instead.

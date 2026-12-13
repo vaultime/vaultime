@@ -609,7 +609,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn leaves_room_for_a_panel_when_wayland_reports_the_whole_monitor() {
+    fn wayland_leaves_room_for_panel() {
+        // Wayland reports the whole monitor as the work area.
         let monitor = extent(1920.0, 1080.0);
         let wayland = usable_area(monitor, monitor, true);
         assert!((wayland.height - (1080.0 - WINDOW_WAYLAND_PANEL_PX)).abs() < f64::EPSILON);
@@ -638,7 +639,7 @@ mod tests {
     }
 
     #[test]
-    fn a_window_no_monitor_shows_goes_to_the_middle_on_a_mac() {
+    fn mac_centers_off_screen_window() {
         let placed = |on_screen| Placement {
             screen: screen(1920.0, 1080.0),
             origin: PhysicalPosition::new(0, 0),
@@ -653,7 +654,8 @@ mod tests {
     }
 
     #[test]
-    fn tiling_window_managers_are_known_by_any_of_their_names() {
+    fn tiling_managers_known_by_name() {
+        // Any of the names a desktop session gives counts.
         let names = |list: &[&str]| {
             list.iter()
                 .map(|name| (*name).to_owned())
@@ -684,7 +686,7 @@ mod tests {
     }
 
     #[test]
-    fn presets_go_from_small_to_large_in_one_shape() {
+    fn presets_grow_in_one_shape() {
         let all: Vec<_> = presets().collect();
         assert!(all.windows(2).all(|pair| pair[0].width < pair[1].width));
         for preset in &all {
@@ -697,7 +699,7 @@ mod tests {
     }
 
     #[test]
-    fn the_window_is_created_at_the_smallest_preset() {
+    fn window_starts_at_smallest_preset() {
         let config: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         let window = &config["app"]["windows"][0];
@@ -709,7 +711,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_choices_fall_back_to_the_default() {
+    fn unknown_choices_fall_back() {
         assert_eq!(
             parse_choice(None, DEFAULT_WINDOW_PRESET),
             DEFAULT_WINDOW_PRESET
@@ -735,7 +737,7 @@ mod tests {
     }
 
     #[test]
-    fn a_preset_that_fits_is_kept() {
+    fn fitting_preset_is_kept() {
         assert_eq!(
             fitting("standard", screen(1920.0, 1080.0)),
             Some("standard")
@@ -748,7 +750,7 @@ mod tests {
     }
 
     #[test]
-    fn a_preset_that_does_not_fit_steps_down() {
+    fn unfitting_preset_steps_down() {
         // 1920 by 1080 at 125 %.
         assert_eq!(fitting("standard", screen(1536.0, 864.0)), Some("compact"));
         assert_eq!(
@@ -760,7 +762,7 @@ mod tests {
     }
 
     #[test]
-    fn a_window_that_fits_exactly_still_fits() {
+    fn exact_fit_still_fits() {
         // 1920 by 1080 at 150 %, 720 minus the taskbar leaves 672, the
         // compact page with its frame.
         let tight = screen(1280.0, 720.0);
@@ -773,13 +775,13 @@ mod tests {
     }
 
     #[test]
-    fn without_a_fitting_preset_the_window_is_free() {
+    fn no_fitting_preset_means_free() {
         assert_eq!(fitting("standard", screen(1024.0, 600.0)), None);
         assert_eq!(fitting(FREE_WINDOW, screen(2560.0, 1440.0)), None);
     }
 
     #[test]
-    fn without_a_screen_the_choice_stands() {
+    fn choice_stands_without_screen() {
         assert_eq!(
             fitting_preset("extra_large", None).map(|preset| preset.name),
             Some("extra_large")
@@ -788,7 +790,8 @@ mod tests {
     }
 
     #[test]
-    fn a_free_window_shrinks_to_the_screen_but_not_below_its_minimum() {
+    fn free_window_shrinks_to_screen() {
+        // It never shrinks below the smallest window size.
         assert_eq!(
             free_page(extent(1280.0, 800.0), screen(1920.0, 1080.0)),
             extent(1280.0, 800.0)
@@ -804,7 +807,7 @@ mod tests {
     }
 
     #[test]
-    fn the_state_names_presets_that_do_not_fit() {
+    fn state_names_unfitting_presets() {
         let state = build_state("large", Some(screen(1536.0, 864.0)));
         assert_eq!(state.choice, "large");
         assert_eq!(state.applied, "compact");

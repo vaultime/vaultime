@@ -154,7 +154,8 @@ mod tests {
     }
 
     #[test]
-    fn tracked_time_never_makes_it_negative() {
+    fn earlier_time_never_goes_negative() {
+        // More tracked time than the launcher counted.
         assert_eq!(earlier_ms(10, 20 * MS_PER_MINUTE), 0);
         assert_eq!(earlier_ms(10, 0), 10 * MS_PER_MINUTE);
     }

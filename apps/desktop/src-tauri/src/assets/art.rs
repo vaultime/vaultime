@@ -381,7 +381,8 @@ mod tests {
     }
 
     #[test]
-    fn a_cover_gets_its_thumbnail_and_colors_once_and_keeps_them_next_to_it() {
+    fn cover_keeps_thumbnail_and_colors() {
+        // They are worked out once and kept next to the cover.
         let dir = cache_dir();
         let cover = write_cover(&dir, 720, 960, "jpg");
         let stored = cover.to_string_lossy().into_owned();
@@ -431,7 +432,8 @@ mod tests {
     }
 
     #[test]
-    fn a_thumbnail_comes_together_beside_the_cache_and_moves_in_between_swaps() {
+    fn thumbnail_moves_in_between_swaps() {
+        // The thumbnail is written beside the cache while a restore swaps it.
         let dir = cache_dir();
         let cover = write_cover(&dir, 720, 960, "jpg");
         let stored = cover.to_string_lossy().into_owned();
@@ -471,7 +473,8 @@ mod tests {
     }
 
     #[test]
-    fn a_wide_or_tall_cover_gets_a_thumbnail_that_covers_a_tile() {
+    fn odd_shaped_thumbnail_covers_tile() {
+        // A cover wider or taller than a tile.
         let dir = cache_dir();
         for (width, height, thumbnail) in [(1280, 720, (854, 480)), (600, 1200, (360, 720))] {
             let cover = write_cover(&dir, width, height, "jpg");
@@ -483,7 +486,8 @@ mod tests {
     }
 
     #[test]
-    fn a_thumbnail_of_older_rules_goes_when_the_new_ones_make_none() {
+    fn older_rules_thumbnail_goes() {
+        // The new rules make no thumbnail of this cover.
         let dir = cache_dir();
         // Too low to cover a tile, which older rules made a thumbnail of.
         let cover = write_cover(&dir, 1000, 400, "jpg");
@@ -504,7 +508,8 @@ mod tests {
     }
 
     #[test]
-    fn small_images_and_icons_are_their_own_thumbnail() {
+    fn small_images_are_own_thumbnail() {
+        // Icons and covers too low to cover a tile too.
         let dir = cache_dir();
         for cover in [
             write_cover(&dir, 60, 80, "jpg"),
@@ -520,7 +525,7 @@ mod tests {
     }
 
     #[test]
-    fn a_thumbnail_counts_only_with_its_colors() {
+    fn thumbnail_counts_only_with_colors() {
         let dir = cache_dir();
         let cover = write_cover(&dir, 720, 960, "jpg");
         let stored = cover.to_string_lossy().into_owned();
@@ -538,7 +543,8 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn a_file_another_writer_holds_counts_only_with_the_same_bytes() {
+    fn held_file_needs_same_bytes() {
+        // Another writer holds the file open, so it cannot be replaced.
         use std::os::windows::fs::OpenOptionsExt;
         /// Shared for reading only, so it cannot be replaced.
         const FILE_SHARE_READ: u32 = 1;
@@ -557,7 +563,8 @@ mod tests {
     }
 
     #[test]
-    fn a_cover_shows_where_its_thumbnail_and_colors_cannot_be_kept() {
+    fn cover_shows_when_keeping_fails() {
+        // The thumbnail and colors of the cover cannot be written.
         let dir = cache_dir();
         let cover = write_cover(&dir, 720, 960, "jpg");
         // A folder in the place of the colors keeps them from being written.
@@ -570,7 +577,8 @@ mod tests {
     }
 
     #[test]
-    fn the_scheme_serves_images_and_thumbnails_of_the_cache_and_nothing_else() {
+    fn scheme_serves_only_cache_images() {
+        // Thumbnails too, but no colors, other names or paths out of the cache.
         let dir = cache_dir();
         let cover = write_cover(&dir, 720, 960, "jpg");
         let art = cover_art(&dir, &cover.to_string_lossy()).unwrap();
@@ -616,7 +624,8 @@ mod tests {
     }
 
     #[test]
-    fn only_images_in_game_folders_named_by_a_uuid_count() {
+    fn only_uuid_images_count() {
+        // Each in a game folder, and derived files lead back to the uuid.
         let dir = cache_dir();
         let id = uuid::Uuid::new_v4();
         for stored in [

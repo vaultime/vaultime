@@ -589,7 +589,8 @@ mod tests {
     }
 
     #[test]
-    fn names_the_running_game_the_day_and_the_week() {
+    fn names_game_day_and_week() {
+        // The running game, today's play and the past 7 days.
         let lines = describe_status(
             &[running("Elden Ring", 84)],
             144 * MINUTE_MS,
@@ -609,7 +610,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_games_running_side_by_side() {
+    fn lists_games_running_together() {
         let spans = [
             running("Elden Ring", 60),
             running("Balatro", 30),
@@ -635,14 +636,15 @@ mod tests {
     }
 
     #[test]
-    fn two_installs_of_one_game_show_once() {
+    fn two_installs_show_once() {
+        // Both installs are of one game.
         let spans = [running("Cyberpunk 2077", 60), running("Cyberpunk 2077", 30)];
         let lines = describe_status(&spans, 60 * MINUTE_MS, 60 * MINUTE_MS);
         assert_eq!(lines.playing, "Playing Cyberpunk 2077, 1h 00m");
     }
 
     #[test]
-    fn a_launcher_shows_without_the_time_it_set_aside() {
+    fn launcher_hides_set_aside_time() {
         use crate::playtime::testing::{Mark, database, game, recorded, utc};
         use crate::tracking::live::LiveCounters;
 
@@ -680,14 +682,15 @@ mod tests {
     }
 
     #[test]
-    fn closing_keeps_vaultime_running_unless_the_player_said_no() {
+    fn closing_keeps_running_unless_refused() {
+        // The player turned closing to the tray off.
         assert!(closes_to_tray(None));
         assert!(closes_to_tray(Some("true")));
         assert!(!closes_to_tray(Some("false")));
     }
 
     #[test]
-    fn closing_goes_where_the_icon_shows() {
+    fn closing_follows_tray_icon() {
         let state = |available, shown| TrayState { available, shown };
         assert_eq!(state(true, true).status(), TrayStatus::Shown);
         assert_eq!(state(true, false).status(), TrayStatus::Hidden);

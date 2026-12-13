@@ -475,7 +475,7 @@ mod tests {
     }
 
     #[test]
-    fn crop_keeps_the_cover_aspect_around_its_middle() {
+    fn crop_keeps_cover_aspect() {
         // A height that does not match the width is evened out around the middle.
         let rect = pixel_rect(
             CropRect {
@@ -495,7 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn crop_may_reach_past_the_edges() {
+    fn crop_may_reach_past_edges() {
         // A wide logo zoomed out to fit: the frame is as wide as the image.
         let rect = pixel_rect(
             CropRect {
@@ -513,7 +513,8 @@ mod tests {
     }
 
     #[test]
-    fn refuses_crops_that_miss_or_overreach() {
+    fn refuses_out_of_range_crops() {
+        // Crops that miss the image, are too small or too large, or hold no number.
         let crop = |x: f64, y: f64, width: f64| CropRect {
             x,
             y,
@@ -545,7 +546,8 @@ mod tests {
     }
 
     #[test]
-    fn a_zoomed_out_logo_sits_on_a_dimmer_backdrop() {
+    fn logo_sits_on_dimmer_backdrop() {
+        // A wide logo zoomed out to fit the cover.
         let logo = RgbaImage::from_pixel(1200, 400, RED);
         let crop = CropRect {
             x: 0.0,
@@ -562,7 +564,8 @@ mod tests {
     }
 
     #[test]
-    fn see_through_art_gets_a_plain_that_sets_it_off() {
+    fn see_through_art_gets_contrast() {
+        // A plain backdrop that sets the art off.
         let white_logo = RgbaImage::from_fn(64, 64, |x, _| {
             if x < 16 {
                 Rgba([255, 255, 255, 255])
@@ -622,7 +625,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_first_frame_of_an_animation() {
+    fn reads_first_animation_frame() {
         use image::codecs::gif::GifEncoder;
         use image::{Delay, Frame};
         let mut bytes = Vec::new();
@@ -683,19 +686,19 @@ mod tests {
     }
 
     #[test]
-    fn refuses_files_that_are_not_images() {
+    fn refuses_non_image_files() {
         assert!(decode_artwork(b"not an image", Path::new("logo.png")).is_err());
         assert!(decode_artwork(b"<svg", Path::new("logo.svg")).is_err());
     }
 
     #[test]
-    fn refuses_images_too_large_to_decode() {
+    fn refuses_too_large_images() {
         let wide = DynamicImage::ImageRgb8(RgbImage::new(ARTWORK_MAX_SIDE_PX + 1, 1));
         assert!(decode_artwork(&encode(ImageFormat::Png, &wide), Path::new("wide.png")).is_err());
     }
 
     #[test]
-    fn refuses_svg_with_deeply_nested_layers() {
+    fn refuses_deeply_nested_svg() {
         let depth = SVG_MAX_LAYER_DEPTH + 1;
         let svg = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">{}<rect x="-100000" y="-100000" width="200000" height="200000"/>{}</svg>"#,
@@ -708,7 +711,7 @@ mod tests {
     }
 
     #[test]
-    fn draws_svg_with_large_layers_smaller() {
+    fn draws_large_svg_layers_smaller() {
         // Three nested layers as large as resvg allows would need far more
         // than the budget at the full size.
         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><g opacity="0.9"><g opacity="0.9"><g opacity="0.9"><rect x="-100000" y="-100000" width="200000" height="200000" fill="red"/></g></g></g></svg>"#;
@@ -718,7 +721,8 @@ mod tests {
     }
 
     #[test]
-    fn previews_keep_transparency_only_when_needed() {
+    fn previews_keep_needed_transparency() {
+        // Opaque art previews as JPEG and see-through art as PNG.
         let opaque = DynamicImage::ImageRgba8(RgbaImage::from_pixel(4, 4, RED));
         let clear = DynamicImage::ImageRgba8(RgbaImage::from_pixel(4, 4, Rgba([0, 0, 0, 0])));
         let source = ArtworkSource::new(&opaque, true, None).unwrap();

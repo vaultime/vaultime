@@ -10,7 +10,8 @@ use crate::db::models::CreateGame;
 use crate::db::repo::{devices, game_assets, games, seen, sessions};
 
 #[test]
-fn a_device_holds_its_own_once_it_played_or_the_player_changed_its_library() {
+fn play_or_change_makes_own() {
+    // The change is one the player made to the device's library.
     use crate::backup::testing::Pc;
     use crate::db::repo::annotations;
 
@@ -48,7 +49,8 @@ fn a_device_holds_its_own_once_it_played_or_the_player_changed_its_library() {
 }
 
 #[test]
-fn links_an_automatic_merge_makes_are_not_the_players_and_removed_play_is() {
+fn auto_merge_links_not_own() {
+    // Removing a game with play of the device's own counts as the player's.
     use crate::backup::merge::GameChoice;
     use crate::backup::testing::Pc;
 
@@ -93,7 +95,8 @@ fn links_an_automatic_merge_makes_are_not_the_players_and_removed_play_is() {
 }
 
 #[test]
-fn a_library_from_before_counts_as_changed_where_it_holds_the_players_rows() {
+fn old_library_counts_player_rows() {
+    // A library from before the note of the player's changes.
     use crate::backup::testing::Pc;
     use crate::db::repo::{annotations, settings};
 
@@ -139,7 +142,7 @@ fn a_library_from_before_counts_as_changed_where_it_holds_the_players_rows() {
 }
 
 #[test]
-fn every_change_the_player_makes_to_the_library_is_their_own() {
+fn library_edits_are_players_own() {
     use crate::backup::testing::Pc;
     use crate::db::models::UpdateGame;
     use crate::db::repo::annotations;
@@ -193,7 +196,7 @@ fn every_change_the_player_makes_to_the_library_is_their_own() {
 }
 
 #[test]
-fn a_backup_leaves_the_programs_seen_running_out() {
+fn backup_leaves_seen_programs_out() {
     let db = crate::playtime::testing::database();
     seen::add_front_time(&db, "C:/Games/Tunic/Tunic.exe", "Tunic", 900).unwrap();
     let folder = crate::test_support::scratch("snapshot");
@@ -219,7 +222,7 @@ fn a_backup_leaves_the_programs_seen_running_out() {
 }
 
 #[test]
-fn restores_a_backup_that_predates_a_table() {
+fn restores_backup_predating_table() {
     let (_scratch, context) = test_paths();
     let db = Database::open(&context.app_dir.join("vaultime.db")).unwrap();
     let game = games::create_game(
@@ -266,7 +269,8 @@ fn restores_a_backup_that_predates_a_table() {
 }
 
 #[test]
-fn a_restore_forgets_the_checks_before_the_new_rows_can_be_read() {
+fn restore_forgets_checks_first() {
+    // The checks go before the restored rows can be read.
     let (_scratch, context) = test_paths();
     let db = Database::open(&context.app_dir.join("vaultime.db")).unwrap();
     devices::ensure_device(&db, &context.device_id, "linux", "0.1.0").unwrap();
@@ -378,7 +382,7 @@ fn test_paths() -> (crate::test_support::Scratch, AppContext) {
 }
 
 #[test]
-fn a_snapshot_reads_without_the_database_lock() {
+fn snapshot_reads_without_database_lock() {
     let (_scratch, context) = test_paths();
     let db = Database::open(&context.app_dir.join(DATABASE_FILE)).unwrap();
     let destination = context.app_dir.join("snapshot.db");
@@ -392,7 +396,7 @@ fn a_snapshot_reads_without_the_database_lock() {
 }
 
 #[test]
-fn checksum_changes_when_file_inventory_changes() {
+fn checksum_changes_with_file_inventory() {
     let files = vec![BackupFileEntry {
         path: "vaultime.db".into(),
         bytes: 42,
@@ -452,7 +456,8 @@ fn index_names(db: &Database) -> Vec<String> {
 }
 
 #[test]
-fn a_newer_backup_that_only_moved_indexes_opens_as_this_version() {
+fn newer_backup_moving_indexes_opens() {
+    // It opens with this version's indexes and migration names.
     let fresh = Database::open_in_memory().unwrap();
     let ours = index_names(&fresh);
     let (_scratch, path) = newer_database(&format!(
@@ -470,14 +475,15 @@ fn a_newer_backup_that_only_moved_indexes_opens_as_this_version() {
 }
 
 #[test]
-fn a_newer_backup_that_changed_a_table_is_refused_as_newer() {
+fn newer_changed_table_is_refused() {
+    // It is refused as the backup of a newer Vaultime.
     let (_scratch, path) = newer_database("ALTER TABLE games ADD COLUMN future TEXT;");
     let refused = open_staged_database(&path).err().unwrap().to_string();
     assert!(refused.contains("newer Vaultime"), "{refused}");
 }
 
 #[test]
-fn a_backup_of_a_higher_backup_version_is_refused() {
+fn higher_backup_version_is_refused() {
     let (_scratch, context) = test_paths();
     let db = Database::open(&context.app_dir.join(DATABASE_FILE)).unwrap();
     let assets = AssetManager::new(context.app_dir.join(ASSET_CACHE_DIR));
@@ -500,7 +506,7 @@ fn a_backup_of_a_higher_backup_version_is_refused() {
 }
 
 #[test]
-fn export_and_import_roundtrip_restores_data() {
+fn export_import_roundtrip_restores_data() {
     let (_scratch, context) = test_paths();
     let asset_cache_dir = context.app_dir.join("asset-cache");
     let db = Database::open(&context.app_dir.join("vaultime.db")).unwrap();
@@ -677,7 +683,8 @@ impl Fixture {
 }
 
 #[test]
-fn a_restore_swaps_the_artwork_while_no_image_moves_in() {
+fn swap_waits_for_moving_image() {
+    // A restore swaps the artwork only while no image moves into it.
     let fixture = Fixture::new().back_up();
     std::thread::scope(|scope| {
         // A thumbnail moves into the cache.
@@ -708,7 +715,7 @@ fn a_restore_swaps_the_artwork_while_no_image_moves_in() {
 }
 
 #[test]
-fn a_restore_saves_what_it_replaces_first() {
+fn restore_saves_replaced_data_first() {
     let fixture = Fixture::new().back_up();
     games::create_game(
         &fixture.db,
@@ -771,7 +778,8 @@ fn a_restore_saves_what_it_replaces_first() {
 }
 
 #[test]
-fn a_crafted_backup_id_cannot_reach_outside_the_app_folder() {
+fn crafted_backup_id_cannot_escape() {
+    // The id is crafted to reach outside the app folder.
     let fixture = Fixture::new().back_up();
     // Where the crafted id pointed the staging folder: next to it, not inside it.
     let victim = fixture.context.app_dir.join("victim");
@@ -785,7 +793,8 @@ fn a_crafted_backup_id_cannot_reach_outside_the_app_folder() {
 }
 
 #[test]
-fn refuses_a_game_id_that_is_a_path_and_changes_nothing() {
+fn refuses_path_as_game_id() {
+    // The refused restore changes nothing here.
     let fixture = Fixture::new().back_up();
     fixture.tamper(|_, conn| {
         conn.execute_batch(
@@ -821,7 +830,7 @@ fn refuses_a_game_id_that_is_a_path_and_changes_nothing() {
 }
 
 #[test]
-fn keeps_the_backup_folder_of_this_pc() {
+fn keeps_this_pcs_backup_folder() {
     let fixture = Fixture::new();
     crate::db::repo::settings::set_setting(
         &fixture.db,
@@ -855,7 +864,7 @@ fn keeps_the_backup_folder_of_this_pc() {
 }
 
 #[test]
-fn keeps_the_look_of_this_pc() {
+fn keeps_this_pcs_look() {
     let fixture = Fixture::new();
     crate::db::repo::settings::set_setting(&fixture.db, APPEARANCE_ACCENT_SETTING, "teal").unwrap();
     let fixture = fixture.back_up();
@@ -870,7 +879,8 @@ fn keeps_the_look_of_this_pc() {
 }
 
 #[test]
-fn a_backup_of_this_pc_brings_back_the_programs_it_offered_into_a_new_database() {
+fn new_database_gets_offered_programs() {
+    // The programs come back from a backup of this PC.
     use crate::db::repo::offered;
     use crate::paths::path_key;
     let fixture = Fixture::new();
@@ -891,7 +901,7 @@ fn a_backup_of_this_pc_brings_back_the_programs_it_offered_into_a_new_database()
 }
 
 #[test]
-fn drops_where_the_usage_history_was_read_until() {
+fn drops_usage_history_read_until() {
     use crate::constants::{
         USAGE_READ_CLOCK_SETTING, USAGE_READ_PACKAGES_SETTING, USAGE_READ_UNTIL_SETTING,
     };
@@ -922,7 +932,7 @@ fn drops_where_the_usage_history_was_read_until() {
 }
 
 #[test]
-fn a_pc_that_never_chose_a_look_takes_the_backups() {
+fn pc_without_look_takes_backups() {
     let fixture = Fixture::new();
     for (key, value) in [
         (APPEARANCE_ACCENT_SETTING, "teal"),
@@ -956,7 +966,8 @@ fn a_pc_that_never_chose_a_look_takes_the_backups() {
 }
 
 #[test]
-fn the_text_size_stays_with_this_pc_and_is_no_look() {
+fn text_size_stays_with_pc() {
+    // The text size is no part of the look.
     use crate::constants::TEXT_SIZE_SETTING;
     use crate::db::repo::settings::{get_setting, set_setting};
     let fixture = Fixture::new();
@@ -995,7 +1006,8 @@ fn the_text_size_stays_with_this_pc_and_is_no_look() {
 }
 
 #[test]
-fn a_backup_takes_the_images_and_not_what_is_made_from_them() {
+fn backup_takes_images_not_derivatives() {
+    // Thumbnails, tints and temporary files are made from the images.
     let root = crate::test_support::scratch("artwork");
     let game = root.join("cache").join("game");
     fs::create_dir_all(&game).unwrap();
@@ -1015,7 +1027,8 @@ fn a_backup_takes_the_images_and_not_what_is_made_from_them() {
 }
 
 #[test]
-fn a_backup_lists_what_it_holds_and_links_only_unchanged_artwork() {
+fn backup_links_only_unchanged_artwork() {
+    // The manifest also lists exactly what the backup holds.
     let fixture = Fixture::new();
     // Each backup in a folder of its own, as two may start within a second.
     let back_up = |previous: Option<&Path>| {
@@ -1098,7 +1111,8 @@ fn a_backup_lists_what_it_holds_and_links_only_unchanged_artwork() {
 }
 
 #[test]
-fn a_backup_puts_a_sound_image_back_into_the_older_backups_that_share_a_bad_one() {
+fn backup_heals_shared_bad_image() {
+    // Older backups that share the bad image get the sound one back.
     let fixture = Fixture::new();
     let folder = fixture.context.app_dir.join("auto");
     fs::create_dir_all(&folder).unwrap();
@@ -1163,7 +1177,8 @@ fn a_backup_puts_a_sound_image_back_into_the_older_backups_that_share_a_bad_one(
 }
 
 #[test]
-fn leaves_out_damaged_artwork_but_restores_the_rest() {
+fn restore_skips_damaged_artwork() {
+    // The rest of the backup still restores.
     let fixture = Fixture::new().back_up();
     let cover = fixture
         .backup_dir
@@ -1187,7 +1202,7 @@ fn leaves_out_damaged_artwork_but_restores_the_rest() {
 }
 
 #[test]
-fn closes_sessions_the_backup_caught_while_running() {
+fn closes_sessions_caught_running() {
     let fixture = Fixture::new();
     let running =
         sessions::create_session(&fixture.db, &fixture.game_id, &fixture.context.device_id)
@@ -1215,7 +1230,7 @@ fn closes_sessions_the_backup_caught_while_running() {
 }
 
 #[test]
-fn checks_the_restored_chains_again_before_the_restart() {
+fn rechecks_restored_chains_before_restart() {
     let fixture = Fixture::new();
     let session =
         sessions::create_session(&fixture.db, &fixture.game_id, &fixture.context.device_id)
@@ -1251,7 +1266,7 @@ fn checks_the_restored_chains_again_before_the_restart() {
 }
 
 #[test]
-fn a_restore_notes_itself_in_the_ledger_of_this_pc() {
+fn restore_notes_itself_in_ledger() {
     let fixture = Fixture::new();
     let device = fixture.context.device_id.clone();
     let session = sessions::create_session(&fixture.db, &fixture.game_id, &device).unwrap();
@@ -1306,7 +1321,7 @@ fn a_restore_notes_itself_in_the_ledger_of_this_pc() {
 }
 
 #[test]
-fn a_restore_builds_the_slices_of_the_restored_history() {
+fn restore_builds_restored_slices() {
     let fixture = Fixture::new();
     let device = fixture.context.device_id.clone();
     let kept = sessions::create_session(&fixture.db, &fixture.game_id, &device).unwrap();
@@ -1349,7 +1364,7 @@ fn a_restore_builds_the_slices_of_the_restored_history() {
 }
 
 #[test]
-fn manifest_paths_must_be_plain_names() {
+fn manifest_paths_are_plain_names() {
     let root = Path::new("backup");
     assert!(resolve_manifest_file_path(root, "asset-cache/game/cover.png").is_ok());
     for unsafe_path in [

@@ -344,7 +344,8 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_database_is_set_aside_for_the_newest_automatic_backup() {
+    fn damaged_database_set_aside() {
+        // The newest automatic backup takes its place.
         let (_scratch, context, assets, db_path) = played_and_backed_up();
         damage(&db_path);
 
@@ -465,7 +466,8 @@ mod tests {
     }
 
     #[test]
-    fn declining_or_a_failed_restore_changes_nothing() {
+    fn declined_restore_changes_nothing() {
+        // A restore that fails changes nothing either.
         let (_scratch, context, assets, db_path) = played_and_backed_up();
         damage(&db_path);
         let files = |dir: &Path| {
@@ -501,7 +503,7 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_that_does_not_check_out_gives_way_to_the_one_before() {
+    fn broken_backup_yields_to_older() {
         let (_scratch, context, assets, db_path) = played_and_backed_up();
         let backups = context.app_dir.join(AUTO_BACKUP_DIR);
         let first = auto::newest_complete(&backups, &context.device_id).unwrap();
@@ -554,7 +556,7 @@ mod tests {
     }
 
     #[test]
-    fn a_database_of_a_newer_version_is_never_replaced() {
+    fn newer_database_never_replaced() {
         let (_scratch, context, assets, db_path) = played_and_backed_up();
         {
             let conn = Connection::open(&db_path).unwrap();
@@ -576,7 +578,8 @@ mod tests {
     }
 
     #[test]
-    fn without_an_automatic_backup_it_only_says_where_the_database_is() {
+    fn without_backup_names_database_path() {
+        // No automatic backup exists, so the database stays as it is.
         let root = folder();
         let context = AppContext {
             app_dir: root.to_path_buf(),
@@ -596,7 +599,8 @@ mod tests {
     }
 
     #[test]
-    fn a_picked_folder_that_is_away_still_leaves_the_backups_in_the_data_folder() {
+    fn data_folder_backups_stay_offered() {
+        // The backup folder the player picked is away.
         let (_scratch, context, assets, db_path) = played_and_backed_up();
         let away = context.app_dir.join("away");
         {
@@ -661,7 +665,7 @@ mod tests {
     }
 
     #[test]
-    fn a_database_set_aside_comes_back_whole() {
+    fn set_aside_database_returns_whole() {
         let root = folder();
         let db_path = root.join("vaultime.db");
         fs::write(&db_path, "damaged").unwrap();
@@ -690,7 +694,8 @@ mod tests {
     }
 
     #[test]
-    fn a_database_that_cannot_be_set_aside_whole_stays_as_it_was() {
+    fn failed_set_aside_keeps_database() {
+        // The database cannot be set aside whole, as its log is in the way.
         let root = folder();
         let db_path = root.join("vaultime.db");
         fs::write(&db_path, "damaged").unwrap();
@@ -710,7 +715,7 @@ mod tests {
     }
 
     #[test]
-    fn a_database_another_program_holds_is_not_offered_for_a_restore() {
+    fn held_database_offers_no_restore() {
         let (_scratch, context, assets, db_path) = played_and_backed_up();
         // A program that keeps the file to itself, so not even reading works.
         let holder = Connection::open(&db_path).unwrap();
@@ -731,7 +736,8 @@ mod tests {
     }
 
     #[test]
-    fn the_backup_folder_comes_from_the_database_where_it_answers() {
+    fn backup_folder_read_from_database() {
+        // With no database to ask, it is the data folder's own.
         let root = folder();
         let db_path = root.join("vaultime.db");
         assert_eq!(backup_folder(None, &root), root.join(AUTO_BACKUP_DIR));

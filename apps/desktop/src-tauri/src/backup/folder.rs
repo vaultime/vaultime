@@ -2493,7 +2493,7 @@ mod tests {
     }
 
     #[test]
-    fn the_sync_folder_is_one_named_vaultime() {
+    fn sync_folder_named_vaultime() {
         assert_eq!(
             root_in(Path::new("/d/Dropbox")),
             Path::new("/d/Dropbox").join(SYNC_DIR)
@@ -2510,7 +2510,7 @@ mod tests {
     }
 
     #[test]
-    fn stores_each_image_once_and_keeps_the_newest_backups() {
+    fn stores_images_once_keeps_newest() {
         let laptop = Pc::new("laptop");
         let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
         let game = played(&laptop);
@@ -2545,7 +2545,8 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_there_already_is_not_written_again() {
+    fn present_backup_not_written_again() {
+        // A backup the sync folder already holds.
         let laptop = Pc::new("laptop");
         let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
         let game = played(&laptop);
@@ -2660,7 +2661,7 @@ mod tests {
     }
 
     #[test]
-    fn key_file_mid_copy_stops_plain() {
+    fn key_file_stops_plain_copy() {
         let laptop = Pc::new("laptop");
         let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
         played(&laptop);
@@ -2710,7 +2711,7 @@ mod tests {
     }
 
     #[test]
-    fn the_daily_backup_goes_to_the_sync_folder_too() {
+    fn daily_backup_reaches_sync_folder() {
         let laptop = Pc::new("laptop");
         let root = sync_folder(&laptop, &laptop.context.app_dir.join("Vaultime"));
         played(&laptop);
@@ -2725,7 +2726,8 @@ mod tests {
     }
 
     #[test]
-    fn the_backup_on_quit_reaches_the_folder_at_the_next_start() {
+    fn quit_backup_reaches_folder_later() {
+        // It reaches the sync folder at the next start.
         let laptop = Pc::new("laptop");
         let root = sync_folder(&laptop, &laptop.context.app_dir.join("Vaultime"));
         played(&laptop);
@@ -2739,7 +2741,8 @@ mod tests {
     }
 
     #[test]
-    fn copying_in_holds_up_no_merge_and_no_other_backup() {
+    fn copy_in_holds_up_nothing() {
+        // Neither a merge nor another backup waits for the copy.
         let laptop = Pc::new("laptop");
         let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
         played(&laptop);
@@ -2787,7 +2790,7 @@ mod tests {
     }
 
     #[test]
-    fn images_are_checked_as_they_are_copied_in() {
+    fn images_checked_while_copied_in() {
         let laptop = Pc::new("laptop");
         let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
         let game = played(&laptop);
@@ -2862,7 +2865,8 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_of_the_pc_this_one_was_before_a_takeover_stays_out() {
+    fn pre_takeover_backup_stays_out() {
+        // A backup of the PC this one was before a takeover.
         let laptop = Pc::new("laptop");
         let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
         played(&laptop);
@@ -2877,7 +2881,8 @@ mod tests {
     }
 
     #[test]
-    fn whose_backup_it_is_is_read_under_the_ledger_lock() {
+    fn owner_read_under_ledger_lock() {
+        // Whose backup it is, as a takeover may land while the copy looks.
         let laptop = Pc::new("laptop");
         let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
         played(&laptop);
@@ -2907,7 +2912,8 @@ mod tests {
     }
 
     #[test]
-    fn an_image_a_backup_puts_back_while_the_damaged_one_goes_stays() {
+    fn image_put_back_meanwhile_stays() {
+        // A backup puts an image back while the copy drops the damaged one.
         let laptop = Pc::new("laptop");
         sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
         let game = played(&laptop);
@@ -2947,7 +2953,8 @@ mod tests {
     }
 
     #[test]
-    fn a_database_damaged_there_or_in_the_backup_is_never_whole() {
+    fn damaged_database_never_counts_whole() {
+        // Damaged in the sync folder or in the backup itself.
         let laptop = Pc::new("laptop");
         let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
         played(&laptop);
@@ -3036,7 +3043,7 @@ mod tests {
     }
 
     #[test]
-    fn images_come_in_without_the_ledger_lock() {
+    fn images_arrive_without_ledger_lock() {
         let (_cellar, desktop, cover) = lost_cover("cellar");
         std::thread::scope(|scope| {
             // A restore holds the ledger lock. The image is copied and
@@ -3071,7 +3078,7 @@ mod tests {
     }
 
     #[test]
-    fn a_restore_while_images_come_in_goes_through() {
+    fn restore_during_image_fill_succeeds() {
         let (_cellar, desktop, cover) = lost_cover("attic");
         let restore_point = desktop.back_up();
         std::thread::scope(|scope| {
@@ -3134,7 +3141,8 @@ mod tests {
     }
 
     #[test]
-    fn another_pc_finds_and_merges_a_backup_through_the_folder() {
+    fn other_pc_merges_through_folder() {
+        // Another PC finds the backup in the sync folder and merges it.
         let (laptop, desktop, _) = two_pcs();
         let game = laptop.game("Hades", Some("1145360"));
         art(&laptop, &game, "cover.jpg", b"cover");
@@ -3215,7 +3223,8 @@ mod tests {
     }
 
     #[test]
-    fn a_pc_trusted_by_a_pairing_comes_in_by_itself_without_a_merge_before() {
+    fn paired_pc_merges_by_itself() {
+        // A PC trusted by a pairing, with no merge of it before.
         let (laptop, desktop, _root) = two_pcs();
         let game = laptop.game("Hades", Some("1145360"));
         let session = laptop.play(&game, 30);
@@ -3282,7 +3291,8 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_with_a_new_key_is_tried_again_once_the_key_counts() {
+    fn new_key_backup_retried_later() {
+        // Tried again once the new key counts here.
         let (laptop, desktop, _root) = two_pcs();
         let game = laptop.game("Hades", None);
         laptop.play(&game, 30);
@@ -3319,7 +3329,8 @@ mod tests {
     }
 
     #[test]
-    fn a_merge_that_left_relayed_play_out_says_so_once_and_waits() {
+    fn relayed_play_left_out_waits() {
+        // A merge that left relayed play out says so once.
         let (laptop, desktop, _) = two_pcs();
         let phone = Pc::new("phone");
         sync_folder(&phone, &laptop.context.app_dir.join("Dropbox"));
@@ -3353,7 +3364,8 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_older_than_one_merged_another_way_stays_out() {
+    fn older_than_merged_stays_out() {
+        // A backup older than one merged another way.
         let (laptop, desktop, _) = two_pcs();
         let game = played(&laptop);
         publish(&laptop.db, &back_up(&laptop)).unwrap();
@@ -3390,7 +3402,7 @@ mod tests {
     }
 
     #[test]
-    fn after_play_backups_keep_their_own_two() {
+    fn after_play_keeps_own_two() {
         let laptop = Pc::new("laptop");
         let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
         let game = played(&laptop);
@@ -3465,7 +3477,7 @@ mod tests {
     }
 
     #[test]
-    fn a_merge_takes_play_handed_over() {
+    fn merge_takes_play_handed_over() {
         let (laptop, desktop, _) = two_pcs();
         let game = laptop.game("Hades", None);
         laptop.play(&game, 30);
@@ -3488,7 +3500,7 @@ mod tests {
     }
 
     #[test]
-    fn noted_names_go_by_their_time() {
+    fn noted_names_go_by_time() {
         let laptop = Pc::new("laptop");
         let record = laptop.context.app_dir.join(SYNC_PUBLISHED_FILE);
         let daily = format!("{AUTO_BACKUP_PREFIX}-20261211T090000000Z");
@@ -3508,7 +3520,8 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_backup_goes_by_its_ledger_not_by_the_clock_in_its_name() {
+    fn newest_backup_goes_by_ledger() {
+        // Not by the clock in its name, which ran ahead.
         let (laptop, desktop, root) = two_pcs();
         let game = laptop.game("Hades", None);
         laptop.play(&game, 30);
@@ -3583,7 +3596,8 @@ mod tests {
     }
 
     #[test]
-    fn newer_backups_of_a_merged_pc_come_in_by_themselves() {
+    fn merged_pc_backups_come_in() {
+        // Newer ones come in by themselves once the player merged the PC first.
         let (laptop, desktop, root) = two_pcs();
         let game = laptop.game("Hades", Some("1145360"));
         laptop.play(&game, 30);
@@ -3668,7 +3682,8 @@ mod tests {
     }
 
     #[test]
-    fn a_new_pc_restores_another_ones_backup_from_the_folder() {
+    fn new_pc_restores_from_folder() {
+        // A new PC restores the backup of another PC from the sync folder.
         let (laptop, desktop, _) = two_pcs();
         let game = laptop.game("Hades", None);
         let first = laptop.play(&game, 30);
@@ -3727,7 +3742,7 @@ mod tests {
     }
 
     #[test]
-    fn images_that_came_late_are_filled_in() {
+    fn late_images_are_filled_in() {
         // A PC of its own, as the wait is kept by PC for the whole app.
         let garage = Pc::new("garage");
         let desktop = Pc::new("desktop");
@@ -3797,7 +3812,7 @@ mod tests {
     }
 
     #[test]
-    fn images_still_syncing_are_waited_for_a_while() {
+    fn waits_awhile_for_syncing_images() {
         // A PC of its own, as the wait is kept by PC for the whole app.
         let attic = Pc::new("attic");
         let desktop = Pc::new("desktop");
@@ -3845,7 +3860,8 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_counts_only_with_backups_of_its_own_pc() {
+    fn folder_counts_only_own_pc() {
+        // A PC folder counts only with backups of the PC it is named for.
         let (laptop, desktop, root) = two_pcs();
         played(&laptop);
         let backup = back_up(&laptop);
@@ -3858,7 +3874,8 @@ mod tests {
     }
 
     #[test]
-    fn picking_a_sync_folder_copies_a_backup_right_away() {
+    fn pick_copies_backup_right_away() {
+        // The player picks a sync folder.
         let laptop = Pc::new("laptop");
         let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
         played(&laptop);
@@ -3877,7 +3894,8 @@ mod tests {
     }
 
     #[test]
-    fn a_pc_that_played_nothing_stays_out_of_the_sync_folder() {
+    fn pc_without_play_stays_out() {
+        // It holds a game but recorded no play.
         let laptop = Pc::new("laptop");
         let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
         laptop.game("Hades", None);
@@ -3886,7 +3904,8 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_that_fails_is_kept_for_the_page() {
+    fn failed_copy_shows_on_page() {
+        // Its problem stays for the page until a copy gets through.
         let laptop = Pc::new("laptop");
         let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
         played(&laptop);
@@ -3907,7 +3926,8 @@ mod tests {
     }
 
     #[test]
-    fn another_copy_as_this_pc_stops_this_one_until_the_folder_is_picked_again() {
+    fn other_copy_stops_until_picked() {
+        // Another copy of Vaultime runs as this PC in the same sync folder.
         let laptop = Pc::new("laptop");
         let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
         played(&laptop);
@@ -3939,7 +3959,8 @@ mod tests {
     }
 
     #[test]
-    fn what_a_sync_service_brings_back_or_copies_never_stops_this_copy() {
+    fn sync_service_leftovers_stop_nothing() {
+        // A sync service brings a deleted backup back or keeps a conflicted copy.
         let laptop = Pc::new("laptop");
         let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
         played(&laptop);
@@ -3996,7 +4017,8 @@ mod tests {
     }
 
     #[test]
-    fn links_in_the_sync_folder_are_never_written_through() {
+    fn links_never_written_through() {
+        // Links in the sync folder that lead elsewhere.
         let laptop = Pc::new("laptop");
         let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
         let game = played(&laptop);
@@ -4048,7 +4070,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sync_folder_that_is_away_says_so() {
+    fn away_sync_folder_says_so() {
         let laptop = Pc::new("laptop");
         let picked = laptop.context.app_dir.join("Dropbox");
         sync_folder(&laptop, &picked);
@@ -4063,7 +4085,8 @@ mod tests {
     }
 
     #[test]
-    fn a_sync_folder_that_is_away_stays_away() {
+    fn away_sync_folder_stays_away() {
+        // A copy never makes a picked sync folder that is not there.
         let laptop = Pc::new("laptop");
         let away = laptop.context.app_dir.join("nas");
         settings::set_setting(&laptop.db, SYNC_FOLDER_SETTING, &away.to_string_lossy()).unwrap();

@@ -1272,7 +1272,7 @@ mod tests {
     }
 
     #[test]
-    fn counts_play_past_midnight_on_the_day_it_happened() {
+    fn counts_play_on_its_day() {
         let db = database();
         let one = game(&db, "One");
         // Monday 23:00 to Tuesday 01:00 in Berlin.
@@ -1295,7 +1295,7 @@ mod tests {
     }
 
     #[test]
-    fn days_leave_out_time_another_copy_counts() {
+    fn days_count_linked_copies_once() {
         let db = database();
         let (steam, gog) = (game(&db, "Steam"), game(&db, "GOG"));
         games::link_game(&db, &gog, Some(&steam)).unwrap();
@@ -1319,7 +1319,7 @@ mod tests {
     }
 
     #[test]
-    fn line_reads_its_games_play_before() {
+    fn line_reads_game_play_before() {
         let db = database();
         let (steam, gog) = (game(&db, "Steam"), game(&db, "GOG"));
         games::link_game(&db, &gog, Some(&steam)).unwrap();
@@ -1391,7 +1391,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_from_the_week_before_is_carried_over() {
+    fn previous_week_session_carried_over() {
         let db = database();
         let one = game(&db, "One");
         let sunday = played(&db, &one, "2026-10-04T21:00:00Z", 120);
@@ -1407,7 +1407,7 @@ mod tests {
     }
 
     #[test]
-    fn names_the_games_in_the_order_they_first_played() {
+    fn games_ordered_by_first_play() {
         let db = database();
         let (a, b) = (game(&db, "A"), game(&db, "B"));
         played(&db, &b, "2026-10-06T18:00:00Z", 60);
@@ -1425,7 +1425,7 @@ mod tests {
     }
 
     #[test]
-    fn a_split_at_midnight_follows_where_the_time_happened() {
+    fn midnight_split_follows_played_time() {
         let db = database();
         let one = game(&db, "One");
         // Monday 22:00 in Berlin, asleep from 22:30 to 00:30, played on to 01:00.
@@ -1448,7 +1448,7 @@ mod tests {
     }
 
     #[test]
-    fn a_launcher_is_drawn_only_where_it_ran_alone() {
+    fn launcher_drawn_only_when_alone() {
         let db = database();
         let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
         games::set_steps_aside(&db, &client, true).unwrap();
@@ -1475,7 +1475,8 @@ mod tests {
     }
 
     #[test]
-    fn a_launcher_session_set_aside_whole_is_no_session_of_the_week() {
+    fn set_aside_launcher_not_counted() {
+        // The launcher ran only inside the match, so all of it is set aside.
         let db = database();
         let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
         games::set_steps_aside(&db, &client, true).unwrap();
@@ -1492,7 +1493,8 @@ mod tests {
     }
 
     #[test]
-    fn a_launcher_steps_aside_only_for_games_on_the_same_pc() {
+    fn launcher_ignores_other_pc_games() {
+        // A launcher steps aside only for games on its own PC, not a laptop's.
         let db = database();
         let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
         games::set_steps_aside(&db, &client, true).unwrap();
@@ -1568,7 +1570,7 @@ mod tests {
     }
 
     #[test]
-    fn splits_at_local_midnight_on_the_night_the_clocks_go_back() {
+    fn splits_25_hour_night_locally() {
         let db = database();
         let one = game(&db, "One");
         // Saturday 24 October 2026, 22:00 in Berlin, for five hours of a 25 hour night.
@@ -1579,7 +1581,7 @@ mod tests {
     }
 
     #[test]
-    fn a_record_spanning_years_keeps_its_split_short() {
+    fn record_spanning_years_splits_short() {
         let db = database();
         let one = game(&db, "One");
         // An hour whose end was moved five years on, as a damaged record could have it.
@@ -1607,7 +1609,7 @@ mod tests {
     }
 
     #[test]
-    fn a_quarter_hour_offset_still_splits_at_midnight() {
+    fn quarter_hour_offset_splits_midnight() {
         let db = database();
         let one = game(&db, "One");
         // Kathmandu is UTC+5:45. 23:45 to 00:45 local.
@@ -1617,7 +1619,7 @@ mod tests {
     }
 
     #[test]
-    fn a_running_session_runs_up_to_now() {
+    fn running_session_runs_to_now() {
         let db = database();
         let one = game(&db, "One");
         // Saturday 23:00 in Berlin, an hour and a half at the latest tick.
@@ -1845,7 +1847,7 @@ mod tests {
     }
 
     #[test]
-    fn the_journal_days_match_the_stats_days() {
+    fn journal_days_match_stats_days() {
         let db = database();
         let (a, b, client, match_game) = (
             game(&db, "A"),
@@ -1922,7 +1924,7 @@ mod tests {
         assert_eq!(parts, week.played_ms);
     }
     #[test]
-    fn week_splits_side_by_side_play() {
+    fn week_splits_shared_play() {
         let db = database();
         let (a, b) = (game(&db, "A"), game(&db, "B"));
         // Monday in Berlin: A from 21:00 to 23:30, B beside it from 22:00 to
@@ -1975,7 +1977,8 @@ mod tests {
     }
 
     #[test]
-    fn top_game_by_active_then_played() {
+    fn top_game_by_active_first() {
+        // Ties on active time fall to the time played, then to the id.
         let time = |game_id: &str, runtime_ms: i64, active_ms: i64| GameTime {
             game_id: game_id.into(),
             runtime_ms,
@@ -2005,7 +2008,7 @@ mod tests {
     }
 
     #[test]
-    fn a_status_change_counts_only_the_time_before_it() {
+    fn status_change_counts_time_before() {
         let db = database();
         let one = game(&db, "One");
         played(&db, &one, "2026-09-28T18:00:00Z", 60);
@@ -2023,7 +2026,8 @@ mod tests {
     }
 
     #[test]
-    fn a_status_change_counts_linked_installs_and_earlier_playtime() {
+    fn status_change_counts_earlier_playtime() {
+        // A linked install and Steam's earlier playtime count before the change.
         let db = database();
         let (steam, gog) = (game(&db, "Steam"), game(&db, "GOG"));
         played(&db, &steam, "2026-10-05T18:00:00Z", 60);
@@ -2048,7 +2052,7 @@ mod tests {
     }
 
     #[test]
-    fn a_status_change_leaves_out_time_set_aside() {
+    fn status_change_skips_set_aside() {
         let db = database();
         let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
         games::set_steps_aside(&db, &client, true).unwrap();
@@ -2061,7 +2065,8 @@ mod tests {
     }
 
     #[test]
-    fn a_status_change_counts_a_running_session_up_to_it() {
+    fn status_change_counts_running_session() {
+        // The running session counts only up to the change.
         let db = database();
         let one = game(&db, "One");
         let start = utc("2026-10-17T18:00:00Z");

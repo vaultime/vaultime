@@ -1237,7 +1237,7 @@ mod tests {
     }
 
     #[test]
-    fn launcher_runtime_reads_past_non_json() {
+    fn launcher_runtime_skips_bad_payloads() {
         let db = test_db();
         let game_id = seed_game(&db);
         let tracked = create_session(&db, &game_id, DEV_ID).unwrap();
@@ -1271,7 +1271,8 @@ mod tests {
     }
 
     #[test]
-    fn lists_the_sessions_running_here_as_the_game_they_count_as() {
+    fn running_here_listed_as_shown() {
+        // Sessions of a linked install list as the game it counts as.
         let db = test_db();
         devices::ensure_device(&db, "other", "linux", "0.1.0").unwrap();
         let game_id = seed_game(&db);
@@ -1405,7 +1406,8 @@ mod tests {
     }
 
     #[test]
-    fn held_read_never_running_or_recovered() {
+    fn held_read_never_runs() {
+        // A session a read holds is neither running here nor recovered.
         let db = test_db();
         let game_id = seed_game(&db);
         let held = held_by_a_read(&db, &game_id);
@@ -1434,7 +1436,8 @@ mod tests {
     }
 
     #[test]
-    fn untracked_open_shown_to_last_event() {
+    fn untracked_open_ends_at_last() {
+        // Open sessions no tracker here runs show up to their last event.
         let db = test_db();
         let game_id = seed_game(&db);
         let held = held_by_a_read(&db, &game_id);
@@ -1506,7 +1509,7 @@ mod tests {
     }
 
     #[test]
-    fn closed_session_takes_no_flag_or_pause() {
+    fn closed_refuses_flag_and_pause() {
         let db = test_db();
         let game_id = seed_game(&db);
         let session = create_session(&db, &game_id, DEV_ID).unwrap();
@@ -1542,7 +1545,7 @@ mod tests {
     }
 
     #[test]
-    fn tampered_event_payload_marks_session_suspicious() {
+    fn tampered_payload_marks_suspicious() {
         let db = test_db();
         let game_id = seed_game(&db);
         let session = create_session(&db, &game_id, DEV_ID).unwrap();
@@ -1576,7 +1579,7 @@ mod tests {
     }
 
     #[test]
-    fn tampered_hash_chain_marks_session_suspicious() {
+    fn tampered_chain_marks_suspicious() {
         let db = test_db();
         let game_id = seed_game(&db);
         let session = create_session(&db, &game_id, DEV_ID).unwrap();
@@ -1607,7 +1610,7 @@ mod tests {
     }
 
     #[test]
-    fn tampered_session_row_marks_session_suspicious() {
+    fn tampered_row_marks_suspicious() {
         let db = test_db();
         let game_id = seed_game(&db);
         let session = create_session(&db, &game_id, DEV_ID).unwrap();
@@ -1665,7 +1668,7 @@ mod tests {
     }
 
     #[test]
-    fn row_changed_before_check_stays_unchecked() {
+    fn changed_row_stays_unchecked() {
         let db = test_db();
         devices::ensure_device(&db, DEV_ID, "linux", "0.1.0").unwrap();
         let game_id = seed_game(&db);
@@ -1690,7 +1693,8 @@ mod tests {
     }
 
     #[test]
-    fn a_quick_listing_leaves_unchecked_chains_and_a_full_one_checks_them_on_readers() {
+    fn full_listing_checks_on_readers() {
+        // A quick listing leaves chains nothing checked yet for later.
         let scratch = crate::test_support::scratch("checks");
         std::fs::create_dir_all(&scratch).unwrap();
         let path = scratch.join("vaultime.db");
@@ -1753,7 +1757,7 @@ mod tests {
     }
 
     #[test]
-    fn a_check_from_before_the_checks_were_forgotten_is_not_remembered() {
+    fn check_before_forget_not_remembered() {
         let db = test_db();
         let game_id = seed_game(&db);
         let session = create_session(&db, &game_id, DEV_ID).unwrap();
@@ -1798,7 +1802,8 @@ mod tests {
     }
 
     #[test]
-    fn a_remembered_check_holds_until_its_session_gains_an_event_or_entry() {
+    fn remembered_check_holds_until_change() {
+        // The change is a new event of the session or a ledger entry naming it.
         let db = test_db();
         let game_id = seed_game(&db);
         let session = closed_session(&db, &game_id).id;
@@ -1845,7 +1850,8 @@ mod tests {
     }
 
     #[test]
-    fn a_remembered_check_goes_with_any_field_of_the_row_it_read() {
+    fn any_row_field_drops_check() {
+        // A change to any field of the row the remembered check read.
         let db = test_db();
         let game_id = seed_game(&db);
         let session = closed_session(&db, &game_id).id;
@@ -1869,7 +1875,7 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_game_forgets_the_remembered_checks() {
+    fn game_delete_forgets_checks() {
         let db = test_db();
         let kept = seed_game(&db);
         let gone = seed_game(&db);
@@ -1888,7 +1894,8 @@ mod tests {
     }
 
     #[test]
-    fn a_check_read_before_a_new_event_is_not_taken_for_after_it() {
+    fn stale_snapshot_check_not_remembered() {
+        // A reader's snapshot began before a new event of the session.
         let scratch = crate::test_support::scratch("snapshot");
         std::fs::create_dir_all(&scratch).unwrap();
         let path = scratch.join("vaultime.db");
@@ -1917,7 +1924,8 @@ mod tests {
     }
 
     #[test]
-    fn moving_a_session_to_another_game_is_caught() {
+    fn moved_session_is_caught() {
+        // A session moved to another game in its row.
         let db = test_db();
         let game_id = seed_game(&db);
         let other = seed_game(&db);
@@ -1938,7 +1946,7 @@ mod tests {
     }
 
     #[test]
-    fn a_status_event_without_a_status_is_caught() {
+    fn status_event_without_status_caught() {
         let db = test_db();
         let game_id = seed_game(&db);
         let session = create_session(&db, &game_id, DEV_ID).unwrap();
@@ -1960,7 +1968,7 @@ mod tests {
     }
 
     #[test]
-    fn recovery_ends_where_the_record_ends() {
+    fn recovery_ends_at_record_end() {
         let db = test_db();
         let game_id = seed_game(&db);
         let session = create_session(&db, &game_id, DEV_ID).unwrap();
@@ -2001,7 +2009,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dropped_flag_and_a_false_manual_label_are_caught() {
+    fn dropped_flag_false_manual_caught() {
         let db = test_db();
         let game_id = seed_game(&db);
 
@@ -2038,7 +2046,8 @@ mod tests {
     }
 
     #[test]
-    fn listing_notices_a_changed_row_between_calls() {
+    fn listing_notices_changed_row() {
+        // The row changes between two listings.
         let db = test_db();
         let game_id = seed_game(&db);
         let session = create_session(&db, &game_id, DEV_ID).unwrap();

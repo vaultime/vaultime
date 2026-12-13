@@ -113,7 +113,8 @@ fn give_cover(pc: &Pc, game: &str) {
 }
 
 #[test]
-fn a_backup_without_its_images_fetches_only_those_of_games_on_their_own() {
+fn fetches_only_unlinked_games_images() {
+    // The cloud backup lists its images but holds none of them.
     let laptop = Pc::new("laptop");
     let linked = laptop.game("Hades", Some("1145360"));
     let alone = laptop.game("Celeste", None);
@@ -188,7 +189,8 @@ fn a_backup_without_its_images_fetches_only_those_of_games_on_their_own() {
 }
 
 #[test]
-fn the_same_play_written_again_under_another_id_comes_in_once() {
+fn rewritten_play_comes_in_once() {
+    // The same play written again under another id.
     let desktop = Pc::new("desktop");
     let phone = Pc::new("phone");
     let game = phone.game("Celeste", None);
@@ -499,7 +501,7 @@ fn set_back_parts_merge_whole() {
 }
 
 #[test]
-fn copy_beside_set_back_play_shares() {
+fn copy_beside_set_back_shares() {
     let phone = Pc::phone("phone");
     let drift = phone.pick(SET_BACK_GAME);
     assert_eq!(read_set_back(&phone, 5 * MINUTE, 65).sessions, 2);
@@ -524,7 +526,7 @@ fn copy_beside_set_back_play_shares() {
 }
 
 #[test]
-fn launchers_add_up_after_set_back() {
+fn launchers_sum_after_set_back() {
     let phone = Pc::phone("phone");
     phone.pick(SET_BACK_GAME);
     assert_eq!(read_set_back(&phone, 5 * MINUTE, 65).sessions, 2);
@@ -558,7 +560,8 @@ fn launchers_add_up_after_set_back() {
 }
 
 #[test]
-fn open_part_after_set_back_counts() {
+fn open_set_back_part_counts() {
+    // The part after the set stays open until the next read.
     let phone = Pc::phone("phone");
     phone.pick(SET_BACK_GAME);
     // Read at 18:55 by the clock, so the play after the set stays open.
@@ -642,7 +645,7 @@ fn failing_copy_ranks_below_sound() {
 }
 
 #[test]
-fn open_copy_yields_to_longer_ended() {
+fn open_copy_yields_to_ended() {
     use crate::tracking::usage::testing::{paused, resumed};
     // One install held play from 18:00 open at 18:35, the other read it
     // ended at 18:35:30, which the open copy covers but for half a minute.
@@ -972,7 +975,7 @@ fn journal_folds_copy_counting_nothing() {
 }
 
 #[test]
-fn first_play_skips_copy_counting_nothing() {
+fn first_play_skips_uncounted_copy() {
     use crate::tracking::usage::testing::{paused, resumed};
     // One install read play from just before 18:00 to 18:30, the other from
     // 18:00 to 18:50, which counts all of the first but for the slack.
@@ -1004,7 +1007,7 @@ fn first_play_skips_copy_counting_nothing() {
 }
 
 #[test]
-fn changed_copy_yields_to_sound_one() {
+fn changed_copy_yields_to_sound() {
     // A database tool marks the later copy Manual, moves its start two
     // hours or closes the longer one a minute in, which leaves the events
     // of each as they were.
@@ -1080,7 +1083,7 @@ fn own_copy_of((first, last): (i64, i64), (from, to): (i64, i64)) -> (Pc, String
 }
 
 #[test]
-fn own_copy_covering_line_corrects_it() {
+fn covering_own_copy_corrects_line() {
     const SECOND: i64 = 1000;
     // This install read the play but for the last 30 seconds.
     let (own, line, copy) = own_copy_of((0, 50 * MINUTE), (0, 50 * MINUTE - 30 * SECOND));
@@ -1109,7 +1112,7 @@ fn own_copy_covering_line_corrects_it() {
 }
 
 #[test]
-fn own_copy_beside_correction_not_first() {
+fn own_copy_yields_to_correction() {
     use crate::tracking::usage::testing::{paused, resumed};
     const SECOND: i64 = 1000;
     let (other, own) = two_installs();
@@ -1139,7 +1142,7 @@ fn own_copy_beside_correction_not_first() {
 }
 
 #[test]
-fn own_copy_short_of_line_corrects_nothing() {
+fn short_own_copy_corrects_nothing() {
     const SECOND: i64 = 1000;
     // 50 seconds short at each end, more than the slack of two copies.
     let span = (50 * SECOND, 50 * MINUTE - 50 * SECOND);
@@ -1257,7 +1260,8 @@ fn longest_session_by_counted_time() {
 }
 
 #[test]
-fn day_lines_add_up_with_aside_and_copy() {
+fn day_lines_add_up() {
+    // The day holds a copy of a phone's play and time a launcher set aside.
     use crate::tracking::usage::testing::{paused, resumed};
     // A phone's play from 18:00 to 18:50 that two installs read, one of
     // them only to 18:30, then a launcher from 20:00 to 22:00 with a game
@@ -1318,7 +1322,8 @@ fn journal_hides_copy_counted_elsewhere() {
 }
 
 #[test]
-fn copy_counts_in_week_it_adds() {
+fn copy_counts_where_it_adds() {
+    // A copy that runs past Sunday midnight adds time only in the next week.
     use crate::tracking::usage::testing::{paused, resumed};
     // One install read Sunday 23:00 to 00:10, the other 23:30 to 00:30,
     // which yields to the longer one up to 00:10 and counts the rest.
@@ -1426,7 +1431,8 @@ fn corrected_copy_ranks_first() {
 }
 
 #[test]
-fn hand_play_steps_aside_for_own_read() {
+fn hand_play_yields_to_read() {
+    // The read is of the same phone's own usage history.
     use crate::tracking::usage::testing::{paused, resumed};
     // Noted by hand from 18:10 to 18:20, then read from the usage history
     // from 18:00 to 18:30 on the same phone.
@@ -1457,7 +1463,8 @@ fn hand_play_steps_aside_for_own_read() {
 }
 
 #[test]
-fn hand_play_beside_open_copy_tail() {
+fn hand_play_beside_open_tail() {
+    // Play by hand steps aside only where the open copy counts.
     use crate::tracking::usage::testing::{paused, resumed};
     let (old, new) = two_installs();
     let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
@@ -1914,7 +1921,7 @@ fn trust_flips_which_copy_counts() {
 }
 
 #[test]
-fn copy_removed_while_closed_counts_other() {
+fn removed_copy_lets_other_count() {
     use crate::tracking::usage::testing::{paused, resumed};
     // One install read play from 18:00 to 18:30, the other the whole of it
     // to 18:50, which covers the shorter copy.
@@ -2374,7 +2381,8 @@ fn short_plays_read_twice_once() {
 }
 
 #[test]
-fn open_long_copy_cut_at_follower() {
+fn open_copy_cut_at_follower() {
+    // The open copy is the longer one another device kept before a restore.
     let held = HeldThenRestored::new();
     let longer = held.longer_copy(50);
     let desktop = Pc::new("desktop");
@@ -2419,7 +2427,8 @@ fn open_long_copy_cut_at_follower() {
 }
 
 #[test]
-fn late_long_copy_grows_counted_once() {
+fn late_copy_grows_counted_once() {
+    // The longer copy comes in after the restored phone's, open or ended.
     for minutes in [50, 85] {
         let held = HeldThenRestored::new();
         // The laptop keeps the longer copy, open at 18:50 or ended at 19:25.
@@ -2477,7 +2486,8 @@ fn correction_merges_after_later_play() {
 }
 
 #[test]
-fn ended_long_copy_counts_follower_once() {
+fn ended_copy_counts_follower_once() {
+    // The ended copy is the longer one another device kept.
     let held = HeldThenRestored::new();
     let longer = held.longer_copy(85);
     let desktop = Pc::new("desktop");
@@ -2639,7 +2649,8 @@ fn old_relayed_ledger_marks_nothing() {
 }
 
 #[test]
-fn phone_id_noted_on_known_device() {
+fn phone_id_reaches_known_device() {
+    // The phone noted its id after its first merge here.
     let desktop = Pc::new("desktop");
     let phone = Pc::phone("phone");
     let game = phone.pick("com.example.drift");
@@ -2664,7 +2675,8 @@ fn phone_id_noted_on_known_device() {
 }
 
 #[test]
-fn a_pc_whose_clock_was_set_back_keeps_both_sessions_that_overlap() {
+fn set_back_keeps_overlapping_sessions() {
+    // The PC's clock was set back, so its sessions overlap.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -2677,7 +2689,8 @@ fn a_pc_whose_clock_was_set_back_keeps_both_sessions_that_overlap() {
 }
 
 #[test]
-fn two_copies_of_the_same_play_in_one_backup_come_in_once() {
+fn play_written_twice_comes_once() {
+    // Both copies of the play are in one backup.
     let desktop = Pc::new("desktop");
     let phone = Pc::new("phone");
     let game = phone.game("Celeste", None);
@@ -2693,7 +2706,8 @@ fn two_copies_of_the_same_play_in_one_backup_come_in_once() {
 }
 
 #[test]
-fn merges_a_backup_file_as_a_phone_saves_one() {
+fn merges_phone_backup_file() {
+    // The backup is one zip file, as a phone saves it.
     let desktop = Pc::new("desktop");
     let phone = Pc::new("phone");
     let game = phone.game("Celeste", None);
@@ -2720,7 +2734,8 @@ fn merges_a_backup_file_as_a_phone_saves_one() {
 }
 
 #[test]
-fn takes_in_another_pcs_sessions_byte_for_byte_and_vouches_for_them() {
+fn takes_sessions_byte_for_byte() {
+    // Another PC's sessions come in and are vouched for.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let ours = desktop.game("Hades", Some("1145360"));
@@ -2803,7 +2818,7 @@ fn takes_in_another_pcs_sessions_byte_for_byte_and_vouches_for_them() {
 }
 
 #[test]
-fn a_session_rewritten_in_the_backup_comes_in_suspicious() {
+fn rewritten_session_comes_in_suspicious() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Celeste", None);
@@ -2821,7 +2836,7 @@ fn a_session_rewritten_in_the_backup_comes_in_suspicious() {
 }
 
 #[test]
-fn unkept_key_merges_nothing_by_itself() {
+fn unkept_key_holds_automatic_merge() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -2852,7 +2867,8 @@ fn unkept_key_merges_nothing_by_itself() {
 }
 
 #[test]
-fn relayed_play_with_pins_comes_in() {
+fn pinned_relayed_play_comes_in() {
+    // The relayed play comes with the ledger of the PC that recorded it.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let phone = Pc::new("phone");
@@ -2953,7 +2969,8 @@ fn relayed_play_failing_check_waits() {
 }
 
 #[test]
-fn a_session_relayed_from_a_trusted_pc_waits_for_its_own_backup_without_holding_up_the_rest() {
+fn relayed_waits_without_holding_rest() {
+    // Relayed from a trusted PC without its ledger, it waits for that PC's backup.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let phone = Pc::new("phone");
@@ -2997,7 +3014,8 @@ fn a_session_relayed_from_a_trusted_pc_waits_for_its_own_backup_without_holding_
 }
 
 #[test]
-fn a_relayed_session_waits_on_this_pcs_clock_and_its_backup_is_looked_at_again() {
+fn relayed_waits_on_this_clock() {
+    // The backup that relayed it is looked at again once the wait ends.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let phone = Pc::new("phone");
@@ -3074,7 +3092,8 @@ fn a_relayed_session_waits_on_this_pcs_clock_and_its_backup_is_looked_at_again()
 }
 
 #[test]
-fn the_player_vouches_for_a_new_key_of_a_backup_that_brings_nothing_new() {
+fn vouches_key_without_new_play() {
+    // The player vouches in a merge of a backup that brings nothing new.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -3128,7 +3147,8 @@ fn the_player_vouches_for_a_new_key_of_a_backup_that_brings_nothing_new() {
 }
 
 #[test]
-fn a_merge_by_itself_waits_for_the_player_where_it_needs_them() {
+fn auto_merge_waits_for_player() {
+    // It waits where a session fails or a new key needs the player.
     let desktop = Pc::new("desktop");
     let ours = desktop.game("Hades", Some("1145360"));
     let laptop = Pc::new("laptop");
@@ -3160,7 +3180,8 @@ fn a_merge_by_itself_waits_for_the_player_where_it_needs_them() {
 }
 
 #[test]
-fn a_backup_that_did_not_come_in_is_tried_again_only_once_that_may_change() {
+fn retry_waits_for_change() {
+    // A backup that did not come in for a new key, a failing session or a refusal.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -3215,7 +3236,8 @@ fn a_backup_that_did_not_come_in_is_tried_again_only_once_that_may_change() {
 }
 
 #[test]
-fn a_session_the_other_pcs_ledger_does_not_know_is_not_vouched_for() {
+fn session_unknown_to_ledger_unvouched() {
+    // The other PC's ledger lost its entries of the session.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Balatro", None);
@@ -3290,7 +3312,7 @@ fn refuses_backups_it_cannot_merge() {
 }
 
 #[test]
-fn a_session_that_grew_there_grows_here_too() {
+fn grown_session_grows_here_too() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Outer Wilds", None);
@@ -3324,7 +3346,8 @@ fn a_session_that_grew_there_grows_here_too() {
 }
 
 #[test]
-fn a_session_changed_on_both_pcs_stays_as_it_is_here() {
+fn session_changed_on_both_stays() {
+    // The desktop and the laptop each cut the session.
     let desktop = Pc::new("desktop");
     let own = desktop.game("Celeste", None);
     desktop.play(&own, 5);
@@ -3390,7 +3413,8 @@ fn a_session_changed_on_both_pcs_stays_as_it_is_here() {
 }
 
 #[test]
-fn a_restore_of_another_pc_leaves_its_games_out_of_the_tracker() {
+fn restored_pc_games_stay_untracked() {
+    // A restore of another PC's backup.
     let desktop = Pc::new("desktop");
     let celeste = desktop.game("Celeste", None);
     desktop.play(&celeste, 5);
@@ -3423,7 +3447,7 @@ fn a_restore_of_another_pc_leaves_its_games_out_of_the_tracker() {
 }
 
 #[test]
-fn sessions_removed_here_do_not_come_back() {
+fn removed_sessions_never_come_back() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Tunic", None);
@@ -3446,7 +3470,7 @@ fn sessions_removed_here_do_not_come_back() {
 }
 
 #[test]
-fn sessions_of_this_pc_are_never_taken_from_a_backup() {
+fn backup_never_brings_own_sessions() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = desktop.game("Celeste", None);
@@ -3465,7 +3489,8 @@ fn sessions_of_this_pc_are_never_taken_from_a_backup() {
 }
 
 #[test]
-fn a_merged_session_changed_here_turns_suspicious() {
+fn changed_merged_session_turns_suspicious() {
+    // Changed on this PC, outside Vaultime.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hollow Knight", None);
@@ -3482,7 +3507,7 @@ fn a_merged_session_changed_here_turns_suspicious() {
 }
 
 #[test]
-fn sessions_pass_through_a_pc_in_between() {
+fn sessions_pass_through_pc_between() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let handheld = Pc::new("handheld");
@@ -3499,7 +3524,8 @@ fn sessions_pass_through_a_pc_in_between() {
 }
 
 #[test]
-fn a_restore_keeps_sessions_merged_there_sound() {
+fn restore_keeps_merged_sessions_sound() {
+    // The sessions were merged on the PC whose backup is restored.
     let desktop = Pc::new("desktop");
     let own = desktop.game("Celeste", None);
     desktop.play(&own, 5);
@@ -3523,7 +3549,8 @@ fn a_restore_keeps_sessions_merged_there_sound() {
 }
 
 #[test]
-fn a_ledger_that_only_claims_to_be_this_pc_vouches_for_nothing() {
+fn impostor_ledger_vouches_for_nothing() {
+    // A ledger that only claims to be this PC, with a key of its own.
     let desktop = Pc::new("desktop");
     let game = desktop.game("Celeste", None);
     // Someone starts a ledger that names this PC, with a key of their own.
@@ -3543,7 +3570,8 @@ fn a_ledger_that_only_claims_to_be_this_pc_vouches_for_nothing() {
 }
 
 #[test]
-fn a_key_that_newly_claims_a_merged_pc_does_not_count() {
+fn new_impostor_key_never_counts() {
+    // A new key claims a PC merged here before.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -3577,7 +3605,8 @@ fn a_key_that_newly_claims_a_merged_pc_does_not_count() {
 }
 
 #[test]
-fn a_restore_counts_only_the_keys_a_merge_trusted() {
+fn restore_counts_only_trusted_keys() {
+    // Only the keys an earlier merge trusted for the PC count.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -3612,7 +3641,8 @@ fn a_restore_counts_only_the_keys_a_merge_trusted() {
 }
 
 #[test]
-fn refuses_a_backup_with_views_or_triggers() {
+fn refuses_views_or_triggers() {
+    // A backup whose database holds views or triggers.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -3657,7 +3687,7 @@ fn refuses_a_backup_with_views_or_triggers() {
 }
 
 #[test]
-fn a_new_pc_cannot_vouch_for_sessions_of_pcs_this_one_knows() {
+fn new_pc_vouches_only_own() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -3712,7 +3742,8 @@ fn a_new_pc_cannot_vouch_for_sessions_of_pcs_this_one_knows() {
 }
 
 #[test]
-fn a_restore_does_not_vouch_for_a_backup_changed_and_stripped_of_its_ledger() {
+fn restore_never_vouches_stripped_backup() {
+    // The backup was changed and its ledger removed.
     let desktop = Pc::new("desktop");
     let game = desktop.game("Celeste", None);
     let honest = desktop.play(&game, 20);
@@ -3737,7 +3768,8 @@ fn a_restore_does_not_vouch_for_a_backup_changed_and_stripped_of_its_ledger() {
 }
 
 #[test]
-fn restoring_a_backup_of_a_pc_that_merged_this_one_keeps_this_pcs_games_its_own() {
+fn restore_keeps_this_pcs_games() {
+    // The backup is of a PC that merged this one.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = desktop.game("Celeste", None);
@@ -3766,7 +3798,7 @@ fn restoring_a_backup_of_a_pc_that_merged_this_one_keeps_this_pcs_games_its_own(
 }
 
 #[test]
-fn trust_from_earlier_merges_survives_a_restore() {
+fn earlier_merge_trust_survives_restore() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -3803,7 +3835,8 @@ fn trust_from_earlier_merges_survives_a_restore() {
 }
 
 #[test]
-fn a_cloud_merge_takes_only_the_keys_the_pc_registered_at_their_word() {
+fn cloud_merge_takes_registered_keys() {
+    // Only the keys the PC registered are taken at their word.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -3851,7 +3884,8 @@ fn a_cloud_merge_takes_only_the_keys_the_pc_registered_at_their_word() {
 }
 
 #[test]
-fn a_merge_that_brings_nothing_new_still_notes_its_backup() {
+fn empty_merge_still_notes_backup() {
+    // The backup brings nothing new.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -4011,7 +4045,8 @@ fn empty_automatic_merge_leaves_unmerged() {
 }
 
 #[test]
-fn notes_and_statuses_made_after_a_merge_come_with_the_next_one() {
+fn notes_after_merge_come_next() {
+    // Statuses made after the first merge come along too.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -4083,7 +4118,7 @@ fn later_note_wins_everywhere() {
 }
 
 #[test]
-fn a_cleared_note_stays_cleared_and_clears_the_other_pcs_copy() {
+fn cleared_note_stays_cleared_everywhere() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -4109,7 +4144,8 @@ fn a_cleared_note_stays_cleared_and_clears_the_other_pcs_copy() {
 }
 
 #[test]
-fn the_player_can_vouch_for_a_new_key_of_a_merged_pc() {
+fn player_vouches_for_new_key() {
+    // A new key of a PC merged here before.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -4144,7 +4180,7 @@ fn restore_own(pc: &Pc, backup: &Path) {
 }
 
 #[test]
-fn a_pc_that_restored_its_backups_keeps_the_trust_of_the_pcs_it_merged_with() {
+fn restored_pc_keeps_others_trust() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -4169,7 +4205,7 @@ fn a_pc_that_restored_its_backups_keeps_the_trust_of_the_pcs_it_merged_with() {
 }
 
 #[test]
-fn a_key_that_claims_a_handover_it_was_not_given_does_not_count() {
+fn forged_handover_key_never_counts() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -4234,7 +4270,8 @@ fn refused_as_older<T>(result: crate::error::Result<T>) -> bool {
 }
 
 #[test]
-fn a_cloud_backup_older_than_one_merged_here_is_refused() {
+fn older_cloud_backup_is_refused() {
+    // A newer backup of the same PC was merged here.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -4254,7 +4291,8 @@ fn a_cloud_backup_older_than_one_merged_here_is_refused() {
 }
 
 #[test]
-fn an_older_copy_never_brings_back_play_removed_on_its_device() {
+fn older_copy_cannot_revive_play() {
+    // The play was removed on the device that made the backup.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let gone = laptop.game("Hades", None);
@@ -4289,7 +4327,8 @@ fn an_older_copy_never_brings_back_play_removed_on_its_device() {
 }
 
 #[test]
-fn a_restore_keeps_what_the_restored_library_merged_true_to_it() {
+fn restore_keeps_merge_records_true() {
+    // The records follow the library the restore brings.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -4340,7 +4379,8 @@ fn a_restore_keeps_what_the_restored_library_merged_true_to_it() {
 }
 
 #[test]
-fn a_restore_of_another_devices_backup_counts_that_backup_as_merged() {
+fn restored_backup_counts_as_merged() {
+    // The restored backup is another device's.
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
     laptop.play(&game, 20);
@@ -4372,7 +4412,8 @@ fn a_restore_of_another_devices_backup_counts_that_backup_as_merged() {
 }
 
 #[test]
-fn a_first_cloud_merge_of_a_backup_without_a_ledger_says_so() {
+fn cloud_merge_names_missing_ledger() {
+    // The first cloud merge of a backup without a ledger.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -4386,7 +4427,8 @@ fn a_first_cloud_merge_of_a_backup_without_a_ledger_says_so() {
 }
 
 #[test]
-fn after_a_restore_the_new_keys_cloud_backup_comes_after_and_the_old_keys_is_older() {
+fn old_key_older_after_restore() {
+    // The new key's cloud backup comes in after the restore.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -4407,7 +4449,8 @@ fn after_a_restore_the_new_keys_cloud_backup_comes_after_and_the_old_keys_is_old
 }
 
 #[test]
-fn an_old_copy_of_an_earlier_key_stays_older_when_the_cloud_gave_only_newer_keys() {
+fn earlier_key_copy_stays_older() {
+    // The cloud gave this PC only backups of newer keys.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -4431,7 +4474,8 @@ fn an_old_copy_of_an_earlier_key_stays_older_when_the_cloud_gave_only_newer_keys
 }
 
 #[test]
-fn a_key_trusted_only_through_a_handover_still_counts_as_older() {
+fn handover_key_backup_stays_older() {
+    // The key is trusted here only through a handover.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -4452,7 +4496,8 @@ fn a_key_trusted_only_through_a_handover_still_counts_as_older() {
 }
 
 #[test]
-fn a_cloud_backup_of_a_new_key_waits_for_the_player_instead() {
+fn cloud_new_key_awaits_player() {
+    // The backup is of a new key and is never refused as older.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -4473,7 +4518,8 @@ fn a_cloud_backup_of_a_new_key_waits_for_the_player_instead() {
 }
 
 #[test]
-fn a_new_key_trusted_another_way_comes_after_the_entry_its_backup_holds() {
+fn otherwise_trusted_key_comes_after() {
+    // The new key is trusted as a pairing does, before a cloud backup of it.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -4506,7 +4552,8 @@ fn a_new_key_trusted_another_way_comes_after_the_entry_its_backup_holds() {
 }
 
 #[test]
-fn a_key_merged_without_vouching_never_makes_the_pcs_own_backups_older() {
+fn unvouched_key_never_ages_backups() {
+    // The key comes from another install that backs up as the same PC.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -4541,7 +4588,8 @@ fn head_and_id(backup: &Path) -> (ledger::Head, String) {
 }
 
 #[test]
-fn every_way_notes_its_backup_and_how_far_the_ledger_went_only_forward() {
+fn every_way_notes_backup_forward() {
+    // Each way notes how far the ledger went, only ever forward.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -4590,7 +4638,8 @@ fn every_way_notes_its_backup_and_how_far_the_ledger_went_only_forward() {
 }
 
 #[test]
-fn a_pc_set_up_again_from_an_older_backup_comes_in_once_its_new_key_counts() {
+fn pc_set_up_again_merges() {
+    // It went back to an older backup and comes in once its new key counts.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -4738,7 +4787,8 @@ fn delete_keeps_other_pcs_games() {
 }
 
 #[test]
-fn a_launcher_steps_aside_only_for_games_on_its_own_pc() {
+fn launcher_ignores_other_pcs_games() {
+    // A launcher steps aside only for games on its own PC.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let client = desktop.game("Client", None);
@@ -4773,7 +4823,8 @@ fn a_launcher_steps_aside_only_for_games_on_its_own_pc() {
 }
 
 #[test]
-fn a_launcher_counts_again_where_a_merged_session_was_cut_short() {
+fn launcher_counts_past_cut_session() {
+    // The merged game session was cut short on its PC.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let client = laptop.game("Client", None);
@@ -4814,7 +4865,8 @@ fn a_launcher_counts_again_where_a_merged_session_was_cut_short() {
 }
 
 #[test]
-fn a_launcher_steps_aside_for_another_pcs_running_game_up_to_its_last_event() {
+fn launcher_aside_until_last_event() {
+    // Another PC's game still ran beside it when that PC backed up.
     let desktop = Pc::new("desktop");
     let mine = desktop.game("Celeste", None);
     desktop.play(&mine, 5);
@@ -4979,7 +5031,8 @@ fn end_early(conn: &Connection, session_id: &str, sequence: i64) {
 }
 
 #[test]
-fn a_restore_does_not_vouch_for_a_session_cut_back_and_lengthened() {
+fn restore_never_vouches_moved_end() {
+    // The session was cut back and lengthened, its ledger removed.
     let desktop = Pc::new("desktop");
     let game = desktop.game("Celeste", None);
     let honest = desktop.play(&game, 20);
@@ -5007,7 +5060,8 @@ fn a_restore_does_not_vouch_for_a_session_cut_back_and_lengthened() {
 }
 
 #[test]
-fn a_backup_that_claims_to_be_this_pc_vouches_with_this_pcs_keys_alone() {
+fn own_claim_needs_own_keys() {
+    // The backup says it comes from this PC but holds another key's ledger.
     let desktop = Pc::new("desktop");
     let game = desktop.game("Celeste", None);
     desktop.play(&game, 20);
@@ -5042,7 +5096,8 @@ fn a_backup_that_claims_to_be_this_pc_vouches_with_this_pcs_keys_alone() {
 }
 
 #[test]
-fn refuses_a_backup_whose_database_differs_from_the_one_vaultime_creates() {
+fn refuses_foreign_database_schema() {
+    // The backup's database differs from the one Vaultime creates.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -5099,7 +5154,7 @@ fn refuses_a_backup_whose_database_differs_from_the_one_vaultime_creates() {
 }
 
 #[test]
-fn takes_a_backup_whose_statements_end_their_lines_another_way() {
+fn takes_other_line_endings() {
     // Each build stores its statements with the line endings of the
     // checkout it came from, CRLF on Windows and LF on Linux.
     let desktop = Pc::new("desktop");
@@ -5122,7 +5177,8 @@ fn takes_a_backup_whose_statements_end_their_lines_another_way() {
 }
 
 #[test]
-fn a_pc_seen_through_another_cannot_be_claimed_by_a_new_key() {
+fn relayed_pc_doubts_new_key() {
+    // The tablet was seen only through the laptop's backup.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let tablet = Pc::new("tablet");
@@ -5147,7 +5203,8 @@ fn a_pc_seen_through_another_cannot_be_claimed_by_a_new_key() {
 }
 
 #[test]
-fn a_pc_known_only_through_another_takes_the_keys_it_registered_with_the_cloud() {
+fn relayed_pc_takes_registered_keys() {
+    // The PC is known here only through another one's backup.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let tablet = Pc::new("tablet");
@@ -5195,7 +5252,7 @@ fn a_pc_known_only_through_another_takes_the_keys_it_registered_with_the_cloud()
 }
 
 #[test]
-fn a_session_cannot_go_on_after_its_end() {
+fn session_cannot_grow_after_end() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -5259,7 +5316,8 @@ fn a_session_cannot_go_on_after_its_end() {
 }
 
 #[test]
-fn sessions_that_came_in_unvouched_are_vouched_for_once_the_player_trusts_their_key() {
+fn trusting_key_vouches_earlier_sessions() {
+    // The sessions came in unvouched before the player trusted the key.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -5297,7 +5355,8 @@ fn sessions_that_came_in_unvouched_are_vouched_for_once_the_player_trusts_their_
 }
 
 #[test]
-fn a_merge_drops_only_the_remembered_checks_of_the_sessions_it_vouches_for() {
+fn vouching_drops_only_its_checks() {
+    // Only the remembered checks of the sessions the merge vouches for go.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -5345,7 +5404,8 @@ fn a_merge_drops_only_the_remembered_checks_of_the_sessions_it_vouches_for() {
 }
 
 #[test]
-fn preview_names_play_by_hand_beside_strays() {
+fn hand_play_beside_strays_named() {
+    // The merge preview names it.
     use crate::playtime::testing::Mark::{Check, Step};
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
@@ -5377,7 +5437,8 @@ fn preview_names_play_by_hand_beside_strays() {
 }
 
 #[test]
-fn play_added_by_hand_here_is_named_when_the_same_play_comes_in() {
+fn preview_names_overlapping_hand_play() {
+    // Play added by hand here, then the same play comes in.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let ours = desktop.game("Hades", None);
@@ -5627,7 +5688,7 @@ fn hand_play_beside_merged_record() {
 }
 
 #[test]
-fn a_restore_keeps_the_pcs_this_one_has_seen() {
+fn restore_keeps_pcs_seen_here() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let tablet = Pc::new("tablet");
@@ -5658,7 +5719,8 @@ fn a_restore_keeps_the_pcs_this_one_has_seen() {
 }
 
 #[test]
-fn a_pc_taken_at_its_word_cannot_vouch_for_a_pc_trusted_directly() {
+fn stranger_cannot_vouch_for_others() {
+    // A PC taken at its word cannot vouch for one trusted directly.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -5688,7 +5750,8 @@ fn a_pc_taken_at_its_word_cannot_vouch_for_a_pc_trusted_directly() {
 }
 
 #[test]
-fn a_merged_pc_stays_merged_after_restoring_its_own_backup() {
+fn merged_pc_stays_merged() {
+    // Also after a restore of that PC's own backup.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -5717,7 +5780,8 @@ fn a_merged_pc_stays_merged_after_restoring_its_own_backup() {
 }
 
 #[test]
-fn a_restored_backup_of_another_pc_leaves_its_sessions_to_that_pc() {
+fn restored_sessions_stay_other_pcs() {
+    // This PC restores another PC's backup.
     let desktop = Pc::new("desktop");
     let own = desktop.game("Celeste", None);
     desktop.play(&own, 5);
@@ -5804,7 +5868,8 @@ fn after(minutes: i64) -> Checkpoint {
 }
 
 #[test]
-fn another_pcs_running_session_stays_open_after_a_restore_and_grows_by_merge() {
+fn running_session_grows_after_restore() {
+    // Another PC's session ran when it backed up, and a merge brings its end.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let mine = desktop.game("Celeste", None);
@@ -5893,7 +5958,8 @@ fn another_pcs_running_session_stays_open_after_a_restore_and_grows_by_merge() {
 }
 
 #[test]
-fn held_phone_play_merges_then_ends() {
+fn held_play_merges_then_ends() {
+    // A phone's read holds the play open.
     use crate::tracking::usage::testing::{paused, resumed};
     const DRIFT: &str = "com.example.drift";
     let phone = Pc::phone("phone");
@@ -5969,7 +6035,8 @@ fn held_phone_play_merges_then_ends() {
 const HOUR: i64 = 60 * MINUTE;
 
 #[test]
-fn a_checkpoint_raised_in_a_backup_made_during_play_counts_one_interval_at_most() {
+fn raised_checkpoint_counts_one_interval() {
+    // The backup was made during play and its last checkpoint raised.
     let desktop = Pc::new("desktop");
     let game = desktop.game("Celeste", None);
     desktop.act();
@@ -6016,7 +6083,7 @@ fn a_checkpoint_raised_in_a_backup_made_during_play_counts_one_interval_at_most(
 }
 
 #[test]
-fn a_session_whose_time_runs_far_past_its_pins_comes_in_unvouched() {
+fn time_far_past_pins_unvouched() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -6071,7 +6138,8 @@ fn a_session_whose_time_runs_far_past_its_pins_comes_in_unvouched() {
 }
 
 #[test]
-fn a_fresh_install_restoring_a_pcs_backup_continues_as_that_pc() {
+fn fresh_install_continues_as_pc() {
+    // The fresh install restores that PC's backup.
     let laptop = Pc::new("laptop");
     let desktop = Pc::new("desktop");
     let game = desktop.game("Hades", None);
@@ -6311,7 +6379,8 @@ fn takeover_keeps_running_end() {
 }
 
 #[test]
-fn a_fresh_install_that_declines_the_takeover_stays_the_pc_it_is() {
+fn declined_takeover_keeps_own_pc() {
+    // A fresh install declines the takeover in the restore.
     let desktop = Pc::new("desktop");
     let game = desktop.game("Hades", None);
     let played = desktop.play(&game, 20);
@@ -6403,7 +6472,8 @@ fn a_fresh_install_that_declines_the_takeover_stays_the_pc_it_is() {
 }
 
 #[test]
-fn a_fresh_install_never_continues_as_a_pc_whose_ledger_does_not_hold() {
+fn no_takeover_of_broken_ledger() {
+    // A fresh install, and a PC whose ledger is missing or fails its check.
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
     laptop.play(&game, 20);
@@ -6441,7 +6511,7 @@ fn a_fresh_install_never_continues_as_a_pc_whose_ledger_does_not_hold() {
 }
 
 #[test]
-fn sessions_of_a_pc_seen_without_keys_count_only_through_a_pc_trusted_before() {
+fn keyless_pc_counts_through_trusted() {
     let deck = Pc::new("deck");
     let game = deck.game("Celeste", None);
     deck.play(&game, 20);
@@ -6470,7 +6540,8 @@ fn sessions_of_a_pc_seen_without_keys_count_only_through_a_pc_trusted_before() {
 }
 
 #[test]
-fn a_fresh_install_never_continues_as_a_phone() {
+fn never_continues_as_phone() {
+    // A fresh install restores a phone's backup.
     let phone = Pc::new("phone");
     let game = phone.game("Balatro", None);
     let played = phone.play(&game, 20);
@@ -6506,7 +6577,8 @@ fn a_fresh_install_never_continues_as_a_phone() {
 }
 
 #[test]
-fn a_pc_set_up_again_gets_its_sessions_back_after_the_other_pc_confirmed_its_new_key() {
+fn reinstalled_pc_gets_sessions_back() {
+    // The other PC confirmed the reinstalled PC's new key first.
     let laptop = Pc::new("laptop");
     let desktop = Pc::new("desktop");
     let game = desktop.game("Hades", None);
@@ -6544,7 +6616,8 @@ fn a_pc_set_up_again_gets_its_sessions_back_after_the_other_pc_confirmed_its_new
 }
 
 #[test]
-fn a_game_that_names_this_pc_stays_out_of_its_tracker_without_its_sessions() {
+fn game_naming_pc_stays_untracked() {
+    // The game names this PC but holds no session of it.
     let laptop = Pc::new("laptop");
     let desktop = Pc::new("desktop");
     let game = laptop.game("Hades", None);
@@ -6573,7 +6646,8 @@ fn a_game_that_names_this_pc_stays_out_of_its_tracker_without_its_sessions() {
 }
 
 #[test]
-fn a_pc_with_history_of_its_own_never_takes_over() {
+fn history_blocks_takeover() {
+    // A PC with history of its own restores another PC's backup.
     let desktop = Pc::new("desktop");
     let game = desktop.game("Hades", None);
     desktop.play(&game, 20);
@@ -6606,7 +6680,8 @@ fn a_pc_with_history_of_its_own_never_takes_over() {
 }
 
 #[test]
-fn a_pc_name_from_a_backup_is_cleaned_like_a_rename() {
+fn pc_name_cleaned_like_rename() {
+    // The name comes from a backup, by a merge or a restore.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
@@ -6688,7 +6763,7 @@ impl Pc {
 }
 
 #[test]
-fn links_of_a_backup_that_loop_or_chain_are_left_out() {
+fn looping_or_chained_links_dropped() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let a = laptop.game("Hades", None);
@@ -6718,7 +6793,8 @@ fn links_of_a_backup_that_loop_or_chain_are_left_out() {
 }
 
 #[test]
-fn two_installs_linked_on_their_pc_stay_one_game_here() {
+fn linked_installs_stay_one_game() {
+    // Two installs of a game were linked on the other PC.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let ours = desktop.game("Cyberpunk 2077", Some("1091500"));
@@ -6751,7 +6827,8 @@ fn two_installs_linked_on_their_pc_stay_one_game_here() {
 }
 
 #[test]
-fn a_copy_follows_its_pcs_game_kept_apart_and_moves_along_later() {
+fn linked_install_moves_along_later() {
+    // Its PC's game stays apart in the merge and is linked here later.
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let ours = desktop.game("Cyberpunk 2077", None);
@@ -6772,7 +6849,7 @@ fn a_copy_follows_its_pcs_game_kept_apart_and_moves_along_later() {
 }
 
 #[test]
-fn restoring_this_pcs_backup_keeps_its_linked_installs() {
+fn own_restore_keeps_linked_installs() {
     let desktop = Pc::new("desktop");
     let steam_copy = desktop.game("Cyberpunk 2077", Some("1091500"));
     let gog_copy = desktop.other_install("Cyberpunk 2077", "gog", &steam_copy);
@@ -6838,7 +6915,8 @@ fn two_phones() -> (Pc, String, Pc, String) {
 }
 
 #[test]
-fn a_pc_counts_two_phones_games_of_one_app_as_one_game() {
+fn app_games_count_as_one() {
+    // Two phones each picked the same app as a game.
     let (old, theirs, new, ours) = two_phones();
     let desktop = Pc::new("desktop");
     desktop.merge(&old.back_up(), &[]);
@@ -6860,7 +6938,8 @@ fn a_pc_counts_two_phones_games_of_one_app_as_one_game() {
 }
 
 #[test]
-fn the_phone_game_of_an_app_added_first_shows_it_whichever_phone_came_first() {
+fn first_added_game_shows_app() {
+    // The two phones' backups come in either order.
     let (old, theirs, new, ours) = two_phones();
     for (name, backups) in [
         ("desktop", [new.back_up(), old.back_up()]),
@@ -6886,7 +6965,8 @@ fn the_phone_game_of_an_app_added_first_shows_it_whichever_phone_came_first() {
 }
 
 #[test]
-fn two_phones_games_of_one_app_in_one_backup_count_as_the_first() {
+fn one_backup_app_games_agree() {
+    // Two phones' games of one app come in one backup, kept apart there.
     let (old, theirs, new, ours) = two_phones();
     // A PC that keeps them apart, as the player unlinked them there.
     let tower = Pc::new("tower");
@@ -6912,7 +6992,8 @@ fn two_phones_games_of_one_app_in_one_backup_count_as_the_first() {
 }
 
 #[test]
-fn games_one_phone_linked_follow_the_app_here_together() {
+fn phone_linked_games_move_together() {
+    // Games one phone linked follow the app to the game added first.
     let tablet = Pc::phone("tablet");
     let first = tablet.pick(DRIFT);
     added_at(&tablet, &first, "2026-10-01 09:00:00");
@@ -6953,7 +7034,8 @@ fn games_one_phone_linked_follow_the_app_here_together() {
 }
 
 #[test]
-fn a_game_unlinked_here_stays_apart_when_the_app_moves_to_one_added_earlier() {
+fn unlinked_game_stays_apart() {
+    // Also when the app moves to a game another phone added earlier.
     let (old, theirs, new, ours) = two_phones();
     let tablet = Pc::phone("tablet");
     let first = tablet.pick(DRIFT);
@@ -6996,7 +7078,8 @@ fn a_game_unlinked_here_stays_apart_when_the_app_moves_to_one_added_earlier() {
 }
 
 #[test]
-fn links_made_before_move_to_the_phone_game_of_the_app_added_first() {
+fn old_links_move_to_first() {
+    // The first is the phone game the app was added as first.
     let (old, theirs, new, ours) = two_phones();
     let desktop = Pc::new("desktop");
     desktop.merge(&old.back_up(), &[]);
@@ -7028,7 +7111,7 @@ fn links_made_before_move_to_the_phone_game_of_the_app_added_first() {
 }
 
 #[test]
-fn games_of_pcs_link_only_as_before() {
+fn pc_games_link_as_before() {
     let desktop = Pc::new("desktop");
     let celeste = desktop.game("Celeste", Some("504230"));
     let laptop = Pc::new("laptop");
@@ -7082,7 +7165,8 @@ fn one_game(pc: &Pc, one: &str, other: &str) -> bool {
 }
 
 #[test]
-fn link_reaches_third_pc_any_order() {
+fn link_reaches_third_pc() {
+    // The third PC takes the other two's backups in either order.
     let (desktop, laptop, theirs, ours) = linked_on_the_laptop();
     let (desktop_backup, laptop_backup) = (desktop.back_up(), laptop.back_up());
     let first = Pc::new("tablet");
@@ -7134,7 +7218,7 @@ fn link_removal_travels_and_relinks() {
 }
 
 #[test]
-fn foreign_link_points_at_this_pc() {
+fn foreign_link_points_here() {
     let (desktop, laptop, theirs, ours) = linked_on_the_laptop();
     desktop.merge(&laptop.back_up(), &[]);
     // The laptop's game counts as the desktop's own here.

@@ -106,7 +106,8 @@ mod tests {
     }
 
     #[test]
-    fn lists_devices_with_their_own_names_and_marks_this_one() {
+    fn lists_devices_marking_this_one() {
+        // A name sealed with another key shows the platform's name.
         let key = AccountKey::new().unwrap();
         let foreign = AccountKey::new().unwrap().names_key();
         let rows = json!([
@@ -130,7 +131,8 @@ mod tests {
     }
 
     #[test]
-    fn removing_a_device_is_a_signed_change_of_a_plain_id() {
+    fn removal_signs_plain_device_id() {
+        // An id that could leave its path is refused.
         let (address, served) = serve(vec![
             ("200 OK", r#"{"challenge":"c1"}"#.into()),
             ("204 No Content", String::new()),

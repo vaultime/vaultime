@@ -60,7 +60,7 @@ mod tests {
     }
 
     #[test]
-    fn saves_a_png_to_a_png_path() {
+    fn saves_png_to_png_path() {
         let dir = folder();
         let path = dir.join("vaultime-2026.PNG");
         save_share_image(&path, &png_base64()).unwrap();
@@ -69,7 +69,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_other_paths_and_other_bytes() {
+    fn refuses_other_paths_and_bytes() {
         let dir = folder();
         let not_png = dir.join("vaultime-2026.exe");
         assert!(save_share_image(&not_png, &png_base64()).is_err());

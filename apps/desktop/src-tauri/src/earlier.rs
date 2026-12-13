@@ -227,7 +227,7 @@ mod tests {
     use crate::discovery::steam::AppPlaytime;
 
     #[test]
-    fn matches_library_games_by_their_steam_folder() {
+    fn matches_games_by_steam_folder() {
         let db = Database::open_in_memory().unwrap();
         let create = |title: &str, folder: &str| {
             games::create_game(
@@ -272,7 +272,7 @@ mod tests {
     }
 
     #[test]
-    fn subtracts_only_the_time_steam_saw() {
+    fn subtracts_only_steam_seen_time() {
         const DEVICE: &str = "test-device";
         const HOUR_MS: i64 = 3_600_000;
         let db = Database::open_in_memory().unwrap();
@@ -331,7 +331,8 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_from_another_launcher_is_not_what_steam_saw() {
+    fn other_launcher_copy_not_subtracted() {
+        // A GOG copy that the Steam copy counts as, with play of its own.
         const DEVICE: &str = "test-device";
         const HOUR_MS: i64 = 3_600_000;
         let db = Database::open_in_memory().unwrap();
@@ -404,7 +405,8 @@ mod tests {
     }
 
     #[test]
-    fn steam_copies_merged_later_come_off_when_they_ended_before_the_import() {
+    fn merged_steam_copies_come_off() {
+        // Copies merged after the import, only for play that ended before it.
         const HOUR_MS: i64 = 3_600_000;
         const IMPORTED_AT: &str = "2026-10-10T12:00:00.000Z";
         let db = Database::open_in_memory().unwrap();

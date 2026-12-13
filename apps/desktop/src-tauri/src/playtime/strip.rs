@@ -293,7 +293,7 @@ mod tests {
     }
 
     #[test]
-    fn puts_a_launcher_and_the_matches_inside_it_into_one_run() {
+    fn launcher_and_matches_share_run() {
         let runs = play_runs(&[
             part("client", 18, 57, 129),
             part("match", 19, 1, 35),
@@ -321,26 +321,28 @@ mod tests {
     }
 
     #[test]
-    fn keeps_parts_that_only_touch_apart() {
+    fn touching_parts_stay_apart() {
         let runs = play_runs(&[part("a", 10, 0, 60), part("b", 11, 0, 60)]);
         assert_eq!(games_of(&runs), [["a"], ["b"]]);
     }
 
     #[test]
-    fn draws_two_copies_of_one_game_as_one_game() {
+    fn copies_draw_as_one_game() {
         let runs = play_runs(&[part("game", 18, 0, 60), part("game", 18, 30, 60)]);
         assert_eq!(games_of(&runs), [["game"]]);
         assert!(side_by_side(&runs).is_empty());
     }
 
     #[test]
-    fn gives_a_part_without_time_on_the_clock_a_piece() {
+    fn empty_part_still_gets_piece() {
+        // The part has no time on the clock.
         let runs = play_runs(&[part("a", 10, 0, 0)]);
         assert_eq!(runs[0].pieces.len(), 1);
     }
 
     #[test]
-    fn joins_a_stretch_while_the_same_games_run_and_splits_when_a_third_joins() {
+    fn third_game_splits_shared_stretch() {
+        // A stretch stays one while the same games run.
         let runs = play_runs(&[
             part("a", 10, 0, 120),
             part("b", 10, 30, 60),
@@ -356,7 +358,8 @@ mod tests {
     }
 
     #[test]
-    fn keeps_one_stretch_when_a_game_starts_again_while_the_other_runs() {
+    fn restart_keeps_one_stretch() {
+        // A game starts again while the other still runs.
         let runs = play_runs(&[
             part("a", 10, 0, 120),
             part("b", 10, 30, 120),
@@ -368,7 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_two_pairs_that_never_met_apart() {
+    fn unmet_pairs_stay_apart() {
         let groups = side_by_side(&play_runs(&[
             part("a", 13, 0, 120),
             part("b", 14, 0, 120),
@@ -381,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn names_the_game_that_ran_through_every_stretch() {
+    fn names_game_in_every_stretch() {
         let groups = side_by_side(&play_runs(&[
             part("a", 9, 0, 600),
             part("b", 11, 0, 150),
@@ -396,7 +399,7 @@ mod tests {
     }
 
     #[test]
-    fn joins_games_that_met_through_another_game() {
+    fn joins_games_met_through_another() {
         let groups = side_by_side(&play_runs(&[
             part("a", 10, 0, 60),
             part("b", 10, 30, 60),

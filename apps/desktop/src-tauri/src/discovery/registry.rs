@@ -674,7 +674,7 @@ mod tests {
     }
 
     #[test]
-    fn publishers_list_games_but_not_their_launchers() {
+    fn publishers_list_games_not_launchers() {
         let games = by_publisher(&sample());
         let titles: Vec<&str> = games.iter().map(|game| game.title.as_str()).collect();
         assert_eq!(titles, ["Diablo IV"]);
@@ -686,7 +686,8 @@ mod tests {
     }
 
     #[test]
-    fn an_icon_counts_only_from_inside_the_install_folder() {
+    fn icon_only_from_install_folder() {
+        // An uninstaller there counts as no game program.
         let program = r"D:\Games\GTAV\PlayGTAV.exe";
         assert!(is_game_program_in(program, r"D:\Games\GTAV"));
         assert!(is_game_program_in(program, r"d:\games\gtav\"));
@@ -698,7 +699,7 @@ mod tests {
     }
 
     #[test]
-    fn riot_skips_the_client_and_anti_cheat() {
+    fn riot_skips_client_and_anticheat() {
         let games = riot(&sample(), &[]);
         assert_eq!(games.len(), 1);
         assert_eq!(games[0].title, "VALORANT");
@@ -707,7 +708,8 @@ mod tests {
     }
 
     #[test]
-    fn riot_adds_installs_without_an_uninstall_entry() {
+    fn riot_adds_unregistered_installs() {
+        // Installs that have no uninstall entry.
         let products = [
             RiotProduct {
                 id: "valorant.live".into(),
@@ -753,7 +755,7 @@ mod tests {
     }
 
     #[test]
-    fn rockstar_reads_the_title_id_from_the_uninstall_command() {
+    fn rockstar_title_id_from_uninstall() {
         let launcher = r#""C:\Program Files\Rockstar Games\Launcher\Launcher.exe""#;
         let programs = [
             with_uninstall(
@@ -793,7 +795,7 @@ mod tests {
     }
 
     #[test]
-    fn hoyoplay_takes_titles_from_uninstall_entries() {
+    fn hoyoplay_titles_from_uninstall_entries() {
         let installs = [
             (
                 "hk4e_global".to_owned(),
@@ -822,7 +824,8 @@ mod tests {
     }
 
     #[test]
-    fn ubisoft_takes_the_name_and_program_from_the_cache() {
+    fn ubisoft_reads_product_cache() {
+        // The cache gives the name and the program of a game.
         let installs = [
             ("420".to_owned(), r"D:\Ubisoft\Far Cry 4".to_owned()),
             ("1081".to_owned(), r"D:\Ubisoft\Far Cry 6".to_owned()),
@@ -854,7 +857,8 @@ mod tests {
     }
 
     #[test]
-    fn battlenet_adds_installs_without_an_uninstall_entry() {
+    fn battlenet_adds_unregistered_installs() {
+        // Installs that have no uninstall entry.
         let registered = by_publisher(&sample());
         let installs = [
             battlenet::Install {
@@ -872,7 +876,7 @@ mod tests {
     }
 
     #[test]
-    fn a_named_program_is_found_in_a_folder_inside_the_game() {
+    fn finds_named_program_in_subfolder() {
         let root = crate::test_support::scratch("named-test");
         fs::create_dir_all(root.join("bin")).unwrap();
         fs::write(root.join(r"bin\FarCry4.exe"), b"MZ").unwrap();

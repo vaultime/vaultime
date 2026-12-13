@@ -199,14 +199,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_lose_control_characters_and_are_cut_to_length() {
+    fn names_cleaned_and_length_capped() {
+        // Control characters go from them.
         assert_eq!(clean_name("  Desk\u{7}top\n "), "Desktop");
         let long = "x".repeat(DEVICE_NAME_MAX_CHARS * 2);
         assert_eq!(clean_name(&long).chars().count(), DEVICE_NAME_MAX_CHARS);
     }
 
     #[test]
-    fn a_name_that_cleans_to_nothing_is_refused_as_the_build_calls_the_device() {
+    fn empty_clean_name_refused() {
+        // The refusal calls the device as the build does.
         let db = Database::open_in_memory().unwrap();
         ensure_device(&db, "pc", "linux", "0.8.0").unwrap();
         let refused = rename_device(&db, "pc", " \u{7}\n").unwrap_err();
@@ -218,7 +220,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_with_nothing_in_it_is_no_name() {
+    fn blank_name_is_no_name() {
         let db = Database::open_in_memory().unwrap();
         ensure_device(&db, "pc", "linux", "0.8.0").unwrap();
         describe_this_device(&db, "pc", "key", " \u{7}").unwrap();
@@ -235,7 +237,8 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_name_an_older_version_kept_takes_the_host_name() {
+    fn empty_old_name_takes_hostname() {
+        // An empty name an older version kept.
         let db = Database::open_in_memory().unwrap();
         ensure_device(&db, "pc", "linux", "0.8.0").unwrap();
         db.with_conn(|conn| {

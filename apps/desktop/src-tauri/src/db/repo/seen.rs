@@ -80,7 +80,7 @@ mod tests {
     const GAME: &str = "C:/Games/Tunic/Tunic.exe";
 
     #[test]
-    fn adds_up_the_time_in_front_over_runs() {
+    fn adds_front_time_over_runs() {
         let db = database();
         add_front_time(&db, GAME, "Tunic", 300).unwrap();
         assert!(
@@ -97,7 +97,7 @@ mod tests {
     }
 
     #[test]
-    fn an_ignored_or_forgotten_program_is_not_offered() {
+    fn ignored_or_forgotten_not_offered() {
         let db = database();
         add_front_time(&db, GAME, "Tunic", 900).unwrap();
         ignored::ignore(&db, GAME, "Tunic").unwrap();

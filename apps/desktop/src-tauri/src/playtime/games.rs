@@ -182,7 +182,7 @@ mod tests {
     }
 
     #[test]
-    fn a_game_sums_its_sessions_and_counts_their_labels() {
+    fn sums_sessions_and_counts_labels() {
         let totals = game_totals(
             &[
                 session("hades", "2026-09-20T19:00:00.000Z", 120, "local"),
@@ -218,7 +218,8 @@ mod tests {
     }
 
     #[test]
-    fn copies_count_once_and_a_session_without_time_is_no_play() {
+    fn copies_once_empty_session_skipped() {
+        // Copies count once, and a discarded session without time is no play.
         let mut steam = session("cyberpunk", "2026-10-02T18:00:00.000Z", 60, "local");
         let mut gog = session("cyberpunk", "2026-10-02T18:30:00.000Z", 60, "local");
         // The half hour both ran counts once.
@@ -236,7 +237,8 @@ mod tests {
     }
 
     #[test]
-    fn a_game_was_last_played_when_its_play_ended() {
+    fn last_played_when_play_ended() {
+        // A break inside a longer session, and a session still running.
         let evening = session("hades", "2026-10-02T18:00:00.000Z", 180, "local");
         let break_in_it = session("hades", "2026-10-02T19:00:00.000Z", 30, "local");
         let totals = game_totals(&[evening.clone(), break_in_it], cutoff(), now());
@@ -256,7 +258,7 @@ mod tests {
     }
 
     #[test]
-    fn each_launcher_gets_the_time_its_copies_recorded() {
+    fn launcher_gets_its_copies_time() {
         let launcher_of = HashMap::from([
             ("cyberpunk".to_string(), Some("steam".to_string())),
             ("cyberpunk-gog".to_string(), Some("gog".to_string())),
@@ -294,7 +296,8 @@ mod tests {
     }
 
     #[test]
-    fn a_session_of_a_game_no_longer_known_counts_without_launcher() {
+    fn unknown_game_counts_without_launcher() {
+        // The session's game is no longer known here.
         let gone = session("removed", "2026-10-02T18:00:00.000Z", 30, "local");
         let times = launcher_times(&[gone], &HashMap::new());
         assert_eq!(times[0].launcher, None);
@@ -302,7 +305,8 @@ mod tests {
     }
 
     #[test]
-    fn last_played_never_comes_before_the_start() {
+    fn last_played_never_before_start() {
+        // The clock was set back, so the wall clock end lies before the start.
         let mut clock_back = session("hades", "2026-10-03T18:00:00.000Z", 60, "local");
         clock_back.ended_at_wall = Some("2026-10-03T17:00:00.000Z".into());
         let totals = game_totals(&[clock_back], cutoff(), now());

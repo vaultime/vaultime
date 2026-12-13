@@ -275,7 +275,8 @@ mod tests {
     use crate::playtime::testing::{Mark, database, game, recorded};
 
     #[test]
-    fn old_clock_flags_say_how_far() {
+    fn old_flags_say_how_far() {
+        // Clock flags an older Vaultime raised.
         let db = database();
         let one = game(&db, "One");
         let start = chrono::DateTime::parse_from_rfc3339("2026-10-02T18:00:00Z")
@@ -421,7 +422,7 @@ mod tests {
     }
 
     #[test]
-    fn notable_events_leave_the_checkpoints_out() {
+    fn notable_events_leave_checkpoints_out() {
         let db = database();
         let one = game(&db, "One");
         recorded(
@@ -450,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    fn notable_events_of_sessions_are_theirs_alone() {
+    fn lists_notable_events_per_session() {
         let db = database();
         let one = game(&db, "One");
         let checks = [Mark::Check(1, 1, 1), Mark::Check(2, 2, 2)];

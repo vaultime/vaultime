@@ -875,14 +875,14 @@ mod tests {
     }
 
     #[test]
-    fn a_mac_leaves_the_local_network_out_of_its_host_name() {
+    fn mac_host_name_drops_local() {
         assert_eq!(without_local("Kims-MacBook-Pro.local"), "Kims-MacBook-Pro");
         assert_eq!(without_local("studio"), "studio");
         assert_eq!(without_local("local"), "local");
     }
 
     #[test]
-    fn a_phone_goes_by_its_maker_and_model() {
+    fn phone_named_by_maker_model() {
         let name = |maker: Option<&str>, model: Option<&str>| {
             maker_and_model(maker.map(str::to_owned), model.map(str::to_owned))
         };
@@ -904,7 +904,8 @@ mod tests {
     }
 
     #[test]
-    fn opens_a_fresh_data_folder_and_the_same_one_again() {
+    fn opens_fresh_data_folder_twice() {
+        // The second start keeps the device id and its key.
         let dir = crate::test_support::scratch("boot");
         let first = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
         assert!(first.first_start && first.restored.is_none());
@@ -929,7 +930,8 @@ mod tests {
     }
 
     #[test]
-    fn a_start_that_asks_in_the_page_restores_only_once_told_to() {
+    fn page_start_restores_once_told() {
+        // A start that asks in the page about a damaged database.
         let dir = crate::test_support::scratch("boot-asks");
         let first = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
         crate::db::repo::settings::set_setting(
@@ -976,7 +978,7 @@ mod tests {
     }
 
     #[test]
-    fn device_id_is_created_once_and_kept() {
+    fn device_id_created_once() {
         let dir = crate::test_support::scratch("device-test");
         fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join(DATABASE_FILE);
@@ -994,7 +996,7 @@ mod tests {
     }
 
     #[test]
-    fn a_device_id_that_does_not_read_stops_the_start() {
+    fn unreadable_device_id_stops_start() {
         let dir = crate::test_support::scratch("device-unread");
         // A folder in its place reads as an error that is no missing file,
         // as one a virus scanner holds does.
@@ -1007,7 +1009,8 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_device_id_comes_back_from_the_ledger() {
+    fn lost_device_id_comes_back() {
+        // The ledger brings the id back, also over a damaged file.
         let dir = crate::test_support::scratch("device-lost");
         let first = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
         let id = first.context.device_id.clone();
@@ -1591,7 +1594,8 @@ mod tests {
     }
 
     #[test]
-    fn copy_with_own_play_stays_new_pc() {
+    fn played_copy_stays_new_pc() {
+        // A copied data folder that recorded play of its own.
         let dir = crate::test_support::scratch("copy-stays");
         let first = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
         let old = first.context.device_id.clone();
@@ -1645,7 +1649,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_new_key_leaves_no_file() {
+    fn failed_key_leaves_no_file() {
         let dir = crate::test_support::scratch("new-key-fails");
         drop(boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap());
         let key = integrity::ledger::key_id().unwrap();
@@ -1672,7 +1676,7 @@ mod tests {
     }
 
     #[test]
-    fn play_after_break_waits_for_new_key() {
+    fn play_after_break_awaits_key() {
         use integrity::ledger::KeyState;
         let dir = crate::test_support::scratch("break-store-refuses");
         let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
@@ -1828,7 +1832,7 @@ mod tests {
     }
 
     #[test]
-    fn break_at_start_waits_for_key() {
+    fn break_at_start_awaits_key() {
         use integrity::ledger::KeyState;
         let dir = crate::test_support::scratch("break-at-start");
         let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
@@ -1955,7 +1959,7 @@ mod tests {
     }
 
     #[test]
-    fn a_database_that_cannot_be_looked_for_stops_the_start() {
+    fn database_lookup_failure_stops_start() {
         let dir = crate::test_support::scratch("device-unlooked");
         fs::create_dir_all(&dir).unwrap();
         // No system takes a name with a zero in it.

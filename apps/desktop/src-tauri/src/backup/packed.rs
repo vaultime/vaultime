@@ -150,7 +150,7 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_file_restores_what_it_holds() {
+    fn backup_file_restores_its_contents() {
         let pc = played();
         let file = pc.context.app_dir.join("vaultime-backup.zip");
         let saved = export_backup_file(&pc.db, &pc.assets, &pc.context, &file).unwrap();
@@ -179,7 +179,8 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_or_its_manifest_is_read_where_it_is() {
+    fn folder_read_in_place() {
+        // A backup folder or its manifest file, picked by the player.
         let pc = played();
         let folder = pc.back_up();
         for path in [folder.clone(), folder.join(BACKUP_MANIFEST_FILE)] {
@@ -190,7 +191,8 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_folder_zipped_with_its_name_reads_too() {
+    fn zipped_named_folder_reads() {
+        // A backup folder zipped with its own name as the top folder.
         let pc = played();
         let folder = pc.back_up();
         let file = pc.context.app_dir.join("zipped.zip");
@@ -227,7 +229,8 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_folder_zipped_by_powershell_or_the_finder_reads_too() {
+    fn tool_zipped_folder_reads() {
+        // A backup folder zipped by PowerShell or the Finder.
         let pc = played();
         let folder = pc.back_up();
         let top = folder.file_name().unwrap().to_string_lossy().into_owned();
@@ -255,7 +258,8 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_is_no_zip_or_holds_no_backup_is_refused_and_leaves_nothing() {
+    fn non_backup_file_refused_cleanly() {
+        // A file that is no zip or a zip that holds no backup.
         let pc = played();
         let photo = pc.context.app_dir.join("photo.jpg");
         let empty = pc.context.app_dir.join("empty.zip");
@@ -281,7 +285,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_off_backup_file_is_refused_and_leaves_nothing() {
+    fn cut_backup_file_refused_cleanly() {
         let pc = played();
         let file = pc.context.app_dir.join("cut.zip");
         export_backup_file(&pc.db, &pc.assets, &pc.context, &file).unwrap();
@@ -292,7 +296,8 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_file_of_a_newer_backup_version_is_refused_as_newer() {
+    fn newer_backup_version_refused() {
+        // The refusal names the backup as from a newer Vaultime.
         let pc = played();
         let folder = pc.back_up();
         let manifest = folder.join(BACKUP_MANIFEST_FILE);

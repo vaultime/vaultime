@@ -1117,7 +1117,8 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn failed_key_file_keeps_old_key() {
+    fn failed_change_keeps_old_key() {
+        // No key file can be written for the new key.
         let laptop = Pc::new("laptop");
         let picked = laptop.context.app_dir.join("Dropbox");
         pick(&laptop, &picked).unwrap();
@@ -3218,7 +3219,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn left_pick_offers_no_way_in() {
+    fn left_pick_blocks_ways_in() {
         let laptop = Pc::new("laptop");
         let drive = laptop.context.app_dir.join("Drive");
         stuck_pick(&laptop, &drive);

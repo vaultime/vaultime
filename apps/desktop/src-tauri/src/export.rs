@@ -395,7 +395,7 @@ mod tests {
     }
 
     #[test]
-    fn csv_has_finished_sessions_oldest_first() {
+    fn csv_finished_sessions_oldest_first() {
         let (db, game_id, dir) = setup();
         let older = add(&db, &game_id, 30, "");
         let newer = add(&db, &game_id, 5, "");
@@ -429,7 +429,8 @@ mod tests {
     }
 
     #[test]
-    fn json_carries_games_with_status_and_earlier_playtime() {
+    fn json_games_carry_earlier_playtime() {
+        // Games carry their status too.
         let (db, game_id, dir) = setup();
         add(&db, &game_id, 5, "On the Steam Deck");
         annotations::set_game_status(&db, &game_id, "finished").unwrap();
@@ -458,7 +459,8 @@ mod tests {
     }
 
     #[test]
-    fn a_linked_install_names_the_game_shown_and_the_one_that_recorded() {
+    fn linked_install_names_both_games() {
+        // The game shown and the one that recorded the session.
         let (db, game_id, dir) = setup();
         let gog = games::create_game(
             &db,
@@ -559,7 +561,7 @@ mod tests {
     }
 
     #[test]
-    fn fields_are_quoted_and_formulas_defused() {
+    fn quotes_fields_and_defuses_formulas() {
         assert_eq!(csv_field("Celeste"), "Celeste");
         assert_eq!(csv_field("a,b"), "\"a,b\"");
         assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");

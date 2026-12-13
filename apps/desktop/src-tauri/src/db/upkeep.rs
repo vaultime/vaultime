@@ -52,7 +52,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn space_is_given_back_only_when_much_of_the_file_is_unused() {
+    fn reclaims_only_much_unused_space() {
         let dir = crate::test_support::scratch("upkeep");
         std::fs::create_dir_all(&dir).unwrap();
         let db = Database::open(&dir.join("vaultime.db")).unwrap();

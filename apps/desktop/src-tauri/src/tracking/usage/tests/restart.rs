@@ -732,7 +732,7 @@ fn hour_ahead_inside_play_splits() {
 }
 
 #[test]
-fn play_before_two_restarts_keeps_times() {
+fn two_restarts_keep_play_times() {
     let (db, _) = phone_with(&[GAME]);
     let mut phone = Phone::new();
     // A day ahead, started again, an hour back, started again, and read.
@@ -811,7 +811,7 @@ fn two_restarts_follow_each_set() {
 }
 
 #[test]
-fn held_play_ends_at_restart_set() {
+fn restart_set_ends_held_play() {
     let (db, ids) = phone_with(&[GAME]);
     let mut phone = Phone::new();
     // Played from 20:00 to 20:30 and read at 20:31, so it is held open.
@@ -896,7 +896,7 @@ fn journal_line_pins_no_place() {
 }
 
 #[test]
-fn log_less_read_places_current_start() {
+fn logless_read_places_current_start() {
     let mut phone = Phone::new();
     phone.restart(10);
     // Played from 20:00 to 20:05, started again at 20:10 and played from

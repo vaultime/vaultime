@@ -560,7 +560,8 @@ mod tests {
     }
 
     #[test]
-    fn a_pin_keeps_saying_a_backup_did_not_merge_while_nothing_newer_came() {
+    fn unmerged_note_waits_for_newer() {
+        // The pin keeps it while syncs bring no newer backup.
         let mut pin = pins::Pin {
             role: pins::Role::Guest,
             device_id: "phone".into(),

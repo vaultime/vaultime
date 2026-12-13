@@ -230,7 +230,8 @@ mod tests {
     }
 
     #[test]
-    fn copies_of_one_play_count_once() {
+    fn phone_copies_count_once() {
+        // Two installs on a phone read copies of one play that overlap.
         use crate::db::repo::{devices, games};
         use crate::tracking::usage::testing::{paused, resumed};
         use crate::tracking::usage::{ClockLog, read, read_start};
@@ -281,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn measures_how_long_other_games_ran_beside_a_game() {
+    fn measures_time_beside_other_games() {
         let runs = [run("client", 0, 120), run("match", 30, 90)];
         let beside = beside_others("client", &runs);
         assert_eq!(beside.beside_ms, 90 * MINUTE);
@@ -290,7 +291,7 @@ mod tests {
     }
 
     #[test]
-    fn tells_a_launcher_from_the_game_played_inside_it() {
+    fn tells_launcher_from_inner_game() {
         let runs = [run("client", 0, 180), run("match", 60, 60)];
         // The match ran beside the client all its time, but the client was there first.
         let inside = beside_others("match", &runs);
@@ -300,7 +301,8 @@ mod tests {
     }
 
     #[test]
-    fn looks_only_at_games_on_the_same_pc_that_do_not_step_aside() {
+    fn skips_other_pcs_and_launchers() {
+        // A match on another PC and a store that steps aside run beside the client.
         let mut elsewhere = run("match", 30, 60);
         elsewhere.device_id = "laptop".into();
         let mut store = run("store", 30, 60);

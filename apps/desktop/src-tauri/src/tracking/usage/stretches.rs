@@ -218,20 +218,21 @@ mod tests {
     }
 
     #[test]
-    fn a_game_in_front_until_it_leaves() {
+    fn in_front_until_it_leaves() {
         let read = in_front(&[resumed(0, GAME), paused(30 * MINUTE, GAME)], &tracked());
         assert_eq!(read.closed, vec![stretch(0, 30 * MINUTE)]);
         assert!(read.open.is_empty());
     }
 
     #[test]
-    fn apps_that_are_no_game_never_count() {
+    fn non_game_apps_never_count() {
         let read = in_front(&[resumed(0, CHAT), paused(MINUTE, CHAT)], &tracked());
         assert_eq!(read, InFront::default());
     }
 
     #[test]
-    fn the_screen_turning_off_and_a_shutdown_end_a_stretch() {
+    fn screen_off_ends_stretch() {
+        // A shutdown ends one as well.
         let events = [
             resumed(0, GAME),
             screen_off(10 * MINUTE),
@@ -249,7 +250,8 @@ mod tests {
     }
 
     #[test]
-    fn a_start_without_a_shutdown_ends_a_stretch_at_the_last_event_before_it() {
+    fn start_ends_at_last_event() {
+        // A start without a shutdown before it.
         let events = [
             resumed(0, GAME),
             resumed_activity(5 * MINUTE, GAME, "Battle"),
@@ -261,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn moving_between_its_own_screens_keeps_a_game_in_front() {
+    fn own_screen_change_keeps_front() {
         // Android pauses the old activity, resumes the new one and stops
         // the old one after that.
         let events = [
@@ -281,7 +283,8 @@ mod tests {
     }
 
     #[test]
-    fn the_late_stop_of_an_earlier_screen_of_the_same_kind_leaves_it_in_front() {
+    fn old_screen_stop_keeps_front() {
+        // The late stop of an earlier screen of the same kind.
         let events = [
             resumed(0, GAME),
             paused(10 * MINUTE, GAME),
@@ -295,7 +298,8 @@ mod tests {
     }
 
     #[test]
-    fn coming_back_after_a_few_seconds_is_a_stretch_of_its_own() {
+    fn return_after_gap_starts_stretch() {
+        // Coming back after the few seconds that still join two stretches.
         let back = USAGE_SEAMLESS_GAP_MS;
         let events = [
             resumed(0, GAME),
@@ -311,7 +315,8 @@ mod tests {
     }
 
     #[test]
-    fn another_app_beside_it_in_split_screen_leaves_it_in_front() {
+    fn split_screen_neighbor_changes_nothing() {
+        // Another app beside the game in split screen.
         let events = [
             resumed(0, GAME),
             resumed(5 * MINUTE, CHAT),
@@ -323,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn a_game_still_in_front_stays_open() {
+    fn still_in_front_stays_open() {
         let read = in_front(&[resumed(7 * MINUTE, GAME)], &tracked());
         assert!(read.closed.is_empty());
         assert_eq!(read.open, BTreeMap::from([(GAME.to_owned(), 7 * MINUTE)]));
@@ -356,7 +361,7 @@ mod tests {
     }
 
     #[test]
-    fn returned_screen_ends_on_later_stop() {
+    fn return_ends_at_later_stop() {
         // A dialog of another app paused the game, which came back without
         // a stop, then crashed long after.
         let events = [
@@ -382,7 +387,7 @@ mod tests {
     }
 
     #[test]
-    fn leaving_without_coming_to_the_front_first_is_ignored() {
+    fn leaving_before_front_is_ignored() {
         let read = in_front(
             &[
                 paused(MINUTE, GAME),

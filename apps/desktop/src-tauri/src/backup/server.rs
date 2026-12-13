@@ -140,7 +140,7 @@ mod tests {
     }
 
     #[test]
-    fn a_vaultime_server_says_whether_it_takes_new_accounts() {
+    fn server_says_if_signups_open() {
         let (address, served) = answer_once(
             "200 OK",
             "",
@@ -157,7 +157,7 @@ mod tests {
     }
 
     #[test]
-    fn a_server_says_whether_new_accounts_need_a_code() {
+    fn server_says_if_code_needed() {
         let (address, _served) = answer_once(
             "200 OK",
             "",
@@ -167,7 +167,8 @@ mod tests {
     }
 
     #[test]
-    fn a_server_of_0_7_is_named_as_older() {
+    fn old_server_named_as_older() {
+        // A server of Vaultime 0.7, which names no sign in version.
         let (address, _served) = answer_once(
             "200 OK",
             "",
@@ -178,7 +179,8 @@ mod tests {
     }
 
     #[test]
-    fn another_server_is_not_taken_for_one() {
+    fn other_server_not_taken() {
+        // A server that answers the health check but is no Vaultime server.
         let (address, _served) = answer_once("200 OK", "", r#"{"status":"ok","service":"nginx"}"#);
         let error = check(&address).unwrap_err().to_string();
         assert!(error.contains("no Vaultime server"), "{error}");
@@ -197,7 +199,8 @@ mod tests {
     }
 
     #[test]
-    fn plain_http_works_only_on_this_pc() {
+    fn plain_http_only_here() {
+        // Plain http works only for a server on this PC.
         let error = check("http://nas.local:8080").unwrap_err().to_string();
         assert!(error.contains("https"), "{error}");
         assert_eq!(

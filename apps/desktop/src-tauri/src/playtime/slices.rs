@@ -2611,7 +2611,7 @@ mod tests {
     }
 
     #[test]
-    fn active_and_idle_land_in_the_quarter_hours_they_happened() {
+    fn active_idle_fill_their_quarters() {
         // Active from 18:10 to 18:20, then idle until 18:40.
         let events = [
             event(1, "started", &at(18, 10, 0), &serde_json::json!({})),
@@ -2665,7 +2665,7 @@ mod tests {
     }
 
     #[test]
-    fn checkpoints_of_one_kind_join_into_one_stretch() {
+    fn same_kind_checkpoints_join_stretch() {
         // Active from 18:00 to 18:10, then idle until 18:20, a checkpoint
         // every 30 seconds.
         let mut events = vec![event(1, "started", &at(18, 0, 0), &serde_json::json!({}))];
@@ -2721,7 +2721,7 @@ mod tests {
     }
 
     #[test]
-    fn a_record_spanning_years_lands_where_it_ended() {
+    fn damaged_record_lands_at_end() {
         // An hour whose end was moved five years on, as a damaged or made
         // up record could have it.
         let end = "2031-10-02T19:00:00.000Z";
@@ -2784,7 +2784,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sleep_gap_gets_no_time() {
+    fn sleep_gap_gets_no_time() {
         // Played 18:00 to 18:10, slept until 20:00, played until 20:05.
         let events = [
             event(1, "started", &at(18, 0, 0), &serde_json::json!({})),
@@ -2838,7 +2838,7 @@ mod tests {
     }
 
     #[test]
-    fn clock_set_back_keeps_earlier_play() {
+    fn set_back_keeps_earlier_play() {
         // Played 20:00 to 20:30, the clock set an hour back in a pause, then
         // played from 19:32 to 19:50 on it.
         let events = [
@@ -2984,7 +2984,8 @@ mod tests {
     }
 
     #[test]
-    fn trim_after_step_back_takes_later_moment() {
+    fn trim_takes_later_repeated_moment() {
+        // The clock stepped back, so the trimmed end came twice.
         let events = set_back_at_half_past();
         // 18:05 came twice, and the later one counts.
         assert_eq!(
@@ -3073,7 +3074,7 @@ mod tests {
     }
 
     #[test]
-    fn a_corrected_session_ends_where_the_correction_says() {
+    fn corrected_session_ends_at_correction() {
         // Ran 18:00 to 20:00, corrected to end at 19:00 with an hour.
         let events = [
             event(1, "started", &at(18, 0, 0), &serde_json::json!({})),
@@ -3116,7 +3117,7 @@ mod tests {
     }
 
     #[test]
-    fn a_trimmed_session_added_by_hand_still_steps_aside() {
+    fn trimmed_by_hand_steps_aside() {
         // Added from 18:00 to 21:00, trimmed to 20:30, a game beside it
         // from 19:00 to 20:00.
         let events = [event(
@@ -3146,7 +3147,8 @@ mod tests {
     }
 
     #[test]
-    fn a_session_trimmed_between_checkpoints_keeps_its_time_where_it_fell() {
+    fn trim_between_checkpoints_keeps_place() {
+        // The time kept stays in the stretch where it fell.
         // Active from 18:00 to 19:00, then idle until 20:00, trimmed to 19:30.
         let events = [
             event(1, "started", &at(18, 0, 0), &serde_json::json!({})),
@@ -3194,7 +3196,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_added_by_hand_spreads_evenly() {
+    fn by_hand_session_spreads_evenly() {
         let events = [event(
             1,
             "added_manually",
@@ -3223,7 +3225,7 @@ mod tests {
     }
 
     #[test]
-    fn a_running_session_places_time_up_to_the_latest_tick() {
+    fn running_session_reaches_latest_tick() {
         let events = [
             event(1, "started", &at(18, 0, 0), &serde_json::json!({})),
             event(
@@ -3267,7 +3269,8 @@ mod tests {
     }
 
     #[test]
-    fn ending_a_session_stores_its_slices_and_a_new_version_rebuilds_them() {
+    fn ending_stores_slices_version_rebuilds() {
+        // A new slices version builds the stored slices and spans again.
         use crate::db::models::CreateGame;
         use crate::db::repo::{devices, games, sessions, settings};
 
@@ -3365,7 +3368,7 @@ mod tests {
     }
 
     #[test]
-    fn slices_of_version_3_build_again() {
+    fn version_3_slices_build_again() {
         use crate::db::repo::settings;
         use crate::playtime::testing::{database, game, played};
 
@@ -3379,7 +3382,7 @@ mod tests {
     }
 
     #[test]
-    fn spans_of_version_7_get_places() {
+    fn version_7_spans_get_places() {
         use crate::db::repo::settings;
         use crate::playtime::testing::Mark::Check;
         use crate::playtime::testing::{database, game, placed};
@@ -3421,7 +3424,7 @@ mod tests {
     }
 
     #[test]
-    fn slices_of_version_6_build_again() {
+    fn version_6_slices_build_again() {
         use crate::db::repo::settings;
         use crate::playtime::testing::Mark::{Check, Step};
         use crate::playtime::testing::{database, game, recorded};
@@ -3559,7 +3562,7 @@ mod tests {
     }
 
     #[test]
-    fn open_game_spans_end_where_counted() {
+    fn open_spans_end_where_counted() {
         use crate::db::repo::sessions;
         use crate::integrity::ledger;
         use crate::playtime::testing::{database, game, utc};
@@ -3676,7 +3679,8 @@ mod tests {
     }
 
     #[test]
-    fn metadata_that_is_no_json_does_not_stop_a_session_from_ending() {
+    fn bad_metadata_never_blocks_ending() {
+        // The game's stored metadata is not JSON.
         use crate::db::models::CreateGame;
         use crate::db::repo::{devices, games, sessions};
 
@@ -3706,7 +3710,7 @@ mod tests {
     }
 
     #[test]
-    fn counters_at_a_moment_come_from_the_points_around_it() {
+    fn counters_read_from_surrounding_points() {
         let events = [
             event(1, "started", &at(18, 0, 0), &serde_json::json!({})),
             event(
@@ -3818,7 +3822,8 @@ mod tests {
     }
 
     #[test]
-    fn by_hand_beside_running_idle_counts() {
+    fn by_hand_counts_beside_idle() {
+        // Added by hand on a laptop beside a game running here, idle after 20 minutes.
         use crate::db::repo::corrections;
         use crate::db::repo::sessions::{self, Checkpoint};
         use crate::integrity::ledger;
@@ -3871,7 +3876,7 @@ mod tests {
     }
 
     #[test]
-    fn a_discarded_session_has_no_slices() {
+    fn discarded_session_has_no_slices() {
         let events = [
             event(1, "started", &at(18, 0, 0), &serde_json::json!({})),
             event(
@@ -3944,7 +3949,7 @@ mod tests {
     }
 
     #[test]
-    fn launcher_steps_aside_past_step_back() {
+    fn launcher_yields_past_step_back() {
         use crate::playtime::testing::Mark::{Check, Step};
         // Both set back two minutes at 18:29. The game from 18:20 ends at
         // 18:28 with its play up to 18:29 before the step, where the
@@ -3965,7 +3970,7 @@ mod tests {
     }
 
     #[test]
-    fn unplaced_launcher_steps_aside_by_clock() {
+    fn unplaced_launcher_yields_by_clock() {
         use crate::playtime::testing::Mark::{Check, Step};
         // As above by older versions, which name no place: by the clock the
         // launcher's pass after the step steps aside for the game's pass
@@ -3982,7 +3987,7 @@ mod tests {
     }
 
     #[test]
-    fn launcher_steps_aside_for_inverted_session() {
+    fn launcher_yields_to_inverted_session() {
         use crate::playtime::testing::Mark::{Check, Step};
         // Both set back half an hour at 18:45. The game from 18:35 ends at
         // 18:17, before its start. Each pass of the launcher steps aside for
@@ -4003,7 +4008,7 @@ mod tests {
     }
 
     #[test]
-    fn launcher_steps_aside_in_its_showing() {
+    fn launcher_yields_in_each_showing() {
         use crate::playtime::testing::Mark::{Check, Step};
         // Set back an hour at 19:00 and on up to 18:50. A game from 18:10 to
         // 18:25 ran in its first hour, another from 18:15 to 18:20 by the
@@ -4166,7 +4171,8 @@ mod tests {
     }
 
     #[test]
-    fn by_hand_steps_aside_past_step_back() {
+    fn added_yields_past_step_back() {
+        // Time added by hand here, covered by a laptop's play set back past its end.
         use crate::db::repo::corrections;
         use crate::integrity::ledger;
         use crate::playtime::testing::Mark::{Check, Step};
@@ -4328,7 +4334,8 @@ mod tests {
     }
 
     #[test]
-    fn trim_rebuilds_launchers_past_step_back() {
+    fn trim_rebuilds_launchers_beside_it() {
+        // The trimmed game's play reached past its end as its clock stepped back.
         use crate::db::repo::corrections;
         use crate::integrity::ledger;
         use crate::playtime::testing::Mark::{Check, Step};
@@ -4362,7 +4369,7 @@ mod tests {
     }
 
     #[test]
-    fn launcher_steps_aside_for_by_hand() {
+    fn launcher_yields_to_by_hand() {
         use crate::db::repo::corrections;
         use crate::integrity::ledger;
         use crate::playtime::testing::{database, game, played};
@@ -4397,7 +4404,8 @@ mod tests {
     }
 
     #[test]
-    fn by_hand_set_aside_rebuilds_launchers() {
+    fn by_hand_aside_rebuilds_launchers() {
+        // Time added by hand is set aside once a laptop recorded the same play.
         use crate::db::repo::corrections;
         use crate::integrity::ledger;
         use crate::playtime::testing::Mark::Check;
@@ -4433,7 +4441,7 @@ mod tests {
     }
 
     #[test]
-    fn capped_recovery_places_nothing_past_end() {
+    fn capped_recovery_stops_at_end() {
         // Recovered at 18:20, where the ledger last vouched for it, with a
         // checkpoint at 18:30 past that.
         let events = [
@@ -4552,7 +4560,8 @@ mod tests {
     }
 
     #[test]
-    fn launcher_stray_rebuilt_when_beside_changes() {
+    fn stray_launcher_rebuilt_on_trim() {
+        // The launcher's set back pass ran beside a game whose session got trimmed.
         use crate::db::repo::corrections;
         use crate::integrity::ledger;
         use crate::playtime::testing::Mark::{Check, Step};

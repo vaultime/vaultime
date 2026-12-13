@@ -91,7 +91,8 @@ fn starts(db: &Database) -> Vec<String> {
 }
 
 #[test]
-fn a_clock_set_a_day_ahead_and_back_writes_no_play_twice() {
+fn day_skip_writes_play_once() {
+    // A clock set a day ahead for a time skip and back again.
     let (db, _) = phone_with(&[GAME, PUZZLE]);
     // Played from 20:00 to 20:30 and read at 20:45.
     let evening = [resumed(at(0), GAME), paused(at(30), GAME)];
@@ -134,7 +135,8 @@ fn a_clock_set_a_day_ahead_and_back_writes_no_play_twice() {
 }
 
 #[test]
-fn play_read_beside_a_stretch_that_waits_is_covered_where_it_moved() {
+fn beside_play_covered_where_moved() {
+    // Play read beside a stretch the read waits on, then the clock set ahead.
     let (db, _) = phone_with(&[GAME, PUZZLE]);
     // The game stays in front from 20:00 while the puzzle is played beside
     // it from 20:10 to 20:20, read at 20:40, so the read waits at 20:00.
@@ -227,7 +229,8 @@ fn held_play_ends_at_set() {
 }
 
 #[test]
-fn a_read_without_the_phone_clock_between_two_reads_writes_nothing_twice() {
+fn clockless_read_writes_nothing_twice() {
+    // A read without the phone's clock between two reads.
     let (db, ids) = phone_with(&[GAME]);
     let evening = [resumed(at(0), GAME), paused(at(30), GAME)];
     assert_eq!(
@@ -257,7 +260,8 @@ fn a_read_without_the_phone_clock_between_two_reads_writes_nothing_twice() {
 }
 
 #[test]
-fn a_clock_set_back_past_the_place_reads_on_from_where_it_moved() {
+fn set_back_follows_moved_history() {
+    // The clock set back past the place the read waits at.
     let (db, _) = phone_with(&[GAME, PUZZLE]);
     // The game from 20:00 to 20:30, and the puzzle in front from 20:40 at the
     // read at 20:45, so the read waits on it.
@@ -301,7 +305,8 @@ fn a_clock_set_back_past_the_place_reads_on_from_where_it_moved() {
 }
 
 #[test]
-fn a_clock_set_within_the_margin_writes_nothing_twice() {
+fn set_within_margin_writes_once() {
+    // Less than the reread margin, then a second that Android leaves alone.
     const SECOND: i64 = 1_000;
     let (db, _) = phone_with(&[GAME]);
     let evening = [resumed(at(0), GAME), paused(at(30), GAME)];
@@ -334,7 +339,8 @@ fn a_clock_set_within_the_margin_writes_nothing_twice() {
 }
 
 #[test]
-fn seconds_of_drift_keep_the_clock_android_keeps() {
+fn drift_keeps_android_clock() {
+    // Seconds of drift, below and past what Android applies.
     const SECOND: i64 = 1_000;
     let (db, ids) = phone_with(&[GAME]);
     let steady = clock(BOOT, 0);
@@ -368,7 +374,7 @@ fn seconds_of_drift_keep_the_clock_android_keeps() {
 }
 
 #[test]
-fn a_restart_between_two_reads_moves_nothing() {
+fn restart_between_reads_moves_nothing() {
     let (db, _) = phone_with(&[GAME]);
     // Started at 19:20, played from 20:00 to 20:30 and read at 20:45.
     let before = PhoneClock {
@@ -401,7 +407,8 @@ fn a_restart_between_two_reads_moves_nothing() {
 }
 
 #[test]
-fn a_restart_after_a_clock_set_back_keeps_the_play_that_waits_from_before_the_place() {
+fn restart_keeps_play_before_place() {
+    // A restart after the clock was set back, with play that waits.
     let (db, ids) = phone_with(&[GAME, PUZZLE]);
     assert_eq!(read_on(&db, clock(BOOT, 0), &log(&[]), &[], 45).sessions, 0);
     assert_eq!(read_until(&db).unwrap(), Some(at(45)));
@@ -438,7 +445,7 @@ fn a_restart_after_a_clock_set_back_keeps_the_play_that_waits_from_before_the_pl
 }
 
 #[test]
-fn a_read_without_a_change_of_the_clock_reads_on_from_its_place() {
+fn steady_clock_reads_from_place() {
     let (db, _) = phone_with(&[GAME, PUZZLE]);
     let steady = clock(BOOT, 0);
     let mut history = vec![
@@ -467,7 +474,8 @@ fn a_read_without_a_change_of_the_clock_reads_on_from_its_place() {
 }
 
 #[test]
-fn a_read_whose_clock_was_kept_since_its_events_were_fetched_writes_nothing() {
+fn stale_clock_read_writes_nothing() {
+    // Another read kept a clock since its events were fetched.
     let (db, _) = phone_with(&[GAME]);
     let history = [resumed(at(0), GAME), paused(at(30), GAME)];
     read_on(&db, clock(BOOT, 0), &log(&[]), &[resumed(at(0), GAME)], 20);

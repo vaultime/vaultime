@@ -968,7 +968,8 @@ mod tests {
     }
 
     #[test]
-    fn a_sign_in_to_another_account_forgets_the_key_of_the_one_before() {
+    fn sign_in_forgets_earlier_key() {
+        // The sign in is to another account.
         let (stored, _) = signed_in("http://127.0.0.1:9", TimeDelta::minutes(15));
         let other = Stored {
             account_id: "account-2".into(),
@@ -1007,7 +1008,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_token_is_renewed_once_and_the_request_goes_again() {
+    fn refused_token_renewed_then_retried() {
         let (address, served) = serve(vec![
             expired(),
             ("200 OK", tokens()),
@@ -1059,7 +1060,7 @@ mod tests {
     }
 
     #[test]
-    fn a_token_about_to_run_out_is_renewed_before_the_first_request() {
+    fn expiring_token_renewed_first() {
         let (address, served) = serve(vec![("200 OK", tokens())]);
         signed_in(&address, TimeDelta::seconds(5));
         let online = Online::open().unwrap();
@@ -1068,7 +1069,8 @@ mod tests {
     }
 
     #[test]
-    fn a_clock_set_ahead_still_asks_the_server_to_renew() {
+    fn clock_ahead_still_asks_renewal() {
+        // The refresh token looks expired by this device's clock.
         let (address, served) = serve(vec![("200 OK", tokens())]);
         let (stored, key) = signed_in(&address, TimeDelta::seconds(5));
         let ahead = Stored {
@@ -1091,7 +1093,8 @@ mod tests {
     }
 
     #[test]
-    fn renewed_tokens_are_kept_through_a_credential_store_that_fails_once() {
+    fn store_retry_keeps_renewed_tokens() {
+        // The credential store fails once while the renewed tokens are written.
         let (address, served) = serve(vec![("200 OK", tokens())]);
         signed_in(&address, TimeDelta::seconds(5));
         // The check of the store before the renewal takes two writes.
@@ -1130,7 +1133,8 @@ mod tests {
     }
 
     #[test]
-    fn a_clock_far_ahead_renews_once_and_then_when_the_server_asks() {
+    fn clock_far_ahead_renews_once() {
+        // Then only when the server asks, as its tokens run a day behind.
         // Fresh tokens of a server whose clock runs a day behind this one's.
         let behind = || ("200 OK", tokens_until(Utc::now() - TimeDelta::days(1)));
         let storage = || ("200 OK", r#"{"backup_bytes":1}"#.to_owned());
@@ -1168,7 +1172,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_renewal_signs_this_device_out() {
+    fn refused_renewal_signs_out() {
         let (address, served) = serve(vec![
             expired(),
             (
@@ -1216,7 +1220,8 @@ mod tests {
     }
 
     #[test]
-    fn a_renewal_that_ends_after_a_sign_out_ends_its_new_tokens_too() {
+    fn late_renewal_ends_new_tokens() {
+        // The renewal ends after the player signed out.
         let ended = ("200 OK", r#"{"success":true}"#.to_owned());
         let (opened, requests) = renewed_while(vec![("200 OK", tokens()), ended], || {
             forget().unwrap();
@@ -1228,7 +1233,8 @@ mod tests {
     }
 
     #[test]
-    fn a_renewal_that_ends_after_another_sign_in_leaves_it_alone() {
+    fn late_renewal_spares_other_account() {
+        // Whether the server renews or refuses, after a sign in to another account.
         let ended = ("200 OK", r#"{"success":true}"#.to_owned());
         for answers in [vec![("200 OK", tokens()), ended], vec![expired()]] {
             let other = Stored {
@@ -1251,7 +1257,8 @@ mod tests {
     }
 
     #[test]
-    fn tokens_another_request_renewed_meanwhile_are_taken_as_they_are() {
+    fn takes_tokens_renewed_meanwhile() {
+        // Another request renewed them while this one waited.
         let (address, served) = serve(vec![expired(), ("200 OK", r#"{"backup_bytes":2}"#.into())]);
         let (stored, key) = signed_in(&address, TimeDelta::minutes(10));
         let online = Online::open().unwrap();
@@ -1273,7 +1280,7 @@ mod tests {
     }
 
     #[test]
-    fn a_change_signs_a_challenge_the_server_handed_out() {
+    fn change_signs_server_challenge() {
         let (address, served) = serve(vec![
             ("200 OK", r#"{"challenge":"c1"}"#.into()),
             ("204 No Content", String::new()),
@@ -1388,7 +1395,7 @@ mod tests {
     }
 
     #[test]
-    fn unread_sign_outs_leave_sign_in() {
+    fn unread_sign_outs_keep_session() {
         signed_in("http://127.0.0.1:9", TimeDelta::minutes(15));
         // The fourth read, of the list, fails, as a prompt the player
         // turned down.
@@ -1436,7 +1443,8 @@ mod tests {
     }
 
     #[test]
-    fn old_sign_out_told_for_token_life() {
+    fn old_logout_lasts_token_life() {
+        // A sign out of 0.7 is told until its refresh token would run out.
         let old = PendingSignOut {
             server: "https://cloud.example.com".into(),
             path: "/v1/auth/logout".into(),
@@ -1674,7 +1682,7 @@ mod tests {
     }
 
     #[test]
-    fn signing_out_forgets_the_tokens_and_the_key() {
+    fn forget_drops_tokens_and_key() {
         let (stored, _) = signed_in("https://cloud.example.com", TimeDelta::minutes(10));
         assert_eq!(kept().unwrap(), Some(stored.clone()));
         assert_eq!(forget().unwrap(), Some(stored.clone()));

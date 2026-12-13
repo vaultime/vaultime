@@ -1221,7 +1221,7 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[test]
-    fn development_builds_leave_the_installed_apps_entries_alone() {
+    fn development_builds_spare_installed_entries() {
         assert_eq!(KEYRING_SERVICE, "de.codfish.vaultime.dev");
     }
 
@@ -1250,7 +1250,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_sign_in_until_it_is_cleared() {
+    fn keeps_sign_in_until_cleared() {
         assert_eq!(load_cloud_session().unwrap(), None);
         store_cloud_session("{}").unwrap();
         assert_eq!(load_cloud_session().unwrap(), secret("{}"));
@@ -1260,7 +1260,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_a_backup_key_per_account() {
+    fn keeps_backup_key_per_account() {
         assert_eq!(find_cloud_backup_key(ACCOUNT).unwrap(), None);
         store_cloud_backup_key(ACCOUNT, PASSPHRASE, None).unwrap();
         assert_eq!(
@@ -1274,7 +1274,8 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_passphrase_that_does_not_open_the_newest_backup() {
+    fn refuses_wrong_passphrase() {
+        // The passphrase does not open the newest backup.
         let key = derive_cloud_backup_key(ACCOUNT, PASSPHRASE).unwrap();
         let check = crate::backup::crypto::key_check(&key).unwrap();
         assert!(store_cloud_backup_key(ACCOUNT, "wrong passphrase", Some(&check)).is_err());
@@ -1284,7 +1285,7 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_stored_key_is_an_error() {
+    fn damaged_stored_key_errors() {
         store::set(&backup_key_account(ACCOUNT), "not base64!").unwrap();
         assert!(find_cloud_backup_key(ACCOUNT).is_err());
         store::set(&backup_key_account(ACCOUNT), &STANDARD.encode([1_u8; 3])).unwrap();

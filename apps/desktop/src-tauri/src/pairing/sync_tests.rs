@@ -169,7 +169,8 @@ fn sync(host: &Device, guest: &Device, listener: &TcpListener) -> device::Synced
 }
 
 #[test]
-fn paired_devices_hand_each_other_their_play_and_then_only_whats_new() {
+fn paired_devices_swap_new_play() {
+    // All play on the first sync, then only what changed since.
     let host = Device::new(&host_id(), HOST_KEY);
     let guest = Device::new("guest", GUEST_KEY);
     host.act();
@@ -213,7 +214,7 @@ fn paired_devices_hand_each_other_their_play_and_then_only_whats_new() {
 }
 
 #[test]
-fn play_that_came_in_reaches_the_pages_when_the_pins_cannot_be_written() {
+fn unwritable_pins_still_show_play() {
     let host = Device::new(&host_id(), HOST_KEY);
     let guest = Device::new("guest", [8; 32]);
     host.act();
@@ -245,7 +246,7 @@ fn play_that_came_in_reaches_the_pages_when_the_pins_cannot_be_written() {
 }
 
 #[test]
-fn a_guest_reads_its_database_before_it_dials() {
+fn guest_reads_database_before_dialing() {
     // Long enough for a dial to show, far below the host's handshake time.
     const HELD: Duration = Duration::from_millis(300);
     let host = Device::new(&host_id(), HOST_KEY);
@@ -307,7 +308,8 @@ fn a_guest_reads_its_database_before_it_dials() {
 }
 
 #[test]
-fn a_guest_the_host_did_not_pin_hears_so_and_notes_it() {
+fn never_pinned_guest_hears_so() {
+    // The guest notes the host's words on its pin.
     let host = Device::new(&host_id(), HOST_KEY);
     let guest = Device::new("guest", GUEST_KEY);
     host.act();
@@ -367,7 +369,8 @@ fn paired(key: Key) -> (Device, Device, TcpListener) {
 }
 
 #[test]
-fn a_sync_right_behind_another_of_the_same_guest_waits_for_its_turn() {
+fn next_sync_waits_its_turn() {
+    // A sync of the same guest right behind one that still merges.
     let (host, guest, listener) = paired([9; 32]);
     // The turn of the sync before, which still merges.
     let merging = host::hold_turn(&host.local, wire::public_of(&guest.key));
@@ -392,7 +395,8 @@ fn a_sync_right_behind_another_of_the_same_guest_waits_for_its_turn() {
 }
 
 #[test]
-fn a_busy_host_says_so_and_the_guest_notes_no_failure() {
+fn busy_host_notes_no_failure() {
+    // The guest hears the host is busy on its last try.
     let (host, guest, listener) = paired([10; 32]);
     let _merging = host::hold_turn(&host.local, wire::public_of(&guest.key));
     let refused = thread::scope(|scope| {
@@ -445,7 +449,8 @@ fn busy_host_tried_again() {
 }
 
 #[test]
-fn a_sync_that_waits_for_its_turn_longer_than_a_handshake_may_take_goes_through() {
+fn long_turn_wait_goes_through() {
+    // It waits for its turn longer than a handshake may take.
     // Far below the wait, with room for the handshake on a busy machine.
     const SHAKE: Duration = Duration::from_secs(1);
     const HELD: Duration = Duration::from_secs(2);
@@ -472,7 +477,8 @@ fn a_sync_that_waits_for_its_turn_longer_than_a_handshake_may_take_goes_through(
 }
 
 #[test]
-fn a_guest_the_host_no_longer_pins_hears_so_and_notes_it() {
+fn unpinned_while_waiting_hears_so() {
+    // The guest notes the host's words on its pin.
     let (host, guest, listener) = paired([15; 32]);
     let merging = host::hold_turn(&host.local, wire::public_of(&guest.key));
     let host_dir = host.local.app.app_dir.clone();
@@ -509,7 +515,8 @@ fn a_guest_the_host_no_longer_pins_hears_so_and_notes_it() {
 }
 
 #[test]
-fn a_guest_that_continues_as_another_pc_still_takes_the_hosts_play_and_both_say_why() {
+fn moved_guest_still_takes_play() {
+    // The guest continues as another PC after a restore, and both sides say why.
     let (host, guest, listener) = paired([16; 32]);
     guest.act();
     let other = guest.pc.game("Lantern Rows", None);
@@ -556,7 +563,8 @@ fn a_guest_that_continues_as_another_pc_still_takes_the_hosts_play_and_both_say_
 }
 
 #[test]
-fn syncs_with_one_host_asked_for_at_once_take_turns() {
+fn simultaneous_syncs_take_turns() {
+    // Two syncs with one host asked for at once.
     let (host, guest, listener) = paired([11; 32]);
     let mut merged: Vec<Option<usize>> = thread::scope(|scope| {
         let served = scope.spawn(|| {
@@ -647,7 +655,8 @@ fn failing_database_stops_pairing() {
 }
 
 #[test]
-fn a_backup_that_waited_waits_no_longer_once_as_new_came_in_another_way() {
+fn waiting_backup_cleared_elsewhere() {
+    // What it holds came in as new another way, as through the cloud.
     let (host, guest, listener) = paired([13; 32]);
     sync(&host, &guest, &listener);
     pins::update(&guest.local.app.app_dir, |pins| {
@@ -668,7 +677,8 @@ fn a_backup_that_waited_waits_no_longer_once_as_new_came_in_another_way() {
 }
 
 #[test]
-fn a_guest_that_finds_no_host_dials_nothing_and_says_what_to_check() {
+fn no_host_found_dials_nothing() {
+    // The guest says what to check, by its networks and the host's system.
     let (host, guest, listener) = paired([14; 32]);
     // It met the host on loopback, which stands in for the network at home,
     // a host of a system without steps of its own.
@@ -763,7 +773,8 @@ fn serve_locked(
 }
 
 #[test]
-fn a_sync_without_the_gate_of_an_answer_ends_before_the_host_reads_its_key() {
+fn ungated_sync_ends_before_key() {
+    // A sync without the gate of an answer, as one made up or replayed.
     let (host, guest, listener) = paired([17; 32]);
     let address = listener.local_addr().unwrap();
     let refused = thread::scope(|scope| {
@@ -1070,7 +1081,8 @@ fn unheard_removal_expires() {
 }
 
 #[test]
-fn a_host_whose_store_stays_locked_says_so_on_the_pin_of_the_guest_it_answered() {
+fn locked_host_notes_guest_pin() {
+    // The host's store stays locked after it answered the guest.
     let (host, guest, listener) = paired([18; 32]);
     let failed = thread::scope(|scope| {
         let served = scope.spawn(|| serve_locked(&host, &listener, Some(&guest.public())));
@@ -1090,7 +1102,8 @@ fn a_host_whose_store_stays_locked_says_so_on_the_pin_of_the_guest_it_answered()
 }
 
 #[test]
-fn a_guest_whose_store_stays_locked_says_so_without_dialing_until_a_sync_reads_the_key() {
+fn locked_guest_waits_without_dialing() {
+    // Its store stays locked until a later sync reads the key.
     let (host, guest, listener) = paired([21; 32]);
     guest.act();
     TEST_KEY.set(None);
@@ -1116,7 +1129,8 @@ fn a_guest_whose_store_stays_locked_says_so_without_dialing_until_a_sync_reads_t
 }
 
 #[test]
-fn an_answer_lets_in_only_the_guest_it_answered_and_only_once() {
+fn answer_admits_its_guest_once() {
+    // Another paired device that uses the guest's gate spends it.
     let (host, guest, listener) = paired([19; 32]);
     let other = Device::new("other", [20; 32]);
     host.pin(&other, Role::Guest, Vec::new());

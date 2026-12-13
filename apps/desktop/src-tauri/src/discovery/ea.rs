@@ -176,7 +176,8 @@ mod tests {
 </DiPManifest>"#;
 
     #[test]
-    fn reads_title_id_and_the_64_bit_program() {
+    fn reads_title_id_and_program() {
+        // The installer data names the 64-bit program.
         let data = parse_installer_data(INSTALLER_XML);
         assert_eq!(data.title.as_deref(), Some("Some EA Game"));
         assert_eq!(data.id.as_deref(), Some("1234567"));
@@ -195,7 +196,7 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_game_behind_an_anti_cheat_launcher() {
+    fn finds_game_behind_anti_cheat() {
         let scratch = crate::test_support::scratch("ea-test");
         let folder = scratch.join("Apex");
         fs::create_dir_all(folder.join("__Installer")).unwrap();

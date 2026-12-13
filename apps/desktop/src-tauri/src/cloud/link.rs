@@ -1177,7 +1177,8 @@ mod tests {
     }
 
     #[test]
-    fn a_code_reads_back_as_it_was_made() {
+    fn code_reads_back_as_made() {
+        // Spaces and a line break around it are trimmed.
         let made = code();
         let text = made.text();
         assert!(
@@ -1188,7 +1189,7 @@ mod tests {
     }
 
     #[test]
-    fn a_server_typed_with_capitals_is_still_reached_over_https() {
+    fn capitalized_server_still_uses_https() {
         let mut made = code();
         made.server = "Https://NAS.local:8443".into();
         assert_eq!(LinkCode::parse(&made.text()), Some(made));
@@ -1197,7 +1198,7 @@ mod tests {
     }
 
     #[test]
-    fn any_other_text_is_no_code() {
+    fn other_text_is_no_code() {
         let text = code().text();
         for other in [
             String::new(),
@@ -1214,7 +1215,8 @@ mod tests {
     }
 
     #[test]
-    fn the_server_knows_a_link_by_a_hash_that_reveals_no_secret() {
+    fn link_id_reveals_no_secret() {
+        // The server knows a link by a hash of its token, never of the secret.
         let secret = [9; KEY_BYTES];
         let token = *token(&secret);
         assert_ne!(token, secret);
@@ -1223,7 +1225,8 @@ mod tests {
     }
 
     #[test]
-    fn only_who_saw_the_code_opens_the_request() {
+    fn only_code_holder_opens_request() {
+        // Another secret, another code text or a bad seal opens nothing.
         let text = code().text();
         let secret = [9; KEY_BYTES];
         let sealed = seal_request(&text, &secret, b"request").unwrap();
@@ -1237,7 +1240,8 @@ mod tests {
     }
 
     #[test]
-    fn both_devices_agree_and_a_changed_request_agrees_on_nothing() {
+    fn devices_agree_unless_request_changed() {
+        // Both see the same digits, and another secret opens no grant either.
         let text = code().text();
         let secret = [9; KEY_BYTES];
         let (pc, pc_key) = one_time_key().unwrap();
@@ -1283,7 +1287,8 @@ mod tests {
     }
 
     #[test]
-    fn the_code_a_pc_shows_reads_back_from_a_camera_frame() {
+    fn shown_code_reads_from_camera() {
+        // A blank frame reads as none, and other QR codes or sizes fail.
         let _turn = turn();
         let code = code();
         let rows = qr_rows(&code.text()).unwrap();
@@ -1316,7 +1321,7 @@ mod tests {
     }
 
     #[test]
-    fn a_key_of_low_order_is_refused() {
+    fn low_order_key_refused() {
         let (pc, _) = one_time_key().unwrap();
         let heard = transcript("code", &[0; KEY_BYTES], b"request");
         assert!(Agreement::new(&pc, &[0; KEY_BYTES], &[9; KEY_BYTES], heard).is_err());
@@ -1331,7 +1336,7 @@ mod tests {
     }
 
     #[test]
-    fn answer_of_an_earlier_join_ignored() {
+    fn earlier_join_answer_ignored() {
         let _turn = turn();
         let certificate = TestCertificate::own();
         let pin = certificate.fingerprint.clone();
@@ -1417,7 +1422,7 @@ mod tests {
     }
 
     #[test]
-    fn link_sends_current_and_sorted_keys() {
+    fn link_keys_current_then_sorted() {
         let current = "f".repeat(64);
         let device = many_keys(&current);
         let sent = device.sent_keys();
@@ -1626,7 +1631,8 @@ mod tests {
     }
 
     #[test]
-    fn a_pc_trusts_the_keys_of_the_phone_it_let_in_once_it_claimed() {
+    fn pc_trusts_claimed_phone_keys() {
+        // Only once the phone it let in claimed its grant.
         let _turn = turn();
         let key = AccountKey::new().unwrap();
         let link = opened_link("https://vaultime.example.com", &key, &any_pin());
@@ -1733,7 +1739,8 @@ mod tests {
     }
 
     #[test]
-    fn a_link_the_server_ended_or_forgot_ends_on_the_pc() {
+    fn link_gone_on_server_ends() {
+        // The server ended it or no longer knows it, and the PC lets it go.
         let _turn = turn();
         let key = AccountKey::new().unwrap();
         let (address, served) = serve(vec![
@@ -1850,7 +1857,8 @@ mod tests {
     }
 
     #[test]
-    fn a_phone_keeps_the_sign_in_and_the_keys_of_the_grant_it_claimed() {
+    fn phone_keeps_claimed_grant() {
+        // The sign in, the PC's keys and the certificate it came with.
         let _turn = turn();
         // The PC signed with a key this phone trusts for it.
         let signer = |_: &str| Ok(Some(HashSet::from([ledger::key_id().unwrap()])));
@@ -2251,7 +2259,8 @@ mod tests {
     }
 
     #[test]
-    fn a_phone_keeps_nothing_of_a_grant_for_another_account_or_device() {
+    fn foreign_grant_leaves_nothing() {
+        // A grant for another account or device, or one that does not open.
         let _turn = turn();
         let changed = |change: fn(&mut Grant, &mut Value)| {
             move |agreement: &Agreement, mut grant: Grant, mut session: Value| {
@@ -2343,7 +2352,7 @@ mod tests {
     /// code is turned away.
     #[test]
     #[ignore = "needs a running API with its own certificate and open sign-ups, set VAULTIME_E2E_API and VAULTIME_E2E_FINGERPRINT"]
-    fn a_phone_joins_by_qr_code_through_a_real_server() {
+    fn phone_joins_through_real_server() {
         use std::thread::{sleep, spawn};
         use std::time::Duration;
 

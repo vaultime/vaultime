@@ -144,7 +144,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_name_and_the_programs_a_game_starts() {
+    fn reads_name_and_programs() {
         let cache = parse(&record(420, 420, FAR_CRY_4));
         assert_eq!(
             cache.get("420"),
@@ -156,7 +156,7 @@ mod tests {
     }
 
     #[test]
-    fn names_without_a_localization_stay_as_they_are() {
+    fn unlocalized_names_stay() {
         let plain = "version: 2.0\nroot:\n  name: \"Assassin's Creed II\"\n  start_game:\n    offline:\n      executables:\n        - path:\n            relative: AssassinsCreedIIGame.exe\n";
         let addon = "version: 2.0\nroot:\n  name: l1\nlocalizations:\n  default:\n    l1: The Hidden Secrets Pack\n";
         let cache = parse(&[record(4, 4, plain), record(116, 0, addon)].concat());
@@ -171,7 +171,8 @@ mod tests {
     }
 
     #[test]
-    fn a_pre_order_sharing_the_install_leaves_the_game_its_record() {
+    fn pre_order_leaves_game_record() {
+        // The pre-order shares the install of the game, in either order.
         let pre_order = "version: 2.0\nroot:\n  name: \"Far Cry® 4 PREORDER\"\n";
         for records in [
             [record(420, 420, FAR_CRY_4), record(1471, 420, pre_order)],

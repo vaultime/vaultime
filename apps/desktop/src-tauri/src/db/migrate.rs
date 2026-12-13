@@ -253,7 +253,8 @@ mod tests {
     }
 
     #[test]
-    fn a_migration_that_writes_rows_is_known_however_it_starts() {
+    fn finds_row_writes_however_started() {
+        // A migration that writes rows, behind a comment or a WITH clause.
         assert!(writes_rows(
             "WITH stale AS (SELECT key FROM settings) DELETE FROM settings WHERE key IN stale;"
         ));
@@ -275,7 +276,7 @@ mod tests {
     /// version, so every migration that changes a table raises it, and one
     /// that writes rows raises it or says why their meaning stays.
     #[test]
-    fn a_migration_that_changes_tables_or_rows_raises_the_backup_version() {
+    fn changes_raise_backup_version() {
         // Everything up to here shipped as backup version 1.
         const LAST_OF_VERSION_1: &str = "0017_session_end_indexes";
         // Each later migration that raised it, with the version it raised it to.
@@ -333,7 +334,8 @@ mod tests {
     }
 
     #[test]
-    fn a_database_a_newer_version_migrated_is_left_alone() {
+    fn newer_migrated_database_left_alone() {
+        // A database a newer Vaultime migrated.
         let conn = Connection::open_in_memory().unwrap();
         assert_eq!(newer_migration(&conn).unwrap(), None);
         apply_pending(&conn).unwrap();
@@ -354,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_no_seeded_setting_nothing_reads() {
+    fn drops_unread_seeded_settings() {
         let conn = Connection::open_in_memory().unwrap();
         apply_pending(&conn).unwrap();
         let left: i64 = conn

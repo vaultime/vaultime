@@ -166,7 +166,8 @@ mod tests {
     }
 
     #[test]
-    fn lists_the_screenshots_of_every_account_with_when_they_were_taken() {
+    fn lists_screenshots_with_taken_time() {
+        // Screenshots of every account on the PC.
         let root = steam_root();
         assert_eq!(
             list(&root),
@@ -182,7 +183,8 @@ mod tests {
     }
 
     #[test]
-    fn opens_only_screenshot_files_in_the_folder_of_their_app() {
+    fn opens_only_app_screenshot_files() {
+        // Paths that leave the folder of the app or name no picture are refused.
         let root = steam_root();
         let full = picture(&root, "632360", "20250224222253_1.jpg", false).unwrap();
         assert_eq!(fs::read(full).unwrap(), b"full");

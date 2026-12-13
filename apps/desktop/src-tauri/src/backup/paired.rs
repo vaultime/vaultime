@@ -726,7 +726,8 @@ mod tests {
     }
 
     #[test]
-    fn a_device_takes_only_the_paired_devices_own_backup_of_a_known_kind() {
+    fn takes_only_own_known_backups() {
+        // Only the paired device's own backup, of a kind this version reads.
         let laptop = Pc::new("laptop");
         let phone = Pc::new("phone");
         let outgoing = handed_over(&laptop);
@@ -751,7 +752,8 @@ mod tests {
     }
 
     #[test]
-    fn images_that_came_once_stay_and_only_newer_backups_are_asked_for() {
+    fn asks_only_for_newer_backups() {
+        // Images that came once stay for the next backup.
         let laptop = Pc::new("laptop");
         let phone = Pc::new("phone");
         let outgoing = handed_over(&laptop);
@@ -800,7 +802,8 @@ mod tests {
     }
 
     #[test]
-    fn images_a_device_handed_over_come_back_from_its_own_files() {
+    fn own_images_come_back_locally() {
+        // Images this device handed over before come back in the other's backup.
         let laptop = Pc::new("laptop");
         let phone = Pc::new("phone");
         let from_laptop = handed_over(&laptop);
@@ -855,7 +858,7 @@ mod tests {
     }
 
     #[test]
-    fn an_image_of_its_own_too_large_to_take_back_is_asked_for() {
+    fn large_own_image_asked_for() {
         let laptop = Pc::new("laptop");
         let phone = Pc::new("phone");
         let game = phone.game("Neon Drift", None);
@@ -906,7 +909,7 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_whose_images_did_not_all_come_is_asked_for_again() {
+    fn backup_missing_images_asked_again() {
         let laptop = Pc::new("laptop");
         let phone = Pc::new("phone");
         let outgoing = handed_over(&laptop);
@@ -933,7 +936,7 @@ mod tests {
     }
 
     #[test]
-    fn a_merge_the_player_confirmed_fills_in_missing_images() {
+    fn confirmed_merge_fills_missing_images() {
         let laptop = Pc::new("laptop");
         let phone = Pc::new("phone");
         let game = laptop.game("Velvet Static", None);
@@ -987,7 +990,8 @@ mod tests {
     }
 
     #[test]
-    fn one_backup_of_a_device_comes_in_at_a_time_and_only_whole() {
+    fn backups_come_singly_and_whole() {
+        // A second backup of the device while one comes in is refused.
         let laptop = Pc::new("laptop");
         let phone = Pc::new("phone");
         let outgoing = handed_over(&laptop);
@@ -1041,7 +1045,7 @@ mod tests {
     }
 
     #[test]
-    fn a_device_that_played_nothing_hands_over_nothing() {
+    fn no_play_hands_over_nothing() {
         let phone = Pc::new("phone");
         phone.act();
         assert!(

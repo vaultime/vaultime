@@ -197,7 +197,8 @@ mod tests {
     }
 
     #[test]
-    fn takes_the_program_inside_a_mac_bundle() {
+    fn takes_mac_bundle_program() {
+        // A Legendary install for the Mac.
         let root = crate::test_support::scratch("legendary-mac");
         let program = bundle::write_bundle(&root.join("SomeGame.app"), "SomeGame-Mac-Shipping");
         let content = serde_json::json!({
@@ -211,7 +212,8 @@ mod tests {
     }
 
     #[test]
-    fn reads_nile_installs_with_titles_and_fuel_programs() {
+    fn reads_nile_installs() {
+        // Titles come from the library and programs from fuel.json.
         let root = crate::test_support::scratch("nile-test");
         let folder = root.join("SomeAmazonGame");
         fs::create_dir_all(folder.join("Bin")).unwrap();

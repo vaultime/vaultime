@@ -881,7 +881,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_only_what_the_player_has_not_seen() {
+    fn keeps_only_unseen_games() {
         let db = Database::open_in_memory().unwrap();
         library_game(&db, "/lib/a/a.exe", "/lib/a", "epic");
         library_game(&db, "/lib/b/b.exe", "/lib/b", "epic");
@@ -963,7 +963,7 @@ mod tests {
     }
 
     #[test]
-    fn one_failing_launcher_keeps_the_others() {
+    fn failing_launcher_keeps_others() {
         let failed = || Err(VaultimeError::Invalid("unreadable".into()));
         let found = || Ok(vec![candidate("/lib/a/a.exe", "/lib/a")]);
 
@@ -978,7 +978,8 @@ mod tests {
     }
 
     #[test]
-    fn offers_each_game_once_and_follows_the_library() {
+    fn offers_each_game_once() {
+        // Games the player added or ignored meanwhile are left out.
         let db = Database::open_in_memory().unwrap();
         let found = FoundGames::default();
         assert!(new_games(&db, &found).unwrap().games.is_empty());
@@ -1135,7 +1136,7 @@ mod tests {
     }
 
     #[test]
-    fn a_look_adds_a_game_once() {
+    fn look_adds_game_once() {
         let db = Database::open_in_memory().unwrap();
         let found = FoundGames::default();
         let finds = || vec![candidate("/lib/a/a.exe", "/lib/a")];
@@ -1146,7 +1147,7 @@ mod tests {
     }
 
     #[test]
-    fn counts_as_where_it_counts_now() {
+    fn link_goes_where_match_counts() {
         let db = Database::open_in_memory().unwrap();
         let added = library_game(&db, "/gog/hades/hades.exe", "/gog/hades", "gog");
         let same = library_game(&db, "/steam/hades/hades.exe", "/steam/hades", "steam");
@@ -1160,7 +1161,7 @@ mod tests {
     }
 
     #[test]
-    fn added_games_wait_for_an_answer() {
+    fn added_games_wait_for_answer() {
         let db = Database::open_in_memory().unwrap();
         let finds = vec![
             candidate("/lib/a/a.exe", "/lib/a"),

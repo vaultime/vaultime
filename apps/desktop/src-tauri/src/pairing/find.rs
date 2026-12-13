@@ -386,7 +386,8 @@ mod tests {
     }
 
     #[test]
-    fn a_find_key_takes_both_keys_in_order_and_nothing_else() {
+    fn find_key_takes_ordered_keys() {
+        // Swapped keys or a third key give another find key.
         let (host, guest) = ([1; KEY_BYTES], [2; KEY_BYTES]);
         // Each side works it out alone from what its pin holds, so a
         // pairing needs no message for it.
@@ -397,7 +398,8 @@ mod tests {
     }
 
     #[test]
-    fn probes_and_answers_share_no_fixed_bytes() {
+    fn messages_share_no_fixed_bytes() {
+        // Holds for probes and answers, also for answers to one probe.
         // Thirty-two random bytes agree by chance at one place in 2^248.
         let key = key();
         let probes: Vec<(Nonce, Message)> =
@@ -417,7 +419,8 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_reads_only_with_its_key_and_epoch_where_it_went() {
+    fn probe_reads_only_as_sent() {
+        // Needs its key, its epoch and the address it went to, unchanged.
         let key = key();
         let (nonce, probe) = key.probe(SENT, HOST).unwrap();
         assert_eq!(key.read_probe(EPOCH, HOST, &probe), Some((nonce, SENT)));
@@ -445,7 +448,8 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_names_the_port_only_to_its_probe_from_where_it_came() {
+    fn answer_reads_only_for_probe() {
+        // Read only from the address it came from, with its port unchanged.
         let key = key();
         let (nonce, probe) = key.probe(SENT, HOST).unwrap();
         let (answered, answer) = key.answer(EPOCH, &nonce, AT).unwrap();
@@ -476,7 +480,8 @@ mod tests {
     }
 
     #[test]
-    fn a_gate_opens_only_the_connection_its_answer_led_to() {
+    fn gate_opens_only_its_connection() {
+        // Any other epoch, probe, answer or address keeps it shut.
         let key = key();
         let (nonce, _) = key.probe(SENT, HOST).unwrap();
         let (answered, answer) = key.answer(EPOCH, &nonce, AT).unwrap();
@@ -521,7 +526,8 @@ mod tests {
     }
 
     #[test]
-    fn ports_lie_in_the_dynamic_range_and_change_with_the_epoch() {
+    fn dynamic_ports_change_each_epoch() {
+        // Every port lies in the dynamic range, and another key gets other ports.
         let key = key();
         let ports: Vec<u16> = (EPOCH..EPOCH + 64).map(|epoch| key.port(epoch)).collect();
         assert!(
@@ -544,7 +550,8 @@ mod tests {
     }
 
     #[test]
-    fn a_port_is_bound_in_the_dynamic_range_after_ports_that_fail() {
+    fn bind_retries_dynamic_ports() {
+        // Ports that fail are skipped, up to the number of tries.
         let tried = std::cell::RefCell::new(Vec::new());
         let bound = bind_dynamic(|port| {
             tried.borrow_mut().push(port);
@@ -572,7 +579,8 @@ mod tests {
     }
 
     #[test]
-    fn an_epoch_lasts_its_time_and_a_host_hears_the_ones_beside_it() {
+    fn epoch_lasts_its_time() {
+        // A host hears the epochs on either side as well.
         let start = UNIX_EPOCH + Duration::from_secs(EPOCH * PAIRING_FIND_EPOCH_SECS);
         assert_eq!(epoch_at(start), EPOCH);
         let almost = start + Duration::from_secs(PAIRING_FIND_EPOCH_SECS - 1);

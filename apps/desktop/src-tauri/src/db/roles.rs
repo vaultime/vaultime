@@ -326,7 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn the_page_lists_the_settings_it_may_change() {
+    fn page_lists_changeable_settings() {
         let source = include_str!("../../../src/lib/settings.ts");
         let start = source.find("export const SETTINGS = {").unwrap();
         let block = &source[start..start + source[start..].find("} as const;").unwrap()];
@@ -347,7 +347,8 @@ mod tests {
     }
 
     #[test]
-    fn parents_come_before_the_tables_that_name_them() {
+    fn parent_tables_come_first() {
+        // Tables come after every table their foreign keys name.
         let db = Database::open_in_memory().unwrap();
         db.with_conn(|conn| {
             let mut stmt = conn.prepare("SELECT \"table\" FROM pragma_foreign_key_list(?1)")?;

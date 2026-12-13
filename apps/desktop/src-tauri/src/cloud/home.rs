@@ -105,7 +105,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn addresses_at_home_are_told_from_the_internet() {
+    fn home_addresses_told_from_internet() {
         for address in [
             "https://10.0.0.5",
             "https://172.16.0.1:8443",

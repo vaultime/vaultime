@@ -63,7 +63,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_the_program_from_fuel_json() {
+    fn reads_program_from_fuel_json() {
         let json = r#"{"SchemaVersion": "2", "Main": {"Command": "Bin/Game.exe", "Args": []}}"#;
         assert_eq!(command(json).as_deref(), Some("Bin/Game.exe"));
         assert_eq!(command(r#"{"Main": {"Command": ""}}"#), None);

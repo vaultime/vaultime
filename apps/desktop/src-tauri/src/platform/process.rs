@@ -928,7 +928,7 @@ mod tests {
     }
 
     #[test]
-    fn same_name_at_another_path_does_not_match() {
+    fn same_name_elsewhere_never_matches() {
         let (root, first, second) = same_named_games();
         let proc = RunningProcess::new(5, "game".into(), Some(second), None);
         assert!(!matches_executable(&proc, &first));
@@ -936,13 +936,15 @@ mod tests {
     }
 
     #[test]
-    fn unresolvable_process_path_falls_back_to_the_name() {
+    fn unresolvable_path_matches_by_name() {
+        // A process path that does not resolve here, as in a container.
         let proc = RunningProcess::new(6, "game".into(), Some("/container/only/game".into()), None);
         assert!(matches_executable(&proc, "/opt/games/cool-game/game"));
     }
 
     #[test]
-    fn wine_game_with_a_long_name_matches_by_command_line() {
+    fn wine_game_matches_by_command() {
+        // A Wine game whose process name the system cut short.
         let proc = RunningProcess::new(
             12,
             "SomeVeryLongGam".into(),
@@ -990,7 +992,8 @@ mod tests {
     }
 
     #[test]
-    fn other_program_with_a_path_does_not_match_by_name() {
+    fn known_path_skips_name_match() {
+        // Another program whose path is known.
         let proc = RunningProcess::new(8, "firefox".into(), Some("/usr/bin/firefox".into()), None);
         assert!(!matches_executable(&proc, "/opt/games/firefox-game/game"));
     }
@@ -1036,7 +1039,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn runs_from_folder_at_any_depth() {
+    fn runs_from_folder_any_depth() {
         let folder = r"C:\Games\Hades II";
         assert!(runs_from_folder(
             &running(r"C:\Games\Hades II\Ship\Hades2.exe"),
@@ -1055,7 +1058,8 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn the_root_of_a_drive_or_share_is_no_install_folder() {
+    fn root_is_no_install_folder() {
+        // The root of a drive or of a network share.
         let browser = running(r"C:\Program Files\Browser\browser.exe");
         for root in [r"C:\", "C:", "c:/", r"\\?\C:\"] {
             assert!(!runs_from_folder(&browser, root), "{root}");
@@ -1068,7 +1072,8 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn a_resolved_path_has_the_key_of_the_path_it_names() {
+    fn resolved_path_keeps_its_key() {
+        // A verbatim path has the key of the path it names.
         assert_eq!(path_key(r"\\?\C:\Games\Foo"), path_key(r"C:\Games\Foo"));
         assert_eq!(
             path_key(r"\\?\UNC\nas\games\Foo"),
@@ -1083,7 +1088,8 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn the_root_of_a_volume_is_a_mount_point_and_a_folder_on_it_is_not() {
+    fn volume_root_is_mount_point() {
+        // A folder on the volume is no mount point.
         let drive = std::env::var("SystemDrive").unwrap();
         assert!(is_mount_point(&format!(r"{drive}\"), &Mounts::default()));
         let folder = crate::test_support::scratch("mount");
@@ -1100,7 +1106,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_drive_mounted_at_a_folder_is_no_install_folder() {
+    fn mount_is_no_install_folder() {
         // /proc is a file system of its own, as a drive mounted at a folder is.
         assert!(!runs_from_folder(&running("/proc/self/exe"), "/proc"));
         let folder = crate::test_support::scratch("mount");
@@ -1112,7 +1118,8 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn folders_resolved_together_go_by_the_mount_table_read_for_them() {
+    fn folders_use_given_mount_table() {
+        // Folders resolved together share one read of the mount table.
         let folder = crate::test_support::scratch("mounted");
         std::fs::create_dir(&folder).unwrap();
         let path = folder.to_string_lossy().into_owned();
@@ -1126,7 +1133,7 @@ mod tests {
     }
 
     #[test]
-    fn the_mount_table_names_its_mount_points() {
+    fn mount_table_names_mount_points() {
         let table = r"22 1 0:21 / / rw,relatime shared:1 - btrfs /dev/nvme0n1p2 rw,subvol=/root
 35 22 0:21 /home /home rw,relatime shared:28 - btrfs /dev/nvme0n1p2 rw,subvol=/home
 61 22 8:17 / /mnt/My\040Games rw,relatime shared:33 - ext4 /dev/sdb1 rw
@@ -1141,7 +1148,8 @@ mod tests {
     }
 
     #[test]
-    fn a_share_the_desktop_opened_is_no_install_folder() {
+    fn share_is_no_install_folder() {
+        // A share that GVFS or KIO opened, also while it is closed.
         for place in [
             "/run/user/1000/gvfs/smb-share:server=nas,share=games",
             "/run/user/1000/gvfs",
@@ -1170,7 +1178,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn runs_from_folder_at_any_depth() {
+    fn runs_from_folder_any_depth() {
         let folder = "/games/hades";
         assert!(runs_from_folder(&running("/games/hades/bin/hades"), folder));
         assert!(!runs_from_folder(
@@ -1181,14 +1189,15 @@ mod tests {
     }
 
     #[test]
-    fn windows_style_path_matches_by_file_name() {
+    fn windows_path_matches_by_name() {
         let proc = RunningProcess::new(4, "game.exe".into(), None, None);
         assert!(matches_executable(&proc, r"C:\Games\Cool\game.exe"));
     }
 
     #[cfg(windows)]
     #[test]
-    fn windows_paths_ignore_case_and_separators() {
+    fn paths_ignore_case_and_separators() {
+        // Windows paths and file names, also with letters beyond ASCII.
         assert!(paths_equal(
             r"C:\Games\Cool\Game.exe",
             "c:/games//cool/game.EXE"
@@ -1222,7 +1231,8 @@ mod tests {
     }
 
     #[test]
-    fn the_executable_index_matches_as_one_by_one() {
+    fn executables_match_one_by_one() {
+        // The executable index, against matching each executable alone.
         let (root, files) = files(&["first/game.exe", "second/game.exe", "Other/Tool.exe"]);
         let executables = [
             files[0].as_str(),
@@ -1269,7 +1279,7 @@ mod tests {
     }
 
     #[test]
-    fn the_folder_index_finds_the_folders_a_program_lies_in() {
+    fn folder_index_finds_program_folders() {
         let (root, files) = files(&[
             "Games/Foo/bin/a.exe",
             "Games/FooBar/b.exe",
@@ -1305,7 +1315,8 @@ mod tests {
     }
 
     #[test]
-    fn an_id_keeps_its_process_while_it_names_the_same_program() {
+    fn id_keeps_process_while_unchanged() {
+        // A process id keeps its entry while it names the same program.
         let game = r"\Device\HarddiskVolume3\Games\game.exe";
         let tool = r"\Device\HarddiskVolume3\Tools\tool.exe";
         let other = r"\Device\HarddiskVolume3\Tools\other.exe";
@@ -1369,7 +1380,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_shows_a_process_from_its_start_to_its_end() {
+    fn list_shows_process_lifetime() {
         let mut list = ProcessList::default();
         list.refresh();
         let mut child = sleeper();
@@ -1408,7 +1419,8 @@ mod tests {
 
     #[cfg(not(windows))]
     #[test]
-    fn what_a_tick_saw_of_a_young_process_is_read_again() {
+    fn young_process_is_read_again() {
+        // What a tick saw of a process in its first seconds.
         let preloader = Program {
             started: 100,
             process: RunningProcess::new(
@@ -1441,7 +1453,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_program_run_through_exec_is_listed_as_itself() {
+    fn exec_program_listed_as_itself() {
         use std::io::Write;
         let mut list = ProcessList::default();
         // A launcher script that waits for a line, then runs the game in its
@@ -1487,7 +1499,7 @@ mod tests {
     }
 
     #[test]
-    fn cpu_usage_counts_the_time_between_two_ticks() {
+    fn cpu_usage_counts_between_ticks() {
         let mut list = ProcessList::default();
         let me = std::process::id();
         list.refresh();

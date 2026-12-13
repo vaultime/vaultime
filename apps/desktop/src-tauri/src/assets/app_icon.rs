@@ -97,7 +97,8 @@ mod tests {
     use image::Rgba;
 
     #[test]
-    fn the_icon_sits_in_the_middle_of_a_dimmed_wash_of_its_colors() {
+    fn icon_centered_on_dimmed_wash() {
+        // The wash around the icon takes the icon's own colors.
         let icon =
             DynamicImage::ImageRgba8(RgbaImage::from_pixel(192, 192, Rgba([200, 40, 80, 255])));
         let cover = icon_cover(&icon);
@@ -112,7 +113,8 @@ mod tests {
     }
 
     #[test]
-    fn package_names_become_file_names_and_odd_ones_a_hash() {
+    fn package_names_become_file_names() {
+        // A name that could leave the folder or is empty becomes a hash.
         assert_eq!(file_name("com.example.game"), "com.example.game");
         assert_eq!(file_name("../escape").len(), 64);
         assert_eq!(file_name("").len(), 64);

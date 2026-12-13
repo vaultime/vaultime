@@ -568,7 +568,7 @@ mod tests {
     }
 
     #[test]
-    fn the_cloud_looks_again_once_due() {
+    fn cloud_checks_again_once_due() {
         let told = told();
         let start = Instant::now();
         told.after_play.tick_at(false, start);
@@ -634,7 +634,7 @@ mod tests {
     }
 
     #[test]
-    fn the_folder_waits_for_the_hour() {
+    fn folder_waits_for_hour() {
         let told = told();
         let start = Instant::now();
         told.ends_at(start, 20);
@@ -677,7 +677,8 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_hand_over_waits_an_hour() {
+    fn failed_copy_waits_an_hour() {
+        // A hand over after play into a sync folder that fails.
         let told = told_with_folder(false);
         let start = Instant::now();
         told.ends_at(start, 20);
@@ -757,7 +758,7 @@ mod tests {
     }
 
     #[test]
-    fn the_next_hour_by_the_zone() {
+    fn next_hour_by_zone() {
         let wall = DateTime::parse_from_rfc3339("2026-12-11T16:20:30.5+05:30").unwrap();
         assert_eq!(
             next_hour(&wall),

@@ -145,7 +145,7 @@ mod tests {
     }
 
     #[test]
-    fn skips_addons_apps_and_unfinished_installs() {
+    fn skips_addons_apps_unfinished_installs() {
         let games = r#""public", "games""#;
         assert!(
             parse_manifest(
@@ -168,7 +168,7 @@ mod tests {
     }
 
     #[test]
-    fn takes_the_program_inside_a_mac_bundle() {
+    fn takes_mac_bundle_program() {
         let root = crate::test_support::scratch("epic-mac");
         let program = bundle::write_bundle(&root.join("SomeGame.app"), "SomeGame-Mac-Shipping");
         let content = serde_json::json!({

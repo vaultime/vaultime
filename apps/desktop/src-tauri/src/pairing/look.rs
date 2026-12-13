@@ -403,7 +403,8 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_finds_its_host_at_once_at_the_port_the_answer_names() {
+    fn guest_finds_host_at_once() {
+        // At the port the answer names, also with a clock an epoch ahead.
         let key = guest(60);
         let epoch = free_epoch(&[key]);
         let mut host = Host::new(&[key], epoch);
@@ -429,7 +430,8 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_finds_no_host_of_another_pairing_and_none_two_epochs_off() {
+    fn guest_finds_no_other_host() {
+        // Neither one of another pairing nor its own two epochs off.
         let (key, other) = (guest(61), guest(62));
         let epoch = free_epoch_and(&[key, other], |epoch| vec![key.port(epoch + 2)]);
         let mut host = Host::new(&[other], epoch);
@@ -445,7 +447,7 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_that_hears_nothing_waits_its_time_and_gives_up() {
+    fn silent_look_times_out() {
         let wait = Duration::from_millis(300);
         let started = Instant::now();
         TEST_FIND.set(Some(TestFind::Probe(1_965_000, wait)));
@@ -457,7 +459,8 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_looks_only_in_a_network_the_pairing_knows() {
+    fn looks_only_in_known_networks() {
+        // Known by range and router, also after the device got a new address.
         const ROUTER: [u8; 6] = [0x3c, 0xa6, 0x2f, 0x10, 0x20, 0x30];
         let home = HomeNet {
             router: Some(ROUTER),
@@ -495,7 +498,8 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_sends_straight_first_then_by_broadcast_each_within_its_network() {
+    fn straight_first_then_broadcast() {
+        // Each probe stays within the network it goes out from.
         let home = net([192, 168, 1, 30], 24);
         let mesh = net([192, 168, 68, 9], 22);
         // The host had an address behind the mesh's router, one on the
@@ -545,7 +549,8 @@ mod tests {
     }
 
     #[test]
-    fn a_test_about_something_else_finds_its_host_where_it_says() {
+    fn test_host_found_where_set() {
+        // Tests about something else set where their host is.
         let at = SocketAddrV4::new(Ipv4Addr::LOCALHOST, PORT);
         TEST_FIND.set(Some(TestFind::At(at)));
         let looked = look(&guest(65), &[], &[], &[]);
@@ -554,7 +559,7 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_with_nowhere_to_send_gives_up_at_once() {
+    fn no_route_gives_up_immediately() {
         let started = Instant::now();
         assert_eq!(probe(&guest(64), &[], 1_965_000, SOON), None);
         assert!(started.elapsed() < SOON);

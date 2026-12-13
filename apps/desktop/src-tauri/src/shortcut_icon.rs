@@ -383,7 +383,8 @@ mod tests {
     }
 
     #[test]
-    fn finds_only_the_icon_files_of_earlier_versions() {
+    fn finds_only_old_icon_files() {
+        // Icon files that earlier versions wrote, also half written ones.
         let appearance = folder();
         assert!(old_icons(&appearance.join("missing")).is_empty());
         for name in [
@@ -413,7 +414,8 @@ mod tests {
     }
 
     #[test]
-    fn shortcuts_showing_an_old_icon_get_their_programs_icon_back() {
+    fn shortcuts_get_program_icon_back() {
+        // Shortcuts of Vaultime that show an icon of an earlier version.
         let _com = Com::start();
         let scratch = folder();
         let root = short_path(&scratch);
@@ -497,7 +499,7 @@ mod tests {
     }
 
     #[test]
-    fn every_old_icon_stays_while_a_shortcut_is_locked() {
+    fn locked_shortcut_keeps_old_icons() {
         let _com = Com::start();
         let (root, folders, ours, [teal, orange], shortcut) = two_old_icons();
         let appearance = root.join("appearance");
@@ -527,7 +529,7 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_shortcut_keeps_no_old_icon() {
+    fn damaged_shortcut_frees_old_icons() {
         let _com = Com::start();
         let (root, folders, _, _, shortcut) = two_old_icons();
         let appearance = root.join("appearance");
@@ -542,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn an_icon_a_shortcut_still_shows_stays() {
+    fn icon_still_shown_stays() {
         let _com = Com::start();
         let root = folder();
         let (programs, appearance) = (root.join("Programs"), root.join("appearance"));

@@ -152,7 +152,7 @@ mod tests {
     }
 
     #[test]
-    fn finds_installed_games_from_the_apps_folder() {
+    fn finds_games_from_apps_folder() {
         let root = crate::test_support::scratch("wgc-test");
         let apps = root.join("apps");
         let tanks = root.join("World_of_Tanks_EU");

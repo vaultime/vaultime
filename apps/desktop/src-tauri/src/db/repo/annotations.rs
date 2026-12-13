@@ -192,7 +192,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_a_history_of_statuses_without_repeats() {
+    fn keeps_status_history_without_repeats() {
         let db = Database::open_in_memory().unwrap();
         let id = game(&db);
         assert!(
@@ -221,7 +221,8 @@ mod tests {
     }
 
     #[test]
-    fn a_linked_install_keeps_its_status_until_unlinked() {
+    fn unlinked_install_gets_status_back() {
+        // A linked install shows the status of the game it counts as meanwhile.
         let db = Database::open_in_memory().unwrap();
         let (steam, gog) = (game(&db), game(&db));
         set_game_status(&db, &steam, "backlog").unwrap();
@@ -281,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn notes_are_set_replaced_and_cleared() {
+    fn notes_set_replaced_and_cleared() {
         let db = Database::open_in_memory().unwrap();
         let id = game(&db);
         devices::ensure_device(&db, "device", "windows", "0.1.0").unwrap();

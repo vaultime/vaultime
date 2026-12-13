@@ -78,7 +78,8 @@ mod tests {
     const SOON: Duration = Duration::from_millis(50);
 
     #[test]
-    fn a_turn_waits_for_the_one_before_it_and_gives_up_after_its_wait() {
+    fn turn_waits_then_gives_up() {
+        // It waits for the turn before it of the same device, up to its wait.
         let turns: Arc<Turns<u8>> = Arc::default();
         let first = turns.take(1, Duration::ZERO).expect("nobody holds it");
         // Another device has its own turn.

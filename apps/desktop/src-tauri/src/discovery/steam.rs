@@ -421,7 +421,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_playtime_of_the_account_that_signed_in_last() {
+    fn reads_last_signed_in_playtime() {
         let root = crate::test_support::scratch("steam");
         write(
             &root.join("config/loginusers.vdf"),
@@ -464,7 +464,8 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_app_id_and_the_cached_cover() {
+    fn finds_app_id_and_cover() {
+        // The cover comes from the library cache.
         let root = crate::test_support::scratch("steam-test");
         let steamapps = root.join("steamapps");
         let install = steamapps.join("common").join("Balatro");
@@ -540,7 +541,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_vdf_value_unescapes_windows_paths() {
+    fn vdf_value_unescapes_windows_paths() {
         assert_eq!(
             extract_vdf_value(r#"		"path"		"D:\\SteamLibrary""#, "path"),
             Some(r"D:\SteamLibrary".into())
@@ -557,7 +558,8 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_link_to_the_main_library_counts_once() {
+    fn linked_main_library_counts_once() {
+        // A symbolic link to the main Steam folder, as on Linux.
         let home = crate::test_support::scratch("steam");
         let real = home.join(".local/share/Steam");
         fs::create_dir_all(real.join("steamapps")).unwrap();

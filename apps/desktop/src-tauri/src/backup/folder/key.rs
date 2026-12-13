@@ -1956,7 +1956,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn sealed_folder_key_fits_the_server() {
+    fn sealed_folder_key_fits_server() {
         let sealed = seal_for_account(&fixed(1), &[3; BACKUP_KEY_BYTES]).unwrap();
         // The server's `MAX_SEALED_FOLDER_KEY_HEX_CHARS`, worked out from this.
         assert_eq!(sealed.len(), 146);

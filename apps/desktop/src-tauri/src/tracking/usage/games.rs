@@ -349,7 +349,8 @@ mod tests {
     }
 
     #[test]
-    fn a_new_phone_counts_the_old_phones_game_as_the_one_it_adds() {
+    fn new_phone_takes_old_game() {
+        // Restored from the old phone, the game it adds takes the old one in.
         let old = Pc::phone("old-phone");
         let theirs = old.pick(DRIFT);
         old.play(&theirs, 30);
@@ -393,7 +394,8 @@ mod tests {
     }
 
     #[test]
-    fn the_same_game_comes_out_of_a_merge_in_either_order() {
+    fn merge_links_in_either_order() {
+        // Merged before or after the phone picks the app.
         let old = Pc::phone("old-phone");
         let theirs = old.pick(DRIFT);
         old.play(&theirs, 30);
@@ -432,7 +434,7 @@ mod tests {
     }
 
     #[test]
-    fn a_game_the_player_unlinked_stays_apart() {
+    fn unlinked_game_stays_apart() {
         let old = Pc::phone("old-phone");
         let theirs = old.pick(DRIFT);
         old.play(&theirs, 30);
@@ -459,7 +461,8 @@ mod tests {
     }
 
     #[test]
-    fn only_another_phones_game_of_the_same_app_links() {
+    fn only_same_app_links() {
+        // PC games that read like the package and another app stay apart.
         // A PC game whose launcher id reads like the package, and one of
         // the same title without an id.
         let desktop = Pc::new("desktop");
@@ -481,7 +484,8 @@ mod tests {
     }
 
     #[test]
-    fn two_old_phones_of_one_app_count_as_the_game_added_here() {
+    fn old_phones_count_as_one() {
+        // Two old phones' games of one app count as the game added here.
         let first = Pc::phone("first-phone");
         let a = first.pick(DRIFT);
         first.play(&a, 30);
@@ -518,7 +522,8 @@ mod tests {
     }
 
     #[test]
-    fn a_restore_keeps_this_phones_game_one_game_with_another_phones() {
+    fn restore_keeps_phone_game_linked() {
+        // Only the link by the package stays, a link by hand to another app goes.
         let new = Pc::phone("new-phone");
         let ours = new.pick(DRIFT);
         new.play(&ours, 30);
@@ -556,7 +561,8 @@ mod tests {
     }
 
     #[test]
-    fn a_restore_keeps_the_first_of_two_games_of_an_app_one_game_with_another_phones() {
+    fn restore_keeps_first_game_linked() {
+        // Two games of one app on this phone, and one of another phone.
         let new = Pc::phone("new-phone");
         let ours = new.pick(DRIFT);
         new.play(&ours, 30);
@@ -617,7 +623,8 @@ mod tests {
     }
 
     #[test]
-    fn an_app_becomes_a_game_once_with_its_icon_as_cover() {
+    fn app_becomes_game_once() {
+        // Its icon becomes the cover.
         integrity::ledger::act_as(Some(&integrity::ledger::test_pc("phone")));
         let dir = crate::test_support::scratch("phone-games");
         let db = Database::open_in_memory().unwrap();
@@ -663,7 +670,8 @@ mod tests {
     }
 
     #[test]
-    fn games_come_first_in_the_offer_and_known_ones_are_marked() {
+    fn offer_puts_games_first() {
+        // Apps already in the library are marked, a tablet's game is not.
         integrity::ledger::act_as(Some(&integrity::ledger::test_pc("phone")));
         let dir = crate::test_support::scratch("phone-offer");
         let db = Database::open_in_memory().unwrap();
@@ -715,7 +723,7 @@ mod tests {
     }
 
     #[test]
-    fn an_icon_that_does_not_read_leaves_the_game_without_a_cover() {
+    fn unreadable_icon_leaves_no_cover() {
         integrity::ledger::act_as(Some(&integrity::ledger::test_pc("phone")));
         let dir = crate::test_support::scratch("phone-games-broken");
         let db = Database::open_in_memory().unwrap();
@@ -745,7 +753,7 @@ mod tests {
     }
 
     #[test]
-    fn a_game_whose_package_is_not_written_is_not_added() {
+    fn unwritten_package_adds_no_game() {
         integrity::ledger::act_as(Some(&integrity::ledger::test_pc("phone")));
         let dir = crate::test_support::scratch("phone-games-unwritten");
         let db = Database::open_in_memory().unwrap();

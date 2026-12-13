@@ -162,7 +162,8 @@ mod tests {
     }
 
     #[test]
-    fn front_window_reads_cloud_sign_in() {
+    fn window_reads_cloud_sign_in() {
+        // The window comes in front, with cloud backup off and then on.
         let dir = crate::test_support::scratch("credentials-cloud");
         std::fs::create_dir_all(&*dir).unwrap();
         let stored = session::Stored {

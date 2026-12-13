@@ -1149,7 +1149,7 @@ mod tests {
     }
 
     #[test]
-    fn parts_of_one_play_no_copies() {
+    fn play_parts_are_no_copies() {
         // Played from 20:00 to 20:50 with the clock set back five minutes at
         // 20:30 and again at 20:45, so the parts show overlapping.
         let first = copy("a", 0, 30, false);
@@ -1208,7 +1208,7 @@ mod tests {
     }
 
     #[test]
-    fn skip_part_no_copy_of_next_day() {
+    fn skip_part_misses_next_day() {
         // A part shown a day on lies early on the timeline, so play of the
         // next day at the hours it showed is other play.
         let skipped = shown_later(copy("a", 5, 10, false), 24 * 60);
@@ -1230,7 +1230,7 @@ mod tests {
     }
 
     #[test]
-    fn short_copy_by_half_its_length() {
+    fn short_copies_meet_by_half() {
         // A play of 30 seconds read twice, the copies 10 seconds apart.
         let short = |id: &str, from_ms: i64| PlayCopy {
             id: id.into(),
@@ -1259,7 +1259,8 @@ mod tests {
     }
 
     #[test]
-    fn open_copy_cut_at_later_start() {
+    fn open_copy_cut_by_later() {
+        // Cut where the later copy starts on the timeline.
         let held = copy("a", 0, 50, true);
         let later = copy("b", 38, 59, false);
         assert_eq!(taken_over_at(&held, std::slice::from_ref(&later)), at(38));
@@ -1289,7 +1290,7 @@ mod tests {
     }
 
     #[test]
-    fn open_copy_yields_to_ended_copy() {
+    fn open_copy_yields_to_ended() {
         let held = copy("a", 0, 35, true);
         let whole = copy("b", 0, 50, false);
         assert_eq!(taken_over_at(&held, std::slice::from_ref(&whole)), at(0));
@@ -1373,7 +1374,7 @@ mod tests {
     }
 
     #[test]
-    fn beside_finds_copies_of_one_play() {
+    fn beside_finds_copies_of_play() {
         let member = |copy: PlayCopy, device: &str, phone: Option<&str>, package: &str| Member {
             copy: PlayCopy {
                 device_id: device.into(),
@@ -1518,7 +1519,7 @@ mod tests {
     }
 
     #[test]
-    fn skip_part_apart_from_next_day() {
+    fn skip_parts_yield_to_twins() {
         // A play from 20:00 to 20:10 whose clock showed a day on from 20:05,
         // and play of the next day at the hours that part showed, read on
         // two installs. Each copy meets only its twin.

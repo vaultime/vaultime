@@ -163,7 +163,7 @@ mod tests {
     }
 
     #[test]
-    fn skips_the_launch_helper_for_the_game() {
+    fn skips_game_launch_helper() {
         let scratch = crate::test_support::scratch("xbox-test");
         let folder = scratch.join("Some Game");
         let content = folder.join(CONTENT);

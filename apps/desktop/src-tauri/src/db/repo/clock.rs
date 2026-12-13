@@ -61,7 +61,8 @@ mod tests {
     }
 
     #[test]
-    fn old_rows_take_clock_from_time() {
+    fn migration_clock_matches_wall_time() {
+        // Rows from before the clock take theirs from their time.
         let db = Database::open_in_memory().unwrap();
         db.with_conn(|conn| {
             let time = "2026-10-02T18:10:00.123Z";

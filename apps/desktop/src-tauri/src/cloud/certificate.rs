@@ -368,7 +368,8 @@ mod tests {
     }
 
     #[test]
-    fn a_certificate_of_its_own_vouches_for_itself_while_it_is_valid() {
+    fn own_certificate_vouches_while_valid() {
+        // An expired self signed certificate vouches for nothing.
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let pinned = Pinned {
             system: Arc::new(
@@ -392,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn a_server_of_its_own_is_refused_until_its_fingerprint_is_trusted() {
+    fn own_server_refused_until_trusted() {
         let (address, fingerprint, served) = serve_tls(vec![health(), health()]);
         let first = Some((fingerprint.clone(), None));
         assert_eq!(refused_with_pin(&address), [first.clone(), first]);
@@ -424,7 +425,8 @@ mod tests {
     }
 
     #[test]
-    fn a_certificate_is_trusted_at_the_address_that_showed_it_alone() {
+    fn certificate_trusted_only_at_address() {
+        // Only at the address that showed it, never under another name.
         let (address, fingerprint, served) = serve_tls(vec![health(), health()]);
         // As the player typed it, without https.
         trust(address.trim_start_matches("https://"), &fingerprint).unwrap();
@@ -438,7 +440,8 @@ mod tests {
     }
 
     #[test]
-    fn a_qr_code_without_a_certificate_takes_the_one_trusted_for_its_address() {
+    fn bare_code_takes_trusted_certificate() {
+        // A QR code that names no certificate takes the one trusted for its address.
         let (address, fingerprint, served) = serve_tls(vec![health(), health()]);
         let check = |pin: Option<&str>| {
             let api = Server::with_pin(&address, pin.map(str::to_owned)).unwrap();
@@ -489,7 +492,7 @@ mod tests {
 
     #[test]
     #[ignore = "needs a running API with its own certificate, set VAULTIME_E2E_API and VAULTIME_E2E_FINGERPRINT"]
-    fn a_real_server_is_trusted_by_the_fingerprint_in_its_log() {
+    fn logged_fingerprint_trusts_real_server() {
         let api = std::env::var("VAULTIME_E2E_API").unwrap();
         let logged = std::env::var("VAULTIME_E2E_FINGERPRINT").unwrap();
         assert_eq!(refused(&api), [Some(logged.clone()), Some(logged.clone())]);

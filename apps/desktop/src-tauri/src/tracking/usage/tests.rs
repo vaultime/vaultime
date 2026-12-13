@@ -104,7 +104,7 @@ fn counted_at(db: &Database, session_id: &str, minutes: i64) -> i64 {
 }
 
 #[test]
-fn hand_play_beside_held_read_counts() {
+fn hand_play_beside_held_counts() {
     let (db, ids) = phone_with(&[GAME]);
     held_from(&db, &ids[0], 0);
     // Play added on another device after the held session's last event.
@@ -187,7 +187,8 @@ fn assert_sound(db: &Database, session: &Session) {
 }
 
 #[test]
-fn the_phone_reads_the_kinds_and_writes_the_journal_the_core_expects() {
+fn phone_journal_matches_core() {
+    // The event kinds the phone reads and the journal it writes.
     use crate::constants::{
         USAGE_FIRST_READ_MS, USAGE_JOURNAL_DIR, USAGE_JOURNAL_EXTENSION, USAGE_PACKAGES_FILE,
     };
@@ -257,7 +258,7 @@ fn the_phone_reads_the_kinds_and_writes_the_journal_the_core_expects() {
 }
 
 #[test]
-fn an_evening_with_a_game_is_one_session_of_active_time() {
+fn evening_is_one_active_session() {
     let (db, ids) = phone_with(&[GAME]);
     let history = [resumed(at(2), GAME), paused(at(41), GAME)];
     let read = read_at(&db, &history, 60);
@@ -294,7 +295,8 @@ fn an_evening_with_a_game_is_one_session_of_active_time() {
 }
 
 #[test]
-fn the_screen_off_and_a_call_are_pauses_that_count_nowhere() {
+fn pauses_count_nowhere() {
+    // The screen off and a call that takes the front.
     let (db, ids) = phone_with(&[GAME]);
     let history = [
         resumed(at(2), GAME),
@@ -347,7 +349,8 @@ fn the_screen_off_and_a_call_are_pauses_that_count_nowhere() {
 }
 
 #[test]
-fn stretches_just_under_the_join_gap_are_one_session_and_at_it_two() {
+fn join_gap_splits_sessions() {
+    // Just under the gap stays one session, at the gap makes two.
     let gap = USAGE_JOIN_GAP_MS / MINUTE;
     let (db, _) = phone_with(&[GAME]);
     let under = [
@@ -375,7 +378,7 @@ fn stretches_just_under_the_join_gap_are_one_session_and_at_it_two() {
 }
 
 #[test]
-fn a_game_still_in_front_waits_and_is_never_cut_in_two() {
+fn game_in_front_waits_whole() {
     let (db, ids) = phone_with(&[GAME]);
     let mut history = vec![
         resumed(at(0), GAME),
@@ -428,7 +431,8 @@ fn a_game_still_in_front_waits_and_is_never_cut_in_two() {
 }
 
 #[test]
-fn a_session_that_just_ended_waits_until_nothing_can_join_it() {
+fn ended_session_waits_out_gap() {
+    // It waits until nothing can join it.
     let (db, ids) = phone_with(&[GAME]);
     let history = [resumed(at(0), GAME), paused(at(30), GAME)];
     let soon = read_at(&db, &history, 35);
@@ -584,7 +588,8 @@ fn restore_own(phone: &crate::backup::testing::Pc, backup: &std::path::Path) {
 }
 
 #[test]
-fn hand_play_after_left_open_read() {
+fn hand_play_after_left_open() {
+    // A read session that a restore left open.
     let (phone, backup) = phone_holding_play_backed_up();
     restore_own(&phone, &backup);
     let [held] = all_sessions(&phone.db).try_into().unwrap();
@@ -700,7 +705,7 @@ fn held_play_without_history_ends() {
 }
 
 #[test]
-fn reading_the_same_days_again_writes_nothing_twice() {
+fn rereading_days_writes_nothing_twice() {
     let (db, ids) = phone_with(&[GAME, PUZZLE]);
     let history = [
         resumed(at(0), GAME),
@@ -741,7 +746,8 @@ fn reading_the_same_days_again_writes_nothing_twice() {
 }
 
 #[test]
-fn a_session_the_player_added_keeps_no_read_play_out() {
+fn hand_session_blocks_no_reads() {
+    // A session the player added over play the phone read.
     let (db, ids) = phone_with(&[GAME]);
     corrections::add_manual_session(
         &db,
@@ -762,7 +768,8 @@ fn a_session_the_player_added_keeps_no_read_play_out() {
 }
 
 #[test]
-fn a_read_session_shortened_by_hand_brings_none_of_its_time_back() {
+fn trimmed_read_stays_trimmed() {
+    // A read session shortened by hand, and a later read over it.
     let (db, ids) = phone_with(&[GAME]);
     let history = [
         resumed(at(0), GAME),
@@ -785,7 +792,7 @@ fn a_read_session_shortened_by_hand_brings_none_of_its_time_back() {
 }
 
 #[test]
-fn only_the_games_of_this_phone_count() {
+fn only_this_phones_games_count() {
     let (db, _) = phone_with(&[GAME]);
     let other = add_game(&db, PUZZLE);
     db.with_conn(|conn| {
@@ -806,7 +813,8 @@ fn only_the_games_of_this_phone_count() {
 }
 
 #[test]
-fn the_first_games_picked_bring_the_history_before_them() {
+fn first_picks_bring_earlier_history() {
+    // A read before any game is picked moves nothing.
     let (db, _) = phone_with(&[]);
     let history = [resumed(at(0), GAME), paused(at(20), GAME)];
     let nothing = read_at(&db, &history, 60);
@@ -904,7 +912,8 @@ fn pick_during_fetch_read_next() {
 }
 
 #[test]
-fn history_before_the_last_read_and_after_now_is_left_alone() {
+fn history_outside_read_left_alone() {
+    // History before the last read and after now.
     let margin = USAGE_REREAD_MARGIN_MS / MINUTE;
     let (db, _) = phone_with(&[GAME]);
     settings::set_setting(&db, USAGE_READ_UNTIL_SETTING, &at(50 + margin).to_string()).unwrap();
@@ -930,7 +939,7 @@ fn history_before_the_last_read_and_after_now_is_left_alone() {
 }
 
 #[test]
-fn a_clock_set_back_never_loses_the_stretch_the_read_waits_on() {
+fn set_back_keeps_waiting_play() {
     const SECOND: i64 = 1_000;
     let (db, ids) = phone_with(&[GAME]);
     // Played from 20:00 to 20:30 and read at 20:35, while it could still join.
@@ -963,7 +972,7 @@ fn a_clock_set_back_never_loses_the_stretch_the_read_waits_on() {
 }
 
 #[test]
-fn a_clock_that_ran_ahead_leaves_nothing_unread_once_it_is_back() {
+fn ahead_clock_leaves_nothing_unread() {
     let (db, ids) = phone_with(&[GAME]);
     // A read while the clock was set a week ahead.
     read_at(&db, &[], 7 * 24 * 60);
@@ -987,7 +996,7 @@ fn a_clock_that_ran_ahead_leaves_nothing_unread_once_it_is_back() {
 }
 
 #[test]
-fn a_reboot_in_the_middle_of_play_ends_the_session_where_the_record_ends() {
+fn reboot_ends_where_record_ends() {
     let (db, _) = phone_with(&[GAME]);
     let history = [
         resumed(at(0), GAME),
@@ -1048,7 +1057,7 @@ fn restart_ends_session_before_log() {
 }
 
 #[test]
-fn play_across_midnight_is_one_session_on_both_days() {
+fn midnight_play_is_one_session() {
     let (db, _) = phone_with(&[GAME]);
     // 23:30 to 00:40 in UTC, and in every other zone some hour.
     let history = [resumed(at(210), GAME), paused(at(280), GAME)];
@@ -1061,7 +1070,8 @@ fn play_across_midnight_is_one_session_on_both_days() {
 }
 
 #[test]
-fn a_read_whose_place_moved_since_its_events_were_fetched_writes_nothing() {
+fn stale_read_writes_nothing() {
+    // Its place moved since its events were fetched.
     let (db, ids) = phone_with(&[GAME]);
     read_at(&db, &[], -60);
     assert_eq!(read_until(&db).unwrap(), Some(at(-60)));
@@ -1166,7 +1176,8 @@ fn reinstall_skips_earlier_play() {
 }
 
 #[test]
-fn a_restore_on_a_phone_that_read_play_itself_reads_its_days_again() {
+fn restore_rereads_own_days() {
+    // A restore on a phone that read play itself.
     const TABLET: &str = "tablet";
     let (db, ids) = phone_with(&[GAME]);
     devices::ensure_device(&db, TABLET, "android", "0.8.0").unwrap();
@@ -1191,7 +1202,8 @@ fn a_restore_on_a_phone_that_read_play_itself_reads_its_days_again() {
 }
 
 #[test]
-fn earlier_open_copy_covers_to_checkpoint() {
+fn open_copy_covers_to_checkpoint() {
+    // A copy that an earlier install left open.
     const EARLIER: &str = "earlier-install";
     let (db, _) = phone_with(&[GAME]);
     for device in [PHONE, EARLIER] {
@@ -1219,7 +1231,7 @@ fn earlier_open_copy_covers_to_checkpoint() {
 }
 
 #[test]
-fn hand_play_counts_beside_cut_copy() {
+fn hand_play_beside_cut_counts() {
     const EARLIER: &str = "earlier-install";
     let (db, ids) = phone_with(&[GAME]);
     for device in [PHONE, EARLIER] {
@@ -1260,7 +1272,7 @@ fn hand_play_counts_beside_cut_copy() {
 }
 
 #[test]
-fn open_copy_yields_to_later_copy() {
+fn open_copy_yields_to_later() {
     const EARLIER: &str = "earlier-install";
     let (db, _) = phone_with(&[GAME]);
     for device in [PHONE, EARLIER] {
@@ -1406,7 +1418,7 @@ fn earlier_install_covers_own_time() {
 }
 
 #[test]
-fn a_read_waits_while_the_ledger_moves() {
+fn read_waits_while_ledger_moves() {
     let phone = integrity::ledger::test_pc(PHONE);
     let (db, _) = phone_with(&[GAME]);
     let history = [resumed(at(0), GAME), paused(at(30), GAME)];
@@ -1426,7 +1438,8 @@ fn a_read_waits_while_the_ledger_moves() {
 }
 
 #[test]
-fn a_session_longer_than_a_pin_interval_passes_the_ledger_check() {
+fn long_session_passes_ledger_check() {
+    // A session longer than a pin interval.
     let (db, _) = phone_with(&[GAME]);
     let history = [
         resumed(at(0), GAME),

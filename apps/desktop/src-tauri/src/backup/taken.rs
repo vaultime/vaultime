@@ -248,7 +248,7 @@ mod tests {
     use crate::backup::testing::Pc;
 
     #[test]
-    fn what_a_backup_cut_short_took_goes_at_the_next_start() {
+    fn start_clears_cut_short_take() {
         let pc = Pc::new("desktop");
         let game = pc.game("Hades", None);
         pc.play(&game, 30);
@@ -267,7 +267,8 @@ mod tests {
     }
 
     #[test]
-    fn what_was_taken_stays_as_it_was_and_holds_no_file_of_the_artwork_open() {
+    fn taken_stays_without_holding_artwork() {
+        // What was taken stays as it was while a restore swaps the artwork.
         let pc = Pc::new("desktop");
         let game = pc.game("Hades", None);
         pc.play(&game, 30);
@@ -326,7 +327,8 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_that_could_not_be_written_or_finished_leaves_nothing_behind() {
+    fn failed_backup_leaves_nothing_behind() {
+        // A backup that could not be written and one that could not be finished.
         let pc = Pc::new("desktop");
         let game = pc.game("Hades", None);
         pc.play(&game, 30);
@@ -351,7 +353,8 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_never_writes_into_a_folder_of_its_name_that_is_there() {
+    fn never_writes_into_existing_folder() {
+        // A folder of the backup's own name is there already.
         let pc = Pc::new("desktop");
         let game = pc.game("Hades", None);
         pc.play(&game, 30);

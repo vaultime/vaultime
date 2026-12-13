@@ -156,7 +156,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lists_installed_games_with_their_native_programs() {
+    fn lists_games_with_native_programs() {
         let root = crate::test_support::scratch("itch-test");
         let library = root.join("apps");
         let folder = library.join("some-game");

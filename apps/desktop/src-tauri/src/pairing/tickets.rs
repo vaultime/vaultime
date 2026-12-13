@@ -96,7 +96,8 @@ mod tests {
     }
 
     #[test]
-    fn a_ticket_lets_one_connection_in_where_its_answer_said_and_only_for_a_while() {
+    fn ticket_admits_one_connection() {
+        // Only where its answer said, by its own gate, and until it runs out.
         let tickets = Tickets::default();
         let key = FindKey::new(&[1; 32], &GUEST);
         let now = Instant::now();

@@ -192,7 +192,8 @@ mod tests {
         target_os = "macos",
         windows
     ))]
-    fn the_time_since_boot_runs_within_one_start() {
+    fn uptime_runs_within_one_start() {
+        // The time since boot, read twice and against a restart.
         let before = SinceBoot::now().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(30));
         let after = SinceBoot::now().unwrap();

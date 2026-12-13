@@ -235,7 +235,8 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_days_in_order_from_where_the_last_read_stopped() {
+    fn reads_on_from_last_read() {
+        // Days in order, past a line cut short, and a missing folder.
         let dir = crate::test_support::scratch("usage-journal");
         fs::create_dir_all(&dir).unwrap();
         write_day(&dir, "2026-11-29", &[resumed(100, "a"), paused(200, "a")]);
@@ -259,7 +260,7 @@ mod tests {
     }
 
     #[test]
-    fn moves_each_line_by_its_copy() {
+    fn moves_each_line_by_copy() {
         let dir = crate::test_support::scratch("usage-journal-moved");
         fs::create_dir_all(&dir).unwrap();
         let copied = |boot, event: RawUsageEvent| RawUsageEvent {
@@ -329,7 +330,8 @@ mod tests {
     }
 
     #[test]
-    fn the_journal_counts_only_before_what_android_still_holds() {
+    fn journal_counts_before_android_history() {
+        // The journal counts only before what Android still holds.
         let dir = crate::test_support::scratch("usage-journal-live");
         fs::create_dir_all(&dir).unwrap();
         write_day(
@@ -358,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn prunes_the_days_no_read_needs_again_but_never_the_newest() {
+    fn prunes_unneeded_days_but_newest() {
         let dir = crate::test_support::scratch("usage-journal-prune");
         fs::create_dir_all(&dir).unwrap();
         write_day(&dir, "2026-11-28", &[resumed(100, "a")]);
@@ -409,7 +411,7 @@ mod tests {
     }
 
     #[test]
-    fn leaves_the_packages_for_the_worker() {
+    fn leaves_packages_for_worker() {
         let dir = crate::test_support::scratch("usage-journal-packages");
         leave_packages(
             &dir,

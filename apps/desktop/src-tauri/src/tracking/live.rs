@@ -131,7 +131,7 @@ mod tests {
     }
 
     #[test]
-    fn brings_open_sessions_up_to_the_latest_tick() {
+    fn open_sessions_reach_latest_tick() {
         let live = LiveSessions::default();
         let counters = LiveCounters {
             runtime_ms: 45_000,
@@ -158,7 +158,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_when_each_session_was_counted() {
+    fn keeps_when_sessions_were_counted() {
         let live = LiveSessions::default();
         let tick = |ms| DateTime::from_timestamp_millis(ms).unwrap();
         let counters = LiveCounters {

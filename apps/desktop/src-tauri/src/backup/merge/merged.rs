@@ -601,7 +601,8 @@ mod tests {
     }
 
     #[test]
-    fn a_record_of_vaultime_0_7_reads_as_the_time_alone() {
+    fn old_record_reads_as_time() {
+        // A record that Vaultime 0.7 stored, which held only the time.
         let stored = r#"{"laptop":"2026-11-20T10:00:00Z","phone":{"cloud":"b1"}}"#;
         let read: HashMap<String, Stored> = serde_json::from_str(stored).unwrap();
         assert!(matches!(&read["laptop"], Stored::Made(_)));
@@ -617,7 +618,7 @@ mod tests {
     }
 
     #[test]
-    fn made_at_goes_by_the_ledger_first() {
+    fn made_at_follows_ledger_first() {
         let noted = Some("2026-12-11T16:00:00Z".to_owned());
         let earlier = "2026-12-11T09:00:00Z";
         let later = "2026-12-11T17:00:00Z";
@@ -639,7 +640,8 @@ mod tests {
     }
 
     #[test]
-    fn a_cloud_backup_is_newer_by_its_id_and_ledger_not_by_its_clock() {
+    fn newer_by_id_and_ledger() {
+        // A cloud backup's clock never makes it newer.
         let record = Merged {
             cloud: Some("b1".into()),
             heads: vec![head("k0", 30), head("k1", 9)],
@@ -659,7 +661,8 @@ mod tests {
     }
 
     #[test]
-    fn the_cloud_keeps_an_entry_of_each_key_and_reads_the_single_one_noted_before() {
+    fn cloud_keeps_entry_per_key() {
+        // It also reads the single entry a record noted before.
         let stored = r#"{"laptop":{"key":"k1","sequence":4,"hash":"h"},"phone":[]}"#;
         let read: HashMap<String, StoredHeads> = serde_json::from_str(stored).unwrap();
         assert!(matches!(&read["laptop"], StoredHeads::One(head) if head.sequence == 4));
@@ -676,7 +679,8 @@ mod tests {
     }
 
     #[test]
-    fn two_notes_of_a_device_keep_the_newer_entry_of_each_key_and_its_newest_key_last() {
+    fn joined_notes_keep_newer_entries() {
+        // Two notes of a device join with the device's newest key last.
         // This side saw the device go on to a new key, the other did not.
         let mine = vec![head("k1", 9), head("k2", 3)];
         assert_eq!(
@@ -693,7 +697,8 @@ mod tests {
     }
 
     #[test]
-    fn a_restored_backup_of_an_earlier_key_never_puts_that_key_last() {
+    fn restored_old_key_never_last() {
+        // A restored backup of a key that the device used before.
         // This device saw the device go on to a new key without a handover,
         // then restores an older backup of the earlier one.
         let seen = vec![head("k1", 25), head("k2", 5)];
@@ -713,7 +718,8 @@ mod tests {
     }
 
     #[test]
-    fn fields_of_a_newer_vaultime_stay_in_a_record() {
+    fn newer_fields_stay_in_record() {
+        // The fields come from a newer Vaultime.
         let stored = r#"{"cloud":"b1","later":{"kept":true}}"#;
         let record: Merged = serde_json::from_str(stored).unwrap();
         assert_eq!(record.cloud.as_deref(), Some("b1"));

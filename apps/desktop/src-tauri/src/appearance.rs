@@ -235,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn scales_a_large_picture_down_and_keeps_its_shape() {
+    fn scales_large_picture_keeping_shape() {
         let root = temp_dir("background");
         let source = root.join("wide.png");
         // Two rows are enough to show the shape, and keep the test quick.
@@ -266,7 +266,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_a_small_picture_at_its_size() {
+    fn keeps_small_picture_size() {
         let root = temp_dir("background");
         let source = root.join("small.png");
         write_png(&source, 300, 200);
@@ -277,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_is_no_picture_keeps_the_old_one() {
+    fn non_picture_keeps_old_background() {
         let root = temp_dir("background");
         let source = root.join("picture.png");
         write_png(&source, 40, 30);
@@ -298,7 +298,7 @@ mod tests {
     }
 
     #[test]
-    fn takes_wide_game_art_over_the_cover() {
+    fn prefers_wide_art_over_cover() {
         let root = temp_dir("background");
         let cache = AssetManager::new(root.join("asset-cache"));
         let db = Database::open_in_memory().unwrap();
@@ -338,7 +338,8 @@ mod tests {
     }
 
     #[test]
-    fn never_reads_game_art_outside_the_cache() {
+    fn refuses_art_outside_cache() {
+        // Game art whose paths lead out of the cache, also through a parent folder.
         let root = temp_dir("background");
         let cache = AssetManager::new(root.join("asset-cache"));
         fs::create_dir_all(cache.cache_dir()).unwrap();

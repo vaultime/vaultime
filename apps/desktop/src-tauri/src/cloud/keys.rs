@@ -516,7 +516,7 @@ mod tests {
     // Accounts made today must open with every later version. The HKDF and
     // HMAC values were checked against Python's standard library.
     #[test]
-    fn a_password_gives_the_same_keys_in_every_version() {
+    fn password_keys_stay_the_same() {
         let keys = stretch("correct horse battery staple", &settings()).unwrap();
         assert_eq!(
             hex::encode(&keys.login_key),
@@ -547,7 +547,8 @@ mod tests {
     }
 
     #[test]
-    fn the_password_wrap_opens_only_with_that_password_and_those_settings() {
+    fn wrap_needs_password_and_settings() {
+        // Another key id or the recovery key opens nothing either.
         let settings = settings();
         let keys = stretch("correct horse battery staple", &settings).unwrap();
         let account = AccountKey::new().unwrap();
@@ -571,7 +572,8 @@ mod tests {
     }
 
     #[test]
-    fn the_recovery_wrap_carries_the_key_of_0_7_along() {
+    fn recovery_wrap_carries_old_key() {
+        // The key of 0.7 comes along, and the stored form reads back.
         let account = AccountKey::keeping(&[5; ACCOUNT_KEY_BYTES]).unwrap();
         let recovery = RecoveryKey::new().unwrap();
         let wrap = account.wrap_with_recovery(&recovery).unwrap();
@@ -620,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    fn subkeys_differ_from_each_other_and_the_key() {
+    fn subkeys_and_key_all_differ() {
         let account = AccountKey::new().unwrap();
         let keys = [
             *account.backup_key(),
@@ -635,7 +637,8 @@ mod tests {
     }
 
     #[test]
-    fn a_recovery_key_reads_back_however_it_is_typed() {
+    fn recovery_key_reads_however_typed() {
+        // Lowercase, with spaces or none, and o or l for zero or one.
         let key = RecoveryKey::new().unwrap();
         let shown = String::clone(&key.display());
         assert_eq!(shown.len(), 34, "{shown}");
@@ -675,7 +678,8 @@ mod tests {
     }
 
     #[test]
-    fn a_mistyped_recovery_key_is_caught_here() {
+    fn mistyped_recovery_key_caught_locally() {
+        // A changed, missing or extra character, or a key past 128 bits.
         let shown = String::clone(&FIXED_KEY.display());
         let mut chars: Vec<char> = shown.chars().collect();
         chars[5] = if chars[5] == 'A' { 'B' } else { 'A' };
@@ -734,7 +738,8 @@ mod tests {
     }
 
     #[test]
-    fn settings_from_the_server_keep_to_the_floor_and_the_cap() {
+    fn server_settings_kept_within_bounds() {
+        // Weaker settings, more memory than the cap or a bad salt are refused.
         let good = settings().wire();
         assert_eq!(KdfSettings::from_wire(&good).unwrap(), settings());
         for weaker in [

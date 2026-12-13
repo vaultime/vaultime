@@ -263,7 +263,8 @@ mod tests {
     }
 
     #[test]
-    fn black_white_and_grey_art_has_no_colors() {
+    fn grey_art_has_no_colors() {
+        // Black and white art counts as grey too.
         // A faint cast and a speck of color stay grey.
         for runs in [
             &[(900, 0, 0, 0, 255), (124, 38, 44, 38, 255)][..],
@@ -279,7 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn measures_how_light_the_art_is() {
+    fn measures_art_lightness() {
         let lightness = |runs: &[(usize, u8, u8, u8, u8)]| tint_of_pixels(&pixels(runs)).lightness;
         assert!((lightness(&[(1024, 255, 255, 255, 255)]).unwrap() - 1.0).abs() < 0.005);
         let half = lightness(&[(512, 0, 0, 0, 255), (512, 255, 255, 255, 255)]).unwrap();
@@ -288,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn takes_the_main_colors_instead_of_a_mix_of_them() {
+    fn takes_main_colors_not_mix() {
         let tint = tint_of_pixels(&pixels(&[(600, 220, 30, 30, 255), (424, 30, 60, 230, 255)]));
         // Red is near 29 degrees and blue near 264, a mix would be magenta.
         let [red, blue] = hues(&tint)[..] else {
@@ -300,7 +301,8 @@ mod tests {
     }
 
     #[test]
-    fn keeps_both_colors_of_a_logo_in_gold_and_blue() {
+    fn keeps_both_logo_colors() {
+        // A logo in gold and blue on black.
         let tint = tint_of_pixels(&pixels(&[
             (300, 0, 0, 0, 255),
             (360, 200, 160, 70, 255),
@@ -313,7 +315,8 @@ mod tests {
     }
 
     #[test]
-    fn leaves_out_a_small_second_color_and_a_neighboring_shade() {
+    fn drops_small_and_neighboring_colors() {
+        // A small second color, and a shade next to the first.
         let small = tint_of_pixels(&pixels(&[(900, 220, 30, 30, 255), (124, 30, 60, 230, 255)]));
         assert_eq!(small.colors.len(), 1);
         let shade = tint_of_pixels(&pixels(&[
@@ -324,7 +327,7 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_color_of_a_logo_on_a_transparent_field() {
+    fn finds_logo_color_on_transparency() {
         let tint = tint_of_pixels(&pixels(&[(900, 0, 0, 0, 0), (124, 40, 160, 60, 255)]));
         let [green] = hues(&tint)[..] else {
             panic!("one color expected, got {tint:?}");
@@ -333,7 +336,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_an_image_from_a_small_copy() {
+    fn reads_image_from_small_copy() {
         let image = DynamicImage::ImageRgb8(image::RgbImage::from_fn(400, 200, |x, _| {
             if x < 200 {
                 image::Rgb([220, 30, 30])
@@ -345,7 +348,7 @@ mod tests {
     }
 
     #[test]
-    fn the_see_through_edges_of_a_logo_keep_its_color() {
+    fn see_through_edges_keep_color() {
         // Red with every fourth pixel see-through, as at a logo's edge, so
         // each pixel of the small copy is three quarters covered.
         let image = DynamicImage::ImageRgba8(image::RgbaImage::from_fn(256, 256, |x, y| {
