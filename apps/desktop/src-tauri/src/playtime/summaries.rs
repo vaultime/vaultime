@@ -1334,6 +1334,43 @@ mod tests {
     }
 
     #[test]
+    fn running_play_set_back_counts() {
+        use crate::playtime::testing::running;
+        let db = database();
+        let one = game(&db, "One");
+        let here = crate::integrity::ledger::this_device().unwrap();
+        crate::db::repo::devices::ensure_device(&db, &here, "test", "0.1.0").unwrap();
+        // The tracker here runs it: Monday the 12th from 10:00 in Berlin, set
+        // back five days at 10:30.
+        running(
+            &db,
+            &one,
+            &here,
+            "2026-10-12T08:00:00Z",
+            &[
+                Mark::Check(30, 30, 30),
+                Mark::Step(30, -5 * 24 * 60),
+                Mark::Check(60, 60, 60),
+            ],
+        );
+        let live = LiveSessions::default();
+        let now = utc("2026-10-14T10:00:00Z").timestamp_millis();
+        let set_back = Some(utc("2026-10-07T08:30:00Z").timestamp_millis());
+        let first_of = |game_id: Option<&str>| {
+            crate::playtime::totals::first_play(&db, &live, game_id, now)
+                .unwrap()
+                .as_deref()
+                .and_then(wall_ms)
+        };
+        assert_eq!(first_of(None), set_back);
+        assert_eq!(first_of(Some(&one)), set_back);
+        let week =
+            crate::playtime::journal::journal_week(&db, &live, &Berlin, date("2026-10-12"), now)
+                .unwrap();
+        assert_eq!(week.first_start.as_deref().and_then(wall_ms), set_back);
+    }
+
+    #[test]
     fn longest_tie_takes_earliest_start() {
         let db = database();
         let session = |id: &str, start: &str| Session {

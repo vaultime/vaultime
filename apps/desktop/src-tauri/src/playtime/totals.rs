@@ -54,18 +54,78 @@ pub struct PlayTotal {
 }
 
 /// Where the first play lies, of all or of `game_id` and the games linked
-/// to it, in milliseconds: the first quarter hour that counts time, or the
-/// start of a session before it that is play (`counts_as_play`), as one
-/// whose time counts only from later on or one that just started. Running
-/// sessions count as of `live`. Pages that reach back to the start of play
-/// reach back to there. None without play.
+/// to it, in milliseconds: the first stored quarter hour that counts time,
+/// or the start of a session before it that is play (`counts_as_play`), as
+/// one whose time counts only from later on or one that just started, or
+/// where the play of a session the tracker here runs begins, which a clock
+/// set back may place before its start and no stored slice holds. Running
+/// sessions count as of `live`. The stats, a game's history and the journal reach back
+/// to there. None without play.
 pub(crate) fn first_play_ms(
     conn: &rusqlite::Connection,
     live: &LiveSessions,
     game_id: Option<&str>,
     now_ms: i64,
 ) -> Result<Option<i64>> {
-    let slice: Option<i64> = match game_id {
+    let slice = first_stored_play_ms(conn, game_id)?;
+    // Past every stored time, which all start with a four digit year.
+    let before = slice
+        .and_then(DateTime::from_timestamp_millis)
+        .map_or_else(|| "~".to_owned(), crate::integrity::format_timestamp);
+    // The sessions that start before it, weighed at once with the running
+    // ones. A finished one without time is never play, and most start in or
+    // after the quarter hour of their first play, so few come.
+    let mut weighed: Vec<Session> = conn
+        .prepare_cached(
+            "SELECT * FROM sessions
+             WHERE started_at_wall < ?1 AND (ended_at_wall IS NULL OR runtime_ms > 0)
+               AND (?2 IS NULL OR sessions.game_id = ?2 OR sessions.game_id IN
+                   (SELECT game_id FROM game_links WHERE linked_game_id = ?2))",
+        )?
+        .query_map(
+            params![before, game_id],
+            crate::db::repo::sessions::row_to_session,
+        )?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(map_db)?;
+    let running = running_sessions(conn, game_id)?;
+    let running_ids: HashSet<&str> = running.iter().map(|session| session.id.as_str()).collect();
+    weighed.retain(|session| !running_ids.contains(session.id.as_str()));
+    weighed.extend(running.iter().cloned());
+    for session in &mut weighed {
+        live.apply(session);
+    }
+    show_counted_in(conn, live, &mut weighed, now_ms)?;
+    let mut first = slice;
+    for session in weighed.iter().filter(|session| session.counts_as_play) {
+        let start = if running_ids.contains(session.id.as_str()) {
+            running_play_start(conn, live, session)?
+        } else {
+            wall_ms(&session.started_at_wall)
+        };
+        first = first.into_iter().chain(start).min();
+    }
+    Ok(first)
+}
+
+/// Where the play of a session the tracker here runs begins: its start, or
+/// earlier where a clock set back while it ran placed some of it there.
+fn running_play_start(
+    conn: &rusqlite::Connection,
+    live: &LiveSessions,
+    session: &Session,
+) -> Result<Option<i64>> {
+    let extent = running_extent(conn, live, session)?.map(|(start, _)| start);
+    Ok(extent
+        .into_iter()
+        .chain(wall_ms(&session.started_at_wall))
+        .min())
+}
+
+/// The first stored quarter hour that counts time, of all or of `game_id`
+/// and the games linked to it. Sessions the tracker here runs store none.
+fn first_stored_play_ms(conn: &rusqlite::Connection, game_id: Option<&str>) -> Result<Option<i64>> {
+    match game_id {
         None => conn.query_row(
             "SELECT MIN(slice_start) FROM play_slices WHERE runtime_ms > 0",
             [],
@@ -82,31 +142,7 @@ pub(crate) fn first_play_ms(
             |row| row.get(0),
         ),
     }
-    .map_err(map_db)?;
-    // Past every stored time, which all start with a four digit year.
-    let before = slice
-        .and_then(DateTime::from_timestamp_millis)
-        .map_or_else(|| "~".to_owned(), crate::integrity::format_timestamp);
-    // The sessions that start before it, earliest first, until one is play.
-    // A finished one without time never is, and most start in or after the
-    // quarter hour of their first play, so few are weighed.
-    let mut earlier = conn.prepare_cached(
-        "SELECT * FROM sessions
-         WHERE started_at_wall < ?1 AND (ended_at_wall IS NULL OR runtime_ms > 0)
-           AND (?2 IS NULL OR sessions.game_id = ?2 OR sessions.game_id IN
-               (SELECT game_id FROM game_links WHERE linked_game_id = ?2))
-         ORDER BY started_at_wall, id",
-    )?;
-    let mut rows = earlier.query(params![before, game_id])?;
-    while let Some(row) = rows.next()? {
-        let mut session = [crate::db::repo::sessions::row_to_session(row)?];
-        live.apply(&mut session[0]);
-        show_counted_in(conn, live, &mut session, now_ms)?;
-        if session[0].counts_as_play {
-            return Ok(wall_ms(&session[0].started_at_wall).or(slice));
-        }
-    }
-    Ok(slice)
+    .map_err(map_db)
 }
 
 /// Where the first play lies, of all or of `game_id` as shown, see
