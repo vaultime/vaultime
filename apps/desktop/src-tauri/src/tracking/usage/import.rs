@@ -53,12 +53,14 @@ pub const CLOCK_SET_FIELD: &str = "clock_set_ms";
 
 /// The field of a read session's start with where it began on the phone's
 /// own timeline, see `clock::Place`, pinned with the session, or null where
-/// the read cannot tell. A read session lies in one clock, so on the
-/// timeline it runs on from there as far as it runs in what the clock
-/// showed. Copies of one play a phone read twice lie at one place, and the
-/// parts of one play, which a read ends where the clock changed, one after
-/// another, see `copies`. A session written before reads pinned it has
-/// none.
+/// the read cannot tell, see `Placing::placed`: play of an earlier start
+/// before the clock log began, play under a count of starts that holds two
+/// starts, and a line of the usage journal it cannot move into the clock
+/// now. A read session lies in one clock, so on the timeline it runs on
+/// from there as far as it runs in what the clock showed. Copies of one
+/// play a phone read twice lie at one place, and the parts of one play,
+/// which a read ends where the clock changed, one after another, see
+/// `copies`. A session written before reads pinned it has none.
 pub const TIMELINE_FIELD: &str = "timeline";
 
 /// The field of the checkpoint or end of a stretch whose times the read could

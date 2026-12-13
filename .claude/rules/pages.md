@@ -29,6 +29,19 @@ paths:
   choices drawn as `role="radio"` buttons uses `RadioGroup`, which gives
   them the arrow keys, while native radio inputs bring their own.
 
+## Play time on pages
+
+- The core works out every time a page shows (`playtime.md`). Every count
+  of sessions, in the journal, the stats and the library, takes those that
+  are play (`countsAsPlay` reads the flag), and pages sum, pick, count and
+  size by counted time. No page sums `record_*`. A line shows its counted
+  time with a note for each part that counts elsewhere, and the correction
+  dialog shows the record.
+- Pages put a game's part beside a bar and in every share or "most of it",
+  through `lib/shares.ts`, quote the game played most by the part it ranks
+  by (`rankedPart`), show a game's own time only where they say how long it
+  ran, and name no hidden top game where hidden games stay out.
+
 ## UX
 
 - **Type.** Mona Sans wide and heavy for titles (`font-display`, 125 %
