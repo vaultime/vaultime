@@ -12,8 +12,8 @@
 //! from them only a program of a bundle marked as a game is noted.
 //!
 //! A program that runs from a Steam library, a game folder, a folder a
-//! launcher installs its games in or a folder that changed since the run's
-//! first look that read every launcher began, without being a game of the
+//! launcher installs its games in or a folder made since the run's first
+//! look that read every launcher began, without being a game of the
 //! library, also asks for one more look for new games, once in a run, as a
 //! launcher may have installed it since. Its ask holds until a look that
 //! read every launcher covered it. Steam's own tools never ask, and neither
@@ -56,12 +56,13 @@ pub struct SeenPrograms {
     asked: HashSet<String>,
     /// The programs that never ask in this run, by path key: those named
     /// like no game, those that may not be offered, Steam's own tools, and
-    /// those outside the folders above whose folder did not change since the
+    /// those outside the folders above whose folder was made before the
     /// first whole look or holds no installs.
     never: HashSet<String>,
     /// Folders no launcher installs a game in, as the system's temporary
     /// folder, where each run of a program may make a folder of its own, and
-    /// Windows' own folder, the same way as `roots`.
+    /// Windows' own folder, the same way as `roots`, see
+    /// `no_install_folders`.
     no_installs: Vec<String>,
     /// Where the asks for a look go.
     look_again: Arc<LookAgain>,
@@ -130,7 +131,7 @@ impl SeenPrograms {
 
     /// Asks for one more look for new games when a program runs from a Steam
     /// game's folder, a game folder, a folder a launcher installs its games
-    /// in or a folder that changed since the first whole look began, that
+    /// in or a folder made since the first whole look began, that
     /// looks like a game and that no game of the library runs, as `in_library` tells at
     /// each tick, so a game a restore dropped asks
     /// too, once for each program in a run. It reads the process list, not
@@ -169,7 +170,7 @@ impl SeenPrograms {
             if in_library(process) {
                 continue;
             }
-            if !from_a_game_folder && !self.in_a_changed_folder(key, path) {
+            if !from_a_game_folder && !self.in_a_new_folder(key, path) {
                 continue;
             }
             if !may_offer(Path::new(path), &app_folders()) {
@@ -186,27 +187,27 @@ impl SeenPrograms {
         }
     }
 
-    /// Whether the folder of the program at `path` changed after the run's
-    /// first look that read every launcher began, as a folder does when it
-    /// is made or a file goes in, so that look may not have seen what a
-    /// launcher put there, as Battle.net puts its games straight in the
-    /// system's folder for programs, also where the install began before
-    /// that look. One from an older folder, from a folder that holds no
-    /// installs or from one whose time does not read asks no more in this
-    /// run, as the first whole look never moves. None asks before that
+    /// Whether the folder of the program at `path` was made after the run's
+    /// first look that read every launcher began, so that look cannot have
+    /// seen what a launcher put there, as Battle.net puts its games straight
+    /// in the system's folder for programs. Only a new folder counts, not
+    /// one that changed, as a folder of programs changes with every update
+    /// of one of them. One from an older folder, from a folder that holds no
+    /// installs or from one that tells no time it was made asks no more in
+    /// this run, as the first whole look never moves. None asks before that
     /// look, which reads what was installed before it.
-    fn in_a_changed_folder(&mut self, key: &str, path: &str) -> bool {
+    fn in_a_new_folder(&mut self, key: &str, path: &str) -> bool {
         let Some(looked) = self.look_again.first_whole_look_began() else {
             return false;
         };
-        let changed = Path::new(path)
+        let made = Path::new(path)
             .parent()
-            .and_then(|folder| std::fs::metadata(folder).ok()?.modified().ok());
+            .and_then(|folder| std::fs::metadata(folder).ok()?.created().ok());
         let no_installs = self
             .no_installs
             .iter()
             .any(|folder| key.starts_with(folder));
-        if !no_installs && changed.is_some_and(|changed| changed > looked) {
+        if !no_installs && made.is_some_and(|made| made > looked) {
             return true;
         }
         self.never.insert(key.to_owned());
@@ -302,14 +303,27 @@ fn steam_place(key: &str) -> SteamPlace {
 }
 
 /// The folders no launcher installs a game in: the system's temporary
-/// folder and, on Windows, Windows' own.
+/// folder and, on Windows, Windows' own, each only where `narrow` holds.
 fn no_install_folders() -> Vec<PathBuf> {
     let windows = cfg!(windows)
         .then(|| std::env::var_os("SystemRoot").map(PathBuf::from))
         .flatten();
+    let home = dirs::home_dir();
     std::iter::once(std::env::temp_dir())
         .chain(windows)
+        .filter(|folder| narrow(folder, home.as_deref()))
         .collect()
+}
+
+/// Whether `folder` is neither a whole drive nor holds the home folder, as
+/// a temporary folder set to one of those would leave every install there
+/// out.
+fn narrow(folder: &Path, home: Option<&Path>) -> bool {
+    let homes = home.map_or_else(Vec::new, |home| keys_of(&[home.to_path_buf()]));
+    folder.parent().is_some()
+        && !keys_of(&[folder.to_path_buf()])
+            .iter()
+            .any(|key| homes.iter().any(|home| home.starts_with(key)))
 }
 
 /// `path_key` of each folder, as given and with links resolved as process
@@ -523,33 +537,68 @@ mod tests {
     }
 
     #[test]
-    fn changed_folders_ask_after_look() {
+    fn new_folders_ask_after_look() {
         // The scratch folder lies in the temporary folder, which a run that
         // asks leaves out, see `no_installs`.
-        let dir = crate::test_support::scratch("seen-changed-folder");
+        let dir = crate::test_support::scratch("seen-new-folder");
         let folder = dir.join("Hades");
         std::fs::create_dir_all(&folder).unwrap();
         let running = [process(1, &folder.join("Hades.exe"))];
-        let changed = std::fs::metadata(&folder)
-            .and_then(|meta| meta.modified())
-            .unwrap();
+        // A file system that keeps no birth times asks nothing by them.
+        let Ok(made) = std::fs::metadata(&folder).and_then(|meta| meta.created()) else {
+            return;
+        };
         let minute = std::time::Duration::from_secs(60);
         let look_again = Arc::new(LookAgain::default());
         let mut seen = SeenPrograms::in_folders(&[], Arc::clone(&look_again));
         // Nothing asks before a whole look, and the program waits for one.
         assert!(!asks(&mut seen, &running, &[]));
-        look_again.looked_whole_at(changed - minute);
+        look_again.looked_whole_at(made - minute);
         assert!(asks(&mut seen, &running, &[]));
         assert!(!asks(&mut seen, &running, &[]), "once a run");
-        // A folder that did not change since the first whole look.
+        // A folder made before the first whole look, also once it changed.
         let mut seen = SeenPrograms::in_folders(&[], Arc::clone(&look_again));
-        look_again.looked_whole_at(changed + minute);
+        look_again.looked_whole_at(made + minute);
+        changed_at(&folder, made + 2 * minute);
         assert!(!asks(&mut seen, &running, &[]));
         // Nor one in a folder that holds no installs.
         let mut seen = SeenPrograms::in_folders(&[], Arc::clone(&look_again));
         seen.no_installs = keys_of(&[dir.to_path_buf()]);
-        look_again.looked_whole_at(changed - minute);
+        look_again.looked_whole_at(made - minute);
         assert!(!asks(&mut seen, &running, &[]));
+    }
+
+    /// Sets when `folder` last changed, as a test cannot wait for the clock.
+    fn changed_at(folder: &Path, when: std::time::SystemTime) {
+        let mut options = std::fs::OpenOptions::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_WRITE_ATTRIBUTES, and FILE_FLAG_BACKUP_SEMANTICS, which
+            // opens a folder.
+            options.access_mode(0x100).custom_flags(0x0200_0000);
+        }
+        #[cfg(not(windows))]
+        options.read(true);
+        options.open(folder).unwrap().set_modified(when).unwrap();
+        assert_eq!(std::fs::metadata(folder).unwrap().modified().unwrap(), when);
+    }
+
+    #[test]
+    fn no_installs_spare_drives_and_home() {
+        let temp = std::env::temp_dir();
+        let drive = temp.ancestors().last().unwrap();
+        let home = temp.join("kim");
+        assert!(!narrow(drive, Some(&home)));
+        assert!(!narrow(&temp, Some(&home)), "holds the home folder");
+        assert!(!narrow(&home, Some(&home)));
+        assert!(narrow(&temp.join("other"), Some(&home)));
+        assert!(narrow(&temp, None));
+        assert!(
+            no_install_folders()
+                .iter()
+                .all(|folder| folder.parent().is_some())
+        );
     }
 
     #[test]

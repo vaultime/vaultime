@@ -3,9 +3,9 @@
 
 //! The look for new games, a few seconds after Vaultime starts and again
 //! whenever the tracker asks, as a program it does not know runs from a
-//! Steam library, a game folder or a folder that changed since the run's
-//! first whole look, and when the player turns the look on or a restore
-//! changed the library. It reads Steam and the other launchers but
+//! Steam library, a game folder or a folder made since the run's first
+//! whole look, and when the player turns the look on or a restore changed
+//! the library. It reads Steam and the other launchers but
 //! not the folder scan, whose finds are guesses. While this PC holds no game
 //! of its own and may still continue
 //! another PC by restoring its backup, the look offers what it found, so a
@@ -116,9 +116,9 @@ struct Asks {
     libraries: Vec<String>,
     /// Counts the whole looks that set `libraries`.
     libraries_read: u64,
-    /// When the first whole look of the run began, so a folder that changed
-    /// since may hold a game it did not see. It never moves, so whether a
-    /// folder changed since stays the same through the run.
+    /// When the first whole look of the run began, so a folder made since
+    /// may hold a game it did not see. It never moves, so whether a folder
+    /// is new stays the same through the run.
     first_whole_look_began: Option<SystemTime>,
 }
 
@@ -424,7 +424,7 @@ fn scan_artwork(db: &Arc<Database>, assets: &AssetManager, games: Vec<Game>) {
 /// one of them installs later lies in one. Steam's libraries are left out,
 /// as the tracker knows them anywhere, and so are folders that hold every
 /// program, like a drive or the system's folders for programs, where a game
-/// a launcher puts straight in asks as its folder changed instead.
+/// a launcher puts straight in asks as its folder is new instead.
 fn libraries_of(candidates: &[DiscoveredGame]) -> Vec<String> {
     let every_program = super::scanner::folders_of_every_program();
     let mut libraries: Vec<String> = Vec::new();
