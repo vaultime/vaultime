@@ -1,7 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/** A rule of the layout probe. */
+/**
+ * A rule of the layout probe, each a finding that fails a page: overflow,
+ * also of a page a phone zooms out to fit, text clipped, overlapping or
+ * shortened in a control or in text marked `data-layout-whole`, touch
+ * targets under 48 dp, hover-only controls, fields and buttons stretched
+ * past `STRETCH_MAX_PX` in a wide window, text below fine print, edges a
+ * pixel apart, icons off center, sentences about play with too much or too
+ * little room on a line, and an exception that does not read. A walk with
+ * Tab finds stops without visible focus, see `focusStop`.
+ */
 export type Rule =
   | "page-overflow"
   | "sideways-scroll"

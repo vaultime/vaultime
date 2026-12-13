@@ -209,6 +209,8 @@ one-line comment, never into the name.
   files name (`AndroidNotices` in `app/build.gradle.kts`), into an asset
   that Settings, About reads there through the core (`phone/notices.rs`),
   as the pages are built into the core before Gradle runs.
+- Tests live next to the code, those of the release scripts as
+  `scripts/*.test.mjs` for `node --test`.
 
 ### Rust, from `apps/desktop/src-tauri` or `apps/api`
 
