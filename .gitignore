@@ -48,5 +48,8 @@ dist-android/
 dist-deploy/
 dist-site/
 
-# Local Claude Code settings and agent worktrees
-.claude/
+# Local Claude Code settings and agent worktrees. The rules of each area
+# are as public as CLAUDE.md, and git takes them back only when the folder
+# itself is not ignored.
+**/.claude/*
+!/.claude/rules/
