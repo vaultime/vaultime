@@ -101,7 +101,8 @@ impl fmt::Display for VaultimeError {
             Self::Tracking(msg) => write!(f, "tracking error: {msg}"),
             Self::Integrity(msg) => write!(f, "integrity error: {msg}"),
             Self::Asset(msg) => write!(f, "asset error: {msg}"),
-            Self::Cloud(msg) | Self::NoStore(msg) => write!(f, "cloud error: {msg}"),
+            Self::Cloud(msg) => write!(f, "cloud error: {msg}"),
+            Self::NoStore(msg) => write!(f, "no credential store: {msg}"),
             Self::Offline(msg) => write!(f, "offline: {msg}"),
             Self::SignedOut(msg) => write!(f, "signed out: {msg}"),
             Self::WriterMoved(msg) => write!(f, "writer moved: {msg}"),
@@ -225,6 +226,17 @@ mod tests {
             serde_json::to_value(&error).unwrap(),
             serde_json::json!({ "kind": "not_found", "message": "This session is gone" })
         );
+    }
+
+    #[test]
+    fn missing_store_named_in_log() {
+        // The log tells a system without a keyring from a cloud problem.
+        let error = VaultimeError::NoStore("secure storage error: no keyring".into());
+        assert_eq!(
+            error.to_string(),
+            "no credential store: secure storage error: no keyring"
+        );
+        assert_eq!(error.kind(), "cloud");
     }
 
     #[test]
