@@ -9,8 +9,9 @@
 #
 # The site answers at domain, and every other name sends visitors there (see
 # deploy/vps/install-site.sh). Without names it is vaultime.org, with its www
-# name, vaultime.com, vaultime.net, their www names and codfishcloud.de as the
-# others. On Windows, set SSH and SCP to the Windows OpenSSH binaries when the
+# name, vaultime.com, vaultime.net, their www names, codfishcloud.de and
+# vaultime.codfishcloud.de, where Vaultime 0.7 and earlier ask for updates, as
+# the others. On Windows, set SSH and SCP to the Windows OpenSSH binaries when the
 # key lives in the Windows ssh-agent. When ~/.ssh/vaultime-release-upload.pub
 # exists (or VAULTIME_RELEASE_KEY names another public key), the release
 # workflow may upload installers with it.
@@ -19,7 +20,7 @@ set -euo pipefail
 host=${VAULTIME_DEPLOY_HOST:?set VAULTIME_DEPLOY_HOST, for example root@your-server}
 names=("$@")
 if [ ${#names[@]} -eq 0 ]; then
-  names=(vaultime.org www.vaultime.org vaultime.com www.vaultime.com vaultime.net www.vaultime.net codfishcloud.de)
+  names=(vaultime.org www.vaultime.org vaultime.com www.vaultime.com vaultime.net www.vaultime.net codfishcloud.de vaultime.codfishcloud.de)
 fi
 for name in "${names[@]}"; do
   # They reach a root shell on the server, so host names only.
