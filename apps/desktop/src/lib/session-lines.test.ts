@@ -221,6 +221,14 @@ describe("sessionAmounts", () => {
     const short = session(at(2026, 9, 29, 22, 10), 72, { record_runtime_ms: 45_000, record_active_ms: 45_000, record_idle_ms: 0 });
     expect(sessionAmounts(short)).toBe("Under a minute");
   });
+
+  it("keeps idle under a minute", () => {
+    // 340 s with 40 s idle, as a crash left it.
+    const played = session(at(2026, 9, 29, 22, 10), 72, { record_runtime_ms: 340_000, record_active_ms: 300_000, record_idle_ms: 40_000 });
+    expect(sessionAmounts(played)).toBe("5m in all, 5m active, under a minute idle");
+    const resting = session(at(2026, 9, 29, 22, 10), 72, { record_active_ms: 30_000, record_idle_ms: 72 * MINUTE_MS - 30_000 });
+    expect(sessionAmounts(resting)).toBe("1h 12m in all, under a minute active, 1h 11m idle");
+  });
 });
 
 describe("play past midnight", () => {

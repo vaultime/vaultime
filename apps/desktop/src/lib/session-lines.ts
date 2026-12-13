@@ -367,22 +367,24 @@ export function continuedAmounts(partMs: number, wholeMs: number, live: boolean)
   return `${partAmount(partMs, true)} of its ${partAmount(wholeMs, false)}${live ? " so far" : ""} count on this day.`;
 }
 
+/** "7m", or "under a minute" for a part with less, so no part that holds time reads as none. */
+function amountOf(ms: number): string {
+  return ms > 0 && ms < MINUTE_MS ? "under a minute" : formatHoursMinutes(ms);
+}
+
 /**
  * What a session counts: "1h 12m in all, 1h 05m active, 7m idle", "1h 12m,
- * all of it active", or "Under a minute" for one too short for minutes.
+ * all of it active" for one without idle time, "5m in all, 5m active, under
+ * a minute idle", or "Under a minute" for one too short for minutes.
  */
 export function sessionAmounts(session: Session): string {
   const all = formatHoursMinutes(session.counted_runtime_ms);
   if (session.counted_runtime_ms > 0 && session.counted_runtime_ms < MINUTE_MS) return partAmount(session.counted_runtime_ms, true);
   if (session.counted_runtime_ms >= MINUTE_MS) {
-    if (session.counted_idle_ms < MINUTE_MS) return `${all}, all of it active`;
-    if (session.counted_active_ms < MINUTE_MS) return `${all}, all of it idle`;
+    if (session.counted_idle_ms === 0) return `${all}, all of it active`;
+    if (session.counted_active_ms === 0) return `${all}, all of it idle`;
   }
-  return [
-    `${all} in all`,
-    `${formatHoursMinutes(session.counted_active_ms)} active`,
-    `${formatHoursMinutes(session.counted_idle_ms)} idle`,
-  ].join(", ");
+  return [`${all} in all`, `${amountOf(session.counted_active_ms)} active`, `${amountOf(session.counted_idle_ms)} idle`].join(", ");
 }
 
 /**
