@@ -22,7 +22,8 @@ class BoundedCopyTest {
   }
 
   @Test
-  fun aDocumentKnownToBeTooLargeIsNeitherReadNorCopied() {
+  fun oversizedDocumentIsNeverRead() {
+    // Its size, known before the copy, is past the limit.
     val refused = assertThrows(IOException::class.java) {
       BoundedCopy.copy(unread, MAX_BYTES + 1, MAX_BYTES, BoundedCopy.TOO_LARGE) { fail("opened the copy"); ByteArrayOutputStream() }
     }
@@ -38,7 +39,7 @@ class BoundedCopyTest {
   }
 
   @Test
-  fun aDocumentWithinTheSizeIsCopiedWhole() {
+  fun fittingDocumentIsCopiedWhole() {
     val bytes = ByteArray(MAX_BYTES.toInt()) { it.toByte() }
     val copy = ByteArrayOutputStream()
     BoundedCopy.copy(ByteArrayInputStream(bytes), MAX_BYTES, MAX_BYTES, BoundedCopy.TOO_LARGE) { copy }

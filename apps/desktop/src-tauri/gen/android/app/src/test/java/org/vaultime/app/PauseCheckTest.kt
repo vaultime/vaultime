@@ -22,14 +22,15 @@ class PauseCheckTest {
   }
 
   @Test
-  fun fromAndroidTwelveOnItPausesWhileAndroidWould() {
+  fun pausesAsAndroidWould() {
+    // From Android 12 on, by what androidx answers.
     assertTrue(PauseCheck.pauses(31, TIMEOUT_MS) { answered(UnusedAppRestrictionsConstants.API_31) })
     assertFalse(PauseCheck.pauses(35, TIMEOUT_MS) { answered(UnusedAppRestrictionsConstants.DISABLED) })
     assertFalse(PauseCheck.pauses(35, TIMEOUT_MS) { answered(UnusedAppRestrictionsConstants.FEATURE_NOT_AVAILABLE) })
   }
 
   @Test(timeout = 10_000)
-  fun anAnswerThatNeverComesFailsInTime() {
+  fun missingAnswerFailsInTime() {
     assertThrows(TimeoutException::class.java) {
       PauseCheck.pauses(36, TIMEOUT_MS) { CompletableFuture() }
     }

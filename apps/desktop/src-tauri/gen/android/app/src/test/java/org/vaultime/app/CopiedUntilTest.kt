@@ -15,34 +15,39 @@ class CopiedUntilTest {
   private fun set(by: Long) = clock.copy(startedMs = clock.startedMs + by)
 
   @Test
-  fun aFirstCopyGoesBackAsFarAsAndroidKeeps() {
+  fun firstCopyGoesBackFully() {
+    // As far back as Android keeps, also where the kept place does not read.
     assertEquals(CopyStart(NOW - KEPT_MS, clock), start(null, clock))
     assertEquals(CopyStart(NOW - KEPT_MS, clock), start("not a time", clock))
   }
 
   @Test
-  fun followsAClockSetAheadAndBackWithinOneStart() {
+  fun followsClockSetsWithinStart() {
+    // A clock set ahead and back within one start of the phone.
     val kept = CopiedUntil.line(NOW, clock)
     assertEquals(CopyStart(NOW + DAY, set(DAY)), start(kept, set(DAY), NOW + DAY + HOUR))
     assertEquals(CopyStart(NOW - HOUR, set(-HOUR)), start(kept, set(-HOUR), NOW + HOUR))
   }
 
   @Test
-  fun aCopyInATimeSkipLeavesNoPlaceAheadOnceTheClockIsBack() {
+  fun skipLeavesNoPlaceAhead() {
+    // A copy made while the clock skipped ahead, read once the clock is back.
     val skipped = set(DAY)
     val kept = CopiedUntil.line(NOW + DAY, skipped)
     assertEquals(CopyStart(NOW, clock), start(kept, clock, NOW + HOUR))
   }
 
   @Test
-  fun secondsOfDriftMoveNothingAndKeepTheClock() {
+  fun driftKeepsPlaceAndClock() {
+    // A second and a half of drift, beside three seconds that count as a set.
     val kept = CopiedUntil.line(NOW, clock)
     assertEquals(CopyStart(NOW, clock), start(kept, set(1_500), NOW + HOUR))
     assertEquals(CopyStart(NOW + 3_000, set(3_000)), start(kept, set(3_000), NOW + HOUR))
   }
 
   @Test
-  fun aRestartOrAPhoneWithoutACountMovesNothing() {
+  fun restartMovesNothing() {
+    // A phone without a count of starts moves nothing either.
     val kept = CopiedUntil.line(NOW, clock)
     val restarted = PhoneClock(BOOT + 1, NOW + HOUR)
     assertEquals(CopyStart(NOW, restarted), start(kept, restarted, NOW + 2 * HOUR))
@@ -66,7 +71,7 @@ class CopiedUntilTest {
   }
 
   @Test
-  fun aPlacePastNowCountsAsNone() {
+  fun futurePlaceCountsAsNone() {
     val kept = CopiedUntil.line(NOW + DAY, clock)
     assertEquals(NOW - KEPT_MS, start(kept, clock).fromMs)
   }
