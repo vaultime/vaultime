@@ -4,6 +4,7 @@ paths:
   - "apps/desktop/src-tauri/src/backup/{restore,cloud_merge,paired,remote,checks}.rs"
   - "apps/desktop/src-tauri/src/db/repo/{games,clock}.rs"
   - "apps/desktop/src-tauri/src/tracking/usage/games.rs"
+  - "apps/desktop/src-tauri/src/integrity/ledger/{trust,lifecycle}.rs"
 ---
 
 # Merges and games
@@ -16,10 +17,7 @@ how each step works.
 
 - Sessions of another PC come in by merge byte for byte, never hashed,
   pointed or signed again, as their game and PC are hashed in the start
-  event. Never extend a merged PC's chain, and keep foreign games out of
-  the tracker. Never close or recover a session another PC recorded: one
-  still running stays open, out of the live views, and counts up to its
-  last event until a merge brings its end.
+  event.
 - A session is taken in, with an `adopted` entry, only after it passes its
   check with the keys that count for the PC that recorded it
   (`ledger::Trust`): this PC's own for its own sessions and for a backup

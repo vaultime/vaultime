@@ -6,6 +6,9 @@ paths:
   - "apps/desktop/index.html"
   - "docs/site/**"
   - "scripts/{build-site.py,ui-screenshots.sh,layout-check.sh}"
+  - "apps/desktop/*.{ts,js,json}"
+  - "scripts/build-brand.py"
+  - "assets/**"
 ---
 
 # Pages
@@ -20,10 +23,9 @@ The pages, their design system, their tests and the website.
   picker (`CAN.saveFiles`, `saveFile` and `openFile` in `lib/platform.ts`),
   so a backup also travels as one zip file that every device restores
   (`backup/packed.rs`).
-- Pages call the device they run on `DEVICE`, the core's messages
-  `device!()`: a PC, a Mac or a device on Android. Devices in general or the
-  other ones are `ANY_DEVICE` and `any_device!()`: a PC on a desktop, a
-  device on Android. A test fails for a page that says PC itself.
+- Pages read and save settings only through `SETTINGS` in
+  `lib/settings.ts`, which reads each stored text as the core does, and a
+  test keeps its keys the same as those the page may change.
 - Pages take system calls from `lib/platform.ts` and core calls from
   `lib/tauri.ts`, never from `@tauri-apps` directly (ESLint checks it).
   jsx-a11y checks accessibility, and a deliberate exception gets an inline

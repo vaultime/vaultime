@@ -116,6 +116,20 @@ entities are `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device` and
 - The app reaches a cloud server only through the core, over https or plain
   http to a server on the same PC, so the window's content security policy
   names no outside address.
+- Never close or recover a session another PC recorded, never extend a
+  merged PC's chain, and keep foreign games out of the tracker. A session
+  of another PC that still runs stays open, out of the live views, and
+  counts up to its last event until a merge brings its end.
+- Nothing is shared or merged by itself while a pin is owed or the ledger
+  key is held in memory alone (`ledger::may_share`).
+- A write that may move how a copy of phone play stands with its check
+  (`copies::trust_fingerprint`), as trust in a key by a pairing or a
+  phone's link, a merge or a ledger key read late, calls
+  `Database::ask_look`, so the upkeep builds the slices again.
+- Pages call the device they run on `DEVICE`, the core's messages
+  `device!()`: a PC, a Mac or a device on Android. Devices in general or the
+  other ones are `ANY_DEVICE` and `any_device!()`: a PC on a desktop, a
+  device on Android. A test fails for a page that says PC itself.
 - Work in the background calls the credential store only through
   `secure_storage::quietly`, which never lets it ask the player.
 - Every schema change is a new migration, which raises `BACKUP_VERSION` when

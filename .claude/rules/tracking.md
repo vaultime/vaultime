@@ -5,6 +5,11 @@ paths:
   - "apps/desktop/src-tauri/src/discovery/**"
   - "apps/desktop/src-tauri/src/desktop.rs"
   - "packaging/macos/**"
+  - "apps/desktop/src-tauri/src/integrity/clock_steps.rs"
+  - "apps/desktop/src-tauri/src/db/repo/session_events.rs"
+  - "apps/desktop/src-tauri/src/updates.rs"
+  - "scripts/publish-downloads.sh"
+  - ".github/workflows/release.yml"
 ---
 
 # Tracking

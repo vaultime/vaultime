@@ -7,6 +7,7 @@ paths:
   - "packaging/android/**"
   - "scripts/android-build.sh"
   - ".github/actions/{android-emulator,gradle}/**"
+  - ".github/workflows/{release,ci}.yml"
 ---
 
 # Android

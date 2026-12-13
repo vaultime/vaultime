@@ -4,6 +4,8 @@ paths:
   - "apps/desktop/src-tauri/src/tracking/usage/**"
   - "apps/desktop/src-tauri/src/tracking/timeline.rs"
   - "apps/desktop/src-tauri/src/db/repo/sessions.rs"
+  - "apps/desktop/src-tauri/src/db/repo/corrections.rs"
+  - "apps/desktop/src-tauri/src/integrity/mod.rs"
 ---
 
 # Play time

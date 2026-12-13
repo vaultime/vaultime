@@ -21,6 +21,3 @@ Migrations and the roles of tables and settings. The docs of `db/` and
 - Every table and setting has its role in `db/roles.rs`: what a restore does
   with it, how an automatic backup's fingerprint reads it, whether it stays
   with a PC and whether the page may change it. A test fails without one.
-  Pages read and save settings only through `SETTINGS` in `lib/settings.ts`,
-  which reads each stored text as the core does, and a test keeps its keys
-  the same as those the page may change.

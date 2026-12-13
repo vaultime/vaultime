@@ -10,6 +10,11 @@ paths:
   - "apps/desktop/src-tauri/Info.plist"
   - "apps/api/**"
   - "deploy/server/**"
+  - ".github/workflows/server-image.yml"
+  - "apps/desktop/src-tauri/src/phone/{android,network}.rs"
+  - "apps/desktop/src-tauri/src/integrity/ledger/claims.rs"
+  - "apps/desktop/src-tauri/src/commands/window.rs"
+  - "apps/desktop/src/components/layout/HiddenSecret.tsx"
 ---
 
 # Cloud and pairing

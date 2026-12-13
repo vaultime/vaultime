@@ -3,6 +3,8 @@ paths:
   - "apps/desktop/src-tauri/src/integrity/**"
   - "apps/desktop/src-tauri/src/backup/{copied,restore}.rs"
   - "apps/desktop/src-tauri/src/recovery.rs"
+  - "apps/desktop/src-tauri/src/boot.rs"
+  - "apps/desktop/src-tauri/src/backup/files.rs"
 ---
 
 # Ledger
@@ -42,8 +44,6 @@ The ledger of each PC signs the pins of its sessions. The docs of
   in a run (`credentials::on_front`), and by Unlock. Once it reads, the
   owed pins go in as `pinned_late` entries. Steps the player starts read
   the key as the player first.
-- Nothing is shared or merged by itself while a pin is owed or the key is
-  held in memory alone (`ledger::may_share`).
 
 ## Starts, breaks and copies
 
