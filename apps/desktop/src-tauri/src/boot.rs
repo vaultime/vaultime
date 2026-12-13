@@ -466,7 +466,7 @@ pub fn start_upkeep<R: Runtime>(app: AppHandle<R>, database: Arc<Database>) {
 /// or at most `first`, then twice the last wait each further time up to
 /// `longest`, so an ask is never used up by a look that failed. Stops when
 /// `wait` returns false, which only a test does.
-fn keep_looking(
+pub(crate) fn keep_looking(
     mut built: bool,
     mut look: impl FnMut() -> bool,
     mut wait: impl FnMut(Option<Duration>) -> bool,

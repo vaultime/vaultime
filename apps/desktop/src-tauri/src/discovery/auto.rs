@@ -32,7 +32,7 @@ use tauri::{AppHandle, Manager};
 use crate::assets::{self, AssetManager};
 use crate::constants::{
     AUTO_DISCOVER_SETTING, AUTO_DISCOVERY_DELAY, FOLDER_MATCH_LAUNCHERS, FOUND_GAMES_ADDED_SETTING,
-    LOOK_RETRY_INTERVAL, STEAM_SOURCE,
+    LOOK_RETRY_INTERVAL, LOOK_RETRY_INTERVAL_MAX, STEAM_SOURCE,
 };
 use crate::db::connection::Database;
 use crate::db::models::Game;
@@ -329,7 +329,10 @@ pub fn enabled(db: &Database) -> bool {
 /// Looks for new games `AUTO_DISCOVERY_DELAY` after start and again each
 /// time `look_again` is asked, on a thread of its own, and keeps what it
 /// found for the window. A look that did not read every launcher runs again
-/// after `LOOK_RETRY_INTERVAL` while programs wait for it.
+/// after `LOOK_RETRY_INTERVAL`, then after twice the last wait up to
+/// `LOOK_RETRY_INTERVAL_MAX`, while programs wait for it, see
+/// `boot::keep_looking`, so a launcher whose files keep failing seldom has
+/// every launcher read again.
 pub fn start(app: AppHandle, db: Arc<Database>, assets: AssetManager) {
     let again = look_again();
     let spawned = std::thread::Builder::new()
@@ -337,16 +340,26 @@ pub fn start(app: AppHandle, db: Arc<Database>, assets: AssetManager) {
         .spawn(move || {
             std::thread::sleep(AUTO_DISCOVERY_DELAY);
             let found = app.state::<FoundGames>();
-            loop {
+            let look = || {
                 let asked = again.begin();
-                let whole = !enabled(&db) || {
+                !enabled(&db) || {
                     let (whole, added) =
                         look_once(&db, &found, &again, &asked, find, super::steam::app_types);
                     scan_artwork(&db, &assets, added);
                     whole
-                };
-                again.wait((!whole).then_some(LOOK_RETRY_INTERVAL));
-            }
+                }
+            };
+            let whole = look();
+            crate::boot::keep_looking(
+                whole,
+                look,
+                |wait| {
+                    again.wait(wait);
+                    true
+                },
+                LOOK_RETRY_INTERVAL,
+                LOOK_RETRY_INTERVAL_MAX,
+            );
         });
     if let Err(error) = spawned {
         warn!("could not start looking for new games: {error}");

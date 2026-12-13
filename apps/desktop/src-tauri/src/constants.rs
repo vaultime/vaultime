@@ -521,8 +521,12 @@ pub const JOURNAL_SCREENSHOTS_SETTING: &str = "journal_steam_screenshots";
 /// and the other start work go first.
 pub const AUTO_DISCOVERY_DELAY: Duration = Duration::from_secs(10);
 /// Wait before a look for new games that did not read every launcher runs
-/// again, while a program that runs waits for it.
+/// again, while a program that runs waits for it, doubled after each
+/// further look that did not.
 pub const LOOK_RETRY_INTERVAL: Duration = Duration::from_secs(60);
+/// The longest wait between two looks for new games that did not read every
+/// launcher.
+pub const LOOK_RETRY_INTERVAL_MAX: Duration = Duration::from_hours(1);
 /// An entry of Steam's app cache larger than this is taken as a broken
 /// file. Real ones hold a few kilobytes.
 pub const STEAM_APPINFO_ENTRY_MAX_BYTES: u32 = 16 * 1024 * 1024;
