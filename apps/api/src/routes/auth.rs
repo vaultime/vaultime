@@ -477,7 +477,7 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn flood_of_made_up_renewals_holds_none_up(db: PgPool) {
+    async fn renewal_flood_holds_none_up(db: PgPool) {
         let server = Server::new(db);
         let session = server.sign_up_device(&NewAccount::new("anna")).await;
         // From the same address, more than any one session may renew.
@@ -490,7 +490,8 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn the_account_cap_closes_sign_ups_once_reached(db: PgPool) {
+    async fn account_cap_closes_sign_ups(db: PgPool) {
+        // Accounts that exist keep working, and the health check says it.
         let server = Server::with(db, |config| config.max_accounts = Some(2));
         let (_, health) = server.send(Method::GET, "/healthz", None, None).await;
         assert_eq!(health["signups_open"], true);
@@ -547,7 +548,8 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn wrong_passwords_make_a_name_wait_across_restarts(db: PgPool) {
+    async fn name_wait_survives_restart(db: PgPool) {
+        // Wrong passwords, also for names of no account.
         let server = Server::new(db.clone());
         let anna = NewAccount::new("anna");
         server.sign_up_device(&anna).await;
@@ -595,7 +597,7 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn a_replaced_refresh_token_that_comes_back_ends_the_session(db: PgPool) {
+    async fn reused_refresh_token_ends_session(db: PgPool) {
         let server = Server::new(db);
         let first = server.old_account("player@example.com").await;
 
@@ -673,7 +675,8 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn a_refresh_waits_for_a_password_change_without_holding_its_token(db: PgPool) {
+    async fn refresh_waits_for_password_change(db: PgPool) {
+        // It holds no token meanwhile, so the change signs it out.
         let server = Server::new(db.clone());
         let desk = server.sign_up_device(&NewAccount::new("anna")).await;
 
@@ -698,7 +701,8 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn signing_out_ends_only_that_session(db: PgPool) {
+    async fn sign_out_ends_one_session(db: PgPool) {
+        // Also with a token a renewal already replaced, and for a session of 0.7.
         let server = Server::new(db);
         let anna = NewAccount::new("anna");
         let pc = server.sign_up_device(&anna).await;
@@ -783,7 +787,8 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn a_locked_account_can_neither_sign_in_nor_go_on(db: PgPool) {
+    async fn locked_account_refused_everywhere(db: PgPool) {
+        // Neither a sign in nor a renewal nor a request goes, also for 0.7.
         let server = Server::new(db);
         let anna = NewAccount::new("anna");
         let pc = server.sign_up_device(&anna).await;
@@ -815,7 +820,7 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn requests_without_a_valid_token_are_refused(db: PgPool) {
+    async fn requests_without_valid_token_refused(db: PgPool) {
         let server = Server::new(db);
         for path in ["/v1/backups", "/v2/backups"] {
             for token in [None, Some("not-a-token")] {

@@ -1135,7 +1135,7 @@ mod tests {
     }
 
     #[test]
-    fn backup_metadata_and_labels_have_a_size_limit() {
+    fn metadata_and_labels_size_capped() {
         let request = |label: &str, metadata_json: Value| CreateBackupRequest {
             label: Some(label.to_owned()),
             checksum: "a".repeat(64),
@@ -1162,7 +1162,8 @@ mod tests {
     }
 
     #[test]
-    fn room_is_made_from_the_oldest_backup_of_a_pc_that_frees_the_most() {
+    fn room_made_where_most_frees() {
+        // The oldest backup of the device that frees the most goes first.
         // The newest first, as the account lists them.
         let mut backups = vec![
             complete("phone", true, 10),
@@ -1205,7 +1206,7 @@ mod tests {
     }
 
     #[test]
-    fn temporary_path_sits_next_to_the_backup() {
+    fn temporary_path_beside_backup() {
         let backup_id = Uuid::new_v4();
         let final_path = backup_path(Path::new("/srv/backups"), "account/file.vaultime.enc");
         assert_eq!(
@@ -1340,7 +1341,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn a_backup_goes_up_and_comes_back_whole(db: PgPool) {
+    async fn backup_round_trips_whole(db: PgPool) {
+        // Nothing downloads before the upload, and a second upload is refused.
         let server = Server::new(db);
         let (anna, desk) = anna(&server).await;
         let token = desk.access;
@@ -1376,7 +1378,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn a_backup_that_differs_from_its_checksum_is_dropped(db: PgPool) {
+    async fn checksum_mismatch_drops_backup(db: PgPool) {
+        // A checksum that is no digest is refused too.
         let server = Server::new(db);
         let (anna, desk) = anna(&server).await;
         let token = desk.access;
@@ -1403,7 +1406,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn one_upload_at_a_time_and_a_pause_between_backups_of_a_pc(db: PgPool) {
+    async fn one_upload_at_a_time(db: PgPool) {
+        // A PC also waits between its backups, while another PC is not held up.
         let server = Server::new(db);
         let (anna, desk) = anna(&server).await;
         let token = desk.access;
@@ -1603,7 +1607,7 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn an_upload_that_broke_off_holds_up_no_other_pc(db: PgPool) {
+    async fn broken_upload_spares_other_pcs(db: PgPool) {
         let server = Server::new(db);
         let (anna, desk) = anna(&server).await;
         let token = desk.access;
@@ -1622,7 +1626,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn an_upload_whose_device_went_away_holds_up_no_other_pc(db: PgPool) {
+    async fn vanished_upload_spares_other_pcs(db: PgPool) {
+        // The device's connection closes while the server waits for the body.
         let server = Server::new(db);
         let (anna, desk) = anna(&server).await;
         let token = desk.access;
@@ -1651,7 +1656,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn a_backup_whose_content_never_started_goes_with_the_next_upload(db: PgPool) {
+    async fn unstarted_backup_goes_with_next(db: PgPool) {
+        // Until its wait for content ran out, it holds other uploads up.
         let server = Server::new(db);
         let (anna, desk) = anna(&server).await;
         let token = desk.access;
@@ -1674,7 +1680,7 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn a_backup_over_the_size_limit_is_refused(db: PgPool) {
+    async fn oversized_backup_refused(db: PgPool) {
         let server = Server::new(db);
         let (anna, desk) = anna(&server).await;
         let token = desk.access;
@@ -1688,7 +1694,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn old_backups_rotate_out_and_the_newest_of_each_pc_stays(db: PgPool) {
+    async fn rotation_keeps_newest_per_pc(db: PgPool) {
+        // The account keeps two complete backups at most.
         let server = Server::with(db, |config| {
             config.max_complete_backups_per_account = 2;
             config.min_backup_interval_secs = 0;
@@ -1801,7 +1808,7 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn a_pc_that_backs_up_often_is_thinned_first(db: PgPool) {
+    async fn frequent_pc_thinned_first(db: PgPool) {
         let server = Server::with(db, |config| {
             config.max_complete_backups_per_account = 4;
             config.min_backup_interval_secs = 0;
@@ -1829,7 +1836,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn room_is_made_first_from_a_large_old_backup(db: PgPool) {
+    async fn large_old_backup_goes_first(db: PgPool) {
+        // Before the oldest small backups or those of the device with the most.
         let server = Server::with(db, |config| {
             config.min_backup_interval_secs = 0;
             config.max_account_bytes = 4096;
@@ -1859,7 +1867,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn a_backup_that_does_not_fit_beside_the_newest_of_every_pc_goes(db: PgPool) {
+    async fn backup_without_room_is_refused(db: PgPool) {
+        // No room is left beside the newest backup of every PC.
         let server = Server::with(db, |config| {
             config.min_backup_interval_secs = 0;
             config.max_account_bytes = 4096;
@@ -1949,7 +1958,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn a_backup_that_names_no_pc_never_stops_rotation(db: PgPool) {
+    async fn unnamed_backup_never_stops_rotation(db: PgPool) {
+        // A stored backup whose metadata names no source device.
         let server = Server::with(db, |config| {
             config.max_complete_backups_per_account = 1;
             config.min_backup_interval_secs = 0;
@@ -1965,7 +1975,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn so_many_pcs_keep_backups_until_one_is_deleted(db: PgPool) {
+    async fn pc_cap_blocks_new_pcs(db: PgPool) {
+        // As many PCs as an account may hold, until one's backups are deleted.
         let server = Server::with(db, |config| config.min_backup_interval_secs = 0);
         let (anna, desk) = anna(&server).await;
         let token = desk.access;
@@ -2097,7 +2108,7 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn another_account_cannot_reach_a_backup(db: PgPool) {
+    async fn other_account_cannot_reach_backup(db: PgPool) {
         let server = Server::new(db);
         let (anna, desk) = anna(&server).await;
         let owner = desk.access;
@@ -2163,7 +2174,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn a_device_reads_backups_and_deletes_only_what_the_account_signs(db: PgPool) {
+    async fn delete_needs_account_signature(db: PgPool) {
+        // A device reads backups with its token, and sessions of 0.7 keep to theirs.
         let server = Server::new(db);
         let (anna, pc) = anna(&server).await;
         let backup = stored_backup(&server, "anna", "complete").await;

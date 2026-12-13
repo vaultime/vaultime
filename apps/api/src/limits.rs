@@ -841,7 +841,7 @@ mod tests {
     }
 
     #[test]
-    fn limits_each_key_within_its_window() {
+    fn limits_each_key_per_window() {
         let limiter = RateLimiter::new(Duration::from_secs(60), 2);
         let start = Instant::now();
         let client = Ladder::of("10.0.0.1".parse().unwrap(), false);
@@ -854,7 +854,8 @@ mod tests {
     }
 
     #[test]
-    fn one_address_gets_a_few_tries_at_a_name_each_day() {
+    fn address_name_tries_capped_daily() {
+        // Other addresses and names still get theirs, and the count ends after a day.
         let limits = Limits::new();
         let start = Instant::now();
         let window = Duration::from_secs(RATE_WINDOW_SECS);
@@ -877,7 +878,7 @@ mod tests {
     }
 
     #[test]
-    fn a_right_password_gives_the_tries_back() {
+    fn right_password_gives_tries_back() {
         let limits = Limits::new();
         let client = from("10.0.0.1");
         for _ in 0..LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT {
@@ -889,7 +890,8 @@ mod tests {
     }
 
     #[test]
-    fn the_recovery_key_counts_apart_and_a_right_one_gives_both_back() {
+    fn recovery_key_tries_count_apart() {
+        // A sign in that succeeds gives the tries of both back.
         let limits = Limits::new();
         let client = from("10.0.0.1");
         for _ in 0..LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT {
@@ -904,7 +906,8 @@ mod tests {
     }
 
     #[test]
-    fn a_full_day_never_stops_the_recovery_key() {
+    fn full_day_spares_recovery_key() {
+        // A name whose daily tries ran out may still try its recovery key.
         let limits = Limits::new();
         let client = from("10.0.0.1");
         let day = &limits.daily_sign_ins_by_name_and_client;
@@ -916,7 +919,8 @@ mod tests {
     }
 
     #[test]
-    fn full_limiters_never_lock_out_sign_ins() {
+    fn full_limiters_never_lock_out() {
+        // Sign ins and recovery go on from another network than the flood.
         let limits = Limits::new();
         let now = Instant::now();
         for limiter in [
@@ -933,7 +937,8 @@ mod tests {
     }
 
     #[test]
-    fn right_password_gives_shared_try_back() {
+    fn right_password_frees_shared_try() {
+        // Two addresses of one /24 share a count, also with every rung full.
         let limiter = RateLimiter::new(Duration::from_secs(60), 2);
         let now = Instant::now();
         fill(&limiter, OWN_TIER, RATE_LIMIT_OWN_KEYS, now);
@@ -1012,7 +1017,7 @@ mod tests {
     }
 
     #[test]
-    fn flood_of_one_block_spares_others() {
+    fn block_flood_spares_others() {
         let limiter = RateLimiter::new(Duration::from_secs(60), 2);
         let now = Instant::now();
         fill(&limiter, OWN_TIER, RATE_LIMIT_OWN_KEYS, now);
@@ -1037,7 +1042,7 @@ mod tests {
     }
 
     #[test]
-    fn every_top_network_has_a_place() {
+    fn each_top_network_has_place() {
         let limiter = RateLimiter::new(Duration::from_secs(60), 2);
         let now = Instant::now();
         fill_all(&limiter, now);
@@ -1202,7 +1207,8 @@ mod tests {
     }
 
     #[test]
-    fn a_server_with_its_own_certificate_trusts_no_forwarded_address() {
+    fn own_certificate_ignores_forwarded_address() {
+        // The request comes from a listed proxy.
         let config = Config {
             own_certificate: true,
             trusted_proxies: vec![range("192.168.1.0/24")],
@@ -1281,7 +1287,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn uploads_of_one_account_wait_for_each_other() {
+    async fn account_uploads_take_turns() {
+        // Uploads of other accounts go on, and pruning keeps a held lock.
         let locks = AccountLocks::default();
         let account = Uuid::new_v4();
         let wait = Duration::from_millis(50);

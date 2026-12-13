@@ -238,7 +238,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn made_up_settings_stay_the_same_for_a_name() {
+    fn made_up_settings_stay_fixed() {
+        // Fixed for a name, they differ by name and by the server's secret.
         let first = KdfSettings::made_up("anna", "server-secret");
         assert_eq!(first, KdfSettings::made_up("anna", "server-secret"));
         assert_eq!(first.salt.len(), KDF_SALT_BYTES * 2);
@@ -267,7 +268,8 @@ mod tests {
     }
 
     #[test]
-    fn settings_below_the_apps_own_are_refused() {
+    fn settings_below_apps_own_refused() {
+        // Settings over the cap and a short salt are refused too.
         let made_up = KdfSettings::made_up("anna", "secret");
         assert!(made_up.check().is_ok());
         for weaker in [
@@ -297,7 +299,8 @@ mod tests {
     }
 
     #[test]
-    fn login_keys_hash_apart_by_kind() {
+    fn login_keys_hash_by_kind() {
+        // One key as a password and as a recovery key, and a short key is refused.
         let key = "ab".repeat(LOGIN_KEY_BYTES);
         let password = login_hash(&LoginKind::Password, &key).unwrap();
         assert_eq!(password.len(), 64);
@@ -306,7 +309,8 @@ mod tests {
     }
 
     #[test]
-    fn new_usernames_keep_to_a_few_characters() {
+    fn new_usernames_take_plain_characters() {
+        // Trimmed and lowercased, while spaces, @, umlauts and odd lengths are refused.
         assert_eq!(new_username(" Anna.B_2-x ").unwrap(), "anna.b_2-x");
         for refused in [
             "ab",
@@ -320,7 +324,8 @@ mod tests {
     }
 
     #[test]
-    fn only_the_accounts_key_signs_its_sign_up() {
+    fn only_account_key_signs_signup() {
+        // A changed body or a missing signature fails too.
         use ed25519_dalek::{Signer, SigningKey};
         let signer = SigningKey::from_bytes(&[7; 32]);
         let body = br#"{"username":"anna"}"#;
@@ -336,7 +341,8 @@ mod tests {
     }
 
     #[test]
-    fn a_change_is_signed_over_its_challenge_method_path_and_body() {
+    fn change_signed_over_whole_request() {
+        // The challenge, the method, the path and the body each count.
         use ed25519_dalek::{Signer, SigningKey};
         let signer = SigningKey::from_bytes(&[9; 32]);
         let key = signer.verifying_key();
@@ -370,7 +376,8 @@ mod tests {
     }
 
     #[test]
-    fn sign_in_names_are_trimmed_and_lowercase() {
+    fn sign_in_names_trimmed_lowercase() {
+        // Blank and over long names are refused.
         assert_eq!(sign_in_name("  Anna ").unwrap(), "anna");
         assert_eq!(
             sign_in_name("Player@Example.com").unwrap(),

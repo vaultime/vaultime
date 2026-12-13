@@ -396,7 +396,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn maintenance_removes_stale_uploads_but_not_one_that_runs(db: PgPool) {
+    async fn removes_stale_uploads_not_running(db: PgPool) {
+        // An upload that holds its account's lock stays until it lets go.
         let server = Server::new(db);
         let (idle, idle_part) = stale_upload(&server, "idle@example.com").await;
         let (busy, busy_part) = stale_upload(&server, "busy@example.com").await;

@@ -449,7 +449,8 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn a_phone_joins_and_gets_a_session_once_the_pc_lets_it_in(db: PgPool) {
+    async fn approved_phone_gets_session(db: PgPool) {
+        // A retry joins again, and a claim asked again replaces the first session.
         let server = Server::new(db);
         let anna = NewAccount::new("anna");
         let pc = server.sign_up_device(&anna).await;
@@ -514,7 +515,8 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn a_removed_or_signed_out_phone_cannot_claim_its_link_again(db: PgPool) {
+    async fn signed_out_phone_cannot_reclaim(db: PgPool) {
+        // Removed, or signed out by a new password or a new recovery key.
         let server = Server::new(db);
         let anna = NewAccount::new("anna");
         let pc = server.sign_up_device(&anna).await;
@@ -587,7 +589,7 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn a_second_phone_ends_the_link(db: PgPool) {
+    async fn second_phone_ends_link(db: PgPool) {
         let server = Server::new(db);
         let anna = NewAccount::new("anna");
         let pc = server.sign_up_device(&anna).await;
@@ -611,7 +613,8 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn only_the_account_lets_a_phone_in_and_only_the_phone_claims(db: PgPool) {
+    async fn account_approves_and_phone_claims(db: PgPool) {
+        // A token alone, another account or a wrong secret gets nothing.
         let server = Server::new(db);
         let anna = NewAccount::new("anna");
         let pc = server.sign_up_device(&anna).await;
@@ -667,7 +670,8 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn a_link_ends_with_a_newer_one_when_denied_and_when_it_expires(db: PgPool) {
+    async fn link_ends_replaced_denied_expired(db: PgPool) {
+        // Unknown or malformed tokens find no link either.
         let server = Server::new(db);
         let anna = NewAccount::new("anna");
         let pc = server.sign_up_device(&anna).await;

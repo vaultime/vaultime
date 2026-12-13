@@ -507,7 +507,8 @@ mod tests {
     }
 
     #[test]
-    fn sign_ups_open_only_when_set_to_true() {
+    fn signups_open_only_on_true() {
+        // Unset is closed, and any text but true or false is refused.
         let open_signups = |value: Result<&str, env::VarError>| {
             parse_bool(
                 "VAULTIME_OPEN_SIGNUPS",
@@ -527,7 +528,8 @@ mod tests {
     }
 
     #[test]
-    fn a_sign_up_code_is_optional_but_never_short() {
+    fn signup_code_optional_never_short() {
+        // A blank code means none, and spaces around one are trimmed.
         let name = "VAULTIME_SIGNUP_CODE";
         assert_eq!(parse_signup_code(name, "").unwrap(), None);
         assert_eq!(parse_signup_code(name, "   ").unwrap(), None);
@@ -555,7 +557,8 @@ mod tests {
     }
 
     #[test]
-    fn the_account_cap_is_optional_and_at_least_one() {
+    fn account_cap_optional_and_positive() {
+        // Unset or blank means no cap, and zero or a fraction is refused.
         let name = "VAULTIME_MAX_ACCOUNTS";
         let cap =
             |value: Result<&str, env::VarError>| parse_max_accounts(name, value.map(str::to_owned));

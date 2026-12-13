@@ -1401,7 +1401,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn full_closes_idle_of_busiest_address() {
+    fn full_closes_idle_of_busiest() {
+        // The busiest is the address that holds the most connections.
         let held = PerAddress::default();
         let all = Caps {
             connections: 5,
@@ -1446,7 +1447,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn full_closes_handshake_of_busiest_address() {
+    fn full_closes_handshake_of_busiest() {
         let held = PerAddress::default();
         let all = Caps {
             connections: 8,
@@ -1528,7 +1529,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn signed_in_flood_closes_its_own_account() {
+    fn account_flood_closes_own_connections() {
+        // One signed in account floods from many /16s beside a home network.
         let held = PerAddress::default();
         let all = Caps {
             connections: 8,

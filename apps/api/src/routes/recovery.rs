@@ -373,7 +373,8 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn the_recovery_key_sets_a_new_password_and_may_end_every_session(db: PgPool) {
+    async fn recovery_key_sets_new_password(db: PgPool) {
+        // Its challenge sets nothing else, and here every session ends.
         let server = Server::new(db);
         let (anna, access) = signed_up(&server, "anna").await;
         let (status, answer) = server
@@ -438,7 +439,8 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn a_wrong_recovery_key_fails_like_an_unknown_name_and_never_waits(db: PgPool) {
+    async fn wrong_recovery_key_fails_alike(db: PgPool) {
+        // It fails as an unknown name does, and never counts toward a wait.
         let server = Server::new(db.clone());
         signed_up(&server, "anna").await;
         let wrong = NewAccount::new("ben").recovery_login_key();
@@ -462,7 +464,8 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn the_right_recovery_key_of_a_locked_account_reads_as_locked(db: PgPool) {
+    async fn locked_account_recovery_reads_locked(db: PgPool) {
+        // Only the right recovery key learns it, a wrong one fails as usual.
         let server = Server::new(db);
         let (anna, _) = signed_up(&server, "anna").await;
         sqlx::query("UPDATE cloud_accounts SET access_state = 'locked'")
@@ -486,7 +489,7 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn wrong_passwords_never_hold_up_the_recovery_key(db: PgPool) {
+    async fn wrong_passwords_spare_recovery_key(db: PgPool) {
         let server = Server::new(db);
         let anna = NewAccount::new("anna");
         server.sign_up_device(&anna).await;
@@ -511,7 +514,8 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn a_signed_in_device_changes_the_password_and_the_recovery_key(db: PgPool) {
+    async fn device_changes_password_and_recovery(db: PgPool) {
+        // Another account's challenge changes nothing, and the device stays signed in.
         let server = Server::new(db);
         let (anna, desk) = signed_up(&server, "anna").await;
         let (ben, other) = signed_up(&server, "ben").await;
@@ -609,7 +613,8 @@ mod tests {
         assert_eq!(answer["recovery_wrap"], "dd".repeat(72));
     }
     #[sqlx::test]
-    async fn a_new_password_ends_begun_sign_ins_and_other_sessions_when_asked(db: PgPool) {
+    async fn new_password_ends_begun_challenges(db: PgPool) {
+        // Begun sign ins end, other sessions only when the change asks for it.
         let server = Server::new(db);
         let anna = NewAccount::new("anna");
         let desk = server.sign_up_device(&anna).await.access;
@@ -687,7 +692,7 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn a_new_password_also_signs_out_a_refresh_running_meanwhile(db: PgPool) {
+    async fn password_change_revokes_running_refresh(db: PgPool) {
         let server = Server::new(db.clone());
         let anna = NewAccount::new("anna");
         let desk = server.sign_up_device(&anna).await.access;

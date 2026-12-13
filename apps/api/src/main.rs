@@ -364,7 +364,8 @@ mod db_tests {
     }
 
     #[sqlx::test(migrations = false)]
-    async fn rows_of_0_7_held_to_caps(db: PgPool) {
+    async fn old_rows_held_to_caps(db: PgPool) {
+        // Rows that 0.7 wrote past the caps of this version.
         let migrator = sqlx::migrate!();
         migrator.run_to(WITHIN_CAPS - 1, &db).await.unwrap();
         let account: Uuid = sqlx::query_scalar(

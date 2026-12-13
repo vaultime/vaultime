@@ -261,7 +261,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_sealed_name_is_hex_of_a_bounded_length() {
+    fn sealed_name_is_bounded_hex() {
+        // A blank name is none, and spaces around one are trimmed.
         assert_eq!(sealed_hex(None, "sealed_name").unwrap(), None);
         assert_eq!(sealed_hex(Some("  "), "sealed_name").unwrap(), None);
         assert_eq!(
@@ -330,7 +331,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn registering_again_updates_the_device_and_lists_it_first(db: PgPool) {
+    async fn registering_again_updates_device(db: PgPool) {
+        // The device it updates then lists first.
         let server = Server::new(db);
         let anna = NewAccount::new("anna");
         let pc = server.sign_up_device(&anna).await.access;
@@ -354,7 +356,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn another_account_neither_sees_nor_removes_a_device(db: PgPool) {
+    async fn other_account_cannot_touch_device(db: PgPool) {
+        // It neither sees nor removes it, and a second removal finds nothing.
         let server = Server::new(db);
         let anna = NewAccount::new("anna");
         let owner = server.sign_up_device(&anna).await.access;
@@ -376,7 +379,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn an_account_holds_a_limited_number_of_devices(db: PgPool) {
+    async fn account_devices_are_capped(db: PgPool) {
+        // A known device still registers once the account is full.
         let server = Server::new(db);
         let anna = NewAccount::new("anna");
         server.sign_up_device(&anna).await;
@@ -402,7 +406,7 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn fields_are_required_and_names_sealed(db: PgPool) {
+    async fn fields_required_names_sealed(db: PgPool) {
         let server = Server::new(db);
         let anna = NewAccount::new("anna");
         server.sign_up_device(&anna).await;
@@ -419,7 +423,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn a_device_renames_itself_with_a_signed_change(db: PgPool) {
+    async fn device_renames_by_signed_change(db: PgPool) {
+        // An unsigned change is refused, and the device's own id stays.
         let server = Server::new(db);
         let anna = NewAccount::new("anna");
         let pc = server.sign_up_device(&anna).await;
@@ -458,7 +463,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn a_removed_device_is_signed_out_on_its_next_request(db: PgPool) {
+    async fn removed_device_is_signed_out(db: PgPool) {
+        // On its next request or renewal, and an unsigned removal is refused.
         let server = Server::new(db);
         let anna = NewAccount::new("anna");
         let pc = server.sign_up_device(&anna).await;
@@ -496,7 +502,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn removing_a_device_waits_for_its_refresh(db: PgPool) {
+    async fn removal_waits_for_device_refresh(db: PgPool) {
+        // The token the refresh adds meanwhile goes with the device.
         let server = Server::new(db.clone());
         let anna = NewAccount::new("anna");
         let pc = server.sign_up_device(&anna).await;

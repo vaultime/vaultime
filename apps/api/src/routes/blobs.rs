@@ -589,7 +589,7 @@ mod tests {
     }
 
     #[test]
-    fn blob_ids_are_lowercased_and_deduplicated() {
+    fn blob_ids_lowercased_and_deduplicated() {
         let upper = "A".repeat(64);
         let lower = "a".repeat(64);
         let other = "b".repeat(64);
@@ -600,13 +600,13 @@ mod tests {
     }
 
     #[test]
-    fn rejects_ids_that_could_leave_the_folder() {
+    fn rejects_ids_leaving_folder() {
         assert!(validate_blob_id("../../etc/passwd").is_err());
         assert!(validate_blob_id(&format!("{}/x", "a".repeat(62))).is_err());
     }
 
     #[test]
-    fn a_request_names_a_limited_number_of_ids() {
+    fn ids_per_request_capped() {
         let ids = vec!["a".repeat(64); 3];
         assert!(validate_blob_ids(&ids, 3).is_ok());
         assert!(validate_blob_ids(&ids, 2).is_err());
@@ -891,7 +891,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn the_cleanup_keeps_new_artwork_and_what_an_unfinished_backup_needs(db: PgPool) {
+    async fn cleanup_keeps_new_or_needed(db: PgPool) {
+        // Artwork that an unfinished backup needs or that is within the grace period.
         let server = Server::new(db);
         let (_, desk, mut pc) = anna(&server).await;
         let token = desk.access;
@@ -1054,7 +1055,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn artwork_whose_row_fails_leaves_no_file(db: PgPool) {
+    async fn failed_row_leaves_no_file(db: PgPool) {
+        // The database refuses the artwork's row after the upload.
         let server = Server::new(db);
         let (_, desk, mut pc) = anna(&server).await;
         create(&server, &desk.access, &mut pc, b"one", &[id(1)]).await;
@@ -1073,7 +1075,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn artwork_has_a_size_limit_and_stays_with_its_account(db: PgPool) {
+    async fn artwork_capped_stays_with_account(db: PgPool) {
+        // Too large or not a digest is refused, and another account finds none.
         let server = Server::new(db);
         let (_, desk, mut pc) = anna(&server).await;
         let other = server.sign_up_device(&NewAccount::new("ben")).await.access;
@@ -1131,7 +1134,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn artwork_no_backup_needs_counts_against_a_backup_past_one_backup(db: PgPool) {
+    async fn unneeded_artwork_counts_against_backup(db: PgPool) {
+        // Artwork no backup needs, past one backup's worth of storage.
         let server = Server::with(db, |config| {
             config.min_backup_interval_secs = 0;
             config.max_account_bytes = IMAGE_BLOCK_BYTES;

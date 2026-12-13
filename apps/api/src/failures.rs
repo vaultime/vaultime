@@ -116,7 +116,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_wait_doubles_up_to_its_longest() {
+    fn wait_doubles_up_to_longest() {
         let before = SIGN_IN_FAILURES_BEFORE_WAIT;
         assert_eq!(wait_secs(before - 1), None);
         assert_eq!(wait_secs(before), Some(SIGN_IN_FIRST_WAIT_SECS));
@@ -127,7 +127,7 @@ mod tests {
     }
 
     #[test]
-    fn one_address_alone_never_reaches_the_wait() {
+    fn one_address_never_reaches_wait() {
         // One day of a name's count can span two days of an address's tries.
         let per_day = i32::try_from(crate::constants::LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT);
         assert!(2 * per_day.unwrap() < SIGN_IN_FAILURES_BEFORE_WAIT);
@@ -148,7 +148,7 @@ mod tests {
     }
 
     #[test]
-    fn the_wait_reads_in_whole_minutes() {
+    fn wait_reads_in_whole_minutes() {
         let message = |seconds| match waiting(seconds) {
             AppError::TooManyRequests(message) => message,
             other => panic!("{other:?}"),

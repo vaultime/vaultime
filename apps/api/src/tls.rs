@@ -428,7 +428,8 @@ mod tests {
     }
 
     #[test]
-    fn the_certificate_is_made_once_and_kept() {
+    fn certificate_made_once_and_kept() {
+        // Its fingerprint reads as uppercase hex pairs, and its key file is private.
         let dir = data_dir("kept");
         let first = own_certificate(&dir).unwrap();
         let again = own_certificate(&dir).unwrap();
@@ -779,7 +780,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn https_answers_with_the_client_address_while_a_handshake_stalls() {
+    async fn https_answers_while_handshake_stalls() {
+        // The answer names the client's address, over http/1.1.
         let dir = data_dir("serve");
         let own = own_certificate(&dir).unwrap();
         let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();

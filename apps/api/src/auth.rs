@@ -390,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn refresh_token_hash_matches_pinned_vector() {
+    fn refresh_hash_matches_pinned_vector() {
         assert_eq!(
             hash_refresh_token("test-refresh-token", "test-pepper"),
             REFRESH_HASH
@@ -437,7 +437,8 @@ mod tests {
     }
 
     #[test]
-    fn a_device_token_names_its_session_and_is_no_old_token() {
+    fn device_token_names_session() {
+        // It never decodes as an access token of the old kind.
         let config = test_config();
         let session = DeviceSession {
             account_id: Uuid::new_v4(),
@@ -456,7 +457,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_tokens_signed_with_another_secret() {
+    fn rejects_tokens_of_another_secret() {
         let mut config = test_config();
         config.access_token_secret = "another-secret".into();
         assert!(matches!(

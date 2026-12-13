@@ -511,7 +511,8 @@ mod tests {
     };
 
     #[sqlx::test]
-    async fn a_device_signs_in_with_the_login_key_and_its_signed_registration(db: PgPool) {
+    async fn device_signs_in_by_signature(db: PgPool) {
+        // The login key begins it, and the account key's signature works once.
         let server = Server::new(db.clone());
         let anna = NewAccount::new("anna");
         server
@@ -580,7 +581,8 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn a_sign_in_that_waited_for_a_new_password_is_refused(db: PgPool) {
+    async fn registration_during_password_change_refused(db: PgPool) {
+        // Its challenge was handed out before the new password.
         let server = Server::new(db.clone());
         let anna = NewAccount::new("anna");
         server.sign_up_device(&anna).await;
@@ -642,7 +644,7 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn sign_in_waits_for_new_password(db: PgPool) {
+    async fn login_waits_for_new_password(db: PgPool) {
         let server = Server::new(db.clone());
         let anna = NewAccount::new("anna");
         server.sign_up_device(&anna).await;
@@ -668,7 +670,8 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn tries_sent_at_once_share_the_wait_and_one_client_never_starts_it(db: PgPool) {
+    async fn parallel_tries_share_one_wait(db: PgPool) {
+        // One address alone never starts the name's wait, and a recovery key clears it.
         let server = Server::new(db.clone());
         let anna = NewAccount::new("anna");
         server.sign_up_device(&anna).await;
@@ -737,7 +740,8 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn a_names_count_starts_over_a_day_after_it_began(db: PgPool) {
+    async fn name_count_restarts_after_day(db: PgPool) {
+        // Pruning drops the counts that would start over anyway.
         let server = Server::new(db.clone());
         let anna = NewAccount::new("anna");
         server.sign_up_device(&anna).await;
@@ -796,7 +800,8 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn a_signed_in_app_of_0_7_moves_its_account_once(db: PgPool) {
+    async fn old_app_moves_account_once(db: PgPool) {
+        // A signed in app of 0.7, whose password has to come along and be right.
         let server = Server::new(db);
         let desk = server.old_account("anna@example.com").await;
         // What the move reads first: a renewed sign-in and the old backups.
@@ -906,7 +911,8 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn a_full_server_takes_no_new_account_of_0_8(db: PgPool) {
+    async fn full_server_takes_no_account(db: PgPool) {
+        // A sign up with keys of 0.8 once the account cap is reached.
         let server = Server::with(db, |config| config.max_accounts = Some(1));
         server.sign_up_device(&NewAccount::new("anna")).await;
         let ben = NewAccount::new("ben");
@@ -918,7 +924,8 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn a_wrong_login_key_and_an_unknown_name_fail_alike_and_count(db: PgPool) {
+    async fn wrong_key_mimics_unknown_name(db: PgPool) {
+        // Both count as failures, and a malformed key is refused before it counts.
         let server = Server::new(db.clone());
         let anna = NewAccount::new("anna");
         server
@@ -948,7 +955,8 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn an_account_signs_up_with_its_keys_and_a_device_session(db: PgPool) {
+    async fn sign_up_gives_device_session(db: PgPool) {
+        // The server keeps no password, and sessions of 0.7 and devices stay apart.
         let server = Server::new(db.clone());
         let anna = NewAccount::new("Anna");
         let (status, answer) = server
@@ -1006,7 +1014,8 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn a_sign_up_needs_its_own_signature_sound_keys_and_a_free_name(db: PgPool) {
+    async fn sign_up_needs_sound_request(db: PgPool) {
+        // Its own signature, settings that are strong enough and a free name.
         let server = Server::new(db);
         let anna = NewAccount::new("anna");
         let (status, answer) = server.sign_up_with_keys(&anna, "00".repeat(64)).await;
@@ -1042,7 +1051,8 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn a_device_session_renews_only_as_one(db: PgPool) {
+    async fn device_session_renews_as_one(db: PgPool) {
+        // It never renews on the route of 0.7, nor does a session of 0.7 here.
         let server = Server::new(db);
         let anna = NewAccount::new("anna");
         let (_, session) = server
@@ -1084,7 +1094,8 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn every_name_gets_settings_and_an_account_its_own(db: PgPool) {
+    async fn every_name_gets_settings(db: PgPool) {
+        // Unknown names and accounts of 0.7 get made up ones, others their own.
         let server = Server::new(db.clone());
         let ask = |name: &str| json!({ "username": name });
         let (status, unknown) = server

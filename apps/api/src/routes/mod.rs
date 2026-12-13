@@ -721,7 +721,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn closed_sign_ups_answer_403_without_the_database() {
+    async fn closed_sign_ups_answer_403() {
+        // The test server has no database, so the answer comes before it.
         let config = Config {
             open_signups: false,
             ..Config::for_tests()
@@ -767,7 +768,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_sign_up_without_the_code_answers_403_without_the_database() {
+    async fn codeless_sign_up_answers_403() {
+        // Sign ups need a code here, and the test server has no database.
         let config = Config {
             open_signups: true,
             signup_code_digest: Some(crate::auth::signup_code_digest("river-lantern-42")),
@@ -792,7 +794,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn closed_sign_ups_stay_closed_with_a_code_set() {
+    async fn closed_sign_ups_ignore_code() {
+        // The right code comes while sign ups are closed.
         let config = Config {
             open_signups: false,
             signup_code_digest: Some(crate::auth::signup_code_digest("river-lantern-42")),

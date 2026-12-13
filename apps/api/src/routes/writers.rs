@@ -603,7 +603,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn a_backup_records_the_entry_it_brings_and_the_key_that_wrote_it(db: PgPool) {
+    async fn backup_records_entry_and_writer(db: PgPool) {
+        // The ledger entry it brings and the key that wrote it.
         let server = Server::new(db);
         let anna = NewAccount::new("anna");
         let pc = Device::of(&server, server.sign_up_device(&anna).await.access).await;
@@ -644,7 +645,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn a_pc_continues_from_its_newest_entry_and_a_copy_of_it_is_refused(db: PgPool) {
+    async fn copy_of_pc_is_refused(db: PgPool) {
+        // The PC itself continues from its newest entry.
         let server = Server::with(db, |config| {
             config.min_backup_interval_secs = 0;
             config.max_pending_backups_per_account = 10;
@@ -683,7 +685,7 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn only_the_pcs_writer_drops_its_unfinished_upload(db: PgPool) {
+    async fn only_writer_drops_unfinished_upload(db: PgPool) {
         let server = Server::new(db);
         let anna = NewAccount::new("anna");
         let pc = Device::of(&server, server.sign_up_device(&anna).await.access).await;
@@ -725,7 +727,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn a_restored_pc_writes_with_a_new_key_once_its_old_key_hands_over(db: PgPool) {
+    async fn restored_pc_writes_after_handover(db: PgPool) {
+        // With a new key, and a PC at its limit forgets the old one.
         let server = Server::with(db, |config| {
             config.min_backup_interval_secs = 0;
             config.max_pending_backups_per_account = 10;
@@ -795,7 +798,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn the_account_moves_a_pc_to_another_key_and_back(db: PgPool) {
+    async fn account_moves_pc_between_keys(db: PgPool) {
+        // An install set up again without the old key, and the real PC after it.
         let server = Server::with(db, |config| {
             config.min_backup_interval_secs = 0;
             config.max_pending_backups_per_account = 10;
@@ -1068,7 +1072,8 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn a_backup_is_signed_by_its_writer_over_its_content(db: PgPool) {
+    async fn writer_signs_backup_content(db: PgPool) {
+        // A changed checksum, writer key, device or base each fails.
         let server = Server::new(db);
         let anna = NewAccount::new("anna");
         let pc = Device::of(&server, server.sign_up_device(&anna).await.access).await;
