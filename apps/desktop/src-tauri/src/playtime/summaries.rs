@@ -1390,6 +1390,45 @@ mod tests {
     }
 
     #[test]
+    fn running_launcher_reaches_counted_play() {
+        use crate::integrity::ledger;
+        use crate::playtime::testing::running;
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        let db = database();
+        let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
+        crate::db::repo::games::set_steps_aside(&db, &client, true).unwrap();
+        // The game from 07:10 to 07:30.
+        recorded(
+            &db,
+            &match_game,
+            "device",
+            "2026-10-12T07:10:00Z",
+            &[Mark::Check(20, 20, 20)],
+        );
+        // The launcher runs here from 08:00, set back an hour at 08:10, so
+        // its pass from 07:10 to 07:30 steps aside for the game in full.
+        running(
+            &db,
+            &client,
+            "device",
+            "2026-10-12T08:00:00Z",
+            &[
+                Mark::Check(10, 10, 10),
+                Mark::Step(10, -60),
+                Mark::Check(30, 30, 30),
+            ],
+        );
+        let live = LiveSessions::default();
+        let now = utc("2026-10-14T10:00:00Z").timestamp_millis();
+        let first = crate::playtime::totals::first_play(&db, &live, Some(&client), now).unwrap();
+        assert_eq!(
+            first.as_deref().and_then(wall_ms),
+            Some(utc("2026-10-12T08:00:00Z").timestamp_millis())
+        );
+        ledger::act_as(None);
+    }
+
+    #[test]
     fn running_play_set_back_counts() {
         use crate::playtime::testing::running;
         let db = database();

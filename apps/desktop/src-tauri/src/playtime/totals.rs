@@ -57,9 +57,9 @@ pub struct PlayTotal {
 /// to it, in milliseconds: the first stored quarter hour that counts time,
 /// or the start of a session before it that is play (`counts_as_play`), as
 /// one whose time counts only from later on or one that just started, or
-/// where the play of a session the tracker here runs begins, which a clock
-/// set back may place before its start and no stored slice holds. Running
-/// sessions count as of `live`. The stats and a game's history reach back
+/// where the counted play of a session the tracker here runs begins, which
+/// a clock set back may place before its start and no stored slice holds.
+/// Running sessions count as of `live`. The stats and a game's history reach back
 /// to there. None without play.
 pub(crate) fn first_play_ms(
     conn: &rusqlite::Connection,
@@ -95,6 +95,9 @@ pub(crate) fn first_play_ms(
     let running_ids: HashSet<&str> = running.iter().map(|session| session.id.as_str()).collect();
     weighed.retain(|session| !running_ids.contains(session.id.as_str()));
     weighed.extend(running.iter().cloned());
+    if weighed.is_empty() {
+        return Ok(slice);
+    }
     for session in &mut weighed {
         live.apply(session);
     }
@@ -102,7 +105,7 @@ pub(crate) fn first_play_ms(
     let mut first = slice;
     for session in weighed.iter().filter(|session| session.counts_as_play) {
         let start = if running_ids.contains(session.id.as_str()) {
-            running_play_start(conn, live, session)?
+            running_counted_start(conn, live, session, now_ms)?
         } else {
             wall_ms(&session.started_at_wall)
         };
@@ -151,15 +154,37 @@ pub(crate) fn first_line_ms(
     for session in running_sessions(conn, None)? {
         first = first
             .into_iter()
-            .chain(running_play_start(conn, live, &session)?)
+            .chain(running_record_start(conn, live, &session)?)
             .min();
     }
     Ok(first)
 }
 
-/// Where the play of a session the tracker here runs begins: its start, or
-/// earlier where a clock set back while it ran placed some of it there.
-fn running_play_start(
+/// Where the counted play of a session the tracker here runs begins: its
+/// start, or its first stretch that counts time where a clock set back
+/// while it ran placed that earlier, so time a launcher set aside there
+/// reaches back to nothing.
+fn running_counted_start(
+    conn: &rusqlite::Connection,
+    live: &LiveSessions,
+    session: &Session,
+    now_ms: i64,
+) -> Result<Option<i64>> {
+    let counted = running_spans(conn, live, session, now_ms)?
+        .into_iter()
+        .filter(|span| span.runtime_ms > 0)
+        .map(|span| span.start_ms)
+        .min();
+    Ok(counted
+        .into_iter()
+        .chain(wall_ms(&session.started_at_wall))
+        .min())
+}
+
+/// Where the record of a session the tracker here runs begins, which the
+/// journal lists it from: its start, or earlier where a clock set back
+/// while it ran placed some of it there.
+fn running_record_start(
     conn: &rusqlite::Connection,
     live: &LiveSessions,
     session: &Session,
