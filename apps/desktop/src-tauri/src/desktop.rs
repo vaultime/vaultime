@@ -16,6 +16,7 @@ use crate::constants::AFTER_PLAY_EVENT;
 use crate::recovery::{self, Stop};
 use crate::tracking::engine::TrackingEngine;
 use crate::tracking::live::LiveSessions;
+use crate::updates::moved_by_macos;
 use crate::{discovery, tray, window_look, window_size};
 
 const DIALOG_TITLE: &str = "Vaultime";
@@ -350,16 +351,6 @@ fn refresh_autostart(app: &tauri::AppHandle) {
     }
 }
 
-/// The folder macOS starts an app from that came with a download it does
-/// not trust yet, App Translocation, and removes again after a restart.
-const TRANSLOCATION_FOLDER: &str = "AppTranslocation";
-
-/// Whether `exe` runs from a copy macOS moved to start it.
-fn moved_by_macos(exe: &std::path::Path) -> bool {
-    exe.components()
-        .any(|part| part.as_os_str() == TRANSLOCATION_FOLDER)
-}
-
 /// Whether Vaultime starts when the player logs in, as the settings page
 /// shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -480,19 +471,6 @@ mod tests {
         assert!(!desktop_entry_off(&format!(
             "{entry}X-GNOME-Autostart-enabled=true\nHidden=false\n"
         )));
-    }
-
-    #[test]
-    fn spots_copy_macos_moved() {
-        // A copy that macOS moved elsewhere to start it.
-        let moved = |path: &str| moved_by_macos(std::path::Path::new(path));
-        assert!(moved(
-            "/private/var/folders/x1/0b9k/T/AppTranslocation/0F1E-4C2A/d/Vaultime.app/Contents/MacOS/Vaultime"
-        ));
-        assert!(!moved("/Applications/Vaultime.app/Contents/MacOS/Vaultime"));
-        assert!(!moved(
-            "/Users/kim/AppTranslocations/Vaultime.app/Contents/MacOS/Vaultime"
-        ));
     }
 
     /// Tailwind 4 needs the `WebKit` of Safari 16.4, which macOS 13.3 is the

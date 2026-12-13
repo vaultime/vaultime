@@ -21,10 +21,28 @@ use crate::constants::{
 };
 use crate::error::{Result, VaultimeError};
 
+/// The folder macOS starts an app from that came with a download it does
+/// not trust yet, App Translocation, and removes again after a restart.
+const TRANSLOCATION_FOLDER: &str = "AppTranslocation";
+
+/// Whether `program` runs from a copy macOS moved to start it.
+pub(crate) fn moved_by_macos(program: &Path) -> bool {
+    program
+        .components()
+        .any(|part| part.as_os_str() == TRANSLOCATION_FOLDER)
+}
+
 /// What brings the updates of the program at `program`, like "the AUR",
 /// when a package says so. The file sits below the folder above the
-/// program's own, `/usr/lib/...` for `/usr/bin/vaultime`.
+/// program's own, `/usr/lib/...` for `/usr/bin/vaultime`. A copy macOS
+/// moved to start it lies where no update may change it, and the copy in
+/// Applications updates instead.
 pub fn managed_by(program: &Path) -> Option<String> {
+    if moved_by_macos(program) {
+        return Some(
+            "Vaultime in Applications, as macOS opened this copy from a place it clears".into(),
+        );
+    }
     let prefix = program.parent()?.parent()?;
     let text = fs::read_to_string(prefix.join(PACKAGE_MANAGER_FILE)).ok()?;
     let name = text.lines().next()?.trim();
@@ -132,5 +150,29 @@ mod tests {
         fs::write(&marker, "x".repeat(PACKAGE_MANAGER_NAME_MAX_CHARS + 1)).unwrap();
         assert_eq!(managed_by(&program), None);
         fs::remove_dir_all(prefix).unwrap();
+    }
+
+    #[test]
+    fn spots_copy_macos_moved() {
+        // A copy that macOS moved elsewhere to start it.
+        let moved = |path: &str| moved_by_macos(Path::new(path));
+        assert!(moved(
+            "/private/var/folders/x1/0b9k/T/AppTranslocation/0F1E-4C2A/d/Vaultime.app/Contents/MacOS/Vaultime"
+        ));
+        assert!(!moved("/Applications/Vaultime.app/Contents/MacOS/Vaultime"));
+        assert!(!moved(
+            "/Users/kim/AppTranslocations/Vaultime.app/Contents/MacOS/Vaultime"
+        ));
+    }
+
+    #[test]
+    fn moved_copy_leaves_updates() {
+        // Its disk takes no update, the copy in Applications does.
+        let moved = Path::new(
+            "/private/var/folders/x1/0b9k/T/AppTranslocation/0F1E-4C2A/d/Vaultime.app/Contents/MacOS/Vaultime",
+        );
+        assert!(managed_by(moved).is_some_and(|by| by.starts_with("Vaultime in Applications")));
+        let installed = Path::new("/Applications/Vaultime.app/Contents/MacOS/Vaultime");
+        assert_eq!(managed_by(installed), None);
     }
 }
