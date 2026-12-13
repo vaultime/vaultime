@@ -1334,6 +1334,33 @@ mod tests {
     }
 
     #[test]
+    fn journal_reaches_first_line() {
+        let db = database();
+        let one = game(&db, "One");
+        let live = LiveSessions::default();
+        let now = utc("2026-10-14T10:00:00Z").timestamp_millis();
+        let first_line = || {
+            crate::playtime::journal::journal_week(&db, &live, &Berlin, date("2026-10-12"), now)
+                .unwrap()
+                .first_start
+                .as_deref()
+                .and_then(wall_ms)
+        };
+        // Ended at once, so it is no play, but the journal lists it.
+        recorded(
+            &db,
+            &one,
+            "device",
+            "2026-10-05T08:00:00Z",
+            &[Mark::Check(0, 0, 0)],
+        );
+        let ended = Some(utc("2026-10-05T08:00:00Z").timestamp_millis());
+        assert_eq!(first_line(), ended);
+        played(&db, &one, "2026-10-12T08:00:00Z", 30);
+        assert_eq!(first_line(), ended);
+    }
+
+    #[test]
     fn running_play_set_back_counts() {
         use crate::playtime::testing::running;
         let db = database();

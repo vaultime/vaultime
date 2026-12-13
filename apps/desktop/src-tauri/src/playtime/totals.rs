@@ -59,7 +59,7 @@ pub struct PlayTotal {
 /// one whose time counts only from later on or one that just started, or
 /// where the play of a session the tracker here runs begins, which a clock
 /// set back may place before its start and no stored slice holds. Running
-/// sessions count as of `live`. The stats, a game's history and the journal reach back
+/// sessions count as of `live`. The stats and a game's history reach back
 /// to there. None without play.
 pub(crate) fn first_play_ms(
     conn: &rusqlite::Connection,
@@ -104,6 +104,34 @@ pub(crate) fn first_play_ms(
             wall_ms(&session.started_at_wall)
         };
         first = first.into_iter().chain(start).min();
+    }
+    Ok(first)
+}
+
+/// Where the journal reaches back to: the start of the first session, as it
+/// lists sessions that count nothing too, or play before it, a stored
+/// quarter hour or the play of a session the tracker here runs, which a
+/// clock set back placed earlier. None without sessions.
+pub(crate) fn first_line_ms(
+    conn: &rusqlite::Connection,
+    live: &LiveSessions,
+) -> Result<Option<i64>> {
+    let start: Option<String> = conn
+        .query_row("SELECT MIN(started_at_wall) FROM sessions", [], |row| {
+            row.get(0)
+        })
+        .map_err(map_db)?;
+    let mut first = start
+        .as_deref()
+        .and_then(wall_ms)
+        .into_iter()
+        .chain(first_stored_play_ms(conn, None)?)
+        .min();
+    for session in running_sessions(conn, None)? {
+        first = first
+            .into_iter()
+            .chain(running_play_start(conn, live, &session)?)
+            .min();
     }
     Ok(first)
 }

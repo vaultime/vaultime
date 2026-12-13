@@ -87,8 +87,9 @@ sessions: Array<Session>,
  */
 before: { [key in string]: PlayBefore }, 
 /**
- * Where the first play of all lies, which no week before reaches: the
- * first quarter hour that counts time, or the start of a session that
- * is play before it, see `totals::first_play_ms`.
+ * Where the journal reaches back to, which no week before reaches: the
+ * start of the first session, as it lists sessions that count nothing
+ * too, or play a clock set back placed before it, see
+ * `totals::first_line_ms`.
  */
 first_start: string | null, };

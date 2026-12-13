@@ -22,7 +22,7 @@ use crate::integrity;
 use crate::playtime::slices::{Span, apportion, slice_of, span_columns, span_from, wall_ms};
 use crate::playtime::strip::{PlayRun, SideBySideGroup, StripPart, play_runs, side_by_side};
 use crate::playtime::totals::{
-    DayTotals, Sharing, counted_until, day_start_ms, day_totals_in, first_play_ms,
+    DayTotals, Sharing, counted_until, day_start_ms, day_totals_in, first_line_ms,
     name_holders_among, running_ids, running_spans, show_counted_in, show_linked_games,
 };
 use crate::tracking::live::LiveSessions;
@@ -149,9 +149,10 @@ pub struct JournalWeek {
     /// with the rest, so a line never weighs its session against play of
     /// another read.
     pub before: BTreeMap<String, PlayBefore>,
-    /// Where the first play of all lies, which no week before reaches: the
-    /// first quarter hour that counts time, or the start of a session that
-    /// is play before it, see `totals::first_play_ms`.
+    /// Where the journal reaches back to, which no week before reaches: the
+    /// start of the first session, as it lists sessions that count nothing
+    /// too, or play a clock set back placed before it, see
+    /// `totals::first_line_ms`.
     pub first_start: Option<String>,
 }
 
@@ -950,7 +951,7 @@ fn read_week<Tz: TimeZone>(
         .map(|each| &each.session)
         .collect();
     let before = play_before(conn, live, &links, &started, now_ms)?;
-    let first_start = first_play_ms(conn, live, None, now_ms)?
+    let first_start = first_line_ms(conn, live)?
         .and_then(DateTime::from_timestamp_millis)
         .map(integrity::format_timestamp);
     Ok(WeekRead {
