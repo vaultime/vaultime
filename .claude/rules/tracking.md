@@ -48,6 +48,9 @@ each step works.
   the one pinned in `release-certificate-sha256.txt`. A manual run without
   the secrets signs with a throwaway certificate, which only that run's
   check takes.
+- A Mac updates itself as the other desktops do, from the updater's
+  archive of the universal app, which `latest.json` names for both kinds
+  of Mac (`scripts/publish-downloads.sh`).
 
 ## Clock and timeline
 

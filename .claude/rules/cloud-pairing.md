@@ -7,6 +7,7 @@ paths:
   - "apps/desktop/src/features/cloud/**"
   - "apps/desktop/src/features/settings/{Pair*,AddDeviceDialog*,pair-attempts,paired-sync}.*"
   - "apps/desktop/src/lib/pairing.ts"
+  - "apps/desktop/src-tauri/Info.plist"
   - "apps/api/**"
   - "deploy/server/**"
 ---
@@ -18,11 +19,16 @@ The cloud client and server, phone links and pairing at home. The docs of
 
 ## Cloud
 
+- A renewal of the sign-in in the background waits for a store that takes
+  the new tokens without asking (`cloud/session.rs`), and the Cloud page
+  asks for Unlock.
 - A Mac's keychain names the build that wrote an entry by its code hash,
   also for an app signed alike, so after an update a quiet read finds the
   entry locked until the player lets the new build in. `would_ask` in
   `secure_storage.rs` counts that answer as locked, as it does a locked
   keychain's.
+- macOS asks before pairing or a server at home reach the network at home,
+  and `src-tauri/Info.plist` says why.
 - A server at home may use a certificate of its own
   (`VAULTIME_OWN_CERTIFICATE`). A device trusts it only after the player
   compared its fingerprint, and then only that certificate for that

@@ -72,94 +72,59 @@ cloud service. Its VPS only hosts the website and the downloads.
   like the tray, window sizes, dialogs, the updater and the login item, sits
   behind `cfg(desktop)`, with its crates and its capability in
   `desktop.json`.
-- macOS asks before pairing or a server at home reach the network at home,
-  and `src-tauri/Info.plist` says why. A phone leaves updates to the website:
-  Settings, About reads its `latest.json` while open (`updates.rs`). A Mac
-  updates itself as the other desktops do, from the archive of the universal
-  app, which `latest.json` names for both kinds of Mac.
 
 ## Rules by area
 
-The rules of one area live in `.claude/rules/`. Claude Code loads a file
+The rules of each area live in `.claude/rules/`. Claude Code loads a file
 there once a file its `paths` name is read or edited, never on a search
 alone, so read the file of an area before working in it, and name it in
 the brief of an agent sent there.
 
-- `playtime.md`: sessions and stats, play slices and spans, copies of a
-  phone's play.
-- `ledger.md`: the ledger, its keys and pins, a ledger that breaks and a
-  copied data folder.
-- `merges.md`: merges, which keys count, takeovers, and links between
-  games.
-- `sync-folder.md`: the sync folder, its keys, the player's steps, copies
-  and joins.
-- `cloud-pairing.md`: the cloud client and server, phone links and pairing
-  at home.
-- `tracking.md`: activity and controllers on each platform, the clock and
-  the timeline, macOS.
-- `pages.md`: the pages, the UX system, the frontend tests and layout
-  checks, the website.
+- `playtime.md`: play slices and spans, what pages read, copies of phone play.
+- `ledger.md`: the ledger, its keys and pins, breaks and copied data folders.
+- `merges.md`: merges, which keys count, takeovers, links between games.
+- `sync-folder.md`: the sync folder's key, the player's steps, copies, joins.
+- `cloud-pairing.md`: the cloud client and server, phone links, pairing.
+- `tracking.md`: activity on each platform, macOS, the clock and timeline.
+- `pages.md`: platforms on pages, the design system, frontend checks, site.
 - `android.md`: the Android window, its build, signing and emulator runs.
-- `schema.md`: migrations, `BACKUP_VERSION` and the roles of tables and
-  settings.
+- `schema.md`: migrations, `BACKUP_VERSION`, roles of tables and settings.
 
-## Domain
+## Invariants
 
-Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
+Rules that span areas. The rules of each area add to them. The core
+entities are `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device` and
 `BackupSnapshot`.
-
-### Sessions and stats
 
 - Session events are append-only and hash-chained, written only through
   `append_session_event`, which pins them. A session row's totals match its
-  newest timing event. After the first closing event only corrections
-  follow. The tracker writes a checkpoint on every change between active and
-  idle and at least every 30 s, so the time between two checkpoints is all of
-  one kind.
-
-### Merges and trust
-
-- A device shares its backups by itself, to the cloud and the sync folder,
-  only once it holds something of the player's own (`backup::holds_own`):
-  play it recorded, or a change the player made to its library, which every
-  edit of the player notes with `settings::note_player_change`. Discovery,
-  phone app picks, automatic merges and restores add rows without it. The
-  note names the device and goes with the library, and a library from
-  before it counts by `settings::note_changes_from_before`. A paired device
-  also gets play merged from others, as it may reach them only this way.
-
-### Games
-
+  newest timing event, and after the first closing event only corrections
+  follow. The tracker writes a checkpoint on every change between active
+  and idle and at least every `CHECKPOINT_INTERVAL`, so the time between
+  two checkpoints is all of one kind.
 - Games are linked, never merged. `game_links` maps a game to the game it
   counts as, another install on this PC (still tracked) or a game of another
   PC. The map stays flat: a linked game is never a target, and linking a
   target moves its links along. Linked games show as the game they count as,
   while launcher rules, like Steam's earlier playtime, read the game that
   recorded a session.
-
-## Tracking
-
-- Match games conservatively by executable path, install folder and
-  fingerprints.
-- Expect suspend and resume, crashes and unclear process exits.
-- Keep debug visibility high. Tracking correctness is the biggest product
-  risk.
-
-## Cloud and pairing
-
+- Every edit of the player notes itself with `settings::note_player_change`,
+  as a device shares its backups by itself, to the cloud and the sync
+  folder, only once it holds something of the player's own
+  (`backup::holds_own`): play it recorded or such a change. Discovery, phone
+  app picks, automatic merges and restores add rows without it.
 - The app reaches a cloud server only through the core, over https or plain
   http to a server on the same PC, so the window's content security policy
   names no outside address.
-- Work in the background calls the credential store only
-  `secure_storage::quietly`, which never lets it ask the player and finds
-  what the run read or wrote last while it stays locked. A renewal there
-  waits for a store that takes the new tokens, and the Cloud page asks for
-  Unlock.
-
-## UX
-
-Premium and image-rich while open, quiet in the background. Never ship stock
-component styling.
+- Work in the background calls the credential store only through
+  `secure_storage::quietly`, which never lets it ask the player.
+- Every schema change is a new migration, which raises `BACKUP_VERSION` when
+  it changes a table, a column or what rows mean, and every table and
+  setting has its role in `db/roles.rs`.
+- Match games conservatively by executable path, install folder and
+  fingerprints. Expect suspend and resume, crashes and unclear process
+  exits, and keep debug visibility high, as tracking correctness is the
+  biggest product risk.
 
 ## Layout
 
@@ -178,6 +143,7 @@ scripts/            Checks, packaging, cloud round trip, site deploy, release,
 assets/             Brand assets, the README screenshots and the social preview
 LICENSES/           The text of every license in use
 REUSE.toml          Licenses of the files without SPDX lines
+.claude/rules/      The rules of each area, see Rules by area
 ```
 
 ## Commands
@@ -190,27 +156,16 @@ Check the suite time after adding tests, and cover the edges of new logic,
 above all in tracking and integrity code. Name tests short and plain, the
 behavior in about five words at most, like `quit_backup_in_data_folder` or
 `it("hides the secret")`. Setup and edge details go into the test or a
-one-line comment, never into the name.
+one-line comment, never into the name. Tests live next to the code, those
+of the scripts as `scripts/*.test.mjs` for `node --test`.
 
 ### Frontend, from `apps/desktop`
 
-- `npm ci`, `npm run typecheck`, `npm run lint`, `npm test`, `npm run build`.
-  `npm run tauri dev` starts the app, and debug builds keep their cloud
-  sign-in in keyring entries of their own, so trying one never signs out an
-  installed Vaultime, and pair with a key, pins and received backups of
-  their own (`paired-devices-dev.json`, `paired-backups-dev`). The ledger key
-  and the sync folder's key stay in the installed app's entries, as both
-  builds read one data folder.
-  Before every dev and build run Tauri runs
-  `scripts/third-party-notices.mjs`, which writes the gitignored
-  `public/third-party-notices.txt` that Settings, About shows. A phone's
-  Gradle build runs it again with the Java and Kotlin libraries each build
-  packs, from its resolved runtime classpath with the licenses their Maven
-  files name (`AndroidNotices` in `app/build.gradle.kts`), into an asset
-  that Settings, About reads there through the core (`phone/notices.rs`),
-  as the pages are built into the core before Gradle runs.
-- Tests live next to the code, those of the release scripts as
-  `scripts/*.test.mjs` for `node --test`.
+- `npm ci`, `npm run typecheck`, `npm run lint`, `npm test`, `npm run build`,
+  `node --test ../../scripts/*.test.mjs`.
+- `npm run tauri dev` starts the app. A debug build keeps its cloud sign-in
+  and its pairings apart from an installed Vaultime, while both read one
+  data folder with its ledger key and sync folder key.
 
 ### Rust, from `apps/desktop/src-tauri` or `apps/api`
 
@@ -235,11 +190,12 @@ one-line comment, never into the name.
   (feature `db-tests`), which a plain `cargo test` leaves out.
 - `scripts/cloud-e2e.sh`: a cloud round trip of the core against the server
   image. Run it after changes to the backup format or the backup API.
+- `scripts/android-build.sh`: the Android APK, see `android.md`.
 - `scripts/aur-check.sh`: builds the AUR package, writes its `.SRCINFO`,
   installs it and checks it. The package leaves updates to the AUR
   (`/usr/lib/vaultime/package-manager`).
 
-### Android
+### Packages
 
 - `scripts/winget-manifest.sh <version>` points `packaging/winget` at a
   published release, and `winget validate --manifest packaging/winget`
@@ -273,9 +229,8 @@ one-line comment, never into the name.
   icons as `LicenseRef-Vaultime-Brand`, as the licenses do not cover the name
   and the logo. Files under other terms carry their own lines: the AppStream
   metadata `CC0-1.0`, and Google's Android robot `CC-BY-3.0`, credited in the
-  third-party notices.
-  `LICENSES/` holds every license text. CI runs `reuse lint`, locally
-  `uvx --from "reuse[charset-normalizer]" reuse lint`.
+  third-party notices. `LICENSES/` holds every license text. CI runs
+  `reuse lint`, locally `uvx --from "reuse[charset-normalizer]" reuse lint`.
 
 ## Docs
 
@@ -287,7 +242,8 @@ one-line comment, never into the name.
   same in `docs/site/guides` (`GUIDES_NAV`). Keep both true to the code and
   never overstate what the trust checks guarantee.
 - Developer and maintainer information goes into `PLAN.md`, or into
-  `CLAUDE.md` when it is a general rule safe to publish.
+  `CLAUDE.md` or a file of `.claude/rules/` when it is a general rule safe
+  to publish. Both are as public as the code.
 - `CHANGELOG.md` records user-visible changes per release.
 
 ## Git
@@ -308,9 +264,8 @@ one-line comment, never into the name.
 - In a release, the release commit with the version bump and the dated
   `CHANGELOG.md` entry comes last and is re-created when fixes come in. It
   lands on `main` through a pull request, and the tag waits for CI on `main`
-  to pass.
-  `python scripts/release-version.py <version>` writes the version everywhere
-  and refuses one whose tag exists or that lacks its store notes
+  to pass. `python scripts/release-version.py <version>` writes the version
+  everywhere and refuses one whose tag exists or that lacks its store notes
   (`fastlane/metadata/android/en-US/changelogs/<version code>.txt`), which
   the release workflow checks again.
 - Ask the maintainer before every `v*` tag push: a tag publishes the update to
