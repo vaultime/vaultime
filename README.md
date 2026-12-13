@@ -7,7 +7,7 @@
 
 <p align="center">
   <strong>Your game library and a playtime tracker you can trust.</strong><br />
-  Local-first. Windows, Linux and Android. Free.
+  Local-first. Windows, macOS, Linux and Android. Free.
 </p>
 
 <p align="center">
@@ -16,7 +16,7 @@
   <a href="https://github.com/vaultime/vaultime/releases"><img src="https://img.shields.io/github/downloads/vaultime/vaultime/total?label=downloads&color=17181a" alt="Downloads from GitHub releases"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-17181a" alt="GPL-3.0-or-later license"></a>
   <a href="https://api.reuse.software/info/github.com/vaultime/vaultime"><img src="https://api.reuse.software/badge/github.com/vaultime/vaultime" alt="REUSE compliance"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20Android-555" alt="Windows, Linux and Android">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-555" alt="Windows, macOS, Linux and Android">
 </p>
 
 <p align="center">
@@ -44,11 +44,12 @@ Vaultime notices when a game starts, from any launcher, and keeps the time it wa
 
 ## Download
 
-Get the latest version from [vaultime.org](https://vaultime.org/#download) or from the [releases on GitHub](https://github.com/vaultime/vaultime/releases/latest). Vaultime updates itself on one click on Windows and Linux.
+Get the latest version from [vaultime.org](https://vaultime.org/#download) or from the [releases on GitHub](https://github.com/vaultime/vaultime/releases/latest). Vaultime updates itself on one click on Windows, macOS and Linux.
 
 | System | Package |
 |---|---|
 | Windows 10 and 11 | `Vaultime-setup.exe`, no admin rights needed |
+| macOS 13.3 and later, Apple silicon and Intel | `Vaultime.dmg`, opened the first time with Open Anyway in System Settings |
 | Debian, Ubuntu, Linux Mint, Pop!_OS | `.deb` |
 | Fedora | `.rpm` |
 | Arch, openSUSE and any other | `.AppImage` |
@@ -56,7 +57,7 @@ Get the latest version from [vaultime.org](https://vaultime.org/#download) or fr
 
 ## Documentation
 
-How playtime is counted, what the trust labels mean, how the ledger and merging several PCs work, backups, where your data lives and Linux notes are all in the **[documentation](https://vaultime.org/docs/)**.
+How playtime is counted, what the trust labels mean, how the ledger and merging several PCs work, backups, where your data lives and notes for Linux and macOS are all in the **[documentation](https://vaultime.org/docs/)**.
 
 Vaultime has no analytics and no telemetry. See the [privacy policy](docs/legal/privacy-policy.md).
 

@@ -19,7 +19,7 @@ Epic is rebuilding its launcher. In the Epic Games Launcher Preview, open **Libr
 
 ## What Vaultime adds
 
-[Vaultime](/) is a free app for Windows and Linux that finds your Epic games and counts every session, also of Epic games you start through another launcher, like [Heroic](linux-playtime.md) on Linux.
+[Vaultime](/) is a free app for Windows, macOS and Linux that finds your Epic games and counts every session, also of Epic games you start through another launcher, like [Heroic](linux-playtime.md) on Linux.
 
 - Active time and idle time apart, so you can tell play from a game left open in the background.
 - A journal of your days, and a view of your Epic games with the time you played each through Epic. On Linux they show under Heroic.

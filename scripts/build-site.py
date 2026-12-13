@@ -445,7 +445,7 @@ def landing_page(template):
         "name": "Vaultime",
         "description": description,
         "applicationCategory": "UtilitiesApplication",
-        "operatingSystem": "Windows, Linux, Android",
+        "operatingSystem": "Windows, macOS, Linux, Android",
         "softwareVersion": json.loads(TAURI_CONFIG.read_text(encoding="utf8"))["version"],
         "url": f"{SITE_URL}/",
         "downloadUrl": f"{SITE_URL}/#download",

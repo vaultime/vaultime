@@ -8,9 +8,11 @@
 #
 #   scripts/publish-downloads.sh [--check] <version> <folder with the release files>
 #
-# The folder holds what the builds made: the installers, the updater archive
-# of the Mac app, their .sig files and the Android app. latest.json is
-# written into it, for the GitHub release as well.
+# The folder holds what the builds made: the installers, the disk image and
+# the updater archive of the Mac app, their .sig files and the Android app.
+# latest.json is written into it, for the GitHub release as well. The code
+# signature of the Mac app needs a Mac to check, so the release's Mac job
+# checks it before this runs.
 # --check stops before the upload, so a manual run tests everything else.
 # Needs rsync, jq, Node.js, the apksigner of the Android SDK and an SSH key
 # that signs in as the upload user. The server limits that user to its
@@ -106,9 +108,12 @@ for kind in "${!installers[@]}"; do
     point "$platform" "$name" "$signature"
   done
 done
-# The Mac app updates from an archive of the app, which only the updater
-# takes. Its name carries no version, but its signed comment does. Its code
-# signature needs a Mac to check, so the Mac job checked it.
+# The Mac app installs from its disk image and updates from an archive of
+# the app, which only the updater takes. The archive's name carries no
+# version, but its signed comment does.
+dmg=$(one "*_${version}_universal.dmg")
+cp "$dmg" "$stage/$version/"
+cp "$dmg" "$stage/latest/Vaultime.dmg"
 archive=$(one "*.app.tar.gz")
 name=${archive##*/}
 signature=$(one "$name.sig")

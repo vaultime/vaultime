@@ -44,7 +44,7 @@ body:
         - Linux on X11
         - Linux on Wayland with GNOME
         - Linux on Wayland with another desktop
-        - macOS (preview)
+        - macOS
         - Android
     validations:
       required: true

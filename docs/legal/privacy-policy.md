@@ -2,7 +2,7 @@
 
 **Effective date:** December 8, 2026
 
-Vaultime is a local-first application for Windows, Linux and Android that tracks how long you play games. This policy explains what data it keeps, where, and why.
+Vaultime is a local-first application for Windows, macOS, Linux and Android that tracks how long you play games. This policy explains what data it keeps, where, and why.
 
 The controller responsible for this data under the GDPR is Dominik Schwimmbeck, reachable at [vaultime@outlook.de](mailto:vaultime@outlook.de).
 
@@ -70,7 +70,7 @@ No other third parties, such as analytics, advertising or cloud storage provider
 
 ## 6. Deletion
 
-- Delete local data by removing Vaultime's data folder, its log folder, which on Windows lies apart from it in `%LOCALAPPDATA%\com.vaultime.app\logs`, Vaultime's entries in your system's credential store, which hold its keys and sign-ins, and the backups in a folder you picked for them. On Android, uninstalling Vaultime removes all of it but the files you saved elsewhere.
+- Delete local data by removing Vaultime's data folder, its log folder, which on Windows lies apart from it in `%LOCALAPPDATA%\com.vaultime.app\logs` and on a Mac in `~/Library/Logs/com.vaultime.app`, Vaultime's entries in your system's credential store, which hold its keys and sign-ins, and the backups in a folder you picked for them. On Android, uninstalling Vaultime removes all of it but the files you saved elsewhere.
 - To stop sharing with a paired device, remove it under Settings, Devices at home on either device. Nothing passes between the two from then on. The other device hears of it the next time the two reach each other, and each removes the backups the other handed over.
 - Delete individual cloud backups from the Cloud page in the app.
 - To remove a device from your cloud account, use **Your devices** on the Cloud page. Its backups stay.

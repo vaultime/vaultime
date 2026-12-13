@@ -33,7 +33,7 @@ The ledger begins on the first start of a PC, and a start where it cannot begin 
 
 ## When the credential store is locked
 
-Vaultime reads the key at a start without letting the credential store ask, as nothing should ask for a password before you opened its window. A store that would ask, like a Linux keyring that did not unlock at sign-in or a Mac's keychain after an update of the preview, leaves the key waiting. Tracking goes on all the same: the sessions are written as always and the pins they need wait, with the fingerprints this run wrote, until the key reads. Vaultime reads it again quietly every minute and when its window comes to the front, so a keyring another program unlocks lets it through.
+Vaultime reads the key at a start without letting the credential store ask, as nothing should ask for a password before you opened its window. A store that would ask, like a Linux keyring that did not unlock at sign-in or a Mac's keychain after an update, leaves the key waiting. Tracking goes on all the same: the sessions are written as always and the pins they need wait, with the fingerprints this run wrote, until the key reads. Vaultime reads it again quietly every minute and when its window comes to the front, so a keyring another program unlocks lets it through.
 
 Settings, This PC says the store is locked. **Unlock** reads the key as you asked, which may let the store ask for its password. Once the key reads, the waiting pins go in, and an event changed meanwhile no longer matches them and turns Suspicious. Until then nothing goes to your other devices, the sync folder or the cloud, and backups of other devices are not merged by themselves, so no other device sees play without its pins. A merge, restore, correction or pairing you start reads the key as you asked first, and a pairing shows no code and takes none until it reads.
 
@@ -72,7 +72,7 @@ Changed
 > [!CAUTION]
 > The ledger shows changes. It does not prevent them, and it is no proof for anyone else.
 
-- Someone with your PC can rewrite the history and the ledger together, and nothing will look wrong. On Windows and Linux any program you run can read the key while the credential store is open, as neither store checks who asks. While it holds the key, the store keeps it out of copies of the data folder and out of backups other tools make.
+- Someone with your PC can rewrite the history and the ledger together, and nothing will look wrong. On Windows and Linux any program you run can read the key while the credential store is open, as neither store checks who asks. On a Mac the keychain asks you before another program reads it, and anyone who knows your password can allow that. While it holds the key, the store keeps it out of copies of the data folder and out of backups other tools make.
 - Sessions recorded while the key waited and signed only after a restart are vouched for as they were found then.
 - Removing the newest sessions together with the newest ledger entries leaves a shorter ledger that still checks out.
 - A made up backup of a PC this one has never seen can bring in made up play, since such a PC is taken at its word, see [Several PCs](several-pcs.md#which-sessions-count).

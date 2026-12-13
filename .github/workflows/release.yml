@@ -3,15 +3,15 @@
 
 name: Release
 
-# A version tag runs the CI checks, builds the Windows and Linux installers,
-# the Android app and a macOS preview, and installs and starts the Windows
-# setup and MSI, the Linux packages on several distros, the Android app in
-# the emulator and the Mac app. Once all of them passed, it publishes the
-# server image, and once that is out too, it uploads the installers and the
-# updater archive of the Mac app to the download server and makes the GitHub
-# release. The builds only keep their files as workflow artifacts, so the
-# release is made once, by the publish job. A manual run does all of it but
-# the server image, the upload and the release.
+# A version tag runs the CI checks, builds the Windows, Mac and Linux
+# installers and the Android app, and installs and starts the Windows setup
+# and MSI, the Mac app, the Linux packages on several distros and the
+# Android app in the emulator. Once all of them passed, it publishes the
+# server image, and once that is out too, it uploads the installers to the
+# download server and makes the GitHub release. The builds only keep their
+# files as workflow artifacts, so the release is made once, by the publish
+# job. A manual run does all of it but the server image, the upload and the
+# release.
 
 on:
   push:
@@ -418,18 +418,16 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # A preview for Apple silicon and Intel Macs, kept as a workflow artifact
-  # and never published until someone tested its tracking on a real Mac. It
-  # carries a certificate of Vaultime's own, not one of Apple, so macOS asks
-  # before it opens the first time. Its updater archive goes out with the
-  # other installers, so a preview a tester installed updates itself.
+  # One app for Apple silicon and Intel Macs, as a disk image and as the
+  # updater's archive. It carries a certificate of Vaultime's own, not one
+  # of Apple, so macOS asks before it opens the first time.
   macos:
-    name: Build (macOS preview)
+    name: Build (macOS)
     needs: checks
     runs-on: macos-latest
     env:
-      # The preview keeps its symbol table, so the crash reports of its first
-      # tests on a Mac name the functions.
+      # The Mac app keeps its symbol table, so the crash reports macOS writes
+      # name the functions while the Mac is new to Vaultime.
       CARGO_PROFILE_RELEASE_STRIP: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -528,24 +526,13 @@ jobs:
           images=(apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg)
           bash packaging/macos/smoke-test.sh "${images[0]}"
 
-      # Named apart from the vaultime-* artifacts the publish job gathers, and
-      # kept only a week, as anyone signed in to GitHub may download it.
-      - name: Keep the disk image
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: macos-preview
-          path: apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
-          if-no-files-found: error
-          retention-days: 7
-
-      # Built only with the updater's key, as the archives of the other
-      # desktops.
-      - name: Keep the updater archive
-        if: steps.signing.outputs.args != ''
+      - name: Keep the disk image and the updater archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: vaultime-macos
-          path: apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz*
+          path: |
+            apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz*
           if-no-files-found: error
 
       - name: Remove the signing keychain

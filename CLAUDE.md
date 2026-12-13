@@ -59,11 +59,12 @@ cloud service. Its VPS only hosts the website and the downloads.
   TypeScript, Tailwind CSS and shadcn/ui on Base UI, SQLite through rusqlite
   (bundled). The server is Rust, Axum and PostgreSQL, run with Docker Compose.
 - Windows and Linux are first-class: every feature works on both, CI checks
-  both. macOS is a preview: CI checks the core on a Mac runner, and the
-  release builds a universal disk image signed by Vaultime's own
-  certificate, starts it (`packaging/macos/smoke-test.sh`) and keeps it as a
-  workflow artifact, never published until someone tested its tracking on a
-  real Mac. The Android app
+  both. macOS ships too: CI checks the core on a Mac runner, and the release
+  builds one universal app for Apple silicon and Intel Macs signed by
+  Vaultime's own certificate, starts it (`packaging/macos/smoke-test.sh`)
+  and publishes its disk image, `Vaultime.dmg` on the website, and the
+  updater's archive of it. Only a test on a real Mac shows its tracking and
+  what macOS asks, as a runner shows no prompt. The Android app
   shares the core and the pages and ships with the next release.
 - `boot` is the start every app shares. `desktop.rs` adds the tracker,
   discovery, the tray, the window and the login item, and the phone shell in

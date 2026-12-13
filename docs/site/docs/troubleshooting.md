@@ -135,7 +135,7 @@ The sign-in, the certificate of a server you trusted, the key this PC pairs with
 
 ### The ledger waits for this PC's key
 
-Settings, This PC says the credential store is locked: the store that keeps the key of the ledger would have asked for its password at the start, which Vaultime leaves until you use it. This happens with a Linux keyring that does not unlock at sign-in, as with automatic login, and on a Mac after each update of the preview. Tracking goes on, and the play waits to be signed. Pick **Unlock** there and enter the store's password. Until then nothing is shared with your other devices, the sync folder or the cloud. When the store no longer opens, as after its password was forgotten or the keyring was removed, **Sign with a new key** appears after a try. Your other devices then ask you once to confirm the new key.
+Settings, This PC says the credential store is locked: the store that keeps the key of the ledger would have asked for its password at the start, which Vaultime leaves until you use it. This happens with a Linux keyring that does not unlock at sign-in, as with automatic login, and on a Mac after each update, as its keychain asks again for every new build. Tracking goes on, and the play waits to be signed. Pick **Unlock** there and enter the store's password. Until then nothing is shared with your other devices, the sync folder or the cloud. When the store no longer opens, as after its password was forgotten or the keyring was removed, **Sign with a new key** appears after a try. Your other devices then ask you once to confirm the new key.
 
 ### This device is no longer signed in
 
@@ -170,6 +170,10 @@ Once an hour the server removes the old backups your account no longer keeps and
 Vaultime reads backups of a newer version, from a file, a sync folder or the cloud, as long as that version changed nothing in what backups hold. When it did, Vaultime says so and leaves the backup alone. Update Vaultime on this PC from the [website](https://vaultime.org/#download) and try again.
 
 ## Starting
+
+### macOS refuses to open Vaultime
+
+Apple signs only the apps of its paid program, so the first time you open Vaultime, macOS says it could not check it and does not open it. Open System Settings, Privacy & Security, pick **Open Anyway** where it names Vaultime and confirm with your password. macOS asks this only once, and the updates Vaultime installs open without it.
 
 ### Vaultime says another program is using its database
 

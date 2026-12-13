@@ -10,6 +10,10 @@ Vaultime is free. Get it from the [download section](https://vaultime.org/#downl
 
 Windows 10 and 11 are supported. Download `Vaultime-setup.exe` and run it. It installs for your user account, so no admin rights are needed. The `.msi` package is there for managed installs.
 
+### macOS
+
+macOS 13.3 and later are supported, on Apple silicon and Intel Macs alike. Download `Vaultime.dmg`, open it and drag Vaultime to Applications, then open Vaultime from Applications. Apple signs only the apps of its paid program, so macOS refuses the first start. Open System Settings, Privacy & Security, pick **Open Anyway** where it names Vaultime and confirm with your password. macOS asks this only once. What works on a Mac, and what macOS asks, is on [Platforms and Linux](platforms.md#macos).
+
 ### Linux
 
 | Distribution | Package |
@@ -29,7 +33,7 @@ When a package manager installed Vaultime and its package says so, Vaultime leav
 
 ### Updates
 
-On Windows and Linux, Vaultime looks for a new version when it starts and every few hours. When one is out, a banner offers **Update and restart**. You can also look by hand under Settings, About, with **Check now**. Vaultime 0.7 and earlier look for updates at an address that is gone, so they never find 0.8 by themselves. Download 0.8 once from the [website](https://vaultime.org/#download), and Vaultime finds the updates after it by itself again. On Android a new version comes as a new download. Settings, About says when one is out and leads to the download page, and Vaultime asks the website only when you open Settings, never in the background. To get new versions without looking, an app like [Obtainium](https://github.com/ImranR98/Obtainium) can watch the releases of `https://github.com/vaultime/vaultime` on GitHub and install each new one. Pick the APK that ends in `android-arm64.apk` for a phone.
+On Windows, macOS and Linux, Vaultime looks for a new version when it starts and every few hours. When one is out, a banner offers **Update and restart**. You can also look by hand under Settings, About, with **Check now**. On a Mac, macOS asks again after each update before Vaultime reads its keys in the keychain, see [Platforms and Linux](platforms.md#macos). Vaultime 0.7 and earlier look for updates at an address that is gone, so they never find 0.8 by themselves. Download 0.8 once from the [website](https://vaultime.org/#download), and Vaultime finds the updates after it by itself again. On Android a new version comes as a new download. Settings, About says when one is out and leads to the download page, and Vaultime asks the website only when you open Settings, never in the background. To get new versions without looking, an app like [Obtainium](https://github.com/ImranR98/Obtainium) can watch the releases of `https://github.com/vaultime/vaultime` on GitHub and install each new one. Pick the APK that ends in `android-arm64.apk` for a phone.
 
 After an update, a line over the page offers **See what's new**, the changes of the new version under the covers of the games you played last. It comes once per version and never on a fresh install. **What's new** under Settings, About, or in the command palette shows them again.
 
@@ -53,6 +57,9 @@ Folders scanned on Windows
 
 Folders scanned on Linux
 : `~/Games`, `~/games`, `/opt/games` and `/usr/games`.
+
+On a Mac
+: Discover reads Steam, the Epic Games Launcher, GOG Galaxy, Heroic and the itch.io app, and of the apps in `/Applications` and `~/Applications` it offers those whose own category says game.
 
 Other launchers
 : Games of smaller launchers that Vaultime does not read directly are found too when they are installed in one of the folders above, and once you play one from there, Discover lists it under **Seen running**, see [Games you ran from a game folder](#games-you-ran-from-a-game-folder). Any other game you add by hand with **Add a game**.

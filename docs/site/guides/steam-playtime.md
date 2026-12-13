@@ -26,7 +26,7 @@ Each December, Steam Replay sums up your year on Steam: the games you played, yo
 
 ## What Vaultime adds
 
-[Vaultime](/) is a free app for Windows and Linux that counts every game you start, Steam games included, and keeps active time apart from idle time.
+[Vaultime](/) is a free app for Windows, macOS and Linux that counts every game you start, Steam games included, and keeps active time apart from idle time.
 
 - Under Settings, Earlier playtime, **Import from Steam** it reads Steam's totals for the Steam games installed and in your library, and counts on from there without counting anything twice.
 - Every session lands in a journal of your days, with when you played and for how long.

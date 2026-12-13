@@ -19,7 +19,7 @@ GOG also sums up your past year on gog.com as Your year with GOG. The edition fo
 
 ## What Vaultime adds
 
-[Vaultime](/) is a free app for Windows and Linux that counts the game that runs, however you started it, a desktop shortcut included.
+[Vaultime](/) is a free app for Windows, macOS and Linux that counts the game that runs, however you started it, a desktop shortcut included.
 
 - Link a game you own on GOG and on Steam, and it counts as one game while each launcher keeps the time played through its copy. Nothing counts twice.
 - Active time and idle time apart, and a journal of your days.
