@@ -105,6 +105,7 @@ describe("the journal", () => {
     type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
     const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
     const answer = internals.invoke;
+    const weeks: (string | undefined)[] = [];
     internals.invoke = async (cmd, args) => {
       const answered = await answer(cmd, args);
       if (cmd !== "get_journal_week") return answered;
@@ -112,6 +113,7 @@ describe("the journal", () => {
       // One that ended, as a running one takes its times from the live bar's poll.
       const lines = new Set(week.days.flatMap((day) => day.session_ids));
       const first = week.sessions.find((session) => session.ended_at_wall && lines.has(session.id))?.id;
+      weeks.push(first);
       return {
         ...week,
         sessions: week.sessions.map((session) =>
@@ -123,6 +125,9 @@ describe("the journal", () => {
     };
     try {
       await openJournal();
+      await waitFor(() => expect(weeks.length).toBeGreaterThan(0));
+      // Early in a week the sample sessions of this one may still run.
+      if (!weeks.some(Boolean)) fireEvent.click(screen.getByRole("button", { name: "Previous week" }));
       expect(await screen.findByText(/^1h 23m, all of it active/)).toBeTruthy();
     } finally {
       internals.invoke = answer;
