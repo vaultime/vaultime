@@ -1688,7 +1688,8 @@ fn settle_with(db: &Database, ended: bool, reading: Reading, wait: Wait) -> Resu
 /// What the store keeps for `db`, for `settle_with` to change, with a pick
 /// that is committed folded in, see `Keys::fold`, and whether one was. None
 /// where work in the background leaves it: a store that is locked or an
-/// entry that is damaged.
+/// entry that is damaged, or a store that is not there, which holds no pick
+/// to settle, and one it keeps once back goes at the next settle.
 fn to_settle(
     held: &mut HashMap<PathBuf, Keys>,
     db: &Database,
@@ -1696,7 +1697,11 @@ fn to_settle(
 ) -> Result<Option<(Keys, bool)>> {
     let keys = match reading {
         Reading::Player => Some(as_found(held, db)?),
-        Reading::Background => read_in(held, db, reading)?.filter(|keys| !keys.damaged),
+        Reading::Background => match read_in(held, db, reading) {
+            Ok(keys) => keys.filter(|keys| !keys.damaged),
+            Err(VaultimeError::NoStore(_)) => None,
+            Err(error) => return Err(error),
+        },
     };
     let noted = noted(db)?;
     Ok(keys.map(|mut keys| {

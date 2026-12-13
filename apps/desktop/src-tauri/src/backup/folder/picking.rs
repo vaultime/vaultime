@@ -2085,6 +2085,16 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn start_settle_without_store() {
+        let laptop = Pc::new("laptop");
+        // A system without a keyring holds no pick to settle.
+        secure_storage::without_store(true);
+        let settled = settle_left_pick(&laptop.db);
+        secure_storage::without_store(false);
+        settled.unwrap();
+    }
+
+    #[test]
     fn dismissed_prompt_fails_pick() {
         let laptop = Pc::new("laptop");
         let empty = laptop.context.app_dir.join("Dropbox");
