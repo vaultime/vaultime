@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, TimeZone, Timelike, Utc};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
@@ -68,9 +68,12 @@ pub(crate) fn first_play_ms(
     now_ms: i64,
 ) -> Result<Option<i64>> {
     let slice = first_stored_play_ms(conn, game_id)?;
-    // Past every stored time, which all start with a four digit year.
+    // Read with a day to spare, as stored times may differ in form, then
+    // weighed on the clock, or past every stored time, which all start with
+    // a four digit year.
+    let margin = TimeDelta::days(1).num_milliseconds();
     let before = slice
-        .and_then(DateTime::from_timestamp_millis)
+        .and_then(|slice| DateTime::from_timestamp_millis(slice + margin))
         .map_or_else(|| "~".to_owned(), crate::integrity::format_timestamp);
     // The sessions that start before it, weighed at once with the running
     // ones. A finished one without time is never play, and most start in or
@@ -116,14 +119,32 @@ pub(crate) fn first_line_ms(
     conn: &rusqlite::Connection,
     live: &LiveSessions,
 ) -> Result<Option<i64>> {
-    let start: Option<String> = conn
+    let first_as_text: Option<String> = conn
         .query_row("SELECT MIN(started_at_wall) FROM sessions", [], |row| {
             row.get(0)
         })
         .map_err(map_db)?;
-    let mut first = start
+    // The starts within a day of the first as text, as stored times may
+    // differ in form, weighed on the clock, or every start where that one
+    // does not read.
+    let margin = TimeDelta::days(1).num_milliseconds();
+    let bound = first_as_text
         .as_deref()
         .and_then(wall_ms)
+        .and_then(|first| DateTime::from_timestamp_millis(first + margin))
+        .map_or_else(|| "~".to_owned(), crate::integrity::format_timestamp);
+    let start = match first_as_text {
+        None => None,
+        Some(_) => conn
+            .prepare_cached("SELECT started_at_wall FROM sessions WHERE started_at_wall < ?1")?
+            .query_map([bound], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(map_db)?
+            .iter()
+            .filter_map(|start| wall_ms(start))
+            .min(),
+    };
+    let mut first = start
         .into_iter()
         .chain(first_stored_play_ms(conn, None)?)
         .min();

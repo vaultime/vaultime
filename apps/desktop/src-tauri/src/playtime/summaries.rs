@@ -1361,6 +1361,35 @@ mod tests {
     }
 
     #[test]
+    fn first_starts_order_on_clock() {
+        use crate::playtime::testing::running;
+        let db = database();
+        let one = game(&db, "One");
+        let live = LiveSessions::default();
+        let now = utc("2026-10-14T10:00:00Z").timestamp_millis();
+        played(&db, &one, "2026-10-12T08:00:00Z", 30);
+        // Open on the laptop without time yet, so play from its start, which
+        // is stored in another form: after the other as text, before it on
+        // the clock.
+        let open = running(&db, &one, "laptop", "2026-10-12T07:00:00Z", &[]);
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE sessions SET started_at_wall = '2026-10-12T09:00:00+02:00' WHERE id = ?1",
+                [&open],
+            )
+            .map_err(crate::db::repo::map_db)
+        })
+        .unwrap();
+        let early = Some(utc("2026-10-12T07:00:00Z").timestamp_millis());
+        let first_play = crate::playtime::totals::first_play(&db, &live, None, now).unwrap();
+        assert_eq!(first_play.as_deref().and_then(wall_ms), early);
+        let week =
+            crate::playtime::journal::journal_week(&db, &live, &Berlin, date("2026-10-12"), now)
+                .unwrap();
+        assert_eq!(week.first_start.as_deref().and_then(wall_ms), early);
+    }
+
+    #[test]
     fn running_play_set_back_counts() {
         use crate::playtime::testing::running;
         let db = database();
