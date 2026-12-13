@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::PoisonError;
 
 use chrono::{DateTime, Utc};
-use log::warn;
+use log::{info, warn};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::json;
 
@@ -555,11 +555,12 @@ pub fn record_clock_step(
 /// Time past its newest pinned checkpoint counts up to one pin interval, and
 /// a session that ran further, or was flagged, is Suspicious. A session a
 /// phone's usage read holds open is refused, as only that phone's next read
-/// knows its end.
+/// knows its end. The log names what it kept, as nothing else shows what a
+/// crash cost.
 pub fn recover_session(db: &Database, session_id: &str, reason: &str) -> Result<Session> {
     let recovered_at = integrity::now_timestamp();
 
-    db.with_transaction(|conn| {
+    let (recovered, recorded_runtime_ms) = db.with_transaction(|conn| {
         if read_from_usage(conn, session_id)? {
             return Err(VaultimeError::Tracking(
                 "a session a phone's usage read holds open is never recovered".into(),
@@ -636,8 +637,27 @@ pub fn recover_session(db: &Database, session_id: &str, reason: &str) -> Result<
         )?;
         slices::rebuild_session_and_around(conn, session_id)?;
 
-        stored_session(conn, session_id).map_err(map_db)
-    })
+        Ok((
+            stored_session(conn, session_id).map_err(map_db)?,
+            recorded[0],
+        ))
+    })?;
+    let capped = if recovered.runtime_ms < recorded_runtime_ms {
+        format!(
+            ", capped from {recorded_runtime_ms}ms at one pin interval past its newest pinned checkpoint"
+        )
+    } else {
+        String::new()
+    };
+    info!(
+        "recovered session {session_id} ({reason}): ends {}, runtime {}ms, active {}ms, idle {}ms, {}{capped}",
+        recovered.ended_at_wall.as_deref().unwrap_or("?"),
+        recovered.runtime_ms,
+        recovered.active_ms,
+        recovered.idle_ms,
+        recovered.integrity_status,
+    );
+    Ok(recovered)
 }
 
 /// The sessions `device_id` recorded that have not been closed yet, those
