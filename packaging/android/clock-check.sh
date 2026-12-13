@@ -28,6 +28,10 @@ idle_budget=120
 boot_budget=300
 # How often to ask Android to end Vaultime in the background.
 kill_tries=10
+# How often to ask adbd to answer as root, about a second apart.
+root_tries=30
+# How long one wait for the device or its answer may take, in seconds.
+adb_wait_secs=10
 
 if [ "$(adb shell getprop ro.boot.qemu | tr -d '\r')" != 1 ] && [ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" != 1 ]; then
   echo "clock-check.sh sets the clock and restarts the device, so it runs on an emulator only" >&2
@@ -35,9 +39,21 @@ if [ "$(adb shell getprop ro.boot.qemu | tr -d '\r')" != 1 ] && [ "$(adb shell g
 fi
 
 # adbd as root, which reads Vaultime's data folder and may set the clock.
+# adbd restarts for it, and adb may lose the device meanwhile and fail with
+# "unable to connect for root", so it asks again until a shell answers as
+# root.
 as_root() {
-  adb root >/dev/null
-  adb wait-for-device
+  for _ in $(seq "$root_tries"); do
+    adb root >/dev/null 2>&1 || true
+    if timeout "$adb_wait_secs" adb wait-for-device 2>/dev/null &&
+      [ "$(timeout "$adb_wait_secs" adb shell id -u 2>/dev/null | tr -d '\r')" = 0 ]; then
+      return 0
+    fi
+    adb reconnect offline >/dev/null 2>&1 || true
+    sleep 1
+  done
+  echo "adbd did not answer as root"
+  return 1
 }
 
 lines() {
