@@ -60,9 +60,10 @@ cloud service. Its VPS only hosts the website and the downloads.
   (bundled). The server is Rust, Axum and PostgreSQL, run with Docker Compose.
 - Windows and Linux are first-class: every feature works on both, CI checks
   both. macOS is a preview: CI checks the core on a Mac runner, and the
-  release builds an ad hoc signed universal disk image, starts it
-  (`packaging/macos/smoke-test.sh`) and keeps it as a workflow artifact, never
-  published until someone tested its tracking on a real Mac. The Android app
+  release builds a universal disk image signed by Vaultime's own
+  certificate, starts it (`packaging/macos/smoke-test.sh`) and keeps it as a
+  workflow artifact, never published until someone tested its tracking on a
+  real Mac. The Android app
   shares the core and the pages and ships with the next release.
 - `boot` is the start every app shares. `desktop.rs` adds the tracker,
   discovery, the tray, the window and the login item, and the phone shell in
@@ -119,6 +120,20 @@ cloud service. Its VPS only hosts the website and the downloads.
   `secure_storage.rs` counts both of the keychain's answers for that as
   locked: the one of a locked keychain and the one of an entry it would
   have to open to this build.
+- Apple signs only the apps of its paid program, so the release signs the
+  Mac app and its disk image with a certificate of Vaultime's own, made once
+  by `packaging/macos/make-certificate.sh` and kept in the secrets
+  `MACOS_CERTIFICATE_BASE64` and `MACOS_CERTIFICATE_PASSWORD`, which a tag
+  needs. `packaging/macos/signing-keychain.sh` puts it in a keychain of the
+  runner, as Tauri's own import takes only certificates Apple issued, and
+  the bundler signs with the identity `APPLE_SIGNING_IDENTITY` names, while
+  a local build stays ad hoc. The app's designated requirement names the
+  certificate, and `packaging/macos/check-signer.sh` refuses a Mac app
+  signed by any other than the one pinned in
+  `packaging/macos/release-certificate-sha256.txt`, as macOS would take it
+  for another app, so the certificate never changes. A manual run without
+  the secrets signs with a throwaway certificate made the same way, which
+  only that run's check takes.
 
 ## Domain
 

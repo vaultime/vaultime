@@ -421,8 +421,8 @@ jobs:
 
   # A preview for Apple silicon and Intel Macs, kept as a workflow artifact
   # and never published until someone tested its tracking on a real Mac. It
-  # is signed only ad hoc, so macOS asks before it opens the first time, and
-  # it carries no updater files.
+  # carries a certificate of Vaultime's own, not one of Apple, so macOS asks
+  # before it opens the first time, and it carries no updater files.
   macos:
     name: Build (macOS preview)
     needs: checks
@@ -459,10 +459,49 @@ jobs:
         working-directory: apps/desktop
         run: npm ci
 
+      # Every version is signed by the same certificate of Vaultime's own,
+      # which the designated requirement names, so macOS takes each update
+      # for the same app. A tag needs it. A manual run without it signs with
+      # a throwaway certificate made here the same way, which only this
+      # run's check below takes. The bundler signs the app and the disk
+      # image with the identity APPLE_SIGNING_IDENTITY names.
+      - name: Set up the signing certificate
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -n "$CERTIFICATE" ]; then
+            printf '%s' "$CERTIFICATE" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+            password=$(printf '%s' "$CERTIFICATE_PASSWORD" | tr -d '[:space:]')
+            echo "SIGNING_PIN=packaging/macos/release-certificate-sha256.txt" >> "$GITHUB_ENV"
+          elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            echo "::error::Add the MACOS_CERTIFICATE_BASE64 and MACOS_CERTIFICATE_PASSWORD secrets before tagging a release."
+            exit 1
+          else
+            OPENSSL="$(brew --prefix openssl@3)/bin/openssl" bash packaging/macos/make-certificate.sh "$RUNNER_TEMP/throwaway"
+            cp "$RUNNER_TEMP/throwaway/vaultime-macos.p12" "$RUNNER_TEMP/certificate.p12"
+            password=$(cat "$RUNNER_TEMP/throwaway/vaultime-macos.password")
+            echo "SIGNING_PIN=$RUNNER_TEMP/throwaway/certificate-sha256.txt" >> "$GITHUB_ENV"
+            echo "::warning::This Mac app carries a throwaway certificate made for this run, so it is for tests only."
+          fi
+          export CERTIFICATE_PASSWORD="$password"
+          identity=$(bash packaging/macos/signing-keychain.sh "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/signing.keychain-db")
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          echo "APPLE_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+
       - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1
         with:
           projectPath: apps/desktop
           args: --target universal-apple-darwin --bundles app,dmg
+
+      # An app of another certificate would be another app to macOS, so
+      # this stops a release whose secret holds one, as the pinned digest
+      # names only the one certificate.
+      - name: Check the signer
+        run: |
+          shopt -s nullglob
+          bundle=apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle
+          bash packaging/macos/check-signer.sh --pin "$SIGNING_PIN" "$bundle"/dmg/*.dmg
 
       - name: Start the app
         run: |
@@ -479,6 +518,10 @@ jobs:
           path: apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error
           retention-days: 7
+
+      - name: Remove the signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
 
   # An app of this version turns an older server away, so the release waits
   # for the server image too. A manual run skips the image and still checks

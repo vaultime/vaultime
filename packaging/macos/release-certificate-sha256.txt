@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# The SHA-256 digest of the certificate that signs every Mac app a release
+# publishes, one of Vaultime's own. check-signer.sh beside this file refuses
+# a Mac app signed by any other, so a release fails until the digest stands
+# on the line below these comments. A certificate is public, and so is its
+# digest. make-certificate.sh prints it and writes it to
+# certificate-sha256.txt beside the certificate, and openssl prints it, with
+# colons, for
+#   openssl pkcs12 -in vaultime-macos.p12 -nokeys -clcerts | openssl x509 -noout -fingerprint -sha256
+# Either form counts, in capitals or not.
