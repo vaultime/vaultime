@@ -13,7 +13,8 @@ function setVisibility(state: DocumentVisibilityState) {
 describe("the camera", () => {
   afterEach(() => setVisibility("visible"));
 
-  it("starts again once the player allowed it in Android's settings", async () => {
+  it("restarts once allowed in settings", async () => {
+    // The player allowed the camera in Android's settings meanwhile.
     const stream = { getTracks: () => [] } as unknown as MediaStream;
     const getUserMedia = vi
       .fn()
@@ -32,7 +33,8 @@ describe("the camera", () => {
     expect(getUserMedia).toHaveBeenCalledTimes(2);
   });
 
-  it("tells a camera another app holds from a missing one and starts it again once it is free", async () => {
+  it("held camera restarts once free", async () => {
+    // Another app holds the camera, which is not the same as a missing one.
     const stream = { getTracks: () => [] } as unknown as MediaStream;
     const getUserMedia = vi
       .fn()
@@ -54,7 +56,8 @@ describe("the camera", () => {
     expect(getUserMedia).toHaveBeenCalledTimes(3);
   });
 
-  it("tells a camera that did not start from a held one and starts it again on the way back", async () => {
+  it("failed camera restarts on return", async () => {
+    // A camera that did not start is no held one.
     const stream = { getTracks: () => [] } as unknown as MediaStream;
     const getUserMedia = vi
       .fn()
@@ -107,7 +110,8 @@ describe("the camera", () => {
     expect(result.current.camera).toBe("starting");
   });
 
-  it("says a device without a camera has none, and looks no second time", async () => {
+  it("missing camera looks once", async () => {
+    // The device has no camera, so coming back asks no second time.
     const getUserMedia = vi.fn().mockRejectedValue(new DOMException("Requested device not found", "NotFoundError"));
     Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia }, configurable: true });
     const { result } = renderHook(() => useCameraFrames(true, async () => false));
@@ -117,7 +121,8 @@ describe("the camera", () => {
     expect(getUserMedia).toHaveBeenCalledOnce();
   });
 
-  it("says a page that cannot reach cameras has none", () => {
+  it("no media devices means missing", () => {
+    // The page cannot reach cameras at all.
     Object.defineProperty(navigator, "mediaDevices", { value: undefined, configurable: true });
     const { result } = renderHook(() => useCameraFrames(true, async () => false));
     expect(result.current.camera).toBe("missing");

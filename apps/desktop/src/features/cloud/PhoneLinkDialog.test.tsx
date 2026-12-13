@@ -41,7 +41,8 @@ const held = () => core.protectWindow.mock.calls.reduce((holds, [protect]) => ho
 describe("adding a phone", () => {
   beforeEach(() => core.protectWindow.mockClear());
 
-  it("shows the code only after a click and keeps it out of screenshots while it shows", async () => {
+  it("shows protected code on click", async () => {
+    // The window stays out of screenshots while the code shows.
     const { cloud } = renderDialog(() => ({ state: "waiting" }));
     expect(code()).toBeNull();
     expect(cloud.openLink).not.toHaveBeenCalled();
@@ -55,7 +56,7 @@ describe("adding a phone", () => {
     expect(held()).toBe(1);
   });
 
-  it("protects the window before the code paints", async () => {
+  it("protects window before code paints", async () => {
     let protect = () => {};
     core.protectWindow.mockImplementationOnce(() => new Promise((resolve) => (protect = () => resolve(true))));
     renderDialog(() => ({ state: "waiting" }));
@@ -66,7 +67,8 @@ describe("adding a phone", () => {
     expect(code()).not.toBeNull();
   });
 
-  it("lifts the protection when the dialog closes before the code shows", async () => {
+  it("early close lifts protection", async () => {
+    // The dialog closes before the code shows.
     let protect = () => {};
     core.protectWindow.mockImplementationOnce(() => new Promise((resolve) => (protect = () => resolve(true))));
     const { close } = renderDialog(() => ({ state: "waiting" }));
@@ -89,7 +91,7 @@ describe("adding a phone", () => {
     expect(held()).toBe(1);
   });
 
-  it("ends a link that opened after the dialog closed", async () => {
+  it("ends link opened after close", async () => {
     let opened = () => {};
     const { cloud, close } = renderDialog(() => ({ state: "waiting" }));
     cloud.openLink.mockImplementationOnce(() => new Promise((resolve) => (opened = () => resolve(OPENED))));
@@ -101,7 +103,8 @@ describe("adding a phone", () => {
     expect(core.protectWindow).not.toHaveBeenCalled();
   });
 
-  it("lets a phone in only once the player compared the digits", async () => {
+  it("lets phone in after digits", async () => {
+    // The player compares the digits first, and the code hides meanwhile.
     const { cloud, onJoined } = renderDialog((approved) => (approved ? { state: "joined", name: "Pixel 9" } : ASKING));
     fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
 
@@ -138,7 +141,8 @@ describe("adding a phone", () => {
     expect(cloud.approveLink).toHaveBeenCalledOnce();
   });
 
-  it("ends the link when the player turns the phone away or closes the dialog", async () => {
+  it("refusal or close ends link", async () => {
+    // The player turns the phone away or closes the dialog.
     const asking = renderDialog(() => ASKING);
     fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
     fireEvent.click(await screen.findByRole("button", { name: "Turn it away" }));
@@ -154,7 +158,8 @@ describe("adding a phone", () => {
     expect(held()).toBe(0);
   });
 
-  it("says why a link ended and offers a new code", async () => {
+  it("says why link ended", async () => {
+    // A new code then opens a new link.
     const { cloud } = renderDialog(() => ({ state: "ended", reason: "second_phone" }));
     fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
     expect(await screen.findByText("A second phone used the code, so it no longer works.")).toBeTruthy();

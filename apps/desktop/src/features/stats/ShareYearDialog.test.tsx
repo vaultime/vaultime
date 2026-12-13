@@ -84,14 +84,15 @@ beforeEach(() => {
 });
 
 describe("saving the card of the year", () => {
-  it("keeps a failed name off the card", async () => {
+  it("keeps failed name off card", async () => {
     vi.mocked(getThisPc).mockRejectedValueOnce(new Error("busy"));
     show();
     expect(await screen.findByText(/The name could not be read, so the card shows none: busy/i)).toBeTruthy();
     expect(vi.mocked(buildShareCard).mock.calls.at(-1)?.[0].pcName).toBeNull();
   });
 
-  it("reads each shown cover once while the dialog is open, and no typeset one", async () => {
+  it("reads shown covers once", async () => {
+    // Once while the dialog stays open, and none for a game with a typeset cover.
     show();
     await save(1);
     await save(2);
@@ -99,7 +100,8 @@ describe("saving the card of the year", () => {
     expect(getCoverDataUrls).toHaveBeenCalledWith(["hades", "celeste"]);
   });
 
-  it("offers both spellings of the extension, as GTK matches them with their case", async () => {
+  it("offers both extension spellings", async () => {
+    // GTK matches the extensions with their case.
     show();
     await save(1);
     expect(saveDialog).toHaveBeenCalledWith(
@@ -107,7 +109,7 @@ describe("saving the card of the year", () => {
     );
   });
 
-  it("reads the covers again after a read that failed", async () => {
+  it("reads covers again after failure", async () => {
     vi.mocked(getCoverDataUrls).mockRejectedValueOnce(new Error("busy"));
     show();
     fireEvent.click(await screen.findByRole("button", { name: /Save as PNG/ }));
@@ -159,7 +161,8 @@ describe("copying the card of the year", () => {
     Reflect.deleteProperty(navigator, "clipboard");
   });
 
-  it("says why a card that could not be drawn was not copied, and keeps Copy", async () => {
+  it("says why drawing failed", async () => {
+    // The card was not copied, and the Copy button stays.
     vi.mocked(getCoverDataUrls).mockRejectedValueOnce(new Error("busy"));
     show();
     fireEvent.click(await screen.findByRole("button", { name: /Copy image/ }));
@@ -182,7 +185,7 @@ describe("copying the card of the year", () => {
     expect(write).toHaveBeenCalledTimes(2);
   });
 
-  it("opens again without the notice of before", async () => {
+  it("reopens without old notice", async () => {
     vi.mocked(getCoverDataUrls).mockRejectedValueOnce(new Error("busy"));
     const { reopen } = show();
     fireEvent.click(await screen.findByRole("button", { name: /Copy image/ }));

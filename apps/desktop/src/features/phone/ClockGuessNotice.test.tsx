@@ -26,7 +26,7 @@ describe("the line about play that may show twice", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it("names the days and goes once hidden", async () => {
+  it("names days, goes when hidden", async () => {
     act(() => noteUsage({ clockGuess: guess([day(3), day(5)]) }));
     render(<Notice />);
     expect(screen.getByText(/may show twice/).textContent).toBe(

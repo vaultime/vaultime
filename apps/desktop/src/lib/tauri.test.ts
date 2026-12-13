@@ -22,7 +22,8 @@ describe("protecting the window", () => {
     vi.resetModules();
   });
 
-  it("stays on while any dialog that showed a secret still holds it", async () => {
+  it("stays on while held", async () => {
+    // Each dialog that showed a secret holds it.
     const { protectWindow, asked } = await protection();
     await protectWindow(true);
     await protectWindow(true);
@@ -32,14 +33,16 @@ describe("protecting the window", () => {
     expect(asked().at(-1)).toBe(false);
   });
 
-  it("never counts below none, so a stray release leaves the next hold working", async () => {
+  it("never counts below none", async () => {
+    // A stray release leaves the next hold working.
     const { protectWindow, asked } = await protection();
     await protectWindow(false);
     await protectWindow(true);
     expect(asked()).toEqual([false, true]);
   });
 
-  it("asks the core in turn, so a release never lands after a later hold", async () => {
+  it("asks core in turn", async () => {
+    // A release never lands after a later hold.
     const { protectWindow, asked, invoke } = await protection();
     let answer: (kept: boolean) => void = () => {};
     invoke.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
@@ -53,7 +56,7 @@ describe("protecting the window", () => {
     expect(asked().at(-1)).toBe(true);
   });
 
-  it("lets go at the start of a page loaded again", async () => {
+  it("lets go on page reload", async () => {
     const { releaseWindowAtStart, asked } = await protection();
     await releaseWindowAtStart();
     expect(asked()).toEqual([false]);

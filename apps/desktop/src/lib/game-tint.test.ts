@@ -32,7 +32,7 @@ function oklch(color: string) {
 }
 
 describe("tintForTitle", () => {
-  it("gives the same title the same colors", () => {
+  it("same title, same colors", () => {
     expect(tintForTitle("Hades II")).toEqual(tintForTitle("Hades II"));
     expect(tintForTitle("Hades II").fill).not.toBe(tintForTitle("Celeste").fill);
     expect(tintForTitle("Celeste").wash).toMatch(/^oklch\(/);
@@ -41,7 +41,8 @@ describe("tintForTitle", () => {
 });
 
 describe("tintWash", () => {
-  it("runs from the tint's field to its wash, seen through as far as headers are", () => {
+  it("runs from field to wash", () => {
+    // The wash is as see-through as headers are.
     const tint = tintForTitle("Celeste");
     const wash = tintWash(tint);
     expect(wash).toMatch(/^radial-gradient\(/);
@@ -53,14 +54,16 @@ describe("tintWash", () => {
 describe("tintFromArt", () => {
   const fill = (tint: { fill: string }) => oklch(tint.fill.replace("var(--tint-fill)", "0.3"));
 
-  it("keeps art without strong colors grey and carries its lightness", () => {
+  it("keeps colorless art grey", () => {
+    // Art without strong colors still carries its lightness.
     const tint = tintFromArt({ colors: [], strength: 0, lightness: 0.2 });
     expect(tint.colors).toEqual([]);
     expect(fill(tint).chroma).toBe(0);
     expect(tint.lightness).toBe(0.2);
   });
 
-  it("takes the hue of the strongest color, as colorful as the art", () => {
+  it("takes hue of strongest color", () => {
+    // Fainter art gives a less colorful fill.
     const colors = [
       { hue: 27, chroma: 0.1 },
       { hue: 264, chroma: 0.08 },
@@ -72,14 +75,15 @@ describe("tintFromArt", () => {
     expect(fill(faint).chroma).toBeLessThan(fill(strong).chroma);
   });
 
-  it("gives art without an opaque pixel no lightness, as a title's color has none", () => {
+  it("transparent art has no lightness", () => {
+    // A tint from a title has no lightness either.
     expect(tintFromArt({ colors: [], strength: 0, lightness: null }).lightness).toBeUndefined();
     expect(tintForTitle("Celeste").lightness).toBeUndefined();
   });
 });
 
 describe("lightnessOfPixels", () => {
-  it("measures how light the opaque pixels are", () => {
+  it("measures lightness of opaque pixels", () => {
     expect(lightnessOfPixels(pixels([1024, 255, 255, 255]))).toBeCloseTo(1, 2);
     expect(lightnessOfPixels(pixels([512, 0, 0, 0], [512, 255, 255, 255]))).toBeCloseTo(0.5, 2);
     expect(lightnessOfPixels(pixels([512, 255, 255, 255], [512, 0, 0, 0, 0]))).toBeCloseTo(1, 2);
@@ -91,14 +95,15 @@ describe("markColors", () => {
   const color = (palettes: ArtColor[][], taken: number[] = [], mode: "dark" | "light" = "dark") =>
     markColors(palettes, taken, mode).map((mark) => oklch(mark.color));
 
-  it("gives grey art grey marks, silver first", () => {
+  it("grey art gets grey marks", () => {
+    // Each grey mark takes its own lightness, silver first.
     const [first, second] = color([[], []]);
     expect(first.chroma).toBe(0);
     expect(second.chroma).toBe(0);
     expect(first.lightness).not.toBe(second.lightness);
   });
 
-  it("keeps the hue of the art and makes it a little more colorful", () => {
+  it("keeps hue, adds some color", () => {
     const [red, green] = color([[{ hue: 27, chroma: 0.1 }], [{ hue: 145, chroma: 0.09 }]]);
     expect(red.hue).toBe(27);
     expect(red.chroma).toBeCloseTo(0.1 * MARK_CHROMA_BOOST, 3);
@@ -107,13 +112,14 @@ describe("markColors", () => {
     expect(red.lightness).toBe(MARK_LEVELS.lightness.dark);
   });
 
-  it("keeps muted art a color and vivid art from glaring", () => {
+  it("keeps chroma within bounds", () => {
+    // Muted art stays a color and vivid art never glares.
     const [muted, vivid] = color([[{ hue: 145, chroma: 0.02 }], [{ hue: 330, chroma: 0.3 }]]);
     expect(muted.chroma).toBe(MARK_MIN_CHROMA);
     expect(vivid.chroma).toBe(MARK_MAX_CHROMA);
   });
 
-  it("uses all the color each mode allows", () => {
+  it("uses full color per mode", () => {
     // Yellow has little room in light mode and blue little in dark mode.
     const [yellowDark] = color([[{ hue: 90, chroma: 0.12 }]], [], "dark");
     const [blueLight] = color([[{ hue: 264, chroma: 0.12 }]], [], "light");
@@ -121,18 +127,20 @@ describe("markColors", () => {
     expect(blueLight.chroma).toBeGreaterThan(maxSrgbChroma(MARK_LEVELS.lightness.dark, 264));
   });
 
-  it("blends the bars of two-colored art from the first color into the second", () => {
+  it("blends bars of two-colored art", () => {
+    // The bars run from the first color into the second.
     const [mark] = markColors([[{ hue: 80, chroma: 0.09 }, { hue: 225, chroma: 0.08 }]]);
     expect(oklch(mark.color).hue).toBe(80);
     expect(mark.fill).toMatch(/^linear-gradient\(90deg, oklch\([^)]+ 80\), oklch\([^)]+ 225\)\)$/);
   });
 
-  it("fills the bars of one-colored art with its color", () => {
+  it("fills bars of one-colored art", () => {
     const [mark] = markColors([[{ hue: 80, chroma: 0.09 }]]);
     expect(mark.fill).toBe(mark.color);
   });
 
-  it("takes the second real color when the first is taken", () => {
+  it("falls back to second color", () => {
+    // The first color is taken by another game of the week.
     const [orange, logo] = color([[{ hue: 60, chroma: 0.1 }], [{ hue: 70, chroma: 0.1 }, { hue: 225, chroma: 0.1 }]]);
     expect(orange.hue).toBe(60);
     expect(logo.hue).toBe(225);
@@ -142,13 +150,14 @@ describe("markColors", () => {
     expect(mark.fill).toMatch(/ 225\), oklch\([^)]+ 70\)\)$/);
   });
 
-  it("nudges a game only when none of its colors has room", () => {
+  it("nudges only when colors clash", () => {
+    // None of the game's colors has room beside the others.
     const [first, second] = color([[{ hue: 27, chroma: 0.12 }], [{ hue: 35, chroma: 0.12 }]]);
     expect(first.hue).toBe(27);
     expect(distance(first.hue, second.hue)).toBeGreaterThanOrEqual(MARK_MIN_HUE_GAP_DEG);
   });
 
-  it("keeps marks inside sRGB in both modes", () => {
+  it("keeps marks inside sRGB", () => {
     const palettes = [[{ hue: 264, chroma: 0.3 }], [{ hue: 100, chroma: 0.3 }], [{ hue: 200, chroma: 0.3 }]];
     for (const mode of ["dark", "light"] as const) {
       for (const mark of color(palettes, [], mode)) {
@@ -158,29 +167,31 @@ describe("markColors", () => {
     }
   });
 
-  it("gives greys a lightness that reads in light mode too", () => {
+  it("greys read in light mode", () => {
     const [[dark], [light]] = [color([[]], [], "dark"), color([[]], [], "light")];
     expect(dark.lightness).toBeGreaterThan(light.lightness);
   });
 
-  it("tints greys once the grey steps run out, and keeps them greyish", () => {
+  it("tints greys past grey steps", () => {
+    // The tinted greys stay greyish.
     const marks = color([[], [], [], []]);
     expect(marks.slice(0, 3).every((mark) => mark.chroma === 0)).toBe(true);
     expect(marks[3].chroma).toBeGreaterThan(0);
     expect(marks[3].chroma).toBeLessThanOrEqual(MARK_TINTED_GREY_CHROMA);
   });
 
-  it("keeps hues that are already far apart", () => {
+  it("leaves distant hues alone", () => {
     const hues = color([[{ hue: 10, chroma: 0.1 }], [{ hue: 120, chroma: 0.1 }], [{ hue: 240, chroma: 0.1 }]]);
     expect(hues.map((mark) => mark.hue)).toEqual([10, 120, 240]);
   });
 
-  it("moves a close hue only as far as it needs to", () => {
+  it("moves close hue minimally", () => {
     expect(color([[{ hue: 100, chroma: 0.1 }], [{ hue: 110, chroma: 0.1 }]]).map((mark) => mark.hue)).toEqual([100, 130]);
     expect(color([[{ hue: 20, chroma: 0.1 }], [{ hue: 0, chroma: 0.1 }]]).map((mark) => mark.hue)).toEqual([20, 350]);
   });
 
-  it("spreads many games of one color around the wheel", () => {
+  it("spreads one color around wheel", () => {
+    // Ten games share one color.
     const hues = color(Array.from({ length: 10 }, () => [{ hue: 0, chroma: 0.1 }])).map((mark) => mark.hue);
     for (const [index, hue] of hues.entries()) {
       for (const other of hues.slice(index + 1)) {

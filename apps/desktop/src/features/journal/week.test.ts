@@ -55,7 +55,8 @@ describe("longestSession", () => {
   });
   const byId = (...sessions: ReturnType<typeof session>[]) => new Map(sessions.map((each) => [each.id, each]));
 
-  it("names the finished session that ran longest, the earlier one on a tie", () => {
+  it("names longest finished session", () => {
+    // Of two that ran as long, the earlier one wins.
     const short = session(at(2026, 10, 5, 18), 40, { id: "short" });
     const first = session(at(2026, 10, 5, 20), 90, { id: "first" });
     const second = session(at(2026, 10, 6, 20), 90, { id: "second" });
@@ -64,7 +65,8 @@ describe("longestSession", () => {
     expect(longestSession([day(["second", "running"]), day(["short", "first"])], sessions)).toBe("first");
   });
 
-  it("takes the smaller id at one start", () => {
+  it("smaller id breaks a tie", () => {
+    // Two sessions of the same length began at the same time.
     const start = at(2026, 10, 5, 20);
     const sessions = byId(
       session(start, 90, { id: "b" }),
@@ -83,21 +85,23 @@ describe("longestSession", () => {
     expect(longestSession([day(["copy", "evening", "short"])], byId(copy, evening, short))).toBe("evening");
   });
 
-  it("calls none longest in a week of few sessions", () => {
+  it("names none among few sessions", () => {
     const sessions = byId(session(at(2026, 10, 5, 18), 40, { id: "a" }), session(at(2026, 10, 5, 20), 90, { id: "b" }));
     expect(longestSession([day(["a", "b"])], sessions)).toBeNull();
   });
 });
 
 describe("weekStart", () => {
-  it("finds the Monday of a week and goes back a week at a time", () => {
+  it("finds Monday of each week", () => {
+    // A step of minus one goes back a week.
     expect(weekStart(0, NOW)).toEqual(new Date(2026, 9, 5));
     expect(weekStart(-1, NOW)).toEqual(new Date(2026, 8, 28));
   });
 });
 
 describe("journalDays", () => {
-  it("keeps the core's days, newest first, and puts status changes on their day", () => {
+  it("keeps core days, newest first", () => {
+    // Status changes land on their own day, which adds one where none was.
     const week: JournalWeekPlay = {
       ...EMPTY_WEEK,
       days: [
@@ -123,7 +127,7 @@ describe("jumpEntry", () => {
     copies: { line: ["copy"] },
   };
 
-  it("finds the line a copy folded into", () => {
+  it("finds line of folded copy", () => {
     // The copy began on Sunday, a day before the line it folds into.
     expect(jumpEntry(week, journalDays(week), "copy", "2026-10-04")).toEqual({
       id: entryId("line", "2026-10-05"),
@@ -140,13 +144,14 @@ describe("jumpEntry", () => {
 });
 
 describe("weeksBack", () => {
-  it("is 0 for this week, no day or a day it cannot read", () => {
+  it("is 0 for this week", () => {
+    // Also for no day or a day it cannot read.
     expect(weeksBack(null)).toBe(0);
     expect(weeksBack("soon")).toBe(0);
     expect(weeksBack(toDayKey(new Date()))).toBe(0);
   });
 
-  it("counts whole weeks back and never forward", () => {
+  it("counts weeks back, never forward", () => {
     const today = new Date();
     const weeksAway = (weeks: number) =>
       toDayKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() + weeks * DAYS_PER_WEEK));

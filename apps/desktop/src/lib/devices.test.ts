@@ -13,13 +13,14 @@ function device(id: string, name: string | null, mergedAt: string | null = null)
 const devices = [device("desktop", "Desktop"), device("laptop", "Laptop", "2026-10-03T12:00:00Z"), device("old", null)];
 
 describe("devices", () => {
-  it("names a PC, or falls back to its id", () => {
+  it("names PC, else its id", () => {
     expect(pcName(devices, "laptop")).toBe("Laptop");
     expect(pcName(devices, "old")).toBe("old");
     expect(pcName(devices, "unknown")).toBe("unknown");
   });
 
-  it("names the PC of a session only when it is another one", () => {
+  it("names only another PC", () => {
+    // A session recorded on this PC names no PC.
     const here = session(at(2026, 10, 2, 18), 60, { device_id: "desktop" });
     const there = session(at(2026, 10, 2, 18), 60, { device_id: "laptop" });
     expect(recordedElsewhere(here, devices, "desktop")).toBeNull();
@@ -32,14 +33,15 @@ describe("devices", () => {
     expect(isMergedPc(devices, "old")).toBe(false);
   });
 
-  it("says plainly which PC this one continues as", () => {
+  it("names PC it continues as", () => {
     expect(continuesAs({ device_id: "desktop", name: "Desktop" })).toBe("This PC continues as Desktop.");
     expect(continuesAs({ device_id: "desktop", name: null })).toBe(
       "This PC continues as the PC that made this backup.",
     );
   });
 
-  it("asks whether this PC is the backup's PC set up again", () => {
+  it("asks if set up again", () => {
+    // The restore asks whether this PC is the backup's PC set up again.
     expect(setUpAgain({ device_id: "desktop", name: "Desktop" })).toBe("This is Desktop, set up again");
     expect(setUpAgain({ device_id: "desktop", name: null })).toBe(
       "This PC is the one that made this backup, set up again",

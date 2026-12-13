@@ -24,7 +24,7 @@ async function pick(label: string) {
 }
 
 describe("the command palette", () => {
-  it("links every setting to a section of Settings", { timeout: 20_000 }, async () => {
+  it("links settings to their sections", { timeout: 20_000 }, async () => {
     const { at } = openApp("/settings");
     await heading("Ignored programs", 2);
     ctrlK();
@@ -42,7 +42,8 @@ describe("the command palette", () => {
     }
   });
 
-  it("opens a view of the page in front as a new page, and the page and a dialog in its place", { timeout: 20_000 }, async () => {
+  it("opens views as new pages", { timeout: 20_000 }, async () => {
+    // The page itself and a dialog open in its place instead.
     const { at, navigate } = openApp("/home");
     act(() => navigate("/library"));
     await heading("All games");
@@ -70,7 +71,8 @@ describe("the command palette", () => {
     expect(((await field()) as HTMLInputElement).value).toBe("");
   });
 
-  it("stays open with the reason when an action fails", { timeout: 20_000 }, async () => {
+  it("stays open on failed action", { timeout: 20_000 }, async () => {
+    // It shows why the action failed.
     openApp("/library/game-2");
     await heading("Recent sessions", 2);
     failing.add("update_game");
@@ -81,7 +83,8 @@ describe("the command palette", () => {
     expect(palette()).not.toBeNull();
   });
 
-  it("offers the story and the picture of a year with play", { timeout: 20_000 }, async () => {
+  it("offers year story and picture", { timeout: 20_000 }, async () => {
+    // The sample data holds a year with play.
     openApp("/home");
     await screen.findByText("Active share", undefined, { timeout: 8000 });
     ctrlK();

@@ -34,7 +34,8 @@ describe("libraryPlaytime", () => {
     expect(libraryPlaytime(10_000, 0).before).toBe("The clock has just started.");
   });
 
-  it("tells how far the next hour mark is once it is close", () => {
+  it("tells distance to next mark", () => {
+    // Only a mark that is close gets a line.
     expect(libraryPlaytime(92 * HOUR_MS, 0, nextMark(92 * HOUR_MS)).before).toBe(
       "Ninety-two hours so far. A hundred hours is eight hours away.",
     );
@@ -47,7 +48,8 @@ describe("libraryPlaytime", () => {
 });
 
 describe("launcherPlaytime", () => {
-  it("names the game with most of the time and keeps the launcher's earlier count apart", () => {
+  it("names top game, earlier count", () => {
+    // The launcher's count from before Vaultime gets a sentence of its own.
     expect(
       launcherPlaytime("through Steam", 212 * HOUR_MS, { title: "Elden Ring", ms: 150 * HOUR_MS }, { launcher: "Steam", ms: 90 * HOUR_MS }),
     ).toEqual({
@@ -62,13 +64,14 @@ describe("launcherPlaytime", () => {
     });
   });
 
-  it("leaves out a game with half the time or less", () => {
+  it("leaves out minor game", () => {
+    // The game holds half the time or less.
     expect(launcherPlaytime("in games found in folders", 10 * HOUR_MS, { title: "Celeste", ms: 5 * HOUR_MS }, null)).toEqual({
       before: "Ten hours in games found in folders.",
     });
   });
 
-  it("says when nothing was played there yet", () => {
+  it("says nothing played yet", () => {
     expect(launcherPlaytime("through Epic Games", 0, null, null).before).toBe("Nothing played through Epic Games yet.");
     expect(launcherPlaytime("through Steam", 0, null, { launcher: "Steam", ms: 2 * HOUR_MS }).before).toBe(
       "Nothing played through Steam yet. Steam counted two hours before Vaultime.",
@@ -90,7 +93,7 @@ describe("gamePlaytime", () => {
     });
   });
 
-  it("goes by when the time fell, not when sessions started", () => {
+  it("goes by when time fell", () => {
     // Started in the evening but mostly played past 22:00.
     const late = byHour(10, 21).map((ms, hour) => ms + (hour === 23 || hour === 0 ? 2 * HOUR_MS : 0));
     expect(gamePlaytime({ runtimeMs: 4 * HOUR_MS, sessionsCount: 3 }, late).em).toBe(
@@ -98,7 +101,8 @@ describe("gamePlaytime", () => {
     );
   });
 
-  it("skips the habit without a clear one or with few sessions", () => {
+  it("skips unclear or sparse habit", () => {
+    // No hours lead, or the game has too few sessions.
     expect(gamePlaytime({ runtimeMs: 2 * HOUR_MS, sessionsCount: 3 }, byHour(40, 9, 14, 20))).toEqual({
       before: "Two hours across three sessions.",
     });
@@ -107,7 +111,8 @@ describe("gamePlaytime", () => {
     });
   });
 
-  it("says how play of a game never played comes in only where this device counts it", () => {
+  it("tells how unplayed game counts", () => {
+    // It says so only where this device counts the game.
     expect(gamePlaytime({ runtimeMs: 0, sessionsCount: 0 }, [])).toEqual({
       before: "Not played yet. Start it however you usually do and the clock starts on its own.",
     });
@@ -129,7 +134,7 @@ describe("gamePlaytime on a phone", () => {
     vi.resetModules();
   });
 
-  it("says that the usage history counts a game never played", async () => {
+  it("usage history counts unplayed game", async () => {
     vi.resetModules();
     vi.stubEnv("TAURI_ENV_PLATFORM", "android");
     const phone = await import("./sentences");
@@ -139,7 +144,7 @@ describe("gamePlaytime on a phone", () => {
     expect(phone.gamePlaytime({ runtimeMs: 0, sessionsCount: 0 }, [], false)).toEqual({ before: "Not played yet." });
   });
 
-  it("says sessions come in with the next read", async () => {
+  it("says next read brings sessions", async () => {
     vi.resetModules();
     vi.stubEnv("TAURI_ENV_PLATFORM", "android");
     const phone = await import("./sentences");
@@ -167,7 +172,7 @@ describe("weekSentence", () => {
     });
   });
 
-  it("handles a single day and an empty week", () => {
+  it("handles single day, empty week", () => {
     expect(
       weekSentence({ sessionsCount: 1, runtimeMs: 40 * MINUTE_MS, longestDay: "Friday", daysPlayed: 1, current: false }),
     ).toEqual({ before: "One session, forty minutes in all. All of it on ", em: "Friday", after: "." });
@@ -221,7 +226,7 @@ describe("weekSentence", () => {
 });
 
 describe("lastPlayedLine", () => {
-  it("fits the relative day into a sentence", () => {
+  it("fits relative day into sentence", () => {
     const now = Date.now();
     expect(lastPlayedLine(null)).toBe("Not played yet");
     expect(lastPlayedLine(new Date(now - 12 * MINUTE_MS).toISOString())).toBe("Last played 12 min ago");
@@ -229,7 +234,7 @@ describe("lastPlayedLine", () => {
 });
 
 describe("statusSentence", () => {
-  it("writes status changes with the playtime so far", () => {
+  it("writes status changes with playtime", () => {
     expect(statusSentence("finished", "Hades II", 42 * HOUR_MS)).toEqual({
       before: "You finished ",
       em: "Hades II",
@@ -252,13 +257,14 @@ describe("sideBySideSentence", () => {
     );
   });
 
-  it("names a game that ran through all of it first", () => {
+  it("leads with game running throughout", () => {
     expect(sideBySideSentence({ ...group, game_ids: ["a", "b", "c"], alongside: "a", most_at_once: 3 }, titleOf)).toBe(
       "League of Legends ran alongside Teamfight Tactics and Balatro for 1h 55m.",
     );
   });
 
-  it("says how many ran at once when no game ran through all of it", () => {
+  it("says how many at once", () => {
+    // No game ran through all of it.
     expect(sideBySideSentence({ ...group, game_ids: ["a", "b", "c"] }, titleOf)).toBe(
       "League of Legends, Teamfight Tactics and Balatro ran side by side, two at a time, for 1h 55m.",
     );

@@ -24,7 +24,8 @@ describe("what keeps the camera from scanning", () => {
     vi.clearAllMocks();
   });
 
-  it("leads to Android's settings when the camera is not allowed", () => {
+  it("refused camera opens Android settings", () => {
+    // The camera is not allowed, so there is nothing to try again.
     show("refused");
     expect(screen.getByRole("alert").textContent).toContain("Vaultime may not use the camera. Allow it in Android's settings.");
     fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
@@ -32,21 +33,24 @@ describe("what keeps the camera from scanning", () => {
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
-  it("logs why Android's settings did not open", async () => {
+  it("logs why settings failed", async () => {
+    // Android's settings did not open from the notice.
     core.openAppSettings.mockRejectedValueOnce(new Error("no activity takes it"));
     show("refused");
     fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
     await waitFor(() => expect(warn).toHaveBeenCalledWith("opening Android's settings failed: No activity takes it"));
   });
 
-  it("asks to close the app that holds the camera, then to try again", () => {
+  it("held camera offers retry", () => {
+    // Another app holds the camera, which the player closes first.
     const retry = show("held");
     expect(screen.getByRole("alert").textContent).toContain("Another app uses the camera. Close it, then try again.");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(retry).toHaveBeenCalledOnce();
   });
 
-  it("says a camera that did not start may be busy, and tries again", () => {
+  it("failed camera may be busy", () => {
+    // The camera did not start, and Try again starts it again.
     const retry = show("failed");
     expect(screen.getByRole("alert").textContent).toContain(
       "The camera is busy or did not start. Close other apps that use it, then try again.",
@@ -56,18 +60,19 @@ describe("what keeps the camera from scanning", () => {
     expect(retry).toHaveBeenCalledOnce();
   });
 
-  it("says when there is no camera, with nothing to try", () => {
+  it("missing camera offers nothing", () => {
     show("missing");
     expect(screen.getByRole("alert").textContent).toBe(`This ${DEVICE} shows no camera Vaultime can use.`);
     expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it.each(["refused", "held", "failed", "missing"] as const)("names the other way in where the camera is %s", (camera) => {
+  it.each(["refused", "held", "failed", "missing"] as const)("names other way for %s", (camera) => {
     show(camera);
     expect(screen.getByText(INSTEAD)).toBeTruthy();
   });
 
-  it("says nothing while the camera starts or shows", () => {
+  it("silent while camera works", () => {
+    // The camera is starting or already shows its picture.
     for (const camera of ["starting", "on"] as const) {
       const { container, unmount } = render(<CameraNotice camera={camera} retry={vi.fn()} instead={INSTEAD} />);
       expect(container.textContent).toBe("");

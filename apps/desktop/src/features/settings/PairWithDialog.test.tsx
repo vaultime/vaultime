@@ -37,7 +37,8 @@ function typeAndPair(address: string, code: string) {
 describe("pairing with another PC", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it("pairs by the address and the code typed, once the other PC lets it", async () => {
+  it("pairs with typed code", async () => {
+    // The address and the code are typed, and the other PC lets it in.
     core.pairingJoinTyped.mockResolvedValue(HOST);
     const onPaired = vi.fn();
     render(<PairWithDialog open onOpenChange={vi.fn()} onPaired={onPaired} />);
@@ -64,7 +65,8 @@ describe("pairing with another PC", () => {
     await waitFor(() => expect(onPaired).toHaveBeenCalledWith(HOST, true));
   });
 
-  it("keeps what was typed and says why a pairing failed", async () => {
+  it("failed pairing keeps typed code", async () => {
+    // It says why the pairing failed.
     core.pairingJoinTyped.mockRejectedValue(new Error("That code has a typo. Check it and try again."));
     render(<PairWithDialog open onOpenChange={vi.fn()} onPaired={vi.fn()} />);
     typeAndPair("192.168.1.20:41234", "7k2m");
@@ -78,7 +80,7 @@ describe("pairing with another PC", () => {
     expect(first).toMatch(/^[0-9a-f]{32}-\d+$/);
   });
 
-  it("reads the first address of a scanned code", () => {
+  it("reads first scanned address", () => {
     expect(firstAddressOf("vaultime-pair:1?a=192.168.1.20%3A41234%2C10.0.0.5%3A41234&k=x&x=y")).toBe(
       "192.168.1.20:41234",
     );

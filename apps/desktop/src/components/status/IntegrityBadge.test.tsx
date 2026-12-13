@@ -6,7 +6,8 @@ import { describe, expect, it } from "vitest";
 import { IntegrityBadge } from "./IntegrityBadge";
 
 describe("the trust label", () => {
-  it("says Checking, never Local, until the chain is checked", () => {
+  it("says Checking until chain checked", () => {
+    // It never says Local before the check.
     render(
       <>
         <IntegrityBadge status="local" checking />
@@ -18,7 +19,8 @@ describe("the trust label", () => {
     expect(screen.getByText("Local")).toBeTruthy();
   });
 
-  it("says Suspicious right away, as a check cannot take it back", () => {
+  it("says Suspicious right away", () => {
+    // A check cannot take Suspicious back.
     render(<IntegrityBadge status="suspicious" checking />);
     expect(screen.getByText("Suspicious")).toBeTruthy();
     expect(screen.queryByText("Checking")).toBeNull();

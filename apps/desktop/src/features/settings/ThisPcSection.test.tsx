@@ -75,13 +75,14 @@ describe("ThisPcSection", () => {
     core.signWithNewKey.mockReset();
   });
 
-  it("names the PC it was copied from", async () => {
+  it("names PC copied from", async () => {
     core.getThisPc.mockResolvedValue({ ...thisPc("ready"), copied_from: "Laptop" });
     renderSection();
     expect(await screen.findByText(/started from a copy of Laptop's data folder/)).toBeTruthy();
   });
 
-  it("continues as the PC it was copied from", async () => {
+  it("continues as copied PC", async () => {
+    // Restoring the backup of the copy takes that PC over.
     const path = "C:\\data\\backups\\vaultime-copied-20261208T120000Z";
     const copied = { ...thisPc("ready"), copied_from: "Laptop", copy_backup: path };
     core.getThisPc.mockResolvedValueOnce(copied).mockResolvedValue({ ...thisPc("ready"), name: "Laptop" });
@@ -125,7 +126,7 @@ describe("ThisPcSection", () => {
     expect(screen.queryByText("Key")).toBeNull();
   });
 
-  it("offers a new key after a failed unlock", async () => {
+  it("failed unlock offers new key", async () => {
     core.getThisPc.mockResolvedValue(thisPc("waiting"));
     core.unlockLedgerKey.mockRejectedValue({ kind: "locked", message: "The store stayed locked." });
     core.signWithNewKey.mockResolvedValue(thisPc("ready"));

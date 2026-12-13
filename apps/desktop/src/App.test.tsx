@@ -70,7 +70,8 @@ describe("home with the sample data", () => {
 });
 
 describe("a game picked among a phone's apps", () => {
-  it("has no folder to scan and says how it counts", { timeout: 20_000 }, async () => {
+  it("offers no folder to scan", { timeout: 20_000 }, async () => {
+    // It says how its play is counted and asks for no program.
     open("/library/game-6");
     expect(await screen.findByText(COUNTED_ON_ANDROID, undefined, { timeout: 8000 })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Scan folder" })).toBeNull();
@@ -79,7 +80,7 @@ describe("a game picked among a phone's apps", () => {
 });
 
 describe("a window crossing into the compact shell", () => {
-  it("keeps the page and what was typed in it", { timeout: 20_000 }, async () => {
+  it("keeps page and typed text", { timeout: 20_000 }, async () => {
     let compact = false;
     const listeners = new Set<() => void>();
     const real = window.matchMedia.bind(window);

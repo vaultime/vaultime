@@ -12,7 +12,8 @@ clock[0][20] = HOUR_MS;
 const hour = (at: number) => formatClockTime(new Date(2000, 0, 1, at));
 
 describe("the week clock", () => {
-  it("names each hour of each weekday with its time, in the regional clock", () => {
+  it("names each weekday hour", () => {
+    // Each cell gives its time in the regional clock.
     render(<WeekClock weekClock={clock} />);
     expect(screen.getByRole("grid", { name: /^Active time by weekday and hour/ })).toBeTruthy();
     expect(
@@ -50,7 +51,8 @@ describe("the week clock", () => {
       observed.length = 0;
     });
 
-    it("hides its card, whose place no longer holds", () => {
+    it("hides its card", () => {
+      // The place the card was put at no longer holds.
       vi.stubGlobal(
         "ResizeObserver",
         class {

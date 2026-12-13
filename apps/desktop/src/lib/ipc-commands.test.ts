@@ -42,7 +42,7 @@ describe("commands of the core", () => {
     expect(sorted(invoked(wrappers))).toEqual(sorted(names));
   });
 
-  it("are the only ones the mock answers", () => {
+  it("cover every mocked command", () => {
     expect(Object.keys(mockFiles)).toContain("../dev/mock-ipc.ts");
     const known = new Set(handled(core));
     const mock = Object.values(mockFiles).join("\n");

@@ -15,7 +15,8 @@ const total = (bucket: string, runtimeMs: number): PlayTotal => ({
 });
 
 describe("runtimeByHour", () => {
-  it("adds every weekday's time up by its hour, the last hour of the day included", () => {
+  it("sums weekdays by hour", () => {
+    // The last hour of the day counts too.
     const hours = runtimeByHour([total("0-21", HOUR_MS), total("5-21", 30 * MINUTE_MS), total("6-23", 20 * MINUTE_MS)]);
     expect(hours).toHaveLength(HOURS_PER_DAY);
     expect(hours[21]).toBe(90 * MINUTE_MS);
@@ -23,7 +24,7 @@ describe("runtimeByHour", () => {
     expect(hours.reduce((sum, ms) => sum + ms, 0)).toBe(110 * MINUTE_MS);
   });
 
-  it("leaves out an hour past the day", () => {
+  it("drops hour past the day", () => {
     expect(runtimeByHour([total("2-24", HOUR_MS)]).every((ms) => ms === 0)).toBe(true);
   });
 });

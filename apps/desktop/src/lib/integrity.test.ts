@@ -27,14 +27,16 @@ function event(event_type: string, payload: unknown = {}): SessionEvent {
 }
 
 describe("trust labels", () => {
-  it("shows unknown or missing statuses as Local", () => {
+  it("unknown statuses show as Local", () => {
+    // Missing and blank statuses read as Local too.
     expect(normalizeIntegrityStatus(undefined)).toBe("local");
     expect(normalizeIntegrityStatus("  ")).toBe("local");
     expect(normalizeIntegrityStatus(" Suspicious ")).toBe("suspicious");
     expect(normalizeIntegrityStatus("verified")).toBe("local");
   });
 
-  it("names each status and never claims more than a local record", () => {
+  it("never overstates a local record", () => {
+    // Each status gets its own label.
     const labels = ["local", "recovered", "suspicious", "edited", "manual"].map(
       (status) => getIntegrityMeta(status).label,
     );
@@ -52,7 +54,8 @@ describe("trust labels", () => {
 });
 
 describe("session log", () => {
-  it("names known events and spells out unknown ones", () => {
+  it("names known and unknown events", () => {
+    // An unknown event type is spelled out from its name.
     expect(formatIntegrityEventType("tracking_gap")).toBe("Sleep or pause left out");
     expect(formatIntegrityEventType("added_manually")).toBe("Added by you");
     expect(formatIntegrityEventType("clock_step")).toBe("System clock changed");
@@ -66,7 +69,7 @@ describe("session log", () => {
     expect(parseIntegrityPayload('{"reason":"x"}')).toEqual({ reason: "x" });
   });
 
-  it("says why a session was flagged or recovered", () => {
+  it("says why flagged or recovered", () => {
     expect(getIntegrityEventDetail(event("integrity_flagged", { reason: "wall_clock_moved_backwards" }))).toBe(
       "The system clock went back",
     );
@@ -144,7 +147,8 @@ describe("session log", () => {
     expect(getIntegrityEventDetail(event("clock_step", "{broken"))).toBe("The time counts in full.");
   });
 
-  it("shows a correction with the old and new time and the reason", () => {
+  it("shows correction with its reason", () => {
+    // The line gives the old and the new time beside the reason.
     const corrected = event("corrected", {
       previous: { runtime_ms: 2 * 3_600_000 + 8 * 60_000 },
       runtime_ms: 45 * 60_000,
@@ -158,7 +162,8 @@ describe("session log", () => {
     expect(getIntegrityEventDetail(event("added_manually", { reason: " " }))).toBe("Added by you");
   });
 
-  it("tells how long a gap was and how far the clock was off", () => {
+  it("tells gap and clock step", () => {
+    // A gap names its length and how far the clock was set meanwhile.
     expect(getIntegrityEventDetail(event("tracking_gap", { wall_gap_ms: 90 * 60_000 }))).toBe(
       "1h 30m not counted while the computer slept or tracking paused",
     );

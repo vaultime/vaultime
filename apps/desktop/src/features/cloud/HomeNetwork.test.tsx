@@ -74,7 +74,8 @@ function Joiner({ heard }: { heard: string[] }) {
 }
 
 describe("a phone and its server at home", () => {
-  it("joins by code only once the player allowed the server, and reads the account it joined", async () => {
+  it("joins only once server allowed", async () => {
+    // The phone reads the account it joined after the claim.
     vi.mocked(cloudAccount).mockResolvedValueOnce(null).mockResolvedValue(HOME);
     vi.mocked(allowServer).mockResolvedValueOnce(false).mockResolvedValue(true);
     vi.mocked(cloudJoinLink).mockResolvedValue("482915");
@@ -98,7 +99,8 @@ describe("a phone and its server at home", () => {
     expect(heard[2]).toBe("joined");
   });
 
-  it("asks on Connect and offers Android's settings once refused, before it reaches out", async () => {
+  it("asks on Connect first", async () => {
+    // A refusal offers Android's settings, and the server is never checked.
     vi.mocked(cloudAccount).mockResolvedValue(null);
     vi.mocked(allowServer).mockResolvedValue(false);
     start(<ServerForm />);
@@ -126,7 +128,8 @@ describe("a phone and its server at home", () => {
     expect(await screen.findByText(/scan a new code from your computer/)).toBeTruthy();
   });
 
-  it("waits signed in until the player allows it, then backs up and merges", async () => {
+  it("syncs once player allows", async () => {
+    // The phone stays signed in meanwhile and neither backs up nor merges.
     vi.mocked(cloudAccount).mockResolvedValue(HOME);
     vi.mocked(mayReachServer).mockResolvedValue(false);
     vi.mocked(allowServer).mockResolvedValue(true);
@@ -143,7 +146,8 @@ describe("a phone and its server at home", () => {
     expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
   });
 
-  it("keeps pointing to Android's settings once refused, as Android asks no more", async () => {
+  it("refused keeps pointing to settings", async () => {
+    // Android asks no more once refused, so Allow does not come back.
     vi.mocked(cloudAccount).mockResolvedValue(HOME);
     vi.mocked(mayReachServer).mockResolvedValue(false);
     vi.mocked(allowServer).mockResolvedValue(false);

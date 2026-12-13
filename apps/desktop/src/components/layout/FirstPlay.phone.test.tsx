@@ -30,7 +30,8 @@ function show(hasGames: boolean) {
 }
 
 describe("the first look on a phone", () => {
-  it("says the games it picked are counted from the usage history", () => {
+  it("says usage history counts games", () => {
+    // The phone picked its games, and it offers Discover games, not Add a game.
     const first = show(true);
     expect(first.textContent).toContain("Vaultime counts your games from the usage history of this device.");
     expect(first.textContent).not.toContain("the clock starts");
@@ -38,7 +39,8 @@ describe("the first look on a phone", () => {
     expect(within(first).queryByRole("button", { name: "Add a game" })).toBeNull();
   });
 
-  it("asks a phone without games to pick them first", () => {
+  it("asks to find games first", () => {
+    // The phone has no games yet.
     expect(show(false).textContent).toContain("Find your games first");
   });
 });

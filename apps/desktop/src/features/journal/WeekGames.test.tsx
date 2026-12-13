@@ -24,7 +24,8 @@ function show(props: Partial<Parameters<typeof WeekGames>[0]>) {
 }
 
 describe("WeekGames", () => {
-  it("lists the most played games with their hours and counts the rest", () => {
+  it("lists top games, counts rest", () => {
+    // Each game shows its hours and links to its page.
     const games = [...byGame.keys()].map((id, index) => ({
       game_id: id,
       runtime_ms: (20 - index) * HOUR_MS,
@@ -64,7 +65,7 @@ describe("WeekGames", () => {
     expect(screen.getByText("5h 48m")).toBeTruthy();
   });
 
-  it("shows nothing for a week without games", () => {
+  it("empty week shows nothing", () => {
     const { container } = show({});
     expect(container.textContent).toBe("");
   });

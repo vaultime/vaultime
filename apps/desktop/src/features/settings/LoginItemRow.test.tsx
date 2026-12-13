@@ -44,7 +44,8 @@ describe("LoginItemRow", () => {
     await waitFor(() => expect(loginSwitch().getAttribute("aria-checked")).toBe("true"));
   });
 
-  it("turns the login item on and off and shows what the system says then", async () => {
+  it("toggles login item", async () => {
+    // The switch shows what the system reports after each change.
     renderRow("off");
     fireEvent.click(loginSwitch());
     await waitFor(() => expect(loginItem).toHaveBeenCalledOnce());
@@ -58,7 +59,8 @@ describe("LoginItemRow", () => {
     expect(loginSwitch().getAttribute("aria-checked")).toBe("false");
   });
 
-  it("leads to System Settings while macOS keeps Vaultime from starting, and reads it again on the way back", async () => {
+  it("blocked item opens System Settings", async () => {
+    // While macOS blocks it, coming back to the window reads it again.
     const listens = vi.spyOn(window, "addEventListener");
     vi.mocked(loginItem).mockResolvedValueOnce("blocked");
     renderRow("off");
@@ -77,13 +79,15 @@ describe("LoginItemRow", () => {
     expect((await screen.findByRole("switch", { name: /Start when you log in/ })).getAttribute("aria-checked")).toBe("true");
   });
 
-  it("says a copy macOS moved cannot start at login and what helps", () => {
+  it("moved copy cannot start", () => {
+    // The copy macOS moved needs to go to Applications first.
     renderRow("moved");
     expect(loginSwitch().hasAttribute("data-disabled")).toBe(true);
     expect(screen.getByText(/Move Vaultime to Applications and open it from there\./)).toBeTruthy();
   });
 
-  it("turns back and says why when the change fails", async () => {
+  it("failed change turns back", async () => {
+    // The switch says why, and the system is not read again.
     vi.mocked(enableAutostart).mockRejectedValueOnce(new Error("the login item could not be written"));
     renderRow("off");
     fireEvent.click(loginSwitch());

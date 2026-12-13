@@ -17,7 +17,7 @@ describe("the sample devices", () => {
     vi.resetModules();
   });
 
-  it("hold no other PC in the demo", async () => {
+  it("demo holds no other PC", async () => {
     expect(await deviceIds(true)).not.toContain("laptop");
   });
 

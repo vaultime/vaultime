@@ -46,7 +46,8 @@ describe("the background picture", () => {
     platform.CAN.saveFiles = true;
   });
 
-  it("is chosen through the system's picker on a phone too, and the phone's copy goes once it is read", async () => {
+  it("picks through system picker", async () => {
+    // On a phone too, whose copy goes once the core read it.
     const release = vi.fn(async () => {});
     platform.openPicture.mockResolvedValue({ path: STAGED, name: "beach.jpg", release });
     const chooseBackground = vi.fn(async () => {});
@@ -70,7 +71,8 @@ describe("the background picture", () => {
     expect(chooseBackground).not.toHaveBeenCalled();
   });
 
-  it("lets go of the copy of a file that is no picture and says so", async () => {
+  it("releases copy of non-picture", async () => {
+    // The core refuses a file that is no picture, which the page says.
     const release = vi.fn(async () => {});
     platform.openPicture.mockResolvedValue({ path: STAGED, name: "notes.jpg", release });
     renderSection(vi.fn(async () => Promise.reject(new Error("this file is not a picture Vaultime can read."))));
@@ -83,14 +85,16 @@ describe("the background picture", () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
-  it("is offered only where the build opens files, so not in the demo", () => {
+  it("offered only where files open", () => {
+    // The demo opens no files, so it offers only a game's art.
     platform.CAN.saveFiles = false;
     renderSection(vi.fn());
     expect(screen.queryByRole("button", { name: "Choose a picture" })).toBeNull();
     expect(screen.getByRole("button", { name: "Use a game's art" })).toBeTruthy();
   });
 
-  it("keeps the touch boxes of its buttons apart on a touch screen, where they wrap", () => {
+  it("keeps touch boxes apart", () => {
+    // The buttons wrap on a touch screen, where each takes a full touch height.
     renderSection(vi.fn(), "data:image/png;base64,AA==");
     for (const name of ["Choose a picture", "Use a game's art", "Remove"]) {
       expect(screen.getByRole("button", { name }).className).toContain("pointer-coarse:h-12");

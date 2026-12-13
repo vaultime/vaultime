@@ -36,7 +36,8 @@ describe("the shared play lines", () => {
     vi.useRealTimers();
   });
 
-  it("says up to when play is here", () => {
+  it("names how far play reaches", () => {
+    // Each line says up to when the play of its device is here.
     vi.useFakeTimers({ now: new Date(2026, 11, 11, 20, 0) });
     lines([
       { device_id: "laptop", made_at: new Date(2026, 11, 11, 16, 0).toISOString() },
@@ -53,12 +54,12 @@ describe("the shared play lines", () => {
     expect(screen.getByText(/^Play from/).textContent).toBe("Play from Kim's laptop up to 3 Oct 2025.");
   });
 
-  it("leaves out devices without a backup here", () => {
+  it("skips devices without a backup", () => {
     const { container } = lines([]);
     expect(container.textContent).toBe("");
   });
 
-  it("names an unknown device by its id", () => {
+  it("names unknown device by id", () => {
     vi.useFakeTimers({ now: new Date(2026, 11, 11, 20, 0) });
     lines([{ device_id: "phone-1", made_at: new Date(2026, 11, 11, 19, 5).toISOString() }]);
     expect(screen.getByText(/^Play from/).textContent).toBe("Play from phone-1 up to 19:05.");

@@ -30,7 +30,8 @@ function record(overrides: Partial<CloudBackupRecord> = {}): CloudBackupRecord {
 }
 
 describe("formatByteSize", () => {
-  it("picks the unit and one decimal for small values", () => {
+  it("picks unit and decimal", () => {
+    // Small values get one decimal, larger ones none.
     expect(formatByteSize(0)).toBe("0 B");
     expect(formatByteSize(512)).toBe("512 B");
     expect(formatByteSize(4.2 * 1024 * 1024)).toBe("4.2 MiB");
@@ -40,7 +41,8 @@ describe("formatByteSize", () => {
 });
 
 describe("backups", () => {
-  it("count the artwork stored apart in their size", () => {
+  it("count stored artwork in size", () => {
+    // The artwork is stored apart from the backup.
     expect(backupSize(record())).toBe("2.0 KiB");
     const withArt = record({ metadata_json: { artwork_bytes: 1024 * 1024 } as CloudBackupRecord["metadata_json"] });
     expect(backupSize(withArt)).toBe("1.0 MiB");
@@ -56,7 +58,7 @@ describe("backups", () => {
     expect(backupContents(record())).toBe("Contents unknown");
   });
 
-  it("name the PC they came from only from the payload", () => {
+  it("name source PC from payload", () => {
     expect(backupSource(record())).toBeNull();
     const named = record({ metadata_json: { source_device_id: "desktop" } as CloudBackupRecord["metadata_json"] });
     expect(backupSource(named)).toBe("desktop");
@@ -77,7 +79,8 @@ describe("the list kept for when the server is away", () => {
 });
 
 describe("formatServerAddress", () => {
-  it("shows an address without its scheme and copes with a bare one", () => {
+  it("shows address without scheme", () => {
+    // An address that does not parse still loses its scheme.
     expect(formatServerAddress("https://vaultime.example.org")).toBe("vaultime.example.org");
     expect(formatServerAddress("https://nas.example.org:8443/vaultime")).toBe("nas.example.org:8443/vaultime");
     expect(formatServerAddress("https://not a url")).toBe("not a url");

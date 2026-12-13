@@ -25,12 +25,12 @@ describe("the read status", () => {
     act(() => noteUsage({ access: null, countedUntilMs: null, clockGuess: null }));
   });
 
-  it("shows nothing before Vaultime asked about access", () => {
+  it("shows nothing before access check", () => {
     const { container } = render(<ReadStatus />);
     expect(container.textContent).toBe("");
   });
 
-  it("says up to when play is counted", () => {
+  it("says how far play counts", () => {
     vi.useFakeTimers({ now: new Date(2026, 10, 28, 21, 0) });
     act(() => noteUsage({ access: true, countedUntilMs: EVENING }));
     render(
@@ -43,7 +43,8 @@ describe("the read status", () => {
     expect(screen.getByText(/^Counted up to/).textContent).toBe("Counted up to 20:14");
   });
 
-  it("says up to when play is counted though the check of the access failed", () => {
+  it("outlives a failed access check", () => {
+    // The line still says up to when play is counted.
     vi.useFakeTimers({ now: new Date(2026, 10, 28, 21, 0) });
     act(() => noteUsage({ access: null, countedUntilMs: EVENING }));
     render(<ReadStatus />);
@@ -66,7 +67,8 @@ describe("the read status", () => {
     expect(screen.getByText("Counting play")).toBeDefined();
   });
 
-  it("asks for usage access while Vaultime has none, and opens Android's page for it", async () => {
+  it("asks for missing usage access", async () => {
+    // Its button opens the page of Android that gives the access.
     act(() => noteUsage({ access: false, countedUntilMs: EVENING }));
     render(
       <>

@@ -29,7 +29,8 @@ describe("play a phone's read holds back", () => {
     noteUsage({ waiting: [] });
   });
 
-  it("is one entry per game the library shows, latest first", () => {
+  it("one entry per shown game", () => {
+    // Entries go latest first, and a linked phone game joins the game it shows as.
     const { result } = renderHook(useHeldBack, { wrapper: library([{ game_id: "hades-phone", linked_game_id: "hades" }]) });
     expect(result.current).toEqual([]);
     act(() => noteUsage({ waiting: [play("hades-phone", 30, 10), play("tetris", 40, 5), play("hades", 50, 2)] }));
@@ -39,7 +40,7 @@ describe("play a phone's read holds back", () => {
     ]);
   });
 
-  it("is what the hero of Home says the game was just played for", () => {
+  it("Home hero says just played", () => {
     // The title fits itself once the fonts are in, which happy-dom has none of.
     Object.defineProperty(document, "fonts", { value: { ready: Promise.resolve() }, configurable: true });
     const summary = {

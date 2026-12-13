@@ -25,7 +25,8 @@ async function openStats() {
 }
 
 describe("the stats page", () => {
-  it("keeps the step's focus while a year is read, and back returns to the year", { timeout: 20_000 }, async () => {
+  it("back returns to paged year", { timeout: 20_000 }, async () => {
+    // The step button keeps the focus while the year is read.
     const navigate = await openStats();
     const previous = screen.getByRole("button", { name: "Previous year" });
     previous.focus();
@@ -229,7 +230,8 @@ describe("the stats page", () => {
     await waitFor(() => expect(screen.queryByText(/How far back your play goes/)).toBeNull());
   });
 
-  it("heads a view that cannot be read and keeps its steps", { timeout: 20_000 }, async () => {
+  it("heads an unreadable view", { timeout: 20_000 }, async () => {
+    // Its steps stay, so the player can move on from it.
     await openStats();
     failing.add("get_all_time_play");
     fireEvent.click(screen.getByRole("button", { name: "All time" }));

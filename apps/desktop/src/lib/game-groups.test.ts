@@ -37,11 +37,12 @@ const shape = (groups: { title: string; games: { game: Game }[] }[]) =>
   groups.map((group) => [group.title, group.games.map((member) => member.game.id)]);
 
 describe("groupGames", () => {
-  it("shows every game in one group without a title when not grouping", () => {
+  it("one untitled group when ungrouped", () => {
     expect(shape(groupGames([entry("a"), entry("b")], "none", context))).toEqual([["", ["a", "b"]]]);
   });
 
-  it("groups by launcher with the most games first and a game under each of its launchers", () => {
+  it("groups by launcher", () => {
+    // Most games first, and a game shows under each of its launchers.
     const games = [
       entry("hades", { launchers: ["steam", "gog"] }),
       entry("celeste", { launchers: ["folder_scan"] }),
@@ -56,7 +57,8 @@ describe("groupGames", () => {
     ]);
   });
 
-  it("groups by when a game was last played, keeping the order of the games", () => {
+  it("groups by last played", () => {
+    // Games keep their order inside each group.
     const games = [
       entry("today", { lastPlayedAt: daysAgo(0.5) }),
       entry("weeks", { lastPlayedAt: daysAgo(20) }),
@@ -74,7 +76,8 @@ describe("groupGames", () => {
     ]);
   });
 
-  it("groups by status in the order statuses go, games without one last", () => {
+  it("groups by status", () => {
+    // Statuses go in their own order, games without one last.
     const games = [entry("a", { status: "finished" }), entry("b"), entry("c", { status: "backlog" })];
     expect(shape(groupGames(games, "status", context))).toEqual([
       ["Backlog", ["c"]],
@@ -83,7 +86,8 @@ describe("groupGames", () => {
     ]);
   });
 
-  it("groups by PC with this PC first and a game under every PC with a copy", () => {
+  it("groups by PC", () => {
+    // This PC comes first, and a game shows under every PC with a copy.
     const games = [entry("hades"), entry("sun-haven", { origin: "laptop" }), entry("stardew", { origin: "deck" })];
     expect(shape(groupGames(games, "pc", context))).toEqual([
       ["This PC", ["hades"]],
@@ -92,7 +96,7 @@ describe("groupGames", () => {
     ]);
   });
 
-  it("names this PC before its id is known", () => {
+  it("names this PC without id", () => {
     expect(shape(groupGames([entry("a")], "pc", { ...context, thisDeviceId: null }))).toEqual([["This PC", ["a"]]]);
   });
 });

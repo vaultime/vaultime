@@ -17,7 +17,7 @@ function Line({ id }: { id: string }) {
 const session = (id: string, runtimeMs: number) => ({ id, counted_runtime_ms: runtimeMs }) as Session;
 
 describe("the running sessions", () => {
-  it("draw again only the line of a session whose times moved", () => {
+  it("redraw only lines that moved", () => {
     const store = new RunningStore();
     render(
       <RunningStoreContext.Provider value={store}>

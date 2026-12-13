@@ -82,7 +82,8 @@ describe("the backups of other devices", () => {
     expect(screen.getByText("1 session")).toBeTruthy();
   });
 
-  it("come from a folder or a file the player picks on a desktop", () => {
+  it("come from folder or file", () => {
+    // A desktop picks either, as it opens files and folders.
     can.useFiles = true;
     can.saveFiles = true;
     renderSection();
@@ -90,7 +91,8 @@ describe("the backups of other devices", () => {
     expect(screen.getByRole("button", { name: "Pick a file" })).toBeDefined();
   });
 
-  it("come from a file, a pairing or the cloud on a phone, which opens no folders", () => {
+  it("come from file on phone", () => {
+    // A phone opens no folders, so it names pairing and the cloud too.
     can.useFiles = false;
     can.saveFiles = true;
     renderSection();
@@ -111,7 +113,8 @@ describe("the backups of other devices", () => {
     );
   });
 
-  it("name pairing and the cloud where no file can be picked", () => {
+  it("name pairing and cloud only", () => {
+    // No file can be picked in this build.
     can.useFiles = false;
     can.saveFiles = false;
     renderSection();
@@ -119,7 +122,8 @@ describe("the backups of other devices", () => {
     expect(screen.getByText(/pairs with one of them under Devices at home/)).toBeDefined();
   });
 
-  it("let go of a cloud preview's copy that comes after Settings closed", async () => {
+  it("release late cloud preview copy", async () => {
+    // The preview comes only after Settings closed.
     let previewed: (preview: MergePreview) => void = () => {};
     const discardCloudMerge = vi.fn(() => Promise.resolve());
     const { unmount } = renderSection({
@@ -137,7 +141,8 @@ describe("the backups of other devices", () => {
     expect(discardCloudMerge).toHaveBeenCalledWith(LAPTOP.backup_id);
   });
 
-  it("let go of an open cloud preview's copy when Settings closes", async () => {
+  it("release open preview on close", async () => {
+    // Settings closes while the cloud preview shows.
     const discardCloudMerge = vi.fn(() => Promise.resolve());
     const { unmount } = renderSection({
       enabled: true,

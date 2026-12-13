@@ -17,7 +17,8 @@ afterEach(() => vi.restoreAllMocks());
 const heading = (name: string) => screen.findByRole("heading", { level: 1, name }, { timeout: 8000 });
 
 describe("a fresh install", () => {
-  it("says what fills the journal and offers to discover games", { timeout: 20_000 }, async () => {
+  it("journal offers to discover games", { timeout: 20_000 }, async () => {
+    // It also says what fills the journal.
     const { at } = openApp("/journal");
     await heading("This week");
     const first = screen.getByRole("region", { name: "Your first session starts the journal" });
@@ -26,7 +27,8 @@ describe("a fresh install", () => {
     await waitFor(() => expect(at()).toBe("/library?discover=1"));
   });
 
-  it("says what fills the stats and leaves out the story and the picture of a year without play", { timeout: 20_000 }, async () => {
+  it("stats leave out year story", { timeout: 20_000 }, async () => {
+    // Without play they say what fills them and offer no picture to share.
     openApp("/stats");
     await heading("This year");
     expect(screen.getByRole("region", { name: "Your year fills in as you play" })).toBeDefined();
@@ -37,7 +39,8 @@ describe("a fresh install", () => {
     expect(screen.getByRole("region", { name: "Your year fills in as you play" })).toBeDefined();
   });
 
-  it("draws the year as month calendars in a narrow box and as a row of weeks in a wide one", () => {
+  it("draws empty year by width", () => {
+    // Month calendars in a narrow box, a row of weeks in a wide one.
     const year = new Date().getFullYear();
     const february = formatDate(new Date(year, 1, 1), { month: "short" });
     const empty = (width: number) => {
@@ -62,7 +65,8 @@ describe("a fresh install", () => {
     expect(screen.getAllByText(formatDate(new Date(year, 1, 1), { month: "narrow" })).length).toBeGreaterThan(0);
   });
 
-  it("leaves the story and the picture of the year out of the palette", { timeout: 20_000 }, async () => {
+  it("palette leaves out year story", { timeout: 20_000 }, async () => {
+    // The picture of the year stays out too.
     openApp("/journal");
     await heading("This week");
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
@@ -75,7 +79,8 @@ describe("a fresh install", () => {
     expect(rows.join()).not.toMatch(/Year in games|Share your year/);
   });
 
-  it("lets go of a share of the palette for a year without play", { timeout: 20_000 }, async () => {
+  it("drops palette share without play", { timeout: 20_000 }, async () => {
+    // A share link as the palette opens it shows no dialog and leaves the address.
     const { at } = openApp("/stats?share=1");
     await heading("This year");
     await waitFor(() => expect(at()).toBe("/stats"));

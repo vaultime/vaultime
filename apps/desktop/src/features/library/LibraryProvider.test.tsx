@@ -85,7 +85,7 @@ describe("the library", () => {
     vi.mocked(listSessions).mockImplementation(listed);
   });
 
-  it("reloads only when the core changed it", async () => {
+  it("reloads only on core change", async () => {
     start();
     await wait();
     expect(listGames).toHaveBeenCalledTimes(1);
@@ -105,7 +105,8 @@ describe("the library", () => {
     expect(listGames).toHaveBeenCalledTimes(2);
   });
 
-  it("reloads when a session ends, also before the revision the core read shows it", async () => {
+  it("reloads when a session ends", async () => {
+    // Also before the revision the core read shows the end.
     start();
     await wait();
     running = [{ id: "evening", integrity_status: "local" } as Session];
@@ -120,7 +121,7 @@ describe("the library", () => {
     expect(listGames).toHaveBeenCalledTimes(3);
   });
 
-  it("takes a change event the poll already loaded as done", async () => {
+  it("skips an event already polled", async () => {
     start();
     await wait();
     revision = 2;
@@ -138,7 +139,8 @@ describe("the library", () => {
     expect(listGames).toHaveBeenCalledTimes(3);
   });
 
-  it("checks the chains a load left unchecked while hidden once the window shows", async () => {
+  it("checks hidden loads once shown", async () => {
+    // A load while the window was hidden left its chains unchecked.
     unchecked = ["session"];
     const checks = () => vi.mocked(listSessions).mock.calls.filter(([, checked]) => checked).length;
     start();
@@ -158,7 +160,7 @@ describe("the library", () => {
     expect(checks()).toBe(2);
   });
 
-  it("counts a game as checking until its sessions are checked", async () => {
+  it("counts game checking until checked", async () => {
     vi.mocked(listGames).mockImplementation(async () => [
       { id: "main", title: "Main" } as Game,
       { id: "other", title: "Other" } as Game,
@@ -194,7 +196,8 @@ describe("the library", () => {
     expect(screen.getByText("main false,other false")).toBeTruthy();
   });
 
-  it("ends a load that a newer one overtook only once the newer one showed", async () => {
+  it("overtaken load ends with newer", async () => {
+    // An older load waits until the newer one that overtook it showed.
     let library!: ReturnType<typeof useLibrary>;
     function Grab() {
       library = useLibrary();
@@ -225,7 +228,7 @@ describe("the library", () => {
     expect(ended).toBe(true);
   });
 
-  it("tries a failed load again at the next poll", async () => {
+  it("retries failed load next poll", async () => {
     start();
     await wait();
     vi.mocked(listGames).mockRejectedValueOnce(new Error("busy"));
@@ -236,7 +239,8 @@ describe("the library", () => {
     expect(listGames).toHaveBeenCalledTimes(3);
   });
 
-  it("reloads when a day begins, as the recent counts move", async () => {
+  it("reloads when a day begins", async () => {
+    // The counts of recent play move with the day.
     start();
     await wait();
     vi.setSystemTime(new Date(2026, 10, 18, 0, 0, 30));

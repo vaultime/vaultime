@@ -45,7 +45,8 @@ describe("the places of the pages", () => {
     } as typeof HTMLElement.prototype.scrollTo;
   });
 
-  it("starts a new page at its top and returns to where a page was left", () => {
+  it("restores the place left", () => {
+    // A page opened anew starts at its top.
     render(
       <MemoryRouter initialEntries={["/library"]}>
         <Shell />
@@ -64,7 +65,8 @@ describe("the places of the pages", () => {
     expect(place()).toBe(0);
   });
 
-  it("returns to the place of the same page with another query, and keeps it for a dialog or an anchor", () => {
+  it("keeps place for same page", () => {
+    // Back returns to it from another query, and a dialog or an anchor keeps it.
     render(
       <MemoryRouter initialEntries={["/library"]}>
         <Shell />

@@ -66,7 +66,7 @@ describe("a copy that counts nothing", () => {
     expect(screen.getByText(/It corrects the copy this PC read, from 18:01, which then counts first\./)).toBeTruthy();
   });
 
-  it("corrects no copy the core names not", () => {
+  it("corrects no unnamed copy", () => {
     // Its span looks close to the line's, but the core found it short.
     const counting = session(at(2026, 11, 30, 18, 0), 50, { device_id: "pixel" });
     line(counting, "phone", [session(at(2026, 11, 30, 18, 1), 49, { id: "own", device_id: "phone" })]);
@@ -90,7 +90,8 @@ describe("a copy that counts nothing", () => {
 });
 
 describe("a line's time", () => {
-  it("shows what counts, and where the rest counts", () => {
+  it("notes where the rest counts", () => {
+    // The line leads with the time it counts.
     // 85 minutes on record: 20 counted with the copy the Pixel read, 10
     // set aside beside other play.
     const shown = session(at(2026, 11, 30, 18, 0), 85, {
@@ -107,7 +108,8 @@ describe("a line's time", () => {
     expect(screen.getByText("10m set aside for other play at the same time.")).toBeTruthy();
   });
 
-  it("names no device where more hold it", () => {
+  it("names no device for many", () => {
+    // More than one device holds the time counted with another copy.
     const shown = session(at(2026, 11, 30, 18, 0), 30, { copy_overlap_ms: 30 * MINUTE_MS, counts_as_play: true });
     line(shown, "desktop");
     expect(screen.getByText("30m counted with another copy.")).toBeTruthy();

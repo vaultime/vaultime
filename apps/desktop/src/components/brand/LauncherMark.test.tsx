@@ -22,18 +22,18 @@ function drawsBrandMark(launcher: string) {
 }
 
 describe("LauncherMark", () => {
-  it("draws the brand mark of every launcher that has a free one", () => {
+  it("draws every free brand mark", () => {
     for (const launcher of BRAND_MARKS) {
       expect(launcherName(launcher), launcher).not.toBeNull();
       expect(drawsBrandMark(launcher), launcher).toBe(true);
     }
   });
 
-  it("draws the Android robot for the games of a phone", () => {
+  it("draws Android robot for phones", () => {
     expect(drawsBrandMark(ANDROID_LAUNCHER)).toBe(true);
   });
 
-  it("shows a shop for the launchers without a free mark", () => {
+  it("shows shop without free mark", () => {
     for (const launcher of WITHOUT_A_FREE_MARK) {
       expect(launcherName(launcher), launcher).not.toBeNull();
       expect(drawsBrandMark(launcher), launcher).toBe(false);

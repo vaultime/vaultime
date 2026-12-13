@@ -28,7 +28,8 @@ function Notice({ stored = {} }: { stored?: Record<string, string> }) {
 }
 
 describe("the line about Android pausing Vaultime", () => {
-  it("shows nothing while Android would not pause it", async () => {
+  it("shows nothing without a pause", async () => {
+    // Android would not pause Vaultime here.
     core.pausesWhenUnused.mockResolvedValueOnce(false);
     render(<Notice />);
     await waitFor(() => expect(core.pausesWhenUnused).toHaveBeenCalled());
@@ -37,7 +38,8 @@ describe("the line about Android pausing Vaultime", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it("leads to the switch and goes once it is off", async () => {
+  it("leads to the pause switch", async () => {
+    // The line goes once the player turned the switch off.
     core.pausesWhenUnused.mockResolvedValueOnce(true);
     render(<Notice />);
     fireEvent.click(await screen.findByRole("button", { name: "Open settings" }));
@@ -54,7 +56,8 @@ describe("the line about Android pausing Vaultime", () => {
     hidden.mockRestore();
   });
 
-  it("stays hidden once the player hides it, where a phone never pauses apps", async () => {
+  it("remembers the player hid it", async () => {
+    // This is for a phone that never pauses apps, and Android is not asked again.
     core.pausesWhenUnused.mockResolvedValueOnce(true);
     render(<Notice />);
     fireEvent.click(await screen.findByRole("button", { name: "Hide the line about pausing" }));

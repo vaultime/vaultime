@@ -33,7 +33,8 @@ function fillAccount() {
 }
 
 describe("SignUpForm", () => {
-  it("asks for the sign-up code a server needs and sends it along", async () => {
+  it("asks for sign-up code", async () => {
+    // The server needs a code, and the form sends it along once typed.
     const { signUp } = renderSignUp(true);
     fillAccount();
     fireEvent.click(screen.getByRole("button", { name: "Create account" }));
@@ -45,7 +46,7 @@ describe("SignUpForm", () => {
     await waitFor(() => expect(signUp).toHaveBeenCalledWith(SERVER, " Anna ", PASSWORD, "river-lantern-42"));
   });
 
-  it("shows no code field for a server without codes", async () => {
+  it("no code field without codes", async () => {
     const { signUp } = renderSignUp(false);
     expect(screen.queryByLabelText("Sign-up code")).toBeNull();
     fillAccount();
@@ -53,7 +54,8 @@ describe("SignUpForm", () => {
     await waitFor(() => expect(signUp).toHaveBeenCalledWith(SERVER, " Anna ", PASSWORD, null));
   });
 
-  it("asks for a password the core takes before it sends anything", async () => {
+  it("checks password before sending", async () => {
+    // A password shorter than the core takes never reaches it.
     const { signUp } = renderSignUp(false);
     fill("Username", "anna");
     fill("Password", "short");
@@ -65,7 +67,8 @@ describe("SignUpForm", () => {
 });
 
 describe("SignInForm", () => {
-  it("signs in with a username and shows what the core refused", async () => {
+  it("shows why sign-in failed", async () => {
+    // The username goes to the core as typed, and its refusal shows.
     const signIn = vi.fn(async () => {
       throw { kind: "invalid", message: "the username or password is wrong." };
     });
@@ -79,7 +82,7 @@ describe("SignInForm", () => {
 });
 
 describe("RecoverForm", () => {
-  it("sets a new password with the recovery key", async () => {
+  it("sets password with recovery key", async () => {
     const recover = vi.fn(async () => {});
     const onDone = vi.fn();
     withCloud({ recover }, <RecoverForm server={SERVER} onDone={onDone} />);

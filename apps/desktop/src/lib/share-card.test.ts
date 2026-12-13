@@ -72,15 +72,17 @@ describe("shareChoices", () => {
       (choice) => `${choice.title}${choice.left ? " (left off)" : ""}`,
     );
 
-  it("lists the games the card names, the most active first, never a hidden one", () => {
+  it("lists most active games first", () => {
+    // Only the games the card names, never a hidden one.
     expect(titles(3)).toEqual(["Elden Ring", "Hades II", "Balatro"]);
   });
 
-  it("keeps a game left off in its place and names the next one", () => {
+  it("keeps left-off game in place", () => {
+    // The next game moves up to fill the card.
     expect(titles(3, ["b"])).toEqual(["Elden Ring", "Hades II (left off)", "Balatro", "Celeste"]);
   });
 
-  it("stops when the year runs out of games", () => {
+  it("stops when games run out", () => {
     expect(titles(5, ["a"])).toEqual(["Elden Ring (left off)", "Hades II", "Balatro", "Celeste"]);
   });
 });
@@ -96,13 +98,14 @@ const year = evenings([
 ]);
 
 describe("buildShareCard", () => {
-  it("shows nothing for a year without play", () => {
+  it("shows nothing without play", () => {
     expect(cardFor([])).toBeNull();
     // A session whose time was all taken out is no play.
     expect(cardFor([session(at(2026, 3, 1, 20), 60, { record_runtime_ms: 0, record_active_ms: 0 })])).toBeNull();
   });
 
-  it("names the most active games and never a hidden one", () => {
+  it("names most active games", () => {
+    // A hidden game is never named.
     const card = cardFor(year)!;
     expect(card.games.map((game) => game.title)).toEqual(["Elden Ring", "Hades II", "Balatro", "Celeste", "Outer Wilds"]);
     expect(card.games[0].share).toBeCloseTo(8 / 37);
@@ -118,7 +121,8 @@ describe("buildShareCard", () => {
     }
   });
 
-  it("splits the games side by side within the bar", () => {
+  it("splits side-by-side games within bar", () => {
+    // Two games ran at once, so each takes half the active time.
     const sessions = [
       session(at(2026, 3, 1, 20), 120, { id: "elden", game_id: "a" }),
       session(at(2026, 3, 1, 20), 120, { id: "hades", game_id: "b" }),
@@ -178,7 +182,8 @@ describe("buildShareCard", () => {
     expect(cardFor(sessions)!.games[0].gameId).toBe("b");
   });
 
-  it("gives each game its mark and a hue for a typeset cover", () => {
+  it("gives games marks and hues", () => {
+    // A game without a cover gets a hue for its typeset one.
     const card = cardFor(year)!;
     const [elden, hades, balatro] = card.games;
     expect(elden.marks.length).toBeGreaterThan(0);
@@ -205,14 +210,16 @@ describe("buildShareCard", () => {
     expect(hades.marks[0]).toEqual(parseOklchList(marks[2].fill)[0]);
   });
 
-  it("names the top game in its sentence only when it is shown", () => {
+  it("names shown top game only", () => {
+    // The sentence never says a hidden game led.
     // The hidden game played most, so no game may be said to have led.
     expect(cardFor(year)!.sentence.em).not.toBe("Elden Ring");
     const visibleTop = cardFor(year.filter((entry) => entry.game_id !== "d"))!;
     expect(phraseString(visibleTop.sentence)).toContain("Elden Ring");
   });
 
-  it("leaves every title and cover off when games are private", () => {
+  it("private games show no titles", () => {
+    // Covers stay off too, while the split of the time shows.
     const sessions = year.filter((entry) => entry.game_id !== "d");
     const card = cardFor(sessions, { showGames: false })!;
     expect(card.games.every((game) => game.title === null && game.cover === null)).toBe(true);
@@ -222,13 +229,13 @@ describe("buildShareCard", () => {
     expect(card.games[0].share).toBeGreaterThan(0);
   });
 
-  it("names the PC only when asked to", () => {
+  it("names PC only when asked", () => {
     expect(cardFor(year)!.pcName).toBe("Desktop");
     expect(cardFor(year, { showPcName: false })!.pcName).toBeNull();
     expect(cardFor(year, {}, "  ")!.pcName).toBeNull();
   });
 
-  it("reads a year with little play as a quiet one", () => {
+  it("reads little play as quiet", () => {
     const card = cardFor([
       session(at(2026, 2, 7, 20), 90, { id: "one", game_id: "e" }),
       session(at(2026, 2, 8, 20), 30, { id: "two", game_id: "e" }),
@@ -241,7 +248,7 @@ describe("buildShareCard", () => {
     expect(phraseString(card.sentence)).toBe("A quiet year of two days, all of it in Celeste.");
   });
 
-  it("picks the busiest month by time played", () => {
+  it("busiest month counts time played", () => {
     // August all active, September longer with less of it active.
     const card = cardFor([
       session(at(2026, 8, 5, 20), 120, { id: "august", game_id: "e" }),
@@ -255,7 +262,8 @@ describe("buildShareCard", () => {
     expect(card.busiestMonth).toEqual({ month: 8, playedMs: 150 * MINUTE_MS });
   });
 
-  it("lights each day of the year by its time with a game running and leaves days to come dark", () => {
+  it("lights days by time played", () => {
+    // Time with a game running counts, and days to come stay dark.
     const card = cardFor([
       session(at(2026, 1, 1, 10), 20, { id: "short" }),
       session(at(2026, 1, 2, 10), 300, { id: "long" }),
@@ -270,7 +278,8 @@ describe("buildShareCard", () => {
 });
 
 describe("card layout", () => {
-  it("puts the days of a year into weeks, Monday on top", () => {
+  it("puts days into weeks", () => {
+    // Monday is on top of each week.
     // 1 January 2026 is a Thursday, 31 December too.
     const grid = calendarGrid(2026, 1060);
     expect(grid.columns).toBe(53);
@@ -284,7 +293,8 @@ describe("card layout", () => {
     expect(calendarGrid(2024, 1060).places).toHaveLength(366);
   });
 
-  it("spreads space left over between blocks after growing the ones that may grow", () => {
+  it("spreads leftover space between blocks", () => {
+    // Blocks that may grow take their share first.
     const placed = stackBlocks([{ height: 100 }, { height: 100, maxHeight: 150 }, { height: 50 }], 0, 500, 20);
     expect(placed.map((block) => block.height)).toEqual([100, 150, 50]);
     // 500 - 250 - 40 of gaps leaves 210, 50 of it grown, 160 spread over two gaps.
@@ -292,19 +302,20 @@ describe("card layout", () => {
     expect(placed[2].top + placed[2].height).toBe(500);
   });
 
-  it("keeps blocks at the top or in the middle when asked", () => {
+  it("keeps blocks top or centered", () => {
     const blocks = [{ height: 100 }, { height: 100 }];
     expect(stackBlocks(blocks, 10, 410, 20, "start").map((block) => block.top)).toEqual([10, 130]);
     expect(stackBlocks(blocks, 10, 410, 20, "center").map((block) => block.top)).toEqual([100, 220]);
     expect(stackBlocks([{ height: 100 }], 0, 300, 20).map((block) => block.top)).toEqual([100]);
   });
 
-  it("never lets blocks overlap, even without room", () => {
+  it("blocks never overlap", () => {
+    // The blocks are taller than the room they get.
     const placed = stackBlocks([{ height: 300 }, { height: 300 }], 0, 400, 20);
     expect(placed[1].top).toBe(placed[0].top + 300 + 20);
   });
 
-  it("scales the preview down to fit and never up", () => {
+  it("scales preview down, never up", () => {
     expect(previewScale("wide", 600, 600)).toBeCloseTo(0.5);
     expect(previewScale("story", 1000, 960)).toBeCloseTo(0.5);
     expect(previewScale("square", 5000, 5000)).toBe(1);

@@ -6,7 +6,7 @@ import { normalizeIntegrityStatus } from "./integrity";
 import { capitalize, numberWords, platformName, sentence, shareWords, whichPc } from "./words";
 
 describe("shareWords", () => {
-  it("names a share by the fraction it is nearest to", () => {
+  it("names share by nearest fraction", () => {
     expect(shareWords(0.5)).toBe("about half");
     expect(shareWords(0.29)).toBe("almost a third");
     expect(shareWords(0.4)).toBe("more than a third");
@@ -16,7 +16,8 @@ describe("shareWords", () => {
     expect(shareWords(0.1)).toBe("about a tenth");
   });
 
-  it("says most, nearly all or a small part at the ends", () => {
+  it("words shares near the ends", () => {
+    // Near the ends a share reads most, nearly all or a small part.
     expect(shareWords(0.6)).toBe("most");
     expect(shareWords(0.95)).toBe("nearly all");
     expect(shareWords(0.99)).toBe("nearly all");
@@ -26,7 +27,8 @@ describe("shareWords", () => {
 });
 
 describe("whichPc", () => {
-  it("names this PC and waits for its id", () => {
+  it("names this PC once known", () => {
+    // Without an id yet it names no PC.
     expect(whichPc("a", "a")).toBe("this PC");
     expect(whichPc("b", "a")).toBe("another PC");
     expect(whichPc("a", null)).toBeNull();
@@ -35,7 +37,7 @@ describe("whichPc", () => {
 });
 
 describe("numberWords", () => {
-  it("writes numbers up to 999 as words", () => {
+  it("spells numbers up to 999", () => {
     expect(numberWords(0)).toBe("zero");
     expect(numberWords(13)).toBe("thirteen");
     expect(numberWords(40)).toBe("forty");
@@ -61,7 +63,7 @@ describe("numberWords", () => {
     expect(platformName("", "this system")).toBe("this system");
   });
 
-  it("turns a message into a sentence once", () => {
+  it("makes message a sentence once", () => {
     expect(sentence("invalid email or password")).toBe("Invalid email or password.");
     expect(sentence("Already done.")).toBe("Already done.");
     expect(sentence("really? ")).toBe("Really?");

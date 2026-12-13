@@ -62,14 +62,15 @@ describe("CorrectSessionDialog", () => {
     vi.mocked(api.discardSession).mockClear();
   });
 
-  it("changes nothing until a cut and a reason are given", () => {
+  it("waits for cut and reason", () => {
     open();
     expect(screen.getByText("Nothing changes yet.")).toBeTruthy();
     why("Left it running");
     expect(correct()).toHaveProperty("disabled", true);
   });
 
-  it("takes out all of a session's time with the reason", async () => {
+  it("takes out all its time", async () => {
+    // A reason is still needed and goes with it.
     const { onOpenChange, onCorrected } = open();
     fireEvent.click(screen.getByLabelText(/Take out all its time/));
     expect(screen.getByText("Counts 0m instead of 2h 00m, 0m of it active.")).toBeTruthy();
@@ -82,7 +83,8 @@ describe("CorrectSessionDialog", () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
-  it("counts a session only up to a time, with what the core says it keeps", async () => {
+  it("cuts session at a time", async () => {
+    // The dialog shows what the core says the cut keeps.
     vi.mocked(api.previewTrim).mockResolvedValue({
       runtime_ms: 60 * MINUTE_MS,
       active_ms: 50 * MINUTE_MS,
@@ -101,7 +103,7 @@ describe("CorrectSessionDialog", () => {
     expect(api.trimSession).toHaveBeenCalledWith("evening", cut, "Fell asleep", null);
   });
 
-  it("shows the record of a copy that counts less", () => {
+  it("shows record of overlapping copy", () => {
     // An hour of it counts with another copy, which the record still holds.
     open({ ...evening, copy_overlap_ms: 60 * MINUTE_MS, counted_runtime_ms: 60 * MINUTE_MS });
     expect(screen.getByText("Recorded")).toBeTruthy();
@@ -227,14 +229,16 @@ describe("CorrectSessionDialog", () => {
     expect(screen.queryByText(/What it would leave could not be worked out/)).toBeNull();
   });
 
-  it("says when what a cut keeps cannot be worked out", async () => {
+  it("says when preview fails", async () => {
+    // The core cannot work out what the cut would keep.
     vi.mocked(api.previewTrim).mockRejectedValue({ kind: "database", message: "Database is locked" });
     open();
     fireEvent.change(screen.getByLabelText("Stopped playing at"), { target: { value: "2026-11-20T20:00" } });
     expect(await screen.findByText(/What it would leave could not be worked out/)).toBeTruthy();
   });
 
-  it("stays open with the reason when saving fails", async () => {
+  it("stays open when saving fails", async () => {
+    // The dialog shows why saving failed.
     vi.mocked(api.discardSession).mockRejectedValueOnce({ kind: "database", message: "Database is locked" });
     const { onOpenChange, onCorrected } = open();
     fireEvent.click(screen.getByLabelText(/Take out all its time/));

@@ -33,7 +33,8 @@ describe("syncs with the paired computers", () => {
     vi.clearAllMocks();
   });
 
-  it("never overlap, and one asked for meanwhile runs once after the one running", async () => {
+  it("never overlap and queue once", async () => {
+    // Syncs asked for meanwhile run once together after the one running.
     const run = syncs();
     const first = syncPaired();
     const second = syncPaired();

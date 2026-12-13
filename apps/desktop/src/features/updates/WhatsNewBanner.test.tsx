@@ -55,13 +55,14 @@ describe("what's new after an update", () => {
     await waitFor(() => expect(save).toHaveBeenCalledWith(SETTINGS.whatsNewSeen.key, "0.7.0"));
   });
 
-  it("stays away on a fresh install and remembers the version", async () => {
+  it("skips a fresh install", async () => {
+    // It still saves the version as seen.
     renderBanner({}, []);
     await waitFor(() => expect(save).toHaveBeenCalledWith(SETTINGS.whatsNewSeen.key, "0.7.0"));
     expect(screen.queryByRole("button", { name: /See what's new/ })).toBeNull();
   });
 
-  it("stays away once the version was seen", async () => {
+  it("stays away once seen", async () => {
     renderBanner({ [SETTINGS.whatsNewSeen.key]: "0.7.0" }, [{ id: "elden-ring" }]);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(screen.queryByRole("button", { name: /See what's new/ })).toBeNull();

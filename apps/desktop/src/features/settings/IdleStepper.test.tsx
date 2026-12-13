@@ -12,7 +12,7 @@ function renderAt(seconds: number) {
 }
 
 describe("the idle time stepper", () => {
-  it("steps a minute at a time with the arrow keys", () => {
+  it("arrow keys step by minute", () => {
     const { onChange, field } = renderAt(150);
     fireEvent.keyDown(field, { key: "ArrowUp" });
     expect(onChange).toHaveBeenLastCalledWith(180);
@@ -20,7 +20,8 @@ describe("the idle time stepper", () => {
     expect(onChange).toHaveBeenLastCalledWith(120);
   });
 
-  it("never steps a short typed time up with the key that steps down", () => {
+  it("down key never raises time", () => {
+    // A typed time under a minute keeps One minute less off.
     const { onChange, field } = renderAt(30);
     expect(screen.getByRole("button", { name: "One minute less" }).getAttribute("aria-disabled")).toBe("true");
     fireEvent.keyDown(field, { key: "ArrowDown" });

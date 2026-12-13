@@ -18,7 +18,8 @@ const link = (game_id: string, linked_game_id: string, launcher_source: string |
   ({ game_id, linked_game_id, launcher_source, origin_device_id }) as GameLink;
 
 describe("launchers", () => {
-  it("titles launchers, the folder scan and games added by hand", () => {
+  it("titles every launcher", () => {
+    // The folder scan and games added by hand get titles too.
     expect(launcherTitle("epic")).toBe("Epic Games");
     expect(launcherTitle("folder_scan")).toBe("Found in folders");
     expect(launcherTitle(BY_HAND)).toBe("Added by hand");
@@ -30,7 +31,8 @@ describe("launchers", () => {
     expect(launcherWhere(BY_HAND)).toBe("in games added by hand");
   });
 
-  it("counts the time a launcher counted before Vaultime on that launcher only", () => {
+  it("earlier time stays on launcher", () => {
+    // Time a launcher counted before Vaultime adds to that launcher alone.
     const played = {
       launcherMs: { steam: 10 * HOUR_MS, gog: 4 * HOUR_MS },
       earlier: { source: "steam", earlier_ms: 30 * HOUR_MS } as EarlierPlaytime,
@@ -40,7 +42,8 @@ describe("launchers", () => {
     expect(timeOnLauncher(played, "epic")).toBe(0);
   });
 
-  it("counts a game for the launcher of every copy, here or on another PC", () => {
+  it("counts launchers of every copy", () => {
+    // Copies here and on another PC both count.
     const links = [
       link("cyberpunk-gog", "cyberpunk", "gog"),
       link("cyberpunk-laptop", "cyberpunk", "steam", "laptop"),
@@ -50,7 +53,8 @@ describe("launchers", () => {
     expect(launchersOfGame(game("tetris", null), links)).toEqual([BY_HAND, "folder_scan"]);
   });
 
-  it("lists launchers with the most games first and what is no launcher last", () => {
+  it("lists launchers by game count", () => {
+    // The folder scan and games added by hand come last.
     const counts = launcherCounts([
       { launchers: ["steam", "gog"] },
       { launchers: ["steam"] },

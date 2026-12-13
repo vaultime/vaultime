@@ -43,20 +43,23 @@ describe("UpdatesRow", () => {
     ).toBeTruthy();
   });
 
-  it("offers to look for a new version and never asks the website itself", () => {
+  it("offers check without asking website", () => {
+    // Check now runs the updater, and the row asks the website nothing.
     renderRow({});
     expect(screen.getByRole("button", { name: "Check now" })).toBeTruthy();
     expect(api.newerRelease).not.toHaveBeenCalled();
   });
 
-  it("names the package manager that brings the updates and offers nothing to click", async () => {
+  it("names package manager only", async () => {
+    // Updates come through it, so the row offers nothing to click.
     renderRow({ status: "managed", managedBy: "the AUR" });
     expect(screen.getByText("Updates come through the AUR.")).toBeTruthy();
     await vi.waitFor(() => expect(api.newerRelease).toHaveBeenCalledOnce());
     expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it("says when the website offers a newer version and links to the download page", async () => {
+  it("links download of newer version", async () => {
+    // The website offers a newer version than this one.
     vi.mocked(api.newerRelease).mockResolvedValueOnce("0.9.0");
     renderRow({ status: "managed", managedBy: "a new download from the website" });
     fireEvent.click(await screen.findByRole("button", { name: "Download page" }));
@@ -64,7 +67,8 @@ describe("UpdatesRow", () => {
     expect(openUrl).toHaveBeenCalledWith("https://vaultime.org/#download");
   });
 
-  it("stays as it was when the website does not answer", async () => {
+  it("unanswered website changes nothing", async () => {
+    // An offline answer leaves the row as it was.
     vi.mocked(api.newerRelease).mockRejectedValueOnce({ kind: "offline", message: "no answer" });
     renderRow({ status: "managed", managedBy: "a new download from the website" });
     await vi.waitFor(() => expect(api.newerRelease).toHaveBeenCalledOnce());

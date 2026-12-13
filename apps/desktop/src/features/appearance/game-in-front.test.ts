@@ -16,12 +16,13 @@ const hidden = summary("hidden", "2026-11-17T09:00:00Z");
 const fresh = summary("fresh", null);
 
 describe("gameInFront", () => {
-  it("is the game a page is about, a hidden one too", () => {
+  it("prefers the game on page", () => {
+    // A hidden game a page is about counts too.
     expect(gameInFront([recent, older, hidden], [recent, older], new Set(), "hidden")).toBe(hidden);
     expect(gameInFront([recent], [recent], new Set(), "gone")).toBeNull();
   });
 
-  it("lights the look only with art read from a cover", () => {
+  it("lights only with cover art", () => {
     const withArt = { ...recent, tint: { ...tintForTitle("recent"), lightness: 0.4 } };
     expect(gameArt(withArt)).toEqual({ cover: "/covers/recent.jpg", colors: withArt.tint.colors, lightness: 0.4 });
     const titleOnly = { ...older, cover: null, art: null, tint: tintForTitle("older") };
@@ -29,13 +30,15 @@ describe("gameInFront", () => {
     expect(gameArt(null)).toBeNull();
   });
 
-  it("is the game playing, else the one played last, as Home shows it", () => {
+  it("prefers the game playing", () => {
+    // Else it is the game played last, as Home shows it.
     expect(gameInFront([fresh, recent, older], [fresh, recent, older], new Set(["older"]), undefined)).toBe(older);
     expect(gameInFront([fresh, recent, older], [fresh, recent, older], new Set(), undefined)).toBe(recent);
     expect(gameInFront([fresh], [fresh], new Set(), undefined)).toBeNull();
   });
 
-  it("is the game picked for the other pages while it is in the library, not on a game page", () => {
+  it("prefers the picked library game", () => {
+    // Only off a game page, and only while the picked game is in the library.
     const all = [fresh, recent, older];
     expect(gameInFront(all, all, new Set(["recent"]), undefined, "older")).toBe(older);
     expect(gameInFront(all, all, new Set(), "recent", "older")).toBe(recent);

@@ -47,7 +47,8 @@ describe("pairing a phone with a computer", () => {
     expect(await screen.findByText("Allow Nearby devices")).toBeTruthy();
   }
 
-  it("asks to close the app that holds the camera, or to type the code", async () => {
+  it("held camera offers typing", async () => {
+    // Another app holds the camera, and Try again starts it once closed.
     camera.state = "held";
     render(<PairWithDialog open onOpenChange={vi.fn()} onPaired={vi.fn()} />);
     expect(await screen.findByText(/Another app uses the camera/)).toBeTruthy();
@@ -84,7 +85,8 @@ describe("pairing a phone with a computer", () => {
     expect(core.pairingJoinTyped).not.toHaveBeenCalled();
   });
 
-  it("tries again once Nearby devices is allowed, with what was typed", async () => {
+  it("retries typed code once allowed", async () => {
+    // The player allows Nearby devices in Android's settings first.
     render(<PairWithDialog open onOpenChange={vi.fn()} onPaired={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "Type the code" }));
     fireEvent.change(screen.getByLabelText("Address"), { target: { value: "192.168.1.20:41234" } });
@@ -118,7 +120,8 @@ describe("pairing a phone with a computer", () => {
     expect(core.allowServer).toHaveBeenCalledOnce();
   });
 
-  it("pairs nothing once closed while Android asks", async () => {
+  it("closing mid-question pairs nothing", async () => {
+    // The dialog closes while Android asks about Nearby devices.
     let answer: (allowed: boolean) => void = () => {};
     core.allowServer.mockImplementation(() => new Promise<boolean>((resolve) => (answer = resolve)));
     const { rerender } = render(<PairWithDialog open onOpenChange={vi.fn()} onPaired={vi.fn()} />);
@@ -132,14 +135,15 @@ describe("pairing a phone with a computer", () => {
     expect(core.pairingJoinTyped).not.toHaveBeenCalled();
   });
 
-  it("says when Android's settings do not open", async () => {
+  it("says when settings fail", async () => {
+    // Android's settings did not open for Nearby devices.
     core.openAppSettings.mockRejectedValueOnce(new Error("no settings app"));
     await refused();
     fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
     expect(await screen.findByText("Android did not open Vaultime's settings: No settings app")).toBeTruthy();
   });
 
-  it("keeps Try again after a failed question", async () => {
+  it("failed question keeps Try again", async () => {
     await refused();
     core.allowServer.mockRejectedValueOnce(new Error("Android did not answer"));
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));

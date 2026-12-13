@@ -91,7 +91,8 @@ describe("the live bar", () => {
     vi.useRealTimers();
   });
 
-  it("runs the clock on from when the tracker counted the session being played", () => {
+  it("runs clock from last count", () => {
+    // The clock goes on from when the tracker last counted the session.
     show({
       active: [launcher, hades],
       countedAt: { [launcher.id]: NOW.getTime() - 50 * SECOND_MS, [hades.id]: NOW.getTime() - 20 * SECOND_MS },
@@ -102,7 +103,8 @@ describe("the live bar", () => {
     expect(clocks()).toEqual(["00:10:25"]);
   });
 
-  it("keeps the trust label whole, and the start time whole or out of sight", () => {
+  it("keeps trust label whole", () => {
+    // The start time shows whole or wraps out of sight.
     show({ active: [{ ...hades, integrity_status: "suspicious" }], countedAt: { [hades.id]: NOW.getTime() } });
     const trust = screen.getByText("Suspicious");
     const since = screen.getByText("Since 20:50");
@@ -120,7 +122,7 @@ describe("the live bar", () => {
     expect(line.className).toContain("h-lh");
   });
 
-  it("stops at most MAX_TICK_GAP_MS past the last count", () => {
+  it("stops MAX_TICK_GAP_MS past count", () => {
     show({ active: [hades], countedAt: { [hades.id]: NOW.getTime() } });
     wait(MAX_TICK_GAP_MS - SECOND_MS);
     expect(clocks()).toEqual([formatClock(hades.counted_runtime_ms + MAX_TICK_GAP_MS - SECOND_MS)]);
@@ -128,7 +130,8 @@ describe("the live bar", () => {
     expect(clocks()).toEqual([formatClock(hades.counted_runtime_ms + MAX_TICK_GAP_MS)]);
   });
 
-  it("runs the timer for play away from this PC without a cap", () => {
+  it("runs away timer without cap", () => {
+    // The timer is for play away from this PC.
     show({ timer: { game_id: "hades", started_at: new Date(NOW.getTime() - 95.5 * MINUTE_MS).toISOString(), length_known: true } });
     expect(screen.getByText("Away from this PC").parentElement!.textContent).toBe("Away from this PC\u00a0since 19:24");
     expect(clocks()).toEqual(["01:35:30"]);
@@ -136,7 +139,8 @@ describe("the live bar", () => {
     expect(clocks()).toEqual(["01:45:30"]);
   });
 
-  it("runs the away timer on beside a session whose clock stopped", () => {
+  it("away timer outlives stopped clock", () => {
+    // The clock of the session beside it stopped at its cap.
     show({
       active: [hades],
       countedAt: { [hades.id]: NOW.getTime() },
@@ -178,7 +182,8 @@ describe("the live bar of a build that sees no game run", () => {
     expect(journal.parentElement!.className).toContain("flex-wrap");
   });
 
-  it("shows the latest of the games held back, names the others, and play under a minute", () => {
+  it("shows latest held game", () => {
+    // It names how many others wait and shows play under a minute as <1m.
     can.trackLive = false;
     noteUsage({ waiting: [waiting("tetris", 0.5, 0), waiting("hades", 20, 4)] });
     show({});
@@ -187,14 +192,16 @@ describe("the live bar of a build that sees no game run", () => {
     expect(bar.textContent).toContain("<1m");
   });
 
-  it("shows a phone game as the game it counts as", () => {
+  it("shows phone game by link", () => {
+    // A linked phone game shows as the game it counts as.
     can.trackLive = false;
     noteUsage({ waiting: [waiting("hades-phone", 5)] });
     show({ links: [{ game_id: "hades-phone", linked_game_id: "hades" }] });
     expect(screen.getByRole("link", { name: "Open Hades" })).toBeTruthy();
   });
 
-  it("shows the play held back over the tabs of a compact window, while no timer runs", () => {
+  it("shows held play over tabs", () => {
+    // Only in a compact window and while no timer runs.
     can.trackLive = false;
     noteUsage({ waiting: [waiting("hades", 65)] });
     show({ compact: true });
@@ -206,7 +213,8 @@ describe("the live bar of a build that sees no game run", () => {
     expect(screen.queryByText(/Just played/)).toBeNull();
   });
 
-  it("keeps a window as low as a phone held across for the page", () => {
+  it("leaves low windows to page", () => {
+    // A window as low as a phone held across keeps its room for the page.
     can.trackLive = false;
     noteUsage({ waiting: [waiting("hades", 5)] });
     document.documentElement.style.setProperty("--window-width", "800px");
@@ -226,7 +234,8 @@ describe("the live bar of a build that sees no game run", () => {
     expect(screen.queryByRole("contentinfo", { name: "Live session" })).toBeNull();
   });
 
-  it("shows the timer for play away, with its start time whole or out of sight", () => {
+  it("keeps away start time whole", () => {
+    // The start time shows whole or wraps out of sight.
     can.trackLive = false;
     show({ timer: { game_id: "hades", started_at: new Date().toISOString(), length_known: true } });
     const away = screen.getByText(/^Away from this/);
@@ -238,7 +247,8 @@ describe("the live bar of a build that sees no game run", () => {
     expect(away.parentElement!.className).toContain("overflow-hidden");
   });
 
-  it("shows the timer over the tabs of a compact window, with a way to stop it", () => {
+  it("shows timer over compact tabs", () => {
+    // Its Stop button ends the timer.
     can.trackLive = false;
     const stop = vi.fn();
     show({ compact: true, stop, timer: { game_id: "hades", started_at: new Date().toISOString(), length_known: true } });
@@ -275,12 +285,12 @@ describe("the live bar of a build that sees no game run", () => {
     expect(screen.queryByText(/Secret/)).toBeNull();
   });
 
-  it("leaves a compact window alone while nothing is timed", () => {
+  it("leaves idle compact window alone", () => {
     show({ compact: true });
     expect(screen.queryByRole("contentinfo", { name: "Live session" })).toBeNull();
   });
 
-  it("gives its room to the keyboard while that is up", () => {
+  it("gives room to the keyboard", () => {
     can.trackLive = false;
     document.documentElement.style.setProperty("--keyboard", "300px");
     act(() => {

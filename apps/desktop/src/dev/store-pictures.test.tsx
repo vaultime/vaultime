@@ -14,17 +14,19 @@ const sample = script.match(/^const SAMPLE = "([^"]+)";\r?$/m)?.[1] ?? "";
 beforeAll(() => loadSampleData(`?${sample}`));
 
 describe("the sample data of the store pictures", () => {
-  it("is the phone with the made-up games", () => {
+  it("is phone with made-up games", () => {
     expect(new URLSearchParams(sample).get("mock")).toBe("fictional");
     expect(new URLSearchParams(sample).get("android")).toBe("1");
   });
 
   // The layout checks measure the line, which the sample data shows otherwise.
-  it("has Android never pause Vaultime, so Home shows no line about it", async () => {
+  it("Android never pauses Vaultime", async () => {
+    // So Home shows no line about it.
     expect(await pausesWhenUnused()).toBe(false);
   });
 
-  it("holds no play back, so Home names no game just played", async () => {
+  it("holds no play back", async () => {
+    // So Home names no game just played.
     expect((await readUsage()).waiting).toEqual([]);
   });
 });

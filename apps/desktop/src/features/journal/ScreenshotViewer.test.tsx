@@ -20,7 +20,8 @@ const shots: Screenshot[] = ["a.jpg", "b.jpg"].map((file, index) => ({
 }));
 
 describe("ScreenshotViewer", () => {
-  it("shows Steam's small copy until the full screenshot is read", async () => {
+  it("shows small copy until read", async () => {
+    // The small copy is Steam's, shown until the full screenshot is read.
     render(<ScreenshotViewer title="Mournhollow" shots={shots} index={0} onIndex={() => {}} onClose={() => {}} />);
     const picture = screen.getByRole("img", { name: "Screenshot of Mournhollow" });
     expect(picture.getAttribute("src")).toBe("data:image/jpeg;base64,SMALL");
@@ -30,7 +31,7 @@ describe("ScreenshotViewer", () => {
     expect(screen.getByText("1 of 2")).toBeTruthy();
   });
 
-  it("steps through the screenshots with the arrow keys and the buttons", () => {
+  it("steps with arrows and buttons", () => {
     const onIndex = vi.fn();
     render(<ScreenshotViewer title="Mournhollow" shots={shots} index={0} onIndex={onIndex} onClose={() => {}} />);
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "ArrowLeft" });

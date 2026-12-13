@@ -41,7 +41,7 @@ describe("showAllLines", () => {
 });
 
 describe("sessionLines", () => {
-  it("folds a copy into the line that counts", () => {
+  it("folds copy into counting line", () => {
     const counting = session(at(2026, 11, 30, 18, 0), 50, { id: "counting" });
     const copy = session(at(2026, 11, 30, 18, 0), 30, { id: "copy", copy_overlap_ms: 30 * MINUTE_MS });
     const lost = session(at(2026, 11, 29, 18, 0), 30, { id: "lost", copy_overlap_ms: 30 * MINUTE_MS });

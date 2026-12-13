@@ -26,7 +26,8 @@ describe("store texts", () => {
     for (const [pattern] of LIMITS) expect(names.some((name) => pattern.test(name)), String(pattern)).toBe(true);
   });
 
-  it("fit the limits of the stores and keep the style of the project", () => {
+  it("fit store limits and style", () => {
+    // The project's style allows no long dashes.
     for (const [name, text] of Object.entries(texts)) {
       const limit = LIMITS.find(([pattern]) => pattern.test(name));
       expect(limit, name).toBeDefined();
@@ -37,7 +38,7 @@ describe("store texts", () => {
 
   // Tauri numbers an Android version as major * 1000000 + minor * 1000 + patch,
   // and every release from the first Android one, 0.8.0, has its notes.
-  it("tell what the version of the app brings", () => {
+  it("have notes for this version", () => {
     const [major, minor, patch] = version.split(".").map(Number);
     if (major === 0 && minor < 8) return;
     const code = major * 1_000_000 + minor * 1_000 + patch;

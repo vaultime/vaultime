@@ -32,7 +32,8 @@ async function pickSettings() {
 }
 
 describe("the keys and the menu of a Mac", () => {
-  it("go back and forward with Command and a bracket, but not from a field", { timeout: 20_000 }, async () => {
+  it("step history with Command brackets", { timeout: 20_000 }, async () => {
+    // A field keeps the key for itself.
     const { at, navigate } = openApp("/home");
     await screen.findByText("Active share", undefined, { timeout: 8000 });
     // The router tells where it is after the page drew, so each step waits for it.
@@ -53,7 +54,7 @@ describe("the keys and the menu of a Mac", () => {
     await waitFor(() => expect(at()).toBe("/stats"));
   });
 
-  it("list going back and forward among the shortcuts", { timeout: 20_000 }, async () => {
+  it("list back and forward", { timeout: 20_000 }, async () => {
     openApp("/stats");
     await heading("This year");
     command("/");
@@ -62,7 +63,8 @@ describe("the keys and the menu of a Mac", () => {
     expect(within(sheet).getByText("Forward").nextElementSibling?.textContent).toBe("⌘]");
   });
 
-  it("open Settings from the menu of the app, also over the palette", { timeout: 20_000 }, async () => {
+  it("open Settings from app menu", { timeout: 20_000 }, async () => {
+    // Also while the palette is open, which then closes.
     const { at } = openApp("/home");
     await screen.findByText("Active share", undefined, { timeout: 8000 });
     command("k");
@@ -72,7 +74,8 @@ describe("the keys and the menu of a Mac", () => {
     await waitFor(() => expect(screen.queryByLabelText("Search games, pages and actions")).toBeNull());
   });
 
-  it("leave another dialog open when Settings is picked, also under the palette", { timeout: 20_000 }, async () => {
+  it("leave another dialog open", { timeout: 20_000 }, async () => {
+    // Settings was picked from the menu, also with the palette over the dialog.
     const { at } = openApp("/stats");
     await heading("This year");
     command("/");

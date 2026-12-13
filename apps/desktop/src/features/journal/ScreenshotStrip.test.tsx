@@ -18,7 +18,8 @@ function shot(file: string, thumbnail: string | null): Screenshot {
 }
 
 describe("ScreenshotStrip", () => {
-  it("shows the screenshots in small with when each was taken and counts the rest", () => {
+  it("shows thumbnails and counts rest", () => {
+    // Each small screenshot names when it was taken.
     const onOpen = vi.fn();
     render(
       <ScreenshotStrip

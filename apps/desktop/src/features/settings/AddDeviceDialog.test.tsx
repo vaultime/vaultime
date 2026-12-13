@@ -59,7 +59,8 @@ describe("adding a device", () => {
     core.pairingOpen.mockResolvedValue(OPENED);
   });
 
-  it("shows the code and the typed code only after a click, out of screenshots", async () => {
+  it("shows protected codes on click", async () => {
+    // The QR code and the typed code show only while out of screenshots.
     renderDialog(() => ({ state: "open" }));
     expect(code()).toBeNull();
     expect(core.pairingOpen).not.toHaveBeenCalled();
@@ -72,7 +73,7 @@ describe("adding a device", () => {
     expect(held()).toBe(1);
   });
 
-  it("protects the window before the code paints", async () => {
+  it("protects window before code paints", async () => {
     let protect = () => {};
     core.protectWindow.mockImplementationOnce(() => new Promise((resolve) => (protect = () => resolve(true))));
     renderDialog(() => ({ state: "open" }));
@@ -96,7 +97,8 @@ describe("adding a device", () => {
     expect(screen.getByText("7K2M 9QXA 4TRB WJ5N 8HCP 3DYF E6V")).toBeTruthy();
   });
 
-  it("lifts the protection when the dialog closes before the code shows", async () => {
+  it("early close lifts protection", async () => {
+    // The dialog closes before the code shows, which also ends the code.
     let protect = () => {};
     core.protectWindow.mockImplementationOnce(() => new Promise((resolve) => (protect = () => resolve(true))));
     const { close } = renderDialog(() => ({ state: "open" }));
@@ -108,7 +110,8 @@ describe("adding a device", () => {
     expect(core.pairingClose).toHaveBeenCalledOnce();
   });
 
-  it("pairs a device only once the player lets it", async () => {
+  it("pairs only once player lets", async () => {
+    // The code hides while the player decides.
     const { onPaired } = renderDialog((answered) =>
       answered ? { state: "paired", name: "Pixel 9" } : { state: "asking", name: "Pixel 9", platform: "android", unproven: false },
     );
@@ -138,7 +141,8 @@ describe("adding a device", () => {
     expect(screen.queryByRole("button", { name: "Turn it away" })).toBeNull();
   });
 
-  it("offers no way to turn a device away once the player let it pair", async () => {
+  it("no turning away after letting", async () => {
+    // The player let the device pair, and the pairing still runs.
     const { onPaired } = renderDialog(() => ({ state: "asking", name: "Pixel 9", platform: "android", unproven: false }));
     fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
     fireEvent.click(await screen.findByRole("button", { name: "Let it pair" }));
@@ -148,7 +152,8 @@ describe("adding a device", () => {
     expect(onPaired).not.toHaveBeenCalled();
   });
 
-  it("ends the code when the player turns a device away or closes the dialog", async () => {
+  it("refusal or close ends code", async () => {
+    // The player turns the device away or closes the dialog.
     const asking = renderDialog(() => ({ state: "asking", name: "Pixel 9", platform: "android", unproven: false }));
     fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
     fireEvent.click(await screen.findByRole("button", { name: "Turn it away" }));
@@ -164,7 +169,8 @@ describe("adding a device", () => {
     expect(held()).toBe(0);
   });
 
-  it("says why a code ended and offers a new one", async () => {
+  it("says why code ended", async () => {
+    // A new code then opens a new pairing.
     renderDialog(() => ({ state: "ended", reason: "turned_away" }));
     fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
     expect(await screen.findByText(/You turned the device away/)).toBeTruthy();
@@ -172,7 +178,8 @@ describe("adding a device", () => {
     await waitFor(() => expect(core.pairingOpen).toHaveBeenCalledTimes(2));
   });
 
-  it("tells how to pair a known device again", async () => {
+  it("tells how to pair again", async () => {
+    // The device is one this PC already knows.
     renderDialog(() => ({ state: "ended", reason: "known_device" }));
     fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
     expect(await screen.findByText(/where one still lists the other, pick Remove and then Forget now/)).toBeTruthy();

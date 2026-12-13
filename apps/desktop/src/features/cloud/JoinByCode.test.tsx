@@ -62,7 +62,8 @@ describe("joining by code", () => {
     core.openAppSettings.mockClear();
   });
 
-  it("joins the account of the code once the computer let this device in", async () => {
+  it("joins once computer lets in", async () => {
+    // The account comes from the scanned code.
     core.cloudScanCode.mockResolvedValue(PREVIEW);
     const { cloud, onDone } = renderSection(["waiting", "joined"]);
 
@@ -77,7 +78,8 @@ describe("joining by code", () => {
     expect(cloud.claimLink).toHaveBeenCalledTimes(2);
   });
 
-  it("says who signed in though the account takes the section away as it comes", async () => {
+  it("says who signed in", async () => {
+    // The account takes the section away as it comes in.
     core.cloudScanCode.mockResolvedValue(PREVIEW);
     const onDone = vi.fn();
     function Page() {
@@ -101,7 +103,8 @@ describe("joining by code", () => {
     await waitFor(() => expect(onDone).toHaveBeenCalledWith("Signed in as player."));
   });
 
-  it("waits for the computer again once a claim that failed is tried again", async () => {
+  it("retried claim waits again", async () => {
+    // The claim failed once, and Try again clears its message.
     core.cloudScanCode.mockResolvedValue(PREVIEW);
     const { cloud } = renderSection(["waiting"]);
     cloud.claimLink.mockRejectedValueOnce({ kind: "cloud", message: "the server could not answer." });
@@ -111,7 +114,7 @@ describe("joining by code", () => {
     expect(screen.queryByText("The server could not answer.")).toBeNull();
   });
 
-  it("says when the link ended and scans again", async () => {
+  it("ended link scans again", async () => {
     core.cloudScanCode.mockResolvedValue(PREVIEW);
     renderSection(["ended"]);
     fireEvent.click(await screen.findByRole("button", { name: "Join" }));
@@ -122,14 +125,16 @@ describe("joining by code", () => {
     expect(core.cloudScanCode).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps scanning past a code of something else", async () => {
+  it("keeps scanning past other codes", async () => {
+    // The code belongs to something other than Vaultime.
     core.cloudScanCode.mockRejectedValue({ kind: "invalid", message: "That is no code of Vaultime." });
     renderSection(["waiting"]);
     expect(await screen.findByText("That is no code of Vaultime.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Join" })).toBeNull();
   });
 
-  it("leads to Android's settings when the network at home is not allowed", async () => {
+  it("refused home network opens settings", async () => {
+    // Android keeps Vaultime from the server at home, and Join stays.
     core.cloudScanCode.mockResolvedValue(PREVIEW);
     const { cloud } = renderSection(["waiting"], "refused");
     cloud.joinLink.mockRejectedValueOnce(new Error("Android keeps Vaultime from your server at home."));
@@ -139,7 +144,7 @@ describe("joining by code", () => {
     expect(screen.getByRole("button", { name: "Join" })).toBeTruthy();
   });
 
-  it("leads to Android's settings when the camera is not allowed", async () => {
+  it("refused camera opens settings", async () => {
     camera.state = "refused";
     renderSection(["waiting"]);
     fireEvent.click(await screen.findByRole("button", { name: "Open settings" }));
@@ -147,7 +152,8 @@ describe("joining by code", () => {
     expect(core.cloudScanCode).not.toHaveBeenCalled();
   });
 
-  it("asks to close the app that holds the camera and starts it again", async () => {
+  it("held camera offers retry", async () => {
+    // Another app holds the camera, which the player closes first.
     camera.state = "held";
     renderSection(["waiting"]);
     expect(await screen.findByText("Another app uses the camera. Close it, then try again.")).toBeTruthy();
@@ -155,7 +161,7 @@ describe("joining by code", () => {
     expect(camera.retry).toHaveBeenCalledOnce();
   });
 
-  it.each(["refused", "held", "failed", "missing"])("names the password where the camera is %s", async (state) => {
+  it.each(["refused", "held", "failed", "missing"])("names password when camera %s", async (state) => {
     camera.state = state;
     renderSection(["waiting"]);
     expect(

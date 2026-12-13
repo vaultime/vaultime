@@ -34,7 +34,7 @@ import {
 } from "./time";
 
 describe("formatCalendarDay", () => {
-  it("adds the year only for a day of another year", () => {
+  it("adds year for other years", () => {
     const today = new Date(2026, 10, 17, 12, 0);
     expect(formatCalendarDay(at(2026, 3, 4, 20, 0), today)).toBe(
       formatDate(new Date(2026, 2, 4), { month: "short", day: "numeric" }),
@@ -47,20 +47,21 @@ describe("formatCalendarDay", () => {
 const now = new Date(2026, 8, 29, 21, 30);
 
 describe("test setup", () => {
-  it("runs in the time zone of the project", () => {
+  it("runs in project time zone", () => {
     const canonical = new Intl.DateTimeFormat("en", { timeZone: import.meta.env.TZ }).resolvedOptions().timeZone;
     expect(Intl.DateTimeFormat().resolvedOptions().timeZone).toBe(canonical);
   });
 });
 
 describe("UI_LOCALE", () => {
-  it("keeps English words with the user's region", () => {
+  it("keeps English with user region", () => {
     expect(UI_LOCALE).toBe("en-DE");
   });
 });
 
 describe("formatDayRange", () => {
-  it("names the month once for days of one month, and the years where asked", () => {
+  it("names shared month once", () => {
+    // The years show where the caller asks for them.
     expect(formatDayRange(new Date(2026, 2, 3), new Date(2026, 2, 14))).toBe("3 to 14 March");
     expect(formatDayRange(new Date(2026, 1, 27), new Date(2026, 2, 2))).toBe("27 February to 2 March");
     expect(formatDayRange(new Date(2025, 11, 29), new Date(2026, 0, 2))).toBe("29 December to 2 January");
@@ -71,7 +72,8 @@ describe("formatDayRange", () => {
     );
   });
 
-  it("puts the month first in a region that does", async () => {
+  it("puts month first where usual", async () => {
+    // A region like the United States writes the month first.
     vi.resetModules();
     Object.defineProperty(globalThis, "navigator", { value: { language: "en-US" }, configurable: true });
     try {
@@ -87,11 +89,11 @@ describe("formatDayRange", () => {
 });
 
 describe("parseVaultimeDate", () => {
-  it("reads timestamps without a zone as UTC", () => {
+  it("reads zoneless timestamps as UTC", () => {
     expect(parseVaultimeDate("2026-09-29T20:00:00").toISOString()).toBe("2026-09-29T20:00:00.000Z");
   });
 
-  it("reads a bare date as the local calendar day", () => {
+  it("bare date is local day", () => {
     const day = parseVaultimeDate("2026-09-29");
     expect([day.getFullYear(), day.getMonth(), day.getDate(), day.getHours()]).toEqual([2026, 8, 29, 0]);
   });
@@ -107,7 +109,8 @@ describe("durations", () => {
     expect(formatHoursMinutes(4 * HOUR_MS + 5 * MINUTE_MS)).toBe("4h 05m");
   });
 
-  it("rounds down to whole hours for lists", () => {
+  it("rounds down to whole hours", () => {
+    // This is the short form lists show.
     expect(formatHoursShort(40 * MINUTE_MS)).toBe("40m");
     expect(formatHoursShort(142 * HOUR_MS + 59 * MINUTE_MS)).toBe("142h");
   });
@@ -119,7 +122,7 @@ describe("durations", () => {
 });
 
 describe("formatRelativeDay", () => {
-  it("counts minutes and hours on the same day", () => {
+  it("counts minutes and hours today", () => {
     expect(formatRelativeDay(at(2026, 9, 29, 21, 29), now)).toBe("Just now");
     expect(formatRelativeDay(at(2026, 9, 29, 21, 18), now)).toBe("12 min ago");
     expect(formatRelativeDay(at(2026, 9, 29, 20, 20), now)).toBe("An hour ago");
@@ -141,14 +144,14 @@ describe("formatDayPart", () => {
     expect(formatDayPart(at(2026, 9, 26, 15, 0), now)).toBe("Saturday afternoon");
   });
 
-  it("counts play after midnight to the night before", () => {
+  it("small hours are last night", () => {
     expect(formatDayPart(at(2026, 9, 29, 1, 30), now)).toBe("Last night");
     expect(formatDayPart(at(2026, 9, 29, 23, 0), new Date(2026, 8, 29, 23, 30))).toBe("Tonight");
   });
 });
 
 describe("formatSessionStart", () => {
-  it("uses the day and a 24 hour clock", () => {
+  it("uses day and 24-hour clock", () => {
     expect(formatSessionStart(at(2026, 9, 29, 20, 5), now)).toBe("Today 20:05");
     expect(formatSessionStart(at(2026, 9, 28, 22, 10), now)).toBe("Yesterday 22:10");
     expect(formatSessionStart(at(2026, 9, 16, 21, 40), now)).toMatch(/^16 Sept? 21:40$/);
@@ -171,7 +174,7 @@ describe("weeks", () => {
     expect(isoWeekNumber(new Date(2027, 0, 4))).toBe(1);
   });
 
-  it("names the year a week number belongs to", () => {
+  it("names year of week number", () => {
     expect(isoWeekYear(new Date(2027, 0, 1))).toBe(2026);
     expect(isoWeekYear(new Date(2028, 11, 31))).toBe(2028);
     // Monday 30 December 2024 starts the first week of 2025.
@@ -194,7 +197,8 @@ describe("daylight saving", () => {
     expect(toDayKey(startOfDay(new Date(2026, 9, 25, 23, 30), 1))).toBe("2026-10-26");
   });
 
-  it("places the strip by clock time on a 25 hour day", () => {
+  it("places strip by clock time", () => {
+    // The day has 25 hours as the clocks go back.
     const day = new Date(2026, 9, 25);
     expect(clockPercent(new Date(2026, 9, 25, 6, 0), day)).toBe(25);
     expect(clockPercent(new Date(2026, 9, 25, 23, 0), day)).toBeCloseTo((23 / 24) * 100);
@@ -204,7 +208,8 @@ describe("daylight saving", () => {
 });
 
 describe("formatClockTime", () => {
-  it("keeps a time and its day period on one line", () => {
+  it("keeps time and period together", () => {
+    // A space before PM never breaks the line.
     // Chromium writes a plain space before PM, where Node writes a narrow no-break space.
     // `format` is a getter that hands out a function, which TypeScript takes for a method.
     const prototype = Intl.DateTimeFormat.prototype as unknown as { format: unknown };
@@ -231,7 +236,8 @@ describe("isNearDay", () => {
 });
 
 describe("formatMomentOnDay", () => {
-  it("names the day only for a moment on another day", () => {
+  it("names other day only", () => {
+    // A moment on the same day shows its time alone.
     const tuesday = new Date(2026, 9, 13, 23, 40);
     expect(formatMomentOnDay(tuesday, new Date(2026, 9, 13, 9, 0))).toBe("23:40");
     expect(formatMomentOnDay(tuesday, new Date(2026, 9, 14, 0, 30))).toBe("Tue 23:40");
@@ -244,19 +250,20 @@ describe("formatSpanOnDay", () => {
   const start = new Date(2026, 9, 17, 22, 40);
   const end = new Date(2026, 9, 18, 2, 15);
 
-  it("names the other day of a session past midnight", () => {
+  it("names other day past midnight", () => {
     expect(formatSpanOnDay(start, end, saturday)).toBe("22:40 to Sun 02:15");
     expect(formatSpanOnDay(start, end, sunday)).toBe("Sat 22:40 to 02:15");
   });
 
-  it("keeps a session within its day plain", () => {
+  it("keeps same-day session plain", () => {
     expect(formatSpanOnDay(new Date(2026, 9, 17, 20, 0), new Date(2026, 9, 17, 21, 5), saturday)).toBe(
       "20:00 to 21:05",
     );
     expect(formatSpanOnDay(new Date(2026, 9, 17, 23, 0), sunday, saturday)).toBe("23:00 to midnight");
   });
 
-  it("reads a day a session ran through as since its start", () => {
+  it("ran-through day reads since start", () => {
+    // The session began before the day and ended after it.
     const wednesday = new Date(2026, 9, 14, 19, 0);
     const friday = new Date(2026, 9, 16, 1, 0);
     expect(formatSpanOnDay(wednesday, friday, new Date(2026, 9, 15))).toBe("since Wed 19:00");
@@ -268,12 +275,14 @@ describe("formatSpanOnDay", () => {
     expect(formatSpanOnDay(start, null, sunday)).toBe("Sat 22:40 to now");
   });
 
-  it("names a day more than a week away by its date", () => {
+  it("names far day by date", () => {
+    // The day is more than a week away.
     expect(formatNearDay(new Date(2026, 9, 3), new Date(2026, 9, 12))).toBe("3 Oct");
     expect(formatNearDay(new Date(2026, 9, 11), new Date(2026, 9, 12))).toBe("Sun");
   });
 
-  it("counts calendar days across the night the clocks go back", () => {
+  it("counts days across clock change", () => {
+    // The clocks go back in the night.
     expect(formatSpanOnDay(new Date(2026, 9, 24, 23, 0), new Date(2026, 9, 25, 2, 30), new Date(2026, 9, 25))).toBe(
       "Sat 23:00 to 02:30",
     );
@@ -294,7 +303,7 @@ describe("datetime-local values", () => {
 });
 
 describe("compareTimes", () => {
-  it("orders stored times like the moments they name", () => {
+  it("orders stored times by moment", () => {
     const times = ["2026-10-02T18:00:00.000Z", "2026-09-30T23:59:59.999Z", "2026-10-02T09:30:00.000Z"];
     expect([...times].sort(compareTimes)).toEqual([times[1], times[2], times[0]]);
     expect(compareTimes(times[0], times[0])).toBe(0);

@@ -24,7 +24,7 @@ describe("sortGames", () => {
     expect(sortGames(recentFirst, "recent")).toBe(recentFirst);
   });
 
-  it("sorts titles the way people read them", () => {
+  it("sorts titles as people read", () => {
     expect(titles(sortGames(recentFirst, "title"))).toEqual([
       "Celeste",
       "Hades",
@@ -44,7 +44,8 @@ describe("sortGames", () => {
     expect(titles(sortGames(added, "added"))).toEqual(["Hades", "Balatro", "Celeste"]);
   });
 
-  it("puts the most played first without touching the input", () => {
+  it("puts most played first", () => {
+    // The input list keeps its order.
     expect(titles(sortGames(recentFirst, "played"))).toEqual(["Ōkami", "Hades", "Celeste", "hades II", "Hades 2", "Hades 10"]);
     expect(titles(recentFirst)[0]).toBe("hades II");
   });

@@ -8,7 +8,8 @@ import { loadSampleData, openApp } from "@/test/app";
 beforeAll(() => loadSampleData("?update=1"));
 
 describe("the focus where a part goes away", () => {
-  it("goes back to the note button once a note is saved or let go", { timeout: 20_000 }, async () => {
+  it("returns to the note button", { timeout: 20_000 }, async () => {
+    // A note saved or let go gives the focus back to its button.
     openApp("/library/game-2");
     const [add] = await screen.findAllByRole("button", { name: "Add a note" }, { timeout: 8000 });
     fireEvent.click(add);
@@ -24,7 +25,7 @@ describe("the focus where a part goes away", () => {
     await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("Edit the note"));
   });
 
-  it("goes to the page when a banner is dismissed", { timeout: 20_000 }, async () => {
+  it("dismissed banner focuses the page", { timeout: 20_000 }, async () => {
     openApp("/home");
     fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }, { timeout: 8000 }));
     expect(document.activeElement?.tagName).toBe("MAIN");

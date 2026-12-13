@@ -41,7 +41,7 @@ describe("the cloud backup switch", () => {
     expect(screen.getByText(/is signed in/)).toBeTruthy();
   });
 
-  it("stays on while the store is locked", () => {
+  it("stays on with locked store", () => {
     // The sign-in it may hide still reaches the server once the store opens.
     Object.assign(session, { account: null, locked: true });
     expect(show().getAttribute("aria-disabled")).toBe("true");

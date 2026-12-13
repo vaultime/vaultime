@@ -64,7 +64,7 @@ describe("the settings page", () => {
     expect(idleSaves()[0][1]).toMatchObject({ value: "480" });
   });
 
-  it("saves a waiting idle time once the window hides", { timeout: 20_000 }, async () => {
+  it("hiding saves waiting idle time", { timeout: 20_000 }, async () => {
     openApp("/settings");
     await heading();
     fireEvent.click(screen.getByRole("button", { name: "One minute more" }));
@@ -81,7 +81,8 @@ describe("the settings page", () => {
     }
   });
 
-  it("says a failed save once the window hides", { timeout: 20_000 }, async () => {
+  it("hiding says failed save", { timeout: 20_000 }, async () => {
+    // The field goes back to the value saved before.
     openApp("/settings");
     await heading();
     const field = document.getElementById("idle-minutes") as HTMLInputElement;
@@ -99,7 +100,7 @@ describe("the settings page", () => {
     expect(field.value).toBe(saved);
   });
 
-  it("shows the rest when how it tracks does not read", { timeout: 20_000 }, async () => {
+  it("shows rest when diagnostics fail", { timeout: 20_000 }, async () => {
     failing.add("get_tracking_diagnostics");
     openApp("/settings");
     await heading();

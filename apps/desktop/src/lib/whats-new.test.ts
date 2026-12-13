@@ -31,7 +31,8 @@ const CHANGELOG = [
 ].join("\r\n");
 
 describe("the release notes", () => {
-  it("come from the version's section, in plain words", () => {
+  it("come from version section", () => {
+    // Markdown turns into plain words.
     expect(releaseNotes(CHANGELOG, "0.6.0")).toEqual({
       version: "0.6.0",
       date: "2026-10-20",
@@ -48,7 +49,8 @@ describe("the release notes", () => {
     });
   });
 
-  it("come from the unreleased section before the release commit", () => {
+  it("come from unreleased section", () => {
+    // The release commit has not named the version yet.
     expect(releaseNotes(CHANGELOG, "0.7.0")).toEqual({
       version: "0.7.0",
       date: null,
@@ -56,12 +58,13 @@ describe("the release notes", () => {
     });
   });
 
-  it("of this version are in the changelog the build carries", async () => {
+  it("ship for this version", async () => {
+    // The changelog the build carries has notes beyond fixes.
     const release = await loadReleaseNotes(version);
     expect(release?.groups.some((group) => group.heading !== FIXES_HEADING && group.notes.length > 0)).toBe(true);
   });
 
-  it("are missing for a section without notes", () => {
+  it("are missing without notes", () => {
     expect(releaseNotes(CHANGELOG, "0.5.0")).toBeNull();
     expect(releaseNotes("# Changelog", "0.5.0")).toBeNull();
   });

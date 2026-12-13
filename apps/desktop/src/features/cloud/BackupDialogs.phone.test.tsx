@@ -22,7 +22,8 @@ const BACKUP = {
 } as unknown as CloudBackupRecord;
 
 describe("restoring a cloud backup on a phone", () => {
-  it("asks for no restart, as a phone tracks nothing live", () => {
+  it("asks for no restart", () => {
+    // A phone tracks nothing live, so a restore needs no restart.
     render(
       <RestoreBackupDialog
         open

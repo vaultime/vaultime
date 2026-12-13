@@ -35,7 +35,8 @@ function parse(color: string, tokens: Record<string, string> = {}): Oklch {
 }
 
 describe("themeTokens", () => {
-  it("keeps the graphite look of index.css as the default", () => {
+  it("keeps graphite default look", () => {
+    // The tokens match the look index.css held before.
     const tokens = themeTokens("dark", DEFAULT_APPEARANCE.ground, accentInUse(DEFAULT_APPEARANCE.accent, []));
     const before: Record<string, string> = {
       "--window": "#080809",
@@ -64,7 +65,7 @@ describe("themeTokens", () => {
     }
   });
 
-  it.each(COMBINATIONS)("reads well in $mode mode on $ground with $accent", ({ mode, ground, accent }) => {
+  it.each(COMBINATIONS)("$mode $ground $accent reads well", ({ mode, ground, accent }) => {
     const tokens = themeTokens(mode, ground, accent);
     const color = (token: string) => parse(tokens[token]);
     for (const field of ["--ink", "--surface"]) {
@@ -86,7 +87,7 @@ describe("themeTokens", () => {
     expect(contrastRatio(color("--accent"), color("--idle"))).toBeGreaterThanOrEqual(1.5);
   });
 
-  it.each(MODES)("gives game tints readable text in %s mode", (mode) => {
+  it.each(MODES)("game tints readable in %s", (mode) => {
     const tokens = themeTokens(mode, "vault", "violet");
     for (let hue = 0; hue < 360; hue += 30) {
       const tint = (role: keyof typeof TINT_LEVELS) =>
@@ -99,7 +100,8 @@ describe("themeTokens", () => {
     }
   });
 
-  it.each(MODES)("keeps journal marks apart from the ground in %s mode", (mode) => {
+  it.each(MODES)("journal marks contrast in %s", (mode) => {
+    // Each mark stands apart from the ground.
     const tokens = themeTokens(mode, "vault", "violet");
     const colors = Array.from({ length: 12 }, (_, index) => ({ hue: index * 30, chroma: 0.15 }));
     const marks = [...markColors(colors.map((color) => [color]), [], mode), ...markColors([[], [], []], [], mode)];
@@ -108,7 +110,8 @@ describe("themeTokens", () => {
     }
   });
 
-  it.each(COMBINATIONS)("reads better in $mode mode on $ground with $accent where the system asks for contrast", ({ mode, ground, accent }) => {
+  it.each(COMBINATIONS)("$mode $ground $accent gains contrast", ({ mode, ground, accent }) => {
+    // The system asks for more contrast.
     const usual = themeTokens(mode, ground, accent);
     const most = themeTokens(mode, ground, accent, 1);
     const color = (tokens: Record<string, string>, token: string) => parse(tokens[token]);
@@ -126,7 +129,7 @@ describe("themeTokens", () => {
     expect(themeTokens(mode, ground, accent, 3)).toEqual(most);
   });
 
-  it("sets the color scheme tokens for both modes", () => {
+  it("sets tokens for both modes", () => {
     const dark = themeTokens("dark", "graphite", "teal");
     const light = themeTokens("light", "graphite", "teal");
     expect(Object.keys(dark).sort()).toEqual(Object.keys(light).sort());
@@ -136,7 +139,8 @@ describe("themeTokens", () => {
 });
 
 describe("accentInUse", () => {
-  it("takes the strongest color of the game in front for the game accent", () => {
+  it("game accent takes strongest color", () => {
+    // The color comes from the game in front.
     const accent = accentInUse(GAME_ACCENT, [
       { hue: 200, chroma: 0.12 },
       { hue: 20, chroma: 0.15 },
@@ -145,20 +149,22 @@ describe("accentInUse", () => {
     expect(accentColor(accent, "dark").grey).toBe(false);
   });
 
-  it("is a light neutral for art without a strong color, and leaves picked accents alone", () => {
+  it("is neutral without strong color", () => {
+    // A picked accent stays as it is.
     expect(accentColor(accentInUse(GAME_ACCENT, []), "dark").grey).toBe(true);
     expect(accentInUse("teal", [{ hue: 200, chroma: 0.12 }])).toBe("teal");
     expect(accentInUse("#aa3355", [])).toBe("#aa3355");
   });
 
-  it("keeps no hue free in the journal, as it is a game's own color", () => {
+  it("keeps no journal hue free", () => {
+    // The game accent is a game's own color.
     expect(accentHues(GAME_ACCENT)).toEqual([]);
     expect(DEFAULT_APPEARANCE.accent).toBe(GAME_ACCENT);
   });
 });
 
 describe("accentColor", () => {
-  it("brings every color to the lightness of the mode", () => {
+  it("brings colors to mode lightness", () => {
     for (const hex of ["#ff0000", "#204060", "#ffee88", "#00ff88"]) {
       for (const mode of MODES) {
         const picked = accentColor(hex, mode);
@@ -178,17 +184,18 @@ describe("accentColor", () => {
     expect(accentHues("#808080")).toEqual([]);
   });
 
-  it("gives a muted color enough chroma to read as a color", () => {
+  it("gives muted color enough chroma", () => {
     expect(accentColor("#6b5f73", "dark").chroma).toBeGreaterThanOrEqual(ACCENT_MIN_CHROMA);
   });
 
-  it("falls back to the neutral accent for an unknown value", () => {
+  it("neutral accent for unknown value", () => {
     expect(accentColor("nonsense", "dark").grey).toBe(true);
   });
 });
 
 describe("brandTintHue", () => {
-  it("takes the accent's hue, and the ground's for a grey accent", () => {
+  it("takes accent or ground hue", () => {
+    // A grey accent takes the ground's hue.
     for (const mode of MODES) {
       expect(brandTintHue(mode, "midnight", "#808080")).toBe(Math.round(GROUNDS.midnight.hue));
       expect(Math.abs(brandTintHue(mode, "midnight", "#ff0000") - hexToOklch("#ff0000")!.hue)).toBeLessThan(1);
@@ -197,7 +204,7 @@ describe("brandTintHue", () => {
 });
 
 describe("resolveMode", () => {
-  it("follows the system only when asked to", () => {
+  it("follows system only when asked", () => {
     expect(resolveMode("system", true)).toBe("dark");
     expect(resolveMode("system", false)).toBe("light");
     expect(resolveMode("light", true)).toBe("light");
@@ -214,12 +221,14 @@ describe("windowLook", () => {
     }
   });
 
-  it("draws the logo in the dark accent in either mode", () => {
+  it("draws logo in dark accent", () => {
+    // It does so in light mode too.
     expect(windowLook("light", "umber", "orange", "light").iconAccent).toBe(windowLook("dark", "umber", "orange", "dark").iconAccent);
     expect(windowLook("dark", "vault", "violet", "dark").iconAccent).not.toBe(windowLook("dark", "vault", "orange", "dark").iconAccent);
   });
 
-  it("matches the title bar to the window around the panels", () => {
+  it("title bar matches window", () => {
+    // The window is the tone around the panels.
     const dark = windowLook("dark", "umber", "orange", "dark");
     const light = windowLook("light", "umber", "orange", "light");
     expect(dark.titleBar).toBe(oklchToHex(parse(themeTokens("dark", "umber", "orange")["--window"])));
@@ -228,11 +237,12 @@ describe("windowLook", () => {
     expect(light.border).toBe(oklchToHex(accentColor("orange", "light")));
   });
 
-  it("passes the chosen mode on for the title bar", () => {
+  it("title bar gets chosen mode", () => {
     expect(windowLook("dark", "vault", "violet", "system").theme).toBe("system");
   });
 
-  it("keeps the violet swatch at the violet the logo had before", () => {
+  it("keeps violet swatch as before", () => {
+    // The swatch stays at the logo's earlier violet.
     const channels = (hex: string) => [1, 3, 5].map((start) => parseInt(hex.slice(start, start + 2), 16));
     const drawn = channels(windowLook("dark", "vault", "violet", "dark").iconAccent);
     for (const [index, channel] of channels("#9d7cff").entries()) expect(Math.abs(drawn[index] - channel)).toBeLessThanOrEqual(2);

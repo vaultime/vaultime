@@ -18,7 +18,7 @@ function found(title: string, alreadyAdded = false): DiscoveredGame {
 }
 
 describe("offeredPaths", () => {
-  it("leaves out games already in the library", () => {
+  it("leaves out games in library", () => {
     expect(offeredPaths([found("Celeste"), found("Balatro", true)])).toEqual([
       "C:/Games/Celeste/Celeste.exe",
       "C:/Games/Celeste",
@@ -31,7 +31,8 @@ describe("offeredPaths", () => {
 });
 
 describe("otherDialogOpen", () => {
-  it("waits for the dialogs in the address and the palette", () => {
+  it("waits for other dialogs", () => {
+    // Dialogs opened through the address or the palette count.
     expect(otherDialogOpen(new URLSearchParams("discover=1"), false)).toBe(true);
     expect(otherDialogOpen(new URLSearchParams("add=1"), false)).toBe(true);
     expect(otherDialogOpen(new URLSearchParams("share=1"), false)).toBe(true);

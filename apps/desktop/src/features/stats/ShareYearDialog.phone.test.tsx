@@ -50,7 +50,8 @@ describe("the card of the year on a phone", () => {
     Reflect.deleteProperty(navigator, "clipboard");
   });
 
-  it("saves through the file picker and offers no copy", async () => {
+  it("saves through the file picker", async () => {
+    // The phone offers no copy of the card.
     render(
       <AppearanceContext.Provider
         value={{ appearance: { ground: "graphite" }, mode: "dark", accentHues: [], accent: "#d1d1d1" } as never}

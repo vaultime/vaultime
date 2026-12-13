@@ -19,7 +19,8 @@ describe("editing a game", () => {
     platform.CAN.useFiles = false;
   });
 
-  it("asks a phone for the title only, as its games are apps without a program or folder", async () => {
+  it("asks phones for title only", async () => {
+    // Games on a phone are apps without a program or folder.
     const onSaved = vi.fn();
     render(<EditGameDialog game={phoneGame} onClose={() => {}} onSaved={onSaved} />);
     expect(screen.queryByLabelText("Program")).toBeNull();
@@ -34,7 +35,8 @@ describe("editing a game", () => {
     expect(api.scanGameAssets).not.toHaveBeenCalled();
   });
 
-  it("keeps the program and folder of a game it does not show them for", async () => {
+  it("keeps hidden program and folder", async () => {
+    // The build picks no files, so the dialog shows neither.
     const onSaved = vi.fn();
     render(<EditGameDialog game={pcGame} onClose={() => {}} onSaved={onSaved} />);
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -46,7 +48,7 @@ describe("editing a game", () => {
     });
   });
 
-  it("lets a desktop pick the program and the install folder", () => {
+  it("desktop picks program and folder", () => {
     platform.CAN.useFiles = true;
     render(<EditGameDialog game={pcGame} onClose={() => {}} onSaved={() => {}} />);
     expect((screen.getByLabelText("Program") as HTMLInputElement).value).toBe(pcGame.executable_path);

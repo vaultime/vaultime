@@ -19,7 +19,8 @@ vi.mock("@/lib/platform", async (original) => {
 });
 
 describe("the top of Home on a phone whose games wait for their first session", () => {
-  it("says the games are counted from the usage history, as a phone sees no game run", () => {
+  it("counts games from usage history", () => {
+    // A phone sees no game run, so the hero says nothing of watching.
     // The title fits itself once the fonts are in, which happy-dom has none of.
     Object.defineProperty(document, "fonts", { value: { ready: Promise.resolve() }, configurable: true });
     render(

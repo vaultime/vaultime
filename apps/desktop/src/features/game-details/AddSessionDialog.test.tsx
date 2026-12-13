@@ -47,7 +47,8 @@ describe("AddSessionDialog", () => {
     vi.useRealTimers();
   });
 
-  it("adds an hour that ended a while ago by default", async () => {
+  it("adds one hour by default", async () => {
+    // The default hour ended a while before now.
     const { onOpenChange, onAdded } = open();
     expect(screen.getByText("Adds 1h 00m of active time.")).toBeTruthy();
     type("Where, optional", "On the Steam Deck");
@@ -70,7 +71,8 @@ describe("AddSessionDialog", () => {
     expect(vi.mocked(api.addManualSession).mock.calls[0][2]).toBe(1.5 * HOUR_MS + MINUTE_MS);
   });
 
-  it("refuses play that would end in the future, none at all or too much", () => {
+  it("refuses impossible play", () => {
+    // It refuses play that ends in the future, lasts nothing or runs too long.
     open();
     type("Started at", toLocalInput(new Date(NOW.getTime() - 30 * MINUTE_MS)));
     expect(screen.getByText("The session would end in the future.")).toBeTruthy();
@@ -84,7 +86,7 @@ describe("AddSessionDialog", () => {
     expect(add()).toHaveProperty("disabled", true);
   });
 
-  it("marks play through Steam only for a Steam game", async () => {
+  it("marks play through Steam", async () => {
     const { onAdded } = open({ steamGame: true });
     fireEvent.click(screen.getByLabelText(/Played through Steam/));
     fireEvent.click(add());
@@ -92,12 +94,13 @@ describe("AddSessionDialog", () => {
     expect(vi.mocked(api.addManualSession).mock.calls[0][4]).toBe(STEAM_LAUNCHER);
   });
 
-  it("offers no Steam choice for other games", () => {
+  it("hides Steam for other games", () => {
     open();
     expect(screen.queryByLabelText(/Played through Steam/)).toBeNull();
   });
 
-  it("fills in timed play away in whole minutes and can set it aside", () => {
+  it("fills timed play in minutes", () => {
+    // The dialog can also set the timed play aside.
     const onDiscard = vi.fn();
     const timedFrom = new Date(NOW.getTime() - 95.5 * MINUTE_MS).toISOString();
     const { onOpenChange } = open({ timedFrom, onDiscard });
@@ -111,7 +114,8 @@ describe("AddSessionDialog", () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
-  it("caps a timer left running at the longest session", () => {
+  it("caps timer at longest session", () => {
+    // The timer was left running past the longest session.
     const timedFrom = new Date(NOW.getTime() - (MANUAL_SESSION_MAX_HOURS + 5) * HOUR_MS).toISOString();
     open({ timedFrom });
     expect(screen.getByLabelText("Hours")).toHaveProperty("value", String(MANUAL_SESSION_MAX_HOURS));

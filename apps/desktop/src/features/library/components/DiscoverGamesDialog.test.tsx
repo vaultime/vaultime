@@ -101,7 +101,8 @@ describe("programs seen running in Discover", () => {
     window.removeEventListener("vaultime-seen-changed", changed);
   });
 
-  it("gives way to a launcher's row of the same program after a scan", async () => {
+  it("yields to scanned launcher row", async () => {
+    // The launcher found the same program the list saw running.
     vi.mocked(api.discoverLauncherGames).mockResolvedValue([{ ...seen("Tunic"), source: "epic", source_id: "tunic" }]);
     await openWith([seen("Tunic")]);
     fireEvent.click(screen.getByRole("button", { name: "Start the scan" }));
@@ -109,7 +110,8 @@ describe("programs seen running in Discover", () => {
     expect(screen.getByText("Epic Games")).toBeTruthy();
   });
 
-  it("lists a program once when the scan began before the list of programs seen running came", async () => {
+  it("lists once despite early scan", async () => {
+    // The scan began before the list of programs seen running came.
     let read: (games: SeenGame[]) => void = () => {};
     vi.mocked(api.listSeenGames).mockImplementationOnce(() => new Promise<SeenGame[]>((resolve) => (read = resolve)));
     vi.mocked(api.discoverSteamGames).mockResolvedValueOnce([]);
@@ -127,7 +129,8 @@ describe("programs seen running in Discover", () => {
     expect(screen.getByText("1 game found")).toBeTruthy();
   });
 
-  it("gives way to a found game of the same program, also while everything is scanned", async () => {
+  it("yields to a found game", async () => {
+    // The found game is the same program, also while everything is scanned.
     const tunic = { ...seen("Tunic"), source: "epic", source_id: "tunic" };
     vi.mocked(api.listSeenGames).mockResolvedValue([seen("Tunic"), seen("Hades")]);
     vi.mocked(api.discoverSteamGames).mockResolvedValue([]);
@@ -165,7 +168,8 @@ describe("programs seen running in Discover", () => {
     await waitFor(() => expect(api.listSeenGames).toHaveBeenCalled());
   });
 
-  it("forgets a found game that is no game under seen running too", async () => {
+  it("no game leaves both lists", async () => {
+    // A found game marked as no game also leaves Seen running.
     const tunic = { ...seen("Tunic"), source: "epic", source_id: "tunic" };
     vi.mocked(api.listSeenGames).mockResolvedValue([seen("Tunic")]);
     const changed = vi.fn();
@@ -179,7 +183,8 @@ describe("programs seen running in Discover", () => {
     window.removeEventListener("vaultime-seen-changed", changed);
   });
 
-  it("lists a game once when two readers write its path differently", async () => {
+  it("lists once across path spellings", async () => {
+    // Two readers write the path of the game differently.
     const steam = { ...seen("Apex"), executable_path: "c:/program files (x86)/steam/steamapps/common/apex/r5apex.exe", source: "steam" };
     const ea = { ...seen("Apex"), executable_path: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Apex\\r5apex.exe", source: "ea" };
     vi.mocked(api.discoverSteamGames).mockResolvedValue([steam]);
@@ -191,7 +196,8 @@ describe("programs seen running in Discover", () => {
     expect(screen.getByText("Steam")).toBeTruthy();
   });
 
-  it("names every launcher the core reports and lets a found program go as no game", async () => {
+  it("names every reported launcher", async () => {
+    // A found program can also go as no game.
     const legacy = { ...seen("Hidden Lands"), executable_path: "C:/Legacy Games/Hidden Lands/HiddenLands.exe", source: "legacy" };
     vi.mocked(api.discoverSteamGames).mockResolvedValue([]);
     vi.mocked(api.discoverLauncherGames).mockResolvedValue([legacy]);
@@ -204,7 +210,8 @@ describe("programs seen running in Discover", () => {
     expect(api.ignoreProgram).toHaveBeenCalledWith(legacy.executable_path, "Hidden Lands");
   });
 
-  it("lists none while none ran, and says when one would show", async () => {
+  it("hints when none ran", async () => {
+    // The list stays away and the hint says when a program would show.
     vi.mocked(api.listSeenGames).mockResolvedValue([]);
     render(<DiscoverGamesDialog open onOpenChange={() => {}} onImported={() => {}} />);
     // A game played for a few minutes is not missing, it needs some more.
@@ -213,13 +220,15 @@ describe("programs seen running in Discover", () => {
     expect(screen.queryByRole("region", { name: "Seen running" })).toBeNull();
   });
 
-  it("leaves it to the list to say once one ran", async () => {
+  it("list takes over the hint", async () => {
+    // Once a program ran, the list says when one shows.
     await openWith([seen("Tunic")]);
     expect(screen.queryByText(HINT)).toBeNull();
     expect(screen.getByText(/ran in front for at least 10 minutes/)).toBeTruthy();
   });
 
-  it("says when one would show only once it read that none ran, also when opened again", async () => {
+  it("hints only after reading none", async () => {
+    // Also when the dialog opens again.
     let read: (games: SeenGame[]) => void = () => {};
     const reading = () => new Promise<SeenGame[]>((resolve) => (read = resolve));
     vi.mocked(api.listSeenGames).mockImplementationOnce(reading);
@@ -240,7 +249,8 @@ describe("programs seen running in Discover", () => {
     expect(screen.queryByText(HINT)).toBeNull();
   });
 
-  it("says nothing of programs seen running that it could not read, and logs why", async () => {
+  it("logs an unreadable seen list", async () => {
+    // The dialog says nothing of the programs seen running then.
     vi.mocked(api.listSeenGames).mockRejectedValue(new Error("the database is locked"));
     render(<DiscoverGamesDialog open onOpenChange={() => {}} onImported={() => {}} />);
     await waitFor(() => expect(warn).toHaveBeenCalledWith("reading the programs seen running failed: The database is locked"));
@@ -249,7 +259,8 @@ describe("programs seen running in Discover", () => {
     expect(screen.getByRole("button", { name: "Start the scan" })).toBeDefined();
   });
 
-  it("opens with the scan in focus, so Enter starts it", async () => {
+  it("opens with scan in focus", async () => {
+    // So Enter starts the scan.
     vi.mocked(api.listSeenGames).mockResolvedValue([seen("Hidden Lands")]);
     render(<DiscoverGamesDialog open onOpenChange={() => {}} onImported={() => {}} />);
     const scan = screen.getByRole("button", { name: "Start the scan" });
@@ -266,7 +277,8 @@ describe("a scan in Discover", () => {
     vi.mocked(api.getDefaultScanPaths).mockResolvedValue([]);
   });
 
-  it("says it looks while it runs, and that it found nothing only once it is done, also when scanned again", async () => {
+  it("reports nothing found when done", async () => {
+    // While it runs it says it looks, also when scanned again.
     render(<DiscoverGamesDialog open onOpenChange={() => {}} onImported={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: "Start the scan" }));
     expect(await screen.findByText("No games found. You can still add any game by hand.")).toBeTruthy();
@@ -282,7 +294,8 @@ describe("a scan in Discover", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
-  it("names no drives, as only a scan on Windows looks through every one", async () => {
+  it("names no drives", async () => {
+    // Only a scan on Windows looks through every drive.
     let finish = () => {};
     vi.mocked(api.discoverSteamGames).mockReturnValueOnce(new Promise((resolve) => (finish = () => resolve([]))));
     render(<DiscoverGamesDialog open onOpenChange={() => {}} onImported={() => {}} />);

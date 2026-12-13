@@ -20,7 +20,7 @@ import {
 describe("stats sentences", () => {
   const year = { daysPlayed: 90, top: { partMs: 61 * HOUR_MS, active: true }, gamesCount: 7, year: 2026, current: true };
 
-  it("sums up a year and names the game that led", () => {
+  it("sums up year and leader", () => {
     expect(yearSentence({ ...year, playedMs: 212 * HOUR_MS, topTitle: gameName("Elden Ring") })).toEqual({
       before: "Two hundred twelve hours on ninety days. ",
       em: "Elden Ring",
@@ -44,7 +44,8 @@ describe("stats sentences", () => {
     expect(led({ partMs: 30_000, active: true })).toBe(" led with less than a minute of active play.");
   });
 
-  it("sums up all time from the first month with play", () => {
+  it("sums up all time", () => {
+    // It counts from the first month with play.
     const all = { daysPlayed: 210, top: { partMs: 90 * HOUR_MS, active: true }, gamesCount: 7, since: new Date(2024, 2, 3) };
     expect(allTimeSentence({ ...all, playedMs: 400 * HOUR_MS, topTitle: gameName("Elden Ring") })).toEqual({
       before: "Four hundred hours on two hundred ten days since March 2024. ",
@@ -59,7 +60,8 @@ describe("stats sentences", () => {
     expect(allTimeSentence({ ...all, playedMs: 0, topTitle: null, since: null }).before).toBe("Nothing played yet.");
   });
 
-  it("names the busiest year only when there are two to compare", () => {
+  it("busiest year needs two years", () => {
+    // Both years need play to compare.
     const play = (hours: number) => ({ activeMs: hours * HOUR_MS, idleMs: 0 });
     expect(
       busiestYearSentence([
@@ -104,7 +106,8 @@ describe("stats sentences", () => {
     expect(rhythmSentence(clock.map((hours) => hours.map(() => 0)))).toBeNull();
   });
 
-  it("sums up a year for the card, the same way each time", () => {
+  it("sums up year for card", () => {
+    // The same year always reads the same, while years read apart.
     const clock = Array.from({ length: 7 }, () => Array<number>(24).fill(0));
     clock[5][14] = 2 * HOUR_MS;
     const base = { topTitle: "Elden Ring", topShare: 0.6, gamesCount: 4, daysPlayed: 90, weekClock: clock };
@@ -142,7 +145,7 @@ describe("stats sentences", () => {
     );
   });
 
-  it("names the busiest month and the most common session", () => {
+  it("names busiest month, common session", () => {
     const months = Array.from({ length: 12 }, (_, index) => ({ activeMs: index === 9 ? 31 * HOUR_MS : HOUR_MS, idleMs: 0 }));
     expect(busiestMonthSentence(months, 2026)).toBe("October was your busiest month, thirty-one hours.");
     expect(shapesSentence({ quick: 2, short: 3, plain: 9, long: 4, marathon: 1 })).toBe(

@@ -26,7 +26,8 @@ describe("the compact shell of the demo", () => {
     expect(where()).toBe("/home at 0");
   });
 
-  it("goes back to Home's place with the Home tab", () => {
+  it("goes back with Home tab", () => {
+    // The tab returns to the place Home was left at.
     open();
     press("Library");
     press("Open a game");

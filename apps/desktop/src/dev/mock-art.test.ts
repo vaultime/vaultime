@@ -17,7 +17,8 @@ function pixels(...runs: [count: number, red: number, green: number, blue: numbe
 
 // The same cases as the tests of `assets/tint.rs`, so the preview shows the colors the app does.
 describe("artFromPixels", () => {
-  it("keeps black art grey, even with a faint cast", () => {
+  it("keeps black art grey", () => {
+    // The black art has a faint cast of color.
     const art = artFromPixels(pixels([900, 0, 0, 0], [124, 38, 44, 38]));
     expect(art.colors).toEqual([]);
     expect(art.strength).toBe(0);
@@ -34,11 +35,11 @@ describe("artFromPixels", () => {
     expect(artFromPixels(pixels([1024, 128, 128, 128])).colors).toEqual([]);
   });
 
-  it("ignores a speck of color on black", () => {
+  it("ignores color speck on black", () => {
     expect(artFromPixels(pixels([1000, 0, 0, 0], [24, 220, 30, 30])).colors).toEqual([]);
   });
 
-  it("takes the main colors instead of a mix of them", () => {
+  it("takes main colors unmixed", () => {
     const tint = artFromPixels(pixels([600, 220, 30, 30], [424, 30, 60, 230]));
     // Red is near 29 degrees and blue near 264, a mix would be magenta.
     expect(tint.colors).toHaveLength(2);
@@ -46,7 +47,8 @@ describe("artFromPixels", () => {
     expect(distance(tint.colors[1].hue, 264)).toBeLessThan(10);
   });
 
-  it("keeps both colors of a logo in gold and blue", () => {
+  it("keeps both colors of logo", () => {
+    // The logo is gold and blue on black.
     const tint = artFromPixels(pixels([300, 0, 0, 0], [360, 200, 160, 70], [364, 20, 110, 150]));
     expect(tint.colors).toHaveLength(2);
     const hues = tint.colors.map((color) => color.hue);
@@ -59,12 +61,12 @@ describe("artFromPixels", () => {
     expect(tint.colors).toHaveLength(1);
   });
 
-  it("does not count a neighboring shade as a second color", () => {
+  it("neighboring shade adds no color", () => {
     const tint = artFromPixels(pixels([512, 220, 30, 30], [512, 230, 110, 30]));
     expect(tint.colors).toHaveLength(1);
   });
 
-  it("finds the color of a logo on a transparent field", () => {
+  it("finds logo color on transparency", () => {
     const tint = artFromPixels(pixels([900, 0, 0, 0, 0], [124, 40, 160, 60]));
     expect(tint.colors).toHaveLength(1);
     expect(distance(tint.colors[0].hue, 145)).toBeLessThan(10);

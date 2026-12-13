@@ -217,7 +217,8 @@ describe("the sync folder in Settings", () => {
     vi.mocked(api.unlockSyncFolderKey).mockClear();
   });
 
-  it("copies a backup into the folder the player chooses and lists the PCs there", async () => {
+  it("copies backup into chosen folder", async () => {
+    // The PCs whose backups are in the folder show after the copy.
     vi.mocked(api.getSyncFolder).mockResolvedValue(null);
     vi.mocked(api.listSyncFolderPcs)
       .mockResolvedValueOnce([])
@@ -234,7 +235,7 @@ describe("the sync folder in Settings", () => {
     expect(screen.getByText(/Choose the same folder on your other PCs/)).toBeTruthy();
   });
 
-  it("shows a step from before as running", async () => {
+  it("shows earlier step as running", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
@@ -285,7 +286,7 @@ describe("the sync folder in Settings", () => {
     expect(screen.getByText("Encrypted. Your PCs share the key.")).toBeTruthy();
   });
 
-  it("hides the key from a shared screen", async () => {
+  it("hides key from shared screen", async () => {
     vi.mocked(api.getSyncFolder).mockResolvedValue(null);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
     vi.mocked(api.setSyncFolder).mockResolvedValue({ folder: FOLDER, recovery_key: SHOWN, no_keyring: false });
@@ -336,7 +337,8 @@ describe("the sync folder in Settings", () => {
     expect(held()).toBe(0);
   });
 
-  it("says a folder stays plain without a keyring", async () => {
+  it("says folder stays plain", async () => {
+    // The credential store does not work on this PC.
     vi.mocked(api.getSyncFolder).mockResolvedValue(null);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
     vi.mocked(api.setSyncFolder).mockResolvedValue({ folder: FOLDER, recovery_key: null, no_keyring: true });
@@ -347,7 +349,8 @@ describe("the sync folder in Settings", () => {
     expect(await screen.findByText(/credential store does not work on this PC/)).toBeTruthy();
   });
 
-  it("lets go of a pick left on a drive", async () => {
+  it("lets go of left pick", async () => {
+    // An earlier pick that stopped halfway kept a key for a drive.
     const left = "Vaultime still keeps the key of an earlier pick of the sync folder that stopped halfway, G:\\Stick.";
     vi.mocked(api.getSyncFolder).mockResolvedValue(null);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
@@ -509,7 +512,7 @@ describe("the sync folder in Settings", () => {
     vi.useRealTimers();
   });
 
-  it("hides the code from a shared screen", async () => {
+  it("hides code from shared screen", async () => {
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
     vi.mocked(api.syncFolderKeyState).mockResolvedValue(OPEN);
@@ -697,7 +700,8 @@ describe("the sync folder in Settings", () => {
     vi.useRealTimers();
   });
 
-  it("counts a try it left as running", async () => {
+  it("counts left try as running", async () => {
+    // Waiting merges draw the section again while its try still runs.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
@@ -722,7 +726,7 @@ describe("the sync folder in Settings", () => {
     vi.useRealTimers();
   });
 
-  it("holds the steps while the account tries", async () => {
+  it("holds steps while account tries", async () => {
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([pc("laptop", "Laptop")]);
     vi.mocked(api.syncFolderKeyState).mockResolvedValue(keyState({ encryption: "locked" }));
@@ -809,7 +813,7 @@ describe("the sync folder in Settings", () => {
     vi.useRealTimers();
   });
 
-  it("ends a step on a dismissed prompt", async () => {
+  it("dismissed prompt ends step", async () => {
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
     vi.mocked(api.syncFolderKeyState).mockResolvedValue(OPEN);
@@ -857,7 +861,7 @@ describe("the sync folder in Settings", () => {
     vi.useRealTimers();
   });
 
-  it("reads again after a try took nothing", async () => {
+  it("reads again after empty try", async () => {
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
     let opened = false;
@@ -873,7 +877,7 @@ describe("the sync folder in Settings", () => {
     expect(screen.queryByText("Opened with your cloud account.")).toBeNull();
   });
 
-  it("reads again after a try it left", async () => {
+  it("reads again after left try", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
@@ -909,7 +913,7 @@ describe("the sync folder in Settings", () => {
     vi.useRealTimers();
   });
 
-  it("ends a code offered after its dialog closed", async () => {
+  it("ends code offered after close", async () => {
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
     vi.mocked(api.syncFolderKeyState).mockResolvedValue(OPEN);
@@ -929,7 +933,7 @@ describe("the sync folder in Settings", () => {
     await waitFor(() => expect(api.endSyncFolderCode).toHaveBeenCalled());
   });
 
-  it("forgets the key of the folder before", async () => {
+  it("forgets previous folder key", async () => {
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
     vi.mocked(api.syncFolderKeyState)
@@ -1140,7 +1144,8 @@ describe("the sync folder in Settings", () => {
     expect(api.deleteSyncFolderPlainBackups).toHaveBeenCalledWith("deck");
   });
 
-  it("says why a folder that is away cannot be read instead of finding no backups", async () => {
+  it("says why away folder fails", async () => {
+    // A folder that is away does not read as one without backups.
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockRejectedValue("The sync folder is not there right now.");
     renderSection();
@@ -1150,7 +1155,8 @@ describe("the sync folder in Settings", () => {
     expect(screen.queryByText("No backups in the folder yet.")).toBeNull();
   });
 
-  it("shows why this PC's newest backup did not reach the folder beside the backups there", async () => {
+  it("shows why backup missed folder", async () => {
+    // The newest backup of this PC shows its problem beside the others.
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     const problem = "The newest backup of this PC did not reach the sync folder: the disk is full.";
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([
@@ -1164,7 +1170,8 @@ describe("the sync folder in Settings", () => {
     expect(screen.getByRole("button", { name: "Merge Laptop" })).toBeTruthy();
   });
 
-  it("keeps the other PCs to merge while this one has no backup in the folder yet", async () => {
+  it("offers merge without own backup", async () => {
+    // This PC has no backup in the folder yet, but the others still merge.
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     const problem = "The newest backup of this PC did not reach the sync folder: the folder is read-only.";
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([pc("laptop", "Laptop", { problem })]);
@@ -1174,7 +1181,8 @@ describe("the sync folder in Settings", () => {
     expect(screen.getByRole("button", { name: "Merge Laptop" })).toBeTruthy();
   });
 
-  it("says no new backup reaches the folder while automatic backups are off", async () => {
+  it("says automatic backups are off", async () => {
+    // No new backup reaches the folder meanwhile.
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
     renderSection({ [SETTINGS.autoBackup.key]: "false" });
@@ -1185,7 +1193,8 @@ describe("the sync folder in Settings", () => {
     expect(screen.getByText("No backups in the folder yet.")).toBeTruthy();
   });
 
-  it("merges a PC the first time through the player", async () => {
+  it("first merge goes through player", async () => {
+    // A PC merged before with nothing newer offers no merge.
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([
       pc("laptop", "Laptop", { merged_before: true, newer: false }),
@@ -1200,7 +1209,8 @@ describe("the sync folder in Settings", () => {
     await waitFor(() => expect(api.previewSyncMerge).toHaveBeenCalledWith("deck"));
   });
 
-  it("offers the merge of a merged PC whose newest backup waits for the player", async () => {
+  it("offers merge of waiting backup", async () => {
+    // The PC was merged before, and its newest backup waits for the player.
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([pc("laptop", "Laptop", { merged_before: true })]);
     const waits: AutoMerge = {
@@ -1217,7 +1227,8 @@ describe("the sync folder in Settings", () => {
     expect(screen.getByRole("button", { name: /Merge/ })).toBeTruthy();
   });
 
-  it("reads the folder again when a newer backup comes to wait for the player", async () => {
+  it("reads again for waiting backup", async () => {
+    // A newer backup of a merged PC now waits for the player.
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs)
       .mockResolvedValueOnce([pc("laptop", "Laptop", { merged_before: true, newer: false })])
@@ -1242,7 +1253,8 @@ describe("the sync folder in Settings", () => {
     expect(screen.getByText(/brings a key this PC does not know yet/)).toBeTruthy();
   });
 
-  it("waits no more once the player merged that backup by hand", async () => {
+  it("hand merge ends the wait", async () => {
+    // The waiting backup is the one the player already merged.
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([pc("laptop", "Laptop", { merged_before: true, newer: false })]);
     const waits: AutoMerge = {
@@ -1261,7 +1273,8 @@ describe("the sync folder in Settings", () => {
     expect(screen.queryByRole("button", { name: /Merge/ })).toBeNull();
   });
 
-  it("restores a PC's backup and takes over its PC when the preview offers it", async () => {
+  it("restore takes over offered PC", async () => {
+    // The preview offers to continue as the PC of the backup.
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([pc("laptop", "Laptop")]);
     vi.mocked(api.inspectSyncBackup).mockResolvedValue(laptopBackup());
@@ -1275,7 +1288,8 @@ describe("the sync folder in Settings", () => {
     expect(api.restoreSyncBackup).toHaveBeenCalledWith("laptop", true);
   });
 
-  it("lets go of a restore preview's copy on every way out of it", async () => {
+  it("releases preview copy on exit", async () => {
+    // Every way out counts: another preview, Cancel, a merge, Stop and closing.
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([pc("deck", "Steam Deck"), pc("laptop", "Laptop")]);
     vi.mocked(api.inspectSyncBackup).mockResolvedValue(laptopBackup());
@@ -1322,7 +1336,8 @@ describe("the sync folder in Settings", () => {
     await waitFor(() => expect(onError).toHaveBeenCalledWith("Vaultime could not remove the copy"));
   });
 
-  it("lets go of an open preview's copy when Settings closes", async () => {
+  it("releases open preview on close", async () => {
+    // Settings closes while the restore preview shows.
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([pc("laptop", "Laptop")]);
     vi.mocked(api.inspectSyncBackup).mockResolvedValue(laptopBackup());
@@ -1335,7 +1350,8 @@ describe("the sync folder in Settings", () => {
     expect(api.discardSyncMerge).toHaveBeenCalledWith("laptop");
   });
 
-  it("lets go of a preview's copy that comes after Settings closed", async () => {
+  it("releases late preview copy", async () => {
+    // The preview comes only after Settings closed.
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([pc("laptop", "Laptop")]);
     let inspected: (summary: LocalBackupSummary) => void = () => {};
@@ -1349,7 +1365,7 @@ describe("the sync folder in Settings", () => {
     expect(api.discardSyncMerge).toHaveBeenCalledWith("laptop");
   });
 
-  it("stops using the folder and leaves its backups there", async () => {
+  it("stop leaves backups in folder", async () => {
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([pc("laptop", "Laptop", { merged_before: true, newer: false })]);
     vi.mocked(api.setSyncFolder).mockResolvedValue({ folder: null, recovery_key: null, no_keyring: false });

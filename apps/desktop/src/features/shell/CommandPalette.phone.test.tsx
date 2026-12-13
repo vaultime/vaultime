@@ -66,7 +66,8 @@ describe("the command palette on a phone", () => {
     expect(launchers()).toHaveLength(0);
   });
 
-  it("saves a backup and the exports as files, but picks no program", () => {
+  it("saves files, picks no program", () => {
+    // A backup and the exports go out as files.
     render(
       <MemoryRouter>
         <CommandPalette open onOpenChange={() => {}} />
@@ -78,7 +79,8 @@ describe("the command palette on a phone", () => {
     expect(rows("Add a game")).toEqual([]);
   });
 
-  it("says a phone syncs with a computer at home, which shows the code to pair with", () => {
+  it("offers sync with home computer", () => {
+    // The computer shows the code to pair with, so the phone offers none.
     render(
       <MemoryRouter>
         <CommandPalette open onOpenChange={() => {}} />

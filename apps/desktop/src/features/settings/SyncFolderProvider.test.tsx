@@ -34,7 +34,8 @@ function Waiting() {
 }
 
 describe("the hourly look into the sync folder", () => {
-  it("merges what is due at start and keeps the backups that wait for the player", async () => {
+  it("merges due backups at start", async () => {
+    // The backups that wait for the player stay listed.
     vi.mocked(api.mergeDueSyncBackups).mockResolvedValue([merge("laptop", "merged"), merge("deck", "new_key")]);
     render(tree());
 
@@ -42,7 +43,8 @@ describe("the hourly look into the sync folder", () => {
     expect(api.mergeDueSyncBackups).toHaveBeenCalledTimes(1);
   });
 
-  it("looks again after a restore, as it brought back an older history", async () => {
+  it("looks again after restore", async () => {
+    // A restore brought back an older history.
     vi.mocked(api.mergeDueSyncBackups).mockClear().mockResolvedValue([]);
     const { rerender } = render(tree());
     await vi.waitFor(() => expect(api.mergeDueSyncBackups).toHaveBeenCalledTimes(1));

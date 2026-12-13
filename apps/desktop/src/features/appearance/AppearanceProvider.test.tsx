@@ -65,7 +65,8 @@ function BackdropProbe({ cover, lightness = 0.9 }: { cover: string | null; light
 }
 
 describe("the backdrop", () => {
-  it("shows the game in front, dims light art more and goes with None", async () => {
+  it("shows the game in front", async () => {
+    // Light art dims more, and picking None takes the backdrop away.
     vi.mocked(api.listSettings).mockResolvedValueOnce([]);
     render(
       <SettingsProvider>
@@ -82,7 +83,8 @@ describe("the backdrop", () => {
     expect(backdrop.textContent).toBe("none");
   });
 
-  it("dims dark art more in light mode, where the text is dark", async () => {
+  it("light mode dims dark art", async () => {
+    // In light mode the text is dark, so dark art needs more dim.
     vi.mocked(api.listSettings).mockResolvedValueOnce([
       { key: SETTINGS.appearanceMode.key, value: "light", updated_at: "2026-11-17T07:00:00.000Z" },
     ]);
@@ -105,7 +107,8 @@ const EARLIER_DIM_AND_BLUR = [
 ];
 
 describe("an update", () => {
-  it("keeps a background picture chosen before the background could follow the game", async () => {
+  it("keeps an earlier background picture", async () => {
+    // The picture was chosen before the background could follow the game.
     vi.mocked(api.listSettings).mockResolvedValueOnce(EARLIER_DIM_AND_BLUR);
     vi.mocked(api.setSetting).mockClear();
     vi.mocked(api.getBackgroundImage).mockResolvedValueOnce("data:image/png;base64,cGljdHVyZQ==");
@@ -123,7 +126,8 @@ describe("an update", () => {
     expect(api.setSetting).not.toHaveBeenCalledWith(SETTINGS.backgroundBlur.key, expect.anything());
   });
 
-  it("starts the art at the default dim and blur without a picture", async () => {
+  it("starts art at default dim", async () => {
+    // Without a picture the earlier dim and blur give way to the defaults.
     vi.mocked(api.listSettings).mockResolvedValueOnce(EARLIER_DIM_AND_BLUR);
     vi.mocked(api.setSetting).mockClear();
     render(
@@ -139,7 +143,8 @@ describe("an update", () => {
     expect(api.setSetting).toHaveBeenCalledWith(SETTINGS.backgroundBlur.key, String(BACKGROUND_BLUR_PX.default));
   });
 
-  it("saves nothing on a fresh install, so a restore can still bring the look of a backup", async () => {
+  it("saves nothing on fresh install", async () => {
+    // Saving nothing lets a restore still bring the look of a backup.
     vi.mocked(api.listSettings).mockResolvedValueOnce([]);
     vi.mocked(api.getBackgroundImage).mockClear();
     vi.mocked(api.setSetting).mockClear();
@@ -156,7 +161,7 @@ describe("an update", () => {
     expect(api.setSetting).not.toHaveBeenCalled();
   });
 
-  it("decides nothing when the settings could not be read", async () => {
+  it("decides nothing on unreadable settings", async () => {
     vi.mocked(api.listSettings).mockRejectedValueOnce(new Error("locked"));
     vi.mocked(api.getBackgroundImage).mockClear();
     vi.mocked(api.getBackgroundImage).mockResolvedValueOnce("data:image/png;base64,cGljdHVyZQ==");
@@ -174,7 +179,8 @@ describe("an update", () => {
     expect(api.setSetting).not.toHaveBeenCalled();
   });
 
-  it("leaves dim and blur alone once a background was chosen", async () => {
+  it("leaves dim and blur alone", async () => {
+    // A background source was chosen before, so the update has nothing to move.
     vi.mocked(api.listSettings).mockResolvedValueOnce([
       ...EARLIER_DIM_AND_BLUR,
       { key: SETTINGS.backgroundSource.key, value: "game", updated_at: "2026-11-17T08:00:00.000Z" },
@@ -194,7 +200,8 @@ describe("an update", () => {
 });
 
 describe("a start", () => {
-  it("shows the game played last in the last run before the library is read", async () => {
+  it("shows game of last run", async () => {
+    // The library is not read yet, so the cache of the last run decides.
     localStorage.setItem(APPEARANCE_GAME_CACHE_KEY, JSON.stringify(ORANGE));
     vi.mocked(api.listSettings).mockResolvedValueOnce([]);
     render(
@@ -228,7 +235,8 @@ function sentHue(look: 0 | 1 = 0) {
 }
 
 describe("the window look", () => {
-  it("waits for the games in front, matches the page while seen and shows the game played last in the tray", async () => {
+  it("matches page while seen", async () => {
+    // It waits for the games in front and shows the game played last in the tray.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.mocked(api.listSettings).mockResolvedValueOnce([]);
     vi.mocked(api.setWindowLook).mockClear();
@@ -327,7 +335,7 @@ describe("saving a look", () => {
     expect(dimSaves()).toEqual([[SETTINGS.backgroundDim.key, "33"]]);
   });
 
-  it("saves a waiting drag once the window hides", async () => {
+  it("saves waiting drag when hidden", async () => {
     await show();
     fireEvent.click(screen.getByRole("button", { name: "Drag" }));
     act(() => setPageVisible(false));
@@ -353,7 +361,8 @@ describe("saving a look", () => {
 });
 
 describe("the text size", () => {
-  it("grows the text from the stored size, keeps it for the next start and saves a new one", async () => {
+  it("grows text from stored size", async () => {
+    // It also caches the size for the next start and saves a new one.
     vi.mocked(api.listSettings).mockResolvedValueOnce([
       { key: SETTINGS.textSize.key, value: "130", updated_at: "2026-12-01T20:00:00.000Z" },
     ]);

@@ -97,7 +97,7 @@ describe("a session the clock was set back in", () => {
     expect(text(container)).not.toContain("after midnight");
   });
 
-  it("says why it counts a day early", () => {
+  it("explains counting a day early", () => {
     const { container } = dayOf(new Date(2026, 10, 17), back, backShares, false);
     expect(text(container)).toMatch(/counts here( in part)?, as the clock was set back\./);
     expect(text(container)).not.toContain("Still in");
@@ -131,7 +131,8 @@ describe("the line on a later day", () => {
 });
 
 describe("a session past midnight in the journal", () => {
-  it("shows in its card the whole of it as of the latest poll while it runs", () => {
+  it("card follows the latest poll", () => {
+    // While it runs the card shows all of the session, not only its day.
     const store = new RunningStore();
     running(
       store,
@@ -157,7 +158,8 @@ describe("a session past midnight in the journal", () => {
     expect(screen.getByText(formatSpanOnDay(start, end, startOfDay(start)))).toBeTruthy();
   });
 
-  it("counts its part after midnight against the whole as of the latest poll", () => {
+  it("weighs part after midnight live", () => {
+    // The part counts against the whole as of the latest poll.
     // Durations keep together with no-break spaces, which queries read as spaces.
     const shown = (wholeMs: number) => continuedAmounts(20 * MINUTE_MS, wholeMs, true).replace(/\s+/g, " ");
     const store = new RunningStore();

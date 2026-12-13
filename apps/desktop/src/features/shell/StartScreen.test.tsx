@@ -15,7 +15,8 @@ describe("the start screen of a phone", () => {
     vi.clearAllMocks();
   });
 
-  it("restores only once asked and says what came of it", async () => {
+  it("restores only once asked", async () => {
+    // It then says what came of the restore.
     const onDone = vi.fn();
     startFromBackup.mockResolvedValue({ kind: "restored", note: "Started from the backup of Monday." });
     render(<StartScreen notice={{ kind: "asks", question: "It is not a database." }} onDone={onDone} />);
@@ -40,14 +41,14 @@ describe("the start screen of a phone", () => {
     expect(onDone).not.toHaveBeenCalled();
   });
 
-  it("goes on to the library after a start from a backup", () => {
+  it("continues to library after restore", () => {
     const onDone = vi.fn();
     render(<StartScreen notice={{ kind: "restored", note: "Started from the backup of Monday." }} onDone={onDone} />);
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(onDone).toHaveBeenCalledWith(null);
   });
 
-  it("lets the library show once nothing is left to say", () => {
+  it("shows library once all said", () => {
     const library = <p>Library</p>;
     const { rerender } = render(<StartGate notice={null}>{library}</StartGate>);
     expect(screen.getByText("Library")).toBeTruthy();

@@ -34,7 +34,8 @@ function offered(downloaded: () => Promise<void> = async () => {}) {
 }
 
 describe("UpdateProvider", () => {
-  it("looks for updates when Vaultime brings its own", async () => {
+  it("checks when updating itself", async () => {
+    // This build of Vaultime brings its own updates.
     render(
       <UpdateProvider>
         <Probe />
@@ -44,7 +45,8 @@ describe("UpdateProvider", () => {
     expect(check).toHaveBeenCalled();
   });
 
-  it("leaves updates to the package manager that installed Vaultime", async () => {
+  it("leaves updates to package manager", async () => {
+    // A package manager such as the AUR installed Vaultime.
     vi.mocked(check).mockClear();
     vi.mocked(api.updatesManagedBy).mockResolvedValueOnce("the AUR");
     render(

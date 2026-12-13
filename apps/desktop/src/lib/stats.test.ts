@@ -16,7 +16,8 @@ function statsFor(sessions: Session[], year = 2026, play: Partial<YearPlay> = {}
 }
 
 describe("allTimeStats", () => {
-  it("counts every year from the first one with play, years without play as nothing", () => {
+  it("counts years from first play", () => {
+    // A year without play in between counts as nothing.
     const sessions = [
       session(at(2024, 6, 1, 20, 0), 60, { game_id: "a" }),
       session(at(2026, 3, 2, 20, 0), 120, { game_id: "b" }),
@@ -33,7 +34,8 @@ describe("allTimeStats", () => {
     ]);
   });
 
-  it("has no first day and only this year without play", () => {
+  it("only this year without play", () => {
+    // It has no first day either.
     const stats = allTimeStats(estimateAllTimePlay([], now.getTime()), now);
     expect(stats.firstDay).toBeNull();
     expect(stats.years.map((year) => year.year)).toEqual([2026]);
@@ -42,7 +44,8 @@ describe("allTimeStats", () => {
 });
 
 describe("yearStats", () => {
-  it("counts time in the year it happened and sessions in the year they started", () => {
+  it("counts time when it happened", () => {
+    // Sessions count in the year they started.
     const stats = statsFor([
       session(at(2026, 3, 2, 20, 0), 60, { game_id: "a" }),
       // 23:30 to 01:00: an hour of it falls into the new year.
@@ -60,7 +63,8 @@ describe("yearStats", () => {
     expect(stats.games.map((game) => game.sessionsCount)).toEqual([1, 1]);
   });
 
-  it("names each game of a month once, with the time of all its days", () => {
+  it("names games of month once", () => {
+    // Each game carries the time of all its days.
     const stats = statsFor([
       session(at(2026, 3, 2, 20, 0), 60, { game_id: "a" }),
       session(at(2026, 3, 9, 20, 0), 30, { game_id: "a" }),
@@ -72,7 +76,8 @@ describe("yearStats", () => {
     ]);
   });
 
-  it("brightens a day by its time played, as the journal counts the day", () => {
+  it("brightens day by time played", () => {
+    // The time played counts as the journal counts the day.
     const stats = statsFor([], 2026, {
       played_days: [{ bucket: "2026-03-02", played_ms: 90 * MINUTE_MS, active_ms: 90 * MINUTE_MS, idle_ms: 0 }],
     });
@@ -81,7 +86,7 @@ describe("yearStats", () => {
     expect(heatLevel(stats.played.get("2026-03-03") ?? 0)).toBe(0);
   });
 
-  it("spreads active time over the hours on the clock", () => {
+  it("spreads active time over hours", () => {
     // Monday 2 March, 20:30 to 22:30.
     const stats = statsFor([session(at(2026, 3, 2, 20, 30), 120)]);
     const monday = stats.weekClock[0];
@@ -91,7 +96,7 @@ describe("yearStats", () => {
     expect(stats.weekClock.flat().reduce((sum, ms) => sum + ms, 0)).toBe(120 * MINUTE_MS);
   });
 
-  it("carries play past midnight into the next weekday", () => {
+  it("midnight play reaches next weekday", () => {
     // Sunday 1 March, 23:30 to Monday 00:30.
     const stats = statsFor([session(at(2026, 3, 1, 23, 30), 60)]);
     expect(stats.weekClock[6][23]).toBe(30 * MINUTE_MS);
@@ -135,7 +140,7 @@ describe("yearStats", () => {
     ]);
   });
 
-  it("takes time played and streaks from the core", () => {
+  it("takes time, streaks from core", () => {
     const stats = statsFor([], 2026, {
       played_ms: 150 * MINUTE_MS,
       days_played: 6,
@@ -150,7 +155,8 @@ describe("yearStats", () => {
     expect(stats.currentStreak).toBe(2);
   });
 
-  it("takes session lengths and the longest session from the core", () => {
+  it("takes session lengths from core", () => {
+    // The longest session comes from the core too.
     const sessions = [10, 45, 90, 200, 300].map((minutes, index) =>
       session(at(2026, 4, 1 + index, 20, 0), minutes, { id: `s${index}` }),
     );
@@ -167,7 +173,7 @@ describe("helpers", () => {
     expect(shapeOf(session(at(2026, 1, 1), 240))).toBe("marathon");
   });
 
-  it("counts the days of a year so far", () => {
+  it("counts year days so far", () => {
     expect(daysSoFar(2025, now)).toBe(365);
     expect(daysSoFar(2024, now)).toBe(366);
     expect(daysSoFar(2026, now)).toBe(273);

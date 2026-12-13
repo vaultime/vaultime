@@ -67,7 +67,7 @@ describe("AboutSection", () => {
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
   });
 
-  it("copies the details of the device and nothing about the player", async () => {
+  it("copies device details only", async () => {
     renderSection();
     fireEvent.click(screen.getByRole("button", { name: "Copy details" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledOnce());
@@ -82,19 +82,21 @@ describe("AboutSection", () => {
     expect(await screen.findByText(/Copied\./)).toBeTruthy();
   });
 
-  it("opens the plain issue form, with nothing about the device in the address", () => {
+  it("opens plain issue form", () => {
+    // The address carries nothing about the device.
     renderSection();
     fireEvent.click(screen.getByRole("button", { name: "Open the form" }));
     expect(openUrl).toHaveBeenCalledWith("https://github.com/vaultime/vaultime/issues/new?template=bug_report.yml");
   });
 
-  it("opens the log folder through the core", () => {
+  it("opens log folder via core", () => {
     renderSection();
     fireEvent.click(screen.getByRole("button", { name: "Open the log folder" }));
     expect(api.openLogFolder).toHaveBeenCalledOnce();
   });
 
-  it("says in the row when the log folder does not open, until the next try", async () => {
+  it("shows log folder failure inline", async () => {
+    // The note stays in the row until the next try.
     vi.mocked(api.openLogFolder).mockRejectedValueOnce(new Error("could not open the log folder: no file manager"));
     renderSection();
     fireEvent.click(screen.getByRole("button", { name: "Open the log folder" }));
@@ -104,7 +106,7 @@ describe("AboutSection", () => {
     expect(screen.getByText(/^What Vaultime did/)).toBeTruthy();
   });
 
-  it("says in the row when the clipboard is refused", async () => {
+  it("shows clipboard refusal inline", async () => {
     writeText.mockRejectedValueOnce(new Error("denied"));
     renderSection();
     fireEvent.click(screen.getByRole("button", { name: "Copy details" }));
@@ -113,7 +115,7 @@ describe("AboutSection", () => {
     expect(refused.getAttribute("role")).toBe("status");
   });
 
-  it("lets the note of a copy go again after a while", async () => {
+  it("copied note goes after delay", async () => {
     vi.useFakeTimers();
     try {
       renderSection();

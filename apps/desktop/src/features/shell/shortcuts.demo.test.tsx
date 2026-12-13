@@ -15,7 +15,8 @@ vi.mock("@/lib/platform", async (original) => {
 beforeAll(() => loadSampleData());
 
 describe("the keys of a build that leaves the browser its own", () => {
-  it("open no place, and neither the sheet nor the palette offers them", { timeout: 20_000 }, async () => {
+  it("open no place", { timeout: 20_000 }, async () => {
+    // Neither the sheet nor the palette offers the keys of places.
     const { at } = openApp("/home");
     await screen.findByText("Active share", undefined, { timeout: 8000 });
     for (const key of ["2", ","]) {

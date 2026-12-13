@@ -45,7 +45,7 @@ function link(gameId: string, launcher: string | null, origin: string | null = n
 const links = [link("gog", "gog"), link("xbox", "xbox", "desktop"), link("laptop", "steam", "laptop")];
 
 describe("links", () => {
-  it("names launchers and where a game came from", () => {
+  it("names launchers and game origin", () => {
     expect(launcherName("gog")).toBe("GOG");
     expect(launcherName("folder_scan")).toBeNull();
     expect(whereFrom("steam")).toBe("on Steam");
@@ -55,20 +55,21 @@ describe("links", () => {
     expect(whereFrom(null)).toBe("added by hand");
   });
 
-  it("tells installs here from games of other PCs", () => {
+  it("splits installs from other PCs", () => {
     const { installs, elsewhere } = linkedTo("steam", links, "desktop");
     expect(installs.map((entry) => entry.game_id)).toEqual(["gog", "xbox"]);
     expect(elsewhere.map((entry) => entry.game_id)).toEqual(["laptop"]);
     expect(linkedTo("other", links, "desktop").installs).toEqual([]);
   });
 
-  it("lists the launchers of every install here once", () => {
+  it("lists launchers of installs once", () => {
     expect(launchersOf(game("steam", "steam"), links, "desktop")).toBe("Steam, GOG and Xbox");
     expect(launchersOf(game("steam", "steam"), [], "desktop")).toBe("Steam");
     expect(launchersOf(game("hand", null), [], "desktop")).toBeNull();
   });
 
-  it("lists the programs of a game and its installs here, never a program of another PC", () => {
+  it("lists programs of installs here", () => {
+    // A program of another PC stays out.
     const steam = { ...game("steam", "steam"), executable_path: "C:/steam/Cyberpunk2077.exe" };
     expect(programsOf(steam, links, "desktop").map((program) => program.path)).toEqual([
       "C:/steam/Cyberpunk2077.exe",
@@ -78,7 +79,8 @@ describe("links", () => {
     expect(programsOf(game("hand", null), [], "desktop")).toEqual([]);
   });
 
-  it("offers every other game of this PC as a target", () => {
+  it("offers other games here", () => {
+    // Only games of this PC can be a link's target.
     const games = [game("steam", "steam"), game("epic", "epic"), game("laptop-only", "steam", "laptop")];
     expect(linkTargets(games[0], games).map((entry) => entry.id)).toEqual(["epic"]);
   });
@@ -91,7 +93,8 @@ describe("links", () => {
     expect(linkedGoToo(1, 2)).toMatch(/goes too, .+ The 2 games of other .+s linked to it stay, with their sessions\.$/);
   });
 
-  it("names the install here that recorded a session", () => {
+  it("names install that recorded session", () => {
+    // A game of another PC names no install.
     const start = at(2026, 10, 2, 18);
     expect(recordedThrough(session(start, 60, { recorded_game_id: "gog" }), links, "desktop")).toBe("GOG");
     expect(recordedThrough(session(start, 60, { recorded_game_id: "laptop" }), links, "desktop")).toBeNull();

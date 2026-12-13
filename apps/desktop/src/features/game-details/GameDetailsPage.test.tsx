@@ -27,7 +27,7 @@ describe("a game's page", () => {
     await waitFor(() => expect(screen.queryByText(/The history could not be read/)).toBeNull());
   });
 
-  it("reaches back to the game's first play", { timeout: 20_000 }, async () => {
+  it("reaches back to first play", { timeout: 20_000 }, async () => {
     type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
     const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
     const answer = internals.invoke;

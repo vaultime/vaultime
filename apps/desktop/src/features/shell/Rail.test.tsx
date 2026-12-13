@@ -65,7 +65,7 @@ describe("the rail", () => {
     expect(rail.querySelector("[data-rail-area]")?.className).not.toContain("mask-image");
   });
 
-  it("counts rows a fraction of a pixel high", { timeout: 20_000 }, async () => {
+  it("counts fractional pixel rows", { timeout: 20_000 }, async () => {
     // Whole pixels would count two games of 44 where only one of 44.4 fits whole.
     const rail = await railAt(LIBRARY_PX + HEADER_PX + 2 * 44.4 - 0.5, 44.4);
     expect(rail.querySelectorAll("[data-rail-recent] li")).toHaveLength(1);
@@ -76,7 +76,7 @@ describe("the rail", () => {
     expect(within(rail).queryByText("Recently played")).toBeNull();
   });
 
-  it("fades a library taller than the window", { timeout: 20_000 }, async () => {
+  it("fades a library too tall", { timeout: 20_000 }, async () => {
     const rail = await railAt(LIBRARY_PX - 50);
     expect(within(rail).queryByText("Recently played")).toBeNull();
     expect(rail.querySelector("[data-rail-area]")?.className).toContain("mask-image");

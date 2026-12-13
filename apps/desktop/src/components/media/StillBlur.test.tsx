@@ -61,7 +61,8 @@ afterEach(() => {
 });
 
 describe("StillBlur", () => {
-  it("draws a picture without a blur again at the scale of the screen it moved to", async () => {
+  it("sharp picture follows screen scale", async () => {
+    // A window moved to a screen of another scale draws it again.
     const { container } = render(<StillBlur src="/art.jpg" blur={0} />);
     await act(async () => {});
     const canvas = container.querySelector("canvas")!;
@@ -78,7 +79,8 @@ describe("StillBlur", () => {
     expect(queries.at(-1)?.listeners.size).toBe(1);
   });
 
-  it("watches no scale with a blur, as its canvas is smaller than the screen's pixels anyway", async () => {
+  it("blurred picture watches no scale", async () => {
+    // Its canvas is smaller than the screen's pixels anyway.
     const { container } = render(<StillBlur src="/art.jpg" blur={20} />);
     await act(async () => {});
     // Two pixels of blur in the small canvas stand for the 20 of the window.
@@ -86,7 +88,8 @@ describe("StillBlur", () => {
     expect(queries).toHaveLength(0);
   });
 
-  it("shows no picture for one that does not load, not the one before it", async () => {
+  it("failed load shows no picture", async () => {
+    // The picture shown before it goes too.
     const { container, rerender } = render(<StillBlur src="/art.jpg" blur={0} />);
     await act(async () => {});
     const canvas = container.querySelector("canvas")!;

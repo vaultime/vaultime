@@ -62,7 +62,8 @@ describe("reads of the usage history", () => {
     noteUsage({ access: null, countedUntilMs: null, waiting: [] });
   });
 
-  it("read each time Vaultime comes to the front and show what they wrote", async () => {
+  it("read each time Vaultime returns", async () => {
+    // The library loads again to show what the read wrote.
     const refresh = vi.fn(() => Promise.resolve());
     usageAccess.mockResolvedValue(true);
     readUsage.mockResolvedValue({ sessions: 0, read_until_ms: 1, waiting: [] });
@@ -78,7 +79,8 @@ describe("reads of the usage history", () => {
     expect(screen.getByLabelText("Status").textContent).toBe("true 2");
   });
 
-  it("hand play a read wrote to the paired computers at once", async () => {
+  it("sync paired devices at once", async () => {
+    // Only a read that wrote sessions starts the sync.
     usageAccess.mockResolvedValue(true);
     readUsage.mockResolvedValue({ sessions: 0, read_until_ms: 1, waiting: [] });
     show(vi.fn(() => Promise.resolve()));
@@ -91,14 +93,16 @@ describe("reads of the usage history", () => {
     await vi.waitFor(() => expect(syncPaired).toHaveBeenCalledOnce());
   });
 
-  it("note that Vaultime may not read the history, and how far it counted before", async () => {
+  it("note lack of access", async () => {
+    // The status keeps how far play counted before.
     usageAccess.mockResolvedValue(false);
     readUsage.mockResolvedValue({ sessions: 0, read_until_ms: 5, waiting: [] });
     show(vi.fn(() => Promise.resolve()));
     await vi.waitFor(() => expect(screen.getByLabelText("Status").textContent).toBe("false 5"));
   });
 
-  it("read again once the gap of play held back is over, while Vaultime stays in front", async () => {
+  it("read again after held gap", async () => {
+    // Vaultime stays in front while the gap of play held back runs out.
     vi.useFakeTimers();
     const refresh = vi.fn(() => Promise.resolve());
     const until_ms = Date.now() - MINUTE_MS;
@@ -123,7 +127,8 @@ describe("reads of the usage history", () => {
     expect(readUsage).toHaveBeenCalledTimes(2);
   });
 
-  it("read again once the gap of the game that stopped first is over", async () => {
+  it("read after earliest gap ends", async () => {
+    // Of two games held back, the one that stopped first decides.
     vi.useFakeTimers();
     const now = Date.now();
     usageAccess.mockResolvedValue(true);
@@ -141,7 +146,8 @@ describe("reads of the usage history", () => {
     expect(readUsage).toHaveBeenCalledTimes(2);
   });
 
-  it("keep what a read found when Vaultime went behind other apps meanwhile", async () => {
+  it("keep reads that end hidden", async () => {
+    // Vaultime went behind other apps while the read ran.
     const read = deferred<Read>();
     usageAccess.mockResolvedValue(true);
     readUsage.mockReturnValue(read.promise);
@@ -153,7 +159,8 @@ describe("reads of the usage history", () => {
     expect(syncPaired).toHaveBeenCalledOnce();
   });
 
-  it("keep a cloud check from waiting long for a read that hangs", async () => {
+  it("cap wait on hung read", async () => {
+    // A cloud check waits only so long for a read that hangs.
     const hung = deferred<Read>();
     usageAccess.mockResolvedValue(true);
     readUsage.mockReturnValueOnce(hung.promise);
@@ -178,7 +185,8 @@ describe("reads of the usage history", () => {
     await usageReadsSettled();
   });
 
-  it("run one read at a time and the one asked for meanwhile after it", async () => {
+  it("run reads one after another", async () => {
+    // A read asked for meanwhile runs after the one running.
     const first = deferred<Read>();
     usageAccess.mockResolvedValue(true);
     readUsage.mockReturnValueOnce(first.promise).mockResolvedValue({ sessions: 0, read_until_ms: 9, waiting: [] });
@@ -194,7 +202,8 @@ describe("reads of the usage history", () => {
     await vi.waitFor(() => expect(screen.getByLabelText("Status").textContent).toBe("true 9"));
   });
 
-  it("show the play a read wrote before the play it held back leaves", async () => {
+  it("clear held play after reload", async () => {
+    // The play a read wrote shows before the play it held back leaves.
     const loaded = deferred<void>();
     const refresh = vi.fn(() => loaded.promise);
     const until_ms = Date.now();
@@ -208,7 +217,8 @@ describe("reads of the usage history", () => {
     await vi.waitFor(() => expect(screen.getByLabelText("Waiting").textContent).toBe("0"));
   });
 
-  it("leave the later read to the next time Vaultime comes to the front while it is away", async () => {
+  it("skip later reads while away", async () => {
+    // The next time Vaultime comes to the front reads again.
     vi.useFakeTimers();
     const until_ms = Date.now();
     usageAccess.mockResolvedValue(true);

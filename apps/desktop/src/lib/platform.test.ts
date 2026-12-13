@@ -25,12 +25,14 @@ describe("what a build can do", () => {
     }
   });
 
-  it("is nothing that leaves the page or takes the keys of the browser's tabs in the demo", async () => {
+  it("stays inside page in demo", async () => {
+    // The demo takes none of the keys of the browser's tabs.
     const can = await capabilities(true);
     expect(Object.keys(can).filter((name) => can[name as keyof typeof can]).sort()).toEqual(["readSteam", "shareImages", "trackLive"]);
   });
 
-  it("leaves out the tray, window sizes, programs, Steam, live tracking, updates and folders on a phone", async () => {
+  it("leaves desktop parts off phone", async () => {
+    // A phone has no tray, window sizes, programs, Steam, live tracking, updates or folders.
     const can = await capabilities(false, "android");
     const left = Object.entries(can)
       .filter(([, yes]) => !yes)
@@ -81,7 +83,7 @@ describe("files saved and opened through the system's picker", () => {
     vi.resetModules();
   });
 
-  it("writes where the player picked on a desktop", async () => {
+  it("desktop writes where player picked", async () => {
     const { saveFile, core } = await files("windows", "C:\\Exports\\sessions.csv");
     const write = vi.fn(async () => {});
     expect(await saveFile(options, write)).toBe("C:\\Exports\\sessions.csv");
@@ -90,7 +92,8 @@ describe("files saved and opened through the system's picker", () => {
     expect(core.stageDocument).not.toHaveBeenCalled();
   });
 
-  it("writes into the cache on a phone and copies that into the picked document", async () => {
+  it("phone copies cache into document", async () => {
+    // The phone writes into its cache first.
     const { saveFile, core } = await files("android", "content://downloads/7");
     const write = vi.fn(async () => {});
     expect(await saveFile(options, write)).toBe("My sessions.csv");
@@ -100,7 +103,8 @@ describe("files saved and opened through the system's picker", () => {
     expect(core.removeUnsavedDocument).not.toHaveBeenCalled();
   });
 
-  it("clears the staged file and the empty document when the core could not write it", async () => {
+  it("clears up after failed write", async () => {
+    // Both the staged file and the empty document go.
     const { saveFile, core } = await files("android", "content://downloads/7");
     await expect(saveFile(options, async () => Promise.reject(new Error("disk full")))).rejects.toThrow("disk full");
     expect(core.saveDocument).not.toHaveBeenCalled();
@@ -108,7 +112,8 @@ describe("files saved and opened through the system's picker", () => {
     expect(core.removeUnsavedDocument).toHaveBeenCalledWith("content://downloads/7");
   });
 
-  it("leaves no empty document when staging or the copy fails", async () => {
+  it("leaves no empty document", async () => {
+    // Staging or the copy into the document fails.
     const { saveFile, core } = await files("android", "content://downloads/7");
     core.saveDocument.mockRejectedValueOnce(new Error("the provider went offline"));
     await expect(saveFile(options, async () => {})).rejects.toThrow("the provider went offline");
@@ -132,7 +137,8 @@ describe("files saved and opened through the system's picker", () => {
     expect(core.openDocument).not.toHaveBeenCalled();
   });
 
-  it("opens a copy in the cache on a phone and lets it go once read", async () => {
+  it("phone opens cached copy", async () => {
+    // The copy in the cache goes once it was read.
     const { openFile, dialog, core } = await files("android", "content://downloads/9");
     const opened = await openFile({ filters: [{ name: "Backup", extensions: ["zip"] }] });
     expect(dialog.open).toHaveBeenCalledWith(expect.objectContaining({ multiple: false, directory: false }));
@@ -143,7 +149,7 @@ describe("files saved and opened through the system's picker", () => {
     expect(core.discardDocument).toHaveBeenCalledWith("/cache/documents/2/document");
   });
 
-  it("opens the picked file where it is on a desktop", async () => {
+  it("desktop opens file in place", async () => {
     const { openFile, core } = await files("linux", "/home/anna/backup.zip");
     expect(await openFile({})).toMatchObject({ path: "/home/anna/backup.zip", name: "/home/anna/backup.zip" });
     expect(core.openDocument).not.toHaveBeenCalled();
@@ -186,7 +192,8 @@ describe("the label of a shortcut", () => {
     vi.resetModules();
   });
 
-  it("names Command on a Mac and Ctrl elsewhere", async () => {
+  it("names Command or Ctrl", async () => {
+    // A Mac shows Command, Windows and Linux show Ctrl.
     for (const [platform, label] of [
       ["darwin", "⌘K"],
       ["windows", "Ctrl K"],
@@ -209,7 +216,8 @@ describe("the word for a device that keeps playtime", () => {
     vi.resetModules();
   });
 
-  it("is PC on Windows and Linux, Mac on macOS and device on Android", async () => {
+  it("follows the platform", async () => {
+    // Windows and Linux say PC, macOS says Mac and Android says device.
     for (const [platform, word] of [
       ["windows", "PC"],
       ["linux", "PC"],
@@ -222,7 +230,8 @@ describe("the word for a device that keeps playtime", () => {
     }
   });
 
-  it("stays PC for other devices beside a Mac", async () => {
+  it("stays PC beside a Mac", async () => {
+    // A Mac names the other devices PCs.
     for (const [platform, word] of [
       ["windows", "PC"],
       ["darwin", "PC"],
@@ -234,7 +243,8 @@ describe("the word for a device that keeps playtime", () => {
     }
   });
 
-  it("is what the pages say, never PC itself", () => {
+  it("is what pages say", () => {
+    // No page names a PC itself.
     const sources = import.meta.glob<string>(["../**/*.{ts,tsx}", "!../**/*.test.*", "!../dev/**", "!./platform.ts"], {
       query: "?raw",
       import: "default",

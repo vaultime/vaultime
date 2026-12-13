@@ -7,7 +7,8 @@ import { LinkDigits } from "./LinkDigits";
 import { QrCode } from "./QrCode";
 
 describe("a QR code", () => {
-  it("fills each run of dark modules in a row at once, inside its quiet zone", () => {
+  it("fills dark runs at once", () => {
+    // Each run of dark modules in a row is one step, inside the quiet zone.
     render(<QrCode rows={["1101", "0000", "0111", "1000"]} label="Code" />);
     const code = screen.getByRole("img", { name: "Code" });
     expect(code.getAttribute("viewBox")).toBe("-4 -4 12 12");
@@ -16,7 +17,8 @@ describe("a QR code", () => {
 });
 
 describe("the digits to compare", () => {
-  it("shows them in two groups and reads them one by one", () => {
+  it("shows digits in two groups", () => {
+    // Screen readers read them one by one instead.
     render(<LinkDigits digits="482915" />);
     expect(screen.getByText("Digits 4 8 2 9 1 5")).toBeTruthy();
     expect(screen.getByText("482 915").getAttribute("aria-hidden")).toBe("true");

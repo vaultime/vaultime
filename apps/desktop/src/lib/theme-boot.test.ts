@@ -27,7 +27,7 @@ function runBoot(stored: unknown, systemDark: boolean) {
 const tokens = { dark: { "--ink": "dark ink" }, light: { "--ink": "light ink" } };
 
 describe("theme-boot.js", () => {
-  it("puts the cached tokens of the chosen mode on the page", () => {
+  it("applies cached tokens of mode", () => {
     const page = runBoot({ appearance: { mode: "light" }, tokens }, true);
     expect(page.properties.get("--ink")).toBe("light ink");
     expect(page.scheme).toBe("light");
@@ -41,13 +41,15 @@ describe("theme-boot.js", () => {
     expect(light.scheme).toBe("light");
   });
 
-  it("starts in the default look without a copy, or with one in the old format", () => {
+  it("starts default without usable copy", () => {
+    // A copy in the old format counts as none.
     expect(runBoot(undefined, true).properties.size).toBe(0);
     const old = runBoot({ appearance: { mode: "dark" }, mode: "dark", tokens: { "--ink": "old ink" } }, true);
     expect(old.properties.size).toBe(0);
   });
 
-  it("grows the text as in the last run, before the look and without one", () => {
+  it("grows text as last run", () => {
+    // It does so with a cached look and without one.
     expect(runBoot({ appearance: { mode: "dark" }, tokens, textScale: 1.3 }, true).properties.get("--app-text-scale")).toBe("1.3");
     expect(runBoot({ textScale: 1.5 }, true).properties.get("--app-text-scale")).toBe("1.5");
     for (const textScale of [null, 0, "1.3"]) {

@@ -38,7 +38,7 @@ describe("SETTINGS", () => {
     expect(readSetting({ [SETTINGS.backgroundActive.key]: "maybe" }, SETTINGS.backgroundActive)).toBe(false);
   });
 
-  it("reads the idle time as the tracker does", () => {
+  it("reads idle time like tracker", () => {
     const idle = (stored: string) => readSetting({ [SETTINGS.idleThreshold.key]: stored }, SETTINGS.idleThreshold);
     expect(readSetting({}, SETTINGS.idleThreshold)).toBe(DEFAULT_IDLE_THRESHOLD_SECS);
     expect(idle("600")).toBe(600);
@@ -48,7 +48,8 @@ describe("SETTINGS", () => {
     expect(idle("")).toBe(DEFAULT_IDLE_THRESHOLD_SECS);
   });
 
-  it("takes only known choices, not names every object has", () => {
+  it("takes only known choices", () => {
+    // Names every object has, like toString, read as unknown.
     const sort = (stored: string) => readSetting({ [SETTINGS.librarySort.key]: stored }, SETTINGS.librarySort);
     expect(sort("played")).toBe("played");
     expect(sort("toString")).toBe("recent");
@@ -56,7 +57,7 @@ describe("SETTINGS", () => {
     expect(readSetting({ [SETTINGS.libraryGroup.key]: "launcher" }, SETTINGS.libraryGroup)).toBe("launcher");
   });
 
-  it("knows whether cloud backup was ever decided", () => {
+  it("knows if cloud backup decided", () => {
     const cloud = (values: Record<string, string>) => readSetting(values, SETTINGS.cloudBackup);
     expect(cloud({})).toBeNull();
     expect(cloud({ [SETTINGS.cloudBackup.key]: "true" })).toBe(true);
@@ -72,7 +73,7 @@ describe("SETTINGS", () => {
 });
 
 describe("appearanceFromSettings", () => {
-  it("takes defaults for missing and unknown values", () => {
+  it("defaults missing and unknown values", () => {
     expect(appearanceFromSettings({})).toEqual(DEFAULT_APPEARANCE);
     expect(
       appearanceFromSettings({
@@ -84,7 +85,8 @@ describe("appearanceFromSettings", () => {
     ).toEqual(DEFAULT_APPEARANCE);
   });
 
-  it("reads stored values, keeps numbers in range and reads back what it saves", async () => {
+  it("round trips stored values", async () => {
+    // Numbers out of range come back within it.
     const appearance = appearanceFromSettings({
       [SETTINGS.appearanceMode.key]: "light",
       [SETTINGS.appearanceGround.key]: "umber",
@@ -108,12 +110,13 @@ describe("appearanceFromSettings", () => {
     expect(appearanceFromSettings(await storedAppearance(appearance))).toEqual(appearance);
   });
 
-  it("lights the other pages with the game playing or played last until one is picked", async () => {
+  it("lights pages by recent game", async () => {
+    // The game playing or played last lights them until one is picked.
     expect(appearanceFromSettings({ [SETTINGS.appearanceGame.key]: "" }).game).toBeNull();
     expect(await storedAppearance({ game: null })).toEqual({ [SETTINGS.appearanceGame.key]: "" });
   });
 
-  it("takes only the text sizes it offers", () => {
+  it("takes only offered text sizes", () => {
     const size = (stored: string) => appearanceFromSettings({ [SETTINGS.textSize.key]: stored }).textSize;
     expect(size("150")).toBe(150);
     expect(size("120")).toBe(DEFAULT_TEXT_SIZE_PERCENT);
@@ -121,7 +124,8 @@ describe("appearanceFromSettings", () => {
     expect(size("")).toBe(DEFAULT_TEXT_SIZE_PERCENT);
   });
 
-  it("shows the art of the game in front unless told otherwise", () => {
+  it("defaults to game art", () => {
+    // The game in front's art shows unless a known other source is set.
     expect(appearanceFromSettings({}).source).toBe("game");
     expect(appearanceFromSettings({ [SETTINGS.backgroundSource.key]: "wallpaper" }).source).toBe("game");
     expect(appearanceFromSettings({ [SETTINGS.backgroundSource.key]: "none" }).source).toBe("none");

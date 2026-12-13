@@ -53,14 +53,16 @@ describe("the setup of a phone", () => {
     setVisibility("visible");
   });
 
-  it("lets the library through once usage access and games are there", async () => {
+  it("opens library once set up", async () => {
+    // Usage access is given and the library holds games.
     mocked.usageAccess.mockResolvedValue(true);
     mocked.listGames.mockResolvedValue([phoneGame]);
     render(<PhoneSetupGate>Library</PhoneSetupGate>);
     expect(await screen.findByText("Library")).toBeTruthy();
   });
 
-  it("asks for usage access, checks again on the way back and then asks for games", async () => {
+  it("asks for access, then games", async () => {
+    // It checks the access again as Vaultime comes back from Android.
     mocked.usageAccess.mockResolvedValue(false);
     mocked.listGames.mockResolvedValue([]);
     render(<PhoneSetupGate>Library</PhoneSetupGate>);
@@ -93,7 +95,7 @@ describe("the setup of a phone", () => {
     expect(syncPaired).toHaveBeenCalledOnce();
   });
 
-  it("adds only the picks the list shows", async () => {
+  it("adds only shown picks", async () => {
     mocked.usageAccess.mockResolvedValue(true);
     mocked.listGames.mockResolvedValue([]);
     render(<PhoneSetupGate>Library</PhoneSetupGate>);
@@ -112,7 +114,8 @@ describe("the setup of a phone", () => {
     ]);
   });
 
-  it("keeps Show every app ticked while the list loads", async () => {
+  it("keeps Show every app ticked", async () => {
+    // The box was ticked while the list of apps loaded.
     let listed: (found: PhoneApp[]) => void = () => {};
     mocked.listPhoneApps.mockReturnValue(new Promise((resolve) => (listed = resolve)));
     mocked.usageAccess.mockResolvedValue(true);
@@ -131,7 +134,7 @@ describe("the setup of a phone", () => {
     expect(screen.getByText("Library")).toBeTruthy();
   });
 
-  it("shows the library when the phone cannot be asked", async () => {
+  it("shows library if asking fails", async () => {
     mocked.usageAccess.mockRejectedValue(new Error("no plugin"));
     render(<PhoneSetupGate>Library</PhoneSetupGate>);
     expect(await screen.findByText("Library")).toBeTruthy();

@@ -20,7 +20,8 @@ describe("the contrast the system asks for", () => {
     vi.restoreAllMocks();
   });
 
-  it("follows Android's level, kept between none and all", () => {
+  it("follows Android contrast level", () => {
+    // The level Android tells stays between none and all.
     const { result } = renderHook(() => useContrast());
     expect(result.current).toBe(0);
     tell("--os-contrast", "0.50");
@@ -33,7 +34,8 @@ describe("the contrast the system asks for", () => {
     expect(result.current).toBe(0);
   });
 
-  it("takes all of it where a system asks for more", () => {
+  it("full contrast when system asks", () => {
+    // The system asks for more through its media query.
     const listeners = new Set<() => void>();
     let more = false;
     vi.spyOn(window, "matchMedia").mockImplementation(

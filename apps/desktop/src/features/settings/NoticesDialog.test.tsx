@@ -16,7 +16,7 @@ describe("the third-party notices", () => {
     expect(await screen.findByText("Mona Sans 5.3.0, OFL-1.1")).toBeDefined();
   });
 
-  it("says so when the build carries none", async () => {
+  it("says when build has none", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 404 })));
     render(<NoticesDialog onClose={() => {}} />);
     expect(await screen.findByText("This build carries no notices. The installers do.")).toBeDefined();

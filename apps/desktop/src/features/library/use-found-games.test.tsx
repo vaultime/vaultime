@@ -86,7 +86,7 @@ describe("useFoundGames", () => {
     await waitFor(() => expect(result.current.found).toEqual(BOTH));
   });
 
-  it("shows the offer before the added games", async () => {
+  it("shows offer before added games", async () => {
     const { result } = renderHook(() => useFoundGames(false));
     await waitFor(() => expect(result.current.found).toEqual(BOTH));
     act(() => result.current.dismiss());
@@ -95,7 +95,8 @@ describe("useFoundGames", () => {
     expect(result.current.found).toBeNull();
   });
 
-  it("asks again only as the window comes back", async () => {
+  it("asks again only on return", async () => {
+    // Only as the window comes back, never right after a dismiss.
     vi.mocked(api.listFoundGames).mockResolvedValue({ games: [], unpicked: [], added: [HADES] });
     const { result } = renderHook(() => useFoundGames(false));
     await waitFor(() => expect(result.current.found).not.toBeNull());

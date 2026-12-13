@@ -127,7 +127,8 @@ describe("restoring a cloud backup", () => {
     window.localStorage.clear();
   });
 
-  it("lets a fresh install take over the PC that made the backup", async () => {
+  it("fresh install takes over PC", async () => {
+    // The install continues as the PC that made the backup.
     vi.mocked(getThisPc).mockResolvedValue(thisPc(true));
     const { refresh, restoreRemoteBackup } = renderPage(
       cloudBackup("laptop"),
@@ -141,7 +142,8 @@ describe("restoring a cloud backup", () => {
     expect(refresh).toHaveBeenCalled();
   });
 
-  it("never takes over a PC with history", async () => {
+  it("never takes over with history", async () => {
+    // This PC is no fresh install, as it holds play of its own.
     vi.mocked(getThisPc).mockResolvedValue(thisPc(false));
     const { refresh, restoreRemoteBackup } = renderPage(cloudBackup("laptop"), restored(null));
 
@@ -151,14 +153,16 @@ describe("restoring a cloud backup", () => {
     expect(refresh).toHaveBeenCalled();
   });
 
-  it("never takes over unasked when the backup names no PC", async () => {
+  it("unnamed backup never takes over", async () => {
+    // A fresh install, but the backup names no PC to continue as.
     vi.mocked(getThisPc).mockResolvedValue(thisPc(true));
     const unnamed = renderPage(cloudBackup(null), restored(null));
     expect(await restoreTheBackup()).not.toContain("set up again");
     await waitFor(() => expect(unnamed.restoreRemoteBackup).toHaveBeenCalledWith("backup-1", false));
   });
 
-  it("does not take over when this PC cannot be checked", async () => {
+  it("unchecked PC never takes over", async () => {
+    // Reading this PC fails, as when the database is locked.
     vi.mocked(getThisPc).mockRejectedValue(new Error("the database is locked"));
     const { restoreRemoteBackup } = renderPage(cloudBackup("laptop"), restored(null));
     expect(await restoreTheBackup()).not.toContain("set up again");
@@ -167,7 +171,8 @@ describe("restoring a cloud backup", () => {
 });
 
 describe("the account on the Cloud page", () => {
-  it("takes this PC's place back once another install backs up as it", async () => {
+  it("takes back this PC", async () => {
+    // Another Vaultime install now backs up as this PC.
     const reclaimPc = vi.fn(async () => {});
     renderPage(cloudBackup("this-pc"), restored(null), {
       writerMoved: "Another Vaultime now backs up as this PC.",
@@ -178,7 +183,7 @@ describe("the account on the Cloud page", () => {
     expect(reclaimPc).toHaveBeenCalledOnce();
   });
 
-  it("asks the password for a new recovery key", async () => {
+  it("new recovery key needs password", async () => {
     const newRecoveryKey = vi.fn(async () => {});
     renderPage(cloudBackup("this-pc"), restored(null), { newRecoveryKey });
     fireEvent.click(await screen.findByRole("button", { name: "New recovery key" }));
@@ -209,7 +214,8 @@ describe("the account on the Cloud page", () => {
 
   const oldAccount: OldAccount = { server: "https://vaultime.example.com", username: "player@example.com", has_backup_key: false };
 
-  it("moves an account of 0.7 with a new password and its backup passphrase", async () => {
+  it("moves account of 0.7", async () => {
+    // It takes the old password, a new one and the old backup passphrase.
     const moveOldAccount = vi.fn(async () => {});
     renderPage(cloudBackup("this-pc"), restored(null), { account: null, oldAccount, moveOldAccount });
     expect(screen.queryByText("Your server")).toBeNull();
@@ -226,7 +232,8 @@ describe("the account on the Cloud page", () => {
     expect(await screen.findByText("Signed in as player@example.com.")).toBeTruthy();
   });
 
-  it("signs out of an account of 0.7 only once the player hears what it forgets", async () => {
+  it("warns before 0.7 sign-out", async () => {
+    // The player hears what the sign-out forgets and may keep the account.
     const signOut = vi.fn(async () => {});
     renderPage(cloudBackup("this-pc"), restored(null), { account: null, oldAccount, signOut });
     fireEvent.click(screen.getByRole("button", { name: "Sign out instead" }));
@@ -240,7 +247,8 @@ describe("the account on the Cloud page", () => {
     expect(signOut).toHaveBeenCalledOnce();
   });
 
-  it("shows the cached backups only while the server is out of reach", async () => {
+  it("cached backups only when offline", async () => {
+    // A server that ended the sign-in shows no cached list.
     window.localStorage.clear();
     const listBackups = vi
       .fn()
@@ -255,7 +263,8 @@ describe("the account on the Cloud page", () => {
     expect(await screen.findByText(/not reachable. Showing the cloud backups it listed last time/)).toBeTruthy();
   });
 
-  it("reads the backups and devices again once a phone may reach its server at home", async () => {
+  it("rereads once home server reachable", async () => {
+    // A phone reaches a server at home once the player allows Nearby devices.
     const refused = new Error("Android keeps Vaultime from your server at home until you allow Nearby devices for it.");
     const listBackups = vi.fn().mockRejectedValueOnce(refused).mockResolvedValue([cloudBackup("this-pc")]);
     const desk: CloudDevice = {
@@ -281,7 +290,8 @@ describe("the account on the Cloud page", () => {
     expect(screen.queryByText(refused.message)).toBeNull();
   });
 
-  it("drops a list that answers late for an account it no longer shows", async () => {
+  it("drops list of previous account", async () => {
+    // That list answers only after the page shows another account.
     let answer: (backups: CloudBackupRecord[]) => void = () => {};
     const late = vi.fn(() => new Promise<CloudBackupRecord[]>((resolve) => (answer = resolve)));
     const { update } = renderPage(cloudBackup("this-pc"), restored(null), { listBackups: late });
@@ -293,7 +303,8 @@ describe("the account on the Cloud page", () => {
     expect(screen.queryByText("Before the reinstall")).toBeNull();
   });
 
-  it("keeps a newer list when an older one answers late", async () => {
+  it("keeps newer list over older", async () => {
+    // The older list answers only after Back up now read a newer one.
     let answer: (backups: CloudBackupRecord[]) => void = () => {};
     const uploaded = { ...cloudBackup("this-pc"), id: "backup-2", label: "Just now" };
     const listBackups = vi
@@ -312,7 +323,8 @@ describe("the account on the Cloud page", () => {
     expect(screen.getByText("Just now")).toBeTruthy();
   });
 
-  it("leaves the account shown alone when an upload of the one before answers late", async () => {
+  it("ignores upload of previous account", async () => {
+    // The upload answers only after the page shows another account.
     window.localStorage.clear();
     let upload: (result: unknown) => void = () => {};
     const uploadRemoteBackup = vi.fn().mockReturnValueOnce(new Promise((resolve) => (upload = resolve)));
@@ -337,7 +349,8 @@ describe("the list of cloud backups", () => {
     window.localStorage.clear();
   });
 
-  it("reads again when an automatic backup went up while the page is open", async () => {
+  it("reads again after automatic backup", async () => {
+    // The automatic backup goes up while the page is open.
     const listBackups = vi.fn(async () => [cloudBackup("this-pc")]);
     const { update } = renderPage(cloudBackup("this-pc"), restored(null), { listBackups, autoUploads: 0 });
     await waitFor(() => expect(listBackups).toHaveBeenCalledOnce());
@@ -345,7 +358,8 @@ describe("the list of cloud backups", () => {
     await waitFor(() => expect(listBackups).toHaveBeenCalledTimes(2));
   });
 
-  it("reads again when Back up now comes too soon after an automatic backup, which then shows", async () => {
+  it("reads again after early refusal", async () => {
+    // Back up now comes too soon after an automatic backup, which then shows.
     const listBackups = vi.fn(async () => [cloudBackup("this-pc")]);
     const uploadRemoteBackup = vi.fn(async () => {
       throw { kind: "cloud", message: "wait at least 15 minutes between cloud backups" };
@@ -368,7 +382,7 @@ describe("the list of cloud backups", () => {
     expect(await screen.findByText(/hourly cleanup of this account has failed for 3h/)).toBeTruthy();
   });
 
-  it("says when a PC backs up by itself", () => {
+  it("says when automatic backups run", () => {
     renderPage(cloudBackup("this-pc"), restored(null));
     expect(screen.getByText("Back up automatically")).toBeTruthy();
     expect(screen.getByText("After you play, at most every hour, and once a day.")).toBeTruthy();
@@ -379,7 +393,7 @@ describe("the list of cloud backups", () => {
     expect(screen.getByText(/backups of your other PCs failed: Could not reach the cloud server/)).toBeTruthy();
   });
 
-  it("says why this PC is no longer signed in once the server ended its sign-in", () => {
+  it("says server ended sign-in", () => {
     renderPage(cloudBackup("this-pc"), restored(null), { account: null, signInEnded: true });
     expect(screen.getByText(/no longer signed in to the cloud server/)).toBeTruthy();
   });

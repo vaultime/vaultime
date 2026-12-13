@@ -11,7 +11,8 @@ beforeAll(() => loadSampleData("?mock=unplayed"));
 const heading = (name: string) => screen.findByRole("heading", { level: 1, name }, { timeout: 8000 });
 
 describe("a library whose games wait for their first session", () => {
-  it("says on Home, the journal and the stats that starting a game is enough", { timeout: 20_000 }, async () => {
+  it("says starting game is enough", { timeout: 20_000 }, async () => {
+    // Home, the journal and the stats each say it.
     const { at, navigate } = openApp("/home");
     const hero = (await heading("Nothing played yet")).closest("section");
     expect(hero?.textContent).toContain("Watching");

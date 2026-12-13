@@ -19,7 +19,8 @@ function showAt(path: string, cloud: boolean) {
 }
 
 describe("the narrow rail", () => {
-  it("lists the places of the tabs and lights the one a page belongs to", () => {
+  it("lists tab places, lights current", () => {
+    // A page opened from a tab lights that tab.
     const rail = showAt("/library/game-2", false);
     const links = within(rail).getAllByRole("link");
     expect(links.map((link) => link.textContent || link.getAttribute("aria-label"))).toEqual([
@@ -33,7 +34,7 @@ describe("the narrow rail", () => {
     expect(within(rail).getByRole("link", { name: "Home" }).getAttribute("aria-current")).toBeNull();
   });
 
-  it("shows Cloud at its foot while cloud backup is on", () => {
+  it("shows Cloud with cloud backup", () => {
     const rail = showAt("/home", true);
     expect(within(rail).getByRole("link", { name: /Cloud/ })).toBeDefined();
   });

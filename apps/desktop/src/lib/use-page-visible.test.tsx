@@ -23,7 +23,8 @@ describe("a check each time the window shows", () => {
     setVisibility("visible");
   });
 
-  it("runs when the window shows again, at most every SHOWN_CHECK_MIN_MS, never at start", () => {
+  it("runs when window shows again", () => {
+    // It runs at most every SHOWN_CHECK_MIN_MS and never at start.
     const run = vi.fn();
     renderHook(() => useOnShown(run));
     expect(run).not.toHaveBeenCalled();
@@ -39,7 +40,8 @@ describe("a check each time the window shows", () => {
     expect(run).toHaveBeenCalledOnce();
   });
 
-  it("runs when a window that stayed visible behind a game gets the focus back", () => {
+  it("runs on focus regained", () => {
+    // The window stayed visible behind a game.
     const run = vi.fn();
     renderHook(() => useOnShown(run));
     vi.advanceTimersByTime(SHOWN_CHECK_MIN_MS);
@@ -54,7 +56,8 @@ describe("a check each time the window shows", () => {
     expect(run).toHaveBeenCalledOnce();
   });
 
-  it("runs when a window that started in the tray first shows", () => {
+  it("runs when tray window shows", () => {
+    // The window started in the tray.
     setVisibility("hidden");
     const run = vi.fn();
     renderHook(() => useOnShown(run));

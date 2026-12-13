@@ -22,7 +22,8 @@ const ctrl = (name: string, target?: Element) => key({ key: name, ctrlKey: true 
 const heading = (name: string) => screen.findByRole("heading", { level: 1, name }, { timeout: 8000 });
 
 describe("the keys of the app", () => {
-  it("read the brackets AltGr types and digits where they sit, and leave other modifiers alone", () => {
+  it("read AltGr brackets and digits", () => {
+    // Digits count where they sit, and other modifiers leave a key unread.
     const press = (init: KeyboardEventInit & { altGraph?: boolean }) => {
       const event = new KeyboardEvent("keydown", init);
       event.getModifierState = (state: string) => state === "AltGraph" && Boolean(init.altGraph);
@@ -48,7 +49,8 @@ describe("the keys of the app", () => {
     expect(placeOf(press({ key: "5", code: "Digit5", ctrlKey: true }))).toBeNull();
   });
 
-  it("take Command alone on a Mac, where Control and a letter edit text", () => {
+  it("take only Command on Mac", () => {
+    // On a Mac, Control and a letter edit text.
     const press = (init: KeyboardEventInit) => new KeyboardEvent("keydown", init);
     expect(commandHeld(press({ key: "k", metaKey: true }), true)).toBe(true);
     expect(commandHeld(press({ key: "k", ctrlKey: true }), true)).toBe(false);
@@ -58,7 +60,8 @@ describe("the keys of the app", () => {
     expect(commandHeld(press({ key: "k", metaKey: true }), false)).toBe(true);
   });
 
-  it("step through the history with Command and a bracket on a Mac", () => {
+  it("step history with Command brackets", () => {
+    // The keys step only on a Mac.
     const press = (init: KeyboardEventInit) => new KeyboardEvent("keydown", init);
     expect(historyStepOf(press({ key: "[", metaKey: true }), true)).toBe(-1);
     expect(historyStepOf(press({ key: "]", metaKey: true }), true)).toBe(1);
@@ -71,7 +74,8 @@ describe("the keys of the app", () => {
     expect(historyStepOf(press({ key: "[", metaKey: true }), false)).toBe(0);
   });
 
-  it("open the places, but not from a field or the palette", { timeout: 20_000 }, async () => {
+  it("open places outside fields", { timeout: 20_000 }, async () => {
+    // Neither a field nor the palette lets the keys open a place.
     const { at } = openApp("/home");
     await screen.findByText("Active share", undefined, { timeout: 8000 });
     ctrl("2");
@@ -98,7 +102,8 @@ describe("the keys of the app", () => {
     expect(journal.textContent).toContain("Ctrl 2");
   });
 
-  it("step the journal by weeks, but not in a field", { timeout: 20_000 }, async () => {
+  it("step the journal by weeks", { timeout: 20_000 }, async () => {
+    // A field keeps the keys for itself.
     openApp("/journal");
     await heading("This week");
     key({ key: "[" });
@@ -122,7 +127,7 @@ describe("the keys of the app", () => {
     await heading("This year");
   });
 
-  it("leave the compact shell's search its keys", { timeout: 20_000 }, async () => {
+  it("leave compact search its keys", { timeout: 20_000 }, async () => {
     compactWindow();
     const { at } = openApp("/journal");
     await heading("This week");
@@ -136,7 +141,8 @@ describe("the keys of the app", () => {
     await heading("This week");
   });
 
-  it("open a tab's page in the compact shell as its tab does", { timeout: 20_000 }, async () => {
+  it("open tab pages like tabs", { timeout: 20_000 }, async () => {
+    // In the compact shell the key replaces the page as its tab does.
     compactWindow();
     const { at, navigate } = openApp("/journal");
     await heading("This week");
@@ -148,7 +154,8 @@ describe("the keys of the app", () => {
     expect(at()).toBe("/stats");
   });
 
-  it("list the shortcuts in a sheet that leaves no step behind", { timeout: 20_000 }, async () => {
+  it("list shortcuts in a sheet", { timeout: 20_000 }, async () => {
+    // The sheet leaves no step behind in the history.
     const { at } = openApp("/stats");
     await heading("This year");
     key({ key: "/", ctrlKey: true, shiftKey: true });

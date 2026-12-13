@@ -78,7 +78,8 @@ describe("the backups so far", () => {
     expect(await screen.findByText("No backups saved or restored yet.")).toBeTruthy();
   });
 
-  it("show where each one went whole, the path on a line of its own", () => {
+  it("show each whole path", () => {
+    // The path takes a line of its own and wraps instead of shortening.
     const path = "C:\\Users\\kim\\AppData\\Local\\com.vaultime.app\\backups\\vaultime-backup-20261207T091500Z";
     renderSection([
       {
@@ -105,7 +106,8 @@ describe("restoring a local backup", () => {
     vi.mocked(api.inspectLocalBackup).mockReset();
   });
 
-  it("takes over the backup's PC when the preview offered it, then reads everything again", async () => {
+  it("takes over when preview offers", async () => {
+    // Everything reads again after the restore.
     const laptop = { device_id: "laptop", name: "Laptop" };
     vi.mocked(api.inspectLocalBackup).mockResolvedValue(backup(laptop));
     vi.mocked(api.importLocalBackup).mockResolvedValue(backup(laptop));
@@ -118,7 +120,8 @@ describe("restoring a local backup", () => {
     expect(refresh).toHaveBeenCalled();
   });
 
-  it("says a backup of what it replaces comes first only while there is something to keep", async () => {
+  it("mentions first backup when needed", async () => {
+    // An empty library has nothing for that first backup to keep.
     vi.mocked(api.inspectLocalBackup).mockResolvedValue(backup(null));
     const saved = /saves a backup of what it replaces first/;
     renderSection([], []);
@@ -132,7 +135,7 @@ describe("restoring a local backup", () => {
     expect(await screen.findByText(saved)).toBeTruthy();
   });
 
-  it("never takes over when the preview did not offer it", async () => {
+  it("never takes over unoffered", async () => {
     vi.mocked(api.inspectLocalBackup).mockResolvedValue(backup(null));
     vi.mocked(api.importLocalBackup).mockResolvedValue(backup(null));
     const { refresh } = renderSection();
@@ -143,7 +146,8 @@ describe("restoring a local backup", () => {
     await waitFor(() => expect(refresh).toHaveBeenCalled());
   });
 
-  it("restores a backup saved as one file, like a phone's", async () => {
+  it("restores single file backup", async () => {
+    // A phone saves its backups as one zip file like this.
     const file = "D:\\Phone\\vaultime-backup-2026-12-04.zip";
     vi.mocked(dialog.open).mockResolvedValueOnce(file);
     vi.mocked(api.inspectLocalBackup).mockResolvedValue({ ...backup(null), backup_path: file });
@@ -160,7 +164,8 @@ describe("restoring a local backup", () => {
     expect(api.importLocalBackup).toHaveBeenCalledWith(file, false);
   });
 
-  it("shows the restored automatic backup setting and keeps saying what happened", async () => {
+  it("shows restored automatic backup setting", async () => {
+    // The note that the backup was restored stays.
     vi.mocked(api.inspectLocalBackup).mockResolvedValue(backup(null));
     vi.mocked(api.importLocalBackup).mockResolvedValue(backup(null));
     const { settingsRead } = renderSection();

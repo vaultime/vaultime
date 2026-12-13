@@ -31,7 +31,7 @@ function renderKey(replaced = false, exposed: string | null = null, unsettled: s
 }
 
 describe("the recovery key", () => {
-  it("closes only once the player says they keep it", () => {
+  it("closes once player keeps it", () => {
     const dismiss = renderKey();
     expect(screen.getByText(KEY).previousElementSibling?.textContent).toBe("Recovery key");
     expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
@@ -55,7 +55,8 @@ describe("the recovery key", () => {
     expect(screen.getByText(KEY)).toBeTruthy();
   });
 
-  it("copies the key and says where the core saved it", async () => {
+  it("copies and saves key", async () => {
+    // The note names the file the core saved it to.
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     dialog.save.mockResolvedValueOnce("/home/anna/vaultime");
@@ -80,7 +81,7 @@ describe("the recovery key", () => {
     expect(screen.queryByText(/no longer works/)).toBeNull();
   });
 
-  it("saves nothing when the player cancels the save dialog", async () => {
+  it("cancelled save writes nothing", async () => {
     core.cloudSaveRecoveryKey.mockClear();
     dialog.save.mockResolvedValueOnce(null);
     renderKey();

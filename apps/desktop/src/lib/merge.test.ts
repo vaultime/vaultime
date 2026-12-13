@@ -43,7 +43,8 @@ describe("merge text", () => {
     );
   });
 
-  it("notes trust after an empty first merge", () => {
+  it("notes trust after empty merge", () => {
+    // A first merge that brings no session still lets this PC trust the other.
     const nothingYet = { ...preview, new_sessions: 0, running_there: 1, first_merge: true, records_trust: true };
     expect(mergeChangesSomething(nothingYet)).toBe(true);
     expect(mergeHeadline(nothingYet)).toMatch(
@@ -59,7 +60,8 @@ describe("merge text", () => {
     expect(mergeHeadline(noKey)).toMatch(/yet, so Laptop stays unmerged\. Merge a later backup/);
   });
 
-  it("counts sessions here that pass their check now", () => {
+  it("counts sessions vouched for now", () => {
+    // These are sessions already here that pass their check only now.
     expect(mergeHeadline({ ...preview, new_sessions: 0, vouched_now: 2 })).toMatch(
       /^With Laptop's backup of .+, 2 sessions here pass their check now\.$/,
     );
@@ -71,7 +73,8 @@ describe("merge text", () => {
     expect(mergeChangesSomething({ ...preview, new_sessions: 0, vouched_now: 1 })).toBe(true);
   });
 
-  it("names what stays as it is and what comes in unvouched", () => {
+  it("notes kept and unvouched sessions", () => {
+    // Each case that keeps a session or lets one in unvouched gets a note.
     expect(mergeNotes(preview)).toEqual([]);
     const notes = mergeNotes({
       ...preview,
@@ -100,7 +103,8 @@ describe("merge text", () => {
     ]);
   });
 
-  it("says what stays of sessions that went on there and fail their check", () => {
+  it("notes copy of failing update", () => {
+    // Sessions that went on there fail their check, so the copy here stays.
     const failing = (session_id: string) => ({
       session_id,
       game_title: "Hades",
@@ -115,7 +119,8 @@ describe("merge text", () => {
     ]);
   });
 
-  it("says when another PC's newest backup comes in", () => {
+  it("says when backup comes in", () => {
+    // The backup is another PC's newest, merged before or not.
     const pc = { backup_created_at: at(2026, 10, 3, 12), sessions_count: 12, merged_before: true, newer: true };
     expect(backupHint({ ...pc, merged_before: false })).toMatch(/12 sessions\. After the first merge, newer backups come in by themselves\.$/);
     expect(backupHint(pc)).toMatch(/It comes in by itself within the hour\.$/);
@@ -125,7 +130,8 @@ describe("merge text", () => {
     expect(backupHint(pc, { ...waits, outcome: "merged" })).toMatch(/within the hour\.$/);
   });
 
-  it("says when a merge from the cloud counts only the keys a PC registered there", () => {
+  it("says cloud counts registered keys", () => {
+    // A first merge from the cloud counts only the keys the PC registered there.
     expect(mergeNotes({ ...preview, first_merge: true }, { fromCloud: true })).toEqual([
       "Vaultime has not seen Laptop before, so it takes its ledger at its word for the keys Laptop registered with the cloud.",
     ]);
@@ -139,14 +145,16 @@ describe("merge text", () => {
     ]);
   });
 
-  it("says when the keys a PC known only through others registered are taken at their word", () => {
+  it("notes keys known through others", () => {
+    // The PC is known only through others, so its registered keys count.
     expect(mergeNotes({ ...preview, known_through_others: true }, { fromCloud: true })).toEqual([
       "Vaultime knew Laptop only from the backups of other PCs, so it takes its ledger at its word for the keys Laptop registered with the cloud.",
     ]);
     expect(mergeNotes({ ...preview, new_sessions: 0, known_through_others: true })).toEqual([]);
   });
 
-  it("offers a merge that only trusts a new key the player vouched for", () => {
+  it("offers merge that trusts key", () => {
+    // The merge brings nothing but a new key the player vouched for.
     const vouching = { ...preview, new_sessions: 0, vouches_keys: true };
     expect(mergeChangesSomething(vouching)).toBe(true);
     expect(mergeHeadline(vouching)).toMatch(/but merging it lets this PC trust Laptop's new key/);

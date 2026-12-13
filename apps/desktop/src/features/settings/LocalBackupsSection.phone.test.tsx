@@ -91,7 +91,8 @@ describe("local backups on a phone", () => {
     vi.clearAllMocks();
   });
 
-  it("saves one file through the picker and offers no folders", async () => {
+  it("saves one file via picker", async () => {
+    // A phone offers no folder to change and no switch.
     renderSection();
     expect(screen.queryByRole("switch")).toBeNull();
     expect(screen.queryByRole("button", { name: "Change" })).toBeNull();
@@ -105,7 +106,8 @@ describe("local backups on a phone", () => {
     expect(core.recordSavedBackup).toHaveBeenCalledWith("saved-checksum", "vaultime-backup-2026-12-04.zip");
   });
 
-  it("offers zip files under every type a cloud drive gives them", async () => {
+  it("offers zips under every type", async () => {
+    // A cloud drive gives zip files types of its own.
     renderSection();
     await pickLaptopBackup();
     const [{ filters }] = platform.openFile.mock.calls[0] as unknown as [{ filters: unknown }];
@@ -113,7 +115,7 @@ describe("local backups on a phone", () => {
     expect(filters).toBe((await import("@/lib/platform")).BACKUP_FILES_TO_OPEN);
   });
 
-  it("lists no saved backup when the copy fails", async () => {
+  it("failed copy lists no backup", async () => {
     platform.saveFile.mockImplementationOnce(async (_options, write) => {
       await write(STAGED);
       throw new Error("the file could not be saved");
@@ -126,7 +128,8 @@ describe("local backups on a phone", () => {
     expect(core.recordSavedBackup).not.toHaveBeenCalled();
   });
 
-  it("restores a file of another device without taking its place, then lets the copy go", async () => {
+  it("restores file of other device", async () => {
+    // A phone never takes the place of another and lets the copy go after.
     renderSection();
     const release = await pickLaptopBackup();
     expect(core.inspectLocalBackup).toHaveBeenCalledWith(OPENED);
@@ -141,7 +144,8 @@ describe("local backups on a phone", () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
-  it("lets the copy go when the restore is cancelled or the file is no backup", async () => {
+  it("cancel or refusal releases copy", async () => {
+    // The player cancels the restore, or the file is no backup.
     renderSection();
     const release = await pickLaptopBackup();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));

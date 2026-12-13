@@ -69,7 +69,8 @@ describe("devices at home", () => {
     core.pairingRemove.mockResolvedValue(false);
   });
 
-  it("lists the paired devices and syncs only with a host this one dials", async () => {
+  it("syncs only with hosts", async () => {
+    // Every paired device shows, and a guest offers no Sync now.
     renderSection();
     const laptop = await row("Laptop");
     expect(within(laptop).getByText(/Not synced yet/)).toBeTruthy();
@@ -81,7 +82,8 @@ describe("devices at home", () => {
     expect(await screen.findByText("Synced with Laptop. It had nothing new.")).toBeTruthy();
   });
 
-  it("shows how a sync the core ran by itself went", async () => {
+  it("shows background sync result", async () => {
+    // The core ran the sync by itself and told the page.
     renderSection();
     expect(within(await row("Laptop")).getByText(/Not synced yet/)).toBeTruthy();
     core.pairingDevices.mockResolvedValue([
@@ -92,7 +94,8 @@ describe("devices at home", () => {
     expect(within(await row("Laptop")).getByText(/The last sync failed/)).toBeTruthy();
   });
 
-  it("offers to unlock the pairing key only where the store kept it from a sync", async () => {
+  it("offers unlock only when locked", async () => {
+    // The credential store kept the pairing key from a sync.
     core.pairingDevices.mockResolvedValue([
       { ...PHONE_GUEST, locked: true, last_error: "The store is locked." },
       LAPTOP_HOST,
@@ -145,7 +148,8 @@ describe("devices at home", () => {
     expect(await screen.findByText("Vaultime forgot Laptop. Its play that came in stays.")).toBeTruthy();
   });
 
-  it("says why a sync failed and why a backup waits", () => {
+  it("says why sync failed", () => {
+    // It also says why the newest backup waits for the player.
     expect(pairedHint({ ...LAPTOP_HOST, last_error: "The computer did not answer.", waiting: "new_key" })).toBe(
       "Its newest backup brings a key this PC does not know yet, so it waits for you. The last sync failed: The computer did not answer. Not synced yet.",
     );

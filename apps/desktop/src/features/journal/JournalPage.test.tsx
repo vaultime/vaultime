@@ -24,7 +24,8 @@ async function openJournal() {
 }
 
 describe("the journal", () => {
-  it("keeps the week paged to and the step's focus, and back returns to it", { timeout: 20_000 }, async () => {
+  it("back returns to paged week", { timeout: 20_000 }, async () => {
+    // The step button keeps the focus while the weeks page.
     const navigate = await openJournal();
     const previous = screen.getByRole("button", { name: "Previous week" });
     previous.focus();
@@ -39,7 +40,8 @@ describe("the journal", () => {
     expect((await heading(/^Week of /)).textContent).toBe(paged);
   });
 
-  it("goes to a typed day only once it is whole, back from its button", { timeout: 20_000 }, async () => {
+  it("goes to whole typed days", { timeout: 20_000 }, async () => {
+    // A partly typed year stays put, with the focus back on its button.
     await openJournal();
     fireEvent.click(screen.getByRole("button", { name: "Go to a day" }));
     const field = screen.getAllByLabelText("Go to a day").find((element) => element.tagName === "INPUT")!;
@@ -58,7 +60,8 @@ describe("the journal", () => {
     await heading("Last week");
   });
 
-  it("heads a week that cannot be read and steps on from it", { timeout: 20_000 }, async () => {
+  it("heads an unreadable week", { timeout: 20_000 }, async () => {
+    // The week steps still lead on from it.
     await openJournal();
     failing.add("get_journal_week");
     fireEvent.click(screen.getByRole("button", { name: "Previous week" }));
@@ -96,7 +99,7 @@ describe("the journal", () => {
     }
   });
 
-  it("draws its lines from the week's own rows", { timeout: 20_000 }, async () => {
+  it("draws lines from week rows", { timeout: 20_000 }, async () => {
     // The week counts a session other than the library does, as when a
     // write landed between the two reads.
     type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -163,7 +166,7 @@ describe("the journal", () => {
     await waitFor(() => expect(screen.queryByText(/could not read why/)).toBeNull());
   });
 
-  it("reads the events of the week's sessions only", { timeout: 20_000 }, async () => {
+  it("reads only week session events", { timeout: 20_000 }, async () => {
     type Invoke = (cmd: string, args?: Record<string, unknown>, ...rest: unknown[]) => Promise<unknown>;
     const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
     const answer = internals.invoke;
@@ -191,7 +194,8 @@ describe("the journal", () => {
     }
   });
 
-  it("returns to the week a place kept while the page stays open", { timeout: 20_000 }, async () => {
+  it("restores week of kept place", { timeout: 20_000 }, async () => {
+    // The page stays open while the history steps back to an earlier place.
     const navigate = await openJournal();
     fireEvent.click(screen.getByRole("button", { name: "Previous week" }));
     await heading("Last week");

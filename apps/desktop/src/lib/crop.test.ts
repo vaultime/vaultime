@@ -23,7 +23,8 @@ const tall = { width: 600, height: 1200 };
 const close = (value: number, expected: number) => expect(value).toBeCloseTo(expected, 9);
 
 describe("toCrop", () => {
-  it("fills the cover with the middle of the image at zoom 1", () => {
+  it("fills cover with image middle", () => {
+    // At zoom 1 the frame takes the middle of a wide image.
     const crop = toCrop(fillView(wide), wide);
     // 400 high means a frame 300 wide in the middle of 1600.
     close(crop.width, 300 / 1600);
@@ -56,7 +57,7 @@ describe("toCrop", () => {
 });
 
 describe("initialView", () => {
-  it("fits wide images and fills tall ones", () => {
+  it("fits wide images, fills tall", () => {
     expect(initialView(wide, null)).toEqual(fitView(wide));
     expect(initialView(tall, null)).toEqual(fillView(tall));
     expect(initialView({ width: 500, height: 500 }, null).zoom).toBeLessThan(1);
@@ -77,14 +78,15 @@ describe("clampView", () => {
     expect(clampView({ zoom: 0, centerX: 800, centerY: 200 }, wide).zoom).toBe(min);
   });
 
-  it("never zooms a tiny image to a frame narrower than one of its pixels", () => {
+  it("caps zoom at one pixel", () => {
+    // A tiny image never shows a frame narrower than one of its pixels.
     const tiny = { width: 2, height: 3 };
     const { max } = zoomBounds(tiny);
     expect(max).toBe(2);
     expect(toCrop(clampView({ zoom: 100, centerX: 1, centerY: 1.5 }, tiny), tiny).width * tiny.width).toBeGreaterThanOrEqual(1);
   });
 
-  it("keeps a filled frame inside the image", () => {
+  it("keeps filled frame inside image", () => {
     const view = clampView({ zoom: 1, centerX: 0, centerY: 0 }, wide);
     const crop = toCrop(view, wide);
     close(crop.x, 0);
@@ -93,7 +95,7 @@ describe("clampView", () => {
     close(right.x + right.width, 1);
   });
 
-  it("keeps a fitted image inside the frame", () => {
+  it("keeps fitted image inside frame", () => {
     const fitted = fitView(wide);
     // A frame far below the image puts the image at its top edge, no further.
     const atTop = toCrop(clampView({ ...fitted, centerY: 10_000 }, wide), wide);
@@ -113,7 +115,7 @@ describe("panBy", () => {
 });
 
 describe("zoomAt", () => {
-  it("keeps the point under the pointer in place", () => {
+  it("keeps point under pointer still", () => {
     const start = clampView({ zoom: 1.5, centerX: 700, centerY: 200 }, wide);
     const anchor = { x: 0.2, y: 0.7 };
     const pointAt = (view: typeof start) => {
@@ -135,7 +137,7 @@ describe("zoomAt", () => {
 });
 
 describe("imagePlacement", () => {
-  it("draws the whole fitted image across the frame", () => {
+  it("draws fitted image across frame", () => {
     const place = imagePlacement(fitView(wide), wide, 300);
     close(place.left, 0);
     close(place.width, 300);
@@ -143,7 +145,7 @@ describe("imagePlacement", () => {
     close(place.top, (400 - 75) / 2);
   });
 
-  it("draws a filled image past the frame", () => {
+  it("draws filled image past frame", () => {
     const place = imagePlacement(fillView(tall), tall, 300);
     close(place.width, 300);
     close(place.height, 600);

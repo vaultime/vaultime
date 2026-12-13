@@ -24,7 +24,8 @@ const desktop: ReportFacts = {
 };
 
 describe("reportDetails", () => {
-  it("names the version, the system, how the PC detects play and its text size", () => {
+  it("lists details of a PC", () => {
+    // The version, system, play detection and text size all show.
     expect(reportDetails(desktop)).toBe(
       [
         "Vaultime 0.8.0",
@@ -39,7 +40,8 @@ describe("reportDetails", () => {
     );
   });
 
-  it("says a phone reads the usage history and names its text size", () => {
+  it("says phone reads usage history", () => {
+    // The phone's text size shows too, and no controllers.
     const text = reportDetails({
       ...desktop,
       diagnostics: { ...desktop.diagnostics!, platform: "android", arch: "aarch64" },
@@ -56,7 +58,8 @@ describe("reportDetails", () => {
     expect(text).not.toContain("Controllers");
   });
 
-  it("still says what it knows when the core did not answer", () => {
+  it("still reports without the core", () => {
+    // What the page knows itself still shows when the core did not answer.
     expect(reportDetails({ ...desktop, version: null, diagnostics: null })).toBe(
       ["Vaultime unknown", "System: unknown", "Window: expanded, 1440 x 900", "Text size: 130 %"].join("\n"),
     );

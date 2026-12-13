@@ -69,14 +69,14 @@ describe("describeSession", () => {
     );
   });
 
-  it("names the weekend and the small hours", () => {
+  it("names weekend and small hours", () => {
     expect(wordings(session(at(2026, 10, 3, 15, 0), 90))).toContain("A Saturday afternoon of play");
     expect(wordings(session(at(2026, 10, 4, 2, 0), 90))).toEqual(
       new Set(["A late night session", "An hour and a half in the small hours", "A Saturday night of play"]),
     );
   });
 
-  it("keeps the same words for the same session", () => {
+  it("same session keeps same words", () => {
     const evening = session(at(2026, 9, 29, 20, 12), 150);
     expect(describeSession(evening)).toEqual(describeSession({ ...evening }));
   });
@@ -92,7 +92,8 @@ describe("describeSession", () => {
     expect(describeSession(live, { gameTitle: "Elden Ring" })).toEqual({ before: "Playing ", em: "Elden Ring", after: " now" });
   });
 
-  it("says when all the time was taken out", () => {
+  it("says no play counted", () => {
+    // A correction took all of its time out.
     const discarded = session(at(2026, 9, 29, 20, 12), 165, { record_runtime_ms: 0, record_active_ms: 0, record_idle_ms: 0 });
     expect(describeSession(discarded)).toEqual({ before: "No play counted" });
     expect(phraseString(describeSession(discarded, { gameTitle: "Elden Ring" }))).toBe("No play counted for Elden Ring");
@@ -102,7 +103,8 @@ describe("describeSession", () => {
     const gameTitle = "Hades II";
     const earlier = session(at(2026, 9, 25, 20, 0), 60);
 
-    it("notes a first session, unless there was play before Vaultime", () => {
+    it("notes first session", () => {
+      // Play from before Vaultime makes it no first one.
       const first = session(at(2026, 9, 29, 20, 0), 15);
       expect(wordings(first, { gameTitle, gameSessions: [first] })).toEqual(
         new Set(["A first look at Hades II", "First steps in Hades II"]),
@@ -114,7 +116,8 @@ describe("describeSession", () => {
       );
     });
 
-    it("notes the hour mark a session passed, with play from before Vaultime", () => {
+    it("notes hour mark passed", () => {
+      // Play from before Vaultime counts toward the mark.
       const before = session(at(2026, 9, 25, 20, 0), 9 * 60);
       const past = session(at(2026, 9, 29, 20, 0), 90);
       expect(wordings(past, { gameTitle, gameSessions: [before, past] })).toEqual(
@@ -138,7 +141,8 @@ describe("describeSession", () => {
       expect(away(at(2025, 8, 1, 20, 0))).toContain("Back to Hades II after over a year");
     });
 
-    it("notes a game left running, through the evening only when it was long", () => {
+    it("notes game left running", () => {
+      // Only a long session gets the line about the evening.
       const open = session(at(2026, 9, 29, 19, 0), 150, { record_active_ms: 20 * MINUTE_MS, record_idle_ms: 130 * MINUTE_MS });
       expect(wordings(open, { gameTitle, gameSessions: [earlier, open] })).toEqual(
         new Set(["Hades II stayed open through the evening", "Hades II ran mostly on its own"]),
@@ -163,7 +167,8 @@ describe("describeSession", () => {
       );
     });
 
-    it("notes play past midnight and another round on the same day", () => {
+    it("notes midnight play, another round", () => {
+      // The other round falls on the same day.
       const late = session(at(2026, 9, 29, 23, 0), 90);
       expect(wordings(late, { gameTitle, gameSessions: [earlier, late] })).toEqual(
         new Set(["Into the small hours with Hades II", "Past midnight in Hades II"]),
@@ -178,7 +183,8 @@ describe("describeSession", () => {
       );
     });
 
-    it("words a line from the core's read alone", () => {
+    it("words line from core alone", () => {
+      // The core's read stands in for the game's other sessions.
       const long = session(at(2026, 9, 29, 19, 0), 150);
       const read = {
         sessions_count: 5,
@@ -203,7 +209,7 @@ describe("sessionAmounts", () => {
     expect(sessionAmounts(played)).toBe("1h 12m in all, 1h 05m active, 7m idle");
   });
 
-  it("shortens a session that was all active or all idle", () => {
+  it("shortens all active or idle", () => {
     expect(sessionAmounts(session(at(2026, 9, 29, 22, 10), 72))).toBe("1h 12m, all of it active");
     const idle = session(at(2026, 9, 29, 22, 10), 72, { record_active_ms: 0, record_idle_ms: 72 * MINUTE_MS });
     expect(sessionAmounts(idle)).toBe("1h 12m, all of it idle");
@@ -217,14 +223,15 @@ describe("play past midnight", () => {
   const late = session(at(2026, 10, 17, 22, 40), 215, { id: "late" });
   const sunday = new Date(2026, 9, 18);
 
-  it("names when a session that went on began", () => {
+  it("names when continued session began", () => {
     expect(beganWords(new Date(2026, 9, 17, 22, 40), sunday)).toBe("Saturday night");
     expect(beganWords(new Date(2026, 9, 17, 19, 0), sunday)).toBe("Saturday evening");
     expect(beganWords(new Date(2026, 9, 17, 2, 0), sunday)).toBe("early Saturday");
     expect(beganWords(new Date(2026, 9, 3, 20, 0), sunday)).toBe("3 October");
   });
 
-  it("puts the next day's part as the same session going on", () => {
+  it("words next day as continuing", () => {
+    // The part on the next day reads as the same session.
     const lines = new Set(
       Array.from({ length: 20 }, (_, index) => {
         const phrase = continuedPhrase({ ...late, id: `late-${index}` }, "Elden Ring", sunday);
@@ -237,7 +244,7 @@ describe("play past midnight", () => {
     expect(continuedPhrase(late, "Elden Ring", sunday)).toEqual(continuedPhrase(late, "Elden Ring", sunday));
   });
 
-  it("says when it ran all day or still runs", () => {
+  it("says all day or running", () => {
     const text = (phrase: ContinuedPhrase) =>
       `${phrase.before}${phrase.em}${phrase.middle}[${phrase.link}]${phrase.after}`;
     expect([
@@ -250,7 +257,8 @@ describe("play past midnight", () => {
     ]).toContain(text(continuedPhrase({ ...late, ended_at_wall: null }, "Elden Ring", sunday)));
   });
 
-  it("says why it counts before it began", () => {
+  it("says why it counts earlier", () => {
+    // Its time counts before its start, as the clock was set back.
     const text = (phrase: ContinuedPhrase) =>
       `${phrase.before}${phrase.em}${phrase.middle}[${phrase.link}]${phrase.after}`;
     expect([
@@ -260,7 +268,8 @@ describe("play past midnight", () => {
     expect(setBackLead(20 * MINUTE_MS)).toBe("The clock was set back, so 20m of it counted on ");
   });
 
-  it("gives the part after midnight and the part on a later day with the whole", () => {
+  it("gives later parts with whole", () => {
+    // It covers the part after midnight and the part on a later day.
     // Amounts never break across lines.
     const plain = (text: string) => text.replaceAll(" ", " ");
     expect(afterMidnightLead(135 * MINUTE_MS)).toBe("2h 15m of it after midnight, counted on ");
@@ -288,7 +297,8 @@ describe("sessionTrustNote", () => {
     expect(sessionTrustNote(recovered, [])).toBe("Rebuilt after an unclean exit.");
   });
 
-  it("mentions skipped sleep and ignores other sessions", () => {
+  it("mentions skipped sleep", () => {
+    // Flags of other sessions stay out.
     const played = session(at(2026, 9, 29, 21, 0), 60);
     const events = [
       event(played.id, "tracking_gap", { wall_gap_ms: 2 * HOUR_MS + 14 * MINUTE_MS }),
@@ -298,7 +308,8 @@ describe("sessionTrustNote", () => {
     expect(sessionTrustNote(played, [])).toBeNull();
   });
 
-  it("says how far a phone's clock was set", () => {
+  it("words phone clock set", () => {
+    // It says how far the clock was set, ahead or back.
     const played = session(at(2026, 9, 29, 21, 0), 60);
     const set = (clock_set_ms: number) => [event(played.id, "started", { clock_set_ms })];
     expect(sessionTrustNote(played, set(24 * HOUR_MS))).toBe(
@@ -324,7 +335,7 @@ describe("sessionTrustNote", () => {
     expect(sessionTrustNote(played, [event(played.id, "started", {})])).toBeNull();
   });
 
-  it("says when a phone's times are a guess", () => {
+  it("says phone times are guessed", () => {
     const played = session(at(2026, 9, 29, 21, 0), 60);
     const guessed = [event(played.id, "ended", { runtime_ms: HOUR_MS, clock_guessed: true })];
     expect(sessionTrustNote(played, guessed)).toBe(
@@ -361,7 +372,7 @@ describe("sessionTrustNote", () => {
     expect(sessionTrustNote(flagged, jumped)).toBe("Vaultime's own clocks disagreed during it.");
   });
 
-  it("gives the reason of a correction and of a session added by hand", () => {
+  it("gives correction and manual reasons", () => {
     const edited = session(at(2026, 9, 29, 21, 0), 30, { integrity_status: "edited" });
     const corrected = [
       event(edited.id, "corrected", { reason: "left it running", runtime_ms: 30 * MINUTE_MS, previous: { runtime_ms: 5 * HOUR_MS } }),
@@ -388,7 +399,7 @@ describe("copiesNote", () => {
   const read = (device: string) => session(at(2026, 11, 2, 18), 50, { device_id: device });
   const counting = read("pixel-new");
 
-  it("names where else the play was read", () => {
+  it("names other reads of play", () => {
     expect(copiesNote(counting, [], nameOf)).toBeNull();
     expect(copiesNote(counting, [read("tablet")], nameOf)).toBe("Also read on Tablet, counted once.");
     expect(copiesNote(counting, [read("pixel-old"), read("tablet"), read("tablet")], nameOf)).toBe(

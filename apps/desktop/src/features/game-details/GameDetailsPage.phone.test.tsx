@@ -46,7 +46,8 @@ async function sentenceOf(gameId: string) {
 }
 
 describe("the page of a game never played, on a phone", () => {
-  it("says how the phone counts its own app, and nothing of the sort for other games", { timeout: 20_000 }, async () => {
+  it("says how own apps count", { timeout: 20_000 }, async () => {
+    // Games of another device or without a program say nothing of the sort.
     const errors = vi.spyOn(console, "error");
     expect(await sentenceOf("game-6")).toBe(
       "Not played yet. Vaultime counts it from the usage history of this device once you play it.",
@@ -56,7 +57,7 @@ describe("the page of a game never played, on a phone", () => {
     expect(errors).not.toHaveBeenCalled();
   });
 
-  it("says its sessions come with the next read", { timeout: 20_000 }, async () => {
+  it("says next read brings sessions", { timeout: 20_000 }, async () => {
     openApp("/library/game-6");
     expect(
       await screen.findByText(/^No sessions yet\./, undefined, { timeout: 8000 }).then((line) => line.textContent),

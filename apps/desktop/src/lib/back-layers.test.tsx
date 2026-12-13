@@ -51,7 +51,8 @@ describe("back on Android", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it("closes the layer opened last first and leaves back to Android once none is open", async () => {
+  it("closes newest layer first", async () => {
+    // Once no layer is open, back goes to Android again.
     const closeMenu = vi.fn();
     const closeDialog = vi.fn();
     const dialog = renderHook(({ open }) => useBackCloses(open, closeDialog), { initialProps: { open: true } });
@@ -72,7 +73,8 @@ describe("back on Android", () => {
     expect(unregister).toHaveBeenCalledOnce();
   });
 
-  it("leaves a closed layer alone and takes back nowhere while nothing is open", async () => {
+  it("closed layer registers nothing", async () => {
+    // Back stays with Android while nothing is open.
     const close = vi.fn();
     renderHook(() => useBackCloses(false, close));
     await settle();
@@ -80,7 +82,8 @@ describe("back on Android", () => {
     expect(close).not.toHaveBeenCalled();
   });
 
-  it("calls the newest close of a layer that rendered again", async () => {
+  it("calls close of latest render", async () => {
+    // The layer renders again with a new close before back comes.
     const first = vi.fn();
     const second = vi.fn();
     const layer = renderHook(({ close }) => useBackCloses(true, close), { initialProps: { close: first } });
@@ -93,7 +96,8 @@ describe("back on Android", () => {
     await settle();
   });
 
-  it("closes a dialog its owner keeps open, through its owner", async () => {
+  it("closes dialog through its owner", async () => {
+    // The owner holds the dialog open through its open prop.
     const onOpenChange = vi.fn();
     render(
       <Dialog open onOpenChange={onOpenChange}>
@@ -109,7 +113,8 @@ describe("back on Android", () => {
     await settle();
   });
 
-  it("closes a menu that keeps its own state", async () => {
+  it("closes menu with own state", async () => {
+    // The menu opens and closes by its own state, with no owner.
     render(
       <DropdownMenu>
         <DropdownMenuTrigger>Game actions</DropdownMenuTrigger>
@@ -128,7 +133,8 @@ describe("back on Android", () => {
     cleanup();
   });
 
-  it("asks again for back with the next layer when the core refused it", async () => {
+  it("retries after core refused", async () => {
+    // The next layer asks for back again after the core refused the first.
     refuse = true;
     const first = renderHook(() => useBackCloses(true, () => {}));
     await settle();
@@ -145,7 +151,8 @@ describe("back on Android", () => {
     await settle();
   });
 
-  it("keeps a newer registration in charge when an older one is refused late", async () => {
+  it("late refusal keeps newer registration", async () => {
+    // An older registration is refused only after a newer one began.
     hold = true;
     const first = renderHook(() => useBackCloses(true, () => {}));
     first.unmount();
@@ -165,7 +172,8 @@ describe("back on Android", () => {
     waiting.length = 0;
   });
 
-  it("goes back a page when back comes after the last layer closed but before Android heard", async () => {
+  it("goes back after last close", async () => {
+    // Back comes once the last layer closed but before Android heard of it.
     const goBack = vi.spyOn(window.history, "back").mockImplementation(() => {});
     const layer = renderHook(() => useBackCloses(true, () => {}));
     await settle();

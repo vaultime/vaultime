@@ -21,13 +21,13 @@ function game(metadata: string): Game {
 }
 
 describe("stepsAside", () => {
-  it("reads the switch from the game's metadata", () => {
+  it("reads switch from metadata", () => {
     expect(stepsAside(game('{"steps_aside":true}'))).toBe(true);
     expect(stepsAside(game("{}"))).toBe(false);
     expect(stepsAside(game("not json"))).toBe(false);
   });
 
-  it("reads a favorite from the game's metadata", () => {
+  it("reads favorite from metadata", () => {
     expect(isFavorite(game('{"favorite":true,"steps_aside":true}'))).toBe(true);
     expect(isFavorite(game('{"favorite":"yes"}'))).toBe(false);
     expect(isFavorite(game('{"steps_aside":true}'))).toBe(false);

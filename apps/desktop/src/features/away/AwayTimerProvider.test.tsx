@@ -75,7 +75,7 @@ describe("the timer for play away from this PC", () => {
     expect(api.startAwayTimer).toHaveBeenCalledWith("hades");
   });
 
-  it("saves the timed play as a session when it stops", async () => {
+  it("saves a session on stop", async () => {
     renderWith(running());
     await screen.findByText("Timing hades");
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
@@ -103,7 +103,7 @@ describe("the timer for play away from this PC", () => {
     expect(refresh).not.toHaveBeenCalled();
   });
 
-  it("drops the timer of a game deleted since", async () => {
+  it("drops timer of deleted game", async () => {
     vi.mocked(api.getAwayTimer)
       .mockResolvedValueOnce({ game_id: "gone", started_at: new Date().toISOString(), length_known: true })
       .mockResolvedValue(null);
@@ -112,7 +112,8 @@ describe("the timer for play away from this PC", () => {
     expect(await screen.findByText("No timer")).toBeTruthy();
   });
 
-  it("times the game a game linked since counts as", async () => {
+  it("follows a link made since", async () => {
+    // The game timed was linked since, so the play goes to the game it counts as.
     renderWith({ ...running(), game_id: "hades-gog" }, [
       { game_id: "hades-gog", linked_game_id: "hades", origin_device_id: null, launcher_source: "gog" },
     ]);
@@ -126,7 +127,8 @@ describe("the timer for play away from this PC", () => {
     expect(api.getAwayTimer).toHaveBeenCalledTimes(2);
   });
 
-  it("goes by the start the core reads as the timer stops", async () => {
+  it("takes start from core", async () => {
+    // The core reads the start anew as the timer stops.
     renderWith(running());
     await screen.findByText("Timing hades");
     // The clock was set back an hour since, which the core leaves out.
@@ -141,7 +143,8 @@ describe("the timer for play away from this PC", () => {
     expect((screen.getByLabelText("Minutes") as HTMLInputElement).value).toBe("35");
   });
 
-  it("asks for the length when the clock changed and the core cannot tell it", async () => {
+  it("asks length after clock change", async () => {
+    // The core cannot tell how long the timer ran.
     renderWith(running());
     await screen.findByText("Timing hades");
     vi.mocked(api.getAwayTimer).mockResolvedValue({ ...running(), length_known: false });
@@ -152,14 +155,15 @@ describe("the timer for play away from this PC", () => {
     expect((screen.getByRole("button", { name: "Save session" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("asks about a timer it cannot show only once", async () => {
+  it("asks once about unknown timer", async () => {
+    // The timer is of a game the page cannot show.
     renderWith({ game_id: "kept", started_at: new Date().toISOString(), length_known: true });
     await waitUntil(() => expect(api.getAwayTimer).toHaveBeenCalledTimes(2));
     await settle();
     expect(api.getAwayTimer).toHaveBeenCalledTimes(2);
   });
 
-  it("sets the timed play aside without a session", async () => {
+  it("discards without a session", async () => {
     renderWith(running());
     await screen.findByText("Timing hades");
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));

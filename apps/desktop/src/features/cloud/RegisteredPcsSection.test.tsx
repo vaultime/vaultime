@@ -21,7 +21,8 @@ function pc(id: string, name: string, thisDevice = false): CloudDevice {
 }
 
 describe("the PCs signed in to the account", () => {
-  it("lists every PC and removes the others, never this one", async () => {
+  it("removes other PCs only", async () => {
+    // Every PC shows, but this one has no Remove.
     const removeDevice = vi.fn(async () => {});
     const cloud = {
       account: { server: "https://vaultime.example.com", username: "player", account_id: "account-1" },

@@ -35,7 +35,8 @@ afterEach(() => {
 });
 
 describe("the year heatmap", () => {
-  it("shows a narrow box the year as month calendars, a week to a row", () => {
+  it("narrow box shows month calendars", () => {
+    // Each calendar holds a week to a row.
     const { grid } = show(HEATMAP_MONTHS_BELOW_PX - 1);
     const months = within(grid).getAllByRole("rowgroup");
     expect(months.map((month) => month.getAttribute("aria-label"))).toEqual([
@@ -70,7 +71,8 @@ describe("the year heatmap", () => {
     expect(screen.getByText("Click to open this day in the journal")).toBeTruthy();
   });
 
-  it("moves along a week's row in a month and between weeks up and down", () => {
+  it("moves by keyboard in months", () => {
+    // Left and right go along a week's row, up and down between weeks.
     const { grid } = show(HEATMAP_MONTHS_BELOW_PX - 1);
     press(grid, "End");
     expect(at(grid)).toBe("heatmap-2026-11-28");
@@ -82,7 +84,8 @@ describe("the year heatmap", () => {
     expect(at(grid)).toBe("heatmap-2026-11-20");
   });
 
-  it("shows a wide box the year as a row of weeks, days down each week", () => {
+  it("wide box shows week columns", () => {
+    // Days run down each week, so left goes back a week and up a day.
     const { grid } = show(HEATMAP_MONTHS_BELOW_PX);
     expect(within(grid).queryAllByRole("rowgroup")).toHaveLength(0);
     press(grid, "End");
@@ -92,7 +95,8 @@ describe("the year heatmap", () => {
     expect(at(grid)).toBe("heatmap-2026-11-20");
   });
 
-  it("takes the month calendars where a phone's larger text leaves too little room for the weeks", () => {
+  it("larger text takes month calendars", () => {
+    // A phone's larger text leaves the weeks too little room.
     const real = window.getComputedStyle.bind(window);
     vi.spyOn(window, "getComputedStyle").mockImplementation(
       (element) => ({ ...real(element), fontSize: `${DEFAULT_FONT_PX * 2}px` }) as CSSStyleDeclaration,
@@ -101,7 +105,8 @@ describe("the year heatmap", () => {
     expect(within(grid).getAllByRole("rowgroup")).toHaveLength(12);
   });
 
-  it("opens the day that was clicked, by its time played", () => {
+  it("opens clicked day", () => {
+    // The day is lit by its time played, not drawn as empty.
     const { grid, onOpenDay } = show(HEATMAP_MONTHS_BELOW_PX - 1);
     const day = within(grid).getByRole("gridcell", { name: /20 November/ });
     fireEvent.click(day);

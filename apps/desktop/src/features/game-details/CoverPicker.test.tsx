@@ -74,7 +74,8 @@ describe("the cover picker", () => {
     await waitFor(() => expect(screen.queryByRole("group", { name: "Delete this image?" })).toBeNull());
   });
 
-  it("offers no image where the build opens no files, as in the demo", () => {
+  it("offers no image without files", () => {
+    // The build opens no files, as the demo does.
     platform.CAN.saveFiles = false;
     renderPicker();
     expect(screen.queryByRole("button", { name: "Add image" })).toBeNull();

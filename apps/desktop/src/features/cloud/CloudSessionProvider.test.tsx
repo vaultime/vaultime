@@ -94,13 +94,15 @@ beforeEach(() => {
 });
 
 describe("the automatic cloud backup", () => {
-  it("asks the core once signed in and merges what is due", async () => {
+  it("checks once signed in", async () => {
+    // The core merges what is due and backs up when one is due.
     start({ cloud_backup: "true" });
     await waitUntil(() => expect(cloudMergeDue).toHaveBeenCalled());
     expect(cloudBackUpIfDue).toHaveBeenCalled();
   });
 
-  it("asks nothing while it is off, and only merges", async () => {
+  it("only merges while off", async () => {
+    // The automatic backup is off, so no upload is asked for.
     start({ cloud_backup: "true", cloud_auto_backup_enabled: "false" });
     await waitUntil(() => expect(cloudMergeDue).toHaveBeenCalled());
     expect(cloudBackUpIfDue).not.toHaveBeenCalled();
@@ -114,7 +116,8 @@ describe("the automatic cloud backup", () => {
     expect(cloudMergeDue).not.toHaveBeenCalled();
   });
 
-  it("forgets the other install after an upload", async () => {
+  it("upload forgets other install", async () => {
+    // A check before found another install backing up as this PC.
     vi.mocked(cloudBackUpIfDue).mockRejectedValueOnce(MOVED);
     const { seen, element } = watch();
     start({ cloud_backup: "true" }, true, element);
@@ -128,7 +131,8 @@ describe("the automatic cloud backup", () => {
     await waitUntil(() => expect(seen.current?.writerMoved).toBeNull());
   });
 
-  it("waits for the player when another install backs up as this PC, until they take its place back", async () => {
+  it("waits until PC taken back", async () => {
+    // Another install backs up as this PC, until the player takes its place back.
     vi.mocked(cloudBackUpIfDue).mockRejectedValue(MOVED);
     const { seen, element } = watch();
     start({ cloud_backup: "true" }, true, element);
@@ -152,7 +156,8 @@ describe("the automatic cloud backup", () => {
     await waitUntil(() => expect(seen.current?.autoMergeError).toBeNull());
   });
 
-  it("runs one check at a time, which a check meanwhile joins", async () => {
+  it("one check at a time", async () => {
+    // A check asked for meanwhile joins the one that runs.
     let finish = () => {};
     vi.mocked(cloudMergeDue).mockImplementationOnce(() => new Promise((resolve) => (finish = () => resolve([]))));
     const { seen, element } = watch();
@@ -178,7 +183,7 @@ describe("the automatic cloud backup", () => {
     expect(cloudBackUpIfDue).toHaveBeenCalledTimes(2);
   });
 
-  it("checks once play settled on a PC", async () => {
+  it("checks after play settled", async () => {
     start({ cloud_backup: "true" });
     await waitUntil(() => expect(cloudBackUpIfDue).toHaveBeenCalledOnce());
     await settle();
@@ -201,7 +206,8 @@ describe("the automatic cloud backup", () => {
     expect(cloudBackUpIfDue).toHaveBeenCalledTimes(2);
   });
 
-  it("lets a phone's read of its usage history go first, so the upload carries it", async () => {
+  it("usage read goes first", async () => {
+    // A phone reads its usage history before the upload, so the upload carries it.
     let read = () => {};
     vi.mocked(usageReadsSettled).mockReturnValueOnce(new Promise((resolve) => (read = resolve)));
     start({ cloud_backup: "true" });
@@ -211,7 +217,8 @@ describe("the automatic cloud backup", () => {
     await waitUntil(() => expect(cloudBackUpIfDue).toHaveBeenCalledOnce());
   });
 
-  it("looks for the newer play of the other devices after a restore", async () => {
+  it("merges again after restore", async () => {
+    // The other devices may hold newer play than the restored history.
     const tree = (reloads: number) => (
       <SettingsContext.Provider value={fakeSettings({ cloud_backup: "true" }, { reloads })}>
         <CloudSessionProvider>
@@ -226,7 +233,8 @@ describe("the automatic cloud backup", () => {
     await waitUntil(() => expect(cloudMergeDue).toHaveBeenCalledTimes(2));
   });
 
-  it("checks again for an account that signed in while a check ran", async () => {
+  it("checks again for new sign-in", async () => {
+    // The account signed out and in while a check still ran.
     let finish = () => {};
     const waits: AutoMerge = {
       device_id: "laptop",
@@ -251,7 +259,8 @@ describe("the automatic cloud backup", () => {
     await waitUntil(() => expect(seen.current?.waitingMerges).toEqual([waits]));
   });
 
-  it("shows this PC signed out once the server ended its sign-in", async () => {
+  it("ended sign-in shows signed out", async () => {
+    // The server ended the sign-in while the backups were listed.
     const { seen, element } = watch();
     start({ cloud_backup: "true" }, true, element);
     await waitUntil(() => expect(seen.current?.account).toEqual(ACCOUNT));
@@ -314,7 +323,7 @@ describe("a credential store locked to reads that never ask", () => {
     expect(save).toHaveBeenCalledWith("cloud_backup", "true");
   });
 
-  it("waits when a check finds it locked", async () => {
+  it("locked check waits for unlock", async () => {
     vi.mocked(cloudBackUpIfDue).mockRejectedValue(LOCKED);
     const { seen, element } = watch();
     start({ cloud_backup: "true" }, true, element);
@@ -329,7 +338,8 @@ describe("a credential store locked to reads that never ask", () => {
 });
 
 describe("signing in and out", () => {
-  it("reads the account the core kept and forgets what the sign-in before left", async () => {
+  it("sign-in reads kept account", async () => {
+    // Signing out forgets the note of another install left from the sign-in before.
     vi.mocked(cloudAccount).mockResolvedValueOnce(null);
     vi.mocked(cloudBackUpIfDue).mockRejectedValueOnce(MOVED);
     const { seen, element } = watch();
@@ -365,7 +375,8 @@ function shownKey(unsettled: string | null = null) {
 }
 
 describe("the recovery key", () => {
-  it("stays in view over any page until the player says they saved it", async () => {
+  it("stays until player saved it", async () => {
+    // The recovery key shows over any page after a sign-up.
     vi.mocked(cloudAccount).mockResolvedValueOnce(null);
     vi.mocked(cloudSignUp).mockResolvedValueOnce(shownKey());
     const { seen, element } = watch();
@@ -379,7 +390,8 @@ describe("the recovery key", () => {
     await waitUntil(() => expect(seen.current?.recoveryKey).toBeNull());
   });
 
-  it("keeps the window out of shared screens from before its first frame until it closes", async () => {
+  it("protects window while key shows", async () => {
+    // The protection starts before the dialog's first frame and ends when it closes.
     vi.mocked(cloudAccount).mockResolvedValueOnce(null);
     vi.mocked(cloudSignUp).mockResolvedValueOnce(shownKey());
     let protect = () => {};
@@ -480,7 +492,8 @@ describe("the recovery key", () => {
     expect(seen.current?.oldAccount).not.toBeNull();
   });
 
-  it("shows even when reading the new sign-in fails, as the account exists", async () => {
+  it("shows despite failed sign-in read", async () => {
+    // The account exists, so the player needs its key.
     vi.mocked(cloudAccount).mockResolvedValueOnce(null);
     vi.mocked(cloudSignUp).mockResolvedValueOnce(shownKey());
     const { seen, element } = watch();
@@ -509,7 +522,8 @@ describe("answers about an account no longer shown", () => {
     expect(seen.current?.autoBackupError).toBeNull();
   });
 
-  it("never replace a sign-in that finished while the kept one was read", async () => {
+  it("never replace newer sign-in", async () => {
+    // The sign-in finished while the kept one was still being read.
     let kept: (account: CloudAccount | null) => void = () => {};
     vi.mocked(cloudAccount).mockReturnValueOnce(new Promise((resolve) => (kept = resolve)));
     const { seen, element } = watch();
@@ -552,7 +566,8 @@ describe("the server of the Cloud page", () => {
     vi.mocked(checkCloudServer).mockReset();
   });
 
-  it("brings back the last server once, so Change stays on the address field", async () => {
+  it("brings back last server once", async () => {
+    // Change then stays on the address field instead of checking again.
     vi.mocked(checkCloudServer).mockResolvedValue(first);
     startSignedOut();
     fireEvent.click(await screen.findByRole("button", { name: "Change" }));
@@ -561,7 +576,8 @@ describe("the server of the Cloud page", () => {
     expect(checkCloudServer).toHaveBeenCalledTimes(1);
   });
 
-  it("shows a server's own certificate by its fingerprint and connects once it is trusted", async () => {
+  it("trusts own certificate by fingerprint", async () => {
+    // The player sees the fingerprint and connects once they trust it.
     const fingerprint = Array.from({ length: 32 }, () => "AB").join(":");
     vi.mocked(checkCloudServer)
       .mockRejectedValueOnce(new Error("no answer"))
@@ -576,7 +592,8 @@ describe("the server of the Cloud page", () => {
     expect(checkCloudServer).toHaveBeenLastCalledWith("192.168.1.20:8080");
   });
 
-  it("says when the certificate of a server changed since it was trusted", async () => {
+  it("says when certificate changed", async () => {
+    // The server answers with another certificate than the one trusted.
     const fingerprint = Array.from({ length: 32 }, () => "EF").join(":");
     const refused = { kind: "untrusted_certificate", message: "This server answers with another certificate.", fingerprint };
     vi.mocked(checkCloudServer)
@@ -593,7 +610,8 @@ describe("the server of the Cloud page", () => {
     expect(screen.getByRole("button", { name: "Trust this certificate" })).toBeTruthy();
   });
 
-  it("shows a certificate only beside the address that answered with it", async () => {
+  it("certificate stays with its address", async () => {
+    // Typing another address hides the fingerprint and Trust.
     const fingerprint = Array.from({ length: 32 }, () => "CD").join(":");
     vi.mocked(checkCloudServer)
       .mockRejectedValueOnce(new Error("no answer"))
@@ -608,7 +626,8 @@ describe("the server of the Cloud page", () => {
     expect(screen.queryByRole("button", { name: "Trust this certificate" })).toBeNull();
   });
 
-  it("keeps the newer server when an older check answers late", async () => {
+  it("keeps newer server over older", async () => {
+    // The check of the last server answers after the player connected to another.
     let answerFirst: (info: CloudServerInfo) => void = () => {};
     vi.mocked(checkCloudServer).mockImplementation((address) =>
       address === first.address ? new Promise((resolve) => (answerFirst = resolve)) : Promise.resolve(second),
@@ -623,7 +642,8 @@ describe("the server of the Cloud page", () => {
     expect(save).not.toHaveBeenCalledWith("cloud_server", first.address);
   });
 
-  it("checks the server again when it refuses a sign-up, so a code it asks for since shows", async () => {
+  it("rechecks server after refused sign-up", async () => {
+    // The server asks for a sign-up code since, which then shows.
     vi.mocked(checkCloudServer)
       .mockResolvedValueOnce(first)
       .mockResolvedValueOnce({ ...first, signup_code_required: true });
@@ -650,25 +670,26 @@ describe("the server of the Cloud page", () => {
 });
 
 describe("deciding cloud backup on a PC from before the switch", () => {
-  it("keeps it on while this PC is signed in", async () => {
+  it("keeps on while signed in", async () => {
     const save = start();
     await waitUntil(() => expect(save).toHaveBeenCalledWith("cloud_backup", "true"));
   });
 
-  it("keeps it on while this PC is signed in with 0.7, so the account can move", async () => {
+  it("keeps on for 0.7 sign-in", async () => {
+    // The account of 0.7 can still move.
     vi.mocked(cloudAccount).mockResolvedValue(null);
     vi.mocked(cloudOldAccount).mockResolvedValue({ server: ACCOUNT.server, username: "player@example.com", has_backup_key: true });
     const save = start();
     await waitUntil(() => expect(save).toHaveBeenCalledWith("cloud_backup", "true"));
   });
 
-  it("turns it off when the credential store holds no sign-in", async () => {
+  it("off without stored sign-in", async () => {
     vi.mocked(cloudAccount).mockResolvedValue(null);
     const save = start();
     await waitUntil(() => expect(save).toHaveBeenCalledWith("cloud_backup", "false"));
   });
 
-  it("decides nothing while the credential store cannot be read", async () => {
+  it("decides nothing on unreadable store", async () => {
     vi.mocked(cloudAccount).mockRejectedValue({ kind: "cloud", message: "the credential store is locked" });
     const save = start();
     await waitUntil(() => expect(cloudAccount).toHaveBeenCalled());
@@ -676,7 +697,7 @@ describe("deciding cloud backup on a PC from before the switch", () => {
     expect(save).not.toHaveBeenCalled();
   });
 
-  it("decides nothing when the settings could not be read", async () => {
+  it("decides nothing on unreadable settings", async () => {
     vi.mocked(cloudAccount).mockResolvedValue(null);
     const save = start({}, false);
     await waitUntil(() => expect(cloudAccount).toHaveBeenCalled());
@@ -684,7 +705,8 @@ describe("deciding cloud backup on a PC from before the switch", () => {
     expect(save).not.toHaveBeenCalled();
   });
 
-  it("decides nothing in a development build, which keeps a sign-in of its own", async () => {
+  it("decides nothing in development build", async () => {
+    // A development build keeps a sign-in of its own.
     vi.mocked(isDevelopmentBuild).mockResolvedValueOnce(true);
     vi.mocked(cloudAccount).mockResolvedValue(null);
     const save = start();
@@ -693,7 +715,7 @@ describe("deciding cloud backup on a PC from before the switch", () => {
     expect(save).not.toHaveBeenCalled();
   });
 
-  it("never reads the sign-in while it is off", async () => {
+  it("reads no sign-in while off", async () => {
     const save = start({ cloud_backup: "false" });
     await settle();
     expect(cloudAccount).not.toHaveBeenCalled();
@@ -702,7 +724,8 @@ describe("deciding cloud backup on a PC from before the switch", () => {
 });
 
 describe("its value", () => {
-  it("stays the same until something changes, and its calls stay the same after", async () => {
+  it("stays same until something changes", async () => {
+    // Its calls stay the same after a change too.
     const seen: CloudSessionContextValue[] = [];
     function Watch() {
       seen.push(useCloudSession());

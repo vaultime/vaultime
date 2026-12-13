@@ -101,7 +101,7 @@ describe("the bars of a game's days", () => {
     expect(screen.getByText("Click to open this day in the journal")).toBeTruthy();
   });
 
-  it("moves by keys and opens with Enter", () => {
+  it("keys move and Enter opens", () => {
     const { grid, onOpenDay } = show();
     fireEvent.keyDown(grid, { key: "End" });
     expect(grid.getAttribute("aria-activedescendant")).toBe(`play-bars-${POINTS[DAYS - 1].key}`);

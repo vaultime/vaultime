@@ -43,7 +43,7 @@ const year = [
 ];
 
 describe("yearStory", () => {
-  it("tells every chapter with something in it", () => {
+  it("tells every filled chapter", () => {
     const story = storyOf(year, {
       launchers: [
         { launcher: "steam", runtime_ms: 10 * HOUR_MS, games: [] },
@@ -57,7 +57,8 @@ describe("yearStory", () => {
     expect(story.lastDay).toEqual(new Date(2026, 8, 9));
   });
 
-  it("names the game of the year with its days, its best month and its longest session", () => {
+  it("names game of the year", () => {
+    // It comes with its days, best month and longest session.
     const { game } = storyOf(year, { hidden: ["secret"] });
     expect(game).toMatchObject({
       gameId: "elden",
@@ -87,7 +88,8 @@ describe("yearStory", () => {
     expect(story.game?.share).toBeCloseTo(0.75);
   });
 
-  it("ranks games by active time, so a game left running idle does not win", () => {
+  it("ranks games by active time", () => {
+    // A game left running idle does not win.
     const idle = session(at(2026, 4, 1, 12), 600, {
       id: "idle-4-1",
       game_id: "idle",
@@ -103,7 +105,8 @@ describe("yearStory", () => {
     expect(story.game?.share).toBeCloseTo(120 / 180);
   });
 
-  it("keeps hidden games out of every list but in the hours", () => {
+  it("hides hidden games from lists", () => {
+    // Their time still counts in the hours played.
     const story = storyOf(year, { hidden: ["secret"] });
     expect(story.top.map((game) => game.gameId)).toEqual(["elden", "hades", "balatro"]);
     // The hidden game keeps its place, so the others keep their numbers.
@@ -114,7 +117,8 @@ describe("yearStory", () => {
     expect(story.playedMs).toBe(1015 * MINUTE_MS);
   });
 
-  it("finds the longest session and whether it was a night", () => {
+  it("finds longest session and night", () => {
+    // It also tells whether that session was a night.
     const { longest } = storyOf(year);
     expect(longest).toMatchObject({ gameId: "secret", runtimeMs: 400 * MINUTE_MS, night: false });
     expect(storyOf([played("elden", 3, 2, 21, 300)]).longest?.night).toBe(true);
@@ -122,14 +126,15 @@ describe("yearStory", () => {
     expect(storyOf([played("elden", 3, 2, 15, 600)]).longest?.night).toBe(true);
   });
 
-  it("shows the longest by what it counts", () => {
+  it("shows longest by counted time", () => {
+    // A copy read for longer counts only part of its time.
     // A copy read for 85 minutes that counts 55 of them.
     const copy = session(at(2026, 3, 2, 20), 85, { id: "copy", game_id: "elden", counted_runtime_ms: 55 * MINUTE_MS });
     const { longest } = storyOf([copy, played("hades", 3, 5, 19, 40)]);
     expect(longest).toMatchObject({ gameId: "elden", runtimeMs: 55 * MINUTE_MS });
   });
 
-  it("finds the week with the most play and its games", () => {
+  it("finds busiest week and games", () => {
     const { week } = storyOf(year);
     expect(week?.start).toEqual(new Date(2026, 2, 2));
     expect(week?.playedMs).toBe(450 * MINUTE_MS);
@@ -140,7 +145,7 @@ describe("yearStory", () => {
     ]);
   });
 
-  it("adds up the hours of the day across the week", () => {
+  it("adds day hours across week", () => {
     const { hours } = storyOf([
       played("elden", 3, 2, 20, 60),
       played("elden", 3, 7, 20, 30),
@@ -151,7 +156,8 @@ describe("yearStory", () => {
     expect(hours[12]).toBe(0);
   });
 
-  it("merges launchers by key and gives each its share", () => {
+  it("merges launchers by key", () => {
+    // Each launcher gets its share of the time played.
     // Parts of the year's 1015 minutes, half a minute of it through GOG.
     const { launchers } = storyOf(year, {
       launchers: [
@@ -167,7 +173,8 @@ describe("yearStory", () => {
     expect(launchers[1].share).toBeCloseTo(405.5 / 1015);
   });
 
-  it("lists games finished in the year once, unless the status was cleared", () => {
+  it("lists finished games once", () => {
+    // A game whose finished status was cleared stays out.
     const { finished } = storyOf(year, {
       changes: [
         { id: "1", game_id: "elden", status: "finished", changed_at: at(2026, 4, 1, 12) },
@@ -183,14 +190,15 @@ describe("yearStory", () => {
     expect(finished).toEqual([{ gameId: "elden", at: new Date(2026, 3, 1, 12) }]);
   });
 
-  it("names the top chapter by its count and the longest by when it was", () => {
+  it("titles top and longest chapters", () => {
+    // The top one takes its count and the longest when it was.
     const story = storyOf(year);
     expect(chapterTitle("top", story)).toBe("Your top four");
     expect(chapterTitle("longest", story)).toBe("The longest day");
     expect(chapterTitle("longest", storyOf([played("elden", 3, 2, 22, 60)]))).toBe("The longest night");
   });
 
-  it("has nothing to tell for a year without play", () => {
+  it("tells nothing without play", () => {
     const story = storyOf([]);
     expect(story.chapters).toEqual([]);
     expect(story.game).toBeNull();

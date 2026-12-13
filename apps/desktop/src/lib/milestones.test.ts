@@ -8,7 +8,8 @@ import { estimatePlayBefore } from "@/test/play-estimates";
 import { markAfter, markBefore, marksBetween, markWords, nextMark, reachedMarks } from "./milestones";
 
 describe("hour marks", () => {
-  it("go through the listed marks, then one every thousand hours", () => {
+  it("go by list, then thousands", () => {
+    // Past the listed marks comes one every thousand hours.
     expect(markAfter(0)).toBe(10);
     expect(markAfter(10)).toBe(25);
     expect(markAfter(999)).toBe(1000);
@@ -20,13 +21,13 @@ describe("hour marks", () => {
     expect(markBefore(3000)).toBe(2000);
   });
 
-  it("finds the marks a stretch of play passed", () => {
+  it("finds marks a stretch passed", () => {
     expect(marksBetween(9 * HOUR_MS, 26 * HOUR_MS)).toEqual([10, 25]);
     expect(marksBetween(10 * HOUR_MS, 11 * HOUR_MS)).toEqual([]);
     expect(marksBetween(0, 10 * HOUR_MS)).toEqual([10]);
   });
 
-  it("tells how far the next mark is", () => {
+  it("tells distance to next mark", () => {
     expect(nextMark(75 * HOUR_MS)).toEqual({ mark: 100, progress: 0.5, leftMs: 25 * HOUR_MS });
     expect(nextMark(0)).toEqual({ mark: 10, progress: 0, leftMs: 10 * HOUR_MS });
   });
@@ -41,7 +42,8 @@ describe("hour marks", () => {
 });
 
 describe("reachedMarks", () => {
-  it("gives each mark the session that passed it, and none to play before Vaultime", () => {
+  it("gives marks their passing session", () => {
+    // A mark that play before Vaultime passed has no session.
     const first = session(at(2026, 3, 1, 20, 0), 5 * 60, { id: "first" });
     const second = session(at(2026, 3, 2, 20, 0), 20 * 60, { id: "second" });
     const before = estimatePlayBefore([second, first], [second, first], { [first.game_id]: 12 * HOUR_MS });
