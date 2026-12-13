@@ -79,7 +79,8 @@ describe("the updater signature check", () => {
     );
   });
 
-  it("refuses a signature of the file itself", async () => {
+  it("refuses an unhashed signature", async () => {
+    // A signature of the file itself, not of its hash.
     // Minisign's legacy kind, named "Ed" where a hash's is "ED".
     const legacy = changed((lines) => {
       const signed = Buffer.from(lines[1], "base64");
