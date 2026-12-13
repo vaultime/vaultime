@@ -13,7 +13,7 @@ import { ledgerSentence } from "@/lib/sentences";
 import * as api from "@/lib/tauri";
 import { formatCalendarDay } from "@/lib/time";
 import type { LedgerKeyState, LocalBackupSummary, ThisPc } from "@/lib/types";
-import { describeError, logFailure } from "@/lib/utils";
+import { cn, describeError, logFailure } from "@/lib/utils";
 import { ANY_DEVICE, DEVICE, listen } from "@/lib/platform";
 
 /** Where the key of this device's ledger stands, in a sentence, none while all is well. */
@@ -31,7 +31,7 @@ function keySentence(state: LedgerKeyState): string | null {
 }
 
 /** The name of this PC and what its ledger vouches for. */
-export function ThisPcSection({ onError }: { onError: (message: string | null) => void }) {
+export function ThisPcSection() {
   const [pc, setPc] = useState<ThisPc | null>(null);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
@@ -41,6 +41,7 @@ export function ThisPcSection({ onError }: { onError: (message: string | null) =
   const [copyPreview, setCopyPreview] = useState<LocalBackupSummary | null>(null);
   const [takeOver, setTakeOver] = useState(true);
   const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const { account, describeDevice } = useCloudSession();
   const finishRestore = useFinishRestore();
 
@@ -54,7 +55,9 @@ export function ThisPcSection({ onError }: { onError: (message: string | null) =
           setPc(next);
           setName((typed) => typed || next.name);
         })
-        .catch((error) => onError(describeError(error)));
+        .catch((loadError) => {
+          if (!cancelled) setError(describeError(loadError));
+        });
     void load();
     // The key may read by itself, as when another program unlocked the store.
     const stop = listen(LEDGER_KEY_CHANGED_EVENT, () => void load());
@@ -62,18 +65,18 @@ export function ThisPcSection({ onError }: { onError: (message: string | null) =
       cancelled = true;
       stop.then((unlisten) => unlisten()).catch(() => {});
     };
-  }, [onError]);
+  }, []);
 
   async function readKey(step: () => Promise<ThisPc>) {
     setBusy(true);
-    onError(null);
+    setError(null);
     try {
       const next = await step();
       setPc(next);
       setStillLocked(next.key === "waiting");
-    } catch (error) {
+    } catch (keyError) {
       setStillLocked(true);
-      onError(describeError(error));
+      setError(describeError(keyError));
     } finally {
       setBusy(false);
     }
@@ -81,11 +84,11 @@ export function ThisPcSection({ onError }: { onError: (message: string | null) =
 
   async function run(task: () => Promise<void>) {
     setBusy(true);
-    onError(null);
+    setError(null);
     try {
       await task();
-    } catch (error) {
-      onError(describeError(error));
+    } catch (taskError) {
+      setError(describeError(taskError));
     } finally {
       setBusy(false);
     }
@@ -115,23 +118,38 @@ export function ThisPcSection({ onError }: { onError: (message: string | null) =
       setName(pc.name);
       return;
     }
+    setError(null);
     try {
       const next = await api.renameThisPc(name);
       setPc(next);
       setName(next.name);
       // The cloud server keeps the name sealed, so it gets the new one.
       if (account) describeDevice().catch(logFailure("sending this PC's new name to the cloud server"));
-    } catch (error) {
-      onError(describeError(error));
+    } catch (renameError) {
+      setError(describeError(renameError));
     }
   }
 
-  if (!pc) return null;
+  const title = `This ${DEVICE}`;
+  const description = "Helps you notice sessions changed or removed outside Vaultime.";
+  const errorNotice = error && (
+    <Notice tone="warning" className={cn(pc && "mt-5")}>
+      {error}
+    </Notice>
+  );
+  // A PC that could not be read says why in place of its rows.
+  if (!pc) {
+    return error === null ? null : (
+      <PageSection title={title} description={description}>
+        {errorNotice}
+      </PageSection>
+    );
+  }
   const sound = !pc.ledger.broken && pc.ledger.missing_sessions === 0;
   const keyHint = keySentence(pc.key);
   const copyBackup = pc.copy_backup;
   return (
-    <PageSection title={`This ${DEVICE}`} description="Helps you notice sessions changed or removed outside Vaultime.">
+    <PageSection title={title} description={description}>
       <PageRow label="Name" htmlFor="pc-name" hint={`How this ${DEVICE} shows up on your other ${ANY_DEVICE}s.`} field>
         <Input
           id="pc-name"
@@ -178,6 +196,7 @@ export function ThisPcSection({ onError }: { onError: (message: string | null) =
         />
       )}
       {message && <Notice className="mt-5">{message}</Notice>}
+      {errorNotice}
       {keyHint && (
         <PageRow
           label="Key"

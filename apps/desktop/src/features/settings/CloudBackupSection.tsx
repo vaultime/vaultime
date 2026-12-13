@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { useState } from "react";
 import { Link } from "react-router";
-import { PageRow, PageSection } from "@/components/layout/Page";
+import { Notice, PageRow, PageSection } from "@/components/layout/Page";
 import { Switch } from "@/components/ui/switch";
 import { useCloudSession } from "@/features/cloud/cloud-context";
 import { useSettings } from "@/features/settings/settings-context";
@@ -11,9 +12,10 @@ import { describeError } from "@/lib/utils";
 import { DEVICE } from "@/lib/platform";
 
 /** Whether this PC uses cloud backup, which brings the Cloud page into the menu. */
-export function CloudBackupSection({ onError }: { onError: (message: string | null) => void }) {
+export function CloudBackupSection() {
   const { enabled, account, oldAccount, locked } = useCloudSession();
   const { save } = useSettings();
+  const [error, setError] = useState<string | null>(null);
   // An account of 0.7 waiting to move keeps the Cloud page, where it moves.
   // A locked store may hide a sign-in, which only the Cloud page shows.
   const signedIn = account !== null || oldAccount !== null || locked;
@@ -25,10 +27,10 @@ export function CloudBackupSection({ onError }: { onError: (message: string | nu
 
   async function change(next: boolean) {
     try {
-      onError(null);
+      setError(null);
       await save(SETTINGS.cloudBackup, next);
     } catch (saveError) {
-      onError(describeError(saveError));
+      setError(describeError(saveError));
     }
   }
 
@@ -59,6 +61,11 @@ export function CloudBackupSection({ onError }: { onError: (message: string | nu
           onCheckedChange={(checked) => void change(checked)}
         />
       </PageRow>
+      {error && (
+        <Notice tone="warning" className="mt-4">
+          {error}
+        </Notice>
+      )}
     </PageSection>
   );
 }

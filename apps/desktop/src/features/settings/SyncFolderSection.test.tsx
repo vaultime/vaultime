@@ -124,13 +124,12 @@ function renderSection(values: Record<string, string> = {}, waiting: AutoMerge[]
     refresh: vi.fn(async () => {}),
     thisDeviceId: "desktop",
   } as unknown as NonNullable<ContextType<typeof LibraryContext>>;
-  const onError = vi.fn();
   const settings = fakeSettings(values);
   const tree = (merges: AutoMerge[]) => (
     <SettingsContext.Provider value={settings}>
       <LibraryContext.Provider value={library}>
         <SyncFolderContext.Provider value={{ waiting: merges }}>
-          <SyncFolderSection onError={onError} />
+          <SyncFolderSection />
         </SyncFolderContext.Provider>
       </LibraryContext.Provider>
     </SettingsContext.Provider>
@@ -139,8 +138,11 @@ function renderSection(values: Record<string, string> = {}, waiting: AutoMerge[]
   const { unmount, rerender } = render(drawn(waiting));
   // The merges that wait after the next automatic check.
   const wait = (merges: AutoMerge[]) => rerender(drawn(merges));
-  return { unmount, wait, onError };
+  return { unmount, wait };
 }
+
+/** The section, where it says what failed. */
+const section = () => screen.getByRole("heading", { level: 2, name: "Sync folder" }).closest("section")!;
 
 /**
  * A core that runs one step at a time for the quiet tries with the account:
@@ -358,11 +360,12 @@ describe("the sync folder in Settings", () => {
       .mockRejectedValueOnce({ kind: "pick_left", message: left })
       .mockResolvedValue({ folder: FOLDER, recovery_key: null, no_keyring: false });
     vi.mocked(api.letGoOfSyncFolderPick).mockClear();
-    const { onError } = renderSection();
+    renderSection();
 
     fireEvent.click(await screen.findByRole("button", { name: /Choose/ }));
+    // Said once, beside Let it go and choose.
     expect(await screen.findByText(left)).toBeTruthy();
-    expect(onError).not.toHaveBeenCalledWith(left);
+    expect(screen.getAllByText(left)).toHaveLength(1);
     expect(screen.getByText("Not set")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Let it go and choose" }));
     expect(await screen.findByText(FOLDER)).toBeTruthy();
@@ -421,11 +424,11 @@ describe("the sync folder in Settings", () => {
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
     vi.mocked(api.syncFolderKeyState).mockRejectedValueOnce("The credential store did not answer.");
-    const { onError } = renderSection();
+    renderSection();
 
     expect(await screen.findByText(FOLDER)).toBeTruthy();
     expect(screen.getByRole("button", { name: /Stop/ })).toBeTruthy();
-    expect(onError).toHaveBeenCalledWith("The credential store did not answer.");
+    expect(await within(section()).findByText("The credential store did not answer.")).toBeTruthy();
   });
 
   it("opens with the recovery key", async () => {
@@ -1328,12 +1331,12 @@ describe("the sync folder in Settings", () => {
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([pc("laptop", "Laptop")]);
     vi.mocked(api.inspectSyncBackup).mockResolvedValue(laptopBackup());
     vi.mocked(api.discardSyncMerge).mockRejectedValueOnce(new Error("Vaultime could not remove the copy"));
-    const { onError } = renderSection();
+    renderSection();
 
     fireEvent.click(await screen.findByRole("button", { name: /Restore/ }));
     await screen.findByRole("button", { name: /Replace with this backup/ });
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(onError).toHaveBeenCalledWith("Vaultime could not remove the copy"));
+    expect(await within(section()).findByText("Vaultime could not remove the copy")).toBeTruthy();
   });
 
   it("releases open preview on close", async () => {

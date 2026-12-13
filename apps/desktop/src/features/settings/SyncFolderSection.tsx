@@ -127,7 +127,7 @@ function endCode(offer: Promise<JoinOffer> | null) {
 }
 
 /** The sync folder: where it is, the backups of this PC and the others in it, their merges and restores. */
-export function SyncFolderSection({ onError }: { onError: (message: string | null) => void }) {
+export function SyncFolderSection() {
   const { sessions, refresh } = useLibrary();
   const { get } = useSettings();
   const finishRestore = useFinishRestore();
@@ -173,6 +173,7 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
   const [offered, setOffered] = useState<Promise<JoinOffer> | null>(null);
   const offering = useRef<Promise<JoinOffer> | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   // A folder the core refused while an earlier pick that stopped halfway keeps its key.
   const [leftPick, setLeftPick] = useState<{ picked: string; message: string } | null>(null);
   const [pending, setPending] = useState<{ deviceId: string; preview: MergePreview } | null>(null);
@@ -220,24 +221,24 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
         setPcs(nextPcs);
         setProblem(nextProblem);
         setKeyState(nextKeyState);
-        if (keyProblem) onError(keyProblem);
+        if (keyProblem) setError(keyProblem);
       })
-      .catch((error) => {
-        if (!cancelled) onError(describeError(error));
+      .catch((readError) => {
+        if (!cancelled) setError(describeError(readError));
       });
     return () => {
       cancelled = true;
     };
-  }, [sessions, waiting, onError]);
+  }, [sessions, waiting]);
 
   async function run(key: string, task: () => Promise<void>) {
     try {
       setBusy(key);
-      onError(null);
+      setError(null);
       setMessage(null);
       await task();
-    } catch (error) {
-      onError(describeError(error));
+    } catch (stepError) {
+      setError(describeError(stepError));
     } finally {
       setBusy(null);
     }
@@ -304,10 +305,10 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
       api
         .syncFolderStepRuns()
         .then((runs) => (runs ? setStepRuns(runs) : stepEnded()))
-        .catch((error: unknown) => onError(describeError(error)));
+        .catch((readError: unknown) => setError(describeError(readError)));
     }, SYNC_FOLDER_STEP_POLL_MS);
     return () => clearInterval(timer);
-  }, [stepLeft, onError]);
+  }, [stepLeft]);
   useEffect(() => {
     if (!steps.untimed) return;
     let ended = false;
@@ -317,14 +318,14 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
         .then((runs) => {
           if (!ended) setOwnStep(runs);
         })
-        .catch((error: unknown) => onError(describeError(error)));
+        .catch((readError: unknown) => setError(describeError(readError)));
     }, SYNC_FOLDER_STEP_POLL_MS);
     return () => {
       ended = true;
       clearInterval(timer);
       setOwnStep(null);
     };
-  }, [steps.untimed, onError]);
+  }, [steps.untimed]);
   // A code offered goes with the section.
   useEffect(() => () => endCode(offering.current), []);
 
@@ -338,8 +339,8 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
   const triedInVain = useEffectEvent(async () => {
     try {
       await readStepsAgain();
-    } catch (error) {
-      onError(describeError(error));
+    } catch (readError) {
+      setError(describeError(readError));
     }
   });
   const lacksKey = folder !== null && (keyState?.encryption === "locked" || keyState?.encryption === "behind");
@@ -408,7 +409,7 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
     api
       .confirmSyncFolderRecoveryKey(recoveryKey.check)
       .then(readAgain)
-      .catch((error: unknown) => onError(describeError(error)));
+      .catch((confirmError: unknown) => setError(describeError(confirmError)));
   }
 
   const encrypt = () =>
@@ -476,7 +477,7 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
   async function closeRestore() {
     if (!restoring) return;
     setRestoring(null);
-    await letGo(restoring.deviceId, onError);
+    await letGo(restoring.deviceId, setError);
   }
 
   function addPc() {
@@ -697,6 +698,11 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
       )}
       {folder && !problem && pcs.length === 0 && <p className="py-3 text-sm text-faint">No backups in the folder yet.</p>}
       {message && <Notice className="mt-5">{message}</Notice>}
+      {error && (
+        <Notice tone="warning" className="mt-5">
+          {error}
+        </Notice>
+      )}
       <FolderRecoveryKeyDialog
         recoveryKey={recoveryKey?.key ?? null}
         replaced={replaced}
@@ -757,7 +763,7 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
           readAgain={(trustNewKeys) => api.previewSyncMerge(pending.deviceId, trustNewKeys)}
           mergeWith={(choices, trustNewKeys) => api.mergeSyncBackup(pending.deviceId, choices, trustNewKeys)}
           onClose={() => {
-            void letGo(pending.deviceId, onError);
+            void letGo(pending.deviceId, setError);
             setPending(null);
           }}
           onMerged={(done) => {

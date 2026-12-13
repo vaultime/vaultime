@@ -64,7 +64,7 @@ function renderSection(
   return render(
     <LibraryContext.Provider value={library}>
       <CloudSessionContext.Provider value={cloud}>
-        <OtherPcsSection onError={vi.fn()} />
+        <OtherPcsSection />
       </CloudSessionContext.Provider>
     </LibraryContext.Provider>,
   );

@@ -23,12 +23,14 @@ import { numberWords } from "@/lib/words";
 import { DEVICE } from "@/lib/platform";
 
 /** Imports the playtime Steam counted before Vaultime, with a look at it first. */
-export function EarlierPlaytimeSection({ onError }: { onError: (message: string) => void }) {
+export function EarlierPlaytimeSection() {
   const { summaries, refresh } = useLibrary();
   const [open, setOpen] = useState(false);
   const [preview, setPreview] = useState<SteamPlaytimePreview | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  // Said in the dialog while it is open, as an import that failed leaves it open.
+  const [error, setError] = useState<string | null>(null);
 
   const imported = summaries.filter((summary) => summary.earlier?.source === STEAM_LAUNCHER && summary.earlier.earlier_ms > 0);
   const importedMs = imported.reduce((sum, summary) => sum + (summary.earlier?.earlier_ms ?? 0), 0);
@@ -40,24 +42,26 @@ export function EarlierPlaytimeSection({ onError }: { onError: (message: string)
     setOpen(true);
     setPreview(null);
     setMessage(null);
+    setError(null);
     try {
       setPreview(await api.previewSteamPlaytime());
-    } catch (error) {
+    } catch (previewError) {
       setOpen(false);
-      onError(describeError(error));
+      setError(describeError(previewError));
     }
   }
 
   async function runImport() {
     setBusy(true);
+    setError(null);
     try {
       const result = await api.importSteamPlaytime();
       await refresh();
       setOpen(false);
       const added = result.games.filter((game) => game.earlier_ms > 0).length;
       setMessage(`Added earlier playtime to ${numberWords(added)} game${added === 1 ? "" : "s"}.`);
-    } catch (error) {
-      onError(describeError(error));
+    } catch (importError) {
+      setError(describeError(importError));
     } finally {
       setBusy(false);
     }
@@ -65,12 +69,14 @@ export function EarlierPlaytimeSection({ onError }: { onError: (message: string)
 
   async function remove() {
     setBusy(true);
+    setMessage(null);
+    setError(null);
     try {
       await api.removeSteamPlaytime();
       await refresh();
       setMessage("The playtime from Steam is removed. Your tracked sessions stay as they are.");
-    } catch (error) {
-      onError(describeError(error));
+    } catch (removeError) {
+      setError(describeError(removeError));
     } finally {
       setBusy(false);
     }
@@ -100,6 +106,11 @@ export function EarlierPlaytimeSection({ onError }: { onError: (message: string)
         </span>
       </PageRow>
       {message && <Notice className="mt-4">{message}</Notice>}
+      {error && !open && (
+        <Notice tone="warning" className="mt-4">
+          {error}
+        </Notice>
+      )}
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="sm:max-w-xl">
@@ -144,6 +155,7 @@ export function EarlierPlaytimeSection({ onError }: { onError: (message: string)
               </ol>
             )
           )}
+          {error && open && <Notice tone="warning">{error}</Notice>}
 
           <DialogFooter>
             <Button variant="ghost" onClick={() => setOpen(false)}>

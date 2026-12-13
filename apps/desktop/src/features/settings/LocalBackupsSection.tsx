@@ -54,13 +54,11 @@ export interface BackupsRead {
 export function LocalBackupsSection({
   initial,
   start,
-  onError,
 }: {
   /** What the settings page read when it opened. */
   initial: BackupsRead;
   /** Saves a backup right away, as asked for from the command palette. */
   start: boolean;
-  onError: (message: string | null) => void;
 }) {
   const { thisDeviceId } = useLibrary();
   const { get, save, reloads } = useSettings();
@@ -78,6 +76,7 @@ export function LocalBackupsSection({
   const [snapshotsError, setSnapshotsError] = useState(initial.snapshotsError);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<ReactNode>(null);
+  const [error, setError] = useState<string | null>(null);
   const [restorePreview, setRestorePreview] = useState<LocalBackupSummary | null>(null);
   // On a phone, the copy of the picked file the preview reads.
   const [opened, setOpened] = useState<OpenedFile | null>(null);
@@ -86,22 +85,23 @@ export function LocalBackupsSection({
 
   async function changeAutoBackup(next: boolean) {
     setAutoBackup(next);
+    setError(null);
     try {
       await save(SETTINGS.autoBackup, next);
     } catch (saveError) {
       setAutoBackup(!next);
-      onError(describeError(saveError));
+      setError(describeError(saveError));
     }
   }
 
   async function run(task: () => Promise<void>) {
     try {
       setBusy(true);
-      onError(null);
+      setError(null);
       setMessage(null);
       await task();
     } catch (backupError) {
-      onError(describeError(backupError));
+      setError(describeError(backupError));
     } finally {
       setBusy(false);
     }
@@ -255,6 +255,11 @@ export function LocalBackupsSection({
         </Button>
       </div>
       {message && <Notice className="mt-5">{message}</Notice>}
+      {error && (
+        <Notice tone="warning" className="mt-5">
+          {error}
+        </Notice>
+      )}
 
       {restorePreview && (
         <RestorePreview
@@ -300,7 +305,7 @@ export function LocalBackupsSection({
                       variant="outline"
                       size="sm"
                       className="mt-2"
-                      onClick={() => void openPrivacySettings().catch((openError) => onError(describeError(openError)))}
+                      onClick={() => void openPrivacySettings().catch((openError) => setError(describeError(openError)))}
                     >
                       Open Privacy settings
                     </Button>

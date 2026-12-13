@@ -122,7 +122,12 @@ function SettingsRead() {
   // What the command palette asked for, like ?do=backup, once the page is there.
   const [params, setParams] = useSearchParams();
   const intent = loaded ? params.get("do") : null;
+  // A read that failed says so at the top, a step in one of the page's own sections in that section.
   const [error, setError] = useState<string | null>(null);
+  const [trackingError, setTrackingError] = useState<string | null>(null);
+  const [backgroundError, setBackgroundError] = useState<string | null>(null);
+  const [journalError, setJournalError] = useState<string | null>(null);
+  const [hiddenError, setHiddenError] = useState<string | null>(null);
   const [idleSeconds, setIdleSeconds] = useState(initial.idleSeconds);
   // The idle time saved last, and a change still waiting to be saved.
   const savedIdle = useRef(initial.idleSeconds);
@@ -204,14 +209,14 @@ function SettingsRead() {
       save(SETTINGS.idleThreshold, seconds)
         .then(() => {
           savedIdle.current = seconds;
-          setError(null);
+          setTrackingError(null);
         })
         .catch((saveError) => {
           // Logged too, as a page that closed meanwhile shows nothing.
           logFailure("saving the idle time")(saveError);
           // A newer change still waiting stays in the field.
           if (!pendingIdle.current) setIdleSeconds(savedIdle.current);
-          setError(describeError(saveError));
+          setTrackingError(describeError(saveError));
         });
     },
     [save],
@@ -248,14 +253,20 @@ function SettingsRead() {
     pendingIdle.current = { seconds: next, timer };
   }
 
-  /** Shows a switch's new state at once and turns it back when saving fails. */
-  async function toggle(set: (value: boolean) => void, next: boolean, save: () => Promise<unknown>) {
+  /** Shows a switch's new state at once and turns it back when saving fails, which its section says. */
+  async function toggle(
+    set: (value: boolean) => void,
+    next: boolean,
+    save: () => Promise<unknown>,
+    sayFailed: (message: string | null) => void,
+  ) {
     set(next);
+    sayFailed(null);
     try {
       await save();
     } catch (saveError) {
       set(!next);
-      setError(describeError(saveError));
+      sayFailed(describeError(saveError));
     }
   }
   const saveSetting = (setting: SettingSpec<boolean>, next: boolean) => () => save(setting, next);
@@ -300,11 +311,12 @@ function SettingsRead() {
   const hidden = summaries.filter((summary) => summary.game.is_hidden);
 
   async function showInLibrary(gameId: string) {
+    setHiddenError(null);
     try {
       await api.updateGame(gameId, { is_hidden: false });
       await refresh();
     } catch (showError) {
-      setError(describeError(showError));
+      setHiddenError(describeError(showError));
     }
   }
 
@@ -351,10 +363,20 @@ function SettingsRead() {
               id="background-active"
               checked={backgroundActive}
               onCheckedChange={(checked) =>
-                void toggle(setBackgroundActive, checked, saveSetting(SETTINGS.backgroundActive, checked))
+                void toggle(
+                  setBackgroundActive,
+                  checked,
+                  saveSetting(SETTINGS.backgroundActive, checked),
+                  setTrackingError,
+                )
               }
             />
           </PageRow>
+          {trackingError && (
+            <Notice tone="warning" className="mt-4">
+              {trackingError}
+            </Notice>
+          )}
         </PageSection>
         )}
 
@@ -373,7 +395,7 @@ function SettingsRead() {
                 id="close-to-tray"
                 checked={closeToTray}
                 onCheckedChange={(checked) =>
-                  void toggle(setCloseToTray, checked, saveSetting(SETTINGS.closeToTray, checked))
+                  void toggle(setCloseToTray, checked, saveSetting(SETTINGS.closeToTray, checked), setBackgroundError)
                 }
               />
             </PageRow>
@@ -389,7 +411,7 @@ function SettingsRead() {
                     ? `Starts in the ${TRAY}, so your first game counts too.`
                     : "Starts without a window. Start Vaultime again to open it."
               }
-              onError={setError}
+              onError={setBackgroundError}
             />
             <PageRow
               label="Look for new games in your launchers"
@@ -400,10 +422,15 @@ function SettingsRead() {
                 id="auto-discover"
                 checked={autoDiscover}
                 onCheckedChange={(checked) =>
-                  void toggle(setAutoDiscover, checked, saveSetting(SETTINGS.autoDiscover, checked))
+                  void toggle(setAutoDiscover, checked, saveSetting(SETTINGS.autoDiscover, checked), setBackgroundError)
                 }
               />
             </PageRow>
+            {backgroundError && (
+              <Notice tone="warning" className="mt-4">
+                {backgroundError}
+              </Notice>
+            )}
           </PageSection>
         )}
 
@@ -422,10 +449,20 @@ function SettingsRead() {
               id="journal-screenshots"
               checked={journalScreenshots}
               onCheckedChange={(checked) =>
-                void toggle(setJournalScreenshots, checked, saveSetting(SETTINGS.journalScreenshots, checked))
+                void toggle(
+                  setJournalScreenshots,
+                  checked,
+                  saveSetting(SETTINGS.journalScreenshots, checked),
+                  setJournalError,
+                )
               }
             />
           </PageRow>
+          {journalError && (
+            <Notice tone="warning" className="mt-4">
+              {journalError}
+            </Notice>
+          )}
         </PageSection>
         )}
 
@@ -447,14 +484,19 @@ function SettingsRead() {
                 </Button>
               </PageRow>
             ))}
+            {hiddenError && (
+              <Notice tone="warning" className="mt-4">
+                {hiddenError}
+              </Notice>
+            )}
           </PageSection>
         )}
 
         {CAN.watchPrograms && (
           <>
-            <IgnoredSection onError={setError} />
+            <IgnoredSection />
 
-            <EarlierPlaytimeSection onError={setError} />
+            <EarlierPlaytimeSection />
           </>
         )}
 
@@ -469,27 +511,21 @@ function SettingsRead() {
 
         {CAN.meetOtherPcs && (
           <>
-            <ThisPcSection onError={setError} />
+            <ThisPcSection />
 
-            <OtherPcsSection onError={setError} />
+            <OtherPcsSection />
           </>
         )}
 
         {CAN.saveFiles && (
-          <LocalBackupsSection
-            initial={backups}
-            start={intent === "backup"}
-            onError={setError}
-          />
+          <LocalBackupsSection initial={backups} start={intent === "backup"} />
         )}
 
-        {CAN.meetOtherPcs && CAN.useFiles && (
-          <SyncFolderSection onError={setError} />
-        )}
+        {CAN.meetOtherPcs && CAN.useFiles && <SyncFolderSection />}
 
-        {CAN.pairDevices && <PairedDevicesSection onError={setError} />}
+        {CAN.pairDevices && <PairedDevicesSection />}
 
-        {CAN.cloudBackup && <CloudBackupSection onError={setError} />}
+        {CAN.cloudBackup && <CloudBackupSection />}
 
         {CAN.saveFiles && (
           <ExportSection start={intent === "export-csv" ? "csv" : intent === "export-json" ? "json" : null} />

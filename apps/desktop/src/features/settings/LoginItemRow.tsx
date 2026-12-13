@@ -34,7 +34,8 @@ export function LoginItemRow({
   label: string;
   /** What starting at login does, under the switch. */
   hint: string;
-  onError: (message: string) => void;
+  /** Says what failed in the row's section, and null takes that back as a change starts. */
+  onError: (message: string | null) => void;
 }) {
   const [state, setState] = useState(initial);
   const [unread, setUnread] = useState(initial === null ? readError : null);
@@ -54,6 +55,7 @@ export function LoginItemRow({
 
   async function change(on: boolean) {
     setState(on ? "on" : "off");
+    onError(null);
     try {
       await (on ? enableAutostart() : disableAutostart());
     } catch (changeError) {

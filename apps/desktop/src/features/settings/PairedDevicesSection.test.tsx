@@ -50,13 +50,12 @@ const LAPTOP_HOST: PairedDevice = {
 
 function renderSection() {
   const library = { sessions: [], refresh: vi.fn(async () => {}) };
-  const onError = vi.fn();
   render(
     <LibraryContext.Provider value={library as unknown as NonNullable<ContextType<typeof LibraryContext>>}>
-      <PairedDevicesSection onError={onError} />
+      <PairedDevicesSection />
     </LibraryContext.Provider>,
   );
-  return { library, onError };
+  return { library };
 }
 
 /** The row of a paired device, by its name. */

@@ -22,7 +22,7 @@ vi.mock("@/features/settings/settings-context", async () => {
 function show() {
   render(
     <MemoryRouter>
-      <CloudBackupSection onError={() => {}} />
+      <CloudBackupSection />
     </MemoryRouter>,
   );
   return screen.getByRole("switch", { name: "Use cloud backup" });

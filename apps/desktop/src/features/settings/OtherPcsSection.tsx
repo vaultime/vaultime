@@ -31,12 +31,13 @@ interface PendingMerge {
 }
 
 /** Other PCs whose sessions are here, and merging in another one's backup, from a folder or the cloud. */
-export function OtherPcsSection({ onError }: { onError: (message: string | null) => void }) {
+export function OtherPcsSection() {
   const { devices, thisDeviceId, sessions, refresh } = useLibrary();
   const cloud = useCloudSession();
   const [pending, setPending] = useState<PendingMerge | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [cloudPcs, setCloudPcs] = useState<CloudPc[] | null>(null);
   const [cloudError, setCloudError] = useState<string | null>(null);
   const cloudReady = cloud.enabled && cloud.account !== null;
@@ -78,8 +79,8 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
         setCloudPcs(pcs);
         setCloudError(null);
       })
-      .catch((error) => {
-        if (!cancelled) setCloudError(describeError(error));
+      .catch((listError) => {
+        if (!cancelled) setCloudError(describeError(listError));
       });
     return () => {
       cancelled = true;
@@ -87,7 +88,7 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
   }, [cloudReady, sessions, listCloudPcs]);
 
   async function pickBackup() {
-    onError(null);
+    setError(null);
     setMessage(null);
     const selected = await openFileDialog({ multiple: false, directory: true, title: `Pick a backup of another ${ANY_DEVICE}` });
     if (typeof selected !== "string") return;
@@ -98,15 +99,15 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
         readAgain: (trustNewKeys) => api.previewMerge(selected, trustNewKeys),
         mergeWith: (choices, trustNewKeys) => api.mergeBackup(selected, choices, trustNewKeys),
       });
-    } catch (error) {
-      onError(describeError(error));
+    } catch (pickError) {
+      setError(describeError(pickError));
     } finally {
       setBusy(null);
     }
   }
 
   async function pickBackupFile() {
-    onError(null);
+    setError(null);
     setMessage(null);
     const file = await openFile({ title: `Pick a backup file of another ${ANY_DEVICE}`, filters: BACKUP_FILES_TO_OPEN });
     if (!file) return;
@@ -120,23 +121,23 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
         mergeWith: (choices, trustNewKeys) => api.mergeBackup(file.path, choices, trustNewKeys),
         release: () => void file.release(),
       });
-    } catch (error) {
+    } catch (pickError) {
       void file.release();
-      onError(describeError(error));
+      setError(describeError(pickError));
     } finally {
       setBusy(null);
     }
   }
 
   async function mergeFromCloud(pc: CloudPc) {
-    onError(null);
+    setError(null);
     setMessage(null);
     setBusy(pc.backup_id);
     try {
       const dismiss = () =>
         void cloud
           .discardCloudMerge(pc.backup_id)
-          .catch((error) => onError(`The downloaded backup could not be cleared away: ${describeError(error)}`));
+          .catch((discardError) => setError(`The downloaded backup could not be cleared away: ${describeError(discardError)}`));
       const preview = await cloud.previewCloudMerge(pc.backup_id, false);
       if (open.current === false) return dismiss();
       setPending({
@@ -146,8 +147,8 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
         dismiss,
         fromCloud: true,
       });
-    } catch (error) {
-      onError(describeError(error));
+    } catch (mergeError) {
+      setError(describeError(mergeError));
     } finally {
       setBusy(null);
     }
@@ -214,6 +215,7 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
         </p>
       )}
       {message && <Notice>{message}</Notice>}
+      {error && <Notice tone="warning">{error}</Notice>}
       {pending && (
         <MergeDialog
           preview={pending.preview}

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { ContextType } from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as dialog from "@tauri-apps/plugin-dialog";
 import { LibraryContext } from "@/features/library/library-context";
@@ -55,7 +55,6 @@ function renderSection(snapshots: BackupSnapshot[] = [], games: Game[] = [HADES]
         <LocalBackupsSection
           initial={{ autoBackup: true, folder: "C:\\Backups", snapshots, folderError: null, snapshotsError }}
           start={false}
-          onError={vi.fn()}
         />
       </LibraryContext.Provider>
     </SettingsContext.Provider>
@@ -162,6 +161,17 @@ describe("restoring a local backup", () => {
     );
     expect(api.inspectLocalBackup).toHaveBeenCalledWith(file);
     expect(api.importLocalBackup).toHaveBeenCalledWith(file, false);
+  });
+
+  it("shows a failed pick in the section", async () => {
+    // Far down the page, where the player picked the folder.
+    vi.mocked(api.inspectLocalBackup).mockRejectedValue("This is not a Vaultime backup.");
+    renderSection();
+
+    fireEvent.click(screen.getByRole("button", { name: /Restore from a backup/ }));
+    const section = screen.getByRole("heading", { level: 2, name: "Local backups" }).closest("section")!;
+    expect((await within(section).findByText("This is not a Vaultime backup.")).getAttribute("role")).toBe("alert");
+    expect(screen.queryByRole("button", { name: /Replace with this backup/ })).toBeNull();
   });
 
   it("shows restored automatic backup setting", async () => {

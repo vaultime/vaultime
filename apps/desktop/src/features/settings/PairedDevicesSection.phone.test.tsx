@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { ContextType } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LibraryContext } from "@/features/library/library-context";
 import type { PairedDevice } from "@/lib/types";
@@ -34,13 +34,11 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 
 function renderSection() {
   const library = { sessions: [], refresh: vi.fn(async () => {}) };
-  const onError = vi.fn();
   render(
     <LibraryContext.Provider value={library as unknown as NonNullable<ContextType<typeof LibraryContext>>}>
-      <PairedDevicesSection onError={onError} />
+      <PairedDevicesSection />
     </LibraryContext.Provider>,
   );
-  return { onError };
 }
 
 describe("Devices at home on a phone", () => {
@@ -78,12 +76,13 @@ describe("Devices at home on a phone", () => {
 
   it("says a failed check", async () => {
     core.mayReachHome.mockRejectedValue(new Error("the phone did not answer localNetwork"));
-    const { onError } = renderSection();
-    await waitFor(() =>
-      expect(onError).toHaveBeenCalledWith(
+    renderSection();
+    const section = screen.getByRole("heading", { name: "Devices at home" }).closest("section")!;
+    expect(
+      await within(section).findByText(
         "Vaultime could not tell whether Android lets it reach your computer: The phone did not answer localNetwork",
       ),
-    );
+    ).toBeTruthy();
   });
 
   it("stays quiet without a computer", async () => {

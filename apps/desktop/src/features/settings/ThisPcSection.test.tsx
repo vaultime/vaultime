@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { ContextType } from "react";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CloudSessionContext } from "@/features/cloud/cloud-context";
 import { LibraryContext } from "@/features/library/library-context";
@@ -49,7 +49,6 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 function renderSection() {
-  const onError = vi.fn();
   const cloud = { account: null, describeDevice: vi.fn() } as unknown as NonNullable<ContextType<typeof CloudSessionContext>>;
   const library = { refresh: vi.fn(async () => {}), thisDeviceId: "this-pc", games: [] } as unknown as NonNullable<
     ContextType<typeof LibraryContext>
@@ -58,12 +57,11 @@ function renderSection() {
     <SettingsContext.Provider value={fakeSettings()}>
       <LibraryContext.Provider value={library}>
         <CloudSessionContext.Provider value={cloud}>
-          <ThisPcSection onError={onError} />
+          <ThisPcSection />
         </CloudSessionContext.Provider>
       </LibraryContext.Provider>
     </SettingsContext.Provider>,
   );
-  return { onError };
 }
 
 describe("ThisPcSection", () => {
@@ -130,14 +128,16 @@ describe("ThisPcSection", () => {
     core.getThisPc.mockResolvedValue(thisPc("waiting"));
     core.unlockLedgerKey.mockRejectedValue({ kind: "locked", message: "The store stayed locked." });
     core.signWithNewKey.mockResolvedValue(thisPc("ready"));
-    const { onError } = renderSection();
+    renderSection();
     const unlock = await screen.findByRole("button", { name: "Unlock" });
     await act(async () => fireEvent.click(unlock));
-    expect(onError).toHaveBeenLastCalledWith("The store stayed locked.");
+    const section = screen.getByRole("heading", { level: 2, name: "This PC" }).closest("section")!;
+    expect(within(section).getByText("The store stayed locked.")).toBeTruthy();
     expect(screen.getByText(/confirm it/)).toBeTruthy();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Sign with a new key" })));
     expect(core.signWithNewKey).toHaveBeenCalledOnce();
     expect(screen.queryByText("Key")).toBeNull();
+    expect(screen.queryByText("The store stayed locked.")).toBeNull();
   });
 
   it("reloads when the key reads", async () => {

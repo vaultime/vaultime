@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { ContextType } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LibraryContext } from "@/features/library/library-context";
 import { SettingsContext } from "@/features/settings/settings-context";
@@ -59,7 +59,7 @@ function backup(): LocalBackupSummary {
   };
 }
 
-function renderSection(onError = vi.fn()) {
+function renderSection() {
   const library = { refresh: vi.fn(async () => {}), thisDeviceId: "phone", games: [] } as unknown as NonNullable<
     ContextType<typeof LibraryContext>
   >;
@@ -69,7 +69,6 @@ function renderSection(onError = vi.fn()) {
         <LocalBackupsSection
           initial={{ autoBackup: true, folder: "", snapshots: [], folderError: null, snapshotsError: null }}
           start={false}
-          onError={onError}
         />
       </LibraryContext.Provider>
     </SettingsContext.Provider>,
@@ -120,10 +119,10 @@ describe("local backups on a phone", () => {
       await write(STAGED);
       throw new Error("the file could not be saved");
     });
-    const onError = vi.fn();
-    renderSection(onError);
+    renderSection();
     fireEvent.click(screen.getByRole("button", { name: /Save a backup/ }));
-    await waitFor(() => expect(onError).toHaveBeenLastCalledWith("The file could not be saved"));
+    const section = screen.getByRole("heading", { level: 2, name: "Local backups" }).closest("section")!;
+    expect(await within(section).findByText("The file could not be saved")).toBeTruthy();
     expect(core.exportBackupFile).toHaveBeenCalledWith(STAGED);
     expect(core.recordSavedBackup).not.toHaveBeenCalled();
   });

@@ -52,15 +52,12 @@ function syncedText(
  * home, pairing new ones, syncing with a computer and merging what waits.
  * A PC shows the code others pair with, a phone and another PC take it.
  */
-export function PairedDevicesSection({
-  onError,
-}: {
-  onError: (message: string | null) => void;
-}) {
+export function PairedDevicesSection() {
   const { sessions, refresh } = useLibrary();
   const [devices, setDevices] = useState<PairedDevice[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [joining, setJoining] = useState(false);
   const [pending, setPending] = useState<{
@@ -78,8 +75,8 @@ export function PairedDevicesSection({
       api
         .pairingDevices()
         .then(setDevices)
-        .catch((error: unknown) => onError(describeError(error))),
-    [onError],
+        .catch((readError: unknown) => setError(describeError(readError))),
+    [],
   );
 
   // Read again each time the page comes back, as from Android's settings.
@@ -88,13 +85,13 @@ export function PairedDevicesSection({
     let cancelled = false;
     api.mayReachHome().then(
       (allowed) => !cancelled && setNearby((current) => (allowed ? null : (current ?? "ask"))),
-      (error: unknown) =>
-        !cancelled && onError(`Vaultime could not tell whether Android lets it reach your computer: ${describeError(error)}`),
+      (readError: unknown) =>
+        !cancelled && setError(`Vaultime could not tell whether Android lets it reach your computer: ${describeError(readError)}`),
     );
     return () => {
       cancelled = true;
     };
-  }, [syncsWithHost, visible, devices, onError]);
+  }, [syncsWithHost, visible, devices]);
 
   async function allowNearby() {
     if (!(await api.allowHome())) {
@@ -123,11 +120,11 @@ export function PairedDevicesSection({
   async function run(key: string, task: () => Promise<void>) {
     try {
       setBusy(key);
-      onError(null);
+      setError(null);
       setMessage(null);
       await task();
-    } catch (error) {
-      onError(describeError(error));
+    } catch (stepError) {
+      setError(describeError(stepError));
     } finally {
       setBusy(null);
       void reload();
@@ -285,6 +282,11 @@ export function PairedDevicesSection({
         )}
       </div>
       {message && <Notice className="mt-5">{message}</Notice>}
+      {error && (
+        <Notice tone="warning" className="mt-5">
+          {error}
+        </Notice>
+      )}
       {!PHONE && (
         <AddDeviceDialog
           open={adding}
@@ -319,7 +321,7 @@ export function PairedDevicesSection({
           onClose={() => {
             void api
               .pairingDiscardMerge(pending.deviceId)
-              .catch((error) => onError(`The staged backup could not be cleared away: ${describeError(error)}`));
+              .catch((discardError) => setError(`The staged backup could not be cleared away: ${describeError(discardError)}`));
             setPending(null);
           }}
           onMerged={(done) => {

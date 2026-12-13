@@ -283,6 +283,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Your top five keep their places.** Under a hidden game, Year in games numbered the games it names from 1, so the second played read as first, and a sixth could take the free place. Each now keeps its place among all games, hidden ones included.
 - **A short session says so.** A session that counted less than a minute read "0m in all, 0m active, 0m idle" in the journal and on its game's page, and now reads "Under a minute".
 - **Idle time under a minute shows.** A session with less than a minute of idle time read "all of it active" in the journal and on its game's page, and one with less than a minute of active time "all of it idle". Both now name that part, as in "5m in all, 5m active, under a minute idle".
+- **An error shows where it happened.** A step that failed in a section of Settings, as picking a folder that holds no backup under Local backups, said why only at the top of the page, out of sight. Each section now says it beside its own controls.
 - **Saving timed play stops the timer in the same step.** Saving the play of the timer for play away and stopping the timer were two steps, so a failure or a crash between them left the timer running over play already saved, and saving it again was refused. Both now happen together or not at all, and a save that fails keeps the timer running.
 
 ## [0.7.1] - 2026-11-18
