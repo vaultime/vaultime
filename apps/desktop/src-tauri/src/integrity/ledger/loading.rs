@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use ed25519_dalek::SigningKey;
-use log::warn;
+use log::{info, warn};
 use zeroize::Zeroizing;
 
 use super::binding::{self, Binding, CopiedFrom, Kept};
@@ -216,7 +216,10 @@ fn migrate(
             .try_for_each(store_seed)
     });
     let kept = match &stored {
-        Ok(()) => Kept::Store,
+        Ok(()) => {
+            info!("the ledger keys moved into the credential store");
+            Kept::Store
+        }
         Err(error) => {
             warn!("the ledger keys stay in their files for now: {error}");
             Kept::File
@@ -548,9 +551,16 @@ fn finish_move(app_dir: &Path, found: &Binding) {
         warn!("the key files stay until the credential store holds every key: {error}");
         return;
     }
-    for path in [previous_path, key_path] {
-        if let Err(error) = remove_durably(&path) {
-            warn!("{error}");
+    for (name, path) in [
+        (DEVICE_KEY_PREVIOUS_FILE, previous_path),
+        (DEVICE_KEY_FILE, key_path),
+    ] {
+        if !path.exists() {
+            continue;
+        }
+        match remove_durably(&path) {
+            Ok(()) => info!("{name} went, as the credential store holds its keys"),
+            Err(error) => warn!("{error}"),
         }
     }
 }
