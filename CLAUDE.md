@@ -102,8 +102,8 @@ cloud service. Its VPS only hosts the website and the downloads.
 - macOS asks before pairing or a server at home reach the network at home,
   and `src-tauri/Info.plist` says why. A phone leaves updates to the website:
   Settings, About reads its `latest.json` while open (`updates.rs`). A Mac
-  asks nothing, as the website has no download for it, and About names a new
-  download of the preview.
+  updates itself as the other desktops do, from the archive of the universal
+  app, which `latest.json` names for both kinds of Mac.
 - A Mac holds an `NSProcessInfo` activity while Vaultime runs, so App Nap
   never slows the tracker's ticks. An observer of AppKit's activation reports
   keeps the front app for the tracker. A start from the login item launches as

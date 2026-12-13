@@ -8,8 +8,9 @@
 #
 #   scripts/publish-downloads.sh [--check] <version> <folder with the release files>
 #
-# The folder holds what the builds made: the installers, their .sig files
-# and the Android app. latest.json is written into it, for the GitHub release as well.
+# The folder holds what the builds made: the installers, the updater archive
+# of the Mac app, their .sig files and the Android app. latest.json is
+# written into it, for the GitHub release as well.
 # --check stops before the upload, so a manual run tests everything else.
 # Needs rsync, jq, Node.js, the apksigner of the Android SDK and an SSH key
 # that signs in as the upload user. The server limits that user to its
@@ -70,6 +71,9 @@ declare -A platforms=(
   [linux-x86_64-deb]=deb
   [linux-x86_64-rpm]=rpm
 )
+# The updater platforms of a Mac, which the universal app serves on Apple
+# silicon and Intel alike, as the updater names them for a running app.
+mac_platforms=(darwin-aarch64 darwin-aarch64-app darwin-x86_64 darwin-x86_64-app)
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
@@ -78,23 +82,45 @@ mkdir "$stage/$version" "$stage/latest"
 manifest=$(jq -n --arg version "$version" --arg notes "$notes" \
   --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   '{version: $version, notes: $notes, pub_date: $date, platforms: {}}')
+# Points the updater of a platform at a file of this version, with the text
+# of its signature.
+point() {
+  manifest=$(jq --arg platform "$1" --arg url "$base/$version/$2" --rawfile signature "$3" \
+    '.platforms[$platform] = {signature: ($signature | rtrimstr("\n")), url: $url}' <<<"$manifest")
+}
+# Checked with the key installed apps hold, and the signed comment names the
+# file and version, so a signature of another key, file or version is caught
+# before an updater refuses it.
+check_signature() {
+  node "$repo/scripts/check-update-signature.mjs" "$repo/apps/desktop/src-tauri/tauri.conf.json" "$version" "$1"
+}
 for kind in "${!installers[@]}"; do
   file=$(one "${installers[$kind]}")
   name=${file##*/}
   signature=$(one "$name.sig")
-  # Checked with the key installed apps hold, and the signed comment names
-  # the file and version, so a signature of another key, file or version is
-  # caught before an updater refuses it.
-  node "$repo/scripts/check-update-signature.mjs" "$repo/apps/desktop/src-tauri/tauri.conf.json" "$version" "$file"
+  check_signature "$file"
   cp "$file" "$signature" "$stage/$version/"
   cp "$file" "$stage/latest/${aliases[$kind]}"
   for platform in "${!platforms[@]}"; do
     [ "${platforms[$platform]}" = "$kind" ] || continue
-    manifest=$(jq --arg platform "$platform" --arg url "$base/$version/$name" \
-      --rawfile signature "$signature" \
-      '.platforms[$platform] = {signature: ($signature | rtrimstr("\n")), url: $url}' <<<"$manifest")
+    point "$platform" "$name" "$signature"
   done
 done
+# The Mac app updates from an archive of the app, which only the updater
+# takes. Its name carries no version, but its signed comment does. Its code
+# signature needs a Mac to check, so the Mac job checked it.
+archive=$(one "*.app.tar.gz")
+name=${archive##*/}
+signature=$(one "$name.sig")
+check_signature "$archive"
+cp "$archive" "$signature" "$stage/$version/"
+for platform in "${mac_platforms[@]}"; do
+  point "$platform" "$name" "$signature"
+done
+jq -S . <<<"$manifest" >"$source/latest.json"
+cp "$source/latest.json" "$stage/latest.json"
+echo "latest.json for $version: $(jq -r '.platforms | keys | join(", ")' "$source/latest.json")"
+
 # The Android app updates through what installed it, so it is no updater
 # platform and carries no signature of the updater. A phone installs an
 # update only over an app of the same key, so every APK, also those only the
@@ -103,9 +129,6 @@ apk=$(one "*_${version}_android.apk")
 bash "$repo/packaging/android/check-signer.sh" "$source"/*.apk
 cp "$apk" "$stage/$version/"
 cp "$apk" "$stage/latest/Vaultime.apk"
-jq -S . <<<"$manifest" >"$source/latest.json"
-cp "$source/latest.json" "$stage/latest.json"
-echo "latest.json for $version: $(jq -r '.platforms | keys | join(", ")' "$source/latest.json")"
 
 if $check; then
   echo "checked $version, nothing uploaded"

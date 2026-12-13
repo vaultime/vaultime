@@ -5,13 +5,13 @@ name: Release
 
 # A version tag runs the CI checks, builds the Windows and Linux installers,
 # the Android app and a macOS preview, and installs and starts the Windows
-# setup and MSI, the Linux packages on several distros and the Android app
-# in the emulator. Once the installers and the Android app passed, it
-# publishes the server image, and once that is out too, it uploads the
-# installers to the download server and makes the GitHub release. The
-# builds only keep their files as workflow artifacts, so the release is made
-# once, by the publish job. A manual run does all of it but the server
-# image, the upload and the release.
+# setup and MSI, the Linux packages on several distros, the Android app in
+# the emulator and the Mac app. Once all of them passed, it publishes the
+# server image, and once that is out too, it uploads the installers and the
+# updater archive of the Mac app to the download server and makes the GitHub
+# release. The builds only keep their files as workflow artifacts, so the
+# release is made once, by the publish job. A manual run does all of it but
+# the server image, the upload and the release.
 
 on:
   push:
@@ -50,11 +50,10 @@ jobs:
       release: true
 
   # Players pull latest, so a tag whose checks or app builds fail publishes
-  # no image. The macOS preview is never published, so the image does not
-  # wait for it, as the release does not.
+  # no image.
   server-image:
     name: Server image
-    needs: [windows, linux, linux-smoke, android, android-smoke]
+    needs: [windows, linux, linux-smoke, android, android-smoke, macos]
     if: github.event_name == 'push'
     uses: ./.github/workflows/server-image.yml
     permissions:
@@ -422,7 +421,8 @@ jobs:
   # A preview for Apple silicon and Intel Macs, kept as a workflow artifact
   # and never published until someone tested its tracking on a real Mac. It
   # carries a certificate of Vaultime's own, not one of Apple, so macOS asks
-  # before it opens the first time, and it carries no updater files.
+  # before it opens the first time. Its updater archive goes out with the
+  # other installers, so a preview a tester installed updates itself.
   macos:
     name: Build (macOS preview)
     needs: checks
@@ -489,19 +489,38 @@ jobs:
           rm -f "$RUNNER_TEMP/certificate.p12"
           echo "APPLE_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
 
+      # The updater installs the app from an archive of it, signed with the
+      # key installed apps hold, as on Windows and Linux. The universal app
+      # serves Apple silicon and Intel Macs alike.
+      - name: Check updater signing key
+        id: signing
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -n "$KEY" ]; then
+            echo "args=--config src-tauri/tauri.updater.conf.json" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            echo "::error::Add the TAURI_SIGNING_PRIVATE_KEY secret before tagging a release."
+            exit 1
+          fi
+
       - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: apps/desktop
-          args: --target universal-apple-darwin --bundles app,dmg
+          args: --target universal-apple-darwin --bundles app,dmg ${{ steps.signing.outputs.args }}
 
       # An app of another certificate would be another app to macOS, so
       # this stops a release whose secret holds one, as the pinned digest
-      # names only the one certificate.
+      # names only the one certificate. The update has to be the same build
+      # as the disk image.
       - name: Check the signer
         run: |
           shopt -s nullglob
           bundle=apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle
-          bash packaging/macos/check-signer.sh --pin "$SIGNING_PIN" "$bundle"/dmg/*.dmg
+          bash packaging/macos/check-signer.sh --pin "$SIGNING_PIN" "$bundle"/dmg/*.dmg "$bundle"/macos/*.app.tar.gz
 
       - name: Start the app
         run: |
@@ -519,6 +538,16 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      # Built only with the updater's key, as the archives of the other
+      # desktops.
+      - name: Keep the updater archive
+        if: steps.signing.outputs.args != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: vaultime-macos
+          path: apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz*
+          if-no-files-found: error
+
       - name: Remove the signing keychain
         if: always()
         run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
@@ -528,7 +557,7 @@ jobs:
   # its files here.
   publish:
     name: Publish release
-    needs: [windows, linux, linux-smoke, android, android-smoke, server-image]
+    needs: [windows, linux, linux-smoke, android, android-smoke, macos, server-image]
     if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-24.04
     permissions:

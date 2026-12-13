@@ -4,8 +4,7 @@
 //! Updates a distribution package brings itself. Such a package names what
 //! updates it in `PACKAGE_MANAGER_FILE`, and the app then never replaces the
 //! files the package manager owns. A phone, which has no updater, learns of
-//! a newer version from the website. The preview for macOS has none either
-//! and asks nothing, as the website offers no download for a Mac yet.
+//! a newer version from the website.
 
 use std::fs;
 use std::path::Path;
@@ -102,7 +101,7 @@ mod tests {
 
     #[test]
     fn only_phone_asks_website() {
-        // A Mac would be told of versions it has no download of.
+        // Every desktop has its updater, a Mac too.
         assert_eq!(from_website(), cfg!(mobile));
     }
 
