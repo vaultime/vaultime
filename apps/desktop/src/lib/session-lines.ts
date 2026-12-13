@@ -367,9 +367,13 @@ export function continuedAmounts(partMs: number, wholeMs: number, live: boolean)
   return `${partAmount(partMs, true)} of its ${partAmount(wholeMs, false)}${live ? " so far" : ""} count on this day.`;
 }
 
-/** What a session counts: "1h 12m in all, 1h 05m active, 7m idle", or "1h 12m, all of it active". */
+/**
+ * What a session counts: "1h 12m in all, 1h 05m active, 7m idle", "1h 12m,
+ * all of it active", or "Under a minute" for one too short for minutes.
+ */
 export function sessionAmounts(session: Session): string {
   const all = formatHoursMinutes(session.counted_runtime_ms);
+  if (session.counted_runtime_ms > 0 && session.counted_runtime_ms < MINUTE_MS) return partAmount(session.counted_runtime_ms, true);
   if (session.counted_runtime_ms >= MINUTE_MS) {
     if (session.counted_idle_ms < MINUTE_MS) return `${all}, all of it active`;
     if (session.counted_active_ms < MINUTE_MS) return `${all}, all of it idle`;

@@ -281,6 +281,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Home's active share counts games side by side once.** Active share on Home set each game's own active time against each game's own time, so three hours of one game played beside another left idle read 50 %. It now takes the active part of the time played, as the stats do, and reads 100 % there.
 - **The busiest month is the same on the card.** The picture Share your year makes picked its busiest month by active time, while Stats goes by the time played, so a month with more idle time could lose on the card. Both now go by the time played.
 - **Your top five keep their places.** Under a hidden game, Year in games numbered the games it names from 1, so the second played read as first, and a sixth could take the free place. Each now keeps its place among all games, hidden ones included.
+- **A short session says so.** A session that counted less than a minute read "0m in all, 0m active, 0m idle" in the journal and on its game's page, and now reads "Under a minute".
 - **Saving timed play stops the timer in the same step.** Saving the play of the timer for play away and stopping the timer were two steps, so a failure or a crash between them left the timer running over play already saved, and saving it again was refused. Both now happen together or not at all, and a save that fails keeps the timer running.
 
 ## [0.7.1] - 2026-11-18

@@ -216,6 +216,11 @@ describe("sessionAmounts", () => {
     const discarded = session(at(2026, 9, 29, 22, 10), 72, { record_runtime_ms: 0, record_active_ms: 0, record_idle_ms: 0 });
     expect(sessionAmounts(discarded)).toBe("0m in all, 0m active, 0m idle");
   });
+
+  it("says under a minute", () => {
+    const short = session(at(2026, 9, 29, 22, 10), 72, { record_runtime_ms: 45_000, record_active_ms: 45_000, record_idle_ms: 0 });
+    expect(sessionAmounts(short)).toBe("Under a minute");
+  });
 });
 
 describe("play past midnight", () => {
