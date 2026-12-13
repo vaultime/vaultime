@@ -83,10 +83,16 @@ and `tracking/usage/copies.rs` hold how each step works.
 - Each moment of a phone's play counts in one of its copies, the one that
   ranks highest of those that hold it (`copies::Rank`, `copies::cut`), so
   the choice follows from the copies a device holds, in any order they
-  came. A copy that fails its check never outranks a sound one. What a copy
-  yields stays in its record, counts nowhere and shows as time counted once
-  with a copy, in stretches of its own (`yielded_*`) apart from the time set
-  aside.
+  came. A copy that fails its check never cuts or ends a sound one. What a
+  copy yields stays in its record, counts nowhere and shows as time counted
+  once with a copy, in stretches of its own (`yielded_*`) apart from the
+  time set aside.
+- Copies are read sessions of one phone and app that overlap on its
+  timeline by more than `USAGE_TIMELINE_SLACK_MS`, or half the shorter one
+  where that is less (`copies::PlayCopy`), so the parts of one play are
+  none. A copy spans what was read, so a correction changes nothing of it
+  as a copy (`copies::read_end_column`). A merge takes every copy byte for
+  byte, so devices that hold the same copies and trust alike count alike.
 - A write that brings, grows, corrects or vouches for a copy, or deletes a
   game, builds the copies beside it again (`copies::cuts_for`). Any other
   change of the choice reaches the slices through the upkeep: a write that
