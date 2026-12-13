@@ -514,7 +514,7 @@ export function CloudPage() {
               </div>
             </PageSection>
 
-            <RegisteredPcsSection onError={setErrorMessage} />
+            <RegisteredPcsSection onListError={setErrorMessage} />
 
             <PageSection title="Account">
               <PageRow label="Username">{account.username}</PageRow>

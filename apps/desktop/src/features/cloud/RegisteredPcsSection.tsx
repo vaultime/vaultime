@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from "react";
 import { Smartphone } from "lucide-react";
-import { PageRow, PageSection } from "@/components/layout/Page";
+import { Notice, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import type { CloudDevice } from "@/lib/types";
 import { describeError } from "@/lib/utils";
@@ -13,10 +13,16 @@ import { useCloudSession } from "./cloud-context";
 import { DEVICE, PHONE } from "@/lib/platform";
 import { PhoneLinkDialog } from "./PhoneLinkDialog";
 
-/** Every device signed in to the account, and signing out the ones gone. */
-export function RegisteredPcsSection({ onError }: { onError: (message: string | null) => void }) {
+/**
+ * Every device signed in to the account, and signing out the ones gone.
+ * Hidden until the list is read. A list that fails is the page's to say, as
+ * the server it asks fails the page's own lists too, and a removal that fails
+ * says so here.
+ */
+export function RegisteredPcsSection({ onListError }: { onListError: (message: string) => void }) {
   const { account, homeNetwork, listDevices, removeDevice } = useCloudSession();
   const [devices, setDevices] = useState<CloudDevice[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   // Counts phones that joined, so the list is read again.
@@ -32,22 +38,22 @@ export function RegisteredPcsSection({ onError }: { onError: (message: string | 
       .then((listed) => {
         if (!cancelled) setDevices(listed);
       })
-      .catch((error) => {
-        if (!cancelled) onError(describeError(error));
+      .catch((listError) => {
+        if (!cancelled) onListError(describeError(listError));
       });
     return () => {
       cancelled = true;
     };
-  }, [accountId, reachable, joined, listDevices, onError]);
+  }, [accountId, reachable, joined, listDevices, onListError]);
 
   async function remove(id: string) {
-    onError(null);
+    setError(null);
     setRemoving(id);
     try {
       await removeDevice(id);
       setDevices((listed) => listed?.filter((each) => each.id !== id) ?? null);
-    } catch (error) {
-      onError(describeError(error));
+    } catch (removeError) {
+      setError(describeError(removeError));
     } finally {
       setRemoving(null);
     }
@@ -72,6 +78,11 @@ export function RegisteredPcsSection({ onError }: { onError: (message: string | 
           )}
         </PageRow>
       ))}
+      {error && (
+        <Notice tone="warning" className="mt-4">
+          {error}
+        </Notice>
+      )}
       {!PHONE && (
         <>
           <Button variant="outline" size="sm" className="mt-4" onClick={() => setAdding(true)}>
