@@ -3,8 +3,9 @@
 
 //! The look for new games, a few seconds after Vaultime starts and again
 //! whenever the tracker asks, as a program it does not know runs from a
-//! Steam library or a game folder, and when the player turns the look on or
-//! a restore changed the library. It reads Steam and the other launchers but
+//! Steam library, a game folder or a folder that changed since the run's
+//! first whole look, and when the player turns the look on or a restore
+//! changed the library. It reads Steam and the other launchers but
 //! not the folder scan, whose finds are guesses. While this PC holds no game
 //! of its own and may still continue
 //! another PC by restoring its backup, the look offers what it found, so a
@@ -115,9 +116,10 @@ struct Asks {
     libraries: Vec<String>,
     /// Counts the whole looks that set `libraries`.
     libraries_read: u64,
-    /// When the last whole look began, so a folder made since may hold a
-    /// game it did not see.
-    whole_look_began: Option<SystemTime>,
+    /// When the first whole look of the run began, so a folder that changed
+    /// since may hold a game it did not see. It never moves, so whether a
+    /// folder changed since stays the same through the run.
+    first_whole_look_began: Option<SystemTime>,
 }
 
 static LOOK_AGAIN: LazyLock<Arc<LookAgain>> = LazyLock::new(Arc::default);
@@ -160,7 +162,7 @@ impl LookAgain {
     fn covered(&self, programs: &HashSet<String>, libraries: Vec<String>, began: SystemTime) {
         let mut asks = self.asks();
         asks.open.retain(|program| !programs.contains(program));
-        asks.whole_look_began = Some(began);
+        asks.first_whole_look_began.get_or_insert(began);
         if asks.libraries != libraries {
             asks.libraries = libraries;
             asks.libraries_read += 1;
@@ -198,9 +200,10 @@ impl LookAgain {
         (asks.libraries_read, asks.libraries.clone())
     }
 
-    /// When the last look that read every launcher began, none before one.
-    pub fn whole_look_began(&self) -> Option<SystemTime> {
-        self.asks().whole_look_began
+    /// When the first look of the run that read every launcher began, none
+    /// before one.
+    pub fn first_whole_look_began(&self) -> Option<SystemTime> {
+        self.asks().first_whole_look_began
     }
 
     /// Whether a look was asked for since the last call.
@@ -224,7 +227,7 @@ impl LookAgain {
     /// As a whole look that began at `began`.
     #[cfg(test)]
     pub(crate) fn looked_whole_at(&self, began: SystemTime) {
-        self.asks().whole_look_began = Some(began);
+        self.asks().first_whole_look_began = Some(began);
     }
 }
 
@@ -421,7 +424,7 @@ fn scan_artwork(db: &Arc<Database>, assets: &AssetManager, games: Vec<Game>) {
 /// one of them installs later lies in one. Steam's libraries are left out,
 /// as the tracker knows them anywhere, and so are folders that hold every
 /// program, like a drive or the system's folders for programs, where a game
-/// a launcher puts straight in asks as its own folder is new instead.
+/// a launcher puts straight in asks as its folder changed instead.
 fn libraries_of(candidates: &[DiscoveredGame]) -> Vec<String> {
     let every_program = super::scanner::folders_of_every_program();
     let mut libraries: Vec<String> = Vec::new();
@@ -1296,6 +1299,7 @@ mod tests {
         assert!(!whole);
         assert_eq!(added.len(), 1);
         assert_eq!(again.open(), asked);
+        assert_eq!(again.first_whole_look_began(), None);
         // A reader that panics ends that look alone.
         let broken = |_: &Database| -> Result<(Vec<DiscoveredGame>, bool)> {
             panic!("a launcher file that does not read")
@@ -1312,6 +1316,18 @@ mod tests {
         );
         assert!(whole);
         assert!(again.open().is_empty());
+        // Taken before the launchers were read, and kept by a later look.
+        let first = again.first_whole_look_began().unwrap();
+        assert!(first <= SystemTime::now());
+        look_once(
+            &pc.db,
+            &found,
+            &again,
+            &asked,
+            |_| Ok((finds(), true)),
+            types,
+        );
+        assert_eq!(again.first_whole_look_began(), Some(first));
     }
 
     #[test]
