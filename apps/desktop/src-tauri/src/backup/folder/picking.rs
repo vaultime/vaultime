@@ -836,7 +836,11 @@ fn unmark(db: &Database, check: &str) {
 /// and takes out `remove`, checks of keys the step owns, see `marked`.
 /// Under the lock of the keys, under which every change of the mark runs,
 /// as the player keeps a recovery key also while a step runs, see
-/// `confirm_recovery_key`.
+/// `confirm_recovery_key`. A step takes out the check of the key it made
+/// where it fails, a change of the key that of the key before once it is
+/// done, a way in by the recovery key that of the key it opened, and Stop
+/// every check with every key. A check of a key that went may stay, as the
+/// section asks only about the newest key's.
 fn mark_keys(db: &Database, add: Option<&str>, remove: &[&str]) -> Result<()> {
     key::holding_keys(|| {
         let mark = marked(&mark(db)?, add, remove);
