@@ -771,14 +771,20 @@ mod keyring_store {
             .map_err(|error| VaultimeError::Cloud(format!("secure storage error: {error}")))
     }
 
-    /// Whether the keychain refused a call as it would have had to ask.
+    /// Whether the keychain refused a call as it would have had to ask: to
+    /// unlock itself, or to let this build at an entry another one wrote.
+    /// An entry names the build that wrote it by its code hash, so a Mac
+    /// asks after every update, also of an app signed alike.
     #[cfg(target_os = "macos")]
     fn would_ask(error: &Error) -> bool {
-        /// The keychain's answer to a call that would have to ask.
+        /// The keychain's answer to a call that would have to unlock it.
         const INTERACTION_NOT_ALLOWED: i32 = -25_308;
+        /// The keychain's answer to a call on an entry that only the
+        /// player may open to this build.
+        const AUTH_FAILED: i32 = -25_293;
         matches!(error, Error::PlatformFailure(inner) if inner
             .downcast_ref::<security_framework::base::Error>()
-            .is_some_and(|error| error.code() == INTERACTION_NOT_ALLOWED))
+            .is_some_and(|error| matches!(error.code(), INTERACTION_NOT_ALLOWED | AUTH_FAILED)))
     }
 
     fn entry(account: &str) -> Result<Entry> {
@@ -896,6 +902,18 @@ mod keyring_store {
             assert!(missing(&code(-25_291)));
             assert!(missing(&code(-25_294)));
             assert!(!missing(&code(-25_308)));
+        }
+
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn locked_or_unconfirmed_would_ask() {
+            let code = |code| {
+                Error::PlatformFailure(Box::new(security_framework::base::Error::from_code(code)))
+            };
+            // A locked keychain, then an entry that an earlier build wrote.
+            assert!(would_ask(&code(-25_308)));
+            assert!(would_ask(&code(-25_293)));
+            assert!(!would_ask(&code(-50)));
         }
 
         #[cfg(target_os = "linux")]

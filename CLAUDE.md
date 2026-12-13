@@ -113,6 +113,12 @@ cloud service. Its VPS only hosts the website and the downloads.
   test keeps the platforms page the same. The menu bar of a Mac is Tauri's own
   with Settings added to the app menu (`app_menu` in `desktop.rs`), which
   sends the page `OPEN_SETTINGS_EVENT`.
+- The keychain of a Mac names the build that wrote an entry by its code
+  hash, also for an app signed alike, so after an update a quiet read finds
+  the entry locked until the player lets the new build in. `would_ask` in
+  `secure_storage.rs` counts both of the keychain's answers for that as
+  locked: the one of a locked keychain and the one of an entry it would
+  have to open to this build.
 
 ## Domain
 
