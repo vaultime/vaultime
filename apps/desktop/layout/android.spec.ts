@@ -132,19 +132,22 @@ test.describe("popups on tablets", () => {
   });
 });
 
-test("popups on tablets meet every size and every text scale", () => {
+test("tablet popups meet every size", () => {
+  // Every window size of the pass and every text scale.
   const measured = phonePopups.flatMap((_, index) => popupSizes(tablets.sizes, TABLET_SQUEEZING, index, true));
   expect([...new Set(measured.map((size) => size.name))].sort()).toEqual(tablets.sizes.map((size) => size.name).sort());
   expect([...new Set(measured.map((size) => size.textScale))].sort()).toEqual([...TEXT_SCALES].sort());
 });
 
-test("popups on phones meet every size and every text scale", () => {
+test("phone popups meet every size", () => {
+  // Every window size of the pass and every text scale.
   const measured = phonePopups.flatMap((_, index) => popupSizes(phones.sizes, SQUEEZING, index, true));
   expect([...new Set(measured.map((size) => size.name))].sort()).toEqual(phones.sizes.map((size) => size.name).sort());
   expect([...new Set(measured.map((size) => size.textScale))].sort()).toEqual([...TEXT_SCALES].sort());
 });
 
-test("every page meets every text scale, and so does every size of a pass with enough of them", () => {
+test("every text scale is measured", () => {
+  // At every size of a pass, and on every page of a pass with sizes enough.
   const all = [...TEXT_SCALES].sort();
   for (const pass of ANDROID_PASSES) {
     const measured = SAMPLE_PAGES.map((_, index) => withTextScales(pass, index));

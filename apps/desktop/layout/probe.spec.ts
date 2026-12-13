@@ -25,7 +25,7 @@ const valueRows = (values: string[], style: (index: number) => string, label = "
     .join("")}</div>`;
 
 test.describe("the probe", () => {
-  test("finds a page wider than the window", async ({ page }) => {
+  test("finds page wider than window", async ({ page }) => {
     expect(await broken(page, `<div style="width: 3000px">Wide</div>`)).toContain("page-overflow");
     expect(await broken(page, `<div>Fits</div>`)).toEqual([]);
   });
@@ -46,7 +46,7 @@ test.describe("the probe", () => {
     });
   });
 
-  test("finds content pushed past a panel inside the page's scroll area", async ({ page }) => {
+  test("finds content pushed past panel", async ({ page }) => {
     // A box that scrolls up and down scrolls sideways too, so the header
     // pushed past the panel makes the page's scroll area wider than it shows.
     const panel = `<div style="width: 600px; height: 400px; overflow: hidden"><main style="height: 400px; overflow-y: auto">
@@ -55,20 +55,22 @@ test.describe("the probe", () => {
     expect(await broken(page, panel)).toContain("sideways-scroll");
   });
 
-  test("takes a strip that scrolls sideways only with an exception", async ({ page }) => {
+  test("sideways strip needs an exception", async ({ page }) => {
     const strip = (allow: string) =>
       `<ul ${allow} style="width: 200px; overflow-x: auto; display: flex; gap: 8px; margin: 0; padding: 0">${'<li style="flex: none; width: 120px">Cover</li>'.repeat(5)}</ul>`;
     expect(await broken(page, strip(""))).toEqual(["sideways-scroll"]);
     expect(await broken(page, strip(`data-layout-allow="sideways-scroll -- a row of covers"`))).toEqual([]);
   });
 
-  test("finds text past the window's edge, but not in a strip that scrolls sideways", async ({ page }) => {
+  test("finds text past window edge", async ({ page }) => {
+    // Text in a strip that scrolls sideways is fine.
     expect(await broken(page, `<p style="position: absolute; left: -60px">Half gone</p>`)).toEqual(["offscreen-text"]);
     const strip = `<div data-layout-allow="sideways-scroll -- covers" style="width: 200px; overflow-x: auto"><p style="width: 3000px">A long row of covers</p></div>`;
     expect(await broken(page, strip)).toEqual([]);
   });
 
-  test("finds text cut off without an ellipsis or a clamp", async ({ page }) => {
+  test("finds clipped text", async ({ page }) => {
+    // Cut off without an ellipsis or a line clamp.
     const box = "width: 80px; overflow: hidden; white-space: nowrap";
     expect(await broken(page, `<div style="${box}">A label that does not fit</div>`)).toEqual(["clipped-text"]);
     expect(await broken(page, `<div style="${box}; text-overflow: ellipsis">A title that may shorten</div>`)).toEqual([]);
@@ -76,7 +78,7 @@ test.describe("the probe", () => {
     expect(await broken(page, `<div style="${clamp}">${"A story that runs on. ".repeat(8)}</div>`)).toEqual([]);
   });
 
-  test("judges each side by how the box treats it", async ({ page }) => {
+  test("judges sides by their overflow", async ({ page }) => {
     // Lines below the fold of a box that scrolls up and down can be reached.
     const menu = (line: string) =>
       `<div style="width: 160px; height: 60px; overflow-x: hidden; overflow-y: auto">${line}${"<p>Another item</p>".repeat(6)}</div>`;
@@ -87,7 +89,7 @@ test.describe("the probe", () => {
     expect(await broken(page, tight)).toEqual([]);
   });
 
-  test("finds a control whose text is shortened", async ({ page }) => {
+  test("finds shortened control text", async ({ page }) => {
     const shortened = "width: 80px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis";
     expect(await broken(page, `<button style="${shortened}">Read the journal now</button>`)).toEqual(["truncated-control"]);
     expect(await broken(page, `<a href="#" style="display: block; ${shortened}">A game with a long name</a>`)).toEqual([]);
@@ -108,7 +110,8 @@ test.describe("the probe", () => {
     expect(await broken(page, through)).toContain("text-overlap");
   });
 
-  test("leaves a line alone that scrolls out from under a bar sticking to its scroll area", async ({ page }) => {
+  test("ignores lines under sticky bar", async ({ page }) => {
+    // A line scrolls out from under a bar that sticks to its scroll area.
     const lines = Array.from({ length: 12 }, (_, i) => `<p style="margin: 0; line-height: 20px">Line ${i} of what the dialog says</p>`).join("");
     const footer = `<div style="position: sticky; bottom: 0; background: #222; padding: 4px"><button>Cancel</button></div>`;
     expect(await broken(page, `<div style="height: 120px; overflow-y: auto">${lines}${footer}</div>`)).toEqual([]);
@@ -118,12 +121,13 @@ test.describe("the probe", () => {
     expect(await broken(page, `<div style="height: 120px; overflow-y: auto">${crowded}${lines}</div>`)).toContain("text-overlap");
   });
 
-  test("measures only what a box shows of a line it shortens", async ({ page }) => {
+  test("measures shortened line as shown", async ({ page }) => {
+    // Only what the box shows of a line it shortens counts.
     const shortened = `<p style="width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">${"A long hint ".repeat(40)}</p>`;
     expect(await broken(page, shortened)).toEqual([]);
   });
 
-  test("finds a field or a button stretched across a wide window", async ({ page }) => {
+  test("finds stretched field or button", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     expect(await broken(page, `<input aria-label="Server" style="width: 900px">`)).toEqual(["stretched-control"]);
     expect(await broken(page, `<input aria-label="Server" style="width: 600px">`)).toEqual([]);
@@ -133,7 +137,7 @@ test.describe("the probe", () => {
     expect(await broken(page, `<input aria-label="Server" style="box-sizing: border-box; width: 100%">`)).toEqual([]);
   });
 
-  test("finds a control on a touch screen that shows only on hover", async ({ page }) => {
+  test("finds hover-only controls on touch", async ({ page }) => {
     const menu = `<button aria-label="More" style="opacity: 0; width: 48px; height: 48px"><svg width="16" height="16"></svg></button>`;
     expect(await broken(page, menu, true)).toEqual(["hover-only"]);
     expect(await broken(page, menu)).toEqual([]);
@@ -149,13 +153,14 @@ test.describe("the probe", () => {
     expect(await broken(page, labelled, true)).toEqual([]);
   });
 
-  test("takes a label as the touch target of the input it holds", async ({ page }) => {
+  test("takes label as touch target", async ({ page }) => {
+    // A label takes the touches of the input it holds.
     const radio = `<label style="display: flex; align-items: center; gap: 8px; min-height: 48px; width: 200px"><input type="radio" name="how">Shorten it</label>`;
     expect(await broken(page, radio, true)).toEqual([]);
     expect(await broken(page, `<input type="radio" name="how" aria-label="Shorten it">`, true)).toEqual(["small-target"]);
   });
 
-  test("leaves text alone that its scroll area or a cover hides", async ({ page }) => {
+  test("ignores covered or scrolled text", async ({ page }) => {
     // A title cut by the bottom of its panel never reaches the bar below it.
     const panel = `<div style="height: 20px; overflow: auto; font-size: 40px; line-height: 1">Four hours</div>`;
     const bar = `<p style="position: absolute; top: 24px; left: 0">01:24:11</p>`;
@@ -171,7 +176,8 @@ test.describe("the probe", () => {
     expect(await broken(page, `${ring}<div class="ring"><p style="position: absolute; top: 10px">Behind it</p>${topBar}</div>`)).toEqual([]);
   });
 
-  test("checks touch targets and the smallest text on a phone only", async ({ page }) => {
+  test("checks touch on phone only", async ({ page }) => {
+    // Touch targets and the smallest text.
     const small = `<button style="width: 30px; height: 30px">+</button>`;
     expect(await broken(page, small, true)).toEqual(["small-target"]);
     expect(await broken(page, small)).toEqual([]);
@@ -228,7 +234,8 @@ test.describe("the probe", () => {
     expect(await page.evaluate(focusStop, "data-met")).toBe("again");
   });
 
-  test("finds sentences about play that wrap with too little or too much room", async ({ page }) => {
+  test("finds badly wrapped play sentences", async ({ page }) => {
+    // Sentences about play with too little or too much room a line.
     // Room for the widest box, also on a phone.
     await page.setViewportSize({ width: 2600, height: 800 });
     const words = "One long evening in a city that never sleeps, ".repeat(6);
@@ -248,19 +255,21 @@ test.describe("the probe", () => {
     expect(await broken(page, prose("15ch"), false, 2)).toEqual([]);
   });
 
-  test("judges small text by the size the page gave it, before the phone's text size", async ({ page }) => {
+  test("judges tiny text before scaling", async ({ page }) => {
+    // By the size the page gave it, before the phone's text size.
     expect(await broken(page, `<p style="font-size: 9.35px">Fine</p>`, true, 0.85)).toEqual([]);
     expect(await broken(page, `<p style="font-size: 20px">Tiny</p>`, true, 2)).toEqual(["tiny-text"]);
   });
 
-  test("finds stacked text whose left edges nearly line up", async ({ page }) => {
+  test("finds nearly aligned left edges", async ({ page }) => {
     const stack = (shift: number) => `<p>Library</p><p style="padding-left: ${shift}px">All games</p>`;
     expect(await broken(page, stack(2))).toEqual(["near-miss"]);
     expect(await broken(page, stack(0))).toEqual([]);
     expect(await broken(page, stack(12))).toEqual([]);
   });
 
-  test("lines up text pushed to the right by its right edge", async ({ page }) => {
+  test("lines up right edges", async ({ page }) => {
+    // Text pushed to the right lines up by its right edge.
     const values = ["7", "1984", "12"];
     expect(await broken(page, valueRows(values, () => ""))).toEqual([]);
     expect(await broken(page, valueRows(values, () => "margin-left: auto", ""))).toEqual([]);
@@ -275,14 +284,14 @@ test.describe("the probe", () => {
     expect(await broken(page, wrapped)).toEqual([]);
   });
 
-  test("leaves centered text out of the edge checks", async ({ page }) => {
+  test("edge checks skip centered text", async ({ page }) => {
     const column = `<div style="display: flex; flex-direction: column; align-items: center"><span>Short</span><span>A longer line</span></div>`;
     expect(await broken(page, column)).toEqual([]);
     const centered = `<p style="width: 120px; margin: 0 auto">A card</p><p style="width: 124px; margin: 0 auto">Another card</p>`;
     expect(await broken(page, centered)).toEqual([]);
   });
 
-  test("finds an icon or a row item off the middle", async ({ page }) => {
+  test("finds off-center icon or item", async ({ page }) => {
     const icon = (shift: number) =>
       `<div style="display: flex; align-items: center; gap: 8px"><svg width="16" height="16" style="position: relative; top: ${shift}px"><rect width="16" height="16"/></svg><span>Journal</span></div>`;
     expect(await broken(page, icon(4))).toEqual(["off-center"]);
@@ -297,7 +306,7 @@ test.describe("the probe", () => {
     expect(await broken(page, row(3, "font-family: serif"))).toEqual([]);
   });
 
-  test("takes exceptions with a reason and refuses them without", async ({ page }) => {
+  test("exceptions need a reason", async ({ page }) => {
     const strip = (allow: string) =>
       `<ul ${allow} style="width: 200px; overflow-x: auto; display: flex; margin: 0; padding: 0">${'<li style="flex: none; width: 120px">Cover</li>'.repeat(5)}</ul>`;
     const [allowed] = await probed(page, strip(`data-layout-allow="sideways-scroll -- a row -- of covers"`));
@@ -306,7 +315,8 @@ test.describe("the probe", () => {
     expect(await broken(page, strip(`data-layout-allow="sideways-scrol -- a typo"`))).toEqual(["bad-allow", "sideways-scroll"]);
   });
 
-  test("measures text that shows though its box is hidden or has none", async ({ page }) => {
+  test("measures text of hidden boxes", async ({ page }) => {
+    // Text that shows though its box is hidden or has no box.
     const away = "position: absolute; left: -60px";
     expect(await broken(page, `<div style="visibility: hidden"><p style="visibility: visible; ${away}">Shown again</p></div>`)).toEqual(["offscreen-text"]);
     expect(await broken(page, `<p style="${away}"><span style="display: contents">Half gone</span></p>`)).toEqual(["offscreen-text"]);
@@ -351,7 +361,7 @@ test.describe("the settle", () => {
     );
   const answer = (page: Page) => page.evaluate("window.answer");
 
-  test("waits for a late size and its shape", async ({ page }) => {
+  test("awaits late size and shape", async ({ page }) => {
     await page.setViewportSize({ width: 1000, height: 700 });
     await page.setContent(shaped("setTimeout(change)"));
     // The size reaches the page well after the settle began, as on a busy machine.
@@ -361,7 +371,8 @@ test.describe("the settle", () => {
     expect(await answer(page)).toEqual({ sized: true, drawn: true, settled: true, shape: "months" });
   });
 
-  test("waits frames for a shape after the size", async ({ page }) => {
+  test("waits frames for later shape", async ({ page }) => {
+    // The shape comes two frames after the size.
     await page.setViewportSize({ width: 1000, height: 700 });
     await page.setContent(shaped("requestAnimationFrame(() => requestAnimationFrame(change))"));
     await begin(page, { ...options, quietMs: 0 });
@@ -382,7 +393,7 @@ test.describe("the settle", () => {
     expect(await answer(page)).toEqual({ sized: true, drawn: true, settled: true, shape: "months" });
   });
 
-  test("leaves its waits for frames out of its limit", async ({ page }) => {
+  test("limit leaves out frame waits", async ({ page }) => {
     await page.clock.install();
     await page.setViewportSize({ width: options.width, height: options.height });
     await page.setContent("<p>Still</p>");
@@ -398,12 +409,12 @@ test.describe("the settle", () => {
     expect(await page.evaluate(settled, { ...options, maxMs: 300 })).toEqual({ sized: true, drawn: true, settled: false });
   });
 
-  test("tells a size the window never takes", async ({ page }) => {
+  test("tells size never taken", async ({ page }) => {
     await page.setContent("<p>Still</p>");
     expect(await page.evaluate(settled, { ...options, width: 123, maxMs: 300 })).toEqual({ sized: false, drawn: true, settled: false });
   });
 
-  test("tells a frame the browser never draws", async ({ page }) => {
+  test("tells frame never drawn", async ({ page }) => {
     await page.setViewportSize({ width: options.width, height: options.height });
     // An observer of sizes that never reports, as a browser that holds its frames back for good.
     await page.setContent(`<p>Still</p><script>window.ResizeObserver = class { observe() {} disconnect() {} }</script>`);
@@ -427,7 +438,7 @@ test.describe("the scroll settle", () => {
       return answer;
     })()`);
 
-  test("counts from when the page heard of it", async ({ page }) => {
+  test("counts from when page heard", async ({ page }) => {
     await page.setContent(area(`() => (tall.textContent = "scrolled")`));
     expect(await scrollAndWait(page, options, 1.5 * options.maxMs)).toEqual({ heard: true, settled: true });
     await expect(page.locator("#tall")).toHaveText("scrolled");
@@ -445,7 +456,7 @@ test.describe("the scroll settle", () => {
     expect(await scrollAndWait(page, options)).toEqual({ heard: true, settled: false });
   });
 
-  test("tells a scroll the page never heard of", async ({ page }) => {
+  test("tells scroll never heard of", async ({ page }) => {
     // Runs before the check's own listener and keeps the scroll from it.
     await page.setContent(area(`(event) => event.stopImmediatePropagation()`));
     expect(await scrollAndWait(page, { ...options, updateMaxMs: 300 })).toEqual({ heard: false, settled: false });

@@ -21,7 +21,8 @@ import { POPUP_MARKS, POPUP_PARTS, SAMPLE_POPUPS } from "./popups";
 
 SAMPLE_PAGES.forEach(([path, text], index) => {
   for (const state of DESKTOP_STATES) {
-    test(`${path} with ${state} at every window size`, async ({ page }, info) => {
+    test(`${path} with ${state}`, async ({ page }, info) => {
+      // At every window size.
       const sizes = startingAt(DESKTOP_SIZES, index);
       await checkPage(page, info, withState(path, state), text, sizes, { phone: false, gate: true });
     });
@@ -35,7 +36,8 @@ SAMPLE_PAGES.forEach(([path, text], index) => {
   });
 });
 
-test("every page and every window size meets each larger text size", () => {
+test("every larger text size measured", () => {
+  // Each page and each window size meet every larger text size.
   const all = [...DESKTOP_TEXT_SCALES].sort();
   const measured = SAMPLE_PAGES.map((_, index) => withDesktopTextScales(index));
   for (const sizes of measured) expect([...new Set(sizes.map((size) => size.textScale))].sort()).toEqual(all);
@@ -99,7 +101,8 @@ test("every window size meets popups", () => {
   expect([...met].sort()).toEqual(DESKTOP_SIZES.map((size) => size.name).sort());
 });
 
-test("every dialog, menu and chart card has its popup opened above", () => {
+test("list opens every drawn popup", () => {
+  // Every dialog, menu and chart card of the pages.
   const src = new URL("../src/", import.meta.url);
   const files = (fs.readdirSync(src, { recursive: true }) as string[])
     .map((file) => file.replaceAll("\\", "/"))
@@ -116,14 +119,16 @@ test("every dialog, menu and chart card has its popup opened above", () => {
   expect(named.filter((file) => !fs.existsSync(new URL(file, src)))).toEqual([]);
 });
 
-test("CI runs the Linux passes in the image of this Playwright", () => {
+test("CI image matches Playwright", () => {
+  // CI runs the Linux passes in the image of this version of Playwright.
   const ci = fs.readFileSync(new URL("../../../.github/workflows/ci.yml", import.meta.url), "utf8");
   const lock = JSON.parse(fs.readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));
   const version = lock.packages["node_modules/@playwright/test"].version;
   expect(ci).toContain(`image: mcr.microsoft.com/playwright:v${version}-noble`);
 });
 
-test("the sizes are the window presets and the smallest free window of the core", () => {
+test("sizes follow core windows", () => {
+  // The window presets and the smallest free window of the core.
   const constants = fs.readFileSync(new URL("../src-tauri/src/constants.rs", import.meta.url), "utf8");
   const presets = [...constants.matchAll(/\("(\w+)", (\d+), (\d+)\)/g)].map(([, , width, height]) => `${width}x${height}`);
   const minimum = ["WIDTH", "HEIGHT"].map((side) => constants.match(new RegExp(`WINDOW_MIN_${side}_PX: f64 = (\\d+)`))?.[1]);
