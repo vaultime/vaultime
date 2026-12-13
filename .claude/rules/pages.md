@@ -28,6 +28,8 @@ paths:
   `eslint-disable-next-line` with its reason after `--`. A group of
   choices drawn as `role="radio"` buttons uses `RadioGroup`, which gives
   them the arrow keys, while native radio inputs bring their own.
+- On Android, Back closes an open dialog, menu or search first
+  (`useBackCloses`), and on the first page it is Android's own.
 
 ## Play time on pages
 
