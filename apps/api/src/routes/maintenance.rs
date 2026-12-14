@@ -139,19 +139,24 @@ async fn account_folders(root: &Path) -> std::io::Result<Vec<Uuid>> {
 /// account's upload lock, so no upload writes meanwhile.
 async fn sweep_files(state: &AppState, account_id: Uuid) -> AppResult<()> {
     let folder = state.config.backup_root.join(account_id.to_string());
-    let exists =
-        sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM cloud_accounts WHERE id = $1)")
-            .bind(account_id)
-            .fetch_one(&state.db)
-            .await?;
-    // Its account may be gone, or the database may not be the one of this
-    // data folder, as after a restore of the folder alone, and the server
-    // cannot tell the two apart.
+    let (exists, deleted) = sqlx::query_as::<_, (bool, bool)>(
+        "SELECT EXISTS (SELECT 1 FROM cloud_accounts WHERE id = $1),
+             EXISTS (SELECT 1 FROM cloud_deleted_accounts WHERE account_id = $1)",
+    )
+    .bind(account_id)
+    .fetch_one(&state.db)
+    .await?;
+    // The sweep of deleted accounts removes the folder of one noted gone.
+    // Else its account may be gone, or the database may not be the one of
+    // this data folder, as after a restore of the folder alone, and the
+    // server cannot tell the two apart.
     if !exists {
-        tracing::warn!(
-            folder = %folder.display(),
-            "the database knows no account of this folder, so it stays. Remove it once the account is gone for good"
-        );
+        if !deleted {
+            tracing::warn!(
+                folder = %folder.display(),
+                "the database knows no account of this folder, so it stays. Remove it once the account is gone for good"
+            );
+        }
         return Ok(());
     }
     // In one statement, so a row that goes meanwhile, as a device deletes a
@@ -451,6 +456,28 @@ mod db_tests {
         let text = crate::connections::tests::text(&logged);
         assert!(text.contains(&format!("count={count}")), "{text}");
         assert_eq!(text.matches("unnamed-").count(), shown, "{text}");
+    }
+
+    #[sqlx::test]
+    async fn deleted_account_folder_not_warned(db: PgPool) {
+        // The sweep of deleted accounts removes it, a folder of no known account stays.
+        let (logged, _guard) = crate::connections::tests::capture_logs();
+        let server = Server::new(db.clone());
+        server.sign_up_device(&NewAccount::new("anna")).await;
+        let root = &server.state.config.backup_root;
+        let unknown = Uuid::new_v4();
+        for account in [server.account_id("anna").await, unknown] {
+            std::fs::create_dir_all(root.join(account.to_string())).unwrap();
+        }
+        sqlx::query("DELETE FROM cloud_accounts")
+            .execute(&db)
+            .await
+            .unwrap();
+
+        run(&server.state).await.unwrap();
+        let text = crate::connections::tests::text(&logged);
+        assert_eq!(text.matches("knows no account").count(), 1, "{text}");
+        assert!(text.contains(&unknown.to_string()), "{text}");
     }
 
     /// The names of the files in `folder`, sorted.
