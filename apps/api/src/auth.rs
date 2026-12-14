@@ -19,7 +19,7 @@ use crate::constants::{
     ACCESS_TOKEN_TTL_MINUTES, REFRESH_TOKEN_BYTES, REFRESH_TOKEN_TTL_DAYS, SECS_PER_HOUR,
     SIGN_UP_CODE_FAILURES_FORGOTTEN_SECS, SIGN_UP_CODE_FAILURES_PER_DAY,
 };
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, whole_units};
 use crate::requests::{Connected, Work};
 
 #[derive(Debug, Clone)]
@@ -140,10 +140,9 @@ pub async fn check_signup_code(
 }
 
 fn too_many_wrong_codes(wait_secs: i64) -> AppError {
-    let hours = (wait_secs.max(1) + SECS_PER_HOUR - 1) / SECS_PER_HOUR;
-    let unit = if hours == 1 { "hour" } else { "hours" };
+    let hours = whole_units(wait_secs, SECS_PER_HOUR, "hour");
     AppError::TooManyRequests(format!(
-        "this server took too many wrong sign-up codes today. Try again in {hours} {unit}."
+        "this server took too many wrong sign-up codes today. Try again in {hours}."
     ))
 }
 
