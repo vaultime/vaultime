@@ -233,11 +233,34 @@ struct ErrorDetails {
     retry_after_secs: Option<i64>,
 }
 
+/// `seconds` in words as whole units of `unit_secs`, such as "1 minute" or
+/// "3 minutes", rounded up and at least one, so a wait it names never ends
+/// too soon.
+pub fn whole_units(seconds: i64, unit_secs: i64, unit: &str) -> String {
+    let count = seconds
+        .max(1)
+        .unsigned_abs()
+        .div_ceil(unit_secs.unsigned_abs());
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {unit}{plural}")
+}
+
 #[cfg(test)]
 mod tests {
     use axum::body::to_bytes;
 
     use super::*;
+
+    #[test]
+    fn units_round_up() {
+        assert_eq!(whole_units(0, 60, "minute"), "1 minute");
+        assert_eq!(whole_units(60, 60, "minute"), "1 minute");
+        assert_eq!(whole_units(61, 60, "minute"), "2 minutes");
+        assert_eq!(
+            whole_units(i64::MAX, 1, "second"),
+            format!("{} seconds", i64::MAX)
+        );
+    }
 
     async fn body_of(error: AppError) -> (StatusCode, serde_json::Value) {
         let response = error.into_response();

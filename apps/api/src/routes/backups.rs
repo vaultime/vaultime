@@ -35,7 +35,7 @@ use crate::constants::{
     MAX_BLOB_IDS_PER_BACKUP, MAX_DEVICE_FIELD_CHARS, MAX_DEVICES_PER_ACCOUNT, MAX_LISTED_BACKUPS,
     SECS_PER_MINUTE, UNSTARTED_UPLOAD_SECS, UPLOAD_WRITE_BUFFER_BYTES,
 };
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, whole_units};
 use crate::files::{make_folder, sync_folder};
 use crate::models::{
     BackupRecordResponse, CreateBackupRequest, CreateDeviceBackupRequest, CreatedBackupResponse,
@@ -640,8 +640,8 @@ async fn enforce_backup_limits(
         if left > 0 {
             return Err(AppError::too_soon(
                 format!(
-                    "wait at least {} minutes between cloud backups",
-                    min_interval_secs / SECS_PER_MINUTE
+                    "wait at least {} between cloud backups",
+                    whole_units(min_interval_secs, SECS_PER_MINUTE, "minute")
                 ),
                 left,
             ));
@@ -1447,6 +1447,28 @@ mod db_tests {
             StatusCode::CREATED,
             "another PC is not held up: {answer}"
         );
+    }
+
+    #[sqlx::test]
+    async fn short_wait_reads_whole_minutes(db: PgPool) {
+        // Rounded up, so a wait it names is never too short.
+        for (interval_secs, words) in [(30, "1 minute"), (90, "2 minutes")] {
+            let server = Server::with(db.clone(), |config| {
+                config.min_backup_interval_secs = interval_secs;
+            });
+            let (anna, desk) = anna(&server).await;
+            let mut pc = registered(&server, &anna, &desk.access, "pc-a").await;
+            server.back_up(&anna, &desk.access, &mut pc, b"one").await;
+            let (_, answer) = server
+                .create_backup(&desk.access, &mut pc, b"two", &[])
+                .await;
+            let expected = format!("wait at least {words} between cloud backups");
+            assert_eq!(error_of(&answer), ("too_soon", expected.as_str()));
+            sqlx::query("DELETE FROM cloud_accounts")
+                .execute(&db)
+                .await
+                .unwrap();
+        }
     }
 
     #[sqlx::test]
