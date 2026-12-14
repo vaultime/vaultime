@@ -43,7 +43,8 @@ pub enum Put {
     /// It keeps it.
     Kept,
     /// It turned it down with its message, as it keeps a newer key of that
-    /// folder, or the keys of as many folders as an account may keep.
+    /// folder, another key of its generation the copy does not replace, or
+    /// the keys of as many folders as an account may keep.
     Refused(String),
     /// It has no such route, as a server of an earlier version.
     Unknown,

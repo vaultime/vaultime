@@ -211,8 +211,9 @@ impl Sharing {
             let refused = match folder_keys::put(&online, key.folder(), &copy, replaces.as_deref())?
             {
                 Put::Kept | Put::Unknown => None,
-                // Turned down as another device put a newer key meanwhile, or
-                // as the account keeps the keys of as many folders as it may.
+                // Turned down as another device put a newer key or another of
+                // this generation meanwhile, or as the account keeps the keys
+                // of as many folders as it may.
                 Put::Refused(message) => (!kept(&online)?).then_some(message),
             };
             Ok(Some((mark_of(&self.account, key), refused)))
