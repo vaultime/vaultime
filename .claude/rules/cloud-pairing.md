@@ -48,7 +48,9 @@ The cloud client and server, phone links and pairing at home. The docs of
   which shows it. While a change waits, `Online::open` refuses, so nothing
   else uses the account, no renewal can end a sign-in that holds a key to
   show, and no other request pushes the change's answer out of the
-  server's 64. A sign-in that ended while a change waited asks the
+  server's 64.
+  A resent sign-up refused for any reason, and a resent new password
+  refused as a wrong password, check their own login key first. A sign-in that ended while a change waited asks the
   server for the change's kept answer with the token it went with,
   unsigned, so the request makes nothing. A sign-up whose kept answer
   expired meets a taken name, and the body's login key tells whether the

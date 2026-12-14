@@ -337,12 +337,21 @@ pub fn pending() -> Result<Option<PendingStep>> {
 /// which a server answers with what it answered the first time, if the
 /// step came through then. Returns the recovery key it makes, to show once.
 pub fn finish(device: &ThisDevice) -> Result<Option<ShownKey>> {
-    let Some(kept) = session::kept_record()? else {
-        return Ok(None);
-    };
+    match session::kept_record()? {
+        Some(kept) => finish_kept(&kept, device),
+        None => Ok(None),
+    }
+}
+
+/// `finish` for the step `kept` names.
+fn finish_kept(kept: &Record, device: &ThisDevice) -> Result<Option<ShownKey>> {
     if let Some(pending) = kept.pending_step().cloned() {
         let shown = shown_of(&pending);
-        finish_sign_in(&kept, pending, AtHand::default(), device)?;
+        let at_hand = AtHand {
+            resent: true,
+            ..AtHand::default()
+        };
+        finish_sign_in(kept, pending, at_hand, device)?;
         return Ok(shown);
     }
     let Some(change) = kept.change().cloned() else {
@@ -351,7 +360,7 @@ pub fn finish(device: &ThisDevice) -> Result<Option<ShownKey>> {
     // With the token it went with, renewed only once the server refuses
     // it, as a server that made it answers by what it kept, also once the
     // token ran out or a deletion ended the sign-in.
-    finish_change(&Online::open_as_kept()?, change)
+    finish_change(&Online::open_as_kept()?, change, true)
 }
 
 /// Finishes by itself the step the sign-in record names when it shows
@@ -370,7 +379,8 @@ pub fn finish_quietly(device: &ThisDevice) -> Result<Option<PendingKind>> {
         return Ok(None);
     }
     let finished = PendingKind::of(&waiting.step);
-    finish(device)?;
+    // The very step read here, never one the player began since.
+    finish_kept(&kept, device)?;
     Ok(Some(finished))
 }
 
@@ -388,6 +398,9 @@ struct AtHand {
     challenge: Option<String>,
     /// The access token of the sign-in of 0.7, renewed for the move.
     old_access_token: Option<SecretText>,
+    /// Whether the step goes again from the record, as at Finish, after a
+    /// send whose answer got lost.
+    resent: bool,
 }
 
 /// How a request whose answer the server keeps ended.
@@ -448,6 +461,7 @@ fn finish_sign_in(
     let key = kept.key()?;
     let signer = key.signing_key();
     let id = pending.request_id.clone();
+    let resent = at_hand.resent;
     let body = pending.body.as_bytes().to_vec();
     let sent = match &pending.step {
         Step::SignUp => {
@@ -536,7 +550,8 @@ fn finish_sign_in(
             Ok(())
         }
         Ended::Refused(refusal)
-            if pending.step == Step::SignUp && refusal.status == StatusCode::CONFLICT =>
+            if pending.step == Step::SignUp
+                && (resent || refusal.status == StatusCode::CONFLICT) =>
         {
             made_before(kept, &server, &pending, refusal, device)
         }
@@ -544,12 +559,14 @@ fn finish_sign_in(
     }
 }
 
-/// A sign-up sent again whose name the server says is taken, as when it
-/// made the account the first time and no longer keeps that answer. The
-/// login key of the sign-up's body opens the account's key only for the
-/// account this sign-up made, which this device then registers with,
-/// showing the recovery key the account was made with. Any other account
-/// keeps the name, and the sign-up goes.
+/// A sign-up the server refused for good where it may have made the
+/// account already: one whose name the server says is taken, or one sent
+/// again, which a server that no longer keeps the answer it gave the first
+/// time refuses as it would a new one, as once its sign-ups closed, its
+/// code changed or its cap filled. The login key of the sign-up's body
+/// opens the account's key only for the account this sign-up made, which
+/// this device then registers with, showing the recovery key the account
+/// was made with. Otherwise the refusal stands, and the sign-up goes.
 fn made_before(
     kept: &Record,
     server: &Server,
@@ -624,7 +641,8 @@ fn moved_before(
     registering
 }
 
-/// The login key the body of `pending`, a sign-up or a move, sent.
+/// The login key the body of `pending`, a sign-up, a move or a new
+/// password, sent.
 fn sent_login_key(pending: &Pending) -> Result<SecretText> {
     #[derive(Deserialize)]
     struct Sent {
@@ -677,7 +695,7 @@ fn register_next(
     }
     let at_hand = AtHand {
         challenge,
-        old_access_token: None,
+        ..AtHand::default()
     };
     finish_sign_in(&next(kept), register, at_hand, device)
 }
@@ -723,13 +741,13 @@ fn change(
         key_to_show,
     };
     session::begin_change(&online.account_id, &change)?;
-    finish_change(online, change)
+    finish_change(online, change, false)
 }
 
 /// Sends `change`, the change the sign-in record names, under its id,
 /// signed over a challenge for each send, and lets go of it once the server
-/// answered.
-fn finish_change(online: &Online, change: Pending) -> Result<Option<ShownKey>> {
+/// answered. `resent` says it goes again from the record, as at Finish.
+fn finish_change(online: &Online, change: Pending, resent: bool) -> Result<Option<ShownKey>> {
     let (method, path) = match change.step {
         Step::NewPassword => (Method::POST, "/v2/account/password"),
         Step::NewRecoveryKey => (Method::POST, "/v2/account/recovery"),
@@ -787,9 +805,33 @@ fn finish_change(online: &Online, change: Pending) -> Result<Option<ShownKey>> {
             Ok(shown_of(&change))
         }
         Ended::Refused(refusal) => {
+            if resent
+                && change.step == Step::NewPassword
+                && refusal.status == StatusCode::FORBIDDEN
+                && new_password_took(online, &change)?
+            {
+                if let Err(error) = session::complete(&id, done) {
+                    log::warn!("the new password holds, but the record still names it: {error}");
+                }
+                return Ok(None);
+            }
             session::complete(&id, done)?;
             Err(refusal.into_error())
         }
+    }
+}
+
+/// Whether the new password of `change`, a change sent again, holds on the
+/// server: the old one proves nothing once the server let the answer go,
+/// which it kept for a day, so it refuses the proof though the change came
+/// through. The new password's login key opens the account's key only
+/// then.
+fn new_password_took(online: &Online, change: &Pending) -> Result<bool> {
+    let login_key = sent_login_key(change)?;
+    match logged_in(&online.server, &online.tokens().username, &login_key) {
+        Ok(reply) => Ok(reply.key_id == online.key.key_id()),
+        Err(VaultimeError::Invalid(_)) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
@@ -1014,8 +1056,8 @@ pub fn move_old_account(
     };
     let pending = account.pending(step, &body)?;
     let at_hand = AtHand {
-        challenge: None,
         old_access_token: Some(access_token),
+        ..AtHand::default()
     };
     open(&server, "", &account.key, pending, at_hand, device)?;
     Ok(ShownKey::of(&account.recovery))
@@ -1149,7 +1191,7 @@ pub fn sign_in(address: &str, username: &str, password: &str, device: &ThisDevic
     };
     let at_hand = AtHand {
         challenge: Some(reply.challenge),
-        old_access_token: None,
+        ..AtHand::default()
     };
     open(&server, username, &key, pending, at_hand, device)
 }
@@ -1189,7 +1231,7 @@ pub fn recover(
     };
     let at_hand = AtHand {
         challenge: Some(reply.challenge),
-        old_access_token: None,
+        ..AtHand::default()
     };
     open(&server, username, &key, pending, at_hand, device)
 }
@@ -1685,6 +1727,8 @@ mod tests {
             no_answer(),
             no_answer(),
             ("403 Forbidden", wrong.into()),
+            // Its own login key opens nothing, as it made no account.
+            ("401 Unauthorized", WRONG_LOGIN.into()),
         ]);
         note_replaying(&address);
         sign_up(&address, "anna", PASSWORD, None, &device()).unwrap_err();
@@ -1692,7 +1736,36 @@ mod tests {
         assert!(error.to_string().contains("not right"), "{error}");
         assert_eq!(pending_kind(), None);
         assert_eq!(finish(&device()).unwrap(), None);
-        served.join().unwrap();
+        let requests = served.join().unwrap();
+        assert!(requests[3].head.starts_with("POST /v2/auth/login "));
+    }
+
+    #[test]
+    fn closed_sign_ups_still_sign_in() {
+        // The account came through, and once the server let its answer go
+        // it refuses the sign-up anew, as its sign-ups closed meanwhile.
+        let closed = r#"{"error":{"message":"this server takes no new accounts"}}"#;
+        let (address, served) = serve_fn(5, move |requests| match requests.len() {
+            1 | 2 => no_answer(),
+            3 => ("403 Forbidden", closed.into()),
+            4 => {
+                let sent = requests[0].json();
+                let login = json!({
+                    "challenge": "c4",
+                    "password_wrap": sent["password_wrap"],
+                    "key_id": sent["key_id"],
+                });
+                ("200 OK", login.to_string())
+            }
+            _ => ("200 OK", session_reply("anna")),
+        });
+        note_replaying(&address);
+        sign_up(&address, "anna", PASSWORD, None, &device()).unwrap_err();
+        let shown = finish(&device()).unwrap().unwrap();
+        assert_eq!(pending_kind(), None);
+        let requests = served.join().unwrap();
+        assert!(requests[4].head.starts_with("POST /v2/devices/register "));
+        signed_up_with(&shown, &requests);
     }
 
     /// A server that made the account of a sign-up, whose answer it no
@@ -1956,6 +2029,8 @@ mod tests {
             no_answer(),
             challenge("c7"),
             ("403 Forbidden", wrong.into()),
+            // The new password opens nothing either, so it never came through.
+            ("401 Unauthorized", WRONG_LOGIN.into()),
         ]);
         signed_in(&address, &AccountKey::new().unwrap());
         change_password(PASSWORD, NEW_PASSWORD, false).unwrap_err();
@@ -1963,7 +2038,11 @@ mod tests {
         assert_eq!(error.kind(), "invalid", "{error}");
         assert_eq!(pending_kind(), None);
         assert!(session::Online::open().is_ok());
-        served.join().unwrap();
+        let requests = served.join().unwrap();
+        assert_eq!(
+            requests[7].json()["login_key"],
+            requests[2].json()["login_key"]
+        );
     }
 
     /// A deletion of the account whose answer got lost.
@@ -1982,6 +2061,37 @@ mod tests {
         assert_eq!(error.kind(), "offline", "{error}");
         assert_eq!(pending_kind(), Some(PendingKind::DeleteAccount));
         (address, served)
+    }
+
+    #[test]
+    fn resent_password_checked_by_key() {
+        // A day later the server let the answer go and refuses the old
+        // password, which the change replaced.
+        let key = AccountKey::new().unwrap();
+        let settings = KdfSettings::new().unwrap();
+        let wrong =
+            r#"{"error":{"code":"wrong_password","message":"the current password is wrong"}}"#;
+        let (address, served) = serve(vec![
+            kdf(&settings),
+            challenge("c5"),
+            no_answer(),
+            challenge("c6"),
+            no_answer(),
+            challenge("c7"),
+            ("403 Forbidden", wrong.into()),
+            login(&key, &settings, "c9"),
+        ]);
+        signed_in(&address, &key);
+        change_password(PASSWORD, NEW_PASSWORD, false).unwrap_err();
+        assert_eq!(finish(&device()).unwrap(), None);
+        assert_eq!(pending_kind(), None);
+        assert!(session::Online::open().is_ok());
+        let requests = served.join().unwrap();
+        assert!(requests[7].head.starts_with("POST /v2/auth/login "));
+        assert_eq!(
+            requests[7].json()["login_key"],
+            requests[2].json()["login_key"]
+        );
     }
 
     #[test]
