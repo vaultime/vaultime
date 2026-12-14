@@ -1079,9 +1079,13 @@ fn end_unwanted(
         && let Ok(claimed) = read_json::<Claimed>(response)
     {
         let tokens = &claimed.session.tokens;
-        // A claim beside this one kept the very sign-in.
+        // A claim beside this one kept the very sign-in, which may have
+        // been renewed since.
         let kept = session::kept().ok().flatten();
-        if kept.is_some_and(|kept| kept.refresh_token == tokens.refresh_token) {
+        if kept.is_some_and(|kept| {
+            kept.account_id == claimed.session.account.id
+                && kept.device_id == claimed.session.device.id
+        }) {
             return;
         }
         session::end_through(server, &tokens.refresh_token, tokens.refresh_expires_at);

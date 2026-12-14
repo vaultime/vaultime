@@ -101,7 +101,7 @@ pub(super) struct AccountReply {
 
 #[derive(Deserialize)]
 pub(super) struct DeviceReply {
-    id: String,
+    pub(super) id: String,
     pub(super) client_device_id: String,
 }
 
@@ -535,8 +535,10 @@ fn finish_sign_in(
             let opened = stored_of(&server, reply);
             if !session::complete(&id, |kept| Some(kept.opened(&opened)))? {
                 // A Finish beside this one kept the same answer, which the
-                // server handed to both.
-                if session::kept()?.is_some_and(|now| now.refresh_token == opened.refresh_token) {
+                // server handed to both, and may have renewed it since.
+                if session::kept()?.is_some_and(|now| {
+                    now.account_id == opened.account_id && now.device_id == opened.device_id
+                }) {
                     return Ok(());
                 }
                 // A sign-out or another step took its place meanwhile.
