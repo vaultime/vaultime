@@ -287,19 +287,11 @@ impl Install {
 /// `Install`, counts as added, like a game whose launcher put in a new
 /// program.
 pub fn mark_same_games(db: &Database, found: Vec<DiscoveredGame>) -> Result<Vec<DiscoveredGame>> {
-    mark_same_games_without(db, found, &HashSet::new())
+    db.with_conn(|conn| mark_same_games_in(conn, found, &HashSet::new()))
 }
 
-/// `mark_same_games` against the library without the games `left_out`.
-pub(crate) fn mark_same_games_without(
-    db: &Database,
-    found: Vec<DiscoveredGame>,
-    left_out: &HashSet<String>,
-) -> Result<Vec<DiscoveredGame>> {
-    db.with_conn(|conn| mark_same_games_in(conn, found, left_out))
-}
-
-/// `mark_same_games_without` on `conn`, as in a read of the caller.
+/// `mark_same_games` on `conn`, as in a read of the caller, against the
+/// library without the games `left_out`.
 pub(crate) fn mark_same_games_in(
     conn: &rusqlite::Connection,
     mut found: Vec<DiscoveredGame>,
