@@ -6,9 +6,10 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use super::backups::record_snapshot;
+use super::on_blocking_pool;
 use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::backup::cloud_merge::AutoMerge;
@@ -166,16 +167,27 @@ pub fn change_sync_folder_key(
 /// does not get there saying why in the section. Whether it opened the
 /// folder. Unless the player `asked`, the credential store never asks, and
 /// a store that would ask fails as locked.
-#[tauri::command(async)]
-pub fn open_sync_folder_with_account(
-    db: State<'_, Arc<Database>>,
-    asset_manager: State<'_, AssetManager>,
-    app_context: State<'_, AppContext>,
+#[tauri::command]
+pub async fn open_sync_folder_with_account(
+    app: AppHandle,
     asked: bool,
 ) -> Result<bool, VaultimeError> {
-    folder::open_with_account(&db, asked, || {
-        auto::back_up_to_sync_folder(&db, &asset_manager, &app_context).map(|_| ())
+    on_blocking_pool(move || {
+        folder::open_with_account(&app.state::<Arc<Database>>(), asked, || {
+            copy_into_folder(&app)
+        })
     })
+    .await
+}
+
+/// The backup of this PC a step puts into the sync folder.
+fn copy_into_folder(app: &AppHandle) -> Result<(), VaultimeError> {
+    auto::back_up_to_sync_folder(
+        &app.state::<Arc<Database>>(),
+        &app.state::<AssetManager>(),
+        &app.state::<AppContext>(),
+    )
+    .map(|_| ())
 }
 
 /// Shows a new code that lets one PC into the sync folder.
