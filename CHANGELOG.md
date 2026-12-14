@@ -305,6 +305,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The sync folder is the one you picked.** A folder whose path began or ended with a space was taken as the folder without the spaces, which could be another one. Such a folder is now turned away with a message, as a sync folder cannot be one.
 - **A failed cloud restore says why in its dialog.** When restoring a backup from the Cloud page failed, the dialog stayed open without a word, as the reason showed only on the page behind it. The dialog now says why.
 - **The longest session of a week counts only play.** The journal named a week's longest session once three sessions had ended, also where some of them were no play, like a launcher that stepped aside for all of its time. It now counts only sessions that are play.
+- **Time set aside under a minute says so.** A session that set aside less than a minute for other play, or counted that little with another copy, said nothing of it, so a launcher open for 50 seconds beside a game read "No play counted" without a reason. Its line now says "Under a minute set aside for other play at the same time", and the correction dialog names that part too.
 
 ## [0.7.1] - 2026-11-18
 

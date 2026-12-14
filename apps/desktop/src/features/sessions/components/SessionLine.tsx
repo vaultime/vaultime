@@ -20,8 +20,9 @@ import {
   describeSession,
   sessionAmounts,
   sessionTrustNote,
+  setAsideNote,
 } from "@/lib/session-lines";
-import { formatClockTime, formatHoursMinutes, formatSessionStart, parseVaultimeDate } from "@/lib/time";
+import { formatClockTime, formatSessionStart, parseVaultimeDate } from "@/lib/time";
 import type { OwnCopy, PlayBefore, Session, SessionEvent } from "@/lib/types";
 import { DEVICE } from "@/lib/platform";
 import { cn, describeError } from "@/lib/utils";
@@ -149,6 +150,7 @@ export function SessionLine({
   const countedWithCopy = countedWithCopyNote(session, nameOf, (deviceId) =>
     devices.some((device) => device.id === deviceId && device.platform === "android"),
   );
+  const setAside = setAsideNote(session);
   const [editing, setEditing] = useState(false);
   const noteButton = useRef<HTMLButtonElement>(null);
   const [draft, setDraft] = useState("");
@@ -232,9 +234,7 @@ export function SessionLine({
         {live ? " so far." : "."}
         {amountsNote && <span> {amountsNote}</span>}
         {countedWithCopy && <span> {countedWithCopy}</span>}
-        {session.set_aside_ms >= MINUTE_MS && (
-          <span> {formatHoursMinutes(session.set_aside_ms)} set aside for other play at the same time.</span>
-        )}
+        {setAside && <span> {setAside}</span>}
         {elsewhere && !held && (
           <span>
             {" "}

@@ -367,9 +367,13 @@ export function continuedAmounts(partMs: number, wholeMs: number, live: boolean)
   return `${partAmount(partMs, true)} of its ${partAmount(wholeMs, false)}${live ? " so far" : ""} count on this day.`;
 }
 
-/** "7m", or "under a minute" for a part with less, so no part that holds time reads as none. */
-function amountOf(ms: number): string {
-  return ms > 0 && ms < MINUTE_MS ? "under a minute" : formatHoursMinutes(ms);
+/**
+ * "7m", or "under a minute" for a part with less, so no part that holds time
+ * reads as none, "Under a minute" at the start of a sentence.
+ */
+export function amountOf(ms: number, start = false): string {
+  if (ms <= 0 || ms >= MINUTE_MS) return formatHoursMinutes(ms);
+  return start ? "Under a minute" : "under a minute";
 }
 
 /**
@@ -400,13 +404,19 @@ export function countedWithCopyNote(
   nameOf: (deviceId: string) => string | null,
   reads: (deviceId: string) => boolean,
 ): string | null {
-  if (session.copy_overlap_ms < MINUTE_MS) return null;
-  const amount = formatHoursMinutes(session.copy_overlap_ms);
+  if (session.copy_overlap_ms <= 0) return null;
+  const amount = amountOf(session.copy_overlap_ms, true);
   const holder = session.copy_overlap_device;
   if (!holder) return `${amount} counted with another copy.`;
   const name = nameOf(holder);
   const place = name === null ? `on this ${DEVICE}` : `on ${name}`;
   return `${amount} counted with the copy ${reads(holder) ? "read" : "played"} ${place}.`;
+}
+
+/** The part of a session's record set aside beside other play, "10m set aside for other play at the same time." */
+export function setAsideNote(session: Session): string | null {
+  if (session.set_aside_ms <= 0) return null;
+  return `${amountOf(session.set_aside_ms, true)} set aside for other play at the same time.`;
 }
 
 /** How far a phone's clock was set before a session that goes on from the one before, in plain words. */

@@ -3,7 +3,7 @@
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { MINUTE_MS } from "@/lib/constants";
+import { MINUTE_MS, SECOND_MS } from "@/lib/constants";
 import * as api from "@/lib/tauri";
 import type { Session } from "@/lib/types";
 import { at, session } from "@/test/sessions";
@@ -108,6 +108,23 @@ describe("CorrectSessionDialog", () => {
     open({ ...evening, copy_overlap_ms: 60 * MINUTE_MS, counted_runtime_ms: 60 * MINUTE_MS });
     expect(screen.getByText("Recorded")).toBeTruthy();
     expect(screen.getByText(/^2h 00m, 1h 40m active$/)).toBeTruthy();
+  });
+
+  it("words parts under a minute", async () => {
+    // 40 s of it went to another game beside it.
+    const aside = { ...evening, set_aside_ms: 40 * SECOND_MS, counted_runtime_ms: 120 * MINUTE_MS - 40 * SECOND_MS };
+    vi.mocked(api.previewTrim).mockResolvedValue({
+      runtime_ms: 60 * MINUTE_MS,
+      active_ms: 50 * MINUTE_MS,
+      idle_ms: 10 * MINUTE_MS,
+      ...bounds,
+    });
+    open(aside);
+    expect(screen.getByText("2h 00m, 1h 40m active, under a minute set aside")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Stopped playing at"), { target: { value: "2026-11-20T20:00" } });
+    expect(
+      await screen.findByText("Keeps 1h 00m of its 2h 00m on record. Time beside other games stays set aside."),
+    ).toBeTruthy();
   });
 
   it("refuses a time outside the session", () => {

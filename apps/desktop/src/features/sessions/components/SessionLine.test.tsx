@@ -5,7 +5,7 @@ import type { ContextType } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { LibraryContext } from "@/features/library/library-context";
-import { MINUTE_MS, USAGE_JOIN_GAP_MS } from "@/lib/constants";
+import { MINUTE_MS, SECOND_MS, USAGE_JOIN_GAP_MS } from "@/lib/constants";
 import { formatClockTime } from "@/lib/time";
 import type { Device, OwnCopy } from "@/lib/types";
 import { at, session } from "@/test/sessions";
@@ -113,6 +113,19 @@ describe("a line's time", () => {
     const shown = session(at(2026, 11, 30, 18, 0), 30, { copy_overlap_ms: 30 * MINUTE_MS, counts_as_play: true });
     line(shown, "desktop");
     expect(screen.getByText("30m counted with another copy.")).toBeTruthy();
+  });
+
+  it("notes a part under a minute", () => {
+    // A launcher open for 50 s beside a game, all of it set aside.
+    const shown = session(at(2026, 11, 30, 18, 0), 1, {
+      record_runtime_ms: 50 * SECOND_MS,
+      record_active_ms: 50 * SECOND_MS,
+      set_aside_ms: 50 * SECOND_MS,
+      set_aside_active_ms: 50 * SECOND_MS,
+    });
+    line(shown, "desktop");
+    expect(screen.getByText(/^No play counted for/)).toBeTruthy();
+    expect(screen.getByText("Under a minute set aside for other play at the same time.")).toBeTruthy();
   });
 });
 

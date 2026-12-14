@@ -443,7 +443,10 @@ describe("countedWithCopyNote", () => {
     expect(countedWithCopyNote(shared(20 * MINUTE_MS), nameOf, reads)).toBe("20m counted with another copy.");
   });
 
-  it("leaves out less than a minute", () => {
-    expect(countedWithCopyNote(shared(30 * SECOND_MS, "pixel"), nameOf, reads)).toBeNull();
+  it("says under a minute", () => {
+    expect(countedWithCopyNote(shared(30 * SECOND_MS, "pixel"), nameOf, reads)).toBe(
+      "Under a minute counted with the copy read on Pixel 9.",
+    );
+    expect(countedWithCopyNote(shared(0), nameOf, reads)).toBeNull();
   });
 });

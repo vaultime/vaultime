@@ -15,11 +15,11 @@ import {
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { MINUTE_MS, SESSION_NOTE_MAX_CHARS } from "@/lib/constants";
+import { amountOf } from "@/lib/session-lines";
 import * as api from "@/lib/tauri";
 import {
   formatClockTime,
   formatDate,
-  formatHoursMinutes,
   fromLocalInput,
   parseVaultimeDate,
   toLocalInput,
@@ -219,8 +219,8 @@ export function CorrectSessionDialog({
             </dd>
             <dt className="text-faint">Recorded</dt>
             <dd className="tabular-nums">
-              {formatHoursMinutes(session.record_runtime_ms)}, {formatHoursMinutes(session.record_active_ms)} active
-              {aside >= MINUTE_MS && `, ${formatHoursMinutes(aside)} set aside`}
+              {amountOf(session.record_runtime_ms, true)}, {amountOf(session.record_active_ms)} active
+              {aside > 0 && `, ${amountOf(aside)} set aside`}
             </dd>
           </dl>
 
@@ -316,16 +316,16 @@ export function CorrectSessionDialog({
               ? `What it would leave could not be worked out. ${previewFailed}`
               : counts === recorded
               ? "Nothing changes yet."
-              : aside >= MINUTE_MS || shared >= MINUTE_MS
+              : aside > 0 || shared > 0
                 ? // The line quotes what counts, so the record is named as such.
                   [
-                    `Keeps ${formatHoursMinutes(counts)} of its ${formatHoursMinutes(recorded)} on record.`,
-                    aside >= MINUTE_MS && "Time beside other games stays set aside.",
-                    shared >= MINUTE_MS && "Time another copy of its play holds counts there once.",
+                    `Keeps ${amountOf(counts)} of its ${amountOf(recorded)} on record.`,
+                    aside > 0 && "Time beside other games stays set aside.",
+                    shared > 0 && "Time another copy of its play holds counts there once.",
                   ]
                     .filter(Boolean)
                     .join(" ")
-                : `Counts ${formatHoursMinutes(counts)} instead of ${formatHoursMinutes(recorded)}, ${formatHoursMinutes(activeAfter)} of it active.`}
+                : `Counts ${amountOf(counts)} instead of ${amountOf(recorded)}, ${amountOf(activeAfter)} of it active.`}
           </p>
 
           {error && <Notice tone="warning">{error}</Notice>}
