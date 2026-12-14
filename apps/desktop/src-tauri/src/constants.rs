@@ -1244,8 +1244,35 @@ pub const PAIRING_GUEST_SYNC_SECS: u64 = 60 * 60;
 pub const PAIRING_REMOVAL_KEEP_SECS: i64 = 30 * 24 * 60 * 60;
 /// Characters of a typed pairing code between two spaces.
 pub const PAIRING_CODE_GROUP_CHARS: usize = 4;
-/// The most an introduction of a device that pairs may take.
-pub const PAIRING_INTRODUCTION_BYTES: usize = 16 * 1024;
+/// The most an introduction of a device that pairs may take: its id, name
+/// and platform at their longest, each character as long as JSON writes
+/// one, a host's addresses as many as its code names, and as many ledger
+/// keys with their proofs as a cloud server keeps for a PC, which an
+/// introduction carries at most.
+pub const PAIRING_INTRODUCTION_BYTES: usize =
+    r#"{"device_id":"","name":"","platform":"","ledger_keys":[],"addresses":[],"proofs":[]}"#.len()
+        + (DEVICE_ID_MAX_CHARS + DEVICE_NAME_MAX_CHARS + PAIRING_PLATFORM_MAX_CHARS)
+            * JSON_CHAR_MAX_BYTES
+        + PAIRING_CODE_ADDRESSES * r#""255.255.255.255","#.len()
+        + MAX_LEDGER_KEYS_PER_PC * PAIRING_INTRODUCTION_KEY_BYTES;
+/// Bytes each ledger key adds to an introduction: the key in the list and
+/// its proof, the key with its signature.
+pub const PAIRING_INTRODUCTION_KEY_BYTES: usize = r#""","#.len()
+    + LEDGER_KEY_HEX_CHARS
+    + r#"{"key":"","signature":""},"#.len()
+    + LEDGER_KEY_HEX_CHARS
+    + LEDGER_SIGNATURE_HEX_CHARS;
+/// The longest platform a device names when it pairs, the
+/// `std::env::consts::OS` of a system Vaultime runs on, as windows or
+/// android.
+pub const PAIRING_PLATFORM_MAX_CHARS: usize = 7;
+/// An Ed25519 public key as hex, fixed by its format.
+pub const LEDGER_KEY_HEX_CHARS: usize = 64;
+/// An Ed25519 signature as hex, fixed by its format.
+pub const LEDGER_SIGNATURE_HEX_CHARS: usize = 128;
+/// The most bytes JSON writes for one character of a text, as `\u0001` for
+/// a control character.
+pub const JSON_CHAR_MAX_BYTES: usize = 6;
 /// The most a greeting or a list of wanted files of a sync may take.
 pub const PAIRING_MESSAGE_BYTES: usize = 1024 * 1024;
 /// How often the listener for paired devices checks the code, the pins and

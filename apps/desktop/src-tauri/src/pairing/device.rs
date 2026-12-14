@@ -314,19 +314,22 @@ impl Ledger for Database {
     }
 
     fn prove(&self, side: Side, me: &Introduction, transcript: &[u8]) -> Result<Vec<Proof>> {
-        ledger::prove(side, &me.device_id, &me.ledger_keys, transcript)
+        let mut proofs = ledger::prove(side, &me.device_id, &me.ledger_keys, transcript)?;
+        // Only by the keys it claims, as an introduction holds no more.
+        proofs.retain(|proof| me.ledger_keys.contains(&proof.key));
+        Ok(proofs)
     }
 }
 
-/// How this device introduces itself to one it pairs with.
+/// How this device introduces itself to one it pairs with, with the keys
+/// and the name it fits.
 pub fn introduction(db: &Database) -> Result<Introduction> {
     let device_id = ledger::this_device()?;
-    let mut ledger_keys: Vec<String> = ledger::own_keys()?.into_iter().collect();
-    ledger_keys.sort();
+    let ledger_keys = super::pair::claimed_keys(&ledger::key_id()?, ledger::own_keys()?);
     // A device without a name shows as what it is, while a database that
     // fails stops the pairing rather than leave it nameless.
     let name = match devices::get_device(db, &device_id) {
-        Ok(device) => device.name.unwrap_or_default(),
+        Ok(device) => devices::clean_name(&device.name.unwrap_or_default()),
         Err(VaultimeError::NotFound(_)) => String::new(),
         Err(error) => return Err(error),
     };

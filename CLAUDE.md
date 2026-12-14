@@ -601,7 +601,8 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   cancels one a page built anew left, and the host takes
   its pin back when the guest never confirms its own. The typed code's 130
   bits are the one deviation, as Noise asks for 256 (`wire.rs`). Each side signs the handshake's hash
-  with every ledger key it holds (`ledger::claims`). A device whose id the
+  with the ledger keys it names, the one it signs with and as many others
+  as a server keeps for a PC (`ledger::claims`). A device whose id the
   other trusts keys for counts as it only with a signature by one of them,
   else it pairs with its keys left for the player to confirm and the host
   says it only says it is that device, and it never takes the place of a
