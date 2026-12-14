@@ -18,9 +18,9 @@
 //! account of a move from 0.7, read from its token's signature before the
 //! session is looked up, so a change that ends its own session, as a
 //! deletion of the account, still answers its resend, as no foreign key
-//! takes its row along. A phone's claim of its session is claimed under its
-//! link, and a sign-up, a registration or a recovered password under its
-//! route. The answer is sealed under a key that comes from the id, which the
+//! takes its row along. A renewal is claimed under its family of refresh
+//! tokens, a phone's claim of its session under its link, and a sign-up, a
+//! registration or a recovered password under its route. The answer is sealed under a key that comes from the id, which the
 //! table holds only as a hash, so a copy of the database holds no token that
 //! works. No log line names an id or its hash. Requests without an id run as
 //! before.
@@ -41,6 +41,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
+use chrono::{DateTime, Utc};
 use hkdf::Hkdf;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -49,7 +50,9 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::AppState;
-use crate::auth::{device_of_late_token, device_of_token, old_account_of_token, random_bytes};
+use crate::auth::{
+    device_of_late_token, device_of_token, hash_refresh_token, old_account_of_token, random_bytes,
+};
 use crate::constants::{
     REPLAY_ANSWER_MAX_BYTES, REPLAY_CLAIM_DEADLINE_SECS, REPLAY_CLAIM_TRIES,
     REPLAY_DEVICE_KEEP_SECS, REPLAY_PUBLIC_KEEP_SECS, REPLAYS_PER_DEVICE, REQUEST_ID_BYTES,
@@ -57,7 +60,7 @@ use crate::constants::{
 };
 use crate::error::{AppError, AppResult};
 use crate::limits::client_key;
-use crate::models::ClaimLinkRequest;
+use crate::models::{ClaimLinkRequest, RefreshRequest};
 use crate::routes::link_id;
 
 /// The header that carries a request's id.
@@ -86,6 +89,10 @@ pub enum Scope {
     /// The account of a session of 0.7, which its move to 0.8 ends, as an
     /// account of 0.7 has no device yet.
     OldAccount,
+    /// The family of the refresh token a renewal names. Each renewal drops
+    /// the answers of the family's renewals before it, whose tokens it uses
+    /// or outlives.
+    Family,
     /// The link whose token a phone's claim names.
     Link,
     /// The route of a request before a sign-in.
@@ -93,11 +100,12 @@ pub enum Scope {
 }
 
 impl Scope {
-    /// How long the answer of a change in the scope stays stored, in seconds.
+    /// How long the answer of a change in the scope stays stored, in
+    /// seconds, where the change names no time of its own.
     fn keep_secs(self) -> i64 {
         match self {
             Self::Device | Self::Ending | Self::OldAccount => REPLAY_DEVICE_KEEP_SECS,
-            Self::Link | Self::Route => REPLAY_PUBLIC_KEEP_SECS,
+            Self::Family | Self::Link | Self::Route => REPLAY_PUBLIC_KEEP_SECS,
         }
     }
 
@@ -117,29 +125,54 @@ impl Scope {
             }
             Self::OldAccount => old_account_of_token(&state.config, parts)
                 .map(|account| format!("account:{account}")),
-            Self::Link | Self::Route => None,
+            Self::Family | Self::Link | Self::Route => None,
         }
     }
 
     /// The scope a request before a sign-in names with `body` or its
     /// route, or none when it names none soundly. The route then refuses
     /// it.
-    fn of_body(self, parts: &Parts, body: &[u8]) -> Option<String> {
-        match self {
+    async fn of_body(
+        self,
+        state: &AppState,
+        parts: &Parts,
+        body: &[u8],
+    ) -> AppResult<Option<String>> {
+        Ok(match self {
             Self::Device | Self::Ending | Self::OldAccount => None,
+            Self::Family => {
+                let Ok(renewal) = serde_json::from_slice::<RefreshRequest>(body) else {
+                    return Ok(None);
+                };
+                // Only a family that still holds a live token, so an ended
+                // one replays no tokens that no longer work and a token of
+                // it claims nothing.
+                let pepper = &state.config.refresh_token_pepper;
+                sqlx::query_scalar::<_, Uuid>(
+                    "SELECT t.family_id FROM cloud_refresh_tokens t
+                     WHERE t.token_hash = $1 AND EXISTS (
+                         SELECT 1 FROM cloud_refresh_tokens l
+                         WHERE l.family_id = t.family_id AND l.revoked_at IS NULL
+                           AND l.expires_at > NOW())",
+                )
+                .bind(hash_refresh_token(&renewal.refresh_token, pepper))
+                .fetch_optional(&state.db)
+                .await?
+                .map(family_scope)
+            }
             Self::Link => serde_json::from_slice::<ClaimLinkRequest>(body)
                 .ok()
                 .and_then(|claim| link_id(&claim.token).ok())
                 .map(|link| format!("link:{link}")),
             Self::Route => Some(format!("route:{}", parts.uri.path())),
-        }
+        })
     }
 
     /// Counts a request with an id before a sign-in against its client, so
     /// a flood of made-up ones ends before its claim writes a row. A device
-    /// shows a token of its own first.
+    /// or a renewal shows a token of its own first.
     async fn counted(self, state: &AppState, parts: &mut Parts) -> AppResult<()> {
-        if self.in_token() {
+        if self.in_token() || self == Self::Family {
             return Ok(());
         }
         let ConnectInfo(peer) = ConnectInfo::<SocketAddr>::from_request_parts(parts, state)
@@ -152,6 +185,29 @@ impl Scope {
             Err(AppError::too_many_requests())
         }
     }
+}
+
+fn family_scope(family: Uuid) -> String {
+    format!("family:{family}")
+}
+
+/// Drops the stored answers of the renewals of `family` before the one
+/// `tx` makes under `replay`, as the tokens they handed out are used now or
+/// replaced. A running claim stays to its own request.
+pub async fn forget_renewals(
+    tx: &mut Transaction<'_, Postgres>,
+    family: Uuid,
+    replay: &Replay,
+) -> AppResult<()> {
+    sqlx::query(
+        "DELETE FROM cloud_replays
+         WHERE scope = $1 AND state = 'done' AND claim IS DISTINCT FROM $2",
+    )
+    .bind(family_scope(family))
+    .bind(replay.0.as_ref().map(|claim| claim.token))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// The claim a request holds on its id until its answer is stored or it
@@ -175,14 +231,14 @@ impl Claim {
     async fn store(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        status: StatusCode,
-        plain: &[u8],
+        (status, plain): (StatusCode, &[u8]),
+        until: Option<DateTime<Utc>>,
     ) -> AppResult<()> {
         let sealed = seal(&self.id, &self.scope, &self.key_hash, plain)?;
         let stored = sqlx::query(
             "UPDATE cloud_replays
              SET state = 'done', status = $4, answer = $5,
-                 expires_at = NOW() + make_interval(secs => $6)
+                 expires_at = COALESCE($7, NOW() + make_interval(secs => $6))
              WHERE scope = $1 AND key_hash = $2 AND claim = $3 AND state = 'running'",
         )
         .bind(&self.scope)
@@ -191,6 +247,7 @@ impl Claim {
         .bind(i16::try_from(status.as_u16()).unwrap_or(i16::MAX))
         .bind(sealed)
         .bind(self.kind.keep_secs())
+        .bind(until)
         .execute(&mut **tx)
         .await?
         .rows_affected();
@@ -223,6 +280,7 @@ impl Claim {
 
 /// The claim of a request's id for its route, none for a request without
 /// one. The route stores its answer through it.
+#[derive(Default)]
 pub struct Replay(Option<Claim>);
 
 impl<S: Sync> FromRequestParts<S> for Replay {
@@ -234,6 +292,11 @@ impl<S: Sync> FromRequestParts<S> for Replay {
 }
 
 impl Replay {
+    /// Whether the request sent an id, which a route's own rules may follow.
+    pub fn sent(&self) -> bool {
+        self.0.is_some()
+    }
+
     /// Stores the answer of a change that answers with `status` alone.
     pub async fn store_status(
         &self,
@@ -241,7 +304,7 @@ impl Replay {
         status: StatusCode,
     ) -> AppResult<()> {
         match &self.0 {
-            Some(claim) => claim.store(tx, status, &[KIND_BODY]).await,
+            Some(claim) => claim.store(tx, (status, &[KIND_BODY]), None).await,
             None => Ok(()),
         }
     }
@@ -257,7 +320,23 @@ impl Replay {
         let Some(claim) = &self.0 else {
             return Ok(());
         };
-        claim.store(tx, status, &body_answer(answer)?).await
+        claim.store(tx, (status, &body_answer(answer)?), None).await
+    }
+
+    /// `store_json` for an answer that stays stored until `until`, as a
+    /// renewal's stays while the token it handed out is good.
+    pub async fn store_json_until(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        answer: &impl Serialize,
+        until: DateTime<Utc>,
+    ) -> AppResult<()> {
+        let Some(claim) = &self.0 else {
+            return Ok(());
+        };
+        claim
+            .store(tx, (StatusCode::OK, &body_answer(answer)?), Some(until))
+            .await
     }
 
     /// Stores the answer of a new backup as the backup's id, as the answer
@@ -272,7 +351,7 @@ impl Replay {
             return Ok(());
         };
         let plain = [&[KIND_BACKUP], backup_id.as_bytes().as_slice()].concat();
-        claim.store(tx, StatusCode::CREATED, &plain).await
+        claim.store(tx, (StatusCode::CREATED, &plain), None).await
     }
 }
 
@@ -309,10 +388,17 @@ pub async fn claimed(
         Ok(bytes) => bytes,
         Err(refused) => return refused,
     };
-    let Some(name) = by_token.or_else(|| scope.of_body(&parts, &bytes)) else {
-        return next
-            .run(Request::from_parts(parts, Body::from(bytes)))
-            .await;
+    let name = match by_token {
+        Some(name) => name,
+        None => match scope.of_body(&state, &parts, &bytes).await {
+            Ok(Some(name)) => name,
+            Ok(None) => {
+                return next
+                    .run(Request::from_parts(parts, Body::from(bytes)))
+                    .await;
+            }
+            Err(error) => return error.into_response(),
+        },
     };
     // From before the claim, so the request ends before a resend may take
     // its claim over.

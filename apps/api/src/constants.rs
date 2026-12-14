@@ -628,9 +628,10 @@ const _: () = assert!(
 /// 0.7, stays stored for a resend, in seconds, so a device that lost the
 /// answer learns it also after a night switched off.
 pub const REPLAY_DEVICE_KEEP_SECS: i64 = 24 * SECS_PER_HOUR;
-/// How long the answer of a sign-up, a registration, a recovered password
-/// or a phone's claim stays stored for a resend, in seconds. An app resends
-/// within minutes, and a claim's answer outlives its link.
+/// How long the answer of a renewal, a sign-up, a registration, a
+/// recovered password or a phone's claim stays stored for a resend, in
+/// seconds. An app resends within minutes, and a claim's answer outlives
+/// its link.
 pub const REPLAY_PUBLIC_KEEP_SECS: i64 = 15 * SECS_PER_MINUTE;
 const _: () = assert!(
     REPLAY_PUBLIC_KEEP_SECS > LINK_LIFETIME_SECS,

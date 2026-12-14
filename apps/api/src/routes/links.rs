@@ -325,7 +325,7 @@ pub async fn claim(
         &state,
         account,
         NewDevice::of(&device)?,
-        Cap::Devices,
+        (Cap::Devices, &replay),
     )
     .await?;
     sqlx::query("UPDATE cloud_links SET state = 'claimed', session_family = $2 WHERE id = $1")

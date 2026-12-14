@@ -139,7 +139,7 @@ pub async fn sign_up(
         id: account_id,
         username,
     };
-    let session = open_session(&mut tx, &state, account, device, Cap::Devices).await?;
+    let session = open_session(&mut tx, &state, account, device, (Cap::Devices, &replay)).await?;
     replay
         .store_json(&mut tx, StatusCode::CREATED, &session)
         .await?;
@@ -202,7 +202,7 @@ pub async fn upgrade(
         username,
     };
     // Also on an account full of devices of 0.7, which cannot remove theirs.
-    let session = open_session(&mut tx, &state, account, device, Cap::Move).await?;
+    let session = open_session(&mut tx, &state, account, device, (Cap::Move, &replay)).await?;
     // A resend gets this session, as the move ended the one it came with.
     replay.store_json(&mut tx, StatusCode::OK, &session).await?;
     tx.commit().await?;
@@ -329,17 +329,21 @@ impl<'a> NewKeys<'a> {
 }
 
 /// Registers `device` below `cap` and opens a session of it inside `tx`.
-/// Its tokens work once `tx` commits.
+/// Its tokens work once `tx` commits. A session that a request with an id
+/// opens renews strictly from the start, see `rotate`, as only an app that
+/// sends ids renews it.
 async fn open_session(
     tx: &mut Transaction<'_, Postgres>,
     state: &AppState,
     account: AccountResponse,
     device: NewDevice,
-    cap: Cap,
+    (cap, replay): (Cap, &Replay),
 ) -> AppResult<SessionResponse> {
-    Ok(open_session_family(tx, state, account, device, cap)
-        .await?
-        .0)
+    Ok(
+        open_session_family(tx, state, account, device, (cap, replay))
+            .await?
+            .0,
+    )
 }
 
 /// `open_session`, with the family of the session's refresh tokens, which
@@ -349,7 +353,7 @@ pub(super) async fn open_session_family(
     state: &AppState,
     account: AccountResponse,
     device: NewDevice,
-    cap: Cap,
+    (cap, replay): (Cap, &Replay),
 ) -> AppResult<(SessionResponse, Uuid)> {
     let device = upsert(tx, account.id, device, cap).await?;
     let session = DeviceSession {
@@ -361,11 +365,10 @@ pub(super) async fn open_session_family(
     let refresh_expires_at = refresh_token_expiry();
     insert_refresh_token(
         &mut **tx,
-        account.id,
-        session.family_id,
+        (account.id, session.family_id),
         &hash_refresh_token(&refresh_token, &state.config.refresh_token_pepper),
         refresh_expires_at,
-        Some(device.id),
+        (Some(device.id), replay.sent()),
     )
     .await?;
     let (access_token, expires_at) = create_device_access_token(&state.config, &session)?;
@@ -474,39 +477,44 @@ pub async fn register_device(
         id: account_id,
         username,
     };
-    let session = open_session(&mut tx, &state, account, device, Cap::Devices).await?;
+    let session = open_session(&mut tx, &state, account, device, (Cap::Devices, &replay)).await?;
     // A resend gets this session, so no second one stays behind unheld.
     replay.store_json(&mut tx, StatusCode::OK, &session).await?;
     tx.commit().await?;
     Ok(Json(session))
 }
 
-/// Renews the session of a device.
+/// Renews the session of a device. One under a request id is claimed under
+/// its family and renews it strictly from then on, see `rotate`.
 pub async fn refresh(
     State(state): State<AppState>,
     Client(client): Client,
+    replay: Replay,
     Json(payload): Json<RefreshRequest>,
 ) -> AppResult<Json<TokensResponse>> {
-    let rotated = rotate(
+    let tokens = rotate(
         &state,
         (&payload.refresh_token, &client),
-        SessionKind::Device,
+        (SessionKind::Device, &replay),
+        |rotated| {
+            let session = DeviceSession {
+                account_id: rotated.account_id,
+                device_id: rotated
+                    .device_id
+                    .ok_or_else(|| AppError::unauthorized("refresh token is invalid or expired"))?,
+                family_id: rotated.family_id,
+            };
+            let (access_token, expires_at) = create_device_access_token(&state.config, &session)?;
+            Ok(TokensResponse {
+                access_token,
+                refresh_token: rotated.refresh_token.clone(),
+                expires_at,
+                refresh_expires_at: rotated.refresh_expires_at,
+            })
+        },
     )
     .await?;
-    let session = DeviceSession {
-        account_id: rotated.account_id,
-        device_id: rotated
-            .device_id
-            .ok_or_else(|| AppError::unauthorized("refresh token is invalid or expired"))?,
-        family_id: rotated.family_id,
-    };
-    let (access_token, expires_at) = create_device_access_token(&state.config, &session)?;
-    Ok(Json(TokensResponse {
-        access_token,
-        refresh_token: rotated.refresh_token,
-        expires_at,
-        refresh_expires_at: rotated.refresh_expires_at,
-    }))
+    Ok(Json(tokens))
 }
 
 #[cfg(all(test, feature = "db-tests"))]

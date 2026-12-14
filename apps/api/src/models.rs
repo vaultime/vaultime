@@ -413,6 +413,7 @@ pub struct RefreshTokenAccountRow {
     pub username: String,
     pub access_state: String,
     pub device_id: Option<Uuid>,
+    pub strict_renewal: bool,
 }
 
 #[derive(Debug, Serialize)]

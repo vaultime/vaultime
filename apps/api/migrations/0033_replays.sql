@@ -25,3 +25,12 @@ CREATE TABLE cloud_replays (
 );
 
 CREATE INDEX cloud_replays_expires_at_idx ON cloud_replays (expires_at);
+
+-- A family of refresh tokens that a request with an id renewed or opened
+-- renews strictly from then on: a replaced token renews only as the resend
+-- of its own renewal, which that renewal's stored answer gives, and any
+-- other use ends the family. Each token of the family carries the mark, so
+-- the one presented tells. Families that never sent an id keep renewing a
+-- token whose answer got lost while the token handed out for it was never
+-- used.
+ALTER TABLE cloud_refresh_tokens ADD COLUMN strict_renewal BOOLEAN NOT NULL DEFAULT FALSE;

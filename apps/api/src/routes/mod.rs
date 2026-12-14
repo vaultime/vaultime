@@ -49,6 +49,7 @@ pub(crate) fn router(state: AppState) -> Router {
     let old_account = || from_fn_with_state((state.clone(), Scope::OldAccount), replay::claimed);
     let link = || from_fn_with_state((state.clone(), Scope::Link), replay::claimed);
     let route = || from_fn_with_state((state.clone(), Scope::Route), replay::claimed);
+    let family = || from_fn_with_state((state.clone(), Scope::Family), replay::claimed);
     // The routes that take no session, which anyone may call. A device's
     // sign-in and a recovered password are signed with the account's key,
     // which the server checks only once their body came.
@@ -60,7 +61,7 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v2/auth/params", post(accounts::kdf_settings))
         .route("/v2/auth/signup", post(accounts::sign_up.layer(route())))
         .route("/v2/auth/login", post(accounts::login))
-        .route("/v2/auth/refresh", post(accounts::refresh))
+        .route("/v2/auth/refresh", post(accounts::refresh.layer(family())))
         .route("/v2/auth/logout", post(auth::logout))
         .route(
             "/v2/devices/register",

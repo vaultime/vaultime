@@ -4,6 +4,7 @@
 use axum::Json;
 use axum::extract::State;
 use chrono::{DateTime, Utc};
+use serde::Serialize;
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
@@ -17,6 +18,7 @@ use crate::models::{
     AuthResponse, AuthUserResponse, LogoutRequest, LogoutResponse, RefreshRequest,
     RefreshTokenAccountRow,
 };
+use crate::replay::{Replay, forget_renewals};
 
 /// Why a sign-up is turned away while the server takes no new accounts.
 pub(super) const NO_NEW_ACCOUNTS: &str = "this server takes no new accounts";
@@ -44,24 +46,28 @@ pub(super) async fn below_account_cap<'e>(
     Ok(accounts < cap)
 }
 
+/// Renews a session of 0.7, whose apps send no request id.
 pub async fn refresh(
     State(state): State<AppState>,
     Client(client): Client,
     Json(payload): Json<RefreshRequest>,
 ) -> AppResult<Json<AuthResponse>> {
-    let rotated = rotate(
+    let answer = rotate(
         &state,
         (&payload.refresh_token, &client),
-        SessionKind::Legacy,
+        (SessionKind::Legacy, &Replay::default()),
+        |rotated| {
+            auth_response(
+                &state,
+                rotated.account_id,
+                &rotated.username,
+                rotated.refresh_token.clone(),
+                rotated.refresh_expires_at,
+            )
+        },
     )
     .await?;
-    Ok(Json(auth_response(
-        &state,
-        rotated.account_id,
-        &rotated.username,
-        rotated.refresh_token,
-        rotated.refresh_expires_at,
-    )?))
+    Ok(Json(answer))
 }
 
 /// Which sessions a refresh renews.
@@ -84,13 +90,16 @@ pub(super) struct Rotated {
 }
 
 /// Replaces a refresh token, `presented` by `client`, with a new one of
-/// its family. The renewal counts against its family once the token
-/// checked out, so a made-up one costs one lookup and fails.
-pub(super) async fn rotate(
+/// its family, and gives what `answer` makes of it, which a renewal under a
+/// request id stores in the same transaction. The renewal counts against
+/// its family once the token checked out, so a made-up one costs one lookup
+/// and fails.
+pub(super) async fn rotate<T: Serialize>(
     state: &AppState,
     (presented, client): (&str, &Ladder),
-    kind: SessionKind,
-) -> AppResult<Rotated> {
+    (kind, replay): (SessionKind, &Replay),
+    answer: impl FnOnce(&Rotated) -> AppResult<T>,
+) -> AppResult<T> {
     let pepper = &state.config.refresh_token_pepper;
     let presented_hash = hash_refresh_token(presented, pepper);
     let refresh_token = generate_refresh_token()?;
@@ -121,7 +130,7 @@ pub(super) async fn rotate(
     let row = sqlx::query_as::<_, RefreshTokenAccountRow>(
         r#"
         SELECT t.id, t.family_id, t.revoked_at, t.replaced_at, t.account_id,
-               a.username, a.access_state, t.device_id
+               a.username, a.access_state, t.device_id, t.strict_renewal
         FROM cloud_refresh_tokens t
         JOIN cloud_accounts a ON a.id = t.account_id
         WHERE t.token_hash = $1
@@ -144,17 +153,22 @@ pub(super) async fn rotate(
         return Err(AppError::too_many_requests());
     }
 
-    // A token that a renewal replaced came back. While no token that renewal
-    // handed out was presented and the session goes on, the app most likely
-    // never got the answer, so it renews once more, as often as answers get
-    // lost, and the unused token is set aside. Any other token that is no
-    // longer live, one presented after a token it handed out renewed, or one
-    // set aside, which only a copy of a lost answer holds, means someone
-    // else holds a copy of this session, and the whole family ends, which
-    // locks both out. One that signing out or a password change revoked
-    // ended with its family already.
+    // A token that a renewal replaced came back. In a strict family, one
+    // that a request with an id renewed or opened, only the resend of that
+    // renewal renews it, which its stored answer answered before this runs,
+    // so this is another use and someone else holds a copy. In a family that
+    // never sent an id, while no token that renewal handed out was presented
+    // and the session goes on, the app most likely never got the answer, so
+    // it renews once more, as often as answers get lost, and the unused
+    // token is set aside. Any other token that is no longer live, one
+    // presented after a token it handed out renewed, or one set aside, which
+    // only a copy of a lost answer holds, means someone else holds a copy of
+    // this session, and the whole family ends, which locks both out. One
+    // that signing out or a password change revoked ended with its family
+    // already.
     let renews = match (row.replaced_at, row.revoked_at) {
         (None, None) => true,
+        (Some(_), _) if row.strict_renewal => false,
         (Some(replaced_at), _) => {
             handed_out_unused(&mut tx, row.family_id, row.id, replaced_at).await?
         }
@@ -192,36 +206,60 @@ pub(super) async fn rotate(
     }
 
     // Stamped with the time of this transaction, which the token handed out
-    // below takes as when it was made, so `handed_out_unused` finds it.
-    sqlx::query(
+    // below takes as when it was made, so `handed_out_unused` finds it. A
+    // compare and set on what this renewal read, which says whether it
+    // applied, so no two renewals of one token both hand one out.
+    let replaced = sqlx::query(
         "UPDATE cloud_refresh_tokens
          SET revoked_at = COALESCE(revoked_at, NOW()), replaced_at = NOW()
-         WHERE id = $1",
+         WHERE id = $1 AND replaced_at IS NOT DISTINCT FROM $2
+           AND revoked_at IS NOT DISTINCT FROM $3",
     )
     .bind(row.id)
+    .bind(row.replaced_at)
+    .bind(row.revoked_at)
     .execute(&mut *tx)
-    .await?;
+    .await?
+    .rows_affected();
+    if replaced == 0 {
+        return Err(AppError::unauthorized(
+            "refresh token is invalid or expired",
+        ));
+    }
 
+    // A renewal under a request id makes its family strict.
+    let strict = row.strict_renewal || replay.sent();
+    if strict && !row.strict_renewal {
+        sqlx::query("UPDATE cloud_refresh_tokens SET strict_renewal = TRUE WHERE family_id = $1")
+            .bind(row.family_id)
+            .execute(&mut *tx)
+            .await?;
+    }
     insert_refresh_token(
         &mut *tx,
-        row.account_id,
-        row.family_id,
+        (row.account_id, row.family_id),
         &hash_refresh_token(&refresh_token, pepper),
         refresh_expires_at,
-        row.device_id,
+        (row.device_id, strict),
     )
     .await?;
 
-    tx.commit().await?;
-
-    Ok(Rotated {
+    let rotated = Rotated {
         account_id: row.account_id,
         username: row.username,
         family_id: row.family_id,
         device_id: row.device_id,
         refresh_token,
         refresh_expires_at,
-    })
+    };
+    let answer = answer(&rotated)?;
+    forget_renewals(&mut tx, row.family_id, replay).await?;
+    // Kept while the token it hands out is good and unused.
+    replay
+        .store_json_until(&mut tx, &answer, refresh_expires_at)
+        .await?;
+    tx.commit().await?;
+    Ok(answer)
 }
 
 /// Whether the session of `family_id` goes on and no token that the last
@@ -304,19 +342,20 @@ fn auth_response(
     })
 }
 
-/// Sessions of 0.7 have no device.
+/// Sessions of 0.7 have no device. `strict` marks a token of a strict
+/// family, see `rotate`.
 pub(super) async fn insert_refresh_token<'e>(
     executor: impl PgExecutor<'e>,
-    account_id: Uuid,
-    family_id: Uuid,
+    (account_id, family_id): (Uuid, Uuid),
     token_hash: &str,
     expires_at: DateTime<Utc>,
-    device_id: Option<Uuid>,
+    (device_id, strict): (Option<Uuid>, bool),
 ) -> AppResult<()> {
     sqlx::query(
         r#"
-        INSERT INTO cloud_refresh_tokens (account_id, family_id, token_hash, expires_at, device_id)
-        VALUES ($1, $2, $3, $4, $5)
+        INSERT INTO cloud_refresh_tokens
+            (account_id, family_id, token_hash, expires_at, device_id, strict_renewal)
+        VALUES ($1, $2, $3, $4, $5, $6)
         "#,
     )
     .bind(account_id)
@@ -324,6 +363,7 @@ pub(super) async fn insert_refresh_token<'e>(
     .bind(token_hash)
     .bind(expires_at)
     .bind(device_id)
+    .bind(strict)
     .execute(executor)
     .await?;
 
@@ -341,7 +381,7 @@ mod tests {
     use crate::auth::signup_code_digest;
     use crate::config::Config;
     use crate::constants::{REFRESHES_PER_WINDOW_PER_SESSION, SIGN_UP_CODE_FAILURES_PER_DAY};
-    use crate::testing::{NewAccount, Server, Session, error_of, until_held_up};
+    use crate::testing::{NewAccount, Sent, Server, Session, error_of, new_id, until_held_up};
 
     fn with_code(config: &mut Config) {
         config.signup_code_digest = Some(signup_code_digest("river-lantern-42"));
@@ -637,6 +677,7 @@ mod tests {
                 "id",
                 "replaced_at",
                 "revoked_at",
+                "strict_renewal",
                 "token_hash"
             ]
         );
@@ -672,6 +713,202 @@ mod tests {
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         let (status, _) = server.refresh(&newest.refresh).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "the whole family ended");
+    }
+
+    /// A renewal of `refresh` on the route of devices, under `id` if given.
+    async fn renewal(server: &Server, refresh: &str, id: Option<&str>) -> Sent {
+        let body = json!({ "refresh_token": refresh });
+        let path = "/v2/auth/refresh";
+        server
+            .request(Method::POST, path, (None, None), Some(&body), id)
+            .await
+    }
+
+    fn refresh_of(sent: &Sent) -> &str {
+        sent.body["refresh_token"].as_str().unwrap()
+    }
+
+    async fn live_tokens(db: &PgPool) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM cloud_refresh_tokens WHERE revoked_at IS NULL")
+            .fetch_one(db)
+            .await
+            .unwrap()
+    }
+
+    #[sqlx::test]
+    async fn renewal_replays_days_later(db: PgPool) {
+        // While the token it handed out stays unused, with no token
+        // readable in the table.
+        let server = Server::new(db.clone());
+        let first = server.sign_up_device(&NewAccount::new("anna")).await;
+        let id = new_id();
+        let renewed = renewal(&server, &first.refresh, Some(&id)).await;
+        assert_eq!(renewed.status, StatusCode::OK, "{}", renewed.body);
+        // Its answer stays as long as the token it handed out, past every
+        // cleanup meanwhile.
+        crate::replay::prune(&db).await.unwrap();
+        let expiry = |query: &'static str| {
+            let db = &db;
+            async move {
+                sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>(query)
+                    .fetch_one(db)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(
+            expiry("SELECT expires_at FROM cloud_replays").await,
+            expiry("SELECT MAX(expires_at) FROM cloud_refresh_tokens").await
+        );
+        let resent = renewal(&server, &first.refresh, Some(&id)).await;
+        assert_eq!(
+            (resent.status, &resent.body),
+            (StatusCode::OK, &renewed.body)
+        );
+        assert!(resent.replayed());
+        let dump: Vec<String> = sqlx::query_scalar("SELECT r::TEXT FROM cloud_replays r")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        for key in ["access_token", "refresh_token"] {
+            let token = renewed.body[key].as_str().unwrap();
+            let hex = hex::encode(token);
+            assert!(
+                !dump
+                    .iter()
+                    .any(|row| row.contains(token) || row.contains(&hex)),
+                "{key}"
+            );
+        }
+
+        // Its token renews, which drops the stored answer, so the first
+        // renewal's resend is another use of a replaced token now.
+        let next = renewal(&server, refresh_of(&renewed), Some(&new_id())).await;
+        assert_eq!(next.status, StatusCode::OK, "{}", next.body);
+        let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cloud_replays")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(stored, 1);
+        let late = renewal(&server, &first.refresh, Some(&id)).await;
+        assert_eq!(late.status, StatusCode::UNAUTHORIZED);
+        let after = renewal(&server, refresh_of(&next), None).await;
+        assert_eq!(after.status, StatusCode::UNAUTHORIZED, "the family ended");
+    }
+
+    #[sqlx::test]
+    async fn ended_family_replays_nothing(db: PgPool) {
+        // Its stored renewal would hand out tokens that no longer work.
+        let server = Server::new(db);
+        let session = server.sign_up_device(&NewAccount::new("anna")).await;
+        let id = new_id();
+        let renewed = renewal(&server, &session.refresh, Some(&id)).await;
+        assert_eq!(renewed.status, StatusCode::OK, "{}", renewed.body);
+        let body = json!({ "refresh_token": refresh_of(&renewed) });
+        let (status, answer) = server
+            .send(Method::POST, "/v2/auth/logout", None, Some(body))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let resent = renewal(&server, &session.refresh, Some(&id)).await;
+        assert_eq!(resent.status, StatusCode::UNAUTHORIZED);
+        assert!(!resent.replayed());
+    }
+
+    #[sqlx::test]
+    async fn replaced_copy_ends_family(db: PgPool) {
+        // Under any other id, once the family renewed under one.
+        let server = Server::new(db.clone());
+        let session = server.sign_up_device(&NewAccount::new("anna")).await;
+        let renewed = renewal(&server, &session.refresh, Some(&new_id())).await;
+        assert_eq!(renewed.status, StatusCode::OK, "{}", renewed.body);
+        let copy = renewal(&server, &session.refresh, Some(&new_id())).await;
+        assert_eq!(copy.status, StatusCode::UNAUTHORIZED);
+        let owner = renewal(&server, refresh_of(&renewed), Some(&new_id())).await;
+        assert_eq!(owner.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(live_tokens(&db).await, 0);
+    }
+
+    #[sqlx::test]
+    async fn renewals_never_fork(db: PgPool) {
+        // Two renewals of one token under one id: the second waits, then
+        // gets the first's answer, and one token stays live.
+        let server = Server::new(db.clone());
+        let session = server.sign_up_device(&NewAccount::new("anna")).await;
+        let id = new_id();
+        let mut change = db.begin().await.unwrap();
+        sqlx::query("SELECT id FROM cloud_accounts FOR UPDATE")
+            .execute(&mut *change)
+            .await
+            .unwrap();
+        let original = renewal(&server, &session.refresh, Some(&id));
+        let resend = async {
+            until_held_up(&db).await;
+            let resent = renewal(&server, &session.refresh, Some(&id)).await;
+            change.rollback().await.unwrap();
+            resent
+        };
+        let (first, resent) = tokio::join!(original, resend);
+        assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+        assert_eq!(resent.status, StatusCode::CONFLICT);
+        assert_eq!(error_of(&resent.body).0, "request_in_progress");
+        let after = renewal(&server, &session.refresh, Some(&id)).await;
+        assert_eq!((after.status, &after.body), (StatusCode::OK, &first.body));
+        assert_eq!(live_tokens(&db).await, 1);
+    }
+
+    #[sqlx::test]
+    async fn chain_kept_without_ids(db: PgPool) {
+        // A family that never sent an id renews a token whose answer got
+        // lost again, as an app of 0.8 needs.
+        let server = Server::new(db);
+        let session = server.sign_up_device(&NewAccount::new("anna")).await;
+        let lost = renewal(&server, &session.refresh, None).await;
+        assert_eq!(lost.status, StatusCode::OK, "{}", lost.body);
+        let again = renewal(&server, &session.refresh, None).await;
+        assert_eq!(again.status, StatusCode::OK, "{}", again.body);
+        let next = renewal(&server, refresh_of(&again), None).await;
+        assert_eq!(next.status, StatusCode::OK, "{}", next.body);
+    }
+
+    #[sqlx::test]
+    async fn strict_family_stays_strict(db: PgPool) {
+        // Without an id a current token renews as before, and a replaced
+        // one that the chain would renew ends the family.
+        let server = Server::new(db.clone());
+        let session = server.sign_up_device(&NewAccount::new("anna")).await;
+        let first = renewal(&server, &session.refresh, Some(&new_id())).await;
+        assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+        let second = renewal(&server, refresh_of(&first), None).await;
+        assert_eq!(second.status, StatusCode::OK, "{}", second.body);
+        let copy = renewal(&server, refresh_of(&first), None).await;
+        assert_eq!(copy.status, StatusCode::UNAUTHORIZED);
+        let owner = renewal(&server, refresh_of(&second), None).await;
+        assert_eq!(owner.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(live_tokens(&db).await, 0);
+    }
+
+    #[sqlx::test]
+    async fn id_sign_up_starts_strict(db: PgPool) {
+        // Only an app that sends ids renews a session it opened with one.
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let signature = anna.signature_of_body();
+        let signed = (None, Some(signature.as_str()));
+        let path = "/v2/auth/signup";
+        let session = server
+            .request(
+                Method::POST,
+                path,
+                signed,
+                Some(anna.body()),
+                Some(&new_id()),
+            )
+            .await;
+        assert_eq!(session.status, StatusCode::CREATED, "{}", session.body);
+        let lost = renewal(&server, refresh_of(&session), None).await;
+        assert_eq!(lost.status, StatusCode::OK, "{}", lost.body);
+        let again = renewal(&server, refresh_of(&session), None).await;
+        assert_eq!(again.status, StatusCode::UNAUTHORIZED);
     }
 
     #[sqlx::test]
