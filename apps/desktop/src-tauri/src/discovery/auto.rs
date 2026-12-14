@@ -48,10 +48,14 @@ use super::{DiscoveredGame, Install, SameGame};
 /// reads them: a game, a demo and a beta, as a playtest is.
 const STEAM_GAME_TYPES: [&str; 3] = ["game", "demo", "beta"];
 
-/// Games a look found that wait for the window to offer them.
+/// Games a look found that wait for the window to offer them, and the wake
+/// of the tray, which counts what waits for the window.
 #[derive(Default)]
 pub struct FoundGames {
     pending: Mutex<Pending>,
+    /// Whether what waits may have changed since the tray counted it.
+    changed: Mutex<bool>,
+    wake: Condvar,
 }
 
 #[derive(Default, Clone)]
@@ -97,6 +101,24 @@ impl FoundGames {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Notes that what waits for the window may have changed, as a look
+    /// found games or the window showed or answered them, so the tray
+    /// counts again now.
+    pub fn note_change(&self) {
+        *self.changed.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.wake.notify_all();
+    }
+
+    /// Waits for a change at most `at_most` and takes it.
+    pub fn wait_for_change(&self, at_most: Duration) {
+        let changed = self.changed.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut changed, _) = self
+            .wake
+            .wait_timeout_while(changed, at_most, |changed| !*changed)
+            .unwrap_or_else(PoisonError::into_inner);
+        *changed = false;
     }
 }
 
@@ -576,6 +598,9 @@ fn take(
         Look::Add => taken.games = add(db, games, asked)?,
     }
     found.add(others, true);
+    if taken.offered > 0 || !taken.games.is_empty() {
+        found.note_change();
+    }
     Ok(taken)
 }
 
@@ -749,13 +774,10 @@ fn added_games(db: &Database) -> Result<Vec<AddedGame>> {
 
 fn added_games_in(conn: &Connection) -> Result<Vec<AddedGame>> {
     let waiting: HashSet<String> = added_ids_in(conn)?.into_iter().collect();
-    if waiting.is_empty() {
+    let added = in_library_in(conn, &waiting)?;
+    if added.is_empty() {
         return Ok(Vec::new());
     }
-    let added: Vec<Game> = games::list_local_games_in(conn)?
-        .into_iter()
-        .filter(|game| waiting.contains(&game.id))
-        .collect();
     let candidates = added
         .iter()
         .map(|game| DiscoveredGame {
@@ -791,6 +813,37 @@ fn added_games_in(conn: &Connection) -> Result<Vec<AddedGame>> {
         .collect()
 }
 
+/// The games with the ids `ids` that are still in the library.
+fn in_library_in(conn: &Connection, ids: &HashSet<String>) -> Result<Vec<Game>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(games::list_local_games_in(conn)?
+        .into_iter()
+        .filter(|game| ids.contains(&game.id))
+        .collect())
+}
+
+/// How many games wait for the window, for the tray: the games looks offer
+/// that are still new, and the games looks added that wait for an answer
+/// and are still in the library. An offered game stops waiting once a list
+/// showed it, an added one once the player answered, as closing its dialog
+/// does.
+pub fn waiting_count(db: &Database, found: &FoundGames) -> Result<usize> {
+    let pending = found.get().games;
+    let (known, added) = db.with_conn(|conn| {
+        let known = if pending.is_empty() {
+            None
+        } else {
+            Some(Known::load_in(conn)?)
+        };
+        let waiting: HashSet<String> = added_ids_in(conn)?.into_iter().collect();
+        Ok((known, in_library_in(conn, &waiting)?.len()))
+    })?;
+    let offered = known.map_or(0, |known| still_new(found, pending, &known).len());
+    Ok(offered + added)
+}
+
 fn count(items: usize) -> i64 {
     i64::try_from(items).unwrap_or(i64::MAX)
 }
@@ -806,8 +859,8 @@ fn sessions_of(conn: &Connection, ids: &[String]) -> Result<i64> {
 }
 
 /// Takes the games `answered` out of those that wait, with the ones gone
-/// since, as after a removal or a restore.
-pub fn keep_added(db: &Database, answered: &[String]) -> Result<()> {
+/// since, as after a removal or a restore, and tells the tray.
+pub fn keep_added(db: &Database, found: &FoundGames, answered: &[String]) -> Result<()> {
     // No list of the library depends on it, so the revision stays.
     Database::live_writes(|| {
         db.with_transaction(|conn| {
@@ -821,7 +874,9 @@ pub fn keep_added(db: &Database, answered: &[String]) -> Result<()> {
                 .collect();
             write_added_in(conn, &waiting)
         })
-    })
+    })?;
+    found.note_change();
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1253,12 +1308,72 @@ mod tests {
         let new = new_games(&db, &after_restart).unwrap();
         assert_eq!(new.added.len(), 3);
 
-        keep_added(&db, std::slice::from_ref(&new.added[0].game_id)).unwrap();
+        keep_added(
+            &db,
+            &after_restart,
+            std::slice::from_ref(&new.added[0].game_id),
+        )
+        .unwrap();
         games::delete_game(&db, &new.added[1].game_id).unwrap();
         assert_eq!(waiting(&db), ["/lib/c/c.exe"]);
-        keep_added(&db, &[]).unwrap();
+        keep_added(&db, &after_restart, &[]).unwrap();
         let left = db.with_conn(added_ids_in).unwrap();
         assert_eq!(left, [new.added[2].game_id.clone()], "the removed one goes");
+    }
+
+    #[test]
+    fn counts_games_until_shown() {
+        let db = Database::open_in_memory().unwrap();
+        let found = FoundGames::default();
+        assert_eq!(waiting_count(&db, &found).unwrap(), 0);
+        look(
+            &db,
+            &found,
+            vec![candidate("/lib/a/a.exe", "/lib/a")],
+            Look::Add,
+        );
+        found.add(
+            vec![
+                candidate("/lib/b/b.exe", "/lib/b"),
+                candidate("/lib/c/c.exe", "/lib/c"),
+            ],
+            false,
+        );
+        assert_eq!(waiting_count(&db, &found).unwrap(), 3);
+
+        // The window showed the offer, which remembers its games.
+        let offer = new_games(&db, &found).unwrap();
+        let shown: Vec<String> = offer
+            .games
+            .iter()
+            .map(|game| game.executable_path.clone())
+            .collect();
+        offered::remember(&db, &shown).unwrap();
+        assert_eq!(waiting_count(&db, &found).unwrap(), 1);
+        // Closing the dialog of the added game answers it.
+        keep_added(&db, &found, &[offer.added[0].game_id.clone()]).unwrap();
+        assert_eq!(waiting_count(&db, &found).unwrap(), 0);
+    }
+
+    #[test]
+    fn changes_wake_the_tray() {
+        let db = Database::open_in_memory().unwrap();
+        let found = FoundGames::default();
+        let changed = |found: &FoundGames| *found.changed.lock().unwrap();
+        look(&db, &found, Vec::new(), Look::Add);
+        assert!(!changed(&found), "a look that found nothing");
+        look(
+            &db,
+            &found,
+            vec![candidate("/lib/a/a.exe", "/lib/a")],
+            Look::Add,
+        );
+        assert!(changed(&found));
+        // The change came first, so the wait takes it at once.
+        found.wait_for_change(Duration::from_secs(60));
+        assert!(!changed(&found));
+        keep_added(&db, &found, &[]).unwrap();
+        assert!(changed(&found));
     }
 
     #[test]

@@ -83,6 +83,9 @@ export const LEDGER_KEY_CHANGED_EVENT = "ledger-key-changed";
 /** Event the core sends when Settings in the app menu of a Mac was picked. Same as OPEN_SETTINGS_EVENT in constants.rs. */
 export const OPEN_SETTINGS_EVENT = "open-settings";
 
+/** Event the core sends when the line of the tray menu that counts the games found was picked. Same as SHOW_FOUND_GAMES_EVENT in constants.rs. */
+export const SHOW_FOUND_GAMES_EVENT = "show-found-games";
+
 // Updates
 
 /** How often a running app looks for a new version. The first look is right at start. */

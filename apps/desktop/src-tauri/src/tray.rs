@@ -13,12 +13,13 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, Runtime, Webview};
 
 use crate::constants::{
-    CLOSE_TO_TRAY_SETTING, LIBRARY_CHANGED_EVENT, TRAY_MIN_PLAYED_MS, TRAY_RECENT_DAYS,
-    TRAY_STATUS_INTERVAL,
+    CLOSE_TO_TRAY_SETTING, LIBRARY_CHANGED_EVENT, SHOW_FOUND_GAMES_EVENT, TRAY_MIN_PLAYED_MS,
+    TRAY_RECENT_DAYS, TRAY_STATUS_INTERVAL,
 };
 use crate::db::connection::Database;
 use crate::db::repo::sessions::{self, RunningSession};
 use crate::db::repo::{map_db, settings};
+use crate::discovery::auto::{self, FoundGames};
 use crate::error::Result;
 use crate::playtime::{summaries, totals};
 use crate::tracking::live::LiveSessions;
@@ -34,6 +35,8 @@ pub fn started_minimized() -> bool {
 
 const TRAY_ID: &str = "main";
 const TOOLTIP: &str = "Vaultime";
+/// The menu line that counts the games found.
+const FOUND_ID: &str = "found";
 /// Whether the icon sits in the menu bar of a Mac, which shows the mark in
 /// one color like the system's own glyphs and opens the menu on a left
 /// click. Elsewhere a left click opens the window and a right click the menu.
@@ -111,11 +114,36 @@ pub fn create<R: Runtime>(app: &AppHandle<R>) -> TrayState {
     }
 }
 
-/// The status lines of the tray menu and their menu items.
+/// The status lines of the tray menu and their menu items, with the line
+/// that counts the games found and the rule under it, which are in the menu
+/// only while games wait for the window.
 struct StatusItems<R: Runtime> {
+    menu: Menu<R>,
+    found: MenuItem<R>,
+    found_rule: PredefinedMenuItem<R>,
     playing: MenuItem<R>,
     today: MenuItem<R>,
     recent: MenuItem<R>,
+}
+
+impl<R: Runtime> StatusItems<R> {
+    /// Takes the menu from the line of the games found it shows, `shown`,
+    /// to `line`: puts the line at its top with the rule under it, changes
+    /// its text, or takes both away.
+    fn show_found(&self, shown: Option<&str>, line: Option<&str>) -> tauri::Result<()> {
+        match (shown, line) {
+            (None, Some(text)) => {
+                self.found.set_text(text)?;
+                self.menu.insert_items(&[&self.found, &self.found_rule], 0)
+            }
+            (Some(before), Some(text)) if before != text => self.found.set_text(text),
+            (Some(_), None) => {
+                self.menu.remove(&self.found)?;
+                self.menu.remove(&self.found_rule)
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 /// What the status lines of the tray menu say.
@@ -135,6 +163,8 @@ impl Default for StatusLines {
 /// Builds the tray icon and returns the status lines of its menu.
 fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<StatusItems<R>> {
     let lines = StatusLines::default();
+    let found = MenuItem::with_id(app, FOUND_ID, "", true, None::<&str>)?;
+    let found_rule = PredefinedMenuItem::separator(app)?;
     let playing = MenuItem::with_id(app, "playing", &lines.playing, false, None::<&str>)?;
     let today = MenuItem::with_id(app, "today", &lines.today, false, None::<&str>)?;
     let recent = MenuItem::with_id(app, "recent", &lines.recent, false, None::<&str>)?;
@@ -149,6 +179,14 @@ fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<StatusItems<R>> {
         .show_menu_on_left_click(MENU_BAR)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => show_main_window(app),
+            FOUND_ID => {
+                show_main_window(app);
+                // A window in front already tells the page nothing as it
+                // shows, so the core does.
+                if let Err(error) = app.emit(SHOW_FOUND_GAMES_EVENT, ()) {
+                    warn!("could not show the games found: {error}");
+                }
+            }
             "quit" => app.exit(0),
             _ => {}
         })
@@ -170,6 +208,9 @@ fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<StatusItems<R>> {
     }
     tray.build(app)?;
     Ok(StatusItems {
+        menu,
+        found,
+        found_rule,
         playing,
         today,
         recent,
@@ -184,16 +225,37 @@ const NOTHING_TODAY: &str = "Nothing played today";
 /// Keeps the status lines of the tray menu current. They change at most once
 /// a minute, so the menu is only touched when their text does. A session that
 /// starts or ends reloads the library of the page, which polls only while it
-/// is seen, so the window and its icons follow the game played.
+/// is seen, so the window and its icons follow the game played. The line and
+/// the tooltip that count the games found follow at once when a look found
+/// games or the window showed them.
 fn start_status_updates<R: Runtime>(app: AppHandle<R>, items: StatusItems<R>) {
     let db = Arc::clone(&app.state::<Arc<Database>>());
     let live = Arc::clone(&app.state::<Arc<LiveSessions>>());
     let spawned = std::thread::Builder::new()
         .name("vaultime-tray".into())
         .spawn(move || {
+            let found = app.state::<FoundGames>();
             let mut shown = StatusLines::default();
+            let mut found_shown: Option<String> = None;
             let mut running: Option<Vec<String>> = None;
             loop {
+                match auto::waiting_count(&db, &found) {
+                    Ok(waiting) => {
+                        let counted = found_line(waiting);
+                        if counted != found_shown {
+                            if let Err(error) =
+                                items.show_found(found_shown.as_deref(), counted.as_deref())
+                            {
+                                warn!("the tray menu does not count the games found: {error}");
+                            }
+                            if let Some(tray) = app.tray_by_id(TRAY_ID) {
+                                let _ = tray.set_tooltip(Some(tooltip(counted.as_deref())));
+                            }
+                            found_shown = counted;
+                        }
+                    }
+                    Err(error) => debug!("games found not counted for the tray: {error}"),
+                }
                 // A takeover makes this PC another one while Vaultime runs.
                 let lines = crate::integrity::ledger::this_device()
                     .and_then(|device_id| status_lines(&db, &live, &device_id, Utc::now()));
@@ -215,7 +277,7 @@ fn start_status_updates<R: Runtime>(app: AppHandle<R>, items: StatusItems<R>) {
                     }
                     Err(error) => debug!("tray status not updated: {error}"),
                 }
-                std::thread::sleep(TRAY_STATUS_INTERVAL);
+                found.wait_for_change(TRAY_STATUS_INTERVAL);
             }
         });
     if let Err(error) = spawned {
@@ -318,6 +380,22 @@ fn describe_status(
         today,
         recent,
     }
+}
+
+/// "2 new games found" while games wait for the window, none once it showed
+/// them.
+fn found_line(waiting: usize) -> Option<String> {
+    match waiting {
+        0 => None,
+        1 => Some("1 new game found".into()),
+        _ => Some(format!("{waiting} new games found")),
+    }
+}
+
+/// "Vaultime, 2 new games found" while the menu has the line of the games
+/// found. `AppIndicator` shows no tooltip, so on Linux only the menu tells.
+fn tooltip(found: Option<&str>) -> String {
+    found.map_or_else(|| TOOLTIP.to_owned(), |line| format!("{TOOLTIP}, {line}"))
 }
 
 /// "1h 24m" or "40m". Same as `formatHoursMinutes` in `lib/time.ts`.
@@ -696,6 +774,40 @@ mod tests {
         assert_eq!(state(true, false).status(), TrayStatus::Hidden);
         assert_eq!(state(false, false).status(), TrayStatus::None);
         assert_eq!(state(false, true).status(), TrayStatus::None);
+    }
+
+    #[test]
+    fn counts_games_found() {
+        assert_eq!(found_line(0), None);
+        assert_eq!(found_line(1).as_deref(), Some("1 new game found"));
+        assert_eq!(found_line(2).as_deref(), Some("2 new games found"));
+        assert_eq!(tooltip(None), "Vaultime");
+        assert_eq!(
+            tooltip(found_line(2).as_deref()),
+            "Vaultime, 2 new games found"
+        );
+    }
+
+    #[test]
+    fn found_line_goes_once_answered() {
+        let db = Database::open_in_memory().unwrap();
+        let found = FoundGames::default();
+        let line = || found_line(auto::waiting_count(&db, &found).unwrap());
+        assert_eq!(line(), None);
+        let find = crate::discovery::DiscoveredGame {
+            title: "Tunic".into(),
+            executable_path: "/lib/tunic/Tunic.exe".into(),
+            install_folder: Some("/lib/tunic".into()),
+            source: "epic".into(),
+            source_id: None,
+            already_added: false,
+            same_game: None,
+        };
+        let added = auto::add(&db, vec![find], &std::collections::HashSet::new()).unwrap();
+        assert_eq!(line().as_deref(), Some("1 new game found"));
+        // Closing the dialog that showed it keeps it.
+        auto::keep_added(&db, &found, &[added[0].id.clone()]).unwrap();
+        assert_eq!(line(), None);
     }
 
     #[test]

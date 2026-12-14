@@ -3,15 +3,29 @@
 
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SHOWN_CHECK_MIN_MS } from "@/lib/constants";
+import { SHOW_FOUND_GAMES_EVENT, SHOWN_CHECK_MIN_MS } from "@/lib/constants";
 import * as api from "@/lib/tauri";
 import type { AddedGame, DiscoveredGame, NewGames } from "@/lib/types";
 import { useFoundGames } from "./use-found-games";
+
+const events = new Map<string, () => void>();
 
 vi.mock("@/lib/tauri", () => ({
   listFoundGames: vi.fn(),
   rememberOfferedGames: vi.fn(async () => 0),
 }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name: string, handler: () => void) => {
+    events.set(name, handler);
+    return () => events.delete(name);
+  }),
+}));
+
+/** Picks the line of the tray menu that counts the games found, once the hook listens for it. */
+async function pickTrayLine() {
+  await waitFor(() => expect(events.has(SHOW_FOUND_GAMES_EVENT)).toBe(true));
+  act(() => events.get(SHOW_FOUND_GAMES_EVENT)?.());
+}
 
 const TUNIC: DiscoveredGame = {
   title: "Tunic",
@@ -108,5 +122,27 @@ describe("useFoundGames", () => {
     act(() => comeBack());
     await waitFor(() => expect(result.current.found).not.toBeNull());
     expect(api.listFoundGames).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks when the tray line is picked", async () => {
+    // The window is in front already, so neither showing it nor the focus tells.
+    vi.mocked(api.listFoundGames).mockResolvedValueOnce({ games: [], unpicked: [], added: [] });
+    const { result } = renderHook(() => useFoundGames(false));
+    await waitFor(() => expect(api.listFoundGames).toHaveBeenCalledOnce());
+    await act(async () => {});
+    await pickTrayLine();
+    await waitFor(() => expect(result.current.found).toEqual(BOTH));
+  });
+
+  it("asks once at a time", async () => {
+    // Shown long after a start in the tray, from the tray's line.
+    setVisibility("hidden");
+    const { result } = renderHook(() => useFoundGames(false));
+    vi.setSystemTime(Date.now() + SHOWN_CHECK_MIN_MS);
+    act(() => setVisibility("visible"));
+    await pickTrayLine();
+    await waitFor(() => expect(result.current.found).toEqual(BOTH));
+    expect(api.listFoundGames).toHaveBeenCalledOnce();
+    expect(api.rememberOfferedGames).toHaveBeenCalledOnce();
   });
 });

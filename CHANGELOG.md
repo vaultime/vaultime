@@ -40,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Xbox, HoYoPlay and Amazon Games get symbols of their own.** The library's launchers in the rail show a gamepad for Xbox, sparkles for HoYoPlay and a parcel for Amazon Games, where all three showed the same shop before. Their owners allow no such use of their logos, so these are plain symbols.
 
+### Discovery
+
+- **The tray counts the games it found.** While games your launchers installed wait for you to see them, the tray menu, the menu bar on a Mac included, starts with a line like **2 new games found**, and picking it opens the window with them. On Windows and a Mac the icon's tooltip says it too. The line goes once the window showed them, nothing shows by itself, and the icon keeps its look.
+
 ### Website
 
 - **Every launcher on the landing page.** The landing page shows the launchers Vaultime reads by their marks, each linked to its guide.

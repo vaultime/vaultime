@@ -59,9 +59,10 @@ pub fn list_found_games(
 #[tauri::command(async)]
 pub fn keep_added_games(
     db: State<'_, Arc<Database>>,
+    found: State<'_, FoundGames>,
     game_ids: Vec<String>,
 ) -> Result<(), VaultimeError> {
-    discovery::auto::keep_added(&db, &game_ids)
+    discovery::auto::keep_added(&db, &found, &game_ids)
 }
 
 /// Makes a game a look added count as the library game it seemed to be
@@ -81,9 +82,13 @@ pub fn link_added_game(
 #[tauri::command(async)]
 pub fn remember_offered_games(
     db: State<'_, Arc<Database>>,
+    found: State<'_, FoundGames>,
     paths: Vec<String>,
 ) -> Result<usize, VaultimeError> {
-    offered::remember(&db, &paths)
+    let remembered = offered::remember(&db, &paths)?;
+    // The games a look offered stop waiting once a list showed them.
+    found.note_change();
+    Ok(remembered)
 }
 
 /// Programs from the game folders that ran in front long enough, which

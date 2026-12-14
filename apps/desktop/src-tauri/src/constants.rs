@@ -336,6 +336,10 @@ pub const WINDOW_FULL_SCREEN_EXIT_WAIT: Duration = Duration::from_millis(1200);
 /// Event that tells the frontend to open Settings, as Settings in the app
 /// menu of a Mac asks. Same as `OPEN_SETTINGS_EVENT` in `lib/constants.ts`.
 pub const OPEN_SETTINGS_EVENT: &str = "open-settings";
+/// Event that tells the frontend to show the games that wait for the
+/// window, as the line of the tray menu that counts them was picked. Same
+/// as `SHOW_FOUND_GAMES_EVENT` in `lib/constants.ts`.
+pub const SHOW_FOUND_GAMES_EVENT: &str = "show-found-games";
 
 // Logging
 
