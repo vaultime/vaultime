@@ -20,12 +20,12 @@ network=vaultime-e2e
 db=vaultime-e2e-db
 api=vaultime-e2e-api
 port=19005
-# A third API that leaves sign-ups closed, as they are by default, then
+# A second API that leaves sign-ups closed, as they are by default, then
 # takes accounts only with a sign-up code.
 closed_api=vaultime-e2e-api-closed
 closed_port=19007
 signup_code=e2e-sign-up-code
-# A fourth API that answers over https with a certificate of its own, where
+# A third API that answers over https with a certificate of its own, where
 # a phone joins an account by QR code.
 tls_api=vaultime-e2e-api-tls
 tls_port=19008
