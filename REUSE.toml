@@ -96,8 +96,9 @@ path = "apps/desktop/src/components/brand/launcher-symbols.json"
 SPDX-FileCopyrightText = "2026 Lucide Icons and Contributors"
 SPDX-License-Identifier = "ISC"
 
-# The line icons of the website, from Lucide's icons.
+# The line icons of the website, from Lucide's icons, some of which come
+# from Feather under its MIT license.
 [[annotations]]
 path = "docs/site/icons.json"
-SPDX-FileCopyrightText = "2026 Lucide Icons and Contributors"
-SPDX-License-Identifier = "ISC"
+SPDX-FileCopyrightText = ["2026 Lucide Icons and Contributors", "2013-2026 Cole Bemis"]
+SPDX-License-Identifier = "ISC AND MIT"

@@ -3,7 +3,7 @@
 
 // Shows the released version next to the downloads. Without a latest.json the
 // downloads of this site are missing, so it says so and hides their buttons,
-// which would lead nowhere, while the GitHub ones stay, and it hides the row of a
+// which would lead nowhere, while the GitHub ones stay, and it hides the card of a
 // platform the released version has no update for. Any other failure only
 // leaves out the version line, because the buttons may still work.
 (async () => {
@@ -23,8 +23,8 @@
     const latest = await response.json();
     // A download that came after the released version, as the Mac's did,
     // waits for the release that brings it.
-    document.querySelectorAll("#download [data-platform]").forEach((row) => {
-      row.hidden = !latest.platforms?.[row.dataset.platform];
+    document.querySelectorAll("#download [data-platform]").forEach((card) => {
+      card.hidden = !latest.platforms?.[card.dataset.platform];
     });
     const released = latest.pub_date
       ? new Date(latest.pub_date).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })

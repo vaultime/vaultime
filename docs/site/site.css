@@ -226,6 +226,15 @@ svg.icon { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-w
 .feature p { margin-top: 4px; font-size: 14px; color: var(--faint); }
 @media (prefers-reduced-motion: reduce) { .shot-card .frame { transition: none; } }
 
+/* The downloads, a card for each platform. */
+.platforms { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 28px; }
+.platform { display: flex; flex-direction: column; gap: 10px; padding: 22px; border: 1px solid var(--hairline); border-radius: 12px; background: var(--surface); }
+.platform-head { display: flex; align-items: center; gap: 10px; color: var(--soft); }
+.platform h3 { font-size: 15px; font-weight: 500; color: var(--text); }
+.platform p { flex: 1; font-size: 14px; color: var(--faint); }
+.platform p a { color: var(--soft); }
+.platform .buttons { margin-top: 6px; }
+
 /* Documentation: sidebar, text and the sections of the page. */
 .docs { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 64px; max-width: 1280px; margin: 0 auto; padding: 0 32px; }
 .docs.has-toc { grid-template-columns: 220px minmax(0, 1fr) 196px; gap: 56px; }
@@ -351,7 +360,7 @@ svg.icon { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-w
 
 @media (max-width: 760px) {
   .wrap, .docs { padding: 0 16px; }
-  .feature-grid { grid-template-columns: minmax(0, 1fr); }
+  .platforms, .feature-grid { grid-template-columns: minmax(0, 1fr); }
   nav.top { gap: 18px; }
   nav.top a:not(.keep) { display: none; }
   .shot { margin-top: 40px; }
