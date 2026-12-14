@@ -1141,7 +1141,7 @@ fn refuse_while_signed_in() -> Result<()> {
             .into(),
         ));
     }
-    Ok(())
+    session::outbox_has_room()
 }
 
 fn no_code() -> VaultimeError {

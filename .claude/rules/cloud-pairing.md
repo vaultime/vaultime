@@ -54,6 +54,13 @@ The cloud client and server, phone links and pairing at home. The docs of
   write, so a start records what a claim left (`trust_noted`), and only
   while a sign-in is kept. Sign-outs go through the certificate the record
   or the server trusts (`end_through`, `forget_and_end`).
+- Sign-outs a server has not heard of wait in `SIGN_OUT_SLOTS` slots of
+  the credential store, each a whole entry with its server, path, refresh
+  token, end and trusted certificate. A new one takes the first free slot,
+  telling deletes only its own, and the places 0.8 filled read as slots. A
+  sign-out goes into its slot before the record goes, and where no slot
+  takes it the server is told first. A full outbox refuses a new sign-in or
+  join (`outbox_has_room`).
 - Every write to the credential store is read back and compared, and on
   Android an empty commit of the store's file says whether the disk took
   it, as the store keeps no answer of its own (`secure_storage.rs`). So a

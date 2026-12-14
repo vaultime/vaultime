@@ -1166,6 +1166,9 @@ pub const SIGN_IN_VERSION: u32 = 2;
 /// that runs ahead of the server's drops none early. Same as
 /// `REFRESH_TOKEN_TTL_DAYS` in the API's `constants.rs`.
 pub const SIGN_OUT_RETRY_DAYS: i64 = 30;
+/// Slots of the credential store for sign-outs a server has not heard of
+/// yet, each a whole entry. A new sign-in waits while every one is taken.
+pub const SIGN_OUT_SLOTS: usize = 8;
 /// How often a change goes again under its id to a server that replays,
 /// once its answer got lost, the server failed it or another send of it
 /// still ran there, and how often a change the server makes once is sent
