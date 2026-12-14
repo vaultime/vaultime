@@ -67,7 +67,7 @@ pub(super) const UNPAIRED: &str = "A device that is no longer paired.";
 /// Why one side ended a sync early, which it tells the other before it
 /// closes the connection, or turned away the other's backup.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "why", content = "message", rename_all = "snake_case")]
+#[serde(tag = "why", rename_all = "snake_case")]
 enum Refusal {
     /// It syncs with too many devices, or still with the other one.
     Busy,
@@ -79,8 +79,9 @@ enum Refusal {
     Newer,
     /// What the other one sent did not hold up.
     Rejected,
-    /// Something failed on its own side, as its message says.
-    Failed(String),
+    /// Something failed on its own side, which it says only there, as its
+    /// words may name its folders.
+    Failed,
     /// A reason only a newer Vaultime knows.
     #[serde(other)]
     Unknown,
@@ -97,7 +98,7 @@ impl Refusal {
                 NEWER => Self::Newer,
                 _ => Self::Rejected,
             },
-            error => Self::Failed(error.user_message()),
+            _ => Self::Failed,
         }
     }
 
@@ -148,9 +149,9 @@ impl Refusal {
                 ),
                 other = other,
             )),
-            Self::Failed(message) => {
-                VaultimeError::Backup(format!("{other} could not finish the sync. {message}"))
-            }
+            Self::Failed => VaultimeError::Backup(format!(
+                "{other} could not finish the sync on its side and says why there."
+            )),
             Self::Unknown => VaultimeError::Backup(format!(
                 "{other} could not finish the sync. Update Vaultime on both, then sync again."
             )),
@@ -834,8 +835,9 @@ mod tests {
                 ),
             ),
             (
-                VaultimeError::Backup("could not write the backup".into()),
-                "The computer could not finish the sync. Could not write the backup",
+                // Its own words may name its folders, which stay there.
+                VaultimeError::Backup("could not write /home/kim/backup.zip: disk full".into()),
+                "The computer could not finish the sync on its side and says why there.",
             ),
         ] {
             thread::scope(|scope| {
@@ -1020,10 +1022,7 @@ mod tests {
         // A reason only a newer Vaultime knows.
         let read = |text: &str| serde_json::from_str::<Refusal>(text).unwrap();
         assert_eq!(read(r#"{"why":"busy"}"#), Refusal::Busy);
-        assert_eq!(
-            read(r#"{"why":"failed","message":"Disk full"}"#),
-            Refusal::Failed("Disk full".into())
-        );
+        assert_eq!(read(r#"{"why":"failed"}"#), Refusal::Failed);
         let later = read(r#"{"why":"something_later"}"#);
         assert_eq!(later, Refusal::Unknown);
         assert_eq!(
