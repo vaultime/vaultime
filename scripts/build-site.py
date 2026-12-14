@@ -180,6 +180,39 @@ TRUST_LABELS_PAGE = "trust-labels.md"
 # The line icons the website draws, which scripts/site-icons.mjs writes.
 SITE_ICONS = SITE / "icons.json"
 
+# The launcher each guide is about, by its mark or symbol.
+GUIDE_MARKS = {
+    "steam-playtime.md": "steam",
+    "steam-deck-playtime.md": "steam",
+    "epic-games-playtime.md": "epic",
+    "gog-galaxy-playtime.md": "gog",
+    "xbox-app-playtime.md": "xbox",
+    "ea-app-playtime.md": "ea",
+    "ubisoft-connect-playtime.md": "ubisoft",
+    "battle-net-playtime.md": "battlenet",
+    "riot-games-playtime.md": "riot",
+    "hoyoplay-playtime.md": "hoyoplay",
+    "linux-playtime.md": "heroic",
+}
+
+# The icon of each page of the docs, on the overview.
+DOC_ICONS = {
+    "getting-started.md": "rocket",
+    "devices.md": "monitor-smartphone",
+    "library.md": "library-big",
+    "counting.md": "timer",
+    "journal-and-stats.md": "book-open",
+    "game-pages.md": "image",
+    "trust-labels.md": "badge-check",
+    "ledger.md": "file-lock",
+    "several-pcs.md": "layers",
+    "backups.md": "archive",
+    "own-server.md": "server",
+    "data-and-privacy.md": "shield",
+    "platforms.md": "laptop",
+    "troubleshooting.md": "life-buoy",
+}
+
 # A page lists its sections beside the text once it has this many.
 TOC_MIN_SECTIONS = 3
 
@@ -593,6 +626,16 @@ def icons(text):
     return re.sub(r"<!--icon:([a-z0-9-]+)-->", lambda match: icon_svg(match.group(1)), text)
 
 
+def launcher_mark_svg(key):
+    """The mark or the line symbol of a launcher, as the app draws it."""
+    marks = json.loads(LAUNCHER_MARKS.read_text(encoding="utf8"))
+    if key in marks:
+        return f'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="{html.escape(marks[key])}"/></svg>'
+    symbols = json.loads(LAUNCHER_SYMBOLS.read_text(encoding="utf8"))
+    paths = "".join(f'<path d="{html.escape(d)}"/>' for d in symbols[key])
+    return f'<svg class="line" viewBox="0 0 24 24" aria-hidden="true">{paths}</svg>'
+
+
 def launcher_band():
     """The launchers of the landing page: each mark or symbol with its name,
     linked to its guide, and a line for the launchers without either."""
@@ -603,12 +646,7 @@ def launcher_band():
         raise SystemExit(f"MARKED_LAUNCHERS {sorted(shown)} differs from the marks and symbols {sorted([*marks, *symbols])}")
     tiles = []
     for key, name, guide in MARKED_LAUNCHERS:
-        if key in marks:
-            mark = f'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="{html.escape(marks[key])}"/></svg>'
-        else:
-            paths = "".join(f'<path d="{html.escape(d)}"/>' for d in symbols[key])
-            mark = f'<svg class="line" viewBox="0 0 24 24" aria-hidden="true">{paths}</svg>'
-        inner = f"{mark}<span>{html.escape(name)}</span>"
+        inner = f"{launcher_mark_svg(key)}<span>{html.escape(name)}</span>"
         if guide:
             tiles.append(f'<a class="launcher" href="{guide_url(guide)}">{inner}</a>')
         else:
@@ -707,16 +745,45 @@ def docs_toc(sections):
     return f"<ol>{items}</ol>"
 
 
+def page_mark(source, url):
+    """The mark of a page in its section's list: a guide's launcher or the
+    icon of a page of the docs, or nothing."""
+    if url is guide_url and source in GUIDE_MARKS:
+        return launcher_mark_svg(GUIDE_MARKS[source])
+    if url is doc_url and source in DOC_ICONS:
+        return icon_svg(DOC_ICONS[source])
+    return None
+
+
+def check_page_marks(nav, url):
+    """Fails the build when a page of the docs has no icon or a guide to a
+    launcher no mark, or when the marks name a page that does not exist."""
+    sources = [source for _, entries in nav for source, _ in entries if source != "index.md"]
+    if url is doc_url and sorted(sources) != sorted(DOC_ICONS):
+        raise SystemExit(f"DOC_ICONS {sorted(DOC_ICONS)} differs from the pages of the docs {sorted(sources)}")
+    launcher_guides = [source for group, entries in nav if group == "Launchers" for source, _ in entries]
+    if url is guide_url and sorted(launcher_guides) != sorted(GUIDE_MARKS):
+        raise SystemExit(f"GUIDE_MARKS {sorted(GUIDE_MARKS)} differs from the guides to launchers {sorted(launcher_guides)}")
+
+
 def docs_contents(pages, nav=DOCS_NAV, url=doc_url):
-    """The overview's list of every page with its lead sentence."""
+    """The overview's list of every page with its lead sentence and mark."""
+
+    def card(source, label):
+        mark = page_mark(source, url)
+        opening = (
+            f'<a class="docs-card with-mark" href="{url(source)}"><span class="docs-card-mark">{mark}</span>'
+            if mark
+            else f'<a class="docs-card" href="{url(source)}">'
+        )
+        return (
+            f'{opening}<span class="docs-card-title">{html.escape(label)}</span>'
+            f'<span class="docs-card-lead">{html.escape(pages[source].lead)}</span></a>'
+        )
+
     groups = []
     for group, entries in nav:
-        rows = "".join(
-            f'<a class="docs-card" href="{url(source)}"><span class="docs-card-title">{html.escape(label)}</span>'
-            f'<span class="docs-card-lead">{html.escape(pages[source].lead)}</span></a>'
-            for source, label in entries
-            if source != "index.md"
-        )
+        rows = "".join(card(source, label) for source, label in entries if source != "index.md")
         if rows:
             groups.append(f'<section class="docs-group"><h2 class="label-small">{html.escape(group)}</h2><div class="docs-cards">{rows}</div></section>')
     return "".join(groups)
@@ -725,6 +792,7 @@ def docs_contents(pages, nav=DOCS_NAV, url=doc_url):
 def build_docs(template, nav=DOCS_NAV, folder=DOCS, url=doc_url, name="Docs", index_title="Documentation"):
     """The pages of one section of the site, the docs or the guides."""
     home = url("index.md")
+    check_page_marks(nav, url)
     order = [(group, source, label) for group, entries in nav for source, label in entries]
     pages = {source: render(folder / source, url(source), anchors=True) for _, source, _ in order}
     for position, (group, source, label) in enumerate(order):
@@ -733,6 +801,8 @@ def build_docs(template, nav=DOCS_NAV, folder=DOCS, url=doc_url, name="Docs", in
         body = body.replace("<!--times-->", time_figure())
         if url is doc_url and source == TRUST_LABELS_PAGE:
             body = trust_badges(body)
+        if url is guide_url and source in GUIDE_MARKS:
+            body = f'<div class="guide-mark">{launcher_mark_svg(GUIDE_MARKS[source])}</div>' + body
         sections = rendered.sections if len([s for s in rendered.sections if s[0] == 2]) >= TOC_MIN_SECTIONS else []
         pager = []
         if position > 0:

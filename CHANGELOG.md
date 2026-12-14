@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Trust labels as the app shows them.** The landing page lists each label with what it means, and the docs draw them as the badges of the app.
 - **What you get, in pictures.** The journal, the stats and a game's page show as pictures of the app, and the other features each with an icon.
 - **A card for each download.** Windows, macOS, Linux and Android each get a card with their buttons.
+- **Guides and docs by their marks.** The list of guides shows each launcher's mark, a guide shows it above its title, and each page of the docs has an icon in their list.
 
 ## [0.8.0] - 2026-12-14
 

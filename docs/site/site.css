@@ -235,6 +235,15 @@ svg.icon { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-w
 .platform p a { color: var(--soft); }
 .platform .buttons { margin-top: 6px; }
 
+/* Guides by the mark of their launcher, pages of the docs by an icon. */
+.docs-article .docs-card.with-mark { display: grid; grid-template-columns: 40px minmax(0, 1fr); align-content: start; gap: 6px 14px; }
+.docs-card-mark { grid-row: span 2; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; background: var(--raised); color: var(--soft); }
+.docs-card-mark svg { width: 22px; height: 22px; fill: currentColor; }
+.docs-card-mark svg.icon, .docs-card-mark svg.line, .guide-mark svg.line { fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.docs-card:hover .docs-card-mark { color: var(--accent); }
+.guide-mark { display: grid; place-items: center; width: 52px; height: 52px; margin-top: 20px; border-radius: 12px; background: var(--raised); color: var(--soft); }
+.guide-mark svg { width: 28px; height: 28px; fill: currentColor; }
+
 /* Documentation: sidebar, text and the sections of the page. */
 .docs { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 64px; max-width: 1280px; margin: 0 auto; padding: 0 32px; }
 .docs.has-toc { grid-template-columns: 220px minmax(0, 1fr) 196px; gap: 56px; }

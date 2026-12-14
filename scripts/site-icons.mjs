@@ -10,7 +10,8 @@ import { writeFileSync } from "node:fs";
 /** The icons the website draws, by their Lucide names. */
 const NAMES = [
   "palette", "timer", "bell-off", "tablet-smartphone", "house-wifi", "archive", "monitor",
-  "laptop", "terminal", "smartphone"
+  "laptop", "terminal", "smartphone", "rocket", "monitor-smartphone", "library-big", "book-open",
+  "image", "badge-check", "file-lock", "layers", "server", "shield", "life-buoy"
 ];
 
 const icons = {};
