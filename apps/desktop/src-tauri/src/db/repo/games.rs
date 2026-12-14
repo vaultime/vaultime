@@ -494,7 +494,8 @@ pub(crate) fn change_metadata(
     db.with_transaction(|conn| change_metadata_in(conn, id, change))
 }
 
-fn change_metadata_in(
+/// `change_metadata` on `conn`, as in a transaction of the caller.
+pub(crate) fn change_metadata_in(
     conn: &rusqlite::Connection,
     id: &str,
     change: impl FnOnce(&mut GameMetadata),
