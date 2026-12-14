@@ -57,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixes
 
 - **A backup whose rows point at nothing is refused.** A backup that holds a row for a game, a session or a device it does not hold, which only a damaged or made-up backup can, is no longer restored or merged, as such a row could stop a later version from opening the library. Your library stays as it was.
+- **Games that share a folder stay apart.** Lutris, Legacy Games and Big Fish name only the folder a game's program lies in, so two of their games in one folder, as distro games in `/usr/games`, counted as one, and the second was never offered, added or listed as new. Vaultime now tells them apart by the id the launcher gives each game, and a game whose program an update changed still stays one game. A launcher id an earlier version took from a game's folder, which could be another game's, goes at the next start unless the launcher names the game's program, so no game counts twice, and the folder holds the game together with its launcher's entry until a match teaches its id again.
 
 ## [0.8.0] - 2026-12-14
 

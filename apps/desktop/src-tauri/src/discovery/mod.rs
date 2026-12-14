@@ -195,17 +195,25 @@ pub(crate) fn listed_by_launcher(source: Option<&str>) -> bool {
     source.is_some_and(|source| !source.is_empty() && source != "folder_scan")
 }
 
+/// Whether `folder` is the game's own, as its launcher `source` gives every
+/// game a folder of its own, so any program in it is part of the game. A
+/// whole drive is no game's own folder.
+pub(crate) fn own_folder(folder: &str, source: Option<&str>) -> bool {
+    below_a_root(folder) && source.is_some_and(|source| FOLDER_MATCH_LAUNCHERS.contains(&source))
+}
+
 /// An install as the rule of one install compares it: its program and its
-/// install folder as path keys. Two are one install where their programs
-/// are one, where one's folder is a game's own, as its launcher gives every
-/// game a folder of its own, and the other names that folder or a program
-/// in it, or where launchers list both with one folder, as a launcher's
-/// game whose program an update changed keeps its folder. The folder of a
-/// scan's find, a program seen running or a game the player added is only
-/// where its program lies and may hold other games, and a whole drive is no
-/// game's own folder. So two launchers that name one folder, or a launcher
-/// that names the root of a game seen running, give one game, while two
-/// programs a scan found in one folder give two.
+/// install folder as path keys, and the id its launcher gives the game.
+/// Two are one install where their programs are one, where one's folder is
+/// a game's own, see `own_folder`, and the other names that folder or a
+/// program in it, or where launchers list both with one folder, as a
+/// launcher's game whose program an update changed keeps its folder, unless
+/// one launcher gives the two different ids. The folder of a scan's find, a
+/// program seen running or a game the player added is only where its
+/// program lies and may hold other games. So two launchers that name one
+/// folder, or a launcher that names the root of a game seen running, give
+/// one game, while two programs a scan found in one folder give two, and so
+/// do two games Lutris names in `/usr/games`.
 pub(crate) struct Install {
     program: Option<String>,
     folder: Option<String>,
@@ -214,6 +222,9 @@ pub(crate) struct Install {
     /// Whether a launcher lists it, so its folder is the one the launcher
     /// names for the game.
     listed: bool,
+    /// The launcher that lists it, with the id it gives the game.
+    launcher: Option<String>,
+    id: Option<String>,
 }
 
 impl Install {
@@ -222,6 +233,7 @@ impl Install {
             game.executable_path.as_deref(),
             game.install_folder.as_deref(),
             game.launcher_source.as_deref(),
+            games::launcher_id(game).as_deref(),
         )
     }
 
@@ -230,23 +242,41 @@ impl Install {
             Some(&candidate.executable_path),
             candidate.install_folder.as_deref(),
             Some(&candidate.source),
+            candidate.source_id.as_deref(),
         )
     }
 
-    fn new(program: Option<&str>, folder: Option<&str>, source: Option<&str>) -> Self {
-        fn named(path: Option<&str>) -> Option<&str> {
-            path.map(str::trim).filter(|path| !path.is_empty())
+    fn new(
+        program: Option<&str>,
+        folder: Option<&str>,
+        source: Option<&str>,
+        id: Option<&str>,
+    ) -> Self {
+        fn named(text: Option<&str>) -> Option<&str> {
+            text.map(str::trim).filter(|text| !text.is_empty())
         }
         let folder_text = named(folder);
+        // A game the player added has no launcher, or an empty one as a
+        // candidate made of it.
+        let listed = listed_by_launcher(source);
         Self {
             program: named(program).map(path_key),
             folder: folder_text.map(folder_key).filter(|key| !key.is_empty()),
-            holds: folder_text.is_some_and(below_a_root)
-                && source.is_some_and(|source| FOLDER_MATCH_LAUNCHERS.contains(&source)),
-            // A game the player added has no launcher, or an empty one as a
-            // candidate made of it.
-            listed: listed_by_launcher(source),
+            holds: folder_text.is_some_and(|folder| own_folder(folder, source)),
+            listed,
+            launcher: named(source).filter(|_| listed).map(str::to_owned),
+            id: named(id).filter(|_| listed).map(str::to_owned),
         }
+    }
+
+    /// Whether one launcher gives this and `other` ids, and different ones,
+    /// so they are two games whatever folder it names for them.
+    fn told_apart_from(&self, other: &Self) -> bool {
+        self.launcher.is_some()
+            && self.launcher == other.launcher
+            && self.id.is_some()
+            && other.id.is_some()
+            && self.id != other.id
     }
 
     /// Its install folder as a path key, without a separator at its end.
@@ -264,13 +294,17 @@ impl Install {
                 folder: None,
                 holds: false,
                 listed: false,
+                launcher: None,
+                id: None,
             })
     }
 
     /// Whether this and `other` are one install.
     pub(crate) fn is_one_with(&self, other: &Self) -> bool {
         let same = |a: &Option<String>, b: &Option<String>| a.is_some() && a == b;
-        let folder_names_game = self.holds || other.holds || (self.listed && other.listed);
+        let folder_names_game = self.holds
+            || other.holds
+            || (self.listed && other.listed && !self.told_apart_from(other));
         same(&self.program, &other.program)
             || (folder_names_game && same(&self.folder, &other.folder))
             || self.holds_program_of(other)
@@ -548,25 +582,35 @@ fn runnable(game: &DiscoveredGame) -> bool {
 }
 
 /// Stores the launcher ids that `found` knows for games in the library that
-/// came from the same launcher and have none yet, matched by executable or
-/// install folder. Returns how many games got one.
+/// came from the same launcher. A game in a folder of its own, see
+/// `own_folder`, learns one while it has none, matched by program or
+/// install folder. Any other game goes by its program alone, as other games
+/// may share its folder, and takes its program's id also over one it has,
+/// which a match by folder before may have taken from another game there.
+/// Returns how many games got one.
 pub fn remember_launcher_ids(db: &Database, found: &[DiscoveredGame]) -> Result<usize> {
-    let mut missing: HashMap<(String, String), Game> = HashMap::new();
+    let mut learning: HashMap<(String, String), Game> = HashMap::new();
     for game in games::list_local_games(db)? {
         let Some(source) = game.launcher_source.clone() else {
             continue;
         };
-        if games::launcher_id(&game).is_some() {
+        let own = game
+            .install_folder
+            .as_deref()
+            .is_some_and(|folder| own_folder(folder.trim(), Some(&source)));
+        if own && games::launcher_id(&game).is_some() {
             continue;
         }
-        for path in [&game.executable_path, &game.install_folder]
+        let folder = game.install_folder.as_ref().filter(|_| own);
+        for path in [game.executable_path.as_ref(), folder]
             .into_iter()
             .flatten()
         {
-            missing.insert((source.clone(), path_key(path)), game.clone());
+            learning.insert((source.clone(), path_key(path)), game.clone());
         }
     }
-    let mut stored = HashSet::new();
+    let mut matched = HashSet::new();
+    let mut stored = 0;
     for discovered in found {
         let Some(id) = discovered.source_id.as_deref().filter(|id| !id.is_empty()) else {
             continue;
@@ -578,19 +622,25 @@ pub fn remember_launcher_ids(db: &Database, found: &[DiscoveredGame]) -> Result<
         let game = paths
             .into_iter()
             .flatten()
-            .find_map(|path| missing.get(&(discovered.source.clone(), path_key(path))));
+            .find_map(|path| learning.get(&(discovered.source.clone(), path_key(path))));
+        // The first find of a game names it, as a launcher may list one
+        // program twice.
         if let Some(game) = game
-            && stored.insert(game.id.clone())
+            && matched.insert(game.id.clone())
+            && games::launcher_id(game).as_deref() != Some(id)
         {
             games::set_launcher_id(db, &game.id, id)?;
+            stored += 1;
         }
     }
-    Ok(stored.len())
+    Ok(stored)
 }
 
-/// Reads the launcher ids of games imported before Vaultime kept them, once.
-/// Steam games find theirs through Steam's manifests, the rest through the
-/// launchers' own records. Returns how many games got one.
+/// Reads the launcher ids of games imported before Vaultime kept them, and
+/// corrects those of games in folders other games may share, see
+/// `relearn_launcher_ids`, once. Steam games find theirs through Steam's
+/// manifests, the rest through the launchers' own records. Returns how many
+/// games got one.
 pub fn backfill_launcher_ids(db: &Database) -> Result<usize> {
     if settings::get_setting(db, LAUNCHER_IDS_BACKFILL_SETTING)?.as_deref()
         == Some(LAUNCHER_IDS_BACKFILL_VERSION)
@@ -613,13 +663,53 @@ pub fn backfill_launcher_ids(db: &Database) -> Result<usize> {
             stored += 1;
         }
     }
-    stored += remember_launcher_ids(db, &discover_launcher_games(db)?)?;
+    stored += relearn_launcher_ids(db, &discover_launcher_games(db)?)?;
     settings::set_setting(
         db,
         LAUNCHER_IDS_BACKFILL_SETTING,
         LAUNCHER_IDS_BACKFILL_VERSION,
     )?;
     Ok(stored)
+}
+
+/// Learns the launcher ids `found` knows, see `remember_launcher_ids`,
+/// after dropping those it does not confirm of games in a folder that is not
+/// their own. Earlier versions also matched such a game by its folder, so it
+/// may hold the id of another game there, or of the find of its own program
+/// before an update, which would tell it apart from its own launcher's find
+/// and count it twice. Without an id the folder holds it together with that
+/// find, and a find of its program teaches its id again. A game whose
+/// launcher lists nothing in `found` keeps its id, as nothing was read to
+/// confirm it. Returns how many games got one.
+fn relearn_launcher_ids(db: &Database, found: &[DiscoveredGame]) -> Result<usize> {
+    let read: HashSet<&str> = found.iter().map(|game| game.source.as_str()).collect();
+    let confirmed: HashSet<(&str, String)> = found
+        .iter()
+        .filter(|game| game.source_id.as_deref().is_some_and(|id| !id.is_empty()))
+        .map(|game| (game.source.as_str(), path_key(&game.executable_path)))
+        .collect();
+    let mut dropped = 0;
+    for game in games::list_local_games(db)? {
+        let (Some(source), Some(folder)) = (
+            game.launcher_source.as_deref(),
+            game.install_folder.as_deref().map(str::trim),
+        ) else {
+            continue;
+        };
+        let checked = read.contains(source)
+            && !folder.is_empty()
+            && !own_folder(folder, Some(source))
+            && games::launcher_id(&game).is_some();
+        let program = game.executable_path.as_deref().map(path_key);
+        if checked && !program.is_some_and(|program| confirmed.contains(&(source, program))) {
+            games::clear_launcher_id(db, &game.id)?;
+            dropped += 1;
+        }
+    }
+    if dropped > 0 {
+        log::info!("dropped the launcher ids of {dropped} games no program of theirs confirms");
+    }
+    remember_launcher_ids(db, found)
 }
 
 /// Runs `look_up` for every item on a few threads, as finding the program of
@@ -1017,6 +1107,144 @@ mod tests {
         assert!(mark_same_games(&db, updated.to_vec()).unwrap()[0].already_added);
         let added = db
             .with_transaction(|conn| Ok(create_in(conn, &updated)?.len()))
+            .unwrap();
+        assert_eq!(added, 0);
+    }
+
+    /// A Lutris game in `/usr/games`, the folder distro games share.
+    fn distro_game(name: &str, slug: Option<&str>) -> DiscoveredGame {
+        DiscoveredGame {
+            title: name.into(),
+            executable_path: format!("/usr/games/{name}"),
+            install_folder: Some("/usr/games".into()),
+            source: "lutris".into(),
+            source_id: slug.map(str::to_owned),
+            already_added: false,
+            same_game: None,
+        }
+    }
+
+    #[test]
+    fn shared_folder_games_stay_apart() {
+        let db = Database::open_in_memory().unwrap();
+        let first = [distro_game("supertux2", Some("supertux"))];
+        db.with_transaction(|conn| create_in(conn, &first).map(drop))
+            .unwrap();
+        let other = vec![distro_game("frozen-bubble", Some("frozen-bubble"))];
+        let marked = mark_same_games(&db, other).unwrap();
+        assert!(!marked[0].already_added);
+        let added = db
+            .with_transaction(|conn| Ok(create_in(conn, &marked)?.len()))
+            .unwrap();
+        assert_eq!(added, 1);
+        // Without an id the folder still names the game, as an update kept it.
+        let unnamed = mark_same_games(&db, vec![distro_game("xmoto", None)]).unwrap();
+        assert!(unnamed[0].already_added);
+    }
+
+    #[test]
+    fn game_without_id_keeps_folder() {
+        // Imported before Vaultime kept launcher ids, and its program changed since.
+        let db = Database::open_in_memory().unwrap();
+        games::create_game(
+            &db,
+            &CreateGame {
+                title: "SuperTux".into(),
+                executable_path: Some("/usr/games/supertux".into()),
+                install_folder: Some("/usr/games".into()),
+                launcher_source: Some("lutris".into()),
+            },
+        )
+        .unwrap();
+        let found = vec![distro_game("supertux2", Some("supertux"))];
+        assert!(mark_same_games(&db, found).unwrap()[0].already_added);
+    }
+
+    #[test]
+    fn launchers_on_one_folder_stay_one() {
+        // Each gives the game an id of its own.
+        let lutris = Install::of_candidate(&distro_game("supertux2", Some("supertux")));
+        let other = Install::of_candidate(&DiscoveredGame {
+            source: "bigfish".into(),
+            source_id: Some("F1234T1L1".into()),
+            ..distro_game("supertux", None)
+        });
+        assert!(lutris.is_one_with(&other));
+    }
+
+    #[test]
+    fn shared_folder_ids_go_by_program() {
+        let db = Database::open_in_memory().unwrap();
+        let add = |name: &str| {
+            games::create_game(
+                &db,
+                &CreateGame {
+                    title: name.into(),
+                    executable_path: Some(format!("/usr/games/{name}")),
+                    install_folder: Some("/usr/games".into()),
+                    launcher_source: Some("lutris".into()),
+                },
+            )
+            .unwrap()
+        };
+        let supertux = add("supertux2");
+        let bubble = add("frozen-bubble");
+        // An earlier match by folder gave it the other game's id.
+        games::set_launcher_id(&db, &supertux.id, "frozen-bubble").unwrap();
+        let found = |name: &str| distro_game(name, Some(name));
+
+        let finds = [found("xmoto"), found("frozen-bubble"), found("supertux2")];
+        let stored = remember_launcher_ids(&db, &finds).unwrap();
+
+        let id_of = |game: &Game| games::launcher_id(&games::get_game(&db, &game.id).unwrap());
+        assert_eq!(stored, 2);
+        assert_eq!(id_of(&supertux).as_deref(), Some("supertux2"));
+        assert_eq!(id_of(&bubble).as_deref(), Some("frozen-bubble"));
+        assert_eq!(remember_launcher_ids(&db, &finds).unwrap(), 0);
+    }
+
+    #[test]
+    fn unconfirmed_ids_are_dropped() {
+        let db = Database::open_in_memory().unwrap();
+        let add = |program: &str, folder: &str, source: &str, id: &str| {
+            let game = games::create_game(
+                &db,
+                &CreateGame {
+                    title: id.into(),
+                    executable_path: Some(program.into()),
+                    install_folder: Some(folder.into()),
+                    launcher_source: Some(source.into()),
+                },
+            )
+            .unwrap();
+            games::set_launcher_id(&db, &game.id, id).unwrap()
+        };
+        // A match by folder gave SuperTux the id of xmoto, and an update
+        // changed its program since.
+        let supertux = add("/usr/games/supertux", "/usr/games", "lutris", "xmoto");
+        let bubble = add(
+            "/usr/games/frozen-bubble",
+            "/usr/games",
+            "lutris",
+            "frozen-bubble",
+        );
+        // Big Fish lists nothing here, so nothing confirms or refutes it.
+        let fish = add("/fish/game/game.exe", "/fish/game", "bigfish", "F1T1L1");
+        let finds = [
+            distro_game("supertux2", Some("supertux")),
+            distro_game("xmoto", Some("xmoto")),
+            distro_game("frozen-bubble", Some("frozen-bubble")),
+        ];
+
+        relearn_launcher_ids(&db, &finds).unwrap();
+
+        let id_of = |game: &Game| games::launcher_id(&games::get_game(&db, &game.id).unwrap());
+        assert_eq!(id_of(&supertux), None);
+        assert_eq!(id_of(&bubble).as_deref(), Some("frozen-bubble"));
+        assert_eq!(id_of(&fish).as_deref(), Some("F1T1L1"));
+        // The folder holds SuperTux with its launcher's find, so it counts once.
+        let added = db
+            .with_transaction(|conn| Ok(create_in(conn, &finds[..1])?.len()))
             .unwrap();
         assert_eq!(added, 0);
     }

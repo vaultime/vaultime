@@ -491,6 +491,12 @@ pub(crate) fn set_launcher_id_in(
     })
 }
 
+/// Drops the launcher's id of a game, as nothing confirms it. The rest of
+/// its metadata stays.
+pub(crate) fn clear_launcher_id(db: &Database, id: &str) -> Result<Game> {
+    db.with_transaction(|conn| change_metadata_in(conn, id, |metadata| metadata.launcher_id = None))
+}
+
 /// The launcher's own id for a game, when it was imported from a launcher.
 pub fn launcher_id(game: &Game) -> Option<String> {
     serde_json::from_str::<GameMetadata>(&game.metadata_json)

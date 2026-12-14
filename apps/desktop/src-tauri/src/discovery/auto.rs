@@ -1322,6 +1322,22 @@ mod tests {
     }
 
     #[test]
+    fn look_adds_shared_folder_game() {
+        // Lutris names the folder distro games share, with an id for each.
+        let db = Database::open_in_memory().unwrap();
+        let distro = |name: &str| DiscoveredGame {
+            source: "lutris".into(),
+            source_id: Some(name.into()),
+            ..candidate(&format!("/usr/games/{name}"), "/usr/games")
+        };
+        let found = FoundGames::default();
+        look(&db, &found, vec![distro("supertux2")], Look::Add);
+        let both = vec![distro("supertux2"), distro("frozen-bubble")];
+        assert_eq!(look(&db, &found, both, Look::Add), 1);
+        assert_eq!(games::list_local_games(&db).unwrap().len(), 2);
+    }
+
+    #[test]
     fn counts_games_until_shown() {
         let db = Database::open_in_memory().unwrap();
         let found = FoundGames::default();
