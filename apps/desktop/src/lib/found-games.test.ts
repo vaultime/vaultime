@@ -3,37 +3,19 @@
 
 import { describe, expect, it } from "vitest";
 import type { DiscoveredGame } from "@/lib/types";
-import { addedGamesText, foundGamesText, offeredPaths, otherDialogOpen } from "./found-games";
+import { addedGamesText, foundGamesText, otherDialogOpen } from "./found-games";
 
-function found(title: string, alreadyAdded = false): DiscoveredGame {
+function found(title: string): DiscoveredGame {
   return {
     title,
     executable_path: `C:/Games/${title}/${title}.exe`,
     install_folder: `C:/Games/${title}`,
     source: "steam",
     source_id: null,
-    already_added: alreadyAdded,
+    already_added: false,
     same_game: null,
   };
 }
-
-describe("offeredPaths", () => {
-  it("leaves out games in library", () => {
-    expect(offeredPaths([found("Celeste"), found("Balatro", true)])).toEqual([
-      "C:/Games/Celeste/Celeste.exe",
-      "C:/Games/Celeste",
-    ]);
-  });
-
-  it("names a program without its folder", () => {
-    expect(offeredPaths([{ ...found("Celeste"), install_folder: null }])).toEqual(["C:/Games/Celeste/Celeste.exe"]);
-  });
-
-  it("names only a scan's program", () => {
-    // Its folder is only where the program lies, and may hold other games.
-    expect(offeredPaths([{ ...found("Celeste"), source: "folder_scan" }])).toEqual(["C:/Games/Celeste/Celeste.exe"]);
-  });
-});
 
 describe("otherDialogOpen", () => {
   it("waits for other dialogs", () => {

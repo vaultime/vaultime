@@ -55,6 +55,7 @@ use crate::constants::{
 };
 use crate::db::connection::Database;
 use crate::db::models::{CreateGame, Game};
+use crate::db::repo::offered::{self, LauncherGame, MarkSet};
 use crate::db::repo::{games, seen, settings};
 use crate::error::Result;
 use crate::paths::{folder_key, path_key};
@@ -269,6 +270,52 @@ impl Install {
         }
     }
 
+    /// Its folder where the folder tells the game, so a mark of it keeps the
+    /// game out of the look: one of its own, or the folder a launcher names
+    /// for a game it gives no id, which an update that changes the program
+    /// keeps. Any other may hold other games, which its id tells apart.
+    fn marked_folder(&self) -> Option<&str> {
+        self.folder
+            .as_deref()
+            .filter(|_| self.listed && (self.holds || self.id.is_none()))
+    }
+
+    /// Its launcher with the id it gives the game.
+    fn launcher_game(&self) -> Option<LauncherGame> {
+        Some((self.launcher.clone()?, self.id.clone()?))
+    }
+
+    /// What marks it as shown or removed: the path keys of its program and
+    /// of its folder where that tells the game, and its launcher id.
+    pub(crate) fn marks(&self) -> (Vec<String>, Option<LauncherGame>) {
+        let paths = self
+            .program
+            .iter()
+            .map(String::as_str)
+            .chain(self.marked_folder())
+            .map(str::to_owned)
+            .collect();
+        (paths, self.launcher_game())
+    }
+
+    /// Whether `marks` name this install: its program, its launcher id, or
+    /// the folder a launcher names for it. A mark written since launcher ids
+    /// names a folder only where that tells the game, see `marks`, while one
+    /// written before named the folder of every game a launcher listed and
+    /// no id, so it may stand for this very game under a program an update
+    /// changed since, and still counts.
+    pub(crate) fn marked_in(&self, marks: &MarkSet) -> bool {
+        let folder = self.folder.as_deref().filter(|_| self.listed);
+        self.program
+            .iter()
+            .map(String::as_str)
+            .chain(folder)
+            .any(|path| marks.paths.contains(path))
+            || self
+                .launcher_game()
+                .is_some_and(|id| marks.ids.contains(&id))
+    }
+
     /// Whether one launcher gives this and `other` ids, and different ones,
     /// so they are two games whatever folder it names for them.
     fn told_apart_from(&self, other: &Self) -> bool {
@@ -277,11 +324,6 @@ impl Install {
             && self.id.is_some()
             && other.id.is_some()
             && self.id != other.id
-    }
-
-    /// Its install folder as a path key, without a separator at its end.
-    pub(crate) fn folder(&self) -> Option<&str> {
-        self.folder.as_deref()
     }
 
     /// Whether the program with the path key `program` is part of this
@@ -438,6 +480,21 @@ pub fn offer_launcher_games(
 ) -> Result<Vec<DiscoveredGame>> {
     learn_launcher_ids(db, &found);
     offer(db, found)
+}
+
+/// Remembers that a list showed `games`, which the look for new games then
+/// offers no more and adds only once one of them runs, by the marks of
+/// each, see `Install::marks`, but none of games already in the library.
+/// Returns how many marks are new.
+pub fn remember_shown(db: &Database, games: &[DiscoveredGame]) -> Result<usize> {
+    let mut paths = Vec::new();
+    let mut ids = Vec::new();
+    for game in games.iter().filter(|game| !game.already_added) {
+        let (keys, id) = Install::of_candidate(game).marks();
+        paths.extend(keys);
+        ids.extend(id);
+    }
+    db.with_transaction(|conn| offered::remember_in(conn, &paths, &ids))
 }
 
 /// `remember_launcher_ids` for a scan, which a failure here must not fail.
@@ -1170,6 +1227,57 @@ mod tests {
             ..distro_game("supertux", None)
         });
         assert!(lutris.is_one_with(&other));
+    }
+
+    #[test]
+    fn shown_games_mark_what_tells_them() {
+        let db = Database::open_in_memory().unwrap();
+        let steam = DiscoveredGame {
+            source: STEAM_SOURCE.into(),
+            source_id: Some("553420".into()),
+            executable_path: "/steam/Tunic/Tunic.exe".into(),
+            install_folder: Some("/steam/Tunic".into()),
+            ..distro_game("Tunic", None)
+        };
+        let scan = DiscoveredGame {
+            source: "folder_scan".into(),
+            executable_path: "/games/loose/loose.exe".into(),
+            install_folder: Some("/games/loose".into()),
+            ..distro_game("loose", None)
+        };
+        let in_library = DiscoveredGame {
+            already_added: true,
+            ..distro_game("pingus", Some("pingus"))
+        };
+        let no_folder = DiscoveredGame {
+            source: "itch".into(),
+            executable_path: "/itch/sable.exe".into(),
+            install_folder: None,
+            ..distro_game("sable", None)
+        };
+        let shown = [
+            distro_game("supertux2", Some("supertux")),
+            steam,
+            scan,
+            in_library,
+            no_folder,
+        ];
+
+        let new = remember_shown(&db, &shown).unwrap();
+
+        let marks = db.with_conn(offered::marks_in).unwrap().shown;
+        let paths = [
+            "/usr/games/supertux2",
+            "/steam/Tunic/Tunic.exe",
+            "/steam/Tunic",
+            "/games/loose/loose.exe",
+            "/itch/sable.exe",
+        ];
+        assert_eq!(marks.paths, paths.map(folder_key).into_iter().collect());
+        let ids = [("lutris", "supertux"), (STEAM_SOURCE, "553420")];
+        let ids = ids.map(|(source, id)| (source.to_owned(), id.to_owned()));
+        assert_eq!(marks.ids, ids.into_iter().collect());
+        assert_eq!(new, 7);
     }
 
     #[test]

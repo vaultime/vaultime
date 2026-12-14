@@ -119,6 +119,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0026_on_hold_status",
         include_str!("../../migrations/0026_on_hold_status.sql"),
     ),
+    (
+        "0027_offered_launcher_games",
+        include_str!("../../migrations/0027_offered_launcher_games.sql"),
+    ),
 ];
 
 /// Names of all migrations this build knows about.
@@ -291,6 +295,7 @@ mod tests {
             ("0023_play_span_yields", 5),
             ("0025_offered_removals", 6),
             ("0026_on_hold_status", 7),
+            ("0027_offered_launcher_games", 8),
         ];
         // Each later migration that writes rows but keeps what they mean,
         // like one that removes settings nothing reads any more.

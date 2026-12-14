@@ -910,6 +910,11 @@ fn new_database_gets_offered_programs() {
     use crate::paths::path_key;
     let fixture = Fixture::new();
     offered::remember(&fixture.db, &["/games/a/a.exe".into()]).unwrap();
+    let removed = ("lutris".to_owned(), "supertux".to_owned());
+    fixture
+        .db
+        .with_conn(|conn| offered::mark_removed_id_in(conn, &removed))
+        .unwrap();
     let fixture = fixture.back_up();
 
     let fresh = Database::open_in_memory().unwrap();
@@ -917,6 +922,11 @@ fn new_database_gets_offered_programs() {
     assert_eq!(
         offered::keys(&fresh).unwrap(),
         std::collections::HashSet::from([path_key("/games/a/a.exe")])
+    );
+    let marks = fresh.with_conn(offered::marks_in).unwrap();
+    assert_eq!(
+        marks.removed.ids,
+        std::collections::HashSet::from([removed])
     );
     // A restore keeps this PC's own, as it is this PC's.
     offered::remember(&fixture.db, &["/games/b/b.exe".into()]).unwrap();

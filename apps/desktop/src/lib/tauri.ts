@@ -1167,9 +1167,9 @@ export async function linkAddedGame(gameId: string, sameGameId: string): Promise
   return invoke<void>("link_added_game", { gameId, sameGameId });
 }
 
-/** Remembers that discovery showed these programs and install folders, which the look for new games offers no more and adds only once one runs. */
-export async function rememberOfferedGames(paths: string[]): Promise<number> {
-  return invoke<number>("remember_offered_games", { paths });
+/** Remembers that a list showed these games, which the look for new games offers no more and adds only once one runs. The core works out what marks each, and leaves out games in the library. */
+export async function rememberOfferedGames(games: DiscoveredGame[]): Promise<number> {
+  return invoke<number>("remember_offered_games", { games });
 }
 
 export async function importDiscoveredGames(

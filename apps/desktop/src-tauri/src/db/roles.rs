@@ -137,6 +137,12 @@ const TABLES: &[Table] = &[
         true,
     ),
     table(
+        "offered_launcher_games",
+        Restore::ThisPc,
+        Fingerprint::EveryRow,
+        true,
+    ),
+    table(
         "seen_programs",
         Restore::Kept,
         Fingerprint::Otherwise,

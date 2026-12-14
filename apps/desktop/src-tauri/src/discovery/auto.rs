@@ -36,7 +36,8 @@ use crate::constants::{
 };
 use crate::db::connection::Database;
 use crate::db::models::Game;
-use crate::db::repo::{games, ignored, offered, settings};
+use crate::db::repo::offered::{self, MarkSet};
+use crate::db::repo::{games, ignored, settings};
 use crate::error::{Result, VaultimeError};
 use crate::integrity::ledger;
 use crate::paths::{folder_key, path_key};
@@ -309,10 +310,10 @@ struct Known {
     /// The installs of the library's games.
     installs: Vec<Install>,
     ignored: HashSet<String>,
-    /// The path keys of the programs and install folders shown in a list.
-    shown: HashSet<String>,
-    /// The path keys of the programs and install folders of removed games.
-    removed: HashSet<String>,
+    /// The marks of programs, install folders and games shown in a list.
+    shown: MarkSet,
+    /// Those of removed games.
+    removed: MarkSet,
 }
 
 impl Known {
@@ -333,15 +334,9 @@ impl Known {
         })
     }
 
-    /// Whether `game`'s program or folder is among `keys`.
-    fn names(keys: &HashSet<String>, game: &DiscoveredGame, install: &Install) -> bool {
-        keys.contains(&path_key(&game.executable_path))
-            || install.folder().is_some_and(|folder| keys.contains(folder))
-    }
-
     /// Whether a list showed `game` already.
     fn shown(&self, game: &DiscoveredGame) -> bool {
-        Self::names(&self.shown, game, &Install::of_candidate(game))
+        Install::of_candidate(game).marked_in(&self.shown)
     }
 }
 
@@ -683,8 +678,8 @@ fn filter_new(
             let install = Install::of_candidate(game);
             let program = path_key(&game.executable_path);
             let runs = asked.iter().any(|asked| install.covers(asked));
-            let marked = Known::names(&known.removed, game, &install)
-                || (!runs && Known::names(&known.shown, game, &install));
+            let marked =
+                install.marked_in(&known.removed) || (!runs && install.marked_in(&known.shown));
             let new = !marked
                 && !known.ignored.contains(&program)
                 && !known
@@ -1335,6 +1330,71 @@ mod tests {
         let both = vec![distro("supertux2"), distro("frozen-bubble")];
         assert_eq!(look(&db, &found, both, Look::Add), 1);
         assert_eq!(games::list_local_games(&db).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn removal_keeps_shared_folder_open() {
+        let db = Database::open_in_memory().unwrap();
+        let distro = |id: &str, program: &str| DiscoveredGame {
+            source: "lutris".into(),
+            source_id: Some(id.into()),
+            ..candidate(&format!("/usr/games/{program}"), "/usr/games")
+        };
+        let found = FoundGames::default();
+        look(
+            &db,
+            &found,
+            vec![distro("supertux", "supertux2")],
+            Look::Add,
+        );
+        let removed = games::list_local_games(&db).unwrap()[0].id.clone();
+        assert!(games::delete_game(&db, &removed).unwrap());
+
+        // The other game comes, the removed one stays out with a new program.
+        let finds = vec![
+            distro("supertux", "supertux3"),
+            distro("frozen-bubble", "frozen-bubble"),
+        ];
+        assert_eq!(look(&db, &found, finds, Look::Add), 1);
+        let left = games::list_local_games(&db).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].title, "/usr/games/frozen-bubble");
+    }
+
+    #[test]
+    fn old_marks_keep_game_out() {
+        // Before launcher ids, a removal and a list marked a game's program
+        // and folder, and an update changed both programs since.
+        let db = Database::open_in_memory().unwrap();
+        for path in ["/usr/games/supertux", "/usr/games"] {
+            db.with_conn(|conn| offered::mark_removed_in(conn, &path_key(path)))
+                .unwrap();
+        }
+        offered::remember(&db, &["/opt/games/pingus".into(), "/opt/games".into()]).unwrap();
+        let lutris = |program: &str, folder: &str, id: &str| DiscoveredGame {
+            source: "lutris".into(),
+            source_id: Some(id.into()),
+            ..candidate(program, folder)
+        };
+        let finds = || {
+            vec![
+                lutris("/usr/games/supertux2", "/usr/games", "supertux"),
+                lutris("/opt/games/pingus2", "/opt/games", "pingus"),
+            ]
+        };
+        let found = FoundGames::default();
+        assert_eq!(look(&db, &found, finds(), Look::Add), 0);
+        assert!(games::list_local_games(&db).unwrap().is_empty());
+
+        // Once both run, the one a list only showed comes.
+        let running = ["/usr/games/supertux2", "/opt/games/pingus2"];
+        let taken = take_with(&db, &found, finds(), Look::Add, &HashMap::new(), &running);
+        let added: Vec<&str> = taken
+            .games
+            .iter()
+            .filter_map(|game| game.executable_path.as_deref())
+            .collect();
+        assert_eq!(added, ["/opt/games/pingus2"]);
     }
 
     #[test]

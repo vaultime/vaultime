@@ -11,7 +11,6 @@ use crate::assets::AssetManager;
 use crate::db::connection::Database;
 use crate::db::models::Game;
 use crate::db::repo::ignored::{self, IgnoredProgram};
-use crate::db::repo::offered;
 use crate::discovery::auto::{FoundGames, NewGames};
 use crate::discovery::{self, DiscoveredGame, SeenGame};
 use crate::error::VaultimeError;
@@ -76,16 +75,16 @@ pub fn link_added_game(
     crate::library::link_game_to_shown(&db, &game_id, &same_game_id)
 }
 
-/// Remembers that discovery showed these programs and install folders,
-/// which the look for new games offers no more and adds only once one of
-/// them runs. Returns how many were not shown before.
+/// Remembers that a list showed these games, which the look for new games
+/// offers no more and adds only once one of them runs. Returns how many
+/// marks are new.
 #[tauri::command(async)]
 pub fn remember_offered_games(
     db: State<'_, Arc<Database>>,
     found: State<'_, FoundGames>,
-    paths: Vec<String>,
+    games: Vec<DiscoveredGame>,
 ) -> Result<usize, VaultimeError> {
-    let remembered = offered::remember(&db, &paths)?;
+    let remembered = discovery::remember_shown(&db, &games)?;
     // The games a look offered stop waiting once a list showed them.
     found.note_change();
     Ok(remembered)

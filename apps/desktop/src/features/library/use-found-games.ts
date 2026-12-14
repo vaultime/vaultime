@@ -4,7 +4,6 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { dialogOpen } from "@/features/shell/shortcuts";
 import { SHOW_FOUND_GAMES_EVENT } from "@/lib/constants";
-import { offeredPaths } from "@/lib/found-games";
 import { CAN, listen } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import type { NewGames } from "@/lib/types";
@@ -37,7 +36,7 @@ export function useFoundGames(otherDialogOpen: boolean): { found: NewGames | nul
         // A dialog the player opened meanwhile keeps them for the next time.
         if ((next.games.length === 0 && next.added.length === 0) || dialogOpen()) return;
         setFound(next);
-        if (next.games.length > 0) await api.rememberOfferedGames(offeredPaths(next.games));
+        if (next.games.length > 0) await api.rememberOfferedGames(next.games);
       } catch (error) {
         console.warn("found games not shown", error);
       } finally {

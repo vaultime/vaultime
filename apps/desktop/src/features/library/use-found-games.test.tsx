@@ -78,7 +78,7 @@ describe("useFoundGames", () => {
     expect(api.listFoundGames).not.toHaveBeenCalled();
     act(() => setVisibility("visible"));
     await waitFor(() => expect(result.current.found).toEqual(BOTH));
-    expect(api.rememberOfferedGames).toHaveBeenCalledWith([TUNIC.executable_path, TUNIC.install_folder]);
+    expect(api.rememberOfferedGames).toHaveBeenCalledWith([TUNIC]);
   });
 
   it("never opens over a dialog", async () => {

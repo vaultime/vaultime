@@ -350,14 +350,6 @@ pub fn delete_game(db: &Database, id: &str) -> Result<bool> {
     db.with_transaction(|conn| delete_in(conn, id))
 }
 
-/// The program, install folder, origin and launcher of a game that goes.
-type Removed = (
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-);
-
 /// `delete_game` on `conn`, inside a transaction of a caller that holds
 /// `ledger_moves`.
 pub(crate) fn delete_in(conn: &rusqlite::Connection, id: &str) -> Result<bool> {
@@ -377,28 +369,26 @@ pub(crate) fn delete_in(conn: &rusqlite::Connection, id: &str) -> Result<bool> {
     }
     let mut deleted = false;
     for game_id in &ids {
-        let found: Option<Removed> = conn
-            .query_row(
-                "SELECT executable_path, install_folder, origin_device_id, launcher_source
-                 FROM games WHERE id = ?1",
-                [game_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
+        let found = conn
+            .query_row("SELECT * FROM games WHERE id = ?1", [game_id], row_to_game)
             .optional()?;
-        // A game of another PC names paths on that PC. The folder of one a
-        // launcher lists too, so an update that changes the program it names
-        // keeps it out, while one a scan found or the player added may hold
-        // other games.
-        let paths = found
-            .filter(|(_, _, origin, _)| origin.is_none() || *origin == this)
-            .map(|(program, folder, _, source)| {
-                let listed = crate::discovery::listed_by_launcher(source.as_deref());
-                [program, folder.filter(|_| listed)]
-            });
-        for path in paths.into_iter().flatten().flatten() {
-            let key = folder_key(&path);
-            if !key.is_empty() {
-                crate::db::repo::offered::mark_removed_in(conn, &key)?;
+        // A game of another PC names paths on that PC. One of this PC is
+        // kept out by its program, its launcher id, and its folder where that
+        // tells the game, see `Install::marks`, so an update that changes the
+        // program it names keeps it out, while other games in a folder they
+        // share still come.
+        let marks = found
+            .filter(|game| game.origin_device_id.is_none() || game.origin_device_id == this)
+            .map(|game| crate::discovery::Install::of_game(&game).marks());
+        if let Some((paths, id)) = marks {
+            for path in paths {
+                let key = folder_key(&path);
+                if !key.is_empty() {
+                    crate::db::repo::offered::mark_removed_in(conn, &key)?;
+                }
+            }
+            if let Some(id) = id {
+                crate::db::repo::offered::mark_removed_id_in(conn, &id)?;
             }
         }
         let sessions: Vec<String> = {
@@ -691,6 +681,40 @@ mod tests {
         let listed = add("Frozen Bubble", "/usr/games/frozen-bubble", "lutris");
         assert!(delete_game(&db, &listed.id).unwrap());
         assert!(marks().contains(&folder_key("/usr/games")));
+    }
+
+    #[test]
+    fn delete_marks_launcher_id() {
+        // Lutris names the folder distro games share, Steam a folder of the game's own.
+        use crate::db::repo::offered;
+        let db = test_db();
+        let add = |program: &str, folder: &str, source: &str, id: &str| {
+            let game = create_game(
+                &db,
+                &CreateGame {
+                    title: id.into(),
+                    executable_path: Some(program.into()),
+                    install_folder: Some(folder.into()),
+                    launcher_source: Some(source.into()),
+                },
+            )
+            .unwrap();
+            set_launcher_id(&db, &game.id, id).unwrap()
+        };
+        let lutris = add("/usr/games/supertux2", "/usr/games", "lutris", "supertux");
+        let steam = add("/steam/Tunic/Tunic.exe", "/steam/Tunic", "steam", "553420");
+        assert!(delete_game(&db, &lutris.id).unwrap());
+        assert!(delete_game(&db, &steam.id).unwrap());
+        let removed = db.with_conn(offered::marks_in).unwrap().removed;
+        let paths = [
+            "/usr/games/supertux2",
+            "/steam/Tunic/Tunic.exe",
+            "/steam/Tunic",
+        ];
+        assert_eq!(removed.paths, paths.map(folder_key).into_iter().collect());
+        let ids = [("lutris", "supertux"), ("steam", "553420")];
+        let ids = ids.map(|(source, id)| (source.to_owned(), id.to_owned()));
+        assert_eq!(removed.ids, ids.into_iter().collect());
     }
 
     #[test]

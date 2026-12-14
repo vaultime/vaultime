@@ -853,7 +853,7 @@ mockIPC((cmd, payload) => {
       return null;
     case "remember_offered_games":
       foundOffered = true;
-      return (args.paths as string[]).length;
+      return (args.games as unknown[]).length;
     case "list_game_assets":
       return gameAssets(String(args.gameId));
     case "get_cover_data_urls": {

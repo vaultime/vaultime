@@ -17,7 +17,7 @@ import {
 } from "@/components/ui/dialog";
 import { seenGamesChanged } from "@/features/library/use-seen-games";
 import { MINUTE_MS, SECOND_MS, SEEN_RUNNING_MIN_MS } from "@/lib/constants";
-import { foundGamesText, offeredPaths } from "@/lib/found-games";
+import { foundGamesText } from "@/lib/found-games";
 import { compareTitles } from "@/lib/game-sort";
 import { FOLDER_SCAN, launcherName, whereFrom } from "@/lib/links";
 import { CAN } from "@/lib/platform";
@@ -181,7 +181,7 @@ export function DiscoverGamesDialog({
       );
       setResults(merged);
       // What the player saw here the look for new games offers no more and adds once it runs.
-      api.rememberOfferedGames(offeredPaths(merged)).catch((rememberError) => {
+      api.rememberOfferedGames(merged).catch((rememberError) => {
         console.warn("offered games not remembered", rememberError);
       });
 
