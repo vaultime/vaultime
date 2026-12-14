@@ -4,6 +4,7 @@
 use super::*;
 use crate::db::models::CreateGame;
 use crate::db::repo::{devices, session_events};
+use crate::platform::activity::{DesktopIdle, IDLE_TIME_STOPS_IN_SLEEP, IdleReadings};
 use std::cell::OnceCell;
 
 /// The PC a thread of its own acts as in tests, as the tracker's does.
@@ -1796,6 +1797,63 @@ fn windows_sleep_gap_is_skipped() {
     assert_eq!(session.integrity_status, integrity::STATUS_LOCAL);
 }
 
+/// What a desktop tells at `now`, when the PC had slept `asleep_ms`, with
+/// the last input at `input` and controller input `controller` ago, as
+/// `readings` place them.
+fn told(
+    readings: &mut IdleReadings,
+    input: Instant,
+    controller: Option<Duration>,
+    now: Instant,
+    asleep_ms: Option<i64>,
+) -> ActivitySnapshot {
+    let desktop = DesktopIdle::Read(now.duration_since(input));
+    ActivitySnapshot {
+        idle: readings.note(desktop, controller, now, asleep_ms),
+        ..desktop_at(now, Duration::ZERO)
+    }
+}
+
+#[test]
+fn input_before_sleep_counts_idle() {
+    // Input after the last tick before a sleep, which the first tick after
+    // it reads, and none since.
+    let mut d = driven().with_boot_clock();
+    let mut readings = IdleReadings::new();
+    let (poll, asleep) = (POLL_INTERVAL, Duration::from_hours(8));
+    // How far the monotonic clock and the idle time run in the sleep.
+    let in_sleep = if IDLE_TIME_STOPS_IN_SLEEP {
+        Duration::ZERO
+    } else {
+        asleep
+    };
+    let poll_wall = chrono::Duration::from_std(poll).unwrap();
+    d.seen_tick(poll, poll, Duration::ZERO, poll_wall, |now, slept| {
+        told(&mut readings, now, None, now, slept)
+    })
+    .unwrap();
+    let active = d.session.active_ms;
+    // A press two seconds later, on a controller too, whose press counts
+    // from the tick that collects it.
+    let input = d.now + Duration::from_secs(2);
+    let wall = poll_wall + chrono::Duration::from_std(asleep).unwrap();
+    d.seen_tick(
+        poll + in_sleep,
+        poll + asleep,
+        asleep,
+        wall,
+        |now, slept| told(&mut readings, input, Some(Duration::ZERO), now, slept),
+    )
+    .unwrap();
+    d.seen_tick(poll, poll, Duration::ZERO, poll_wall, |now, slept| {
+        told(&mut readings, input, Some(poll), now, slept)
+    })
+    .unwrap();
+
+    assert_eq!(d.session.active_ms, active);
+    assert_eq!(d.session.idle_ms, poll.as_millis() as i64);
+}
+
 #[test]
 fn wayland_counts_never_focused_games() {
     // A Wayland window in front, which the tracker cannot see.
@@ -2264,6 +2322,21 @@ impl Driven {
         slept: Duration,
         wall: chrono::Duration,
     ) -> crate::error::Result<()> {
+        self.seen_tick(mono, since_boot, slept, wall, |now, _| {
+            desktop_at(now, Duration::ZERO)
+        })
+    }
+
+    /// `clock_tick` with what `seen` tells of the activity at the tick's
+    /// monotonic clock and sleep reading.
+    fn seen_tick(
+        &mut self,
+        mono: Duration,
+        since_boot: Duration,
+        slept: Duration,
+        wall: chrono::Duration,
+        seen: impl FnOnce(Instant, Option<i64>) -> ActivitySnapshot,
+    ) -> crate::error::Result<()> {
         let ms = |duration: Duration| duration.as_millis() as i64;
         self.now += mono;
         self.wall += wall;
@@ -2274,7 +2347,7 @@ impl Driven {
             &mut self.session,
             PLAYING,
             &settings(),
-            &desktop_at(self.now, Duration::ZERO),
+            &seen(self.now, self.asleep_ms),
             &Clocks {
                 now: self.now,
                 wall: self.wall,

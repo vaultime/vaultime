@@ -85,7 +85,7 @@ pub fn capture_activity_snapshot() -> ActivitySnapshot {
 
 /// What the desktop said of the time since the last input at one tick.
 #[derive(Debug, Clone, Copy)]
-enum DesktopIdle {
+pub(crate) enum DesktopIdle {
     /// It tells none.
     Unsupported,
     Failed,
@@ -97,26 +97,30 @@ enum DesktopIdle {
 
 /// Whether the desktop's idle time stops during a sleep, as the monotonic
 /// clock does on Linux and macOS. On Windows it runs on through one.
-const IDLE_TIME_STOPS_IN_SLEEP: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+pub(crate) const IDLE_TIME_STOPS_IN_SLEEP: bool =
+    cfg!(any(target_os = "linux", target_os = "macos"));
 
 /// The last input the desktop reported, to go by while its reads fail, and
 /// what tells input from before a sleep.
-struct IdleReadings {
+pub(crate) struct IdleReadings {
     /// When the last input came, by the last good reading.
     last: Option<Instant>,
-    /// When the last snapshot was taken, and how long the device had slept
-    /// by then.
-    noted: Option<(Instant, Option<i64>)>,
-    /// Input up to this time came before a sleep, with how long the device
-    /// had slept by then. The monotonic clock stops in one on Linux and
-    /// macOS, so such input would pass for recent.
+    /// How long the device had slept by the last snapshot, None before one
+    /// or where that does not read.
+    noted: Option<i64>,
+    /// Input up to this time may have come before a sleep, with how long
+    /// the device had slept before it. It is the first snapshot after the
+    /// sleep, as the sleep fell somewhere since the one before. The
+    /// monotonic clock stops in one on Linux and macOS, and controller input
+    /// counts from the snapshot that collects it, so such input would pass
+    /// for recent.
     before_sleep: Option<(Instant, i64)>,
     /// Whether the last read failed, so a failure is logged once.
     failing: bool,
 }
 
 impl IdleReadings {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             last: None,
             noted: None,
@@ -128,19 +132,19 @@ impl IdleReadings {
     /// What a snapshot at `now`, when the device had slept `asleep_ms`,
     /// knows from what the desktop said and from `controller`, the time
     /// since controller input.
-    fn note(
+    pub(crate) fn note(
         &mut self,
         desktop: DesktopIdle,
         controller: Option<Duration>,
         now: Instant,
         asleep_ms: Option<i64>,
     ) -> IdleTime {
-        if let Some((noted_at, Some(then))) = self.noted
+        if let Some(then) = self.noted
             && asleep_ms.is_some_and(|asleep| asleep - then > SUSPEND_DETECT_MS)
         {
-            self.before_sleep = Some((noted_at, then));
+            self.before_sleep = Some((now, then));
         }
-        self.noted = Some((now, asleep_ms));
+        self.noted = asleep_ms;
         let after_sleep = |at: &Instant| self.before_sleep.is_none_or(|(before, _)| *at > before);
         let controller = controller
             .and_then(|idle| now.checked_sub(idle))
@@ -1208,6 +1212,45 @@ mod tests {
         assert_eq!(
             readings.note(DesktopIdle::Read(second), None, after, woke),
             IdleTime::Read(after.checked_sub(second).unwrap())
+        );
+    }
+
+    /// How far the monotonic clock and the idle time run in a sleep `slept`
+    /// long.
+    fn run_in_sleep(slept: Duration) -> Duration {
+        if IDLE_TIME_STOPS_IN_SLEEP {
+            Duration::ZERO
+        } else {
+            slept
+        }
+    }
+
+    #[test]
+    fn input_right_before_sleep_is_old() {
+        // Input after the last snapshot before a sleep, which the first
+        // snapshot after it reads.
+        let (second, hour) = (Duration::from_secs(1), Duration::from_secs(3_600));
+        let mut readings = IdleReadings::new();
+        let start = Instant::now() + Duration::from_secs(60);
+        readings.note(DesktopIdle::Read(second), None, start, Some(1_000));
+        let input = start + second * 2;
+        let later = start + second * 5 + run_in_sleep(hour);
+        let woke = Some(1_000 + 3_600_000);
+        let input_at = if IDLE_TIME_STOPS_IN_SLEEP {
+            input.checked_sub(hour).unwrap()
+        } else {
+            input
+        };
+        // The controller's input counts from the snapshot that collects it.
+        let idle = later.duration_since(input);
+        let shown = readings.note(DesktopIdle::Read(idle), Some(Duration::ZERO), later, woke);
+        assert_eq!(shown, IdleTime::Read(input_at));
+        let next = later + second * 5;
+        let idle = next.duration_since(input);
+        assert_eq!(
+            readings.note(DesktopIdle::Read(idle), Some(second * 5), next, woke),
+            IdleTime::Read(input_at),
+            "nor on the snapshots after it"
         );
     }
 
