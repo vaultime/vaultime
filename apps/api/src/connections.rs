@@ -8,14 +8,12 @@
 //! will, each kind comes at most so often, with how many came since. An
 //! answer that passes its deadline ends its connection, and where clients
 //! reach the server directly, so does a connection that stays idle. There
-//! one address gets only so many connections at once, and once all of them
-//! together hold what the server takes, a new one closes a connection
-//! without a request in flight, of the network that holds the most such
-//! connections, or is closed itself while every connection has a request
-//! in flight.
+//! the server holds only so many connections at once, whatever their
+//! addresses, and once it holds them a new one closes a connection without
+//! a request in flight, one that never carried a signed-in request first,
+//! or is closed itself while every connection has a request in flight.
 
 use std::cmp::Reverse;
-use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Display;
 use std::future::Future;
@@ -35,11 +33,8 @@ use tokio::time::{Instant, Interval, MissedTickBehavior, Sleep};
 use tracing::{Level, info, warn};
 use uuid::Uuid;
 
-use crate::constants::{
-    ACCEPT_RETRY_MS, LOG_REPEAT_INTERVAL_SECS, MAX_OPEN_CONNECTIONS,
-    MAX_OPEN_CONNECTIONS_PER_ADDRESS,
-};
-use crate::limits::{AddressRange, Ladder};
+use crate::constants::{ACCEPT_RETRY_MS, LOG_REPEAT_INTERVAL_SECS, MAX_OPEN_CONNECTIONS};
+use crate::limits::AddressRange;
 
 /// A connection's stream that notes whether the client sent something the
 /// server has not answered yet. The rest of a request the server answered
@@ -66,8 +61,8 @@ pub struct Watched<S> {
     /// Wakes the connection when a deadline may have passed. It is set again
     /// only then, not with every byte.
     timer: Option<Pin<Box<Sleep>>>,
-    /// The place of the connection among those of its address, which it
-    /// frees when it drops.
+    /// The place of the connection in its listener's table, which it frees
+    /// when it drops.
     slot: Option<Slot>,
 }
 
@@ -364,10 +359,10 @@ pub struct Connection {
     next_request: AtomicU64,
     /// The bytes the stream wrote out, by which an answer's pace counts.
     written: AtomicU64,
-    /// The account of the last request on it that carried a session that
-    /// checked out, so the cap closes it only once no connection of anyone
-    /// else is left to close, and then of the account that holds the most.
-    account: Mutex<Option<Uuid>>,
+    /// Who the last request on it that carried a session that checked out
+    /// came from, and when a request last began or ended on it, by which
+    /// the cap of connections picks the one it closes (`Connections`).
+    marks: Mutex<Marks>,
 }
 
 /// In `Connection::state`, the server asked the connection to close.
@@ -376,6 +371,30 @@ const CLOSING: usize = 1;
 const UNFLUSHED: usize = 2;
 /// In `Connection::state`, one request in flight.
 const IN_FLIGHT: usize = 4;
+
+/// Who a signed-in request came from: its device, or for a session of 0.7,
+/// which has no device, its account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SignedIn {
+    Device(Uuid),
+    OldAccount(Uuid),
+}
+
+/// What the cap of connections reads of a connection.
+struct Marks {
+    signed_in: Option<SignedIn>,
+    /// When a request last began or ended on it, else when it opened.
+    active: Instant,
+}
+
+impl Default for Marks {
+    fn default() -> Self {
+        Self {
+            signed_in: None,
+            active: Instant::now(),
+        }
+    }
+}
 
 /// How a body or an answer has to move: within `grace` of its start and
 /// from then on at `least_rate` at least, all along, so one that trickles
@@ -436,6 +455,7 @@ impl Connection {
             })
             .ok()?;
         let request = self.next_request.fetch_add(1, Ordering::Relaxed);
+        self.touch();
         Some(InFlight(Arc::clone(self), request))
     }
 
@@ -457,15 +477,26 @@ impl Connection {
         self.state.load(Ordering::Acquire) == 0
     }
 
-    /// Notes that a request on the connection carried a session of
-    /// `account` that checked out.
-    pub fn signed_in(&self, account: Uuid) {
-        *self.account.lock().unwrap_or_else(PoisonError::into_inner) = Some(account);
+    /// Notes that a request on the connection carried a session of `who`
+    /// that checked out.
+    pub fn signed_in(&self, who: SignedIn) {
+        self.marks().signed_in = Some(who);
     }
 
-    /// The account of the last signed-in request on the connection.
-    fn account(&self) -> Option<Uuid> {
-        *self.account.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Notes that a request began or ended on the connection.
+    fn touch(&self) {
+        self.marks().active = Instant::now();
+    }
+
+    /// Who the last signed-in request on the connection came from, and when
+    /// a request last began or ended on it.
+    fn marked(&self) -> (Option<SignedIn>, Instant) {
+        let marks = self.marks();
+        (marks.signed_in, marks.active)
+    }
+
+    fn marks(&self) -> MutexGuard<'_, Marks> {
+        self.marks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn asked(&self) -> bool {
@@ -539,42 +570,43 @@ impl Drop for InFlight {
         self.0.answers().ended = Some(self.1);
         self.0.state.fetch_or(UNFLUSHED, Ordering::AcqRel);
         self.0.state.fetch_sub(IN_FLIGHT, Ordering::AcqRel);
+        self.0.touch();
     }
 }
 
-/// What each address holds of a listener that clients reach directly, so
-/// that no one address takes what all of them share. An address counts as
-/// in the limits on requests (`limits::client_ladder`): alone with the
-/// server's own certificate, as it sees no device behind it, and past a
-/// proxy not listed by its block of a home, as there. Once all of them together hold what the
-/// server takes, a new connection closes one without a request in flight,
-/// in its handshake, waiting for its next request or with the head or the
-/// body of one still coming, as a request is in flight only once the server
-/// begins its work (`requests::Work`). It picks down the ladder of networks
-/// of the limits
-/// (`limits::Ladder`): the top network that holds the most such
-/// connections, in it the next one that holds the most, down to the
-/// address, and there the oldest. Connections that carried a signed-in
-/// request go only once no other is left, so a flood of anyone else's,
-/// from however many networks, closes only its own. While every connection
+/// The connections of a listener that clients reach directly, all in one
+/// table whatever their address, as an address tells little of the devices
+/// behind it: a home, a carrier's shared address or Docker puts many under
+/// one, and one device may come from many. The table caps them all
+/// together (`Caps`). Once it holds as many handshakes as it takes, a new
+/// connection closes the handshake that waited longest, which frees a place
+/// among the connections too. Once it holds as many connections, a new one
+/// closes one without a request in flight, in its handshake, waiting for its
+/// next request or with the head or the body of one still coming, as a
+/// request is in flight only once the server begins its work
+/// (`requests::Work`): one that never carried a signed-in request while
+/// there is one, the least recently active, so a flood of anyone who never
+/// signed in closes its own, else one of the device that holds the most
+/// such connections, again its least recently active. A connection is
+/// active when a request begins or ends on it, so one that trickles the
+/// head of a request counts from when it opened. While every connection
 /// has a request in flight, the new one is closed instead, until one of
 /// them ends, which the deadlines of each phase of a request see to
-/// (`requests`). So a device with many addresses can use up neither memory
-/// nor file handles, a flood from one network closes only its own
-/// connections, and no request in flight ends for a new connection.
+/// (`requests`). So no flood uses up memory or file handles, one never
+/// closes the connections of signed-in devices while others are left, and
+/// no request in flight ends for a new connection. Up to 0.8 the table
+/// counted by address and picked down a ladder of networks, which this
+/// reverses, as it shared one address among the devices behind it.
 #[derive(Clone, Default)]
-pub struct PerAddress(Arc<Mutex<Table>>);
+pub struct Connections(Arc<Mutex<Table>>);
 
 struct Table {
-    held: HashMap<AddressRange, Held>,
-    /// The connections of all addresses together.
-    connections: usize,
+    /// The connections by their number, the oldest first.
+    open: BTreeMap<u64, Open>,
     /// Of them those still in their handshake.
     handshakes: usize,
-    /// The number of the next connection, so the oldest has the lowest.
+    /// The number of the next connection.
     next: u64,
-    /// New connections closed at once as their address held too many.
-    turned_away: Tally,
     /// Connections closed to make room at the cap of connections.
     closed_for_connections: Tally,
     /// Handshakes closed to make room at the cap of handshakes.
@@ -587,88 +619,60 @@ struct Table {
 impl Default for Table {
     fn default() -> Self {
         Self {
-            held: HashMap::new(),
-            connections: 0,
+            open: BTreeMap::new(),
             handshakes: 0,
             next: 0,
-            turned_away: Tally::new(
-                Level::WARN,
-                "a device, or a proxy not listed in VAULTIME_TRUSTED_PROXIES, opened more \
-                 connections at once than the server takes from one address, so it closes the \
-                 new ones until some of the others end",
-            ),
             closed_for_connections: Tally::new(
                 Level::WARN,
-                "the server holds as many connections as it takes from all addresses together, \
-                 so a new one closed one without a request in flight, of the network that held \
-                 the most of them",
+                "the server holds as many connections as it takes, so a new one closed one \
+                 without a request in flight, one that never carried a signed-in request while \
+                 there was one, else one of the device that held the most",
             ),
             closed_for_handshakes: Tally::new(
                 Level::WARN,
-                "the server works on as many handshakes as it takes from all addresses \
-                 together, so a new connection closed a handshake of the network that held the \
-                 most",
+                "the server works on as many handshakes as it takes, so a new connection closed \
+                 the handshake that waited longest",
             ),
             full: Tally::new(
                 Level::WARN,
-                "the server holds as many connections as it takes from all addresses together, \
-                 each with a request in flight, so it closes new ones until one of them ends",
+                "the server holds as many connections as it takes, each with a request in \
+                 flight, so it closes new ones until one of them ends",
             ),
         }
     }
 }
 
-/// What one address holds.
-struct Held {
-    /// The networks of its ladder, the top first and the address last.
-    networks: Vec<AddressRange>,
-    /// Its connections by their number.
-    open: BTreeMap<u64, Open>,
-    /// Of them those still in their handshake.
-    handshakes: usize,
-}
-
-/// A connection of an address.
+/// A connection in the table.
 struct Open {
     handshaking: bool,
     connection: Arc<Connection>,
 }
 
-/// What one address, or all of them together, may hold at once.
+/// What a listener's table holds at most at once.
 #[derive(Clone, Copy)]
 pub struct Caps {
     pub connections: usize,
     pub handshakes: usize,
 }
 
-impl PerAddress {
-    /// A slot for a new connection of the address on `ladder` in its
-    /// handshake, or none while the address is at one of `caps`. At one of
-    /// `all`, the caps of all addresses together, it first closes another
-    /// connection: at the cap of handshakes a handshake
-    /// (`Table::close_handshake`), which frees a place among the connections
-    /// too, else one without a request in flight (`Table::close_idle`), or
-    /// none while every connection has one.
-    pub fn take(&self, ladder: &Ladder, caps: Caps, all: Caps) -> Option<Slot> {
-        self.take_at(ladder, caps, all, Instant::now())
+impl Connections {
+    /// A slot for a new connection in its handshake. At one of `caps` it
+    /// first closes another connection: at the cap of handshakes the
+    /// handshake that waited longest, which frees a place among the
+    /// connections too, else one without a request in flight
+    /// (`Table::close_idle`), or, while every connection has one, it takes
+    /// none.
+    pub fn take(&self, caps: Caps) -> Option<Slot> {
+        self.take_at(caps, Instant::now())
     }
 
-    fn take_at(&self, ladder: &Ladder, caps: Caps, all: Caps, now: Instant) -> Option<Slot> {
-        let address = ladder.own();
+    fn take_at(&self, caps: Caps, now: Instant) -> Option<Slot> {
         let mut table = self.table();
-        let (open, handshakes) = table
-            .held
-            .get(&address)
-            .map_or((0, 0), |held| (held.open.len(), held.handshakes));
-        if open >= caps.connections || handshakes >= caps.handshakes {
-            table.turned_away.note_at(None, now);
-            return None;
-        }
-        if table.handshakes >= all.handshakes {
+        if table.handshakes >= caps.handshakes {
             if table.close_handshake() {
                 table.closed_for_handshakes.note_at(None, now);
             }
-        } else if table.connections >= all.connections {
+        } else if table.open.len() >= caps.connections {
             if !table.close_idle() {
                 table.full.note_at(None, now);
                 return None;
@@ -682,18 +686,10 @@ impl PerAddress {
             handshaking: true,
             connection: Arc::clone(&connection),
         };
-        let held = table.held.entry(address).or_insert_with(|| Held {
-            networks: ladder.networks().collect(),
-            open: BTreeMap::new(),
-            handshakes: 0,
-        });
-        held.open.insert(id, open);
-        held.handshakes += 1;
-        table.connections += 1;
+        table.open.insert(id, open);
         table.handshakes += 1;
         Some(Slot {
             table: self.clone(),
-            address,
             id,
             connection,
         })
@@ -708,7 +704,6 @@ impl PerAddress {
     fn flush_at(&self, now: Instant) {
         let table = self.table();
         for tally in [
-            &table.turned_away,
             &table.closed_for_connections,
             &table.closed_for_handshakes,
             &table.full,
@@ -722,161 +717,128 @@ impl PerAddress {
     }
 }
 
-/// A connection the cap may close: its address, its number and the account
-/// of the last signed-in request on it.
-type Candidate = (AddressRange, u64, Option<Uuid>);
-/// How the cap picks the connection to close of some candidates.
-type Pick = fn(&Table, &[Candidate]) -> Option<(AddressRange, u64)>;
+/// A connection the cap may close: its number, who the last signed-in
+/// request on it came from, and when a request last began or ended on it.
+#[derive(Clone, Copy)]
+struct Candidate {
+    id: u64,
+    signed_in: Option<SignedIn>,
+    active: Instant,
+}
+
+impl Candidate {
+    /// What orders candidates, the least recently active first, and of
+    /// those as active the oldest.
+    fn quiet(&self) -> (Instant, u64) {
+        (self.active, self.id)
+    }
+}
+
+/// Of `candidates`, the least recently active one that never carried a
+/// signed-in request while there is one, else the least recently active
+/// one of the device that holds the most of them. Of devices that hold as
+/// many, the one whose least recently active connection is quieter goes
+/// first.
+fn pick(candidates: &[Candidate]) -> Option<u64> {
+    let anyone = candidates
+        .iter()
+        .filter(|candidate| candidate.signed_in.is_none())
+        .min_by_key(|candidate| candidate.quiet());
+    if let Some(candidate) = anyone {
+        return Some(candidate.id);
+    }
+    let mut held: HashMap<SignedIn, (usize, Reverse<(Instant, u64)>)> = HashMap::new();
+    for candidate in candidates {
+        let Some(who) = candidate.signed_in else {
+            continue;
+        };
+        let quiet = Reverse(candidate.quiet());
+        let (count, quietest) = held.entry(who).or_insert((0, quiet));
+        *count += 1;
+        *quietest = (*quietest).max(quiet);
+    }
+    let (chosen, _) = held.into_iter().max_by_key(|(_, held)| *held)?;
+    candidates
+        .iter()
+        .filter(|candidate| candidate.signed_in == Some(chosen))
+        .min_by_key(|candidate| candidate.quiet())
+        .map(|candidate| candidate.id)
+}
 
 impl Table {
-    /// Closes a handshake the ladder picks (`pick`), and says whether there
-    /// was one.
+    /// Closes the handshake that waited longest, and says whether there was
+    /// one.
     fn close_handshake(&mut self) -> bool {
-        let handshakes = self.open_where(|open| open.handshaking);
-        self.close_one(handshakes, Self::pick)
-    }
-
-    /// Closes a connection without a request in flight, one that never
-    /// carried a signed-in request while there is one, which the ladder
-    /// picks (`pick`), else one of the account that holds the most such
-    /// connections, its oldest (`pick_signed_in`), and says whether there
-    /// was one.
-    fn close_idle(&mut self) -> bool {
-        let (signed_in, anyone): (Vec<_>, Vec<_>) = self
-            .open_where(|open| open.connection.idle())
-            .into_iter()
-            .partition(|(_, _, account)| account.is_some());
-        self.close_one(anyone, Self::pick) || self.close_one(signed_in, Self::pick_signed_in)
-    }
-
-    /// The connections that `keep` keeps, by address and number, with the
-    /// account of the last signed-in request on each.
-    fn open_where(&self, keep: impl Fn(&Open) -> bool) -> Vec<Candidate> {
-        self.held
+        let oldest = self
+            .open
             .iter()
-            .flat_map(|(address, held)| {
-                held.open
-                    .iter()
-                    .filter(|(_, open)| keep(open))
-                    .map(|(id, open)| (*address, *id, open.connection.account()))
-            })
-            .collect()
+            .find(|(_, open)| open.handshaking)
+            .map(|(id, _)| *id);
+        oldest.is_some_and(|id| self.close(id))
     }
 
-    /// Closes the one of `candidates` that `pick` picks, else, as one got a
-    /// request meanwhile, the next, and says whether one went.
-    fn close_one(&mut self, mut candidates: Vec<Candidate>, pick: Pick) -> bool {
-        while let Some((address, id)) = pick(self, &candidates) {
-            if self.close(address, id) {
+    /// Closes a connection without a request in flight that `pick` picks,
+    /// else, as one got a request meanwhile, the next, and says whether one
+    /// went.
+    fn close_idle(&mut self) -> bool {
+        let mut candidates: Vec<Candidate> = self
+            .open
+            .iter()
+            .filter(|(_, open)| open.connection.idle())
+            .map(|(id, open)| {
+                let (signed_in, active) = open.connection.marked();
+                Candidate {
+                    id: *id,
+                    signed_in,
+                    active,
+                }
+            })
+            .collect();
+        while let Some(id) = pick(&candidates) {
+            if self.close(id) {
                 return true;
             }
-            candidates.retain(|(other, other_id, _)| (*other, *other_id) != (address, id));
+            candidates.retain(|candidate| candidate.id != id);
         }
         false
     }
 
-    /// Of signed-in `candidates`, the oldest connection of the account that
-    /// holds the most of them, so no account, however many networks its
-    /// connections come from, closes those of another first. Of accounts
-    /// that hold as many, the one with the oldest connection goes first.
-    fn pick_signed_in(&self, candidates: &[Candidate]) -> Option<(AddressRange, u64)> {
-        let mut accounts: HashMap<Uuid, (usize, Reverse<u64>)> = HashMap::new();
-        for (_, id, account) in candidates {
-            let Some(account) = account else { continue };
-            let (count, oldest) = accounts.entry(*account).or_insert((0, Reverse(*id)));
-            *count += 1;
-            *oldest = (*oldest).max(Reverse(*id));
-        }
-        let (chosen, _) = accounts.into_iter().max_by_key(|(_, held)| *held)?;
-        candidates
-            .iter()
-            .filter(|(_, _, account)| *account == Some(chosen))
-            .min_by_key(|(_, id, _)| *id)
-            .map(|(address, id, _)| (*address, *id))
-    }
-
-    /// Of `candidates`, the network of the top rung that holds the most, in
-    /// it the network of the next rung that holds the most, down to the
-    /// address, and there the oldest connection. Of networks that hold as
-    /// many, the one with the oldest connection goes first.
-    fn pick(&self, candidates: &[Candidate]) -> Option<(AddressRange, u64)> {
-        let mut left: Vec<(&[AddressRange], AddressRange, u64)> = candidates
-            .iter()
-            .filter_map(|(address, id, _)| {
-                let held = self.held.get(address)?;
-                Some((held.networks.as_slice(), *address, *id))
-            })
-            .collect();
-        for rung in 0.. {
-            let mut networks: HashMap<AddressRange, (usize, Reverse<u64>)> = HashMap::new();
-            for (ladder, _, id) in &left {
-                if let Some(network) = ladder.get(rung) {
-                    let (count, oldest) = networks.entry(*network).or_insert((0, Reverse(*id)));
-                    *count += 1;
-                    *oldest = (*oldest).max(Reverse(*id));
-                }
-            }
-            let Some((chosen, _)) = networks.into_iter().max_by_key(|(_, held)| *held) else {
-                break;
-            };
-            left.retain(|(ladder, _, _)| ladder.get(rung) == Some(&chosen));
-        }
-        left.into_iter()
-            .min_by_key(|(_, _, id)| *id)
-            .map(|(_, address, id)| (address, id))
-    }
-
-    /// Asks the connection `id` of `address` to close unless it has a
-    /// request in flight, takes it off the table, and says whether it did.
-    fn close(&mut self, address: AddressRange, id: u64) -> bool {
+    /// Asks the connection `id` to close unless it has a request in flight,
+    /// takes it off the table, and says whether it did.
+    fn close(&mut self, id: u64) -> bool {
         let closed = self
-            .held
-            .get(&address)
-            .and_then(|held| held.open.get(&id))
+            .open
+            .get(&id)
             .is_some_and(|open| open.connection.close_idle());
         if closed {
-            self.release(address, id);
+            self.release(id);
         }
         closed
     }
 
-    /// Takes the connection `id` of `address` off the table, unless it went
-    /// already.
-    fn release(&mut self, address: AddressRange, id: u64) {
-        let Entry::Occupied(mut entry) = self.held.entry(address) else {
-            return;
-        };
-        let held = entry.get_mut();
-        let Some(open) = held.open.remove(&id) else {
-            return;
-        };
-        if open.handshaking {
-            held.handshakes -= 1;
+    /// Takes the connection `id` off the table, unless it went already.
+    fn release(&mut self, id: u64) {
+        if let Some(open) = self.open.remove(&id)
+            && open.handshaking
+        {
             self.handshakes -= 1;
         }
-        if held.open.is_empty() {
-            entry.remove();
-        }
-        self.connections -= 1;
     }
 
-    /// Counts the connection `id` of `address` as past its handshake.
-    fn shook_hands(&mut self, address: AddressRange, id: u64) {
-        if let Some(held) = self.held.get_mut(&address)
-            && let Some(open) = held.open.get_mut(&id)
+    /// Counts the connection `id` as past its handshake.
+    fn shook_hands(&mut self, id: u64) {
+        if let Some(open) = self.open.get_mut(&id)
             && std::mem::take(&mut open.handshaking)
         {
-            held.handshakes -= 1;
             self.handshakes -= 1;
         }
     }
 }
 
-/// A connection of one address, counted until it drops or the server
-/// closes it to make room, and its handshake until it finished.
+/// A connection in its listener's table, counted until it drops or the
+/// server closes it to make room, and its handshake until it finished.
 pub struct Slot {
-    table: PerAddress,
-    address: AddressRange,
+    table: Connections,
     id: u64,
     connection: Arc<Connection>,
 }
@@ -884,7 +846,7 @@ pub struct Slot {
 impl Slot {
     /// Counts the connection as past its handshake.
     pub fn shook_hands(&mut self) {
-        self.table.table().shook_hands(self.address, self.id);
+        self.table.table().shook_hands(self.id);
     }
 
     /// Waits until the server asks the connection to close to make room for
@@ -897,7 +859,7 @@ impl Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        self.table.table().release(self.address, self.id);
+        self.table.table().release(self.id);
     }
 }
 
@@ -1018,18 +980,17 @@ pub fn flush_every(period: Duration) -> Interval {
 }
 
 /// Takes connections of plain http, as from a reverse proxy in front. A
-/// proxy listed in `proxies` keeps as many as it likes, under limits of its
-/// own. Any other address reaches the server directly, as when the port is
-/// published beyond the machine, and gets the caps of a server with its own
-/// certificate (`PerAddress`).
+/// proxy listed in `proxies` keeps as many as it likes, out of the table,
+/// under limits of its own, and the limits on requests see to fairness
+/// behind it. Any other address reaches the server directly, as when the
+/// port is published beyond the machine, and its connections count in a
+/// table as those of a server with its own certificate (`Connections`).
 pub struct PlainListener {
     tcp: TcpListener,
     proxies: Vec<AddressRange>,
-    per_address: PerAddress,
-    /// See `MAX_OPEN_CONNECTIONS_PER_ADDRESS`.
-    caps: Caps,
+    connections: Connections,
     /// See `MAX_OPEN_CONNECTIONS`.
-    all: Caps,
+    caps: Caps,
     /// See `Watched::ends`.
     ends: Arc<Tally>,
     /// When to say the count of `ends`.
@@ -1043,12 +1004,8 @@ impl PlainListener {
         Self {
             tcp,
             proxies,
-            per_address: PerAddress::default(),
+            connections: Connections::default(),
             caps: Caps {
-                connections: MAX_OPEN_CONNECTIONS_PER_ADDRESS,
-                handshakes,
-            },
-            all: Caps {
                 connections: MAX_OPEN_CONNECTIONS,
                 handshakes,
             },
@@ -1070,9 +1027,7 @@ impl Listener for PlainListener {
                     if self.proxies.iter().any(|proxy| proxy.contains(peer.ip())) {
                         return (watched, peer);
                     }
-                    // As its requests count, see `limits::client_ladder`.
-                    let ladder = Ladder::of(peer.ip(), false);
-                    let Some(mut slot) = self.per_address.take(&ladder, self.caps, self.all) else {
+                    let Some(mut slot) = self.connections.take(self.caps) else {
                         continue;
                     };
                     slot.shook_hands();
@@ -1080,7 +1035,7 @@ impl Listener for PlainListener {
                 }
                 _ = self.flush.tick() => {
                     self.ends.flush();
-                    self.per_address.flush();
+                    self.connections.flush();
                 }
             }
         }
@@ -1290,63 +1245,43 @@ pub(crate) mod tests {
         until_logged(&logged, "once more since the last such line").await;
     }
 
-    /// Caps of all addresses together that a test does not reach.
+    /// Caps a test does not reach.
     const ROOMY: Caps = Caps {
         connections: 64,
         handshakes: 64,
     };
 
-    fn address(last: u8) -> Ladder {
-        Ladder::of(std::net::IpAddr::from([192, 0, 2, last]), true)
-    }
-
-    /// The ladder of a device at `address`.
-    fn at(address: &str) -> Ladder {
-        Ladder::of(address.parse().unwrap(), true)
-    }
-
     #[test]
-    fn caps_each_address_alone() {
-        let held = PerAddress::default();
-        let caps = Caps {
-            connections: 2,
-            handshakes: 1,
-        };
-        let one = address(1);
-        let mut first = held.take(&one, caps, ROOMY).unwrap();
-        assert!(held.take(&one, caps, ROOMY).is_none());
-        // The same address as an IPv6 socket sees it.
-        let mapped = at("::ffff:192.0.2.1");
-        assert!(held.take(&mapped, caps, ROOMY).is_none());
-        assert!(held.take(&address(2), caps, ROOMY).is_some());
+    fn slots_freed_when_dropped() {
+        let held = Connections::default();
+        let mut first = held.take(ROOMY).unwrap();
+        let second = held.take(ROOMY).unwrap();
         first.shook_hands();
-        let mut second = held.take(&one, caps, ROOMY).unwrap();
-        second.shook_hands();
-        assert!(
-            held.take(&one, caps, ROOMY).is_none(),
-            "two connections are open"
-        );
+        {
+            let table = held.table();
+            assert_eq!((table.open.len(), table.handshakes), (2, 1));
+        }
         drop((first, second));
-        assert!(held.take(&one, caps, ROOMY).is_some());
         let table = held.table();
-        assert!(table.held.is_empty(), "nothing stays behind");
-        assert_eq!((table.connections, table.handshakes), (0, 0));
+        assert!(table.open.is_empty(), "nothing stays behind");
+        assert_eq!(table.handshakes, 0);
     }
 
     #[test]
     fn dropped_stream_frees_slot() {
-        let held = PerAddress::default();
+        let held = Connections::default();
         let caps = Caps {
             connections: 1,
             handshakes: 1,
         };
-        let one = address(1);
-        let mut slot = held.take(&one, caps, ROOMY).unwrap();
+        let mut slot = held.take(caps).unwrap();
         slot.shook_hands();
+        // A request in flight, so the cap closes nothing for a new one.
+        let request = slot.connection.hand_over().unwrap();
         let stream = Watched::new(tokio::io::empty(), unanswered_ends()).holding(slot);
-        assert!(held.take(&one, caps, ROOMY).is_none());
-        drop(stream);
-        assert!(held.take(&one, caps, ROOMY).is_some());
+        assert!(held.take(caps).is_none());
+        drop((request, stream));
+        assert!(held.take(caps).is_some());
     }
 
     /// Slots that the server asked to close, by their names.
@@ -1356,6 +1291,11 @@ pub(crate) mod tests {
             .filter(|(_, slot)| slot.connection.asked())
             .map(|(name, _)| *name)
             .collect()
+    }
+
+    /// Notes `slot` as last active `secs` after `start`.
+    fn active(slot: &Slot, start: Instant, secs: u64) {
+        slot.connection.marks().active = start + Duration::from_secs(secs);
     }
 
     #[test]
@@ -1401,170 +1341,145 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn full_closes_idle_of_busiest() {
-        // The busiest is the address that holds the most connections.
-        let held = PerAddress::default();
-        let all = Caps {
-            connections: 5,
+    fn quietest_closes_first() {
+        // Of connections that never carried a signed-in request.
+        let held = Connections::default();
+        let caps = Caps {
+            connections: 4,
             handshakes: 8,
         };
-        // The oldest, on the address that holds the most.
-        let mut busy = held.take(&address(1), ROOMY, all).unwrap();
+        let start = Instant::now();
+        let mut busy = held.take(caps).unwrap();
         busy.shook_hands();
         let _request = busy.connection.hand_over().unwrap();
-        let mut lone = held.take(&address(2), ROOMY, all).unwrap();
-        lone.shook_hands();
-        let mut first = held.take(&address(1), ROOMY, all).unwrap();
-        first.shook_hands();
-        let second = held.take(&address(1), ROOMY, all).unwrap();
-        // Its answer went out, and it waits for the next request.
-        let mut answered = held.take(&address(3), ROOMY, all).unwrap();
-        answered.shook_hands();
-        drop(answered.connection.hand_over());
-        answered.connection.flushed();
+        let mut quiet = held.take(caps).unwrap();
+        quiet.shook_hands();
+        let mut recent = held.take(caps).unwrap();
+        recent.shook_hands();
+        // Its handshake still runs.
+        let shaking = held.take(caps).unwrap();
+        active(&quiet, start, 1);
+        active(&shaking, start, 2);
+        active(&recent, start, 3);
         let slots = [
             ("busy", &busy),
-            ("lone", &lone),
-            ("first", &first),
-            ("second", &second),
-            ("answered", &answered),
+            ("quiet", &quiet),
+            ("recent", &recent),
+            ("shaking", &shaking),
         ];
         let mut newer = Vec::new();
         for names in [
-            &["first"][..],
-            &["lone", "first"],
-            &["lone", "first", "second"],
-            &["lone", "first", "second", "answered"],
+            &["quiet"][..],
+            &["quiet", "shaking"],
+            &["quiet", "recent", "shaking"],
         ] {
-            let new = held.take(&address(9), ROOMY, all).unwrap();
+            let mut new = held.take(caps).unwrap();
+            new.shook_hands();
             newer.push((new.connection.hand_over(), new));
             assert_eq!(closed(&slots), names);
         }
         // Only requests in flight are left, so a new one is closed.
-        assert!(held.take(&address(10), ROOMY, all).is_none());
+        assert!(held.take(caps).is_none());
         assert!(!busy.connection.asked());
         assert!(!newer.iter().any(|(_, slot)| slot.connection.asked()));
     }
 
     #[test]
-    fn full_closes_handshake_of_busiest() {
-        let held = PerAddress::default();
-        let all = Caps {
+    fn full_closes_oldest_handshake() {
+        let held = Connections::default();
+        let caps = Caps {
             connections: 8,
             handshakes: 3,
         };
-        let lone = held.take(&address(1), ROOMY, all).unwrap();
-        let first = held.take(&address(2), ROOMY, all).unwrap();
-        let second = held.take(&address(2), ROOMY, all).unwrap();
-        let _new = held.take(&address(3), ROOMY, all).unwrap();
-        let slots = [("lone", &lone), ("first", &first), ("second", &second)];
+        let first = held.take(caps).unwrap();
+        let mut done = held.take(caps).unwrap();
+        done.shook_hands();
+        let second = held.take(caps).unwrap();
+        let third = held.take(caps).unwrap();
+        let _new = held.take(caps).unwrap();
+        let slots = [
+            ("first", &first),
+            ("done", &done),
+            ("second", &second),
+            ("third", &third),
+        ];
         assert_eq!(closed(&slots), ["first"]);
         let table = held.table();
-        assert_eq!((table.connections, table.handshakes), (3, 3));
+        assert_eq!((table.open.len(), table.handshakes), (4, 3));
     }
 
     #[test]
-    fn flood_closes_its_own() {
-        let held = PerAddress::default();
-        let all = Caps {
-            connections: 6,
-            handshakes: 64,
-        };
-        // A device at home and a phone, both waiting for their next request.
-        let mut home = held.take(&at("192.168.1.20"), ROOMY, all).unwrap();
-        home.shook_hands();
-        let mut phone = held.take(&at("2a02:8070:1::7"), ROOMY, all).unwrap();
-        phone.shook_hands();
-        // A tunnel's /64, a new address for each connection.
-        let mut flood = Vec::new();
-        for n in 1..=40 {
-            flood.push(
-                held.take(&at(&format!("2001:db8:1:2ab::{n:x}")), ROOMY, all)
-                    .unwrap(),
-            );
-        }
-        assert!(!home.connection.asked() && !phone.connection.asked());
-        let open = flood.iter().filter(|slot| !slot.connection.asked()).count();
-        assert_eq!(open, 4);
-        // Of the flood, the oldest went first.
-        assert!(flood[..36].iter().all(|slot| slot.connection.asked()));
-    }
-
-    #[test]
-    fn wide_flood_spares_signed_in() {
-        let held = PerAddress::default();
-        let all = Caps {
+    fn signed_in_devices_close_last() {
+        let held = Connections::default();
+        let caps = Caps {
             connections: 4,
             handshakes: 64,
         };
         let mut devices = Vec::new();
-        for address in ["192.0.2.1", "198.51.100.7"] {
-            let mut slot = held.take(&at(address), ROOMY, all).unwrap();
+        for who in [
+            SignedIn::Device(Uuid::new_v4()),
+            SignedIn::OldAccount(Uuid::new_v4()),
+        ] {
+            let mut slot = held.take(caps).unwrap();
             slot.shook_hands();
-            slot.connection.signed_in(Uuid::new_v4());
+            slot.connection.signed_in(who);
             devices.push(slot);
         }
-        // One connection from each of many /16s.
+        // A flood of connections that never sign in, from anywhere.
         let mut flood = Vec::new();
-        for n in 1..=40 {
-            flood.push(held.take(&at(&format!("{n}.1.0.1")), ROOMY, all).unwrap());
+        for _ in 0..40 {
+            flood.push(held.take(caps).unwrap());
         }
         assert!(!devices.iter().any(|slot| slot.connection.asked()));
         // Once no one else's is left to close, a signed-in one goes too.
         drop(flood);
         let mut busy = Vec::new();
-        for last in 1..=3 {
-            let slot = held
-                .take(&at(&format!("203.0.113.{last}")), ROOMY, all)
-                .unwrap();
+        for _ in 0..3 {
+            let slot = held.take(caps).unwrap();
             busy.push((slot.connection.hand_over(), slot));
         }
-        assert_eq!(
-            devices
-                .iter()
-                .filter(|slot| slot.connection.asked())
-                .count(),
-            1
-        );
+        let asked = devices.iter().filter(|slot| slot.connection.asked());
+        assert_eq!(asked.count(), 1);
     }
 
     #[test]
-    fn account_flood_closes_own_connections() {
-        // One signed in account floods from many /16s beside a home network.
-        let held = PerAddress::default();
-        let all = Caps {
-            connections: 8,
+    fn device_holding_most_closes_first() {
+        let held = Connections::default();
+        let caps = Caps {
+            connections: 6,
             handshakes: 64,
         };
-        // A home network whose devices of one account keep three.
-        let home = Uuid::new_v4();
-        let mut devices = Vec::new();
-        for last in 1..=3 {
-            let mut slot = held
-                .take(&at(&format!("192.0.2.{last}")), ROOMY, all)
-                .unwrap();
+        let start = Instant::now();
+        let signed = |who: SignedIn, secs: u64| {
+            let mut slot = held.take(caps).unwrap();
             slot.shook_hands();
-            slot.connection.signed_in(home);
-            devices.push(slot);
+            slot.connection.signed_in(who);
+            active(&slot, start, secs);
+            slot
+        };
+        let phone = signed(SignedIn::Device(Uuid::new_v4()), 0);
+        let pc = signed(SignedIn::Device(Uuid::new_v4()), 1);
+        // A device that keeps four, which were last active at these times.
+        let many = SignedIn::Device(Uuid::new_v4());
+        let flood: Vec<Slot> = [5, 2, 4, 3]
+            .into_iter()
+            .map(|secs| signed(many, secs))
+            .collect();
+        let mut newer = Vec::new();
+        let mut take = || {
+            let slot = held.take(caps).unwrap();
+            newer.push((slot.connection.hand_over(), slot));
+        };
+        for _ in 0..3 {
+            take();
         }
-        // Another account signs in from one address in each of many /16s.
-        let flooding = Uuid::new_v4();
-        let mut flood = Vec::new();
-        for n in 1..=5 {
-            let mut slot = held.take(&at(&format!("{n}.1.0.1")), ROOMY, all).unwrap();
-            slot.shook_hands();
-            slot.connection.signed_in(flooding);
-            flood.push(slot);
-        }
-        for n in 6..=10 {
-            let mut slot = held.take(&at(&format!("{n}.1.0.1")), ROOMY, all).unwrap();
-            slot.shook_hands();
-            slot.connection.signed_in(flooding);
-            flood.push(slot);
-        }
-        assert!(!devices.iter().any(|slot| slot.connection.asked()));
-        // Its oldest went first.
-        assert!(flood[..5].iter().all(|slot| slot.connection.asked()));
+        let asked: Vec<bool> = flood.iter().map(|slot| slot.connection.asked()).collect();
+        assert_eq!(asked, [false, true, true, true]);
+        assert!(!phone.connection.asked() && !pc.connection.asked());
+        // Each holds one now, and the quietest goes.
+        take();
+        assert!(phone.connection.asked());
+        assert!(!pc.connection.asked() && !flood[0].connection.asked());
     }
 
     #[test]
@@ -1573,42 +1488,40 @@ pub(crate) mod tests {
         let warned = |line: &str| text(&logged).matches(line).count();
         let start = Instant::now();
         let interval = Duration::from_secs(LOG_REPEAT_INTERVAL_SECS);
-        for (all, line) in [
+        for (caps, line) in [
             (
                 (1, 8),
                 "so a new one closed one without a request in flight",
             ),
             ((8, 1), "as many handshakes as it takes"),
         ] {
-            let held = PerAddress::default();
-            let all = Caps {
-                connections: all.0,
-                handshakes: all.1,
+            let held = Connections::default();
+            let caps = Caps {
+                connections: caps.0,
+                handshakes: caps.1,
             };
             // Each new one closes the one before, so the server never holds none.
             let mut open = Vec::new();
-            for last in 1..=4 {
-                open.push(held.take_at(&address(last), ROOMY, all, start).unwrap());
+            for _ in 0..4 {
+                open.push(held.take_at(caps, start).unwrap());
             }
             assert_eq!(warned(line), 1);
-            open.push(
-                held.take_at(&address(5), ROOMY, all, start + interval)
-                    .unwrap(),
-            );
+            open.push(held.take_at(caps, start + interval).unwrap());
             assert_eq!(warned(line), 2);
         }
         // A request in flight on the one connection the server takes.
-        let held = PerAddress::default();
-        let all = Caps {
+        let held = Connections::default();
+        let caps = Caps {
             connections: 1,
             handshakes: 8,
         };
-        let busy = held.take_at(&address(1), ROOMY, all, start).unwrap();
+        let busy = held.take_at(caps, start).unwrap();
         let _request = busy.connection.hand_over().unwrap();
         for _ in 0..3 {
-            assert!(held.take_at(&address(2), ROOMY, all, start).is_none());
+            assert!(held.take_at(caps, start).is_none());
         }
         assert_eq!(warned("each with a request in flight"), 1);
+        held.flush_at(start);
         let logged = text(&logged);
         assert_eq!(
             logged
@@ -1617,50 +1530,21 @@ pub(crate) mod tests {
             2,
             "{logged}"
         );
-        assert!(!logged.contains("192.0.2"), "{logged}");
-    }
-
-    #[test]
-    fn turned_away_warns_each_interval() {
-        let (logged, _guard) = capture_logs();
-        let warned = || text(&logged).matches("more connections at once").count();
-        let held = PerAddress::default();
-        let caps = Caps {
-            connections: 1,
-            handshakes: 1,
-        };
-        let start = Instant::now();
-        let first = held.take_at(&address(1), caps, ROOMY, start).unwrap();
-        assert!(held.take_at(&address(1), caps, ROOMY, start).is_none());
-        // Another address, and the first again after it held nothing.
-        let _other = held.take_at(&address(2), caps, ROOMY, start).unwrap();
-        assert!(held.take_at(&address(2), caps, ROOMY, start).is_none());
-        drop(first);
-        let _again = held.take_at(&address(1), caps, ROOMY, start).unwrap();
-        assert!(held.take_at(&address(1), caps, ROOMY, start).is_none());
-        assert_eq!(warned(), 1);
-        held.flush_at(start);
-        assert_eq!(warned(), 2);
-        let later = start + Duration::from_secs(LOG_REPEAT_INTERVAL_SECS);
-        assert!(held.take_at(&address(1), caps, ROOMY, later).is_none());
-        assert_eq!(warned(), 3);
-        let logged = text(&logged);
         assert!(
             logged.contains("2 more times since the last such line"),
             "{logged}"
         );
-        assert!(!logged.contains("192.0.2"), "{logged}");
     }
 
     #[tokio::test]
     async fn closed_slot_ends_stream() {
-        let held = PerAddress::default();
-        let all = Caps {
+        let held = Connections::default();
+        let caps = Caps {
             connections: 1,
             handshakes: 1,
         };
         let (_client, server) = tokio::io::duplex(64);
-        let mut slot = held.take(&address(1), ROOMY, all).unwrap();
+        let mut slot = held.take(caps).unwrap();
         slot.shook_hands();
         let mut stream = Watched::new(server, unanswered_ends()).holding(slot);
         let reading = tokio::spawn(async move {
@@ -1669,7 +1553,7 @@ pub(crate) mod tests {
         });
         // The read waits for a byte that never comes.
         tokio::task::yield_now().await;
-        let _newer = held.take(&address(2), ROOMY, all).unwrap();
+        let _newer = held.take(caps).unwrap();
         let read = tokio::time::timeout(Duration::from_secs(5), reading)
             .await
             .unwrap()
@@ -1678,8 +1562,8 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn plain_caps_all_but_proxies() {
-        for (proxies, capped) in [
+    async fn plain_counts_all_but_proxies() {
+        for (proxies, counted) in [
             (Vec::new(), true),
             (vec!["127.0.0.1".parse().unwrap()], false),
         ] {
@@ -1687,9 +1571,23 @@ pub(crate) mod tests {
             let address = tcp.local_addr().unwrap();
             let mut listener = PlainListener::new(tcp, proxies);
             listener.caps.connections = 1;
-            let app = Router::new().route("/", post(|body: String| async move { body }));
+            let began = Arc::new(tokio::sync::Notify::new());
+            let waiting = Arc::clone(&began);
+            let wait = move || async move {
+                waiting.notify_one();
+                pending::<&'static str>().await
+            };
+            let app = Router::new()
+                .route("/", post(|body: String| async move { body }))
+                .route("/wait", axum::routing::get(wait));
             tokio::spawn(serve(listener, app, Deadlines::proxied(), pending()));
-            let _first = TcpStream::connect(address).await.unwrap();
+            // A request in flight holds the one connection the table takes.
+            let mut first = TcpStream::connect(address).await.unwrap();
+            first
+                .write_all(b"GET /wait HTTP/1.1\r\nhost: vaultime\r\n\r\n")
+                .await
+                .unwrap();
+            began.notified().await;
             let mut second = TcpStream::connect(address).await.unwrap();
             second
                 .write_all(b"POST / HTTP/1.1\r\nhost: vaultime\r\ncontent-length: 2\r\n\r\nok")
@@ -1707,7 +1605,7 @@ pub(crate) mod tests {
             })
             .await;
             assert!(read.is_ok());
-            assert_eq!(answer.starts_with(b"HTTP/1.1 200"), !capped, "{answer:?}");
+            assert_eq!(answer.starts_with(b"HTTP/1.1 200"), !counted, "{answer:?}");
         }
     }
 

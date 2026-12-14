@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::config::Config;
+use crate::connections::SignedIn;
 use crate::constants::{
     ACCESS_TOKEN_TTL_MINUTES, REFRESH_TOKEN_BYTES, REFRESH_TOKEN_TTL_DAYS, SECS_PER_HOUR,
     SIGN_UP_CODE_FAILURES_FORGOTTEN_SECS, SIGN_UP_CODE_FAILURES_PER_DAY,
@@ -330,7 +331,8 @@ impl FromRequestParts<AppState> for DeviceSession {
         if access_state != "active" {
             return Err(AppError::forbidden("this account is locked"));
         }
-        signed_in(parts, state, session.account_id)?;
+        let who = SignedIn::Device(session.device_id);
+        signed_in(parts, state, (session.account_id, who))?;
         Ok(session)
     }
 }
@@ -369,16 +371,20 @@ impl FromRequestParts<AppState> for AuthenticatedAccount {
         if access_state != "active" {
             return Err(AppError::forbidden("this account is locked"));
         }
-        signed_in(parts, state, account_id)?;
+        signed_in(parts, state, (account_id, SignedIn::OldAccount(account_id)))?;
         Ok(Self { account_id })
     }
 }
 
-/// Tells the request's connection that it carried a session that checked
-/// out, see `Connected::signed_in`, and holds a place among the requests
-/// `account_id` may have in flight until the answer went out, or refuses
-/// the request while the account has as many as it may.
-fn signed_in(parts: &Parts, state: &AppState, account_id: Uuid) -> AppResult<()> {
+/// Tells the request's connection that it carried a session of `who` that
+/// checked out, see `Connected::signed_in`, and holds a place among the
+/// requests `account_id` may have in flight until the answer went out, or
+/// refuses the request while the account has as many as it may.
+fn signed_in(
+    parts: &Parts,
+    state: &AppState,
+    (account_id, who): (Uuid, SignedIn),
+) -> AppResult<()> {
     let place = state
         .limits
         .requests_by_account
@@ -388,7 +394,7 @@ fn signed_in(parts: &Parts, state: &AppState, account_id: Uuid) -> AppResult<()>
         work.keep(place);
     }
     if let Some(connected) = parts.extensions.get::<Connected>() {
-        connected.signed_in(account_id);
+        connected.signed_in(who);
     }
     Ok(())
 }

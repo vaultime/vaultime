@@ -220,8 +220,8 @@ impl LimitKey {
 /// numbers than the one below: a home or a free tunnel brings a /48 or a
 /// /56, a /32 is an internet provider's, and the top has a place for every
 /// network there is. A full limiter counts a client under the narrowest of
-/// them that counts already or has room, and the cap of connections picks
-/// the one it closes down the same ladder (`connections::PerAddress`).
+/// them that counts already or has room, which keeps its memory bound.
+/// Connections count by no address (`connections::Connections`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ladder {
     /// The rung of the client alone, see `client`.
@@ -245,18 +245,6 @@ impl Ladder {
             .map(|bits| AddressRange::first_bits(address, *bits))
             .collect();
         Self { own, between }
-    }
-
-    /// The rung of the client alone.
-    pub fn own(&self) -> AddressRange {
-        self.own
-    }
-
-    /// Every rung, the top first and the client's own last.
-    pub fn networks(&self) -> impl Iterator<Item = AddressRange> + '_ {
-        std::iter::once(self.top())
-            .chain(self.between.iter().rev().copied())
-            .chain(std::iter::once(self.own))
     }
 
     /// The widest rung, which has a place of its own in every limiter.
@@ -706,8 +694,8 @@ impl FromRequestParts<AppState> for Client {
     }
 }
 
-/// What a client of `address` counts as in every limit of the server, on
-/// requests as on connections. An IPv4 address that an IPv6 socket shows
+/// What a client of `address` counts as in every limit of the server that
+/// counts by address. An IPv4 address that an IPv6 socket shows
 /// counts as itself. Behind a proxy an IPv6 address counts by its first
 /// `FORWARDED_IPV6_PREFIX_BITS`, the block of a home. A server with its own
 /// certificate sees the devices of its network at home, which share one
@@ -1142,8 +1130,11 @@ mod tests {
     #[test]
     fn ladders_by_family_and_proxy() {
         let rungs = |address: &str, own_certificate| {
-            Ladder::of(address.parse().unwrap(), own_certificate)
-                .networks()
+            let ladder = Ladder::of(address.parse().unwrap(), own_certificate);
+            // Every rung, the top first and the client's own last.
+            std::iter::once(ladder.top())
+                .chain(ladder.between.iter().rev().copied())
+                .chain(std::iter::once(ladder.own))
                 .map(|network| network.to_string())
                 .collect::<Vec<_>>()
         };
