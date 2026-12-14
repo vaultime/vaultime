@@ -125,9 +125,11 @@ pub const CLOCK_OFFSET_MAX_MS: i64 = 120_000;
 /// standby no clock tells freezes it anywhere. The live clock of the page
 /// runs on no further, as `MAX_TICK_GAP_MS` in constants.ts.
 pub const MAX_TICK_GAP_MS: i64 = 60_000;
-/// How far the clock that counts through sleep may run ahead of the
-/// monotonic clock in one tick before the tick counts as asleep, in
-/// milliseconds. Covers timer resolution, not real sleep.
+/// How far two clocks may part before it counts, in milliseconds: how long
+/// the PC slept by its sleep reading, past which a tick, or the time
+/// between two activity snapshots, holds a sleep, and how far the monotonic
+/// clock ran ahead of the clock that counts through sleep in a tick, past
+/// which the session is flagged. Covers timer resolution, not real sleep.
 pub const SUSPEND_DETECT_MS: i64 = 2_000;
 /// How long without input a Wayland desktop waits before it reports the
 /// player idle, in milliseconds, which is how close the idle time read from

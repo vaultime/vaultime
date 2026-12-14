@@ -20,8 +20,9 @@ pub struct ActivitySnapshot {
     /// has it then, and which one cannot be told.
     pub foreground_known: bool,
     pub idle: IdleTime,
-    /// When it was taken, with the window in front and the idle time, just
-    /// after the CPU use of games was measured.
+    /// When it was taken: after the controllers and the window in front were
+    /// read and right before the idle time was. The tick measures the CPU
+    /// use of games after it.
     pub captured_at: Instant,
 }
 
@@ -32,8 +33,10 @@ pub struct ActivitySnapshot {
 pub enum IdleTime {
     /// Read at this tick: the last input came then.
     Read(Instant),
-    /// The read failed at this tick. The player has been idle at most
-    /// since then, as the last good reading or later controller input tells.
+    /// The read at this tick failed or saw input to some windows only, as
+    /// `XWayland` does on a Wayland desktop. The player has been idle at
+    /// most since then, as that read, the last good one or later
+    /// controller input tells.
     AtMost(Instant),
     /// Nothing to go by: the system reads no idle time, or no read worked
     /// yet.

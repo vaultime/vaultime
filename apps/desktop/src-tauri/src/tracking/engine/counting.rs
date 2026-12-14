@@ -741,7 +741,8 @@ fn away_by_input(
     let idle_for = |at: Instant| now.saturating_duration_since(at);
     match activity_snapshot.idle {
         IdleTime::Read(at) => idle_for(at) >= threshold,
-        // A failed read whose last good reading still proves recent input.
+        // A read that failed or saw some windows only, which still proves
+        // recent input.
         IdleTime::AtMost(at) if idle_for(at) < threshold => false,
         // Else the game's CPU use stands in, as where no idle time reads.
         IdleTime::AtMost(_) | IdleTime::Unknown => {
