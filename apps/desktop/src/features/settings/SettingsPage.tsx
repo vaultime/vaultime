@@ -122,8 +122,7 @@ function SettingsRead() {
   // What the command palette asked for, like ?do=backup, once the page is there.
   const [params, setParams] = useSearchParams();
   const intent = loaded ? params.get("do") : null;
-  // A read that failed says so at the top, a step in one of the page's own sections in that section.
-  const [error, setError] = useState<string | null>(null);
+  // A read that failed says so where it shows, a step in one of the page's own sections in that section.
   const [trackingError, setTrackingError] = useState<string | null>(null);
   const [backgroundError, setBackgroundError] = useState<string | null>(null);
   const [journalError, setJournalError] = useState<string | null>(null);
@@ -192,9 +191,8 @@ function SettingsRead() {
         setDiagnostics(nextDiagnostics);
         setAppVersion(version);
       })
-      .catch((loadError) => {
-        if (!cancelled) setError(describeError(loadError));
-      })
+      // Each read says why it failed in its place, so nothing here should fail.
+      .catch(logFailure("reading what Settings shows"))
       .finally(() => {
         if (!cancelled) setLoaded(true);
       });
@@ -339,12 +337,6 @@ function SettingsRead() {
       </PageHeader>
 
       <div className="px-(--gutter)">
-        {error && (
-          <Notice tone="warning" className="mt-6">
-            {error}
-          </Notice>
-        )}
-
         {CAN.trackLive && (
         <PageSection title="Tracking" description="When time counts as active play.">
           <PageRow
