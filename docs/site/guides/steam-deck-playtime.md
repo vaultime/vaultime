@@ -2,8 +2,6 @@
 
 The Steam Deck counts your play into the same Steam account as your PC, so a game's playtime on the Deck is your total from every device you play it on.
 
-![A player on a couch at night with a handheld gaming PC and a cat asleep beside them](../art/handheld.jpg "Time on the Deck counts into your Steam account.")
-
 ## On the Deck
 
 1. Open your **Library** and pick a game. Its page shows when you last played it and your playtime.
