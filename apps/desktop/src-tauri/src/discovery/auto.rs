@@ -14,10 +14,10 @@
 //! games at once, as discovery adds them, so the tracker counts their play
 //! from its next tick, and keeps them in `FOUND_GAMES_ADDED_SETTING` until
 //! the window asked about them. It adds only games: a Steam app that Steam's
-//! app cache names as software, a tool or anything but a game, or whose type
-//! does not read, is offered instead. A program's ask holds until a look
-//! that read every launcher covered it, so a look that failed in part, or
-//! one the switch kept from running, uses up no ask.
+//! app cache names as software, a tool or anything but a game, a demo or a
+//! beta, or whose type does not read, is offered instead. A program's ask
+//! holds until a look that read every launcher covered it, so a look that
+//! failed in part, or one the switch kept from running, uses up no ask.
 
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -44,8 +44,9 @@ use crate::platform::process::below_a_root;
 
 use super::{DiscoveredGame, Install, SameGame};
 
-/// The type Steam's app cache gives a game, as `steam::app_types` reads it.
-const STEAM_GAME_TYPE: &str = "game";
+/// The types Steam's app cache gives what one plays, as `steam::app_types`
+/// reads them: a game, a demo and a beta, as a playtest is.
+const STEAM_GAME_TYPES: [&str; 3] = ["game", "demo", "beta"];
 
 /// Games a look found that wait for the window to offer them.
 #[derive(Default)]
@@ -584,7 +585,7 @@ fn steam_ids(games: &[DiscoveredGame]) -> HashSet<u32> {
 }
 
 /// Whether a candidate is a game a look may add: one of a launcher that
-/// lists only games, or a Steam app whose type in `types` is a game.
+/// lists only games, or a Steam app whose type in `types` is one played.
 fn is_a_game(game: &DiscoveredGame, types: &HashMap<u32, String>) -> bool {
     if game.source != STEAM_SOURCE {
         return true;
@@ -593,7 +594,7 @@ fn is_a_game(game: &DiscoveredGame, types: &HashMap<u32, String>) -> bool {
         .as_deref()
         .and_then(|id| id.parse().ok())
         .and_then(|id: u32| types.get(&id))
-        .is_some_and(|kind| kind == STEAM_GAME_TYPE)
+        .is_some_and(|kind| STEAM_GAME_TYPES.contains(&kind.as_str()))
 }
 
 /// Adds the new games among `candidates` as discovery adds them: linked to
@@ -1134,6 +1135,26 @@ mod tests {
         ];
         assert_eq!(exes(&offer.games), software);
         assert_eq!(offer.unpicked, software);
+    }
+
+    #[test]
+    fn steam_demos_are_added() {
+        // Playtests too, while a soundtrack is no game.
+        let db = Database::open_in_memory().unwrap();
+        let found = FoundGames::default();
+        let finds = vec![
+            steam("/lib/demo/demo.exe", "/lib/demo", 219),
+            steam("/lib/test/test.exe", "/lib/test", 2_076_040),
+            steam("/lib/ost/ost.exe", "/lib/ost", 1_000_010),
+        ];
+        // As Steam's app cache writes them, lowercase.
+        let types = HashMap::from([(219, "demo"), (2_076_040, "beta"), (1_000_010, "music")]);
+        let taken = take_with(&db, &found, finds, Look::Add, &types, &[]);
+        assert_eq!((taken.games.len(), taken.offered), (2, 1));
+        assert_eq!(
+            exes(&new_games(&db, &found).unwrap().games),
+            ["/lib/ost/ost.exe"]
+        );
     }
 
     #[test]
