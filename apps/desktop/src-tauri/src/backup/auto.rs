@@ -1362,15 +1362,17 @@ fn finished_ago(backup: &Path) -> Option<Duration> {
     SystemTime::now().duration_since(finished).ok()
 }
 
-/// The newest automatic backup of `device` in `folder` that finished, to
-/// start from when the database does not open. One saved before a restore
-/// is left out, as it holds what the restore replaced.
-pub fn newest_complete(folder: &Path, device: &str) -> Option<PathBuf> {
+/// The newest automatic backup of `device` in `folder` that finished, of
+/// the sorts a start whose database does not open starts from, as tests
+/// look for them.
+#[cfg(test)]
+pub(crate) fn newest_complete(folder: &Path, device: &str) -> Option<PathBuf> {
     newest_among(folder, device, &RECOVERED_FROM)
 }
 
 /// The sorts a start whose database does not open starts from, see
-/// `newest_complete`.
+/// `newest_to_recover`. One saved before a restore is left out, as it holds
+/// what the restore replaced.
 const RECOVERED_FROM: [&Kind; 5] = [&DAILY, &QUIT, &BEFORE_MERGE, &PAIRED, &AFTER_PLAY];
 
 /// The newest backup of `device` in `folder` that finished, of the sorts
@@ -1383,7 +1385,7 @@ fn newest_among(folder: &Path, device: &str, kinds: &[&Kind]) -> Option<PathBuf>
 }
 
 /// The newest automatic backup of `device` to start from when the database
-/// does not open, of the sorts `newest_complete` reads, in `folder`, where
+/// does not open, of the sorts `RECOVERED_FROM` names, in `folder`, where
 /// the daily ones go, and in the data folder at `app_dir`, where the others
 /// stay, so a folder that is away still leaves those. One that does not
 /// check out, as one a power cut or a disk damaged, gives way to the next

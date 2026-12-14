@@ -33,8 +33,6 @@ use crate::constants::{
 };
 use crate::error::{Result, VaultimeError};
 
-/// Name of the scheme of 0.7 in backup metadata.
-pub const SCHEME: &str = "xchacha20poly1305-chunked-v2";
 /// Name of the scheme of backups bound to what they are and padded.
 pub const SCHEME_PADDED: &str = "xchacha20poly1305-chunked-v4";
 
