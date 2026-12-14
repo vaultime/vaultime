@@ -32,21 +32,17 @@ pub fn name_key(config: &Config, name: &str) -> String {
 
 /// Counts a try before its password is checked, and refuses it while the
 /// name waits. The count is taken under the row's lock, so tries sent at
-/// once cannot all pass before the wait starts.
+/// once cannot all pass before the wait starts. One statement makes or
+/// locks the row, so a `forget` or `prune` that drops it meanwhile only
+/// makes it anew.
 pub async fn attempt(db: &PgPool, key: &str) -> AppResult<()> {
     let mut tx = db.begin().await?;
-    sqlx::query(
-        "INSERT INTO cloud_sign_in_failures (name_hash, failures)
-         VALUES ($1, 0)
-         ON CONFLICT (name_hash) DO NOTHING",
-    )
-    .bind(key)
-    .execute(&mut *tx)
-    .await?;
     let (mut failures, mut retry_after, mut counting_since) =
         sqlx::query_as::<_, (i32, Option<DateTime<Utc>>, DateTime<Utc>)>(
-            "SELECT failures, retry_after, counting_since FROM cloud_sign_in_failures
-             WHERE name_hash = $1 FOR UPDATE",
+            "INSERT INTO cloud_sign_in_failures AS f (name_hash, failures)
+             VALUES ($1, 0)
+             ON CONFLICT (name_hash) DO UPDATE SET failures = f.failures
+             RETURNING failures, retry_after, counting_since",
         )
         .bind(key)
         .fetch_one(&mut *tx)
@@ -180,5 +176,34 @@ mod db_tests {
             columns,
             ["counting_since", "failures", "name_hash", "retry_after"]
         );
+    }
+
+    #[sqlx::test]
+    async fn try_outlasts_forget_meanwhile(db: PgPool) {
+        // A right password on another device drops the row the try waits for.
+        let config = crate::config::Config::for_tests();
+        let key = super::name_key(&config, "anna");
+        super::attempt(&db, &key).await.unwrap();
+        let mut held = db.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM cloud_sign_in_failures WHERE name_hash = $1 FOR UPDATE")
+            .bind(&key)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let tried = tokio::spawn({
+            let (db, key) = (db.clone(), key.clone());
+            async move { super::attempt(&db, &key).await }
+        });
+        crate::testing::until_held_up(&db).await;
+        super::forget(&mut *held, &key).await.unwrap();
+        held.commit().await.unwrap();
+        tried.await.unwrap().unwrap();
+        let failures: i32 =
+            sqlx::query_scalar("SELECT failures FROM cloud_sign_in_failures WHERE name_hash = $1")
+                .bind(&key)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(failures, 1);
     }
 }
