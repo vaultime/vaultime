@@ -89,3 +89,9 @@ SPDX-License-Identifier = "GPL-3.0-or-later AND LicenseRef-Vaultime-Brand"
 path = "apps/desktop/src/components/brand/launcher-marks.json"
 SPDX-FileCopyrightText = "Simple Icons contributors"
 SPDX-License-Identifier = "CC0-1.0"
+
+# Plain symbols for launchers without a mark, from Lucide's icons.
+[[annotations]]
+path = "apps/desktop/src/components/brand/launcher-symbols.json"
+SPDX-FileCopyrightText = "2026 Lucide Icons and Contributors"
+SPDX-License-Identifier = "ISC"

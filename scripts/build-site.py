@@ -124,12 +124,18 @@ GUIDES_NAV = [
     ]),
 ]
 
-# The marks the app draws for launchers, which the landing page draws too.
+# The marks and the line symbols the app draws for launchers, which the
+# landing page draws too.
 LAUNCHER_MARKS = DESKTOP / "src/components/brand/launcher-marks.json"
+LAUNCHER_SYMBOLS = DESKTOP / "src/components/brand/launcher-symbols.json"
 
-# The launchers the landing page shows by their marks, in this order, with
-# the guide of each where one exists. The build fails when the app has a
-# mark this list leaves out.
+# The license of the icon set the symbols come from, which ships beside
+# them on the site.
+ICONS_LICENSE = DESKTOP / "node_modules/lucide-react/LICENSE"
+
+# The launchers the landing page shows by their marks or symbols, in this
+# order, with the guide of each where one exists. The build fails when the
+# app has a mark or a symbol this list leaves out.
 MARKED_LAUNCHERS = [
     ("steam", "Steam", "steam-playtime.md"),
     ("epic", "Epic Games", "epic-games-playtime.md"),
@@ -143,13 +149,13 @@ MARKED_LAUNCHERS = [
     ("legacy", "Legacy Games", None),
     ("heroic", "Heroic", "linux-playtime.md"),
     ("lutris", "Lutris", "linux-playtime.md"),
+    ("xbox", "Xbox", "xbox-app-playtime.md"),
+    ("hoyoplay", "HoYoPlay", "hoyoplay-playtime.md"),
+    ("amazon", "Amazon Games", None),
 ]
 
-# The launchers that have no mark, named under the others.
+# The launchers that have neither, named under the others.
 UNMARKED_LAUNCHERS = [
-    ("Xbox", "xbox-app-playtime.md"),
-    ("HoYoPlay", "hoyoplay-playtime.md"),
-    ("Amazon Games", None),
     ("Wargaming Game Center", None),
     ("Big Fish", None),
 ]
@@ -475,15 +481,20 @@ def spoken_list(items):
 
 
 def launcher_band():
-    """The launchers of the landing page: each mark with its name, linked to
-    its guide, and a line for the launchers without one."""
+    """The launchers of the landing page: each mark or symbol with its name,
+    linked to its guide, and a line for the launchers without either."""
     marks = json.loads(LAUNCHER_MARKS.read_text(encoding="utf8"))
+    symbols = json.loads(LAUNCHER_SYMBOLS.read_text(encoding="utf8"))
     shown = [key for key, _, _ in MARKED_LAUNCHERS]
-    if sorted(shown) != sorted(marks):
-        raise SystemExit(f"MARKED_LAUNCHERS {sorted(shown)} differs from the marks {sorted(marks)}")
+    if sorted(shown) != sorted([*marks, *symbols]):
+        raise SystemExit(f"MARKED_LAUNCHERS {sorted(shown)} differs from the marks and symbols {sorted([*marks, *symbols])}")
     tiles = []
     for key, name, guide in MARKED_LAUNCHERS:
-        mark = f'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="{html.escape(marks[key])}"/></svg>'
+        if key in marks:
+            mark = f'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="{html.escape(marks[key])}"/></svg>'
+        else:
+            paths = "".join(f'<path d="{html.escape(d)}"/>' for d in symbols[key])
+            mark = f'<svg class="line" viewBox="0 0 24 24" aria-hidden="true">{paths}</svg>'
         inner = f"{mark}<span>{html.escape(name)}</span>"
         if guide:
             tiles.append(f'<a class="launcher" href="{guide_url(guide)}">{inner}</a>')
@@ -700,6 +711,7 @@ def main():
     (OUT / "fonts").mkdir()
     for name, source in FONT_FILES.items():
         shutil.copyfile(source, OUT / "fonts" / name)
+    shutil.copyfile(ICONS_LICENSE, OUT / "icons-LICENSE.txt")
     shutil.copytree(SCREENSHOTS, OUT / "screenshots")
     shutil.copytree(ART, OUT / "art")
     shutil.copyfile(SOCIAL_PREVIEW, OUT / "social-preview.png")

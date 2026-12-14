@@ -128,8 +128,10 @@ Premium and image-rich while open. Never ship stock component styling.
   class names and is lit by Velvet Static, the made-up game of its
   screenshots, whose cover gives its accent by the app's rule. A guide
   takes the color of its picture the same way. Its landing page draws the
-  launcher marks of `launcher-marks.json` like the rail, and a launcher
-  whose owner allows no such use of its logo is named in text only.
+  launcher marks of `launcher-marks.json` like the rail. A launcher whose
+  owner allows no such use of its logo gets a plain symbol in lines from
+  `launcher-symbols.json` there and in the rail, never a likeness of the
+  logo.
 
 ## Frontend checks
 
