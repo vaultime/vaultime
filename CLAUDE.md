@@ -224,6 +224,10 @@ of the scripts as `scripts/*.test.mjs` for `node --test`.
   "robust", "seamless", "leverage" or "comprehensive".
 - Never name other playtime trackers or competing apps anywhere. Launchers
   and tools Vaultime reads data from may be named.
+- Never name another project, company, product or paper as the model or
+  source of an idea in code, comments, tests, docs, the site, commits or
+  pull requests. Say what the code does instead. A standard is named only
+  where the code follows it, like a header, a format or its parameters.
 - No magic numbers. Every value that tunes behavior is a named constant with
   its unit in the name (`_MS`, `_SECS`, `_BYTES`) and a one-line doc comment,
   in `apps/desktop/src/lib/constants.ts`,
