@@ -1124,7 +1124,12 @@ fn take_grant(
 fn refuse_while_signed_in() -> Result<()> {
     if session::kept()?.is_some() {
         return Err(VaultimeError::Invalid(
-            "This device is signed in already. Sign out first to join another account.".into(),
+            concat!(
+                "This ",
+                device!(),
+                " is signed in already. Sign out first to join another account."
+            )
+            .into(),
         ));
     }
     Ok(())
@@ -2113,7 +2118,9 @@ mod tests {
         let mut trust = |_: &str, _: &HashSet<String>| -> Result<()> { panic!("trusted") };
         let refused = claim(&phone, &nobody, &mut trust).unwrap_err();
         assert!(
-            refused.to_string().contains("signed in already"),
+            refused
+                .to_string()
+                .contains(concat!("This ", device!(), " is signed in already")),
             "{refused}"
         );
         *joining() = None;

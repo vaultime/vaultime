@@ -138,7 +138,12 @@ pub fn keep(stored: &Stored, key: &AccountKey) -> Result<()> {
     let _writes = writes();
     if unsaved_sign_in().is_some() || kept_one_that_reads()? {
         return Err(VaultimeError::Invalid(
-            "This device is signed in already. Sign out first to sign in again.".into(),
+            concat!(
+                "This ",
+                device!(),
+                " is signed in already. Sign out first to sign in again."
+            )
+            .into(),
         ));
     }
     secure_storage::store_account_session(&to_json(stored)?)?;

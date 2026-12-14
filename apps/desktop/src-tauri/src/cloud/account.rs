@@ -1608,7 +1608,9 @@ mod tests {
         signed_in(&address, &earlier);
         let refused = sign_in(&address, "anna", PASSWORD, &device()).unwrap_err();
         assert!(
-            refused.to_string().contains("signed in already"),
+            refused
+                .to_string()
+                .contains(concat!("This ", device!(), " is signed in already")),
             "{refused}"
         );
         assert!(session::Online::open().unwrap().key == earlier);
