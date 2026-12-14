@@ -20,7 +20,7 @@ Inside the data folder:
 : Copies of your cover art and other images, with a small copy of each cover for the library and its colors. Backups take the images, the small copies and colors are made again.
 
 `backups`
-: Automatic backups, unless you picked another folder, and the backup of a data folder copied from another machine, see [The ledger](ledger.md#a-copied-data-folder).
+: Automatic backups, unless you picked another folder. Wherever those go, the backups before a merge and before a restore, for paired devices and after play stay here, and so does the backup of a data folder copied from another machine, see [The ledger](ledger.md#a-copied-data-folder). The backup made on quit waits here until the next daily check carries it to where the automatic backups go.
 
 `automatic-backups.json`
 : The place in line of the newest automatic backup, which tells which backup is newer whatever the clock says. No backup carries it.
