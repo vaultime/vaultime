@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { ArchiveRestore, Loader2, Trash2 } from "lucide-react";
+import { Notice } from "@/components/layout/Page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -86,6 +87,7 @@ export function RestoreBackupDialog({
   takeOver,
   onTakeOverChange,
   busy,
+  error,
   onRestore,
   onCancel,
 }: {
@@ -100,6 +102,8 @@ export function RestoreBackupDialog({
   takeOver: boolean;
   onTakeOverChange: (takeOver: boolean) => void;
   busy: boolean;
+  /** Why the last restore from this dialog failed. */
+  error: string | null;
   onRestore: () => void;
   /** Closes the dialog and keeps the backup in it while it fades. */
   onCancel: () => void;
@@ -139,6 +143,8 @@ export function RestoreBackupDialog({
             </p>
           </div>
         )}
+
+        {error && <Notice tone="warning">{error}</Notice>}
 
         <DialogFooter>
           <Button type="button" variant="ghost" onClick={onCancel}>

@@ -83,6 +83,10 @@ export function CloudPage() {
   // failed never reads as a server without any.
   const [listed, setListed] = useState(false);
   const [restoreTarget, setRestoreTarget] = useState<CloudBackupRecord | null>(null);
+  // Shown in the restore dialog, which covers the page while it is open.
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+  // A restore that fails after the player closed its dialog says so on the page.
+  const restoreShown = useRef(false);
   const [deleteTarget, setDeleteTarget] = useState<CloudBackupRecord | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [recovering, setRecovering] = useState(false);
@@ -169,6 +173,10 @@ export function CloudPage() {
   useEffect(() => {
     shownAccount.current = accountId;
   }, [accountId]);
+
+  useEffect(() => {
+    restoreShown.current = restoreDialogOpen;
+  }, [restoreDialogOpen]);
 
   // An automatic backup while the page is open shows in its list too.
   useEffect(() => {
@@ -269,6 +277,7 @@ export function CloudPage() {
     setRemoteBackupBusy(true);
     setErrorMessage(null);
     setStatusMessage(null);
+    setRestoreError(null);
 
     try {
       const result = await restoreRemoteBackup(restoreTarget.id, takeOver && takesOver);
@@ -276,7 +285,8 @@ export function CloudPage() {
       setRestoreTarget(null);
       setStatusMessage(await finishRestore("Cloud backup", result.restored_summary));
     } catch (error) {
-      setErrorMessage(describeError(error));
+      if (restoreShown.current) setRestoreError(describeError(error));
+      else setErrorMessage(describeError(error));
     } finally {
       setRemoteBackupBusy(false);
     }
@@ -315,6 +325,7 @@ export function CloudPage() {
   function openRestoreDialog(backup: CloudBackupRecord) {
     setRestoreTarget(backup);
     setRestoreDialogOpen(true);
+    setRestoreError(null);
     setFreshInstall(null);
     setTakeOver(true);
     getThisPc()
@@ -589,6 +600,7 @@ export function CloudPage() {
         takeOver={takeOver}
         onTakeOverChange={setTakeOver}
         busy={remoteBackupBusy}
+        error={restoreError}
         onRestore={() => void handleRestoreRemoteBackup()}
         onCancel={() => setRestoreDialogOpen(false)}
       />

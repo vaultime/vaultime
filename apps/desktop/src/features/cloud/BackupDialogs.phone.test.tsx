@@ -34,6 +34,7 @@ describe("restoring a cloud backup on a phone", () => {
         takeOver={false}
         onTakeOverChange={() => {}}
         busy={false}
+        error={null}
         onRestore={() => {}}
         onCancel={() => {}}
       />,

@@ -168,6 +168,36 @@ describe("restoring a cloud backup", () => {
     expect(await restoreTheBackup()).not.toContain("set up again");
     await waitFor(() => expect(restoreRemoteBackup).toHaveBeenCalledWith("backup-1", false));
   });
+
+  it("shows a failure in its dialog", async () => {
+    vi.mocked(getThisPc).mockResolvedValue(thisPc(false));
+    const restoreRemoteBackup = vi.fn().mockRejectedValue(new Error("the download does not match its checksum"));
+    renderPage(cloudBackup("laptop"), restored(null), { restoreRemoteBackup });
+    await restoreTheBackup();
+
+    const dialog = screen.getByRole("dialog");
+    expect(await within(dialog).findByText("The download does not match its checksum")).toBeTruthy();
+    // Closed, the page leaves it out, and opened again, the dialog starts without it.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByText("The download does not match its checksum")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    expect(within(await screen.findByRole("dialog")).queryByText("The download does not match its checksum")).toBeNull();
+  });
+
+  it("shows a failure after a close on the page", async () => {
+    // The player closed the dialog while the restore still ran.
+    vi.mocked(getThisPc).mockResolvedValue(thisPc(false));
+    let fail: (error: Error) => void = () => {};
+    const restoreRemoteBackup = vi.fn().mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+    renderPage(cloudBackup("laptop"), restored(null), { restoreRemoteBackup });
+    await restoreTheBackup();
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await act(async () => fail(new Error("the cloud server is not reachable")));
+    expect(screen.getByText("The cloud server is not reachable")).toBeTruthy();
+  });
 });
 
 describe("the account on the Cloud page", () => {
