@@ -303,6 +303,10 @@ mod tests {
             31,
             "96f24ed9d634227f2503bd322c19ced6d4b20c4a73548ef6e9cfba40bbc1b10bc95e4f480f2c5c6c385d7de9353293ea",
         ),
+        (
+            32,
+            "fea2cacb55de1d92703a5bc3569f7dd55fdff248613f3a3ec21a72473cb10be7c9cca45fd3e55e89a7c38e43f4a91ab8",
+        ),
     ];
 
     #[test]

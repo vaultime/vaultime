@@ -259,8 +259,7 @@ pub async fn new_recovery_key(
     current.check(&mut tx, session.account_id).await?;
     sqlx::query(
         "UPDATE cloud_account_keys
-         SET recovery_hash = $2, recovery_wrap = $3, key_generation = key_generation + 1,
-             updated_at = clock_timestamp()
+         SET recovery_hash = $2, recovery_wrap = $3, key_generation = key_generation + 1
          WHERE account_id = $1",
     )
     .bind(session.account_id)
@@ -299,8 +298,7 @@ async fn set_password(
     sqlx::query(
         "UPDATE cloud_account_keys
          SET kdf_salt = $2, kdf_memory_kib = $3, kdf_passes = $4, kdf_lanes = $5,
-             login_hash = $6, password_wrap = $7, key_generation = key_generation + 1,
-             updated_at = clock_timestamp()
+             login_hash = $6, password_wrap = $7, key_generation = key_generation + 1
          WHERE account_id = $1",
     )
     .bind(account_id)
@@ -371,6 +369,22 @@ mod tests {
             account,
             session["access_token"].as_str().unwrap().to_owned(),
         )
+    }
+
+    #[sqlx::test]
+    async fn keys_keep_no_change_time(db: PgPool) {
+        // Nothing reads when a password or recovery key last changed.
+        let columns: Vec<String> = sqlx::query_scalar(
+            "SELECT column_name::TEXT FROM information_schema.columns
+             WHERE table_name = 'cloud_account_keys' ORDER BY column_name",
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert!(
+            !columns.iter().any(|column| column == "updated_at"),
+            "{columns:?}"
+        );
     }
 
     #[sqlx::test]
