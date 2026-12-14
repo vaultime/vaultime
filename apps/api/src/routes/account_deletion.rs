@@ -23,6 +23,7 @@ use crate::auth::DeviceSession;
 use crate::challenges::{Lock, signed_by_session};
 use crate::constants::MAINTENANCE_INTERVAL_SECS;
 use crate::error::{AppError, AppResult};
+use crate::files::sync_folder;
 use crate::limits::Client;
 use crate::models::KeyChangeProof;
 
@@ -101,12 +102,14 @@ async fn sweep(state: &AppState) -> AppResult<()> {
 
 /// Removes the folder of a deleted account's backups and artwork, then the
 /// note of the account and the notes of its files. A folder that does not go
-/// keeps them for the next sweep.
+/// keeps them for the next sweep. Its removal reaches the disk before the
+/// notes go, also where an earlier sweep removed it, so a power cut never
+/// brings back a folder that no note names.
 async fn remove_folder(state: &AppState, account_id: Uuid) -> AppResult<()> {
-    let folder = state.config.backup_root.join(account_id.to_string());
-    match tokio::fs::remove_dir_all(folder).await {
-        Ok(()) => tracing::info!(%account_id, "removed the folder of a deleted account"),
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
+    let root = &state.config.backup_root;
+    let removed = match tokio::fs::remove_dir_all(root.join(account_id.to_string())).await {
+        Ok(()) => true,
+        Err(error) if error.kind() == ErrorKind::NotFound => false,
         Err(error) => {
             tracing::error!(
                 %account_id,
@@ -115,6 +118,17 @@ async fn remove_folder(state: &AppState, account_id: Uuid) -> AppResult<()> {
             );
             return Ok(());
         }
+    };
+    if let Err(error) = sync_folder(root).await {
+        tracing::error!(
+            %account_id,
+            error = %error,
+            "the removal of the folder of a deleted account did not reach the disk, so the next sweep tries again"
+        );
+        return Ok(());
+    }
+    if removed {
+        tracing::info!(%account_id, "removed the folder of a deleted account");
     }
     sqlx::query(
         "WITH files AS (DELETE FROM cloud_removed_files WHERE account_id = $1)
@@ -370,5 +384,20 @@ mod tests {
         assert!(!carol.exists());
         assert_eq!(notes(&db).await, 0);
         assert!(anna.exists() && unknown.exists());
+    }
+
+    // Only Linux writes a folder's entries to disk, and the server runs there.
+    #[cfg(unix)]
+    #[sqlx::test]
+    async fn note_waits_for_synced_root(db: PgPool) {
+        // The test's root was never made, so its sync fails.
+        let server = Server::new(db.clone());
+        server.sign_up_device(&NewAccount::new("anna")).await;
+        sqlx::query("DELETE FROM cloud_accounts")
+            .execute(&db)
+            .await
+            .unwrap();
+        sweep(&server.state).await.unwrap();
+        assert_eq!(notes(&db).await, 1);
     }
 }
