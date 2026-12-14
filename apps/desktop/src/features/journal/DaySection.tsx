@@ -464,7 +464,7 @@ export const DaySection = memo(function DaySection({
                   }
                 >
                   <p className="font-prose max-w-[68ch] text-xl leading-snug">
-                    <PhraseText phrase={statusSentence(change.status, title, change.played_before_ms)} />
+                    <PhraseText phrase={statusSentence(change.status, title, change.played_before_ms, change.id)} />
                   </p>
                 </EntryRow>
               );

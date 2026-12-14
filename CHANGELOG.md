@@ -28,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Connections count by sign-in, not by address.** A server that devices reach directly, with its own certificate or past a proxy you have not listed, no longer gives each address 32 connections and 8 handshakes and no longer picks the connection it closes by network, as one address may hold a whole home or a carrier's customers and one device may come from many. This reverses how 0.8 shared connections out. The server holds 512 connections and 256 handshakes in all, and at the limit closes the handshake that waited longest, or a connection without a request in flight: first one that never carried the request of a signed-in device, the least recently active, then one of the device that holds the most. Connections of a listed proxy stay out of this count.
 - **One device holds no account up, and a flood leaves room.** Each device may have 8 requests running at once beside its account's 16, counted before anything else of the request, so a resent change of a busy device writes nothing either. Requests without a sign-in token that checks, as sign-ups, sign-ins, renewals and joins of a phone, hold at most a quarter of the server's connections, 128, counted from when their body came whole until their answer went out, and a further one gets 503 with a wait of ten seconds.
 
+### Library
+
+- **Put a game on hold.** A game you set aside to come back to can be marked On hold, beside Backlog, Playing, Finished and Dropped, on its page, in the command palette and in the library's filter and groups. The journal notes the day you put it on hold. A device with an older Vaultime takes in the backups of this version once it is updated.
+
 ### Interface
 
 - **Xbox, HoYoPlay and Amazon Games get symbols of their own.** The library's launchers in the rail show a gamepad for Xbox, sparkles for HoYoPlay and a parcel for Amazon Games, where all three showed the same shop before. Their owners allow no such use of their logos, so these are plain symbols.

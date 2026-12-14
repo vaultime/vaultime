@@ -200,6 +200,6 @@ export interface CoreError {
 }
 
 /** Where a game stands for the player. */
-export type GameStatus = "backlog" | "playing" | "finished" | "dropped";
+export type GameStatus = "backlog" | "playing" | "on_hold" | "finished" | "dropped";
 
 

@@ -78,9 +78,15 @@ describe("groupGames", () => {
 
   it("groups by status", () => {
     // Statuses go in their own order, games without one last.
-    const games = [entry("a", { status: "finished" }), entry("b"), entry("c", { status: "backlog" })];
+    const games = [
+      entry("a", { status: "finished" }),
+      entry("b"),
+      entry("c", { status: "backlog" }),
+      entry("d", { status: "on_hold" }),
+    ];
     expect(shape(groupGames(games, "status", context))).toEqual([
       ["Backlog", ["c"]],
+      ["On hold", ["d"]],
       ["Finished", ["a"]],
       ["No status", ["b"]],
     ]);

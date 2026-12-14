@@ -45,7 +45,7 @@ Find a game
 : The field at the top filters by title, the titles of linked installs included. On All games, Favorites and a launcher's page ++Ctrl+F++ jumps there, on other pages it opens the command palette.
 
 Status
-: **All**, **Backlog**, **Playing**, **Finished** and **Dropped** show the games with that status, each with its count. Statuses no game has stay out.
+: **All**, **Backlog**, **Playing**, **On hold**, **Finished** and **Dropped** show the games with that status, each with its count. Statuses no game has stay out.
 
 Group
 : **Launcher**, **Last played**, **Status** and **PC** split the games under headings. Last played reads **Past week**, **Past month**, **Past year**, **Longer ago** and **Not played yet**. A game with copies from two launchers or on two PCs shows in both groups. **PC** is there once the sessions of another PC are merged.

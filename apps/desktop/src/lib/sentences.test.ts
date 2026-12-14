@@ -235,14 +235,28 @@ describe("lastPlayedLine", () => {
 
 describe("statusSentence", () => {
   it("writes status changes with playtime", () => {
-    expect(statusSentence("finished", "Hades II", 42 * HOUR_MS)).toEqual({
+    expect(statusSentence("finished", "Hades II", 42 * HOUR_MS, "a")).toEqual({
       before: "You finished ",
       em: "Hades II",
       after: " after forty-two hours.",
     });
-    expect(statusSentence("dropped", "Celeste", 3 * HOUR_MS).after).toBe(" down after three hours.");
-    expect(statusSentence("finished", "Celeste", 0).after).toBe(".");
-    expect(statusSentence("backlog", "Outer Wilds", 0)).toEqual({ before: "", em: "Outer Wilds", after: " went on your list." });
+    expect(statusSentence("dropped", "Celeste", 3 * HOUR_MS, "a").after).toBe(" down after three hours.");
+    expect(statusSentence("finished", "Celeste", 0, "a").after).toBe(".");
+    expect(statusSentence("backlog", "Outer Wilds", 0, "a")).toEqual({ before: "", em: "Outer Wilds", after: " went on your list." });
+  });
+
+  it("varies on hold by change", () => {
+    // Each change keeps its wording, and a game not played yet names no time.
+    const ids = ["a", "b", "c", "d", "e", "f"];
+    const lines = ids.map((id) => statusSentence("on_hold", "Hades II", 42 * HOUR_MS, id));
+    expect(new Set(lines.map((line) => line.before + line.after)).size).toBe(3);
+    expect(statusSentence("on_hold", "Hades II", 42 * HOUR_MS, "a")).toEqual(lines[0]);
+    for (const line of lines) expect(line.em).toBe("Hades II");
+    expect(lines.map((line) => line.after)).toContain(" on hold after forty-two hours.");
+    expect(lines.map((line) => line.after)).toContain(" aside for later, forty-two hours in.");
+    expect(lines.map((line) => line.after)).toContain(" after forty-two hours, to pick up again later.");
+    const fresh = ids.map((id) => statusSentence("on_hold", "Hades II", 0, id).after ?? "");
+    expect(new Set(fresh)).toEqual(new Set([" on hold.", " aside for later.", " for later."]));
   });
 });
 

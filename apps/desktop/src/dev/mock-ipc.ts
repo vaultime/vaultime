@@ -213,6 +213,7 @@ let statusChanges: GameStatusChange[] =
         { id: "status-2", game_id: "game-6", status: "playing", changed_at: iso(now - 20 * DAY_MS) },
         { id: "status-3", game_id: "game-2", status: "finished", changed_at: iso(now - DAY_MS - 3 * HOUR_MS) },
         { id: "status-4", game_id: "game-7", status: "dropped", changed_at: iso(now - 9 * DAY_MS) },
+        { id: "status-5", game_id: "game-3", status: "on_hold", changed_at: iso(now - 2 * DAY_MS - 5 * HOUR_MS) },
       ];
 
 let earlierPlaytime: EarlierPlaytime[] = params.get("earlier") === "1" ? steamPreview.games.map(toEarlier) : [];

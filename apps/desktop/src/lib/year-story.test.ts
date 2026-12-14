@@ -174,7 +174,7 @@ describe("yearStory", () => {
   });
 
   it("lists finished games once", () => {
-    // A game whose finished status was cleared stays out.
+    // A game whose finished status was cleared stays out, and so does one on hold or dropped.
     const { finished } = storyOf(year, {
       changes: [
         { id: "1", game_id: "elden", status: "finished", changed_at: at(2026, 4, 1, 12) },
@@ -184,6 +184,8 @@ describe("yearStory", () => {
         { id: "5", game_id: "hades", status: "none", changed_at: at(2026, 2, 2, 12) },
         { id: "6", game_id: "balatro", status: "finished", changed_at: at(2025, 12, 30, 12) },
         { id: "7", game_id: "secret", status: "finished", changed_at: at(2026, 3, 1, 12) },
+        { id: "8", game_id: "celeste", status: "on_hold", changed_at: at(2026, 5, 1, 12) },
+        { id: "9", game_id: "celeste", status: "dropped", changed_at: at(2026, 7, 1, 12) },
       ],
       hidden: ["secret"],
     });

@@ -16,6 +16,7 @@ import { CAN, DEVICE } from "@/lib/platform";
 import { allOf, mostOfLauncher, mostWentTo } from "@/lib/shares";
 import { dayPartOfHour, formatHoursMinutes, formatRelativeDay, type DayPart } from "@/lib/time";
 import type { GameStatus, LedgerReport, SideBySideGroup } from "@/lib/types";
+import { stableHash } from "@/lib/utils";
 import { amountWords, capitalize, countWords, DAY_PART_WORDS, durationWords, numberWords } from "@/lib/words";
 
 /** A sentence with an optional part set in italics. */
@@ -228,11 +229,22 @@ export function launcherPlaytime(
 
 /**
  * A status change in the journal: "You finished *Hades II* after forty-two
- * hours." `playedMs` is the game's playtime up to the change.
+ * hours." `playedMs` is the game's playtime up to the change. The wording of
+ * a game put on hold varies from change to change, picked by `changeId`, so
+ * each one always reads the same.
  */
-export function statusSentence(status: GameStatus, title: string, playedMs: number): Phrase {
-  const after = playedMs >= MINUTE_MS ? ` after ${amountWords(playedMs)}` : "";
+export function statusSentence(status: GameStatus, title: string, playedMs: number, changeId: string): Phrase {
+  const played = playedMs >= MINUTE_MS ? amountWords(playedMs) : null;
+  const after = played ? ` after ${played}` : "";
   switch (status) {
+    case "on_hold": {
+      const options: Phrase[] = [
+        { before: "You put ", em: title, after: ` on hold${after}.` },
+        { before: "You set ", em: title, after: played ? ` aside for later, ${played} in.` : " aside for later." },
+        { before: "You paused ", em: title, after: played ? `${after}, to pick up again later.` : " for later." },
+      ];
+      return options[stableHash(changeId) % options.length];
+    }
     case "finished":
       return { before: "You finished ", em: title, after: `${after}.` };
     case "dropped":
