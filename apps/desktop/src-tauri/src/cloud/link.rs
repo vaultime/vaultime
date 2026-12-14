@@ -869,7 +869,11 @@ pub fn join(me: &OwnLedger, name: &str) -> Result<String> {
     match answer {
         Ok(_) => Ok(digits),
         Err(refusal) => {
-            *guard = None;
+            // A server that failed or asks to wait may have taken it, and
+            // takes only the same sealed request again as this phone.
+            if refusal.is_final() {
+                *guard = None;
+            }
             Err(refused_link(refusal))
         }
     }
@@ -1365,6 +1369,44 @@ mod tests {
         assert!(matches!(*joining(), Some(PhoneLink::Joined(_))));
         *joining() = None;
         assert_eq!(served.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn busy_server_keeps_the_join() {
+        // The server takes only the same sealed request again as this phone.
+        let _turn = turn();
+        let certificate = TestCertificate::own();
+        let pin = certificate.fingerprint.clone();
+        let refused = |message: &str| json!({ "error": { "message": message } }).to_string();
+        let (_, served) = serve_tls_with(
+            certificate,
+            |address| {
+                let link = opened_link(address, &AccountKey::new().unwrap(), &pin);
+                read(&link.text).unwrap();
+                vec![
+                    ("504 Gateway Timeout", refused("the server took too long")),
+                    ("429 Too Many Requests", refused("too many requests")),
+                    ("200 OK", r#"{"state":"joined"}"#.into()),
+                    ("409 Conflict", refused("another phone used this code")),
+                ]
+            },
+            |_| {},
+        );
+        let phone = device("phone-1", "b");
+        join(&phone, "Pixel").unwrap_err();
+        join(&phone, "Pixel").unwrap_err();
+        join(&phone, "Pixel").unwrap();
+        // A refusal of the request itself ends the code.
+        let error = join(&phone, "Pixel").unwrap_err();
+        assert!(error.to_string().contains("Another phone"), "{error}");
+        assert!(joining().is_none());
+        let requests = served.join().unwrap();
+        assert_eq!(requests.len(), 4);
+        assert!(
+            requests
+                .iter()
+                .all(|sent| sent.json() == requests[0].json())
+        );
     }
 
     #[test]
