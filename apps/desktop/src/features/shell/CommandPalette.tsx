@@ -120,7 +120,7 @@ const FIXED: Command[] = [
     id: "setting-devices-at-home",
     label: "Devices at home",
     // A phone pairs with a computer, which shows the code.
-    hint: PHONE ? "Sync with your computer over your network at home" : "Pair a phone or another device over your network at home",
+    hint: PHONE ? "Sync with your computer over your network at home" : `Pair a phone or another ${ANY_DEVICE} over your network at home`,
     kind: "Setting",
     to: "/settings#devices-at-home",
     needs: "pairDevices",
