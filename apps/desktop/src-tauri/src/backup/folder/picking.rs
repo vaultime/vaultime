@@ -342,7 +342,7 @@ pub fn choose(
 /// were before a pick that failed, and takes out the mark of the key the
 /// pick `made`, given by its key file, which the settle then drops with its
 /// key file and what it sealed. The pick set the folder and its note as
-/// `set`, and puts them back only while the note is still so, see
+/// `set`, or failed to, and puts them back only while the note is so, see
 /// `key::putting_back`, as a copy in the background may meanwhile have
 /// taken the key of the folder picked from the account and noted it, which
 /// then stays with that folder.
@@ -362,7 +362,7 @@ fn undo_pick(
     )?;
     if !put {
         log::info!(
-            "a copy in the background noted a key of the folder picked, which a pick that failed leaves so"
+            "the note of the sync folder is not the one the pick set, as the pick never set it or a copy in the background noted a key of the folder picked since, so it stays"
         );
     }
     if let Some(file) = made
