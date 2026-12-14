@@ -424,8 +424,9 @@ async fn store_backup(
     // deletes the backup or the operator the account.
     .ok_or_else(|| AppError::not_found("backup not found"))?;
     let max_account_bytes = state.config.max_account_bytes;
-    if !fits_beside_what_stays(&mut tx, max_account_bytes, account_id, backup_id).await? {
-        return Err(no_room_beside_newest(max_account_bytes));
+    let (staying, own) = what_stays_beside(&mut tx, account_id, backup_id).await?;
+    if staying > max_account_bytes {
+        return Err(no_room(max_account_bytes, own > max_account_bytes));
     }
     tx.commit().await?;
     Ok(row)
@@ -915,28 +916,37 @@ async fn rotate_complete_backups(
     Ok(())
 }
 
-/// The refusal of a backup that does not fit beside the newest backup of
-/// every other PC, which deleting older backups never helps.
-fn no_room_beside_newest(max_account_bytes: i64) -> AppError {
-    AppError::storage_full(format!(
-        "this account's {} of cloud storage cannot hold this backup beside the newest \
-         backup of every other PC. Delete the backups of a PC you no longer use, or ask \
-         whoever runs the server for more space.",
-        in_units(max_account_bytes)
-    ))
+/// The refusal of a backup that does not fit what rotation never removes,
+/// which deleting older backups never helps: the storage alone, where the
+/// backup with its artwork is `alone` larger, else beside the newest backup
+/// of every other PC.
+fn no_room(max_account_bytes: i64, alone: bool) -> AppError {
+    let storage = in_units(max_account_bytes);
+    AppError::storage_full(if alone {
+        format!(
+            "this backup with its artwork is larger than this account's {storage} of cloud \
+             storage. Ask whoever runs the server for more space."
+        )
+    } else {
+        format!(
+            "this account's {storage} of cloud storage cannot hold this backup beside the \
+             newest backup of every other PC. Delete the backups of a PC you no longer use, or \
+             ask whoever runs the server for more space."
+        )
+    })
 }
 
-/// Whether the backup `backup_id` fits `max_account_bytes` beside the
-/// newest backup of every other PC that registered its keys, which rotation
-/// never removes, with the artwork all of them refer to, each image a block
-/// at least.
-async fn fits_beside_what_stays(
+/// What stays once the backup `backup_id` is in, which has to fit the
+/// account's storage: the backup and the newest backup of every other PC
+/// that registered its keys, which rotation never removes, with the artwork
+/// all of them refer to, each image a block at least. Second, the backup's
+/// own part of it: itself with its artwork.
+async fn what_stays_beside(
     connection: &mut sqlx::PgConnection,
-    max_account_bytes: i64,
     account_id: Uuid,
     backup_id: Uuid,
-) -> AppResult<bool> {
-    let staying = sqlx::query_scalar::<_, i64>(
+) -> AppResult<(i64, i64)> {
+    Ok(sqlx::query_as::<_, (i64, i64)>(
         r#"
         WITH kept AS (
             SELECT id, size_bytes FROM cloud_backups WHERE account_id = $1 AND id = $2
@@ -950,15 +960,24 @@ async fn fits_beside_what_stays(
                   )
                 ORDER BY metadata_json->>$3, taken_order DESC
             ) newest
+        ), images AS (
+            SELECT GREATEST(b.size_bytes, $4) AS bytes, EXISTS (
+                       SELECT 1 FROM cloud_backup_blobs r
+                       WHERE r.account_id = b.account_id AND r.blob_id = b.id
+                         AND r.backup_id = $2
+                   ) AS own
+            FROM cloud_blobs b
+            WHERE b.account_id = $1 AND EXISTS (
+                SELECT 1 FROM cloud_backup_blobs r
+                WHERE r.account_id = b.account_id AND r.blob_id = b.id
+                  AND r.backup_id IN (SELECT id FROM kept)
+            )
         )
         SELECT
             COALESCE((SELECT SUM(size_bytes) FROM kept), 0)::BIGINT
-          + COALESCE((SELECT SUM(GREATEST(b.size_bytes, $4)) FROM cloud_blobs b
-                      WHERE b.account_id = $1 AND EXISTS (
-                          SELECT 1 FROM cloud_backup_blobs r
-                          WHERE r.account_id = b.account_id AND r.blob_id = b.id
-                            AND r.backup_id IN (SELECT id FROM kept)
-                      )), 0)::BIGINT
+              + COALESCE((SELECT SUM(bytes) FROM images), 0)::BIGINT,
+            COALESCE((SELECT size_bytes FROM kept WHERE id = $2), 0)::BIGINT
+              + COALESCE((SELECT SUM(bytes) FROM images WHERE own), 0)::BIGINT
         "#,
     )
     .bind(account_id)
@@ -966,8 +985,7 @@ async fn fits_beside_what_stays(
     .bind(SOURCE_PC_FIELD)
     .bind(IMAGE_BLOCK_BYTES)
     .fetch_one(connection)
-    .await?;
-    Ok(staying <= max_account_bytes)
+    .await?)
 }
 
 /// The backup that making room removes next: of the oldest backup of each
@@ -1925,6 +1943,31 @@ mod db_tests {
         newest.pop();
         newest.insert(0, again);
         assert_eq!(ids(&listed(&server, &token).await), newest);
+    }
+
+    #[sqlx::test]
+    async fn lone_backup_too_large_says_so(db: PgPool) {
+        // No other PC takes room, so the words blame none.
+        let server = Server::with(db, |config| {
+            config.max_account_bytes = 4096;
+            config.max_backup_bytes = 8192;
+        });
+        let (anna, desk) = anna(&server).await;
+        let mut pc = registered(&server, &anna, &desk.access, "pc-a").await;
+        let (_, created) = server
+            .create_backup(&desk.access, &mut pc, &[1; 5000], &[])
+            .await;
+        let id = created["id"].as_str().unwrap();
+        let (status, answer) = server.upload(&desk.access, id, &[1; 5000]).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{answer}");
+        assert_eq!(
+            error_of(&answer),
+            (
+                "storage_full",
+                "this backup with its artwork is larger than this account's 4 KiB of cloud \
+                 storage. Ask whoever runs the server for more space."
+            )
+        );
     }
 
     #[sqlx::test]
