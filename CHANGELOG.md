@@ -300,6 +300,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Play you add never covers a game that just started.** For the first half minute of a session, before its first note of the time, play added by hand or saved from the timer for play away could cover the same game's running session, and the time counted twice. A running session now covers its time from its start.
 - **Steam screenshots show under the play they were taken in.** A session the PC you took over left running collected every Steam screenshot of its game taken since, and one whose clock was set back while it ran missed those of its play before its start. Screenshots now go where the session's play lies.
 - **A PC that wakes up without you counts no active time.** Input in the last seconds before the PC went to sleep, and controller input on every system, counted as input after it woke up, so up to the idle time after a wake counted as active while nobody played. Such input now counts as from before the sleep.
+- **Sleeps in a row count in full.** When the PC slept again without input since the last sleep, Linux and macOS took only the newest sleep from the time since your last input, so a short second sleep could count minutes as active. Every sleep since that input counts now.
 
 ## [0.7.1] - 2026-11-18
 

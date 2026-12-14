@@ -109,7 +109,8 @@ pub(crate) struct IdleReadings {
     /// or where that does not read.
     noted: Option<i64>,
     /// Input up to this time may have come before a sleep, with how long
-    /// the device had slept before it. It is the first snapshot after the
+    /// the device had slept before it, or before the sleeps in a row
+    /// without input in between. It is the first snapshot after the
     /// sleep, as the sleep fell somewhere since the one before. The
     /// monotonic clock stops in one on Linux and macOS, and controller input
     /// counts from the snapshot that collects it, so such input would pass
@@ -142,6 +143,12 @@ impl IdleReadings {
         if let Some(then) = self.noted
             && asleep_ms.is_some_and(|asleep| asleep - then > SUSPEND_DETECT_MS)
         {
+            // Without input since the sleep before, the last input lies
+            // past both.
+            let then = match self.before_sleep {
+                Some((before, earlier)) if self.last.is_none_or(|last| last <= before) => earlier,
+                _ => then,
+            };
             self.before_sleep = Some((now, then));
         }
         self.noted = asleep_ms;
@@ -1252,6 +1259,25 @@ mod tests {
             IdleTime::Read(input_at),
             "nor on the snapshots after it"
         );
+    }
+
+    #[test]
+    fn sleeps_without_input_add_up() {
+        let (second, hour) = (Duration::from_secs(1), Duration::from_secs(3_600));
+        let mut readings = IdleReadings::new();
+        let start = Instant::now() + Duration::from_secs(60);
+        let input = start.checked_sub(second).unwrap();
+        readings.note(DesktopIdle::Read(second), None, start, Some(1_000));
+        // An hour asleep, then two more without input in between.
+        let woke = start + second * 5 + run_in_sleep(hour);
+        let read = |now: Instant| DesktopIdle::Read(now.duration_since(input));
+        readings.note(read(woke), None, woke, Some(1_000 + 3_600_000));
+        let again = woke + second * 5 + run_in_sleep(hour * 2);
+        let shown = readings.note(read(again), None, again, Some(1_000 + 3 * 3_600_000));
+        assert_eq!(readings.before_sleep, Some((again, 1_000)));
+        if IDLE_TIME_STOPS_IN_SLEEP {
+            assert_eq!(shown, IdleTime::Read(input.checked_sub(hour * 3).unwrap()));
+        }
     }
 
     /// Screensaver resets, which SDL games send every 30 seconds, must not
