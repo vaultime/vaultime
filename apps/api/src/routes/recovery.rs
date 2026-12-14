@@ -185,9 +185,10 @@ impl CurrentPassword {
                 .await?;
         let client = LimitKey::of(&session.family_id.to_string(), client);
         let limits = &state.limits;
-        if !limits.auth_by_client.allow(&client) || !limits.try_sign_in(&name, &client) {
+        if !limits.auth_by_client.allow(&client) {
             return Err(AppError::too_many_requests());
         }
+        limits.try_sign_in(&name, &client)?;
         failures::attempt(&state.db, &failures::name_key(&state.config, &name)).await?;
         Ok(Self {
             presented,

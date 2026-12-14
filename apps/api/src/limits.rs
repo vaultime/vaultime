@@ -27,10 +27,10 @@ use crate::constants::{
     LINK_REQUESTS_PER_WINDOW_PER_LINK, LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT,
     LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT, MAX_CONCURRENT_OLD_PASSWORD_CHECKS,
     MAX_REQUESTS_PER_ACCOUNT, RATE_LIMIT_KEYS_PER_RUNG, RATE_LIMIT_OWN_KEYS, RATE_WINDOW_SECS,
-    REFRESHES_PER_WINDOW_PER_SESSION, SIGN_IN_FAILURES_FORGOTTEN_SECS, TOP_RUNG_PREFIX_BITS,
-    UPLOAD_LOCK_WAIT_SECS,
+    REFRESHES_PER_WINDOW_PER_SESSION, SECS_PER_HOUR, SIGN_IN_FAILURES_FORGOTTEN_SECS,
+    TOP_RUNG_PREFIX_BITS, UPLOAD_LOCK_WAIT_SECS,
 };
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, whole_units};
 use crate::keys::keyed_hash;
 
 pub struct Limits {
@@ -85,11 +85,12 @@ impl Limits {
         }
     }
 
-    /// Counts a sign-in try at `name` from `client` and says whether that
-    /// address may still try the name. Counted before the password is
-    /// checked, so tries sent at once cannot all slip through, and a right
-    /// password or recovery key gives them back through `signed_in`.
-    pub fn try_sign_in(&self, name: &str, client: &LimitKey) -> bool {
+    /// Counts a sign-in try at `name` from `client` and refuses it while
+    /// that address may not try the name, saying for how long where its
+    /// tries of the day are used up. Counted before the password is checked,
+    /// so tries sent at once cannot all slip through, and a right password
+    /// or recovery key gives them back through `signed_in`.
+    pub fn try_sign_in(&self, name: &str, client: &LimitKey) -> AppResult<()> {
         self.try_sign_in_at(&client.at_name(name), Instant::now())
     }
 
@@ -102,13 +103,27 @@ impl Limits {
             .allow(&client.at_name(name))
     }
 
-    fn try_sign_in_at(&self, key: &LimitKey, now: Instant) -> bool {
+    fn try_sign_in_at(&self, key: &LimitKey, now: Instant) -> AppResult<()> {
         // Both count, so tries refused by the quick stop use up the day too.
         let quick = self.sign_ins_by_name_and_client.count(key, now)
             <= self.sign_ins_by_name_and_client.max;
-        let daily = self.daily_sign_ins_by_name_and_client.count(key, now)
-            <= self.daily_sign_ins_by_name_and_client.max;
-        quick && daily
+        let day = &self.daily_sign_ins_by_name_and_client;
+        let (daily, left) = day.counted(key, now);
+        // The day's stop first, as the quick one ends long before it.
+        if daily > day.max {
+            let hours = whole_units(
+                i64::try_from(left.as_secs()).unwrap_or(i64::MAX),
+                SECS_PER_HOUR,
+                "hour",
+            );
+            return Err(AppError::TooManyRequests(format!(
+                "too many wrong passwords for this account from here today. Try again in {hours}."
+            )));
+        }
+        if !quick {
+            return Err(AppError::too_many_requests());
+        }
+        Ok(())
     }
 
     /// Forgets the tries at `name` from `client`, of the password and of the
@@ -360,6 +375,11 @@ impl RateLimiter {
     /// its own key while there is room, else under the narrowest rung of its
     /// ladder that counts already or has room, else at its top rung's place.
     fn count(&self, key: &LimitKey, now: Instant) -> u32 {
+        self.counted(key, now).0
+    }
+
+    /// `count`, with what is left of the window that count runs in.
+    fn counted(&self, key: &LimitKey, now: Instant) -> (u32, Duration) {
         let mut counts = self.counts();
         let own = self.digest(OWN_KEY, &key.own);
         if counts.takes(&own, OWN_TIER, RATE_LIMIT_OWN_KEYS) {
@@ -410,8 +430,15 @@ impl Counts {
         self.kept[tier] < room || self.entries.contains_key(digest)
     }
 
-    /// Counts a request under `digest` of `tier` and returns its count.
-    fn bump(&mut self, digest: [u8; 32], tier: usize, now: Instant, window: Duration) -> u32 {
+    /// Counts a request under `digest` of `tier` and returns its count, with
+    /// what is left of its window.
+    fn bump(
+        &mut self,
+        digest: [u8; 32],
+        tier: usize,
+        now: Instant,
+        window: Duration,
+    ) -> (u32, Duration) {
         let kept = &mut self.kept;
         let entry = self.entries.entry(digest).or_insert_with(|| {
             kept[tier] += 1;
@@ -425,7 +452,8 @@ impl Counts {
             (entry.since, entry.count) = (now, 0);
         }
         entry.count = entry.count.saturating_add(1);
-        entry.count
+        let left = window.saturating_sub(now.saturating_duration_since(entry.since));
+        (entry.count, left)
     }
 }
 
@@ -459,8 +487,9 @@ impl Top {
     }
 
     /// Counts a request of the network `top` at `elapsed` since the limiter
-    /// began and returns its count in the current window.
-    fn bump(&mut self, top: AddressRange, elapsed: Duration, window: Duration) -> u32 {
+    /// began and returns its count in the current window, with what is left
+    /// of that window.
+    fn bump(&mut self, top: AddressRange, elapsed: Duration, window: Duration) -> (u32, Duration) {
         let at = self.place(top);
         let now = u32::try_from(elapsed.as_secs()).unwrap_or(u32::MAX);
         let window = u32::try_from(window.as_secs()).unwrap_or(u32::MAX);
@@ -469,7 +498,8 @@ impl Top {
             (*since, *count) = (now, 0);
         }
         *count = count.saturating_add(1);
-        *count
+        let left = window.saturating_sub(now.saturating_sub(*since));
+        (*count, Duration::from_secs(u64::from(left)))
     }
 
     /// Takes one request of the network `top` back from its place's count.
@@ -865,16 +895,48 @@ mod tests {
         let mut taken = 0;
         for round in 0..windows {
             for _ in 0..quick {
-                if limits.try_sign_in_at(&anna, start + window * round) {
+                if limits.try_sign_in_at(&anna, start + window * round).is_ok() {
                     taken += 1;
                 }
             }
         }
         assert_eq!(taken, LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT);
-        assert!(limits.try_sign_in_at(&from("10.0.0.2").at_name("anna"), start));
-        assert!(limits.try_sign_in_at(&from("10.0.0.1").at_name("ben"), start));
+        assert!(
+            limits
+                .try_sign_in_at(&from("10.0.0.2").at_name("anna"), start)
+                .is_ok()
+        );
+        assert!(
+            limits
+                .try_sign_in_at(&from("10.0.0.1").at_name("ben"), start)
+                .is_ok()
+        );
         let day = Duration::from_secs(SIGN_IN_FAILURES_FORGOTTEN_SECS.unsigned_abs());
-        assert!(limits.try_sign_in_at(&anna, start + day));
+        assert!(limits.try_sign_in_at(&anna, start + day).is_ok());
+    }
+
+    #[test]
+    fn used_up_day_says_hours_left() {
+        // The quick stop alone asks for a few minutes.
+        let limits = Limits::new();
+        let start = Instant::now();
+        let anna = from("10.0.0.1").at_name("anna");
+        let refusal = |at: Instant| match limits.try_sign_in_at(&anna, at) {
+            Err(AppError::TooManyRequests(message)) => message,
+            other => panic!("{other:?}"),
+        };
+        for _ in 0..LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT {
+            assert!(limits.try_sign_in_at(&anna, start).is_ok());
+        }
+        assert!(refusal(start).ends_with("in a few minutes."));
+        for _ in LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT
+            ..LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT
+        {
+            refusal(start);
+        }
+        // Three and a half hours before the day is over, rounded up.
+        let later = start + Duration::from_secs(41 * SECS_PER_HOUR.unsigned_abs() / 2);
+        assert!(refusal(later).ends_with("Try again in 4 hours."));
     }
 
     #[test]
@@ -882,11 +944,11 @@ mod tests {
         let limits = Limits::new();
         let client = from("10.0.0.1");
         for _ in 0..LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT {
-            assert!(limits.try_sign_in("anna", &client));
+            assert!(limits.try_sign_in("anna", &client).is_ok());
         }
-        assert!(!limits.try_sign_in("anna", &client));
+        assert!(limits.try_sign_in("anna", &client).is_err());
         limits.signed_in("anna", &client, Proved::Password);
-        assert!(limits.try_sign_in("anna", &client));
+        assert!(limits.try_sign_in("anna", &client).is_ok());
     }
 
     #[test]
@@ -895,13 +957,13 @@ mod tests {
         let limits = Limits::new();
         let client = from("10.0.0.1");
         for _ in 0..LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT {
-            assert!(limits.try_sign_in("anna", &client));
+            assert!(limits.try_sign_in("anna", &client).is_ok());
             assert!(limits.try_recovery("anna", &client));
         }
-        assert!(!limits.try_sign_in("anna", &client));
+        assert!(limits.try_sign_in("anna", &client).is_err());
         assert!(!limits.try_recovery("anna", &client));
         limits.signed_in("anna", &client, Proved::RecoveryKey);
-        assert!(limits.try_sign_in("anna", &client));
+        assert!(limits.try_sign_in("anna", &client).is_ok());
         assert!(limits.try_recovery("anna", &client));
     }
 
@@ -914,7 +976,7 @@ mod tests {
         for _ in 0..=day.max {
             day.count(&client.at_name("anna"), Instant::now());
         }
-        assert!(!limits.try_sign_in("anna", &client));
+        assert!(limits.try_sign_in("anna", &client).is_err());
         assert!(limits.try_recovery("anna", &client));
     }
 
@@ -931,8 +993,8 @@ mod tests {
             fill_all(limiter, now);
         }
         // A flood from another network uses up its own place.
-        while limits.try_sign_in("anna", &from("10.9.0.1")) {}
-        assert!(limits.try_sign_in("anna", &from("10.0.0.1")));
+        while limits.try_sign_in("anna", &from("10.9.0.1")).is_ok() {}
+        assert!(limits.try_sign_in("anna", &from("10.0.0.1")).is_ok());
         assert!(limits.try_recovery("anna", &from("10.0.0.1")));
     }
 
@@ -982,19 +1044,19 @@ mod tests {
         let max = LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT;
         let limits = full_of_names();
         for _ in 0..max {
-            assert!(limits.try_sign_in("anna", &client));
+            assert!(limits.try_sign_in("anna", &client).is_ok());
         }
         // A right recovery key of its own account gives none of them back.
         assert!(limits.try_recovery("mallory", &client));
         limits.signed_in("mallory", &client, Proved::RecoveryKey);
-        assert!(!limits.try_sign_in("anna", &client));
+        assert!(limits.try_sign_in("anna", &client).is_err());
 
         // Nor does a right password give back tries of recovery keys.
         let limits = full_of_names();
         for _ in 0..max {
             assert!(limits.try_recovery("anna", &client));
         }
-        assert!(limits.try_sign_in("mallory", &client));
+        assert!(limits.try_sign_in("mallory", &client).is_ok());
         limits.signed_in("mallory", &client, Proved::Password);
         assert!(!limits.try_recovery("anna", &client));
     }

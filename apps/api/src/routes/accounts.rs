@@ -220,9 +220,10 @@ async fn check_old_password(
     let hash = hash.ok_or_else(|| AppError::forbidden(NO_OLD_PASSWORD))?;
     let client = client_key(&state.config, peer, headers);
     let limits = &state.limits;
-    if !limits.auth_by_client.allow(&client) || !limits.try_sign_in(&name, &client) {
+    if !limits.auth_by_client.allow(&client) {
         return Err(AppError::too_many_requests());
     }
+    limits.try_sign_in(&name, &client)?;
     let failures_key = failures::name_key(&state.config, &name);
     failures::attempt(&state.db, &failures_key).await?;
     if !same_old_password(state, hash, password.to_owned()).await? {
@@ -381,9 +382,10 @@ pub async fn login(
     let presented = login_hash(&LoginKind::Password, &payload.login_key)?;
     let client = client_key(&state.config, peer, &headers);
     let limits = &state.limits;
-    if !limits.auth_by_client.allow(&client) || !limits.try_sign_in(&name, &client) {
+    if !limits.auth_by_client.allow(&client) {
         return Err(AppError::too_many_requests());
     }
+    limits.try_sign_in(&name, &client)?;
     let failures_key = failures::name_key(&state.config, &name);
     failures::attempt(&state.db, &failures_key).await?;
 
@@ -493,7 +495,7 @@ pub async fn refresh(
 
 #[cfg(all(test, feature = "db-tests"))]
 mod tests {
-    use axum::http::{Method, StatusCode};
+    use axum::http::{HeaderMap, Method, StatusCode};
     use serde_json::{Value, json};
     use sqlx::PgPool;
 
@@ -501,11 +503,12 @@ mod tests {
 
     use crate::challenges::KEYS_CHANGED;
     use crate::constants::{
-        DEFAULT_KDF_MEMORY_KIB, LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT,
-        SIGN_IN_FAILURES_BEFORE_WAIT,
+        DEFAULT_KDF_MEMORY_KIB, LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT,
+        LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT, SIGN_IN_FAILURES_BEFORE_WAIT,
     };
     use crate::failures;
     use crate::keys::{LoginKind, login_hash};
+    use crate::limits::client_key;
     use crate::testing::{
         NewAccount, OLD_PASSWORD, Server, Session, error_of, key_change, tag, until_held_up,
     };
@@ -797,6 +800,25 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[sqlx::test]
+    async fn used_up_day_names_hours_left(db: PgPool) {
+        // The tries one address has at a name in a day are gone.
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        server.sign_up_device(&anna).await;
+        let peer = std::net::SocketAddr::from(([127, 0, 0, 1], 40_000));
+        let client = client_key(&server.state.config, peer, &HeaderMap::new());
+        for _ in 0..LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT {
+            let _ = server.state.limits.try_sign_in("anna", &client);
+        }
+        let (status, answer) = server.log_in("anna", &anna.login_key()).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+        assert_eq!(
+            error_of(&answer).1,
+            "too many wrong passwords for this account from here today. Try again in 24 hours."
+        );
     }
 
     #[sqlx::test]
