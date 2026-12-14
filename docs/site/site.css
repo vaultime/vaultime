@@ -123,6 +123,9 @@ section.doc .lead { margin-top: 10px; font-size: 14px; color: var(--faint); }
 .prose h1 { font-family: var(--display); font-stretch: 125%; font-weight: 760; font-size: clamp(36px, 6vw, 56px); line-height: 1.05; letter-spacing: -0.02em; }
 .prose h2 { font-family: var(--display); font-stretch: 125%; font-weight: 760; font-size: 26px; margin-top: 44px; letter-spacing: -0.02em; }
 .prose h3 { font-size: 15px; font-weight: 600; margin-top: 28px; }
+/* A release of the changelog with its day. */
+.prose h2.version { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin-top: 64px; padding-top: 28px; border-top: 1px solid var(--rule); }
+.release-date { font-family: var(--sans); font-stretch: 100%; font-size: 14px; font-weight: 500; letter-spacing: 0; color: var(--faint); }
 .prose p, .prose ul { margin-top: 12px; font-size: 15px; color: var(--soft); }
 .prose ul { padding-left: 20px; }
 .prose li { margin-top: 6px; }

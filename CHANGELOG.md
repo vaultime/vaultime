@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **What you get, in pictures.** The journal, the stats and a game's page show as pictures of the app, and the other features each with an icon.
 - **A card for each download.** Windows, macOS, Linux and Android each get a card with their buttons.
 - **Guides and docs by their marks.** The list of guides shows each launcher's mark, a guide shows it above its title, and each page of the docs has an icon in their list.
+- **Release days in the changelog.** Each release in the changelog shows its version with the day it came out.
 
 ## [0.8.0] - 2026-12-14
 

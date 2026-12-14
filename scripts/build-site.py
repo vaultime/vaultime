@@ -23,6 +23,7 @@ scripts/social-preview.sh draws. The landing page also describes the app
 for search engines, and sitemap.xml and robots.txt list what they may show.
 """
 
+import datetime
 import functools
 import hashlib
 import html
@@ -521,6 +522,18 @@ def page(template, title, main, path, description=None, current=None, body_class
     return f"{head}</head>\n{body}\n  {header}\n\n{main}\n\n  {footer}\n</body>\n</html>\n"
 
 
+def release_headings(body):
+    """The version headings of the changelog, as "0.8.0" with its day
+    written out beside it."""
+
+    def heading(match):
+        anchor, version, day = match.groups()
+        written = datetime.date.fromisoformat(day).strftime("%d %B %Y").lstrip("0")
+        return f'<h2 id="{anchor}" class="version">{version} <span class="release-date">{written}</span></h2>'
+
+    return re.sub(r'<h2 id="([^"]+)">(\d+\.\d+\.\d+) - (\d{4}-\d{2}-\d{2})</h2>', heading, body)
+
+
 def text_page(template, title, body, path, description):
     main = f'  <main class="page">\n    <div class="wrap prose">\n{body}\n    </div>\n  </main>'
     return page(template, title, main, path, description)
@@ -912,6 +925,8 @@ def main():
     (OUT / "index.html").write_text(landing_page(template), encoding="utf8", newline="\n")
     for name, title, source, description in PAGES:
         body = "\n".join(render(source, f"/{name}").blocks)
+        if name == "changelog.html":
+            body = release_headings(body)
         (OUT / name).write_text(text_page(template, title, body, f"/{name}", description), encoding="utf8", newline="\n")
     build_docs(template)
     build_docs(template, GUIDES_NAV, GUIDES, guide_url, "Guides", "Playtime guides")
