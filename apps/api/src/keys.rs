@@ -230,8 +230,13 @@ fn hex_bytes(field: &str, value: &str, length: usize) -> AppResult<Vec<u8>> {
 /// tries, whatever the database's locale.
 pub fn sign_in_name(raw: &str) -> AppResult<String> {
     let name = raw.trim().to_ascii_lowercase();
-    if name.is_empty() || name.chars().count() > SIGN_IN_NAME_MAX_CHARS {
+    if name.is_empty() {
         return Err(AppError::bad_request("a username is required"));
+    }
+    if name.chars().count() > SIGN_IN_NAME_MAX_CHARS {
+        return Err(AppError::bad_request(format!(
+            "a username has at most {SIGN_IN_NAME_MAX_CHARS} characters"
+        )));
     }
     Ok(name)
 }
@@ -387,7 +392,14 @@ mod tests {
             "player@example.com"
         );
         assert_eq!(sign_in_name("JÖRG@x.de").unwrap(), "jÖrg@x.de");
-        assert!(sign_in_name("   ").is_err());
-        assert!(sign_in_name(&"a".repeat(SIGN_IN_NAME_MAX_CHARS + 1)).is_err());
+        let refusal = |name: &str| match sign_in_name(name) {
+            Err(AppError::BadRequest(message)) => message,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(refusal("   "), "a username is required");
+        assert_eq!(
+            refusal(&"a".repeat(SIGN_IN_NAME_MAX_CHARS + 1)),
+            format!("a username has at most {SIGN_IN_NAME_MAX_CHARS} characters")
+        );
     }
 }
