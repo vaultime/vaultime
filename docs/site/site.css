@@ -16,7 +16,7 @@
   --ink: #101112; --surface: #171819; --raised: #1d1e20; --hairline: #2a2b2d; --rule: #202224;
   --text: #f1f2f2; --soft: #b5b7bb; --faint: #8a8c90;
   --accent: oklch(0.678 0.107 346); --accent-hover: oklch(0.748 0.082 346); --accent-ink: oklch(0.183 0.040 346);
-  --amber: #f0b45b;
+  --amber: #f0b45b; --sky: #80b0ff;
   /* Idle time, as the app draws it beside the accent of active time. */
   --idle: oklch(0.55 0.06 255);
   /* Edges of form fields, 3:1 against the ground as WCAG asks of controls. */
@@ -104,6 +104,8 @@ nav.top a { padding: 12px 0; }
 .badge { flex-shrink: 0; border: 1px solid; border-radius: 11px; padding: 2px 9px; font-size: 12px; font-weight: 500; }
 .badge.local { color: var(--faint); }
 .badge.suspicious { color: var(--amber); }
+.badge.recovered { color: var(--sky); }
+.badge.edited, .badge.manual { color: var(--soft); }
 
 section.doc { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 16px 48px; padding: 56px 0; border-bottom: 1px solid var(--rule); }
 section.doc h2 { font-size: 30px; line-height: 1.1; }
@@ -196,6 +198,13 @@ a.launcher:hover span { color: var(--soft); }
 @container (max-width: 520px) { .times-key { grid-template-columns: minmax(0, 1fr); gap: 16px; } }
 .times + .row { margin-top: 36px; padding-top: 16px; border-top: 1px solid var(--rule); }
 .docs-article .times { margin-top: 24px; }
+
+/* The trust labels as the app's badges, each with its line. */
+.labels { list-style: none; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 10px 14px; margin-top: 16px; }
+.labels li { display: contents; }
+.labels .badge { justify-self: start; }
+.labels li > span:last-child { font-size: 14px; color: var(--faint); }
+.docs-article dt .badge { font-size: 13px; }
 
 /* Documentation: sidebar, text and the sections of the page. */
 .docs { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 64px; max-width: 1280px; margin: 0 auto; padding: 0 32px; }

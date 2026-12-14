@@ -171,6 +171,11 @@ TIME_FIGURE_PARTS = [
     ("idle", 10, "In the background"),
 ]
 
+# The trust labels, which their page of the docs draws as the badges the
+# app shows.
+TRUST_LABELS = ["Local", "Suspicious", "Recovered", "Edited", "Manual"]
+TRUST_LABELS_PAGE = "trust-labels.md"
+
 # A page lists its sections beside the text once it has this many.
 TOC_MIN_SECTIONS = 3
 
@@ -558,6 +563,15 @@ def time_figure():
     )
 
 
+def trust_badges(text):
+    """The trust labels a definition list names, as the badges the app shows."""
+    return re.sub(
+        r"<dt>(" + "|".join(TRUST_LABELS) + r")</dt>",
+        lambda match: f'<dt><span class="badge {match.group(1).lower()}">{match.group(1)}</span></dt>',
+        text,
+    )
+
+
 def launcher_band():
     """The launchers of the landing page: each mark or symbol with its name,
     linked to its guide, and a line for the launchers without either."""
@@ -696,6 +710,8 @@ def build_docs(template, nav=DOCS_NAV, folder=DOCS, url=doc_url, name="Docs", in
         rendered = pages[source]
         body = "\n".join(rendered.blocks).replace("<!--contents-->", docs_contents(pages, nav, url))
         body = body.replace("<!--times-->", time_figure())
+        if url is doc_url and source == TRUST_LABELS_PAGE:
+            body = trust_badges(body)
         sections = rendered.sections if len([s for s in rendered.sections if s[0] == 2]) >= TOC_MIN_SECTIONS else []
         pager = []
         if position > 0:

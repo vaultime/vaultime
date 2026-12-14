@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Every launcher on the landing page.** The landing page shows the launchers Vaultime reads by their marks, each linked to its guide.
 - **The three kinds of time, drawn.** The landing page and How playtime is counted show one evening of play as a bar of its active and idle time, with what runtime, active and idle time mean.
+- **Trust labels as the app shows them.** The landing page lists each label with what it means, and the docs draw them as the badges of the app.
 
 ## [0.8.0] - 2026-12-14
 

@@ -139,7 +139,19 @@
 <!--times-->
           <div class="row"><div><h3>Away is yours to set</h3><p>You choose how long without input counts as away, from 5 seconds up to a day, and whether background time counts as active.</p></div></div>
           <div class="row"><div><h3>Sleep never counts</h3><p>Time while your PC sleeps is never counted.</p></div></div>
-          <div class="row"><div><h3>Trust labels</h3><p>Every session keeps a hash-linked log. A session is Suspicious when the clock jumped by more than two minutes and Recovered when Vaultime rebuilt it after an unclean exit, and it says what happened. The labels show changes, they cannot prove that nothing changed.</p></div></div>
+          <div class="row">
+            <div>
+              <h3>Trust labels</h3>
+              <p>Every session keeps a hash-linked log and a label that says what happened to it. The labels show changes, they cannot prove that nothing changed.</p>
+              <ul class="labels" role="list">
+                <li><span class="badge local">Local</span><span>Recorded normally, with no sign of a change since.</span></li>
+                <li><span class="badge suspicious">Suspicious</span><span>The clock was changed by more than two minutes, or the record does not add up.</span></li>
+                <li><span class="badge recovered">Recovered</span><span>Closed on the next start after Vaultime stopped while the game ran.</span></li>
+                <li><span class="badge edited">Edited</span><span>Corrected by you. The old times and your reason stay in its log.</span></li>
+                <li><span class="badge manual">Manual</span><span>Added by you for play Vaultime did not see.</span></li>
+              </ul>
+            </div>
+          </div>
         </div>
       </section>
 
