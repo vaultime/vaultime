@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use super::create_dir;
 use super::manifest::read_manifest;
 use super::{BACKUP_MANIFEST_FILE, BackupFileEntry, LocalBackupManifest, LocalBackupSummary};
 use crate::assets::is_plain_name;
@@ -109,7 +110,7 @@ pub(super) fn copy_artwork(
     previous_backup: Option<&Path>,
 ) -> Result<Vec<BackupFileEntry>> {
     let destination_dir = backup_dir.join(ASSET_CACHE_DIR);
-    make_dir(&destination_dir)?;
+    create_dir(&destination_dir)?;
     if !cache_dir.exists() {
         return Ok(Vec::new());
     }
@@ -134,7 +135,7 @@ pub(super) fn copy_artwork(
         let target_path = destination_dir.join(relative_path);
 
         if entry.file_type().is_dir() {
-            make_dir(&target_path)?;
+            create_dir(&target_path)?;
             folders.push(target_path);
             continue;
         }
@@ -142,7 +143,7 @@ pub(super) fn copy_artwork(
             continue;
         }
         if let Some(parent) = target_path.parent() {
-            make_dir(parent)?;
+            create_dir(parent)?;
         }
 
         let path = format!(
@@ -314,15 +315,6 @@ fn wide_path(path: &Path) -> std::io::Result<Vec<u16>> {
 fn folder_sync_refused(error: &std::io::Error) -> bool {
     error.raw_os_error().is_some_and(|code| {
         [libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP, libc::EBADF].contains(&code)
-    })
-}
-
-fn make_dir(path: &Path) -> Result<()> {
-    fs::create_dir_all(path).map_err(|error| {
-        VaultimeError::Backup(format!(
-            "failed to create directory {}: {error}",
-            path.display()
-        ))
     })
 }
 

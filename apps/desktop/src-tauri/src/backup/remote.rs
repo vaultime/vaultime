@@ -1587,7 +1587,7 @@ fn settled_held(db: &Database, image: &MissedImage, filled: Filled) -> Result<Fi
 
 /// Whether `id` is a blob id as the server takes it.
 fn is_blob_id(id: &str) -> bool {
-    id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+    id.len() == CLOUD_IMAGE_ID_HEX_CHARS && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// Every backup of the account, the newest upload first.
