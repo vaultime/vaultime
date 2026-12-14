@@ -317,7 +317,9 @@ impl ShownKey {
         }
     }
 
-    /// The key once it works, else what is not finished as the error.
+    /// The key once it works, else what is not finished as the error, for
+    /// tests.
+    #[cfg(test)]
     fn settled(self) -> Result<String> {
         match self.unsettled {
             None => Ok(self.key),
@@ -638,9 +640,9 @@ impl Making<'_> {
     }
 }
 
-/// Makes an account with new keys and signs this device in. Returns the
-/// recovery key, failing while the account is not finished.
-pub fn sign_up(
+/// `sign_up_shown`, failing while the account is not finished, for tests.
+#[cfg(test)]
+pub(crate) fn sign_up(
     address: &str,
     username: &str,
     password: &str,
@@ -650,10 +652,11 @@ pub fn sign_up(
     sign_up_shown(address, username, password, signup_code, device)?.settled()
 }
 
-/// The same, with the recovery key to show once also when the account is
-/// not finished. A sign-up whose answer got lost before Vaultime could tell
-/// whether the server made the account is finished by the next one with
-/// the same server, username and password.
+/// Makes an account with new keys and signs this device in. Returns the
+/// recovery key to show once, also when the account is not finished. A
+/// sign-up whose answer got lost before Vaultime could tell whether the
+/// server made the account is finished by the next one with the same
+/// server, username and password.
 pub fn sign_up_shown(
     address: &str,
     username: &str,
@@ -779,15 +782,10 @@ const OLD_PASSWORD_MISSING: &str = "enter the password you signed in with on the
 const OLD_BACKUP_KEY_MISSING: &str = "this account has backups from the older Vaultime. \
     Enter the backup passphrase you used for them, so they move along.";
 
-/// Moves the account this install is signed in to with 0.7 to the keys of
-/// 0.8, with its password of 0.7, which the server checks against the hash
-/// it kept, and a new password, and signs this device in. The account's 0.7
-/// backup key comes along inside the new wraps, so its older backups still
-/// open: the one this install keeps, else the one of `old_passphrase`,
-/// which the newest backup checks. An account without backups needs no old
-/// key. Returns the recovery key to show once, failing while the move is
-/// not finished.
-pub fn move_old_account(
+/// `move_old_account_shown`, failing while the move is not finished, for
+/// tests.
+#[cfg(test)]
+pub(crate) fn move_old_account(
     old_password: &str,
     new_password: &str,
     old_passphrase: Option<&str>,
@@ -796,7 +794,13 @@ pub fn move_old_account(
     move_old_account_shown(old_password, new_password, old_passphrase, device)?.settled()
 }
 
-/// The same, with the recovery key to show once also when the move is not
+/// Moves the account this install is signed in to with 0.7 to the keys of
+/// 0.8, with its password of 0.7, which the server checks against the hash
+/// it kept, and a new password, and signs this device in. The account's 0.7
+/// backup key comes along inside the new wraps, so its older backups still
+/// open: the one this install keeps, else the one of `old_passphrase`,
+/// which the newest backup checks. An account without backups needs no old
+/// key. Returns the recovery key to show once, also when the move is not
 /// finished. A move whose answer got lost before Vaultime could tell
 /// whether the server made it is finished by the next one with the same
 /// new password.
