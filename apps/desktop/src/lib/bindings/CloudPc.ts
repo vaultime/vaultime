@@ -22,7 +22,7 @@ name: string | null, backup_id: string, backup_created_at: string, sessions_coun
 merged_before: boolean, 
 /**
  * Whether the backup may bring what no merge here brought yet: another
- * backup than the one merged from the cloud last, whose ledger goes
- * past the newest entry merged here by any way.
+ * backup than the one merged from the cloud last, whose ledger does not
+ * end before the newest entry merged here by any way.
  */
 newer: boolean, };

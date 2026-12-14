@@ -139,12 +139,12 @@ fn unread(error: VaultimeError) -> VaultimeError {
 /// folder, which prune the folder and would take a backup another is still
 /// writing. Taken before the ledger lock of `ledger_moves`, never after it,
 /// as a daily backup holds that lock only while it takes what it holds and
-/// while it puts its manifest in place. The backups before a merge, for
-/// paired devices and before a restore take none: they hold the ledger lock
-/// throughout, which keeps them apart, stay in the data folder and prune
-/// only their own sort, so none of them waits for a folder the player
-/// picked. Each lock lives as long as the app, and there are only as many
-/// as folders were picked.
+/// to look before and after its manifest goes in place, see `write_daily`.
+/// The backups before a merge, for paired devices and before a restore take
+/// none: they hold the ledger lock throughout, which keeps them apart, stay
+/// in the data folder and prune only their own sort, so none of them waits
+/// for a folder the player picked. Each lock lives as long as the app, and
+/// there are only as many as folders were picked.
 static RUNNING: FolderLocks = LazyLock::new(Mutex::default);
 
 /// A lock for each folder of automatic backups that pruning, putting a

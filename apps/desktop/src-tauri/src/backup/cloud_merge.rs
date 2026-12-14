@@ -4,10 +4,12 @@
 //! Merging the backups other PCs keep in the cloud. The first merge of a PC
 //! goes through the player, with the game choices and the key check. After
 //! that the newest backup of a PC merged before comes in by itself at the
-//! next check, which a signed in app runs every hour. One that brings keys
-//! the player has to vouch for, or sessions that fail their check, waits for
-//! the player instead. A new game then links only to a game of the same
-//! launcher with the same launcher id.
+//! next check of a signed in app, which a PC runs at its start, every hour,
+//! when its window shows and once play ended, and a phone each time it comes
+//! to the front and every 15 minutes while it stays there. One that brings
+//! keys the player has to vouch for, or sessions that fail their check,
+//! waits for the player instead. A new game then links only to a game of
+//! the same launcher with the same launcher id.
 //!
 //! The keys a first merge takes at their word are the ones the backup's PC
 //! registered with the server, see `merge::preview_from_cloud`.
@@ -76,8 +78,8 @@ pub struct CloudPc {
     /// Its sessions coming along in another device's backup do not count.
     pub merged_before: bool,
     /// Whether the backup may bring what no merge here brought yet: another
-    /// backup than the one merged from the cloud last, whose ledger goes
-    /// past the newest entry merged here by any way.
+    /// backup than the one merged from the cloud last, whose ledger does not
+    /// end before the newest entry merged here by any way.
     pub newer: bool,
 }
 

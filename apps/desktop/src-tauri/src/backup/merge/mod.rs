@@ -10,9 +10,10 @@
 //! and against that PC's ledger. Only then does this PC's own ledger vouch
 //! for it. A session that fails comes in unvouched and shows Suspicious, as
 //! it does there, so nothing is laundered. A session still running there
-//! waits for the next merge. Sessions of this PC are never taken from a
-//! backup, sessions removed here never come back, and a session that grew
-//! there replaces the copy here only when that copy is the start of it.
+//! comes in open, counts up to its last event and takes its end from a
+//! later merge. Sessions of this PC are never taken from a backup, sessions
+//! removed here never come back, and a session that grew there replaces the
+//! copy here only when that copy is the start of it.
 //! Games that come along are never tracked here. Each can be linked to a
 //! game of this PC, which it then counts as. A game that counts as another
 //! one on its PC, like a second install there, follows that game here, and
