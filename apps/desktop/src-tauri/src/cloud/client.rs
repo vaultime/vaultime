@@ -9,9 +9,9 @@
 //! the player starts, so a server that replays answers a change sent again
 //! under its id with what it answered the first time, and nothing happens
 //! twice. A change goes again only to such a server, as its health check
-//! says. Renewals and the changes that open a sign-in, as a sign-up, carry
-//! none yet, as such a server renews a sign-in that sent an id only under
-//! ids of its own.
+//! says. A renewal carries the id the sign-in record names for it. The
+//! changes that open a sign-in, as a sign-up, carry none yet, as such a
+//! server renews a sign-in that sent an id only under ids of its own.
 
 use std::io::Read;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -53,6 +53,8 @@ const WRONG_PASSWORD: &str = "wrong_password";
 const REQUEST_IN_PROGRESS: &str = "request_in_progress";
 /// The code of a change whose id named a change with another body before.
 const IDEMPOTENCY_KEY_REUSED: &str = "idempotency_key_reused";
+/// Header of an answer the server gives from what it kept for an id.
+const REPLAYED_HEADER: &str = "idempotent-replayed";
 
 /// Shown for a server too old for what a step needs: to sign in at all, or
 /// to take account changes and a phone's join.
@@ -206,9 +208,33 @@ impl<T> Once<T> {
 }
 
 /// The id of a change the player started: random bits from the system,
-/// sent with every send of that change.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// sent with every send of that change, and kept as its hex where the
+/// sign-in record names it ahead.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct RequestId(String);
+
+impl TryFrom<String> for RequestId {
+    type Error = String;
+
+    fn try_from(text: String) -> std::result::Result<Self, String> {
+        let well_formed = text.len() == 2 * REQUEST_ID_BYTES
+            && text
+                .bytes()
+                .all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f'));
+        if well_formed {
+            Ok(Self(text))
+        } else {
+            Err("a request id is 32 lowercase hex digits".into())
+        }
+    }
+}
+
+impl From<RequestId> for String {
+    fn from(id: RequestId) -> Self {
+        id.0
+    }
+}
 
 impl RequestId {
     pub fn new() -> Result<Self> {
@@ -271,6 +297,15 @@ enum Tried {
     Running(Refusal, Duration),
     /// The server refuses its id, which named another change before.
     Reused(Refusal),
+}
+
+/// Whether the server gave `response` from what it kept for its id, as an
+/// answer to a send before.
+pub fn replayed(response: &Response) -> bool {
+    response
+        .headers()
+        .get(REPLAYED_HEADER)
+        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"true"))
 }
 
 /// What the health check of a server says of its replay.
@@ -483,10 +518,10 @@ impl Server {
         read_answer_within(self.exchange(request)?, largest)
     }
 
-    /// Sends a change without an id once, as a renewal or a change that
-    /// opens a sign-in, telling apart an answer that got lost, after which
-    /// the change may have gone through.
-    pub fn send_once<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<Once<T>> {
+    /// Sends a change without an id once, as a change that opens a sign-in,
+    /// telling apart an answer that got lost, after which the change may
+    /// have gone through.
+    fn send_once<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<Once<T>> {
         let response = match request.send() {
             Ok(response) => response,
             // Nothing left this device before a connection stood.
@@ -1263,6 +1298,20 @@ mod tests {
         assert!(started.elapsed() >= Duration::from_secs(1));
         let requests = served.join().unwrap();
         assert_eq!(sent_id(&requests[0]), sent_id(&requests[1]));
+    }
+
+    #[test]
+    fn request_id_reads_as_written() {
+        // The record keeps it as its hex, and takes back no other text.
+        let id = RequestId::new().unwrap();
+        let kept = serde_json::to_string(&id).unwrap();
+        assert_eq!(serde_json::from_str::<RequestId>(&kept).unwrap(), id);
+        for damaged in ["\"\"", "\"ABCDEF\"", &kept.to_uppercase(), "7"] {
+            assert!(
+                serde_json::from_str::<RequestId>(damaged).is_err(),
+                "{damaged}"
+            );
+        }
     }
 
     #[test]

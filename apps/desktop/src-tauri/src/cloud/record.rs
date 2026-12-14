@@ -15,6 +15,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use super::client::RequestId;
 use super::keys::AccountKey;
 use super::session::{self, Stored};
 use crate::constants::{CREDENTIAL_MAX_BYTES, SIGN_IN_RECORD_VERSION};
@@ -98,6 +99,10 @@ struct SignedIn {
     expires_at: DateTime<Utc>,
     refresh_token: SecretText,
     refresh_expires_at: DateTime<Utc>,
+    /// The id of the renewal of these tokens, named before it goes and
+    /// kept until its answer was written, so every send of it, also after
+    /// a restart, carries the same.
+    renewal: Option<RequestId>,
 }
 
 impl Record {
@@ -117,6 +122,7 @@ impl Record {
                 expires_at: stored.expires_at,
                 refresh_token: stored.refresh_token.clone(),
                 refresh_expires_at: stored.refresh_expires_at,
+                renewal: None,
             }),
         }
     }
@@ -141,7 +147,26 @@ impl Record {
             .ok_or_else(|| VaultimeError::Cloud("the kept sign-in holds a damaged key".into()))
     }
 
-    /// The same sign-in with the tokens of `renewed`.
+    /// The renewal of the tokens named ahead, if one is.
+    pub fn renewal(&self) -> Option<&RequestId> {
+        let State::SignedIn(signed_in) = &self.state;
+        signed_in.renewal.as_ref()
+    }
+
+    /// The same sign-in with the renewal of `id` named ahead.
+    #[must_use]
+    pub fn renewing(&self, id: RequestId) -> Self {
+        let State::SignedIn(signed_in) = &self.state;
+        Self {
+            state: State::SignedIn(SignedIn {
+                renewal: Some(id),
+                ..signed_in.clone()
+            }),
+            ..self.clone()
+        }
+    }
+
+    /// The same sign-in with the tokens of `renewed`, whose renewal ended.
     #[must_use]
     pub fn renewed(&self, renewed: &Stored) -> Self {
         let State::SignedIn(signed_in) = &self.state;
@@ -151,6 +176,7 @@ impl Record {
                 expires_at: renewed.expires_at,
                 refresh_token: renewed.refresh_token.clone(),
                 refresh_expires_at: renewed.refresh_expires_at,
+                renewal: None,
                 ..signed_in.clone()
             }),
             ..self.clone()
@@ -330,6 +356,7 @@ mod tests {
         };
         let trust = Trust::Leaf(vec!["AB"; 32].join(":"));
         Record::signed_in(&stored, &AccountKey::new().unwrap(), trust)
+            .renewing(RequestId::new().unwrap())
     }
 
     #[test]

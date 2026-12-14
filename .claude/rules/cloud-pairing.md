@@ -29,11 +29,17 @@ The cloud client and server, phone links and pairing at home. The docs of
   a send that still runs only to a server whose health check names replay
   (`cloud/client.rs`). Account changes and a phone's join and claim are
   refused on a server without it, which says it needs an update, while
-  sign-ins, backups and renewals go on there. Renewals and the requests
+  sign-ins, backups and renewals go on there. A renewal carries the id
+  the sign-in record names for it before it goes, one at a time, reused
+  until its answer was written, and a renewal answered from the server's
+  memory with tokens that ran out renews once more at once. A renewal
+  also sends the access token it replaces, expired or not, as its bearer
+  token, which the server reads only to count the renewal among that
+  device's requests. The requests
   that open a sign-in (sign-up, register, a recovered password, the move
-  from 0.7, a phone's claim) carry an id only once the sign-in record
-  names it ahead, as the server holds a sign-in to ids from its first
-  request that carried one.
+  from 0.7, a phone's claim) carry an id only once the record names it
+  ahead, as the server holds a sign-in to ids from its first request that
+  carried one.
 - Every write to the credential store is read back and compared, and on
   Android an empty commit of the store's file says whether the disk took
   it, as the store keeps no answer of its own (`secure_storage.rs`). So a

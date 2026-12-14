@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::client::{
-    Answer, Change, Once, Refusal, RequestId, Server, answer_wait, json_body, read_answer,
-    read_answer_within,
+    Answer, Change, Once, Refusal, RequestId, Server, answer_wait, json_body, read, read_answer,
+    read_answer_within, replayed,
 };
 use super::keys::AccountKey;
 use super::record::{self, Record, Trust, Writing};
@@ -51,40 +51,6 @@ fn clock_ahead() -> &'static AtomicBool {
         static CLOCK_AHEAD: &'static AtomicBool = Box::leak(Box::default());
     }
     CLOCK_AHEAD.with(|flag| *flag)
-}
-
-/// A renewed sign-in the credential store did not take, kept for this run
-/// and written again at each later use, as the server renews only its
-/// refresh token from then on.
-#[cfg(not(test))]
-fn unsaved() -> &'static Mutex<Option<Record>> {
-    static UNSAVED: Mutex<Option<Record>> = Mutex::new(None);
-    &UNSAVED
-}
-
-/// The same for each test thread, as each keeps a credential store of its own.
-#[cfg(test)]
-fn unsaved() -> &'static Mutex<Option<Record>> {
-    thread_local! {
-        static UNSAVED: &'static Mutex<Option<Record>> = Box::leak(Box::default());
-    }
-    UNSAVED.with(|unsaved| *unsaved)
-}
-
-fn unsaved_sign_in() -> MutexGuard<'static, Option<Record>> {
-    unsaved().lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Writes a renewed sign-in the credential store did not take before.
-fn write_unsaved(writing: &Writing) {
-    let mut unsaved = unsaved_sign_in();
-    let Some(kept) = unsaved.as_ref() else {
-        return;
-    };
-    match record::write(writing, kept) {
-        Ok(()) => *unsaved = None,
-        Err(error) => log::warn!("the renewed sign-in is still not kept: {error}"),
-    }
 }
 
 /// Whether the access token of `stored` runs out soon by this device's clock.
@@ -126,7 +92,7 @@ struct Challenge {
 /// the place of. One that no longer reads goes, as nothing could end it.
 pub fn keep(stored: &Stored, key: &AccountKey, trust: Trust) -> Result<()> {
     let writing = record::writing();
-    if unsaved_sign_in().is_some() || record::reads(&writing)? {
+    if record::reads(&writing)? {
         return Err(VaultimeError::Invalid(
             concat!(
                 "This ",
@@ -145,11 +111,7 @@ pub fn keep(stored: &Stored, key: &AccountKey, trust: Trust) -> Result<()> {
 /// sign-out and a new sign-in in one step.
 #[cfg(test)]
 pub fn keep_over(stored: &Stored, key: &AccountKey) -> Result<()> {
-    {
-        let writing = record::writing();
-        *unsaved_sign_in() = None;
-        record::clear(&writing)?;
-    }
+    record::clear(&record::writing())?;
     keep(stored, key, Trust::None)
 }
 
@@ -164,17 +126,9 @@ pub fn put(stored: &Stored, key: &AccountKey) -> Result<()> {
     )
 }
 
-/// The record of the sign-in, the one this run did not get kept first.
-fn kept_record(writing: &Writing) -> Result<Option<Record>> {
-    if let Some(unsaved) = unsaved_sign_in().clone() {
-        return Ok(Some(unsaved));
-    }
-    record::read(writing)
-}
-
 /// The sign-in as kept, None while signed out.
 pub fn kept() -> Result<Option<Stored>> {
-    Ok(kept_record(&record::writing())?.map(|kept| kept.stored()))
+    Ok(record::read(&record::writing())?.map(|kept| kept.stored()))
 }
 
 /// Trusts the certificate of `fingerprint` for the sign-in, when it is to
@@ -182,17 +136,14 @@ pub fn kept() -> Result<Option<Stored>> {
 /// it there.
 pub fn retrust(address: &str, fingerprint: &str) -> Result<()> {
     let writing = record::writing();
-    let Some(mut kept) = kept_record(&writing)? else {
+    let Some(mut kept) = record::read(&writing)? else {
         return Ok(());
     };
     if checked_base_url(&kept.server).ok().as_deref() != Some(address) {
         return Ok(());
     }
     kept.trust = Trust::Leaf(fingerprint.to_owned());
-    record::write(&writing, &kept)?;
-    // A renewed sign-in this run held alone is kept now.
-    *unsaved_sign_in() = None;
-    Ok(())
+    record::write(&writing, &kept)
 }
 
 /// Reads the sign-in, the sign-outs kept for later and the certificates
@@ -204,7 +155,7 @@ pub fn unlock() -> Result<bool> {
     let mut read = Vec::new();
     let signed_in = {
         let writing = record::writing();
-        let signed_in = kept_record(&writing)?.is_some();
+        let signed_in = record::read(&writing)?.is_some();
         // What 0.8 kept goes once it moved, also when a crash left it.
         if let Err(error) = record::forget_old() {
             log::warn!("could not forget the sign-in of 0.8: {error}");
@@ -258,11 +209,10 @@ pub fn forget_and_end() -> Result<()> {
 
 /// The same: the sign-in it read, and whether the deletes went through.
 fn forget_kept(writing: &Writing) -> (Option<Stored>, Result<()>) {
-    let kept = kept_record(writing)
+    let kept = record::read(writing)
         .ok()
         .flatten()
         .map(|kept| kept.stored());
-    *unsaved_sign_in() = None;
     let forgotten = record::clear(writing);
     if forgotten.is_ok() {
         crate::backup::folder::forget_shared();
@@ -284,12 +234,8 @@ impl Online {
     /// The sign-in, renewed first when its token is about to run out.
     pub fn open() -> Result<Self> {
         end_pending_sign_outs();
-        let kept = {
-            let writing = record::writing();
-            write_unsaved(&writing);
-            kept_record(&writing)?
-        }
-        .ok_or_else(|| VaultimeError::SignedOut(NOT_SIGNED_IN.into()))?;
+        let kept = record::read(&record::writing())?
+            .ok_or_else(|| VaultimeError::SignedOut(NOT_SIGNED_IN.into()))?;
         let key = kept.key()?;
         let stored = kept.stored();
         let online = Self {
@@ -430,54 +376,85 @@ impl Online {
         self.tokens().access_token
     }
 
-    /// Renews the tokens. Another request may have renewed them already, and
-    /// then the kept ones are newer than this one's. A sign-out or another
-    /// sign-in while the answer was on its way stays, and the server ends
-    /// the tokens it handed out.
+    /// Renews the tokens. A server that answers the renewal from what it
+    /// kept, with tokens that ran out since, as days after it, gets one
+    /// more at once with the refresh token of that answer.
     fn renew(&self) -> Result<()> {
         let _turn = RENEWAL.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.renew_once()? && runs_out_soon(&self.tokens()) {
+            self.renew_once()?;
+        }
+        Ok(())
+    }
+
+    /// One renewal, under the id the record names for it before it goes.
+    /// A renewal named before goes again under its id until its answer was
+    /// written, also after a restart, so two renewals of one token always
+    /// carry one id: a server that replays answers it with the tokens it
+    /// handed out then, and one before 0.9 renews a token while the one it
+    /// handed out for it was never presented. Another request may have
+    /// renewed the tokens already, and then the kept ones are newer than
+    /// this one's. A sign-out or another sign-in while the answer was on its
+    /// way stays, and the server ends the tokens it handed out. Says
+    /// whether the server answered from what it kept.
+    fn renew_once(&self) -> Result<bool> {
         let ours = self.tokens();
-        let presented = kept()?.ok_or_else(|| VaultimeError::SignedOut(NOT_SIGNED_IN.into()))?;
-        if presented.account_id != ours.account_id {
-            return Err(VaultimeError::SignedOut(NOT_SIGNED_IN.into()));
-        }
-        if presented.refresh_token != ours.refresh_token {
-            *self.stored.lock().unwrap_or_else(PoisonError::into_inner) = presented;
-            return Ok(());
-        }
-        // A renewal spends the refresh token, so work in the background
-        // renews only while the store can keep the new one without asking.
-        if secure_storage::is_quiet() && !secure_storage::sign_in_open()? {
-            return Err(secure_storage::locked());
-        }
-        // Before the server spends the refresh token, so a store that takes
-        // no writes keeps the old one, which the server still renews.
-        once_more(secure_storage::check_writes)?;
-        // The server says when the sign-in ran out, as this device's clock
-        // may be set ahead.
-        let request = || {
-            self.server
-                .request(Method::POST, "/v2/auth/refresh", None)
-                .json(&json!({ "refresh_token": presented.refresh_token }))
-        };
-        // A renewal whose answer got lost goes again at once, which the
-        // server renews while the token it handed out was never presented.
-        // One lost again leaves the old token, which renews the same way
-        // the next time. It carries no id, as a server that replays ends
-        // the sign-in once a token it replaced comes under another id, and
-        // an id kept in memory alone is gone after a restart.
-        let renewed: Answer<Tokens> = match self.server.send_once(request())? {
-            Once::Answered(answer) => answer,
-            Once::Lost(error) => {
-                log::warn!("the answer to a renewal got lost, sending it again: {error}");
-                match self.server.send_once(request())? {
-                    Once::Answered(answer) => answer,
-                    Once::Lost(error) => return Err(error),
-                }
+        let (presented, id) = {
+            let writing = record::writing();
+            let kept = record::read(&writing)?
+                .ok_or_else(|| VaultimeError::SignedOut(NOT_SIGNED_IN.into()))?;
+            let presented = kept.stored();
+            if presented.account_id != ours.account_id {
+                return Err(VaultimeError::SignedOut(NOT_SIGNED_IN.into()));
+            }
+            if kept.renewal().is_none() && presented.refresh_token != ours.refresh_token {
+                *self.stored.lock().unwrap_or_else(PoisonError::into_inner) = presented;
+                return Ok(false);
+            }
+            // A renewal spends the refresh token, so work in the background
+            // renews only while the store can keep the new one without
+            // asking.
+            if secure_storage::is_quiet() && !secure_storage::sign_in_open()? {
+                return Err(secure_storage::locked());
+            }
+            if let Some(id) = kept.renewal() {
+                (presented, id.clone())
+            } else {
+                // Before the server spends the refresh token, so a store
+                // that takes no writes keeps the old one, which the server
+                // still renews.
+                let id = RequestId::new()?;
+                record::write(&writing, &kept.renewing(id.clone()))?;
+                (presented, id)
             }
         };
+        // The server says when the sign-in ran out, as this device's clock
+        // may be set ahead. A renewal whose answer still got lost leaves its
+        // id for the next try. The access token it replaces, also one that
+        // ran out, names this device, so the server counts the renewal among
+        // the device's requests.
+        let answer = self
+            .server
+            .deliver(&id, || {
+                Ok(self
+                    .server
+                    .request(
+                        Method::POST,
+                        "/v2/auth/refresh",
+                        Some(&presented.access_token),
+                    )
+                    .json(&json!({ "refresh_token": presented.refresh_token })))
+            })?
+            .into_answer()?;
+        let (renewed, from_memory): (Answer<Tokens>, bool) = match answer {
+            Ok(response) => {
+                let from_memory = replayed(&response);
+                (Ok(read(response)?), from_memory)
+            }
+            Err(refusal) => (Err(refusal), false),
+        };
         let writing = record::writing();
-        let now = once_more(|| kept_record(&writing))?.filter(|now| {
+        let now = record::read(&writing)?.filter(|now| {
             let now = now.stored();
             now.account_id == presented.account_id && now.refresh_token == presented.refresh_token
         });
@@ -508,7 +485,7 @@ impl Online {
             refresh_expires_at: tokens.refresh_expires_at,
             ..presented
         };
-        if runs_out_soon(&next) && !clock_ahead().swap(true, Ordering::Relaxed) {
+        if !from_memory && runs_out_soon(&next) && !clock_ahead().swap(true, Ordering::Relaxed) {
             log::warn!(
                 "this device's clock runs ahead of the cloud server's, so the sign-in is renewed only when the server asks"
             );
@@ -517,28 +494,13 @@ impl Online {
         // stays.
         let renewed = now.renewed(&next);
         *self.stored.lock().unwrap_or_else(PoisonError::into_inner) = next;
-        match once_more(|| record::write(&writing, &renewed)) {
-            Ok(()) => *unsaved_sign_in() = None,
-            Err(error) => {
-                log::warn!(
-                    "the renewed sign-in was not kept, so it is written again at the next use: {error}"
-                );
-                *unsaved_sign_in() = Some(renewed);
-            }
+        if let Err(error) = record::write(&writing, &renewed) {
+            log::warn!(
+                "the renewed sign-in was not kept, so its renewal goes again at the next use: {error}"
+            );
         }
-        drop(writing);
-        Ok(())
+        Ok(from_memory)
     }
-}
-
-/// Runs `step` on the credential store once more when it fails, as new
-/// tokens kept in memory alone are lost when Vaultime closes, and the old
-/// refresh token signs this device out once a renewal presented the new one.
-fn once_more<T>(step: impl Fn() -> Result<T>) -> Result<T> {
-    step().or_else(|error| {
-        log::warn!("the credential store failed during a renewal, trying once more: {error}");
-        step()
-    })
 }
 
 /// A sign-out the server did not hear of yet, kept until the server can be
@@ -902,6 +864,7 @@ pub(super) fn old_sign_out_until() -> DateTime<Utc> {
 mod tests {
     use serde_json::Value;
 
+    use super::super::client::note_replaying;
     use super::super::fake::{Request, serve, serve_with};
     use super::*;
 
@@ -999,6 +962,11 @@ mod tests {
         );
         assert!(requests[1].head.starts_with("POST /v2/auth/refresh "));
         assert_eq!(requests[1].json()["refresh_token"], "old-refresh");
+        // The token the server refused goes with the renewal.
+        assert_eq!(
+            requests[1].header("authorization"),
+            Some("Bearer old-access")
+        );
         assert_eq!(
             requests[2].header("authorization"),
             Some("Bearer new-access")
@@ -1008,22 +976,28 @@ mod tests {
 
     #[test]
     fn lost_renewal_goes_again() {
+        // Under its id, at once and at the next use, also after a restart.
         let lost = || ("502 Bad Gateway", String::new());
-        let (address, served) = serve(vec![lost(), ("200 OK", tokens()), lost(), lost()]);
-        signed_in(&address, TimeDelta::seconds(5));
-        assert_eq!(Online::open().unwrap().tokens().access_token, "new-access");
-
-        // Lost twice, the old token stays for the next try.
+        let (address, served) = serve(vec![lost(), lost(), ("200 OK", tokens())]);
+        note_replaying(&address);
         let (stored, key) = signed_in(&address, TimeDelta::seconds(5));
         let error = Online::open().err().unwrap();
         assert_ne!(error.kind(), "signed_out");
+        // The old token stays, with the renewal named for the next try.
         assert_eq!(kept().unwrap(), Some(stored));
         assert!(kept_key() == key);
+        assert!(kept_renewal().is_some());
+        secure_storage::forget_held();
+        assert_eq!(Online::open().unwrap().tokens().access_token, "new-access");
+        assert_eq!(kept_renewal(), None);
         let requests = served.join().unwrap();
-        assert_eq!(requests.len(), 4);
+        assert_eq!(requests.len(), 3);
+        let id = requests[0].header("idempotency-key");
+        assert!(id.is_some());
         for request in &requests {
             assert!(request.head.starts_with("POST /v2/auth/refresh "));
             assert_eq!(request.json()["refresh_token"], "old-refresh");
+            assert_eq!(request.header("idempotency-key"), id);
         }
     }
 
@@ -1033,7 +1007,24 @@ mod tests {
         signed_in(&address, TimeDelta::seconds(5));
         let online = Online::open().unwrap();
         assert_eq!(online.tokens().access_token, "new-access");
-        served.join().unwrap();
+        let requests = served.join().unwrap();
+        assert_eq!(
+            requests[0].header("authorization"),
+            Some("Bearer old-access")
+        );
+    }
+
+    #[test]
+    fn expired_token_goes_with_renewal() {
+        let (address, served) = serve(vec![("200 OK", tokens())]);
+        signed_in(&address, -TimeDelta::hours(1));
+        assert_eq!(Online::open().unwrap().tokens().access_token, "new-access");
+        let requests = served.join().unwrap();
+        assert!(requests[0].head.starts_with("POST /v2/auth/refresh "));
+        assert_eq!(
+            requests[0].header("authorization"),
+            Some("Bearer old-access")
+        );
     }
 
     #[test]
@@ -1061,6 +1052,15 @@ mod tests {
             .to_string()
     }
 
+    /// The renewal the record names ahead.
+    fn kept_renewal() -> Option<RequestId> {
+        record::read(&record::writing())
+            .unwrap()
+            .unwrap()
+            .renewal()
+            .cloned()
+    }
+
     /// The account key the record holds.
     fn kept_key() -> AccountKey {
         record::read(&record::writing())
@@ -1071,32 +1071,57 @@ mod tests {
     }
 
     #[test]
-    fn store_retry_keeps_renewed_tokens() {
-        // The credential store fails once while the renewed tokens are written.
-        let (address, served) = serve(vec![("200 OK", tokens())]);
+    fn replayed_renewal_renews_again() {
+        // The server answers from what it kept for the id, days after the
+        // renewal, with tokens that ran out since.
+        let stale = tokens_until(Utc::now() - TimeDelta::days(2));
+        let fresh = json!({
+            "access_token": "newer-access",
+            "refresh_token": "newer-refresh",
+            "expires_at": Utc::now() + TimeDelta::minutes(15),
+            "refresh_expires_at": Utc::now() + TimeDelta::days(30),
+        });
+        let (address, served) = serve(vec![
+            ("200 OK\r\nIdempotent-Replayed: true", stale),
+            ("200 OK", fresh.to_string()),
+        ]);
         signed_in(&address, TimeDelta::seconds(5));
-        // The check of the store before the renewal takes two writes.
-        secure_storage::fail_after(2, 1, false);
         let online = Online::open().unwrap();
-        assert_eq!(online.tokens().refresh_token, "new-refresh");
-        assert_eq!(stored_refresh_token(), "new-refresh");
-        served.join().unwrap();
+        assert_eq!(online.tokens().access_token, "newer-access");
+        assert_eq!(stored_refresh_token(), "newer-refresh");
+        assert!(!clock_ahead().load(Ordering::Relaxed));
+        let requests = served.join().unwrap();
+        assert_eq!(requests[1].json()["refresh_token"], "new-refresh");
+        // With the token of the answer, which ran out.
+        assert_eq!(
+            requests[1].header("authorization"),
+            Some("Bearer new-access")
+        );
+        assert_ne!(
+            requests[1].header("idempotency-key"),
+            requests[0].header("idempotency-key")
+        );
     }
 
     #[test]
-    fn renewed_tokens_survive_failures() {
-        let (address, served) = serve(vec![("200 OK", tokens())]);
+    fn unkept_renewal_goes_again() {
+        // The store takes the renewal named ahead but not its answer, so it
+        // goes again under its id at the next use.
+        let (address, served) = serve(vec![("200 OK", tokens()), ("200 OK", tokens())]);
         signed_in(&address, TimeDelta::seconds(5));
-        secure_storage::fail_after(2, 2, false);
+        secure_storage::fail_after(1, 1, false);
         let online = Online::open().unwrap();
         assert_eq!(online.tokens().access_token, "new-access");
         assert_eq!(stored_refresh_token(), "old-refresh");
-        // This run uses them and writes them again at the next use.
-        assert_eq!(kept().unwrap().unwrap().refresh_token, "new-refresh");
         drop(online);
         assert_eq!(Online::open().unwrap().tokens().access_token, "new-access");
         assert_eq!(stored_refresh_token(), "new-refresh");
-        assert_eq!(served.join().unwrap().len(), 1);
+        let requests = served.join().unwrap();
+        assert_eq!(requests[1].json()["refresh_token"], "old-refresh");
+        assert_eq!(
+            requests[1].header("idempotency-key"),
+            requests[0].header("idempotency-key")
+        );
     }
 
     #[test]
@@ -1256,7 +1281,8 @@ mod tests {
 
     #[test]
     fn older_server_takes_backups_and_renewals() {
-        // Never asked whether it replays, and a renewal carries no id.
+        // Never asked whether it replays. The renewal carries the id the
+        // record named for it, which such a server leaves aside.
         let (address, served) = serve(vec![("200 OK", tokens()), ("201 Created", "{}".into())]);
         signed_in(&address, TimeDelta::seconds(5));
         let online = Online::open().unwrap();
@@ -1269,7 +1295,7 @@ mod tests {
             .unwrap();
         let requests = served.join().unwrap();
         assert!(requests[0].head.starts_with("POST /v2/auth/refresh "));
-        assert_eq!(requests[0].header("idempotency-key"), None);
+        assert!(requests[0].header("idempotency-key").is_some());
         assert!(requests[1].head.starts_with("POST /v2/backups "));
         assert!(requests[1].header("idempotency-key").is_some());
     }
