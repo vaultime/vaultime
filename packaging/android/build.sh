@@ -8,16 +8,24 @@
 # app/src/test. Needs JAVA_HOME, ANDROID_HOME and
 # NDK_HOME. Runs in the build image of scripts/android-build.sh and in CI.
 # The last line names the APK for all targets, the lines before it the one of
-# each target, as app-arm64-release.apk. Release builds are signed with the key at
+# each target, as app-arm64-release.apk. With --play it builds the app bundle
+# for Google Play instead, with the core's google-play feature, and its one
+# line names the bundle. Release builds are signed with the key at
 # VAULTIME_ANDROID_KEYSTORE, whose password is in
 # VAULTIME_ANDROID_KEYSTORE_PASSWORD, and with the debug key without it, so
 # test builds install.
 #
 #   packaging/android/build.sh x86_64
+#   packaging/android/build.sh --play aarch64 x86_64
 set -euo pipefail
 
+play=false
+if [ "${1:-}" = "--play" ]; then
+  play=true
+  shift
+fi
 if [ "$#" -eq 0 ]; then
-  echo "usage: build.sh <target> ..." >&2
+  echo "usage: build.sh [--play] <target> ..." >&2
   exit 1
 fi
 for name in JAVA_HOME ANDROID_HOME NDK_HOME; do
@@ -44,15 +52,24 @@ done
 
 cd "$repo/apps/desktop"
 test -d node_modules || npm ci --no-audit --no-fund >/dev/null
-# Gradle packs the APK of each target in the same run, as a second run of
-# Tauri would build the pages again and with them the Rust of every target.
-if [ "$#" -gt 1 ]; then
-  export ORG_GRADLE_PROJECT_vaultimeApkPerTarget=true
+if "$play"; then
+  # Google Play makes the APK of each phone from the bundle itself.
+  npx tauri android build --ci --aab --features google-play --target "$@"
+else
+  # Gradle packs the APK of each target in the same run, as a second run of
+  # Tauri would build the pages again and with them the Rust of every target.
+  if [ "$#" -gt 1 ]; then
+    export ORG_GRADLE_PROJECT_vaultimeApkPerTarget=true
+  fi
+  npx tauri android build --ci --apk --target "$@"
 fi
-npx tauri android build --ci --apk --target "$@"
 # The Kotlin tests, of what needs no phone.
 (cd src-tauri/gen/android && ./gradlew --console=plain --quiet testUniversalDebugUnitTest)
 
-apks="$PWD/src-tauri/gen/android/app/build/outputs/apk"
-find "$apks" -name "*.apk" ! -path "$apks/universal/*" -print
-find "$apks/universal" -name "*.apk" -print
+outputs="$PWD/src-tauri/gen/android/app/build/outputs"
+if "$play"; then
+  find "$outputs/bundle" -name "*.aab" -print
+  exit 0
+fi
+find "$outputs/apk" -name "*.apk" ! -path "$outputs/apk/universal/*" -print
+find "$outputs/apk/universal" -name "*.apk" -print

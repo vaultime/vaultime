@@ -321,15 +321,39 @@ jobs:
               "apk/Vaultime_${version}_android-$abi.apk"
           done
           ls -l apk
+      # The app bundle for Google Play, from the same sources with the core's
+      # google-play feature and signed with the same key, which Play App
+      # Signing keeps as the app's key, so installs from Play and from the
+      # website update each other. It stays with the run, for the maintainer
+      # to upload, and never goes to the website.
+      - name: Build the app bundle for Google Play
+        env:
+          VAULTIME_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64" NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          # A repository turns busy shared runners away now and then.
+          for attempt in 1 2 3; do
+            if bash packaging/android/build.sh --play aarch64 x86_64 | tee "$RUNNER_TEMP/play-build.log"; then
+              break
+            fi
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 60
+          done
+          version=$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)
+          mkdir -p play
+          cp "$(tail -n 1 "$RUNNER_TEMP/play-build.log")" "play/Vaultime_${version}_google-play.aab"
+          ls -l play
       # A phone installs an update only over an app of the same key, so a key
       # in the secrets that is not the pinned one stops the release here,
-      # before the publish job refuses it too.
+      # before the publish job refuses it too, and Play takes no bundle of
+      # another key.
       - name: Check the signer
         run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
           if [ -n "${VAULTIME_ANDROID_KEYSTORE:-}" ]; then
-            bash packaging/android/check-signer.sh apk/*.apk
+            bash packaging/android/check-signer.sh apk/*.apk play/*.aab
           else
-            echo "::warning::These APKs carry the debug key, so they are for tests only and the publish job refuses them."
+            echo "::warning::These APKs and the bundle carry the debug key, so they are for tests only, the publish job refuses the APKs and Play the bundle."
           fi
       # Stores that take the APKs a project builds itself cap one at 30 MB,
       # so the one for phones stays below that.
@@ -348,10 +372,18 @@ jobs:
           name: vaultime-android
           path: apk/*.apk
           if-no-files-found: error
+      # Named apart from the vaultime-* artifacts the publish job gathers.
+      - name: Keep the bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: google-play-bundle
+          path: play/*.aab
+          if-no-files-found: error
 
   # The release APKs start in the emulator as the debug one does in CI,
   # signed and shrunk as players get them: the one for x86_64, which backs up
-  # to a server too, then the one for both chips that the website offers.
+  # to a server too, then the one Google Play would make of the bundle, then
+  # the one for both chips that the website offers.
   android-smoke:
     name: Start the APKs (Android)
     needs: android
@@ -394,17 +426,25 @@ jobs:
         with:
           name: vaultime-android
           path: apk
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: google-play-bundle
+          path: play
       - name: Find the APKs
         run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
           shopt -s nullglob
           x86=(apk/*_android-x86_64.apk)
           both=(apk/*_android.apk)
-          if [ "${#x86[@]}" -ne 1 ] || [ "${#both[@]}" -ne 1 ]; then
-            ls -l apk
-            echo "::error::Expected one APK for x86_64 and one for both chips."
+          bundle=(play/*_google-play.aab)
+          if [ "${#x86[@]}" -ne 1 ] || [ "${#both[@]}" -ne 1 ] || [ "${#bundle[@]}" -ne 1 ]; then
+            ls -l apk play
+            echo "::error::Expected one APK for x86_64, one for both chips and one bundle for Google Play."
             exit 1
           fi
-          echo "APKS=${x86[0]} ${both[0]}" >> "$GITHUB_ENV"
+          play_apk="play/$(basename "${bundle[0]}" .aab).apk"
+          bash packaging/android/bundle-apk.sh "${bundle[0]}" "$play_apk"
+          echo "APKS=${x86[0]} $play_apk ${both[0]}" >> "$GITHUB_ENV"
       - uses: ./.github/actions/android-emulator
         with:
           apks: ${{ env.APKS }}

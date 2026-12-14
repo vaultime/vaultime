@@ -43,7 +43,12 @@ The Android shell, its build and its release. The docs of `phone/`,
 - A build for an app store never offers updates from the website, which
   stores forbid. The feature `google-play` names the store
   (`updates::STORE`), so the app leaves its updates to it, and CI
-  clippy-checks the core with it too.
+  clippy-checks the core with it too. `build.sh --play` builds the app
+  bundle Google Play takes with it. A release builds that bundle beside the
+  APKs, signed with the same key, which Play App Signing keeps, so installs
+  from Play and the website update each other. It keeps it as the run's
+  artifact `google-play-bundle`, never on the website, and starts the APK
+  Play would make of it (`packaging/android/bundle-apk.sh`) in the emulator.
 - CI clippy-checks the core for `aarch64-linux-android` and runs the APK in
   the emulator, including a cloud backup against a server with a
   certificate of its own, and a release runs its own APKs there before it
@@ -55,5 +60,5 @@ The Android shell, its build and its release. The docs of `phone/`,
   without it with the debug key. A new key makes players uninstall, so the
   release key never changes. Its certificate's SHA-256 digest is pinned in
   `packaging/android/release-certificate-sha256.txt`, and
-  `packaging/android/check-signer.sh` refuses an APK signed by any other
-  before a release publishes it.
+  `packaging/android/check-signer.sh` refuses an APK or bundle signed by
+  any other before a release publishes it.

@@ -3,17 +3,25 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Builds the Android app in Docker, useful when developing on Windows, where
-# the Tauri CLI would need Developer Mode. The APKs land in dist-android/.
+# the Tauri CLI would need Developer Mode. The APKs, or with --play the app
+# bundle for Google Play, land in dist-android/, signed with the debug key.
 #
 #   scripts/android-build.sh              for phones (aarch64)
 #   scripts/android-build.sh x86_64       for the emulator
 #   scripts/android-build.sh aarch64 x86_64
 #                                         as a release, one APK for both and
 #                                         one of each, like app-arm64-release.apk
+#   scripts/android-build.sh --play aarch64 x86_64
+#                                         the bundle as a release builds it
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && { pwd -W 2>/dev/null || pwd; })"
 out="$repo/dist-android"
+play=()
+if [ "${1:-}" = "--play" ]; then
+  play=(--play)
+  shift
+fi
 targets=("${@:-aarch64}")
 export MSYS_NO_PATHCONV=1
 
@@ -57,8 +65,8 @@ docker run --rm \
       exit 1
     fi
     (cd "$gen" && cp -a --parents $kept /kept/)
-    rm -f /out/*.apk
-    find /build/apps/desktop/src-tauri/gen/android/app/build/outputs/apk -name "*.apk" -exec cp {} /out/ \;
-  ' android-build "${targets[@]}"
+    rm -f /out/*.apk /out/*.aab
+    find "$gen/app/build/outputs" \( -name "*.apk" -o -name "*.aab" \) -exec cp {} /out/ \;
+  ' android-build "${play[@]}" "${targets[@]}"
 
-ls -l "$out"/*.apk
+ls -l "$out"
