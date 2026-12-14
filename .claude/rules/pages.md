@@ -127,7 +127,9 @@ Premium and image-rich while open. Never ship stock component styling.
 - **The website** (`docs/site`) uses the app's fonts, graphite tokens and
   class names and is lit by Velvet Static, the made-up game of its
   screenshots, whose cover gives its accent by the app's rule. A guide
-  takes the color of its picture the same way.
+  takes the color of its picture the same way. Its landing page draws the
+  launcher marks of `launcher-marks.json` like the rail, and a launcher
+  whose owner allows no such use of its logo is named in text only.
 
 ## Frontend checks
 

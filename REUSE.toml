@@ -82,3 +82,10 @@ path = [
 ]
 SPDX-FileCopyrightText = "2026 Dominik Schwimmbeck"
 SPDX-License-Identifier = "GPL-3.0-or-later AND LicenseRef-Vaultime-Brand"
+
+# One-color launcher marks, which the app and the website draw. The names
+# and marks belong to their owners.
+[[annotations]]
+path = "apps/desktop/src/components/brand/launcher-marks.json"
+SPDX-FileCopyrightText = "Simple Icons contributors"
+SPDX-License-Identifier = "CC0-1.0"

@@ -124,6 +124,36 @@ GUIDES_NAV = [
     ]),
 ]
 
+# The marks the app draws for launchers, which the landing page draws too.
+LAUNCHER_MARKS = DESKTOP / "src/components/brand/launcher-marks.json"
+
+# The launchers the landing page shows by their marks, in this order, with
+# the guide of each where one exists. The build fails when the app has a
+# mark this list leaves out.
+MARKED_LAUNCHERS = [
+    ("steam", "Steam", "steam-playtime.md"),
+    ("epic", "Epic Games", "epic-games-playtime.md"),
+    ("gog", "GOG", "gog-galaxy-playtime.md"),
+    ("ea", "EA app", "ea-app-playtime.md"),
+    ("ubisoft", "Ubisoft Connect", "ubisoft-connect-playtime.md"),
+    ("battlenet", "Battle.net", "battle-net-playtime.md"),
+    ("riot", "Riot", "riot-games-playtime.md"),
+    ("rockstar", "Rockstar", None),
+    ("itch", "itch.io", None),
+    ("legacy", "Legacy Games", None),
+    ("heroic", "Heroic", "linux-playtime.md"),
+    ("lutris", "Lutris", "linux-playtime.md"),
+]
+
+# The launchers that have no mark, named under the others.
+UNMARKED_LAUNCHERS = [
+    ("Xbox", "xbox-app-playtime.md"),
+    ("HoYoPlay", "hoyoplay-playtime.md"),
+    ("Amazon Games", None),
+    ("Wargaming Game Center", None),
+    ("Big Fish", None),
+]
+
 # A page lists its sections beside the text once it has this many.
 TOC_MIN_SECTIONS = 3
 
@@ -437,8 +467,53 @@ def text_page(template, title, body, path, description):
     return page(template, title, main, path, description)
 
 
+def spoken_list(items):
+    """Items as a sentence lists them, like "a, b and c"."""
+    if len(items) == 1:
+        return items[0]
+    return ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def launcher_band():
+    """The launchers of the landing page: each mark with its name, linked to
+    its guide, and a line for the launchers without one."""
+    marks = json.loads(LAUNCHER_MARKS.read_text(encoding="utf8"))
+    shown = [key for key, _, _ in MARKED_LAUNCHERS]
+    if sorted(shown) != sorted(marks):
+        raise SystemExit(f"MARKED_LAUNCHERS {sorted(shown)} differs from the marks {sorted(marks)}")
+    tiles = []
+    for key, name, guide in MARKED_LAUNCHERS:
+        mark = f'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="{html.escape(marks[key])}"/></svg>'
+        inner = f"{mark}<span>{html.escape(name)}</span>"
+        if guide:
+            tiles.append(f'<a class="launcher" href="{guide_url(guide)}">{inner}</a>')
+        else:
+            tiles.append(f'<div class="launcher">{inner}</div>')
+    known = {source for _, entries in GUIDES_NAV for source, _ in entries}
+    unknown = [guide for _, _, guide in MARKED_LAUNCHERS if guide and guide not in known]
+    unknown += [guide for _, guide in UNMARKED_LAUNCHERS if guide and guide not in known]
+    if unknown:
+        raise SystemExit(f"the landing page's launchers name guides that do not exist: {', '.join(unknown)}")
+    names = [
+        f'<a href="{guide_url(guide)}">{html.escape(name)}</a>' if guide else html.escape(name)
+        for name, guide in UNMARKED_LAUNCHERS
+    ]
+    others = spoken_list(names + ["the games in common game folders on every drive", "any game you add by hand"])
+    grid = "\n".join(f"              {tile}" for tile in tiles)
+    return (
+        '          <div class="launcher-band">\n'
+        f'            <div class="launchers">\n{grid}\n            </div>\n'
+        f'            <p class="launchers-more">Also {others}.</p>\n'
+        '            <p class="launchers-note">The names and marks belong to their owners.</p>\n'
+        "          </div>"
+    )
+
+
 def landing_page(template):
     """The landing page with what search engines show about the app."""
+    if "<!--launchers-->" not in template:
+        raise SystemExit("index.html has no <!--launchers--> for the launchers")
+    template = template.replace("<!--launchers-->", launcher_band())
     description = html.unescape(re.search(r'<meta name="description" content="([^"]*)"', template).group(1))
     app = {
         "@context": "https://schema.org",
