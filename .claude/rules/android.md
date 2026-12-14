@@ -40,6 +40,10 @@ The Android shell, its build and its release. The docs of `phone/`,
   build runs the Kotlin tests in `app/src/test`, so Kotlin logic that needs
   no phone sits in plain functions they reach.
   `packaging/android/smoke-test.sh` starts an APK with adb.
+- A build for an app store never offers updates from the website, which
+  stores forbid. The feature `google-play` names the store
+  (`updates::STORE`), so the app leaves its updates to it, and CI
+  clippy-checks the core with it too.
 - CI clippy-checks the core for `aarch64-linux-android` and runs the APK in
   the emulator, including a cloud backup against a server with a
   certificate of its own, and a release runs its own APKs there before it

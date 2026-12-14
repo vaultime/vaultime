@@ -4,7 +4,7 @@
 //! Updates a distribution package brings itself. Such a package names what
 //! updates it in `PACKAGE_MANAGER_FILE`, and the app then never replaces the
 //! files the package manager owns. A phone, which has no updater, learns of
-//! a newer version from the website.
+//! a newer version from the website, unless an app store brings its updates.
 
 use std::fs;
 use std::path::Path;
@@ -50,10 +50,29 @@ pub fn managed_by(program: &Path) -> Option<String> {
         .then(|| name.to_owned())
 }
 
+/// The app store this build was made for, which brings its updates, or
+/// none for a build from the website.
+pub const STORE: Option<&str> = if cfg!(feature = "google-play") {
+    Some("Google Play")
+} else {
+    None
+};
+
 /// Whether this build asks the website for its newest version, as it has
 /// no updater and the website has a download for it.
 pub fn from_website() -> bool {
-    cfg!(mobile)
+    asks_website(cfg!(mobile), STORE)
+}
+
+/// Whether a build asks the website. A store takes no app that offers
+/// updates from elsewhere, so a store build never asks.
+fn asks_website(mobile: bool, store: Option<&str>) -> bool {
+    mobile && store.is_none()
+}
+
+/// What brings the updates of a phone, as Settings names it.
+pub fn phone_updates_from() -> &'static str {
+    STORE.unwrap_or("a new download from the website")
 }
 
 /// The part of the website's `latest.json` read here, which the desktop's
@@ -120,7 +139,19 @@ mod tests {
     #[test]
     fn only_phone_asks_website() {
         // Every desktop has its updater, a Mac too.
-        assert_eq!(from_website(), cfg!(mobile));
+        assert!(asks_website(true, None));
+        assert!(!asks_website(false, None));
+        assert_eq!(from_website(), cfg!(mobile) && STORE.is_none());
+    }
+
+    #[test]
+    fn store_build_never_asks() {
+        assert!(!asks_website(true, Some("Google Play")));
+        assert!(!asks_website(false, Some("Google Play")));
+        if let Some(store) = STORE {
+            assert!(!from_website());
+            assert_eq!(phone_updates_from(), store);
+        }
     }
 
     #[test]

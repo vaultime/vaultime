@@ -270,6 +270,8 @@ opt-level = 3
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+# The phone app for Google Play, whose updates come through the store.
+google-play = []
 
 [dev-dependencies]
 chrono-tz = "0.10.4"

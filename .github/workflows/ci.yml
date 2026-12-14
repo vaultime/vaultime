@@ -259,6 +259,8 @@ jobs:
           export AR_aarch64_linux_android="$bin/llvm-ar"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
           cargo clippy --locked --target aarch64-linux-android --all-targets -- -D warnings
+          # The build for Google Play, which leaves updates to the store.
+          cargo clippy --locked --target aarch64-linux-android --all-targets --features google-play -- -D warnings
 
   # The Android app, built with the runner's SDK and NDK and started in the
   # emulator. Its APK and what the screen showed stay with the run.

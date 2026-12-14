@@ -27,12 +27,12 @@ pub fn get_app_version(app_context: State<'_, AppContext>) -> Result<String, Vau
 
 /// What brings Vaultime's updates when a distribution package installed it,
 /// so the app leaves them alone, or when macOS runs a copy it moved, which
-/// no update may change. The phone app is a download from the website, and
-/// the browser that installed it brings no updates.
+/// no update may change. A phone has no updater: the app store it came from
+/// brings its updates, or a new download from the website.
 #[tauri::command]
 pub fn updates_managed_by() -> Option<String> {
     if cfg!(mobile) {
-        return Some("a new download from the website".into());
+        return Some(crate::updates::phone_updates_from().into());
     }
     crate::updates::managed_by(&std::env::current_exe().ok()?)
 }
