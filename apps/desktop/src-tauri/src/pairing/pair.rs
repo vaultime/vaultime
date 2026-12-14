@@ -59,7 +59,6 @@ pub struct Introduction {
     pub device_id: String,
     pub name: String,
     pub platform: String,
-    pub app_version: String,
     pub ledger_keys: Vec<String>,
     /// Where a host listens, for the guest to dial next time.
     #[serde(default)]
@@ -739,7 +738,6 @@ mod tests {
             device_id: "pc".into(),
             name: "PC".into(),
             platform: "windows".into(),
-            app_version: "0.8.0".into(),
             ledger_keys: Vec::new(),
             addresses: Vec::new(),
             proofs: Vec::new(),

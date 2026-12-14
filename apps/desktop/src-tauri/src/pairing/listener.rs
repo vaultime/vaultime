@@ -668,7 +668,6 @@ mod tests {
             device_id: device_id.into(),
             name: device_id.to_uppercase(),
             platform: "windows".into(),
-            app_version: "0.8.0".into(),
             ledger_keys: Vec::new(),
             addresses: Vec::new(),
             proofs: Vec::new(),

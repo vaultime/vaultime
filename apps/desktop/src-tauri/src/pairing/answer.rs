@@ -311,6 +311,7 @@ impl Answerer {
     }
 
     /// The ports it hears on.
+    #[cfg(test)]
     pub fn ports(&self) -> Vec<u16> {
         self.sockets.keys().copied().collect()
     }

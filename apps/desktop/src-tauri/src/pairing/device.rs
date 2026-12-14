@@ -334,7 +334,6 @@ pub fn introduction(db: &Database) -> Result<Introduction> {
         name,
         device_id,
         platform: std::env::consts::OS.into(),
-        app_version: env!("CARGO_PKG_VERSION").into(),
         ledger_keys,
         addresses: Vec::new(),
         proofs: Vec::new(),

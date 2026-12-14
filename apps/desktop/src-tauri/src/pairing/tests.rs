@@ -104,7 +104,6 @@ fn introduction(device_id: &str, key: &str) -> Introduction {
         device_id: device_id.into(),
         name: format!("{device_id} name"),
         platform: "android".into(),
-        app_version: "0.8.0".into(),
         ledger_keys: vec![key.into()],
         addresses: Vec::new(),
         proofs: Vec::new(),

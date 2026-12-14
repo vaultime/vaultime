@@ -241,11 +241,6 @@ impl Timed {
         Ok(Self { stream, limits })
     }
 
-    /// The address this side of the stream has.
-    pub fn local_addr(&self) -> io::Result<std::net::SocketAddr> {
-        self.stream.local_addr()
-    }
-
     /// A copy of the connection, which another thread may shut.
     pub fn try_clone(&self) -> io::Result<TcpStream> {
         self.stream.try_clone()
