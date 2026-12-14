@@ -58,6 +58,9 @@ function ownCopyNote(copy: Session, countsFirst: boolean): string {
   return `It corrects the copy this ${DEVICE} read, from ${from}${countsFirst ? ", which then counts first" : ""}.`;
 }
 
+/** What a correction of a session left open for good on this device writes, as the core keeps that session as it is. */
+const LEFT_OPEN_NOTE = "It stays open as it is, so the correction goes into a copy of its play that counts in its place.";
+
 /** One session as a sentence, with its numbers, a note of its own and the trust label. */
 export function SessionLine({
   session: stored,
@@ -132,13 +135,15 @@ export function SessionLine({
   const through = recordedThrough(session, links, thisDeviceId);
   // Only the PC that recorded a merged session may change its history.
   const merged = isMergedPc(devices, session.device_id);
+  // The core corrects a session left open for good only on the device that
+  // recorded it, by a copy of its play, and one still held once it ends.
   const correctable = (shown: Session) =>
     Boolean(onCorrected) &&
     Boolean(shown.ended_at_wall) &&
-    !isMergedPc(devices, shown.device_id) &&
+    (shown.device_id === thisDeviceId || !isMergedPc(devices, shown.device_id)) &&
     !shown.still_running_on &&
     !shown.held_on &&
-    !shown.left_open_on;
+    (!shown.left_open_on || shown.device_id === thisDeviceId);
   // The line of another device's copy corrects this device's own copy of
   // the play folded into it, where the core found that copy covers all the
   // line shows, so the correction reaches all of it.
@@ -290,7 +295,13 @@ export function SessionLine({
         <CorrectSessionDialog
           session={corrects}
           gameTitle={gameTitle}
-          copyNote={corrects === session ? undefined : ownCopyNote(corrects, ownCopy?.counts_first ?? false)}
+          copyNote={
+            corrects !== session
+              ? ownCopyNote(corrects, ownCopy?.counts_first ?? false)
+              : session.left_open_on
+                ? LEFT_OPEN_NOTE
+                : undefined
+          }
           open={correcting}
           onOpenChange={setCorrecting}
           onCorrected={onCorrected}

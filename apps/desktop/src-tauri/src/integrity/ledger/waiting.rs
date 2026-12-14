@@ -276,6 +276,18 @@ pub(crate) fn note_later(payload: &mut Value) -> Result<()> {
     Ok(())
 }
 
+/// Leaves out of `payload`, of an event copied from one session's chain
+/// into a new one, how the first one's time was vouched for, see
+/// `note_start` and `note_checkpoint`, as the new chain's own pins vouch for
+/// it. Whether it left anything out.
+pub(crate) fn drop_vouching_notes(payload: &mut Value) -> bool {
+    let Some(fields) = payload.as_object_mut() else {
+        return false;
+    };
+    let pin_interval = fields.remove(CHECKPOINT_PIN_FIELD).is_some();
+    fields.remove(SIGNED_LATER_FIELD).is_some() || pin_interval
+}
+
 /// Whether `event` says its pin comes later.
 pub(super) fn signed_later(event: &SessionEvent) -> bool {
     serde_json::from_str::<Value>(&event.payload_json)

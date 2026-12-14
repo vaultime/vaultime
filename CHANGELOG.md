@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Android
+
+- **Correct a session a restore left open.** On the phone that read it, **Correct the time** now works on a session a restore brought back open. The session stays as it is, so it never parts from a longer copy on another device, and the correction goes into a copy of its play, with your reason, that counts in its place on every device where it passes its check. Play the phone reads after it still counts as a session of its own. A session the phone still holds open can be corrected once the game stays away for ten minutes and the phone adds its end.
+
 ### Cloud backup
 
 - **A change goes again, never twice.** Every change a signed-in device makes to your account or its backups, apart from signing out, carries an id of its own. When its answer gets lost, or the server fails it or still works on it, Vaultime sends it again under that id, and a server of 0.9 answers with what it did the first time. Creating an account, a new password or recovery key, Forgot your password, deleting the account, moving from 0.7 and a phone joining ask the server first and say when its owner needs to update it, while signing in and backups go on with an older server.

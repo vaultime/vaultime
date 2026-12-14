@@ -426,6 +426,37 @@ impl HeldThenRestored {
         assert_eq!(played_that_day(&self.phone, HELD_EVENING), 62 * MINUTE);
         self.phone.back_up()
     }
+
+    /// The same where the phone counts the session the restore left open
+    /// only up to 18:12, in a copy, before the read or after it, with that
+    /// session.
+    fn restore_correct_and_read(&self, before_read: bool) -> (PathBuf, Session) {
+        restore_own(&self.phone, &self.early);
+        self.phone.act();
+        let [left] = sessions::list_all_sessions(&self.phone.db)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let cut = crate::integrity::format_timestamp(
+            chrono::DateTime::from_timestamp_millis(Self::at(12)).unwrap(),
+        );
+        let correct = || {
+            self.phone.act();
+            corrections::trim_session(&self.phone.db, &left.id, &cut, "Put it down").unwrap();
+        };
+        if before_read {
+            correct();
+        }
+        assert_eq!(
+            self.phone.read_usage(&self.evening, Self::at(85)).sessions,
+            1
+        );
+        if !before_read {
+            correct();
+        }
+        assert_eq!(played_that_day(&self.phone, HELD_EVENING), 44 * MINUTE);
+        (self.phone.back_up(), left)
+    }
 }
 
 /// A read of a phone whose game ran from 18:00 to 18:50 while its clock was
@@ -2458,6 +2489,68 @@ fn late_copy_grows_counted_once() {
             "{minutes}"
         );
     }
+}
+
+#[test]
+fn correcting_copy_converges_either_order() {
+    // The laptop keeps the longer copy, open at 18:50 or ended at 19:25,
+    // and the phone corrects before its read or after it.
+    for (minutes, before_read) in [(50, true), (85, false)] {
+        let held = HeldThenRestored::new();
+        let laptop = Pc::new("laptop");
+        laptop.merge(&held.longer_copy(minutes), &[]);
+        let (corrected, _) = held.restore_correct_and_read(before_read);
+        // The desktop takes the phone's copy first, the laptop last.
+        let desktop = Pc::new("desktop");
+        desktop.merge(&corrected, &[]);
+        let longer = laptop.back_up();
+        let preview = desktop.preview(&longer).unwrap();
+        assert_eq!(preview.conflicts.len(), 0, "{:?}", preview.conflicts);
+        assert_eq!((preview.grown_sessions, preview.failing), (1, 0));
+        desktop.merge(&longer, &[]);
+        let preview = laptop.preview(&corrected).unwrap();
+        assert_eq!(preview.conflicts.len(), 0, "{:?}", preview.conflicts);
+        assert_eq!(preview.failing, 0);
+        laptop.merge(&corrected, &[]);
+        // The phone keeps its own as it is.
+        held.phone.merge(&laptop.back_up(), &[]);
+        for pc in [&held.phone, &desktop, &laptop] {
+            assert_eq!(
+                played_that_day(pc, HELD_EVENING),
+                44 * MINUTE,
+                "{minutes} on {}",
+                pc.context.device_id
+            );
+        }
+    }
+}
+
+#[test]
+fn copy_correction_refused_elsewhere() {
+    let held = HeldThenRestored::new();
+    let (corrected, left) = held.restore_correct_and_read(true);
+    let desktop = Pc::new("desktop");
+    desktop.merge(&corrected, &[]);
+    desktop.act();
+    let copy = sessions::list_all_sessions(&desktop.db)
+        .unwrap()
+        .into_iter()
+        .find(|session| session.id != left.id && session.started_at_wall == left.started_at_wall)
+        .unwrap();
+    let cut = crate::integrity::format_timestamp(
+        chrono::DateTime::from_timestamp_millis(HeldThenRestored::at(6)).unwrap(),
+    );
+    for id in [&left.id, &copy.id] {
+        for refused in [
+            corrections::trim_session(&desktop.db, id, &cut, "Put it down"),
+            corrections::discard_session(&desktop.db, id, "No play"),
+        ] {
+            let message = refused.unwrap_err().to_string();
+            assert!(message.contains("recorded on phone"), "{message}");
+        }
+    }
+    assert_eq!(desktop.events(&left.id), held.phone.events(&left.id));
+    assert_eq!(desktop.events(&copy.id), held.phone.events(&copy.id));
 }
 
 #[test]

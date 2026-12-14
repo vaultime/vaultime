@@ -157,7 +157,13 @@ describe("a held phone session", () => {
       screen.getByText(`Counted up to ${until}. A restore brought it back open, so later play counts as a session of its own.`),
     ).toBeTruthy();
     expect(screen.queryByText(/adds the end/)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Correct the time" })).toBeNull();
+  });
+
+  it("corrects it by a copy", () => {
+    // On the phone that recorded it, which never adds to it again.
+    line({ ...held, held_on: undefined, left_open_on: "Pixel 9", left_by_a_restore: true }, "pixel");
+    fireEvent.click(screen.getByRole("button", { name: "Correct the time" }));
+    expect(screen.getByText(/It stays open as it is, so the correction goes into a copy of its play/)).toBeTruthy();
   });
 
   it("says so on other devices", () => {

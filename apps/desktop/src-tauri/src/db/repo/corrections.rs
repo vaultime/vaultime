@@ -5,7 +5,9 @@
 //! session and adding one by hand. Every change is an event in the session's
 //! hash chain with the old values and the reason, and the session carries a
 //! label that says it was changed. A suspicious session stays suspicious,
-//! and a session added by hand stays Manual, since it was never tracked.
+//! and a session added by hand stays Manual, since it was never tracked. A
+//! phone's read session that the phone never adds to again stays as it is,
+//! and a copy of its play takes the correction, see `write_copy`.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -14,14 +16,17 @@ use chrono::{DateTime, Utc};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
-use crate::constants::{MANUAL_SESSION_MAX, SESSION_NOTE_MAX_CHARS, STEAM_SOURCE};
+use crate::constants::{
+    MANUAL_SESSION_MAX, SESSION_NOTE_MAX_CHARS, STEAM_SOURCE, USAGE_JOIN_GAP_MS,
+};
 use crate::db::connection::Database;
 use crate::db::models::{Session, SessionEvent};
 use crate::db::repo::games;
-use crate::db::repo::sessions::{attach_validated_status, stored_session};
+use crate::db::repo::sessions::{attach_validated_status, read_from_usage, stored_session};
 use crate::error::{Result, VaultimeError};
 use crate::integrity::{self, STATUS_EDITED, STATUS_MANUAL, STATUS_SUSPICIOUS};
 use crate::playtime::{extent, slices};
+use crate::tracking::usage::{CORRECTS_FIELD, READ_START, copies};
 
 struct Timing {
     ended_at_wall: String,
@@ -60,31 +65,20 @@ fn load(conn: &rusqlite::Connection, session_id: &str) -> Result<Session> {
     attach_validated_status(conn, session)
 }
 
-/// Wall time between `from` and `to` that tracking gaps, such as sleep, left
-/// out of the runtime. A gap event is written when tracking resumes and
-/// covers the time before it.
-fn gap_ms_between(
-    conn: &rusqlite::Connection,
-    session_id: &str,
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
-) -> Result<i64> {
-    let mut stmt = conn.prepare(
-        "SELECT event_time_wall, payload_json FROM session_events
-             WHERE session_id = ?1 AND event_type = 'tracking_gap'",
-    )?;
-    let gaps = stmt
-        .query_map([session_id], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
-        .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)?;
+/// Wall time between `from` and `to` that the tracking gaps among `events`,
+/// such as sleep, left out of the runtime. A gap event is written when
+/// tracking resumes and covers the time before it.
+fn gap_ms_between(events: &[SessionEvent], from: DateTime<Utc>, to: DateTime<Utc>) -> i64 {
+    let gaps = events
+        .iter()
+        .filter(|event| event.event_type == "tracking_gap");
     let mut total = 0;
-    for (resumed_at, payload) in gaps {
-        let Ok(resumed_at) = parse_time(&resumed_at) else {
+    for gap in gaps {
+        let Ok(resumed_at) = parse_time(&gap.event_time_wall) else {
             continue;
         };
         // A gap too long for the clock is left out like one that does not read.
-        let Some(gap_start) = serde_json::from_str::<Value>(&payload)
+        let Some(gap_start) = serde_json::from_str::<Value>(&gap.payload_json)
             .ok()
             .and_then(|payload| payload["wall_gap_ms"].as_i64())
             .and_then(chrono::TimeDelta::try_milliseconds)
@@ -95,7 +89,7 @@ fn gap_ms_between(
         let overlap = resumed_at.min(to) - gap_start.max(from);
         total += overlap.num_milliseconds().max(0);
     }
-    Ok(total)
+    total
 }
 
 /// What a session keeps when it counts only up to `new_end`. Its checkpoints
@@ -107,25 +101,22 @@ fn gap_ms_between(
 /// a session an earlier correction lowered loses only the cut part. A
 /// session without checkpoints inside, like one added by hand, loses idle
 /// time first, then active time, and sleep in the cut part is not taken out
-/// again.
+/// again. `events` are the session's own, in order.
 fn trim_timing(
-    conn: &rusqlite::Connection,
     session: &Session,
+    events: &[SessionEvent],
     new_end: DateTime<Utc>,
     offset_ms: Option<i64>,
 ) -> Result<Timing> {
     let Some(old_end) = session.ended_at_wall.as_deref() else {
-        return Err(VaultimeError::Invalid(
-            "a running session cannot be corrected".into(),
-        ));
+        return Err(running());
     };
     let (start, old_end) = (parse_time(&session.started_at_wall)?, parse_time(old_end)?);
     let ended_at_wall = integrity::format_timestamp(new_end);
-    let events = integrity::load_session_events(conn, &session.id)?;
     if events.iter().any(|event| event.event_type == "heartbeat") {
         let (Some([_, active_then, idle_then]), Some([_, active_now, idle_now])) = (
-            slices::counters_at(&events, new_end.timestamp_millis(), offset_ms),
-            slices::counters_at(&events, old_end.timestamp_millis(), None),
+            slices::counters_at(events, new_end.timestamp_millis(), offset_ms),
+            slices::counters_at(events, old_end.timestamp_millis(), None),
         ) else {
             return Err(VaultimeError::Invalid(
                 "the new end has to be a time the session's clock showed while it ran".into(),
@@ -147,7 +138,7 @@ fn trim_timing(
         ));
     }
     let removed = ((old_end - new_end).num_milliseconds()
-        - gap_ms_between(conn, &session.id, new_end, old_end)?)
+        - gap_ms_between(events, new_end, old_end))
     .clamp(0, session.runtime_ms);
     let idle_cut = removed.min(session.idle_ms);
     let active_cut = (removed - idle_cut).min(session.active_ms);
@@ -187,8 +178,9 @@ pub fn trim_session_at(
     // The correction is pinned with this PC's key, which a restore swaps.
     let _ledger = crate::backup::ledger_moves(db);
     db.with_transaction(|conn| {
-        let session = load(conn, session_id)?;
-        let timing = trim_timing(conn, &session, new_end, offset_ms)?;
+        let session = target(conn, session_id)?.written(conn)?;
+        let events = integrity::load_session_events(conn, &session.id)?;
+        let timing = trim_timing(&session, &events, new_end, offset_ms)?;
         apply_correction(conn, &session, &timing, reason)
     })
 }
@@ -196,7 +188,8 @@ pub fn trim_session_at(
 /// The runtime, active and idle time a session would keep when it counted
 /// only up to `ended_at`, at the clock offset `offset_ms` as
 /// `trim_session_at` reads it, without changing anything, and where a new
-/// end may lie.
+/// end may lie. For a session a copy would take the correction for, see
+/// `target`, what that copy would keep.
 pub fn preview_trim(
     db: &Database,
     session_id: &str,
@@ -205,9 +198,14 @@ pub fn preview_trim(
 ) -> Result<TrimPreview> {
     let new_end = parse_time(ended_at)?;
     db.with_conn(|conn| {
-        let session = load(conn, session_id)?;
-        let timing = trim_timing(conn, &session, new_end, offset_ms)?;
-        let events = integrity::load_session_events(conn, &session.id)?;
+        let (session, events) = match target(conn, session_id)? {
+            Target::Session(session) => {
+                let events = integrity::load_session_events(conn, &session.id)?;
+                (session, events)
+            }
+            Target::NewCopy(left) => copy_of(conn, &left)?,
+        };
+        let timing = trim_timing(&session, &events, new_end, offset_ms)?;
         Ok(TrimPreview {
             runtime_ms: timing.runtime_ms,
             active_ms: timing.active_ms,
@@ -279,11 +277,9 @@ pub fn discard_session(db: &Database, session_id: &str, reason: &str) -> Result<
     let reason = check_text(reason, true)?;
     let _ledger = crate::backup::ledger_moves(db);
     db.with_transaction(|conn| {
-        let session = load(conn, session_id)?;
+        let session = target(conn, session_id)?.written(conn)?;
         let Some(ended_at_wall) = session.ended_at_wall.clone() else {
-            return Err(VaultimeError::Invalid(
-                "a running session cannot be corrected".into(),
-            ));
+            return Err(running());
         };
         let timing = Timing {
             ended_at_wall,
@@ -296,6 +292,262 @@ pub fn discard_session(db: &Database, session_id: &str, reason: &str) -> Result<
     })
 }
 
+/// What a correction refuses for a session still running.
+fn running() -> VaultimeError {
+    VaultimeError::Invalid("a running session cannot be corrected".into())
+}
+
+/// Refuses a change of a session of the PC `device_id` when its sessions
+/// came here by merge, as only that PC may extend their history.
+fn refuse_merged(conn: &rusqlite::Connection, device_id: &str) -> Result<()> {
+    match crate::db::repo::devices::merged_pc_name(conn, device_id)? {
+        Some(pc) => Err(VaultimeError::Invalid(format!(
+            "This session was recorded on {pc}. Correct it there, then merge again."
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Where a correction goes.
+enum Target {
+    /// A session that ended.
+    Session(Session),
+    /// A session of a phone's usage read here that this phone never adds to
+    /// again, for which a new copy of its play takes the correction, see
+    /// `write_copy`.
+    NewCopy(Session),
+}
+
+impl Target {
+    /// The session the correction goes on, the copy written now for a new
+    /// one.
+    fn written(self, conn: &rusqlite::Connection) -> Result<Session> {
+        match self {
+            Self::Session(session) => Ok(session),
+            Self::NewCopy(left) => write_copy(conn, &left),
+        }
+    }
+}
+
+/// Where a correction of the session `session_id` goes: to the session once
+/// it ended, and for one a phone's usage read wrote here that this phone
+/// never adds to again, see `copies::left_open_on`, as after a restore
+/// brought it back open, to the copy of its play that corrects it, the one
+/// written before, see `copy_correcting`, or a new one while there is none.
+/// Another open session is refused: one this phone's reads still hold ends
+/// once its game stays away, and only the device that recorded one can
+/// correct it.
+fn target(conn: &rusqlite::Connection, session_id: &str) -> Result<Target> {
+    let session = load(conn, session_id)?;
+    if session.ended_at_wall.is_some() {
+        return Ok(Target::Session(session));
+    }
+    refuse_merged(conn, &session.device_id)?;
+    let this = integrity::ledger::this_device()?;
+    if session.device_id != this || !read_from_usage(conn, &session.id)? {
+        return Err(running());
+    }
+    if !copies::left_open_on(conn, &this)?.contains(&session.id) {
+        let minutes = chrono::TimeDelta::milliseconds(USAGE_JOIN_GAP_MS).num_minutes();
+        return Err(VaultimeError::Invalid(format!(
+            concat!(
+                "this ",
+                device!(),
+                " adds the end of this session once the game stays away for {} minutes, \
+                 then it can be corrected"
+            ),
+            minutes
+        )));
+    }
+    Ok(match copy_correcting(conn, &session)? {
+        Some(copy) => Target::Session(copy),
+        None => Target::NewCopy(session),
+    })
+}
+
+/// The copy of `left` this device wrote with a correction, see
+/// `write_copy`, which a later correction of `left` goes on, so a
+/// correction only ever takes time out of its play and never cuts a second
+/// copy from `left`: of several the one corrected last, as that one ranks
+/// first, see `copies::Rank`. None while there is none. A copy that fails
+/// its check here refuses the correction, as it may pass on other devices
+/// and rank first there, where a copy corrected now would rank above it
+/// and could bring back time it took out.
+fn copy_correcting(conn: &rusqlite::Connection, left: &Session) -> Result<Option<Session>> {
+    let ids: Vec<String> = conn
+        .prepare_cached(&format!(
+            "SELECT sessions.id FROM sessions
+               JOIN session_events AS started
+                 ON started.session_id = sessions.id AND started.sequence = 1
+              WHERE {READ_START}
+                AND json_extract(started.payload_json, '$.{CORRECTS_FIELD}') = ?1
+                AND sessions.device_id = ?2
+              ORDER BY (SELECT MAX(corrected.event_time_wall) FROM session_events AS corrected
+                         WHERE corrected.session_id = sessions.id
+                           AND corrected.event_type = 'corrected') DESC,
+                       sessions.id"
+        ))?
+        .query_map(params![left.id, left.device_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in &ids {
+        if !copies::sound(conn, id)? {
+            return Err(VaultimeError::Invalid(
+                "a copy that corrected this session before fails its check here, and a new \
+                 correction could bring back time that copy took out, so it cannot be corrected \
+                 again"
+                    .into(),
+            ));
+        }
+    }
+    ids.first().map(|id| load(conn, id)).transpose()
+}
+
+/// The copy of `left`, a sound session of a phone's usage read here that
+/// this phone never adds to again, as `write_copy` writes it before its
+/// correction, with its events in order: closed under a new id at the
+/// newest event of `left` with the totals there, its start naming `left`,
+/// see `CORRECTS_FIELD`, then the events of `left` after its start, and an
+/// end at that newest event, as a read writes once the game stays away.
+/// Only how the events of `left` were pinned stays behind, see
+/// `ledger::drop_vouching_notes`, as the copy's own pins vouch for it. Its
+/// start, its place on the phone's timeline and its read span are those of
+/// `left`, so it is a copy of its play, see `copies::PlayCopy`. One that
+/// fails its check is refused, as a copy would vouch for it anew.
+fn copy_of(conn: &rusqlite::Connection, left: &Session) -> Result<(Session, Vec<SessionEvent>)> {
+    if !copies::sound(conn, &left.id)? {
+        return Err(VaultimeError::Invalid(
+            "a session that fails its check cannot be corrected while it stays open".into(),
+        ));
+    }
+    let events = integrity::load_session_events(conn, &left.id)?;
+    let Some(newest) = events.last() else {
+        return Err(VaultimeError::Integrity(format!(
+            "the session {} holds no events",
+            left.id
+        )));
+    };
+    let id = uuid::Uuid::new_v4().to_string();
+    let event =
+        |sequence: usize, event_type: &str, wall: &str, monotonic, payload_json| SessionEvent {
+            id: String::new(),
+            session_id: id.clone(),
+            sequence: i64::try_from(sequence).unwrap_or(i64::MAX),
+            event_type: event_type.to_owned(),
+            event_time_wall: wall.to_owned(),
+            event_time_monotonic: monotonic,
+            payload_json,
+            hash_prev: None,
+            hash_self: None,
+            signature: None,
+        };
+    let mut copied = Vec::with_capacity(events.len() + 1);
+    for (index, from) in events.iter().enumerate() {
+        let mut payload = serde_json::from_str::<Value>(&from.payload_json).ok();
+        let left_out = payload
+            .as_mut()
+            .is_some_and(integrity::ledger::drop_vouching_notes);
+        let payload_json = match payload {
+            Some(mut start) if index == 0 => {
+                start[CORRECTS_FIELD] = json!(left.id);
+                start.to_string()
+            }
+            Some(payload) if left_out => payload.to_string(),
+            _ => from.payload_json.clone(),
+        };
+        copied.push(event(
+            index + 1,
+            &from.event_type,
+            &from.event_time_wall,
+            from.event_time_monotonic,
+            payload_json,
+        ));
+    }
+    let end = json!({
+        "runtime_ms": left.runtime_ms,
+        "active_ms": left.active_ms,
+        "idle_ms": left.idle_ms,
+        "integrity_status": left.integrity_status,
+        "closed_cleanly": true,
+    });
+    copied.push(event(
+        events.len() + 1,
+        "ended",
+        &newest.event_time_wall,
+        Some(left.runtime_ms),
+        end.to_string(),
+    ));
+    let copy = Session {
+        id,
+        ended_at_wall: Some(newest.event_time_wall.clone()),
+        closed_cleanly: true,
+        ..left.clone()
+    };
+    Ok((copy, copied))
+}
+
+/// Writes the copy of `left` that `copy_of` names, pinned with this
+/// device's key, for the correction that follows in the same transaction.
+/// That ranks it above `left` and the longer versions of it other devices
+/// may keep, see `copies::Rank`, so they yield to it within its read span,
+/// while `left` stays as it is, so their chains never part, and the
+/// journal folds `left` into its line. Its slices follow with the
+/// correction.
+fn write_copy(conn: &rusqlite::Connection, left: &Session) -> Result<Session> {
+    let (copy, events) = copy_of(conn, left)?;
+    conn.execute(
+        "INSERT INTO sessions
+            (id, game_id, device_id, started_at_wall, integrity_status, closed_cleanly)
+         VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+        params![
+            copy.id,
+            copy.game_id,
+            copy.device_id,
+            copy.started_at_wall,
+            copy.integrity_status
+        ],
+    )?;
+    for (index, event) in events.iter().enumerate() {
+        let payload_json = if index == 0 {
+            let mut start: Value = serde_json::from_str(&event.payload_json)
+                .map_err(|error| VaultimeError::Integrity(error.to_string()))?;
+            integrity::ledger::note_start(&mut start)?;
+            start.to_string()
+        } else {
+            event.payload_json.clone()
+        };
+        integrity::append_session_event(
+            conn,
+            &copy.id,
+            &event.event_type,
+            &event.event_time_wall,
+            event.event_time_monotonic,
+            &payload_json,
+        )?;
+    }
+    conn.execute(
+        "UPDATE sessions
+         SET ended_at_wall = ?1, elapsed_monotonic_ms = ?2, runtime_ms = ?3, active_ms = ?4,
+             idle_ms = ?5, closed_cleanly = 1
+         WHERE id = ?6",
+        params![
+            copy.ended_at_wall,
+            copy.elapsed_monotonic_ms,
+            copy.runtime_ms,
+            copy.active_ms,
+            copy.idle_ms,
+            copy.id
+        ],
+    )?;
+    let written = stored_session(conn, &copy.id)?;
+    if let Some(problem) = integrity::validate_session_history(conn, &written)? {
+        return Err(VaultimeError::Integrity(format!(
+            "the copy of the session {} fails its check: {problem}",
+            left.id
+        )));
+    }
+    Ok(written)
+}
+
 fn apply_correction(
     conn: &rusqlite::Connection,
     session: &Session,
@@ -303,11 +555,7 @@ fn apply_correction(
     reason: &str,
 ) -> Result<Session> {
     // Only the PC that recorded a merged session may extend its history.
-    if let Some(pc) = crate::db::repo::devices::merged_pc_name(conn, &session.device_id)? {
-        return Err(VaultimeError::Invalid(format!(
-            "This session was recorded on {pc}. Correct it there, then merge again."
-        )));
-    }
+    refuse_merged(conn, &session.device_id)?;
     // A correction only ever takes time out, whatever asked for it: a
     // tracked session ends where its clock stood while it ran, which past a
     // step of the clock may lie after its end, any other one no later.
@@ -395,7 +643,9 @@ fn apply_correction(
 /// its play spans lie, past them after a step back of its clock. Play of one
 /// game cannot happen twice at once, also not through two linked installs or
 /// on two PCs whose games are linked. Sessions whose time was all taken out
-/// do not count, their slot is free again.
+/// do not count, their slot is free again, and neither does the time a copy
+/// of a phone's play yields to a copy ranked above it, see
+/// `keeps_time_between`.
 fn check_free_for_play(
     conn: &rusqlite::Connection,
     game_id: &str,
@@ -435,28 +685,12 @@ fn check_free_for_play(
     )?);
     let left =
         serde_json::to_string(&ended).map_err(|error| VaultimeError::Invalid(error.to_string()))?;
-    let overlaps: bool = conn.query_row(
-        "SELECT EXISTS(
-                 SELECT 1 FROM sessions s
-                 WHERE s.game_id IN (SELECT value FROM json_each(?1)) AND s.runtime_ms > 0
-                   AND s.started_at_wall < ?3
-                   AND COALESCE(
-                       s.ended_at_wall,
-                       CASE WHEN s.device_id = ?5
-                                 AND s.id NOT IN (SELECT value FROM json_each(?6)) THEN ?4 ELSE (
-                           SELECT e.event_time_wall FROM session_events e
-                           WHERE e.session_id = s.id ORDER BY e.sequence DESC LIMIT 1)
-                       END,
-                       s.started_at_wall) > ?2)",
-        params![
-            same_game,
-            started_at_wall,
-            ended_at_wall,
-            integrity::now_timestamp(),
-            device_id,
-            left
-        ],
-        |row| row.get(0),
+    let met = met_by_bounds(
+        conn,
+        &same_game,
+        device_id,
+        &left,
+        (started_at_wall, ended_at_wall),
     )?;
     let (Some(from_ms), Some(to_ms)) = (
         slices::wall_ms(started_at_wall),
@@ -466,6 +700,7 @@ fn check_free_for_play(
             "the session's times do not read".into(),
         ));
     };
+    let overlaps = keeps_time_between(conn, &met, from_ms, to_ms)?;
     // The sessions the tracker here runs keep no stretches, so their play
     // is read where their record puts it, which is before their start too
     // once their clock was set back, see `extent::extent_until`. A read
@@ -509,6 +744,92 @@ fn check_free_for_play(
         ));
     }
     Ok(())
+}
+
+/// The sessions of the games `same_game`, a JSON list, that meet the time
+/// from `started_at_wall` to `ended_at_wall` by their start and where they
+/// end for play added by hand on `device_id`, each with those two: an open
+/// one of that device at now, but those of `left`, a JSON list, and every
+/// other open one at its newest event. Those whose time was all taken out
+/// are left out.
+fn met_by_bounds(
+    conn: &rusqlite::Connection,
+    same_game: &str,
+    device_id: &str,
+    left: &str,
+    (started_at_wall, ended_at_wall): (&str, &str),
+) -> Result<Vec<(String, String, String)>> {
+    Ok(conn
+        .prepare(
+            "SELECT id, started_at_wall, until FROM (
+                 SELECT s.id, s.started_at_wall, COALESCE(
+                     s.ended_at_wall,
+                     CASE WHEN s.device_id = ?5
+                               AND s.id NOT IN (SELECT value FROM json_each(?6)) THEN ?4 ELSE (
+                         SELECT e.event_time_wall FROM session_events e
+                         WHERE e.session_id = s.id ORDER BY e.sequence DESC LIMIT 1)
+                     END,
+                     s.started_at_wall) AS until
+                 FROM sessions s
+                 WHERE s.game_id IN (SELECT value FROM json_each(?1)) AND s.runtime_ms > 0
+                   AND s.started_at_wall < ?3)
+             WHERE until > ?2",
+        )?
+        .query_map(
+            params![
+                same_game,
+                started_at_wall,
+                ended_at_wall,
+                integrity::now_timestamp(),
+                device_id,
+                left
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Whether one of `met`, sessions each with its start and where it ends for
+/// play added by hand, which meet the time from `from_ms` to `to_ms` by
+/// their start and end, keeps part of that time. A copy of a phone's play
+/// leaves out what it yields to the copies of its play ranked above it,
+/// which count it, see `copies::cut`, so time that a correction of such a
+/// copy took out is free again, also where the copy corrects a session its
+/// phone never adds to again, see `write_copy`. Every other one keeps it.
+fn keeps_time_between(
+    conn: &rusqlite::Connection,
+    met: &[(String, String, String)],
+    from_ms: i64,
+    to_ms: i64,
+) -> Result<bool> {
+    if met.is_empty() {
+        return Ok(false);
+    }
+    let ids: Vec<String> = met.iter().map(|(id, _, _)| id.clone()).collect();
+    let cuts = copies::cuts_for(conn, Some(&ids))?;
+    for (id, start, end) in met {
+        let yielded = cuts.of(id);
+        let (Some(start), Some(end)) = (slices::wall_ms(start), slices::wall_ms(end)) else {
+            return Ok(true);
+        };
+        if yielded.is_empty() {
+            return Ok(true);
+        }
+        // What is left of the time it meets once the stretches it yields,
+        // joined and in order, are out.
+        let mut reached = start.max(from_ms);
+        let until = end.min(to_ms);
+        for &(yield_from, yield_to) in yielded {
+            if yield_from > reached {
+                break;
+            }
+            reached = reached.max(yield_to);
+        }
+        if reached < until {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Adds play Vaultime did not see, like a session on another PC. It counts

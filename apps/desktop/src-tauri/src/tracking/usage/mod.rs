@@ -24,8 +24,8 @@ pub(crate) use events::testing;
 #[cfg(test)]
 pub(crate) use import::older;
 pub use import::{
-    ClockGuess, GuessedPlay, PHONE_ID_FIELD, READ_START, ReadStart, TIMELINE_FIELD, USAGE_SOURCE,
-    UsageRead, WaitingPlay, clock_guess, hide_clock_guess, read, read_start, read_until,
-    reread_from,
+    CORRECTS_FIELD, ClockGuess, GuessedPlay, PHONE_ID_FIELD, READ_START, ReadStart, TIMELINE_FIELD,
+    USAGE_SOURCE, UsageRead, WaitingPlay, clock_guess, hide_clock_guess, read, read_start,
+    read_until, reread_from,
 };
 pub use phone::phone_id;

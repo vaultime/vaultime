@@ -685,6 +685,194 @@ fn restored_held_play_gets_follower() {
     assert_eq!(all_sessions(&phone.db).len(), 2);
 }
 
+/// The phone of `phone_holding_play_backed_up` after it restored its backup,
+/// with the session the restore left open, held from 20:00 to 20:30.
+fn left_open_after_restore() -> (crate::backup::testing::Pc, Session) {
+    let (phone, backup) = phone_holding_play_backed_up();
+    restore_own(&phone, &backup);
+    let [left] = all_sessions(&phone.db).try_into().unwrap();
+    (phone, left)
+}
+
+/// The first event of `session_id`, its start, as JSON.
+fn start_of(db: &Database, session_id: &str) -> serde_json::Value {
+    let events = db
+        .with_conn(|conn| integrity::load_session_events(conn, session_id))
+        .unwrap();
+    serde_json::from_str(&events[0].payload_json).unwrap()
+}
+
+#[test]
+fn left_open_correction_writes_copy() {
+    let (phone, left) = left_open_after_restore();
+    let restored = phone.events(&left.id);
+    phone.act();
+    let preview = corrections::preview_trim(&phone.db, &left.id, &wall(12), None).unwrap();
+    assert_eq!(preview.runtime_ms, 12 * MINUTE);
+    let copy = corrections::trim_session(&phone.db, &left.id, &wall(12), "Put it down").unwrap();
+    assert_ne!(copy.id, left.id);
+    assert_eq!(copy.runtime_ms, 12 * MINUTE);
+    assert_eq!(copy.ended_at_wall.as_deref(), Some(wall(12).as_str()));
+    assert_eq!(copy.integrity_status, integrity::STATUS_EDITED);
+    // The session the restore brought back stays as it was, and yields.
+    assert_eq!(phone.events(&left.id), restored);
+    let start = start_of(&phone.db, &copy.id);
+    assert_eq!(start[CORRECTS_FIELD], left.id.as_str());
+    assert_eq!(start["package"], GAME);
+    let all = all_sessions(&phone.db);
+    assert_eq!(all.len(), 2);
+    for session in &all {
+        let problem = phone
+            .db
+            .with_conn(|conn| integrity::validate_session_history(conn, session))
+            .unwrap();
+        assert_eq!(problem, None, "{session:?}");
+    }
+    assert_sound(&phone.db, &copy);
+    assert_eq!(counted_at(&phone.db, &left.id, 60), 0);
+    assert_eq!(counted_at(&phone.db, &copy.id, 60), 12 * MINUTE);
+
+    // Its line folds into the copy's, and a second correction takes more
+    // out of the copy, never time back.
+    let mut listed = all_sessions(&phone.db);
+    let live = crate::tracking::live::LiveSessions::default();
+    crate::playtime::totals::as_shown(&phone.db, &live, &mut listed, at(60)).unwrap();
+    let folded = phone
+        .db
+        .with_conn(|conn| crate::playtime::journal::fold_listed(conn, &listed))
+        .unwrap();
+    let lines = std::collections::BTreeMap::from([(copy.id.clone(), vec![left.id.clone()])]);
+    assert_eq!(folded.lines, lines);
+    assert!(corrections::trim_session(&phone.db, &left.id, &wall(20), "Later").is_err());
+    let again = corrections::trim_session(&phone.db, &left.id, &wall(5), "Earlier").unwrap();
+    assert_eq!(
+        (again.id.as_str(), again.runtime_ms),
+        (copy.id.as_str(), 5 * MINUTE)
+    );
+    let discarded = corrections::discard_session(&phone.db, &left.id, "No play").unwrap();
+    assert_eq!((discarded.id, discarded.runtime_ms), (copy.id, 0));
+    assert_eq!(all_sessions(&phone.db).len(), 2);
+}
+
+#[test]
+fn read_after_copy_writes_later() {
+    // Corrected before the read that finds the play after it.
+    let (phone, left) = left_open_after_restore();
+    phone.act();
+    let copy = corrections::trim_session(&phone.db, &left.id, &wall(12), "Put it down").unwrap();
+    let history = [
+        resumed(at(0), GAME),
+        paused(at(30), GAME),
+        resumed(at(38), GAME),
+        paused(at(70), GAME),
+    ];
+    assert_eq!(phone.read_usage(&history, at(85)).sessions, 1);
+    let all = all_sessions(&phone.db);
+    let later = all
+        .iter()
+        .find(|session| session.id != left.id && session.id != copy.id)
+        .unwrap();
+    assert_eq!(later.started_at_wall, wall(38));
+    assert_eq!(later.ended_at_wall.as_deref(), Some(wall(70).as_str()));
+    assert_sound(&phone.db, later);
+    for (id, counted) in [(&left.id, 0), (&copy.id, 12), (&later.id, 32)] {
+        assert_eq!(counted_at(&phone.db, id, 100), counted * MINUTE);
+    }
+    assert_eq!(
+        phone.read_usage(&history, at(100)).sessions,
+        0,
+        "nothing twice"
+    );
+    assert_eq!(all_sessions(&phone.db).len(), 3);
+}
+
+#[test]
+fn held_session_refuses_correction() {
+    // The phone's read still holds it, as its game may come back.
+    let (db, _) = phone_with(&[GAME]);
+    assert_eq!(read_at(&db, &[resumed(at(0), GAME)], 20).sessions, 1);
+    let [held] = all_sessions(&db).try_into().unwrap();
+    for refused in [
+        corrections::trim_session(&db, &held.id, &wall(10), "Put it down"),
+        corrections::discard_session(&db, &held.id, "No play"),
+    ] {
+        let message = refused.unwrap_err().to_string();
+        assert!(message.contains("once the game stays away"), "{message}");
+    }
+    assert!(corrections::preview_trim(&db, &held.id, &wall(10), None).is_err());
+    assert_eq!(all_sessions(&db).len(), 1);
+}
+
+#[test]
+fn failing_left_session_not_copied() {
+    let (phone, left) = left_open_after_restore();
+    phone
+        .db
+        .with_conn(|conn| {
+            Ok(conn.execute(
+                "UPDATE sessions SET runtime_ms = runtime_ms + 1 WHERE id = ?1",
+                [&left.id],
+            )?)
+        })
+        .unwrap();
+    phone.act();
+    assert!(corrections::discard_session(&phone.db, &left.id, "No play").is_err());
+    assert_eq!(all_sessions(&phone.db).len(), 1);
+}
+
+#[test]
+fn copy_frees_corrected_time() {
+    // As every corrected session frees the time a correction took out.
+    let (phone, left) = left_open_after_restore();
+    let add = |minutes: i64, length: i64| {
+        phone.act();
+        corrections::add_manual_session_here(
+            &phone.db,
+            &left.game_id,
+            &wall(minutes),
+            length * MINUTE,
+            "Train",
+            None,
+        )
+    };
+    phone.act();
+    corrections::trim_session(&phone.db, &left.id, &wall(12), "Put it down").unwrap();
+    // The copy keeps 20:00 to 20:12.
+    assert!(add(5, 5).is_err());
+    let added = add(15, 10).unwrap();
+    assert_eq!(counted_at(&phone.db, &added.id, 60), 10 * MINUTE);
+    phone.act();
+    corrections::discard_session(&phone.db, &left.id, "No play").unwrap();
+    assert!(add(0, 10).is_ok());
+}
+
+#[test]
+fn failing_copy_refuses_correction() {
+    // The copy fails its check here only, as after a break of the ledger.
+    let (phone, left) = left_open_after_restore();
+    phone.act();
+    let copy = corrections::trim_session(&phone.db, &left.id, &wall(12), "Put it down").unwrap();
+    phone
+        .db
+        .with_conn(|conn| {
+            Ok(conn.execute(
+                "UPDATE sessions SET runtime_ms = runtime_ms + 1 WHERE id = ?1",
+                [&copy.id],
+            )?)
+        })
+        .unwrap();
+    phone.act();
+    for refused in [
+        corrections::trim_session(&phone.db, &left.id, &wall(20), "Later"),
+        corrections::discard_session(&phone.db, &left.id, "No play"),
+    ] {
+        let message = refused.unwrap_err().to_string();
+        assert!(message.contains("fails its check here"), "{message}");
+    }
+    assert!(corrections::preview_trim(&phone.db, &left.id, &wall(20), None).is_err());
+    assert_eq!(all_sessions(&phone.db).len(), 2, "no second copy");
+}
+
 #[test]
 fn held_play_without_history_ends() {
     let (db, ids) = phone_with(&[GAME]);

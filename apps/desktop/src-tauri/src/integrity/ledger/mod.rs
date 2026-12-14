@@ -159,6 +159,7 @@ pub(crate) use trust::trust_keys;
 pub(crate) use trust::trusted_count;
 pub(crate) use trust::trusted_devices;
 pub(crate) use waiting::confirm_owed;
+pub(crate) use waiting::drop_vouching_notes;
 pub(crate) use waiting::ensure_shareable;
 pub(crate) use waiting::hold_key_as_player;
 pub(crate) use waiting::holds_key;

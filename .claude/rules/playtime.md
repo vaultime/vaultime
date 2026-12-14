@@ -106,6 +106,17 @@ and `tracking/usage/copies.rs` hold how each step works.
   of its time (`journal::fold_copies`, `journal::fold_listed`), and a
   correction of that line reaches this device's own copy folded into it
   (`usage::copies::own_copies`).
+- A read session its phone never adds to again (`copies::left_open_on`)
+  is never changed, so it never parts from a longer version elsewhere. Its
+  phone corrects it by a new copy of its play with the correction
+  (`corrections::write_copy`), which ranks above it, and every later
+  correction of either goes on that copy, or is refused while that copy
+  fails its check there (`corrections::copy_correcting`), as a second copy
+  would rank first and could bring time back. The copy's start names the
+  session (`import::CORRECTS_FIELD`), so a read covers found play with it
+  only up to its end, as with the session (`import::covered`). Play added
+  by hand may take the time a copy yields, as it counts nowhere
+  (`corrections::keeps_time_between`).
 
 ## Android sessions
 

@@ -74,6 +74,13 @@ pub const CLOCK_GUESSED_FIELD: &str = "clock_guessed";
 /// itself.
 pub const PHONE_ID_FIELD: &str = "phone_id";
 
+/// The field of a read session's start that names the session it corrects:
+/// one this phone never adds to again, as a restore brought it back open,
+/// which a correction leaves as it is and writes a copy of instead, see
+/// `corrections::write_copy`. Such a copy covers the play a later read finds
+/// only up to where it ends, as the session it corrects does, see `covered`.
+pub const CORRECTS_FIELD: &str = "corrects";
+
 /// What a read of the usage history did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
@@ -1181,7 +1188,8 @@ enum Cover {
     Whole,
     /// Only sessions left open for good, up to this moment, their newest
     /// event: those an earlier install on the phone left, which is gone, and
-    /// those a restore brought back here. Nothing ends them, and the play
+    /// those a restore brought back here, and the copies that correct such
+    /// a session, up to their end there. Nothing ends them, and the play
     /// after it counts as the rest of this session.
     Until(i64),
 }
@@ -1192,7 +1200,9 @@ enum Cover {
 /// phone id, so a phone set up again never writes the days that one read,
 /// whatever it is called. One that install left open covers only up to its
 /// newest event, and so does one of this device that a restore brought
-/// back open. It covers the span it was read with, from its
+/// back open, and a copy that corrects such a session, see
+/// `CORRECTS_FIELD`, up to its end there, as play read after it may join
+/// that session's last stretch. It covers the span it was read with, from its
 /// start to its first end, or to its newest event while a read holds it
 /// open, so a correction that shortened it brings none of its time back,
 /// and a session the player added or timed keeps no read play out. Only one
@@ -1218,7 +1228,8 @@ fn covered(
     let mut stmt = conn.prepare(&format!(
         "SELECT started.event_time_wall, ending.event_time_wall,
                 json_extract(started.payload_json, '$.{READ_CLOCK_FIELD}'),
-                sessions.ended_at_wall IS NULL, sessions.device_id = ?2, sessions.id
+                sessions.ended_at_wall IS NULL, sessions.device_id = ?2, sessions.id,
+                json_extract(started.payload_json, '$.{CORRECTS_FIELD}') IS NOT NULL
            FROM sessions
            JOIN session_events AS started
              ON started.session_id = sessions.id AND started.sequence = 1
@@ -1244,18 +1255,20 @@ fn covered(
                 clock_in(row.get(2)?),
                 (row.get::<_, bool>(3)?, row.get::<_, bool>(4)?),
                 row.get::<_, String>(5)?,
+                row.get::<_, bool>(6)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut until = None;
     let mut blind = false;
-    for (started, ended, read_in, (open, own), id) in &rows {
+    for (started, ended, read_in, (open, own), id, corrects) in &rows {
         if let (Some(boot), Some(read_in)) = (in_start, read_in)
             && read_in.boot != boot
         {
             continue;
         }
-        let left_open = *open && (!own || integrity::ledger::pinned_before_a_handover(conn, id)?);
+        let left_open =
+            *corrects || *open && (!own || integrity::ledger::pinned_before_a_handover(conn, id)?);
         let Some(from) = slices::wall_ms(started) else {
             continue;
         };
