@@ -816,6 +816,11 @@ fn refuses_path_as_game_id() {
     .unwrap();
 
     assert!(fixture.restore().is_err());
+    // A merge refuses it too.
+    let merging =
+        crate::backup::merge::preview(&fixture.db, &fixture.context, &fixture.backup_dir, false)
+            .unwrap_err();
+    assert!(merging.to_string().contains("not used"), "{merging}");
     let game = games::get_game(&fixture.db, &fixture.game_id).unwrap();
     assert_eq!(game.title, "Renamed here");
     assert!(

@@ -196,7 +196,7 @@ fn check_restored_ids(database_path: &Path) -> Result<()> {
         .map_err(check_failed)?;
     if ids.iter().any(|id| !is_plain_name(id)) {
         return Err(VaultimeError::Refused(
-            "this backup holds a game id Vaultime cannot use, so it was not restored".into(),
+            "this backup holds a game id Vaultime cannot use, so it was not used".into(),
         ));
     }
     Ok(())
