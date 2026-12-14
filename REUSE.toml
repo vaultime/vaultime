@@ -95,3 +95,9 @@ SPDX-License-Identifier = "CC0-1.0"
 path = "apps/desktop/src/components/brand/launcher-symbols.json"
 SPDX-FileCopyrightText = "2026 Lucide Icons and Contributors"
 SPDX-License-Identifier = "ISC"
+
+# The line icons of the website, from Lucide's icons.
+[[annotations]]
+path = "docs/site/icons.json"
+SPDX-FileCopyrightText = "2026 Lucide Icons and Contributors"
+SPDX-License-Identifier = "ISC"

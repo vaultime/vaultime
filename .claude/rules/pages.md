@@ -133,7 +133,8 @@ Premium and image-rich while open. Never ship stock component styling.
   `launcher-symbols.json` there and in the rail, never a likeness of the
   logo. Pictures that explain the app, like the bar of the three kinds of
   time, are built once by `scripts/build-site.py` for the landing page
-  and the docs alike.
+  and the docs alike. Its line icons come from `docs/site/icons.json`,
+  which `scripts/site-icons.mjs` writes from the app's icon set.
 
 ## Frontend checks
 

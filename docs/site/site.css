@@ -206,6 +206,26 @@ a.launcher:hover span { color: var(--soft); }
 .labels li > span:last-child { font-size: 14px; color: var(--faint); }
 .docs-article dt .badge { font-size: 13px; }
 
+/* What you get: pages of the app as pictures, then the rest by icons. */
+.showcase { padding: 56px 0; border-bottom: 1px solid var(--rule); }
+.showcase-head { max-width: 560px; }
+.showcase h2 { font-size: 30px; line-height: 1.1; }
+.showcase .lead { margin-top: 10px; font-size: 14px; color: var(--faint); }
+.shots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; margin-top: 32px; }
+.shot-card { margin: 0; }
+.shot-card .frame { display: block; border-radius: 10px; box-shadow: 0 24px 60px -28px rgb(0 0 0 / 0.8); transition: transform 0.2s; }
+.shot-card .frame:hover { transform: translateY(-3px); }
+.shot-card img { display: block; width: 100%; height: auto; }
+.shot-card h3 { margin-top: 16px; font-size: 15px; font-weight: 500; }
+.shot-card p { margin-top: 4px; font-size: 14px; color: var(--faint); }
+.feature-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 32px; margin-top: 40px; }
+.feature { padding: 20px 0; border-top: 1px solid var(--rule); }
+svg.icon { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.feature svg.icon { color: var(--accent); }
+.feature h3 { margin-top: 12px; font-size: 15px; font-weight: 500; }
+.feature p { margin-top: 4px; font-size: 14px; color: var(--faint); }
+@media (prefers-reduced-motion: reduce) { .shot-card .frame { transition: none; } }
+
 /* Documentation: sidebar, text and the sections of the page. */
 .docs { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 64px; max-width: 1280px; margin: 0 auto; padding: 0 32px; }
 .docs.has-toc { grid-template-columns: 220px minmax(0, 1fr) 196px; gap: 56px; }
@@ -311,6 +331,8 @@ a.launcher:hover span { color: var(--soft); }
 }
 
 @media (max-width: 860px) {
+  .shots { grid-template-columns: minmax(0, 1fr); }
+  .feature-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .docs, .docs.has-toc { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .docs-side { position: static; max-height: none; overflow: visible; padding: 0; }
   .docs-side .docs-nav { display: none; }
@@ -329,6 +351,7 @@ a.launcher:hover span { color: var(--soft); }
 
 @media (max-width: 760px) {
   .wrap, .docs { padding: 0 16px; }
+  .feature-grid { grid-template-columns: minmax(0, 1fr); }
   nav.top { gap: 18px; }
   nav.top a:not(.keep) { display: none; }
   .shot { margin-top: 40px; }

@@ -23,6 +23,7 @@ scripts/social-preview.sh draws. The landing page also describes the app
 for search engines, and sitemap.xml and robots.txt list what they may show.
 """
 
+import functools
 import hashlib
 import html
 import json
@@ -175,6 +176,9 @@ TIME_FIGURE_PARTS = [
 # app shows.
 TRUST_LABELS = ["Local", "Suspicious", "Recovered", "Edited", "Manual"]
 TRUST_LABELS_PAGE = "trust-labels.md"
+
+# The line icons the website draws, which scripts/site-icons.mjs writes.
+SITE_ICONS = SITE / "icons.json"
 
 # A page lists its sections beside the text once it has this many.
 TOC_MIN_SECTIONS = 3
@@ -572,6 +576,23 @@ def trust_badges(text):
     )
 
 
+@functools.cache
+def site_icons():
+    return json.loads(SITE_ICONS.read_text(encoding="utf8"))
+
+
+def icon_svg(name):
+    """A line icon of the site, by its name in icons.json."""
+    if name not in site_icons():
+        raise SystemExit(f"icons.json has no icon {name}, add it to scripts/site-icons.mjs")
+    return f'<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">{site_icons()[name]}</svg>'
+
+
+def icons(text):
+    """Puts the line icon of each <!--icon:name--> in place."""
+    return re.sub(r"<!--icon:([a-z0-9-]+)-->", lambda match: icon_svg(match.group(1)), text)
+
+
 def launcher_band():
     """The launchers of the landing page: each mark or symbol with its name,
     linked to its guide, and a line for the launchers without either."""
@@ -617,7 +638,7 @@ def landing_page(template):
     for marker in ("<!--launchers-->", "<!--times-->"):
         if marker not in template:
             raise SystemExit(f"index.html has no {marker}")
-    template = template.replace("<!--launchers-->", launcher_band()).replace("<!--times-->", time_figure())
+    template = icons(template.replace("<!--launchers-->", launcher_band()).replace("<!--times-->", time_figure()))
     description = html.unescape(re.search(r'<meta name="description" content="([^"]*)"', template).group(1))
     app = {
         "@context": "https://schema.org",
