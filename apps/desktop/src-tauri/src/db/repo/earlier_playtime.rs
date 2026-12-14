@@ -82,10 +82,9 @@ pub(crate) fn by_shown_game_in(
 
 /// Replaces the imported playtime of the given games, in one transaction.
 pub fn replace_earlier_playtime(db: &Database, entries: &[EarlierPlaytime]) -> Result<()> {
-    db.with_conn(|conn| {
-        let tx = conn.unchecked_transaction()?;
+    db.with_transaction(|conn| {
         for entry in entries {
-            tx.execute(
+            conn.execute(
                 "INSERT INTO earlier_playtime
                      (game_id, source, launcher_minutes, tracked_before_ms, last_played_at, imported_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -102,7 +101,7 @@ pub fn replace_earlier_playtime(db: &Database, entries: &[EarlierPlaytime]) -> R
                 ],
             )?;
         }
-        tx.commit().map_err(map_db)
+        Ok(())
     })
 }
 
