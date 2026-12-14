@@ -297,6 +297,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Idle time under a minute shows.** A session with less than a minute of idle time read "all of it active" in the journal and on its game's page, and one with less than a minute of active time "all of it idle". Both now name that part, as in "5m in all, 5m active, under a minute idle".
 - **An error shows where it happened.** A step that failed in a section of Settings, as picking a folder that holds no backup under Local backups, said why only at the top of the page, out of sight. Each section now says it beside its own controls, and so does Your devices on the Cloud page for a removal that failed.
 - **Saving timed play stops the timer in the same step.** Saving the play of the timer for play away and stopping the timer were two steps, so a failure or a crash between them left the timer running over play already saved, and saving it again was refused. Both now happen together or not at all, and a save that fails keeps the timer running.
+- **Play you add never covers a game that just started.** For the first half minute of a session, before its first note of the time, play added by hand or saved from the timer for play away could cover the same game's running session, and the time counted twice. A running session now covers its time from its start.
 
 ## [0.7.1] - 2026-11-18
 

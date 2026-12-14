@@ -468,12 +468,14 @@ fn check_free_for_play(
     };
     // The sessions the tracker here runs keep no stretches, so their play
     // is read where their record puts it, which is before their start too
-    // once their clock was set back, see `extent::extent_until`.
+    // once their clock was set back, see `extent::extent_until`. A read
+    // counts them up to the latest tick, so one before its first
+    // checkpoint covers its time too, whatever its stored runtime says.
     let now_ms = chrono::Utc::now().timestamp_millis();
     let linked: HashSet<String> = games::linked_set(conn, game_id)?.into_iter().collect();
     let mut open_overlaps = false;
     for open in crate::db::repo::sessions::running_here(conn)? {
-        if !linked.contains(&open.game_id) || open.runtime_ms <= 0 {
+        if !linked.contains(&open.game_id) {
             continue;
         }
         let end_ms = if open.device_id == device_id && !ended.contains(&open.id) {
@@ -666,6 +668,29 @@ mod stray_tests {
             &match_game,
             "device",
             "2026-10-02T18:25:00.000Z",
+            10 * MINUTE,
+            "Played",
+            None,
+        );
+        assert!(added.is_err());
+        ledger::act_as(None);
+    }
+
+    #[test]
+    fn refuses_play_over_just_started() {
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        let db = database();
+        let match_game = game(&db, "Match");
+        let now = chrono::Utc::now();
+        // Before its first checkpoint, so its stored runtime is still 0.
+        let started = crate::integrity::format_timestamp(now - chrono::Duration::seconds(20));
+        running(&db, &match_game, "device", &started, &[]);
+        let before = crate::integrity::format_timestamp(now - chrono::Duration::minutes(10));
+        let added = corrections::add_manual_session(
+            &db,
+            &match_game,
+            "device",
+            &before,
             10 * MINUTE,
             "Played",
             None,
