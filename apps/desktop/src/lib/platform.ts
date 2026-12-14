@@ -75,9 +75,9 @@ export interface Capabilities {
  * The desktop app does it all. The demo on the website stays in its page,
  * leaves nothing behind and leaves the browser the keys of its tabs. A phone
  * has no tray, window sizes or programs to watch, colors its bars where a
- * desktop colors its title bar, sees no game run, has no Steam, updates
- * through its store app, and saves and opens single files only through its
- * file picker, never folders.
+ * desktop colors its title bar, sees no game run, has no Steam, leaves
+ * updates to the website, whose newest version Settings, About reads, and
+ * saves and opens single files only through its file picker, never folders.
  */
 export const CAN: Capabilities = {
   useFiles: !DEMO && !PHONE,
@@ -103,7 +103,7 @@ export { listen } from "@tauri-apps/api/event";
 export { disable as disableAutostart, enable as enableAutostart } from "@tauri-apps/plugin-autostart";
 // The core reads the login item as the system's own settings have it.
 export { loginItem, openLoginItems, openPrivacySettings } from "./tauri";
-export { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
+export { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 
 /** A name the save dialog offers, with its extension, like `vaultime-sessions.csv`. */
 type SaveFileOptions = SaveDialogOptions & { defaultPath: string };
