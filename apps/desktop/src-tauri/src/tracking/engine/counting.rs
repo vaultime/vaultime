@@ -156,17 +156,18 @@ pub(super) fn apply_observation(
     clocks: &Clocks,
 ) -> crate::error::Result<()> {
     let (now, current_wall) = (clocks.now, clocks.wall);
+    let elapsed = session.elapsed(clocks);
     // As of the capture that saw them, so a wait for the database after it
-    // does not stretch the grace that follows them.
+    // does not stretch the grace that follows them. The CPU use measured
+    // across a pause may be from before it, so it proves nothing after it.
     if observation.has_foreground_window {
         session.last_foreground_at = Some(activity_snapshot.captured_at);
     }
 
-    if observation.has_process_activity {
+    if observation.has_process_activity && !elapsed.is_gap() {
         session.last_signal_at = activity_snapshot.captured_at;
     }
 
-    let elapsed = session.elapsed(clocks);
     let delta_ms = elapsed.mono;
     if delta_ms <= 0 {
         return Ok(());
@@ -278,6 +279,26 @@ fn leave_out_pause(
         clocks.wall,
         flag.as_ref(),
     )?;
+    // What the game did before the pause lies before it, also where the
+    // monotonic clock left the pause out, as on Linux and macOS.
+    let (began, left_out) = (
+        session.last_tick_at,
+        elapsed
+            .since_boot
+            .map_or(0, |since_boot| since_boot - elapsed.mono),
+    );
+    let left_out = Duration::from_millis(left_out.max(0).unsigned_abs());
+    let before_pause = |at: Instant| {
+        if at <= began {
+            at.checked_sub(left_out).unwrap_or(at)
+        } else {
+            at
+        }
+    };
+    session.last_signal_at = before_pause(session.last_signal_at);
+    if let Some(at) = session.last_foreground_at {
+        session.last_foreground_at = Some(before_pause(at));
+    }
     session.last_tick_at = clocks.now;
     session.last_wall_at = clocks.wall;
     session.last_since_boot_ms = clocks.since_boot_ms;

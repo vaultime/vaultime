@@ -1828,9 +1828,14 @@ fn input_before_sleep_counts_idle() {
         asleep
     };
     let poll_wall = chrono::Duration::from_std(poll).unwrap();
-    d.seen_tick(poll, poll, Duration::ZERO, poll_wall, |now, slept| {
-        told(&mut readings, now, None, now, slept)
-    })
+    d.seen_tick(
+        PLAYING,
+        poll,
+        poll,
+        Duration::ZERO,
+        poll_wall,
+        |now, slept| told(&mut readings, now, None, now, slept),
+    )
     .unwrap();
     let active = d.session.active_ms;
     // A press two seconds later, on a controller too, whose press counts
@@ -1838,6 +1843,7 @@ fn input_before_sleep_counts_idle() {
     let input = d.now + Duration::from_secs(2);
     let wall = poll_wall + chrono::Duration::from_std(asleep).unwrap();
     d.seen_tick(
+        PLAYING,
         poll + in_sleep,
         poll + asleep,
         asleep,
@@ -1845,8 +1851,48 @@ fn input_before_sleep_counts_idle() {
         |now, slept| told(&mut readings, input, Some(Duration::ZERO), now, slept),
     )
     .unwrap();
-    d.seen_tick(poll, poll, Duration::ZERO, poll_wall, |now, slept| {
-        told(&mut readings, input, Some(poll), now, slept)
+    d.seen_tick(
+        PLAYING,
+        poll,
+        poll,
+        Duration::ZERO,
+        poll_wall,
+        |now, slept| told(&mut readings, input, Some(poll), now, slept),
+    )
+    .unwrap();
+
+    assert_eq!(d.session.active_ms, active);
+    assert_eq!(d.session.idle_ms, poll.as_millis() as i64);
+}
+
+#[test]
+fn game_cpu_before_sleep_counts_idle() {
+    // Where no idle time reads, a game busy up to a sleep and quiet after
+    // it, on clocks of Linux, whose monotonic clock leaves the sleep out.
+    let mut d = driven().with_boot_clock();
+    let (poll, asleep) = (POLL_INTERVAL, Duration::from_hours(8));
+    let unread = |now: Instant| ActivitySnapshot {
+        idle: IdleTime::Unknown,
+        ..desktop_at(now, Duration::ZERO)
+    };
+    let quiet = GameObservation {
+        has_process_activity: false,
+        ..PLAYING
+    };
+    let poll_wall = chrono::Duration::from_std(poll).unwrap();
+    d.seen_tick(PLAYING, poll, poll, Duration::ZERO, poll_wall, |now, _| {
+        unread(now)
+    })
+    .unwrap();
+    let active = d.session.active_ms;
+    // The first tick after it measures the CPU used before it.
+    let wall = poll_wall + chrono::Duration::from_std(asleep).unwrap();
+    d.seen_tick(PLAYING, poll, poll + asleep, asleep, wall, |now, _| {
+        unread(now)
+    })
+    .unwrap();
+    d.seen_tick(quiet, poll, poll, Duration::ZERO, poll_wall, |now, _| {
+        unread(now)
     })
     .unwrap();
 
@@ -2322,15 +2368,17 @@ impl Driven {
         slept: Duration,
         wall: chrono::Duration,
     ) -> crate::error::Result<()> {
-        self.seen_tick(mono, since_boot, slept, wall, |now, _| {
+        self.seen_tick(PLAYING, mono, since_boot, slept, wall, |now, _| {
             desktop_at(now, Duration::ZERO)
         })
     }
 
-    /// `clock_tick` with what `seen` tells of the activity at the tick's
-    /// monotonic clock and sleep reading.
+    /// `clock_tick` with what the tick `observed` of the game and what
+    /// `seen` tells of the activity at its monotonic clock and sleep
+    /// reading.
     fn seen_tick(
         &mut self,
+        observed: GameObservation,
         mono: Duration,
         since_boot: Duration,
         slept: Duration,
@@ -2345,7 +2393,7 @@ impl Driven {
         apply_observation(
             &self.f.db,
             &mut self.session,
-            PLAYING,
+            observed,
             &settings(),
             &seen(self.now, self.asleep_ms),
             &Clocks {

@@ -301,6 +301,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Steam screenshots show under the play they were taken in.** A session the PC you took over left running collected every Steam screenshot of its game taken since, and one whose clock was set back while it ran missed those of its play before its start. Screenshots now go where the session's play lies.
 - **A PC that wakes up without you counts no active time.** Input in the last seconds before the PC went to sleep, and controller input on every system, counted as input after it woke up, so up to the idle time after a wake counted as active while nobody played. Such input now counts as from before the sleep.
 - **Sleeps in a row count in full.** When the PC slept again without input since the last sleep, Linux and macOS took only the newest sleep from the time since your last input, so a short second sleep could count minutes as active. Every sleep since that input counts now.
+- **A game busy before a sleep is not played after it.** Where the system tells no input, a game that used the processor up to a sleep counted as played for up to the idle time after the PC woke up on Linux and macOS, also while it stayed quiet. Only what the game does after the sleep counts now.
 
 ## [0.7.1] - 2026-11-18
 
