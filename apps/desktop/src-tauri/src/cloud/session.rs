@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::client::{
-    Answer, Change, Once, Refusal, RequestId, Server, answer_wait, json_body, read, read_answer,
-    read_answer_within, replayed,
+    Answer, Change, Once, Refusal, RequestId, SERVER_OUTDATED, Server, answer_wait, json_body,
+    read, read_answer, read_answer_within, replayed,
 };
 use super::keys::AccountKey;
 use super::record::{self, Pending, Record, Trust, Writing};
@@ -101,6 +101,10 @@ pub struct Tokens {
 #[derive(Deserialize)]
 struct Challenge {
     challenge: String,
+    /// The request ids the server replays, which a server of 0.8 leaves
+    /// out.
+    #[serde(default)]
+    replay: u32,
 }
 
 /// Keeps a new sign-in with its key, trusting `trust` on its server, in
@@ -515,12 +519,34 @@ impl Online {
     /// and its body, signed over a challenge fetched for that send, see
     /// `Server::send_signed`.
     pub fn change_once<T: DeserializeOwned>(&self, change: &Change) -> Result<Once<T>> {
+        self.signed_once(change, false)
+    }
+
+    /// `change_once` for a change of the account the record names, which
+    /// goes only to a server that replays, as its answer must never get
+    /// lost. A server rolled back since an earlier step of this run says so
+    /// in the challenge, and the change waits until it is updated.
+    pub fn account_change<T: DeserializeOwned>(&self, change: &Change) -> Result<Once<T>> {
+        self.signed_once(change, true)
+    }
+
+    fn signed_once<T: DeserializeOwned>(
+        &self,
+        change: &Change,
+        must_replay: bool,
+    ) -> Result<Once<T>> {
         let signer = self.key.signing_key();
         let attempt = || {
             self.server
                 .send_signed(change, Some(&self.token()), &signer, || {
                     let challenge: Challenge =
                         self.call(Method::GET, "/v2/account/challenge", None::<&()>)?;
+                    // Each challenge says it again, so a server rolled back
+                    // while Vaultime runs gets no resend.
+                    let replays = self.server.note_replay(challenge.replay);
+                    if must_replay && !replays {
+                        return Err(VaultimeError::Cloud(SERVER_OUTDATED.into()));
+                    }
                     Ok(challenge.challenge)
                 })
         };

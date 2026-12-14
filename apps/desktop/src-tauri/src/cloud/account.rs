@@ -761,7 +761,7 @@ fn finish_change(online: &Online, change: Pending, resent: bool) -> Result<Optio
     let id = change.request_id.clone();
     let sent = Change::named(id.clone(), method, path, change.body.as_bytes().to_vec());
     let deletion = change.step == Step::DeleteAccount;
-    let once = match online.change_once::<()>(&sent) {
+    let once = match online.account_change::<()>(&sent) {
         // The server ended the sign-in, as a deletion that went through
         // does, so only an answer it kept tells how the change went.
         Err(VaultimeError::SignedOut(_)) => {
@@ -2095,6 +2095,20 @@ mod tests {
     }
 
     #[test]
+    fn rolled_back_server_gets_none() {
+        // The health check said it replays, its challenge no longer does.
+        let (address, served) = serve(vec![
+            kdf(&KdfSettings::new().unwrap()),
+            ("200 OK", r#"{"challenge":"c5"}"#.into()),
+        ]);
+        signed_in(&address, &AccountKey::new().unwrap());
+        let error = new_recovery_key(PASSWORD).unwrap_err();
+        assert!(error.to_string().contains("update"), "{error}");
+        assert_eq!(served.join().unwrap().len(), 2);
+        assert_eq!(pending_kind(), Some(PendingKind::NewRecoveryKey));
+    }
+
+    #[test]
     fn lost_deletion_finished_later() {
         let (_, served) = lost_deletion(vec![challenge("c10"), ("204 No Content", String::new())]);
         // Nothing to show, so the background takes it up.
@@ -2339,10 +2353,10 @@ mod tests {
         let wire = serde_json::to_string(&settings.wire()).unwrap();
         let (address, served) = serve(vec![
             ("200 OK", wire.clone()),
-            ("200 OK", r#"{"challenge":"c2"}"#.into()),
+            ("200 OK", r#"{"challenge":"c2","replay":1}"#.into()),
             ("204 No Content", String::new()),
             ("200 OK", wire),
-            ("200 OK", r#"{"challenge":"c3"}"#.into()),
+            ("200 OK", r#"{"challenge":"c3","replay":1}"#.into()),
             (
                 "403 Forbidden",
                 r#"{"error":{"code":"wrong_password","message":"the current password is wrong"}}"#
@@ -2382,7 +2396,7 @@ mod tests {
         let keys = stretch(PASSWORD, &settings).unwrap();
         let (address, served) = serve(vec![
             ("200 OK", serde_json::to_string(&settings.wire()).unwrap()),
-            ("200 OK", r#"{"challenge":"c3"}"#.into()),
+            ("200 OK", r#"{"challenge":"c3","replay":1}"#.into()),
             ("204 No Content", String::new()),
         ]);
         signed_in(&address, &key);
@@ -2412,7 +2426,9 @@ mod tests {
     }
 
     fn challenge(challenge: &str) -> (&'static str, String) {
-        ("200 OK", json!({ "challenge": challenge }).to_string())
+        let replay = crate::constants::REPLAY_VERSION;
+        let answer = json!({ "challenge": challenge, "replay": replay });
+        ("200 OK", answer.to_string())
     }
 
     /// The settings of a password the server names.
@@ -2537,7 +2553,7 @@ mod tests {
         // The change is signed over the server's challenge.
         let key = AccountKey::new().unwrap();
         let (address, served) = serve(vec![
-            ("200 OK", r#"{"challenge":"c4"}"#.into()),
+            ("200 OK", r#"{"challenge":"c4","replay":1}"#.into()),
             ("204 No Content", String::new()),
         ]);
         signed_in(&address, &key);

@@ -782,6 +782,19 @@ impl Server {
         Ok(replays)
     }
 
+    /// Notes whether the server replays by `replay`, the request ids it
+    /// replays as a challenge's answer names them, so this run's next
+    /// sends go by what it says now. Returns whether it replays.
+    pub fn note_replay(&self, replay: u32) -> bool {
+        let replays = replay >= REPLAY_VERSION;
+        let mut found = replaying();
+        found.retain(|address| *address != self.address);
+        if replays {
+            found.push(self.address.clone());
+        }
+        replays
+    }
+
     /// The same, as no when the health check does not answer.
     fn replays_now(&self) -> bool {
         self.replays().unwrap_or_else(|error| {
