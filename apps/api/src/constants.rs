@@ -107,9 +107,10 @@ pub const MIN_SECRET_CHARS: usize = 32;
 /// Shortest sign-up code, in characters. The server's daily count of wrong
 /// codes keeps guessing a code this long slow, and it still fits a message.
 pub const MIN_SIGNUP_CODE_CHARS: usize = 8;
-/// Longest sign-up code, in characters, far more than anyone types, so a
-/// sign-up stays far below `MAX_PUBLIC_REQUEST_BYTES`.
-pub const MAX_SIGNUP_CODE_CHARS: usize = 256;
+/// Longest sign-up code, in bytes, the same as the app's
+/// `SIGNUP_CODE_MAX_BYTES`, as the app sends none longer. Far more than
+/// anyone types, so a sign-up stays far below `MAX_PUBLIC_REQUEST_BYTES`.
+pub const MAX_SIGNUP_CODE_BYTES: usize = 256;
 /// Wrong sign-up codes the whole server takes within a day of the first,
 /// after which it takes no code until that day is over. However many
 /// addresses guess, that holds guessing to this many tries in each day the

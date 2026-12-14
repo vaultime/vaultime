@@ -1201,7 +1201,8 @@ pub const CREDENTIAL_MAX_BYTES: usize = 2560;
 pub const SERVER_ADDRESS_MAX_BYTES: usize = 256;
 
 /// Longest sign-up code the app sends, in bytes, so a sign-up still fits
-/// the sign-in record while its answer is pending.
+/// the sign-in record while its answer is pending. The server's
+/// `MAX_SIGNUP_CODE_BYTES` caps the code it takes the same.
 pub const SIGNUP_CODE_MAX_BYTES: usize = 256;
 /// A cloud token that runs out sooner than this is renewed before a request.
 pub const TOKEN_RENEWAL_MARGIN_SECS: i64 = 60;

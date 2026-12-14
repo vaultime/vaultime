@@ -246,7 +246,7 @@ mod tests {
         use crate::constants::{
             DEVICE_TAG_HEX_CHARS, KDF_SALT_BYTES, KEY_ID_BYTES, LINK_SECRET_HEX_CHARS,
             LOGIN_KEY_BYTES, MAX_DEVICE_FIELD_CHARS, MAX_LINK_REQUEST_HEX_CHARS,
-            MAX_SEALED_NAME_CHARS, MAX_SIGNUP_CODE_CHARS, MAX_WRAP_HEX_CHARS,
+            MAX_SEALED_NAME_CHARS, MAX_SIGNUP_CODE_BYTES, MAX_WRAP_HEX_CHARS,
             SIGN_IN_NAME_MAX_CHARS, USERNAME_MAX_CHARS,
         };
         use crate::models::{JoinLinkRequest, LoginKeyRequest, NewAccountRequest};
@@ -256,7 +256,7 @@ mod tests {
         let hex = |chars: usize| "a".repeat(chars);
         let sign_up = serde_json::json!({
             "username": hex(USERNAME_MAX_CHARS),
-            "signup_code": wide(MAX_SIGNUP_CODE_CHARS),
+            "signup_code": wide(MAX_SIGNUP_CODE_BYTES / 4),
             "kdf": {
                 "salt": hex(2 * KDF_SALT_BYTES),
                 "memory_kib": i32::MAX, "passes": i32::MAX, "lanes": i32::MAX,

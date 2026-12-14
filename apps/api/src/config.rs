@@ -10,7 +10,7 @@ use crate::constants::{
     DEFAULT_MAX_ACCOUNT_BYTES, DEFAULT_MAX_BACKUP_BYTES, DEFAULT_MAX_COMPLETE_BACKUPS_PER_ACCOUNT,
     DEFAULT_MAX_PENDING_BACKUPS_PER_ACCOUNT, DEFAULT_MIN_BACKUP_INTERVAL_SECS,
     DEFAULT_OPEN_SIGNUPS, DEFAULT_OWN_CERTIFICATE, DEFAULT_STALE_PENDING_BACKUP_SECS,
-    MAX_COMPLETE_BACKUPS_PER_ACCOUNT, MAX_SIGNUP_CODE_CHARS, MIN_SECRET_CHARS,
+    MAX_COMPLETE_BACKUPS_PER_ACCOUNT, MAX_SIGNUP_CODE_BYTES, MIN_SECRET_CHARS,
     MIN_SIGNUP_CODE_CHARS, UNSTARTED_UPLOAD_SECS,
 };
 use crate::error::AppError;
@@ -249,7 +249,8 @@ fn check_secret(name: &str, value: String) -> Result<String, AppError> {
 }
 
 /// An empty value means no code, as `.env.example` ships it. A short code
-/// could be guessed, and a long one would not fit a sign-up.
+/// could be guessed, and one longer than the app sends could never be
+/// typed in.
 fn parse_signup_code(name: &str, code: &str) -> Result<Option<[u8; 32]>, AppError> {
     let code = code.trim();
     if code.is_empty() {
@@ -261,9 +262,9 @@ fn parse_signup_code(name: &str, code: &str) -> Result<Option<[u8; 32]>, AppErro
             "{name} must be at least {MIN_SIGNUP_CODE_CHARS} characters long"
         )));
     }
-    if length > MAX_SIGNUP_CODE_CHARS {
+    if code.len() > MAX_SIGNUP_CODE_BYTES {
         return Err(AppError::configuration(format!(
-            "{name} must be at most {MAX_SIGNUP_CODE_CHARS} characters long"
+            "{name} must be at most {MAX_SIGNUP_CODE_BYTES} bytes long, as Vaultime sends none longer"
         )));
     }
     Ok(Some(signup_code_digest(code)))
@@ -547,8 +548,8 @@ mod tests {
     #[test]
     fn long_signup_code_refused() {
         let name = "VAULTIME_SIGNUP_CODE";
-        // Characters, not bytes, count.
-        let longest = "\u{e9}".repeat(MAX_SIGNUP_CODE_CHARS);
+        // Bytes count, as the app counts them, two for each of these.
+        let longest = "\u{e9}".repeat(MAX_SIGNUP_CODE_BYTES / 2);
         assert!(parse_signup_code(name, &longest).unwrap().is_some());
         assert!(matches!(
             parse_signup_code(name, &format!("{longest}c")),
