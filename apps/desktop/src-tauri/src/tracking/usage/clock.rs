@@ -164,6 +164,7 @@ pub struct ClockLog {
 
 impl ClockLog {
     /// A log without lines, as on a phone that keeps none.
+    #[cfg(test)]
     pub const EMPTY: Self = Self { lines: Vec::new() };
 
     /// The log `text` holds, its lines split at each line feed as
