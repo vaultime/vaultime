@@ -1615,7 +1615,7 @@ fn restart_keeps_place() {
     assert_ne!(before.boot, name);
     let machine = integrity::ledger::machine_id().unwrap();
     assert_eq!(
-        crate::tracking::timeline::machine_key("device"),
+        crate::tracking::timeline::machine_key(&machine, "device"),
         Some(before.machine.clone())
     );
     let written = session_events::list_events_for_game(&db, &game_id).unwrap();

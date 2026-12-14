@@ -49,24 +49,21 @@ pub struct Keys {
 /// sessions of a PC began in one start of it. None where the id of the
 /// machine does not read, as without it the key could be worked back.
 pub fn boot_key(boot: &str, device_id: &str) -> Option<String> {
-    keyed(
-        BOOT_KEY_KEY,
-        &crate::integrity::ledger::machine_id()?,
-        &[device_id, boot],
-    )
+    boot_key_on(&crate::integrity::ledger::machine_id()?, boot, device_id)
 }
 
-/// The key of the machine the PC `device_id` runs on: a keyed hash of the
-/// id the system gave the machine at its install with `device_id`, cut to
-/// `BOOT_KEY_BYTES`, so the id never leaves the machine and a backup tells
-/// only which sessions of a PC ran on one machine, as a PC that took
-/// another over runs on two. None where the id does not read.
-pub fn machine_key(device_id: &str) -> Option<String> {
-    keyed(
-        MACHINE_KEY_KEY,
-        &crate::integrity::ledger::machine_id()?,
-        &[device_id],
-    )
+/// `boot_key` on the machine whose id is `machine`.
+fn boot_key_on(machine: &str, boot: &str, device_id: &str) -> Option<String> {
+    keyed(BOOT_KEY_KEY, machine, &[device_id, boot])
+}
+
+/// The key of the machine whose id, which the system gave it at its
+/// install, is `machine`, that the PC `device_id` runs on: a keyed hash of
+/// both, cut to `BOOT_KEY_BYTES`, so the id never leaves the machine and a
+/// backup tells only which sessions of a PC ran on one machine, as a PC
+/// that took another over runs on two.
+pub fn machine_key(machine: &str, device_id: &str) -> Option<String> {
+    keyed(MACHINE_KEY_KEY, machine, &[device_id])
 }
 
 /// A hash keyed with `key` of the id of the machine, `machine`, and
@@ -89,8 +86,8 @@ pub fn keys_now(device_id: &str) -> Option<Keys> {
     // The id of the machine read once, as a Mac may wait for it.
     let machine = crate::integrity::ledger::machine_id()?;
     Some(Keys {
-        boot: keyed(BOOT_KEY_KEY, &machine, &[device_id, &clock::boot_id()?])?,
-        machine: keyed(MACHINE_KEY_KEY, &machine, &[device_id])?,
+        boot: boot_key_on(&machine, &clock::boot_id()?, device_id)?,
+        machine: machine_key(&machine, device_id)?,
     })
 }
 
@@ -159,17 +156,17 @@ mod tests {
 
     #[test]
     fn machine_key_is_keyed_hash() {
-        let key = machine_key("device").unwrap();
+        let key = machine_key("test-machine", "device").unwrap();
         assert_eq!(key.len(), 2 * BOOT_KEY_BYTES);
-        // Another PC on the machine.
-        assert_ne!(machine_key("laptop").unwrap(), key);
-        act_on_machine(Some("other-machine"));
-        assert_ne!(machine_key("device").unwrap(), key);
+        // Another PC on the machine, and another machine.
+        assert_ne!(machine_key("test-machine", "laptop").unwrap(), key);
+        assert_ne!(machine_key("other-machine", "device").unwrap(), key);
+        // Not the plain hash, which anyone could work out from the id.
+        let plain = Sha256::digest("test-machine device".as_bytes());
+        assert_ne!(crate::hex::encode(&plain[..BOOT_KEY_BYTES]), key);
         act_on_machine(None);
-        assert_eq!(machine_key("device"), None);
         assert_eq!(keys_now("device"), None);
         act_on_machine(Some("test-machine"));
-        assert_eq!(machine_key("device").unwrap(), key);
         // The keys of now are those two.
         if let Some(keys) = keys_now("device") {
             assert_eq!(keys.machine, key);
