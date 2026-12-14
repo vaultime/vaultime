@@ -31,7 +31,7 @@ use crate::AppState;
 use crate::auth::{AuthenticatedAccount, DeviceSession};
 use crate::constants::{
     MAX_BACKUP_REQUEST_BYTES, MAX_OLD_APP_REQUEST_BYTES, MAX_PUBLIC_REQUEST_BYTES,
-    MAX_REQUEST_BYTES, SIGN_IN_VERSION,
+    MAX_REQUEST_BYTES, REPLAY_VERSION, SIGN_IN_VERSION,
 };
 use crate::error::AppError;
 use crate::models::HealthResponse;
@@ -185,6 +185,7 @@ async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
         signups_open: below_cap,
         signup_code_required: state.config.signup_code_digest.is_some(),
         sign_in: SIGN_IN_VERSION,
+        replay: REPLAY_VERSION,
         version: env!("CARGO_PKG_VERSION"),
     })
 }
@@ -595,6 +596,7 @@ mod tests {
             signups_open: false,
             signup_code_required: false,
             sign_in: u32::MAX,
+            replay: u32::MAX,
             version: env!("CARGO_PKG_VERSION"),
         };
         let kdf = KdfSettings {
@@ -617,6 +619,7 @@ mod tests {
             bytes(&recovery),
             bytes(&ChallengeResponse {
                 challenge: challenge(),
+                replay: u32::MAX,
             }),
             bytes(&tokens),
             bytes(&folder_key),
@@ -776,7 +779,7 @@ mod tests {
         assert!(
             health.ends_with(
                 &format!(
-                    r#"{{"status":"ok","service":"vaultime-api","signups_open":false,"signup_code_required":false,"sign_in":2,"version":"{}"}}"#,
+                    r#"{{"status":"ok","service":"vaultime-api","signups_open":false,"signup_code_required":false,"sign_in":2,"replay":1,"version":"{}"}}"#,
                     env!("CARGO_PKG_VERSION")
                 )
             ),

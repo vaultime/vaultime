@@ -23,6 +23,7 @@ use crate::auth::DeviceSession;
 use crate::challenges::{
     Lock, Purpose, Signed, end_all, issue, issue_for_session, signed_by_account, signed_by_session,
 };
+use crate::constants::REPLAY_VERSION;
 use crate::error::{AppError, AppResult};
 use crate::failures;
 use crate::keys::{LoginKind, check_key_id, check_wrap, login_hash, same_hash, sign_in_name};
@@ -47,7 +48,10 @@ pub async fn challenge(
     Client(client): Client,
 ) -> AppResult<Json<ChallengeResponse>> {
     let challenge = issue_for_session(&state, &session, &client).await?;
-    Ok(Json(ChallengeResponse { challenge }))
+    Ok(Json(ChallengeResponse {
+        challenge,
+        replay: REPLAY_VERSION,
+    }))
 }
 
 /// Checks a recovery login key. A right one gets the account key wrapped by
@@ -391,6 +395,19 @@ mod tests {
             !columns.iter().any(|column| column == "updated_at"),
             "{columns:?}"
         );
+    }
+
+    #[sqlx::test]
+    async fn challenge_names_replay(db: PgPool) {
+        let server = Server::new(db);
+        let (_, access) = signed_up(&server, "anna").await;
+        let (status, answer) = server
+            .send(Method::GET, "/v2/account/challenge", Some(&access), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["replay"], 1);
+        let (_, health) = server.send(Method::GET, "/healthz", None, None).await;
+        assert_eq!(health["replay"], 1);
     }
 
     #[sqlx::test]

@@ -121,6 +121,9 @@ pub struct NewRecoveryKeyRequest {
 #[derive(Debug, Serialize)]
 pub struct ChallengeResponse {
     pub challenge: String,
+    /// The request ids the server replays, as the health check names them,
+    /// so a device learns it again before each change it signs.
+    pub replay: u32,
 }
 
 /// New tokens of a session that belongs to a device.
@@ -398,6 +401,9 @@ pub struct HealthResponse {
     pub signups_open: bool,
     pub signup_code_required: bool,
     pub sign_in: u32,
+    /// The request ids the server takes and answers a resend of from what
+    /// it stored, see `REPLAY_VERSION`.
+    pub replay: u32,
     /// The server's version, from 0.8 on, for its operator and for apps
     /// that need a newer server.
     pub version: &'static str,

@@ -610,6 +610,12 @@ pub const MAX_SINGLE_ANSWER_BYTES: usize =
 //
 // See `replay.rs`.
 
+/// The request ids this server takes, which the health check and the answer
+/// to a challenge name, where 1 is the first: each change a device may send
+/// again, with its answer stored for a resend. The app reads it before it
+/// changes an account or claims a phone's session, which it sends only to a
+/// server that replays them.
+pub const REPLAY_VERSION: u32 = 1;
 /// Random bytes of a request id, which the app sends as twice as many
 /// lowercase hex digits in `Idempotency-Key`.
 pub const REQUEST_ID_BYTES: usize = 16;
