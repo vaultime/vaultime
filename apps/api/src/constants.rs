@@ -125,8 +125,9 @@ pub const SIGN_UP_CODE_FAILURES_FORGOTTEN_SECS: i64 = 24 * SECS_PER_HOUR;
 
 /// Window the rate limits count requests in, in seconds.
 pub const RATE_WINDOW_SECS: u64 = 10 * 60;
-/// Asks for the password settings, sign-ups, sign-ins, recoveries and
-/// checks of the current password one client address may make per window.
+/// Asks for the password settings, sign-ups, sign-ins and recoveries one
+/// client address may make per window, and checks of the current password
+/// one session may make.
 pub const AUTH_REQUESTS_PER_WINDOW_PER_CLIENT: u32 = 60;
 /// Renewals one session may ask for per window, counted by its family of
 /// refresh tokens once its token checked out, so no flood from its network
@@ -383,8 +384,9 @@ pub const MAX_LISTED_BACKUPS: i64 =
 /// Shortest time between two backups of a PC, in seconds.
 pub const DEFAULT_MIN_BACKUP_INTERVAL_SECS: i64 = 15 * SECS_PER_MINUTE;
 /// Age in seconds after which an unfinished upload is removed. Artwork that no
-/// backup refers to is kept this long too, so a backup being assembled keeps
-/// the artwork it just uploaded.
+/// backup refers to is kept this long after its upload too, so a PC whose
+/// unfinished backup went finds the images it just uploaded when it tries
+/// again.
 pub const DEFAULT_STALE_PENDING_BACKUP_SECS: i64 = 60 * SECS_PER_MINUTE;
 
 // Artwork blobs

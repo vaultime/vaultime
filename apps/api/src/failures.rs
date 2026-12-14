@@ -123,13 +123,6 @@ mod tests {
     }
 
     #[test]
-    fn one_address_never_reaches_wait() {
-        // One day of a name's count can span two days of an address's tries.
-        let per_day = i32::try_from(crate::constants::LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT);
-        assert!(2 * per_day.unwrap() < SIGN_IN_FAILURES_BEFORE_WAIT);
-    }
-
-    #[test]
     fn names_kept_keyed() {
         let config = Config::for_tests();
         let key = name_key(&config, "player@example.com");

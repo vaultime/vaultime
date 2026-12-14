@@ -246,8 +246,8 @@ impl<S: Sync> FromRequestParts<S> for Work {
     }
 }
 
-/// The length a `Content-Length` header names, as the stream of a download
-/// does not know its own.
+/// The length a request's `Content-Length` header names, so a body past the
+/// cap is refused before any of it is read.
 fn declared_length(headers: &HeaderMap) -> Option<u64> {
     headers.get(CONTENT_LENGTH)?.to_str().ok()?.parse().ok()
 }

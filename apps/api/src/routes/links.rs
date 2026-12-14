@@ -36,8 +36,9 @@ use crate::models::{
     LinkOpenedResponse, LinkResponse, LinkStateResponse, OpenLinkRequest, RegisterDeviceRequest,
 };
 
-/// A link that is still open. The same for every way it can be gone, so a
-/// caller learns nothing about links it holds no token of.
+/// The refusal of a link that is not open, or not to the caller. The same
+/// for every way it can be gone, so a caller learns nothing about links it
+/// holds no token of.
 fn gone() -> AppError {
     AppError::not_found("this link has ended")
 }

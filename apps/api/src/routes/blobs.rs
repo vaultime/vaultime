@@ -368,11 +368,13 @@ pub(super) async fn still_wanted(state: &AppState, backup_id: Uuid) -> AppResult
     .await?)
 }
 
-/// Deletes artwork no backup refers to once it is older than the grace period,
-/// which protects artwork uploaded for a backup that is still being put
-/// together. Rows go before files: a backup that starts to refer to a blob in
-/// the meantime keeps its row, and a blob uploaded again gets a new file name,
-/// so removing an old file never touches artwork a backup needs.
+/// Deletes artwork no backup refers to once it is older than the grace period.
+/// An unfinished backup refers to each image as it comes in, so the grace
+/// keeps those of one that went, as a PC that starts anew drops its last,
+/// for the PC's next try. Rows go before files: a backup that starts to
+/// refer to a blob in the meantime keeps its row, and a blob uploaded again
+/// gets a new file name, so removing an old file never touches artwork a
+/// backup needs.
 pub(super) async fn collect_unreferenced_blobs(
     state: &AppState,
     account_id: Uuid,

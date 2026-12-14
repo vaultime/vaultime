@@ -34,8 +34,9 @@ use crate::error::{AppError, AppResult, whole_units};
 use crate::keys::keyed_hash;
 
 pub struct Limits {
-    /// Asks for the password settings, sign-ups, sign-ins, recoveries and
-    /// checks of the current password per client address.
+    /// Asks for the password settings, sign-ups, sign-ins and recoveries per
+    /// client address, and checks of the current password per session, by
+    /// its family of refresh tokens.
     pub auth_by_client: RateLimiter,
     /// Renewals of sessions per family of refresh tokens.
     pub refreshes_by_session: RateLimiter,

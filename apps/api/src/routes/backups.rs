@@ -899,8 +899,9 @@ pub(super) async fn rotate_account(state: &AppState, account_id: Uuid) -> AppRes
 
 /// Keeps `keep_id`, the newest backup of every PC and others up to
 /// `max_complete_backups_per_account`, and deletes the rest in the order of
-/// `removal_order`. Runs only after a new backup is stored and verified, so
-/// an account never loses an old backup for a failed upload.
+/// `removal_order`. Runs only once a backup is stored and verified, after
+/// its upload or in the hourly upkeep, so an account never loses an old
+/// backup for a failed upload.
 async fn rotate_complete_backups(
     state: &AppState,
     account_id: Uuid,
