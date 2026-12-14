@@ -63,10 +63,14 @@ struct Pending {
 }
 
 impl FoundGames {
-    /// Keeps of what waits only `games`.
-    fn keep(&self, games: Vec<DiscoveredGame>) {
+    /// Drops the programs with the path keys `gone` from what waits, so a
+    /// find a look added since it was read stays.
+    fn drop_programs(&self, gone: &HashSet<String>) {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        pending.games = games;
+        pending
+            .games
+            .retain(|game| !gone.contains(&path_key(&game.executable_path)));
+        pending.unpicked.retain(|program| !gone.contains(program));
     }
 
     /// Adds `found` to what waits, each program once, as games that may be
@@ -716,10 +720,24 @@ fn offered_now(db: &Database, found: &FoundGames) -> Result<Vec<DiscoveredGame>>
     if pending.is_empty() {
         return Ok(Vec::new());
     }
-    let games = filter_new(pending, &Known::load(db)?, &HashSet::new());
-    found.keep(games.clone());
+    let games = still_new(found, pending, &Known::load(db)?);
     // Marked as they are shown, against the library of that moment.
     super::mark_same_games(db, games)
+}
+
+/// The games of `read`, what waited, that are still new by `known`, with
+/// the others dropped from what waits.
+fn still_new(found: &FoundGames, read: Vec<DiscoveredGame>, known: &Known) -> Vec<DiscoveredGame> {
+    let mut gone: HashSet<String> = read
+        .iter()
+        .map(|game| path_key(&game.executable_path))
+        .collect();
+    let games = filter_new(read, known, &HashSet::new());
+    for game in &games {
+        gone.remove(&path_key(&game.executable_path));
+    }
+    found.drop_programs(&gone);
+    games
 }
 
 /// The added games that wait for an answer and are still in the library,
@@ -1030,6 +1048,30 @@ mod tests {
             &HashSet::new(),
         );
         assert_eq!(exes(&next_start), ["/lib/d/d.exe"]);
+    }
+
+    #[test]
+    fn offer_keeps_finds_meanwhile() {
+        // A look adds one while the window reads what waits.
+        let db = Database::open_in_memory().unwrap();
+        let found = FoundGames::default();
+        found.add(
+            vec![
+                candidate("/lib/a/a.exe", "/lib/a"),
+                candidate("/lib/b/b.exe", "/lib/b"),
+            ],
+            true,
+        );
+        let read = found.get().games;
+        found.add(vec![candidate("/lib/c/c.exe", "/lib/c")], true);
+        library_game(&db, "/lib/a/a.exe", "/lib/a", "epic");
+
+        let shown = still_new(&found, read, &Known::load(&db).unwrap());
+        assert_eq!(exes(&shown), ["/lib/b/b.exe"]);
+        let waits = found.get();
+        assert_eq!(exes(&waits.games), ["/lib/b/b.exe", "/lib/c/c.exe"]);
+        let unpicked = ["/lib/b/b.exe", "/lib/c/c.exe"].map(path_key);
+        assert_eq!(waits.unpicked, HashSet::from(unpicked));
     }
 
     #[test]
