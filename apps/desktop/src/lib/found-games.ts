@@ -3,11 +3,19 @@
 
 import type { DiscoveredGame, NewGames } from "@/lib/types";
 
-/** Programs and install folders of the games a discovery list shows, which the look for new games then offers no more and adds only once one runs. */
+/**
+ * Programs and install folders of the games a discovery list shows, which the look for new games then offers no more
+ * and adds only once one runs. A scan's find names only its program, as its folder is only where the program lies and
+ * may hold other games, as the core's rule of one install reads it.
+ */
 export function offeredPaths(games: DiscoveredGame[]): string[] {
   return games
     .filter((game) => !game.already_added)
-    .flatMap((game) => (game.install_folder ? [game.executable_path, game.install_folder] : [game.executable_path]));
+    .flatMap((game) =>
+      game.install_folder && game.source !== "folder_scan"
+        ? [game.executable_path, game.install_folder]
+        : [game.executable_path],
+    );
 }
 
 /** Whether a dialog that comes from the address, or the palette, is open, so found games wait. */

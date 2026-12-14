@@ -28,6 +28,11 @@ describe("offeredPaths", () => {
   it("names a program without its folder", () => {
     expect(offeredPaths([{ ...found("Celeste"), install_folder: null }])).toEqual(["C:/Games/Celeste/Celeste.exe"]);
   });
+
+  it("names only a scan's program", () => {
+    // Its folder is only where the program lies, and may hold other games.
+    expect(offeredPaths([{ ...found("Celeste"), source: "folder_scan" }])).toEqual(["C:/Games/Celeste/Celeste.exe"]);
+  });
 });
 
 describe("otherDialogOpen", () => {
