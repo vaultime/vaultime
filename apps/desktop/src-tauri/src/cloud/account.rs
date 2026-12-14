@@ -435,29 +435,28 @@ fn finish_sign_in(
                 .signed_by_keys(SIGN_UP_LABEL, &signer);
             server.send_change::<SessionReply>(&change, None)?
         }
-        Step::Move { .. } => {
+        Step::Move { old_account_id } => {
             let change = Change::named(id.clone(), Method::POST, "/v2/auth/upgrade", body)
                 .signed_by_keys(MOVE_LABEL, &signer);
             let kept_token = match at_hand.old_access_token {
                 Some(token) => Some(token),
                 None => old_session()?.and_then(|old| old.access_token),
             };
-            let sent = match kept_token {
-                Some(token) => Some(server.send_change::<SessionReply>(&change, Some(&token))?),
+            let first = match kept_token {
+                Some(token) => match server.send_change::<SessionReply>(&change, Some(&token))? {
+                    Once::Answered(Err(refusal)) if refusal.status == StatusCode::UNAUTHORIZED => {
+                        None
+                    }
+                    sent => Some(sent),
+                },
                 None => None,
             };
-            match sent {
-                Some(Once::Answered(Err(refusal)))
-                    if refusal.status == StatusCode::UNAUTHORIZED =>
-                {
-                    let token = renewed_for_move(&server, &id)?;
-                    server.send_change(&change, Some(&token))?
-                }
+            match first {
                 Some(sent) => sent,
-                None => {
-                    let token = renewed_for_move(&server, &id)?;
-                    server.send_change(&change, Some(&token))?
-                }
+                None => match renewed_for_move(&server)? {
+                    Some(token) => server.send_change(&change, Some(&token))?,
+                    None => return moved_before(kept, &server, &pending, old_account_id, device),
+                },
             }
         }
         Step::Register { login_key } => {
@@ -480,7 +479,14 @@ fn finish_sign_in(
             })?;
             return match ended(sent)? {
                 // With the login key of the new password.
-                Ended::Done(()) => register_next(kept, &id, login_key.clone(), None, None, device),
+                Ended::Done(()) => register_next(
+                    kept,
+                    &id,
+                    (&kept.username, login_key.clone()),
+                    None,
+                    None,
+                    device,
+                ),
                 Ended::Refused(refusal) => refused(&id, refusal),
             };
         }
@@ -531,15 +537,9 @@ fn made_before(
     taken: Refusal,
     device: &ThisDevice,
 ) -> Result<()> {
-    #[derive(Deserialize)]
-    struct Sent {
-        login_key: SecretText,
-    }
     let id = &pending.request_id;
     let key = kept.key()?;
-    let login_key = serde_json::from_str::<Sent>(&pending.body)
-        .map_err(|error| VaultimeError::Cloud(format!("the kept sign-up is damaged: {error}")))?
-        .login_key;
+    let login_key = sent_login_key(pending)?;
     let reply = match logged_in(server, &kept.username, &login_key) {
         Ok(reply) if reply.key_id == key.key_id() => reply,
         Ok(_) | Err(VaultimeError::Invalid(_)) => return refused(id, taken),
@@ -549,11 +549,70 @@ fn made_before(
     register_next(
         kept,
         id,
-        login_key,
+        (&kept.username, login_key),
         key_to_show,
         Some(reply.challenge),
         device,
     )
+}
+
+/// A move sent again once the server ended the sign-in of 0.7, as it does
+/// when the move came through, also once it no longer keeps that answer.
+/// The login key of the move's new password opens the account's key only
+/// once this move came through, and this device then registers with it,
+/// as the account of the name of 0.7, showing the recovery key the move
+/// made. Otherwise the move goes, as the sign-in it needs is gone. The
+/// sign-in of 0.7 stays until then, as it names the account.
+fn moved_before(
+    kept: &Record,
+    server: &Server,
+    pending: &Pending,
+    old_account_id: &str,
+    device: &ThisDevice,
+) -> Result<()> {
+    let id = &pending.request_id;
+    let gone = |id: &RequestId| -> Result<()> {
+        forget_old(old_account_id);
+        session::complete(id, |_| None)?;
+        Err(VaultimeError::SignedOut(OLD_SIGN_IN_GONE.into()))
+    };
+    let Some(old) = old_session()? else {
+        return gone(id);
+    };
+    let key = kept.key()?;
+    let login_key = sent_login_key(pending)?;
+    let reply = match logged_in(server, &old.user.username, &login_key) {
+        Ok(reply) if reply.key_id == key.key_id() => reply,
+        Ok(_) | Err(VaultimeError::Invalid(_)) => return gone(id),
+        Err(error) => return Err(error),
+    };
+    let key_to_show = pending.key_to_show.clone();
+    let registering = register_next(
+        kept,
+        id,
+        (&old.user.username, login_key),
+        key_to_show,
+        Some(reply.challenge),
+        device,
+    );
+    // The register is named in the record by now, also where it failed.
+    if session::kept_record()?
+        .is_none_or(|now| now.pending_step().is_none_or(|step| step.request_id != *id))
+    {
+        forget_old(old_account_id);
+    }
+    registering
+}
+
+/// The login key the body of `pending`, a sign-up or a move, sent.
+fn sent_login_key(pending: &Pending) -> Result<SecretText> {
+    #[derive(Deserialize)]
+    struct Sent {
+        login_key: SecretText,
+    }
+    serde_json::from_str::<Sent>(&pending.body)
+        .map(|sent| sent.login_key)
+        .map_err(|error| VaultimeError::Cloud(format!("the kept step is damaged: {error}")))
 }
 
 /// Lets go of the step of `id` the server refused for good, failing with
@@ -564,26 +623,23 @@ fn refused(id: &RequestId, refusal: Refusal) -> Result<()> {
 }
 
 /// The access token of the sign-in of 0.7 for a move sent again, renewed
-/// with its refresh token. A sign-in of 0.7 the server ended, as the move
-/// does once it came through, ends the move of `id` too.
-fn renewed_for_move(server: &Server, id: &RequestId) -> Result<SecretText> {
-    let renewed = old_session()?
-        .ok_or_else(|| VaultimeError::SignedOut(OLD_SIGN_IN_GONE.into()))
-        .and_then(|old| renew_old(server, &old));
-    if let Err(VaultimeError::SignedOut(_)) = &renewed {
-        session::complete(id, |_| None)?;
+/// with its refresh token, or None once that sign-in is gone, as the server
+/// ends it when the move came through.
+fn renewed_for_move(server: &Server) -> Result<Option<SecretText>> {
+    match old_session()? {
+        Some(old) => renewed_old(server, &old),
+        None => Ok(None),
     }
-    renewed
 }
 
-/// Puts this device's register with `login_key` in the record in place of
-/// the step of `id`, which the server took, as a step of its own, then
-/// sends it, signed over `challenge` when one is at hand. The register
-/// shows `key_to_show` once it is done.
+/// Puts this device's register as the account `username` with
+/// `login_key` in the record in place of the step of `id`, which the server
+/// took, as a step of its own, then sends it, signed over `challenge` when
+/// one is at hand. The register shows `key_to_show` once it is done.
 fn register_next(
     kept: &Record,
     id: &RequestId,
-    login_key: SecretText,
+    (username, login_key): (&str, SecretText),
     key_to_show: Option<SecretText>,
     challenge: Option<String>,
     device: &ThisDevice,
@@ -595,19 +651,15 @@ fn register_next(
         body: json_text(&device.body(&key)?)?,
         key_to_show,
     };
-    if !session::complete(id, |kept| Some(kept.with_pending(register.clone())))? {
+    let next = |kept: &Record| kept.with_pending(register.clone()).named(username);
+    if !session::complete(id, |kept| Some(next(kept)))? {
         return Err(VaultimeError::Invalid(session::STEP_LEFT.into()));
     }
     let at_hand = AtHand {
         challenge,
         old_access_token: None,
     };
-    finish_sign_in(
-        &kept.with_pending(register.clone()),
-        register,
-        at_hand,
-        device,
-    )
+    finish_sign_in(&next(kept), register, at_hand, device)
 }
 
 /// The sign-in a server opened with `reply`.
@@ -951,8 +1003,17 @@ pub fn move_old_account(
 
 /// Renews the sign-in of 0.7, whose kept access token may have run out, and
 /// keeps the new tokens, so a move that fails later can be tried again.
-/// Returns the new access token.
+/// Returns the new access token. A sign-in the server ended is forgotten.
 fn renew_old(server: &Server, old: &OldSession) -> Result<SecretText> {
+    renewed_old(server, old)?.ok_or_else(|| {
+        forget_old(&old.user.id);
+        VaultimeError::SignedOut(OLD_SIGN_IN_GONE.into())
+    })
+}
+
+/// `renew_old`, None once the server ended the sign-in of 0.7, which then
+/// stays kept for the caller to let go of.
+fn renewed_old(server: &Server, old: &OldSession) -> Result<Option<SecretText>> {
     let renewed: Answer<serde_json::Value> = server.send(
         server
             .request(Method::POST, "/v1/auth/refresh", None)
@@ -960,16 +1021,13 @@ fn renew_old(server: &Server, old: &OldSession) -> Result<SecretText> {
     )?;
     let renewed = match renewed {
         Ok(renewed) => renewed,
-        Err(refusal) if refusal.status == StatusCode::UNAUTHORIZED => {
-            forget_old(&old.user.id);
-            return Err(VaultimeError::SignedOut(OLD_SIGN_IN_GONE.into()));
-        }
+        Err(refusal) if refusal.status == StatusCode::UNAUTHORIZED => return Ok(None),
         Err(refusal) => return Err(refusal.into_error()),
     };
     keep_old_tokens(&renewed)?;
     renewed["access_token"]
         .as_str()
-        .map(SecretText::from)
+        .map(|token| Some(SecretText::from(token)))
         .ok_or_else(|| VaultimeError::Cloud("the server sent no access token".into()))
 }
 
@@ -2010,6 +2068,7 @@ mod tests {
         };
         // A name of 0.7 as long as a mail address can be, 254 bytes.
         let name = format!("{}@a", wide(63));
+        let moved = moved_register(&account, &device, &name);
         let changing =
             record::largest_signed_in(name.clone(), &account.key).with_change(Some(change));
         let (new_body, _, _) = NewPassword::with_keys(NEW_PASSWORD, &account.key, true).unwrap();
@@ -2039,10 +2098,30 @@ mod tests {
             key_to_show: None,
         };
         let deleting = record::largest_signed_in(old_name, &account.key).with_change(Some(change));
-        for record in [sign_up, moving, changing, new_password, deleting] {
+        for record in [sign_up, moving, moved, changing, new_password, deleting] {
             record::write(&record::writing(), &record).unwrap();
             assert_eq!(session::kept_record().unwrap(), Some(record));
         }
+    }
+
+    /// The register a move of `account` turns into, as `device`, named
+    /// `name`, at its longest.
+    fn moved_register(account: &NewAccount, device: &ThisDevice, name: &str) -> Record {
+        let register = Pending {
+            request_id: RequestId::new().unwrap(),
+            step: Step::Register {
+                login_key: hex_text(&[0; 32]),
+            },
+            body: json_text(&device.body(&account.key).unwrap()).unwrap(),
+            key_to_show: Some(SecretText::from(account.recovery.display())),
+        };
+        Record::pending(
+            &record::longest_address(),
+            record::longest_trust(),
+            name,
+            &account.key,
+            register,
+        )
     }
 
     #[test]
@@ -2606,6 +2685,8 @@ mod tests {
             no_answer(),
             ("401 Unauthorized", refused.into()),
             ("401 Unauthorized", refused.into()),
+            // The move's new password opens nothing, as it never came through.
+            ("401 Unauthorized", WRONG_LOGIN.into()),
         ]);
         signed_in_with_old(&address);
         move_old_account(OLD_PASSWORD, NEW_PASSWORD, None, &device()).unwrap_err();
@@ -2616,6 +2697,61 @@ mod tests {
         assert_eq!(old_account().unwrap(), None);
         let requests = served.join().unwrap();
         assert!(requests[5].head.starts_with("POST /v1/auth/refresh "));
+        assert_eq!(requests[6].json()["username"], "anna@example.com");
+    }
+
+    const WRONG_LOGIN: &str = r#"{"error":{"message":"invalid username or password"}}"#;
+
+    #[test]
+    fn spent_move_signs_in() {
+        // The move came through, and the server no longer keeps its answer.
+        // The register it turns into gets lost too, and goes later.
+        let refused = r#"{"error":{"message":"refresh token is invalid or expired"}}"#;
+        let (address, served) = serve_fn(12, move |requests| match requests.len() {
+            1 => health(),
+            2 => renewed(),
+            3 | 4 | 8 | 10 => no_answer(),
+            5 | 6 => ("401 Unauthorized", refused.into()),
+            7 | 9 | 11 => {
+                let sent = requests[2].json();
+                let login = json!({
+                    "challenge": format!("c{}", requests.len()),
+                    "password_wrap": sent["password_wrap"],
+                    "key_id": sent["key_id"],
+                });
+                ("200 OK", login.to_string())
+            }
+            _ => ("200 OK", session_reply("anna@example.com")),
+        });
+        signed_in_with_old(&address);
+        move_old_account(OLD_PASSWORD, NEW_PASSWORD, None, &device()).unwrap_err();
+        assert_eq!(pending().unwrap().unwrap().username, "anna@example.com");
+        assert_eq!(finish(&device()).unwrap_err().kind(), "offline");
+        // The register keeps the name of 0.7, as the sign-in of 0.7 went.
+        assert_eq!(old_account().unwrap(), None);
+        let waiting = pending().unwrap().unwrap();
+        assert_eq!(
+            (waiting.step, waiting.username.as_str()),
+            (PendingKind::SignIn, "anna@example.com")
+        );
+        let shown = finish(&device()).unwrap().unwrap();
+        assert_eq!(pending_kind(), None);
+        let requests = served.join().unwrap();
+        for at in [6, 8, 10] {
+            assert_eq!(requests[at].json()["username"], "anna@example.com");
+            assert_eq!(
+                requests[at].json()["login_key"],
+                requests[2].json()["login_key"]
+            );
+        }
+        assert!(requests[11].head.starts_with("POST /v2/devices/register "));
+        assert!(
+            requests[11]
+                .header("vaultime-signature")
+                .unwrap()
+                .starts_with("c11.")
+        );
+        signed_up_with(&shown, &requests[2..]);
     }
 
     #[test]

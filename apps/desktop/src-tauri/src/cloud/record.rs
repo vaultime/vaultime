@@ -244,6 +244,16 @@ impl Record {
         }
     }
 
+    /// The same record naming its account `username`, as the register a
+    /// move turns into names the account of the name of 0.7.
+    #[must_use]
+    pub fn named(&self, username: &str) -> Self {
+        Self {
+            username: username.to_owned(),
+            ..self.clone()
+        }
+    }
+
     /// The same record with `pending` in place of the step before.
     #[must_use]
     pub fn with_pending(&self, pending: Pending) -> Self {
