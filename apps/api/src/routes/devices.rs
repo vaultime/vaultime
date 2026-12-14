@@ -12,7 +12,10 @@ use super::tags::device_tag;
 use crate::AppState;
 use crate::auth::DeviceSession;
 use crate::challenges::{Lock, Signed, signed_by_session};
-use crate::constants::{MAX_DEVICE_FIELD_CHARS, MAX_DEVICES_PER_ACCOUNT, MAX_SEALED_NAME_CHARS};
+use crate::constants::{
+    MAX_DEVICE_FIELD_CHARS, MAX_DEVICE_ROWS_PER_ACCOUNT, MAX_DEVICES_PER_ACCOUNT,
+    MAX_SEALED_NAME_CHARS,
+};
 use crate::error::{AppError, AppResult};
 use crate::models::{DeviceResponse, RegisterDeviceRequest};
 
@@ -41,11 +44,13 @@ impl NewDevice {
     }
 }
 
-/// Registers a device of the account or updates the one with the same id.
+/// Registers a device of the account below `cap` or updates the one with
+/// the same id.
 pub(super) async fn upsert(
     tx: &mut Transaction<'_, Postgres>,
     account_id: Uuid,
     device: NewDevice,
+    cap: Cap,
 ) -> AppResult<DeviceResponse> {
     let NewDevice {
         client_device_id,
@@ -54,7 +59,7 @@ pub(super) async fn upsert(
         app_version,
         sealed_name,
     } = device;
-    has_room_for(tx, account_id, &client_device_id).await?;
+    has_room_for(tx, account_id, &client_device_id, cap).await?;
     let row = sqlx::query_as::<_, DeviceResponse>(
         r#"
         INSERT INTO cloud_devices (
@@ -189,14 +194,26 @@ async fn remove_row(db: &PgPool, signed: &Signed, device_id: Uuid) -> AppResult<
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// The devices an account may hold before a new one registers.
+#[derive(Clone, Copy)]
+pub(super) enum Cap {
+    /// Fewer than `MAX_DEVICES_PER_ACCOUNT`, for every new device.
+    Devices,
+    /// Fewer than `MAX_DEVICE_ROWS_PER_ACCOUNT`, for the device of an account
+    /// of 0.7 that moves, which may hold as many devices of 0.7 already,
+    /// none of which can remove itself any more. An account moves once.
+    Move,
+}
+
 /// Checks that the account has a place for the device `client_device_id`,
-/// as a device it knows or a new one below the cap. Holds the account's
+/// as a device it knows or a new one below `cap`. Holds the account's
 /// device lock until `tx` ends, so two registrations at once cannot both
 /// take the last free place.
 pub(super) async fn has_room_for(
     tx: &mut Transaction<'_, Postgres>,
     account_id: Uuid,
     client_device_id: &str,
+    cap: Cap,
 ) -> AppResult<()> {
     lock_account(tx, "devices", account_id).await?;
     let (known, devices) = sqlx::query_as::<_, (bool, i64)>(
@@ -208,7 +225,11 @@ pub(super) async fn has_room_for(
     .bind(client_device_id)
     .fetch_one(&mut **tx)
     .await?;
-    if !known && devices >= MAX_DEVICES_PER_ACCOUNT {
+    let most = match cap {
+        Cap::Devices => MAX_DEVICES_PER_ACCOUNT,
+        Cap::Move => MAX_DEVICE_ROWS_PER_ACCOUNT,
+    };
+    if !known && devices >= most {
         return Err(AppError::conflict(format!(
             "an account can register up to {MAX_DEVICES_PER_ACCOUNT} devices"
         )));

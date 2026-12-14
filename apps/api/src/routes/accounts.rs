@@ -21,7 +21,7 @@ use uuid::Uuid;
 use super::auth::{
     NO_NEW_ACCOUNTS, SessionKind, below_account_cap, insert_refresh_token, lock_sign_ups, rotate,
 };
-use super::devices::{NewDevice, upsert};
+use super::devices::{Cap, NewDevice, upsert};
 use crate::AppState;
 use crate::auth::{
     AuthenticatedAccount, DeviceSession, check_signup_code, create_device_access_token,
@@ -137,7 +137,7 @@ pub async fn sign_up(
         id: account_id,
         username,
     };
-    let session = open_session(&mut tx, &state, account, device).await?;
+    let session = open_session(&mut tx, &state, account, device, Cap::Devices).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(session)))
 }
@@ -195,7 +195,8 @@ pub async fn upgrade(
         id: account.account_id,
         username,
     };
-    let session = open_session(&mut tx, &state, account, device).await?;
+    // Also on an account full of devices of 0.7, which cannot remove theirs.
+    let session = open_session(&mut tx, &state, account, device, Cap::Move).await?;
     tx.commit().await?;
     Ok(Json(session))
 }
@@ -319,15 +320,18 @@ impl<'a> NewKeys<'a> {
     }
 }
 
-/// Registers `device` and opens a session of it inside `tx`. Its tokens
-/// work once `tx` commits.
+/// Registers `device` below `cap` and opens a session of it inside `tx`.
+/// Its tokens work once `tx` commits.
 async fn open_session(
     tx: &mut Transaction<'_, Postgres>,
     state: &AppState,
     account: AccountResponse,
     device: NewDevice,
+    cap: Cap,
 ) -> AppResult<SessionResponse> {
-    Ok(open_session_family(tx, state, account, device).await?.0)
+    Ok(open_session_family(tx, state, account, device, cap)
+        .await?
+        .0)
 }
 
 /// `open_session`, with the family of the session's refresh tokens, which
@@ -337,8 +341,9 @@ pub(super) async fn open_session_family(
     state: &AppState,
     account: AccountResponse,
     device: NewDevice,
+    cap: Cap,
 ) -> AppResult<(SessionResponse, Uuid)> {
-    let device = upsert(tx, account.id, device).await?;
+    let device = upsert(tx, account.id, device, cap).await?;
     let session = DeviceSession {
         account_id: account.id,
         device_id: device.id,
@@ -460,7 +465,7 @@ pub async fn register_device(
         id: account_id,
         username,
     };
-    let session = open_session(&mut tx, &state, account, device).await?;
+    let session = open_session(&mut tx, &state, account, device, Cap::Devices).await?;
     tx.commit().await?;
     Ok(Json(session))
 }
@@ -504,7 +509,8 @@ mod tests {
     use crate::challenges::KEYS_CHANGED;
     use crate::constants::{
         DEFAULT_KDF_MEMORY_KIB, LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT,
-        LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT, SIGN_IN_FAILURES_BEFORE_WAIT,
+        LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT, MAX_DEVICES_PER_ACCOUNT,
+        SIGN_IN_FAILURES_BEFORE_WAIT,
     };
     use crate::failures;
     use crate::keys::{LoginKind, login_hash};
@@ -982,6 +988,58 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
         assert!(error_of(&answer).1.contains("cannot move"), "{answer}");
+    }
+
+    #[sqlx::test]
+    async fn old_account_full_of_devices_moves(db: PgPool) {
+        // 0.7 can no longer remove a device, and the moving PC is one of them.
+        let server = Server::new(db);
+        let desk = server.old_account("anna@example.com").await;
+        sqlx::query(
+            "INSERT INTO cloud_devices (account_id, client_device_id, device_name, platform,
+                 app_version)
+             SELECT a.id, CASE WHEN n = 1 THEN 'pc-anna@example.com' ELSE 'pc-' || n END,
+                 'Vaultime Windows Desktop', 'windows', '0.7.1'
+             FROM cloud_accounts a, generate_series(1, $1) AS n",
+        )
+        .bind(MAX_DEVICES_PER_ACCOUNT)
+        .execute(&server.db)
+        .await
+        .unwrap();
+        let keys = NewAccount::new("anna@example.com");
+        let body = keys.upgrade_body(OLD_PASSWORD);
+        let (status, session) = server
+            .send_signed(
+                Method::POST,
+                "/v2/auth/upgrade",
+                Some(&desk.access),
+                &body,
+                keys.signature_of_upgrade(&body),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{session}");
+
+        // No other device passes the cap.
+        let phone = json!({
+            "client_device_id": tag("phone"), "device_name": "Phone",
+            "platform": "android", "app_version": "0.8.0",
+        });
+        let (status, answer) = server.register_device(&keys, &phone).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+
+        // Its move to tags merges its row of 0.7 into the new one.
+        let access = session["access_token"].as_str().unwrap();
+        let clear = "pc-anna@example.com";
+        let moves = json!({ "tags": [{ "device_id": clear, "tag": tag(clear) }] });
+        let (status, answer) = server
+            .change(&keys, access, Method::POST, "/v2/tags", &moves)
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+        let devices: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cloud_devices")
+            .fetch_one(&server.db)
+            .await
+            .unwrap();
+        assert_eq!(devices, MAX_DEVICES_PER_ACCOUNT);
     }
 
     #[sqlx::test]

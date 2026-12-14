@@ -21,7 +21,7 @@ use sqlx::PgExecutor;
 use uuid::Uuid;
 
 use super::accounts::open_session_family;
-use super::devices::{NewDevice, has_room_for};
+use super::devices::{Cap, NewDevice, has_room_for};
 use crate::AppState;
 use crate::auth::DeviceSession;
 use crate::challenges::{Lock, signed_by_session};
@@ -137,7 +137,13 @@ pub async fn approve(
             "a phone cannot join as the PC that lets it in",
         ));
     }
-    has_room_for(&mut tx, session.account_id, device.client_device_id()).await?;
+    has_room_for(
+        &mut tx,
+        session.account_id,
+        device.client_device_id(),
+        Cap::Devices,
+    )
+    .await?;
     let approved = sqlx::query(
         r#"UPDATE cloud_links
            SET state = 'approved', approved_device = $3, claim_hash = $4, "grant" = $5
@@ -304,8 +310,14 @@ pub async fn claim(
         id: account_id,
         username,
     };
-    let (session, family) =
-        open_session_family(&mut tx, &state, account, NewDevice::of(&device)?).await?;
+    let (session, family) = open_session_family(
+        &mut tx,
+        &state,
+        account,
+        NewDevice::of(&device)?,
+        Cap::Devices,
+    )
+    .await?;
     sqlx::query("UPDATE cloud_links SET state = 'claimed', session_family = $2 WHERE id = $1")
         .bind(&id)
         .bind(family)

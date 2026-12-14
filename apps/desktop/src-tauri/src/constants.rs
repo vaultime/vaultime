@@ -1113,8 +1113,9 @@ pub const CLOUD_ANSWER_MAX_BYTES: usize = 44_584;
 pub const CLOUD_BACKUP_LIST_MAX_BYTES: usize = 1_687_201;
 /// Largest list of an account's devices the cloud server answers, in bytes.
 /// Same as `MAX_DEVICE_LIST_BYTES` in the API's `constants.rs`, worked out
-/// there from the caps of what it holds.
-pub const CLOUD_DEVICE_LIST_MAX_BYTES: usize = 271_501;
+/// there from the caps of what it holds, the one device more an account of
+/// 0.7 registers as it moves included.
+pub const CLOUD_DEVICE_LIST_MAX_BYTES: usize = 276_931;
 /// Largest list of the writers of an account's PCs the cloud server
 /// answers, in bytes. Same as `MAX_WRITER_LIST_BYTES` in the API's
 /// `constants.rs`, worked out there from the caps of what it holds.

@@ -203,6 +203,11 @@ pub const UPLOAD_WRITE_BUFFER_BYTES: usize = 1024 * 1024;
 pub const DOWNLOAD_CHUNK_BYTES: usize = 64 * 1024;
 /// Devices one account may register, and PCs it keeps backups of at a time.
 pub const MAX_DEVICES_PER_ACCOUNT: i64 = 50;
+/// Device rows one account holds at most: its devices and the one an
+/// account of 0.7 registers past them as it moves, once, while its devices
+/// of 0.7 cannot remove theirs any more. The move to tags merges the moving
+/// PC's row of 0.7 into it.
+pub const MAX_DEVICE_ROWS_PER_ACCOUNT: i64 = MAX_DEVICES_PER_ACCOUNT + 1;
 /// PCs whose ledger keys one account keeps. Keys stay for merges once a PC's
 /// backups are gone, and a reinstalled phone is a new one, so this is well
 /// above the PCs backed up at a time. A new PC past it makes the account
@@ -583,10 +588,11 @@ mod answers {
         + 4 * DEVICE_FIELD_MAX_BYTES
         + MAX_SEALED_NAME_CHARS
         + 2 * TIMESTAMP_MAX_CHARS;
-    /// Largest list of an account's devices, in bytes. Same as
-    /// `CLOUD_DEVICE_LIST_MAX_BYTES` in the desktop core's `constants.rs`.
+    /// Largest list of an account's devices, in bytes, as many rows as it
+    /// holds at most. Same as `CLOUD_DEVICE_LIST_MAX_BYTES` in the desktop
+    /// core's `constants.rs`.
     pub const MAX_DEVICE_LIST_BYTES: usize =
-        json_list_bytes(MAX_DEVICES_PER_ACCOUNT as usize, MAX_DEVICE_BYTES);
+        json_list_bytes(MAX_DEVICE_ROWS_PER_ACCOUNT as usize, MAX_DEVICE_BYTES);
     /// Largest list of the writers of an account's PCs, one for each PC with
     /// keys, in bytes. Same as `CLOUD_WRITER_LIST_MAX_BYTES` in the desktop
     /// core's `constants.rs`.
