@@ -95,8 +95,8 @@ fn nothing_to_fetch(_: &Path, _: &[String]) -> crate::error::Result<()> {
     Ok(())
 }
 
-/// Gives `game` of `pc` a cover in its artwork cache.
-fn give_cover(pc: &Pc, game: &str) {
+/// Gives `game` of `pc` a cover in its artwork cache. Returns its asset id.
+fn give_cover(pc: &Pc, game: &str) -> String {
     let cached = pc.assets.cache_dir().join(game).join("cover.jpg");
     fs::create_dir_all(cached.parent().unwrap()).unwrap();
     fs::write(&cached, format!("cover of {game}")).unwrap();
@@ -109,7 +109,8 @@ fn give_cover(pc: &Pc, game: &str) {
         Some(&cached.to_string_lossy()),
         None,
     )
-    .unwrap();
+    .unwrap()
+    .id
 }
 
 #[test]
@@ -7060,9 +7061,14 @@ fn unlinked_game_stays_apart() {
     };
     games::update_game(&desktop.db, &theirs, &renamed).unwrap();
     games::set_favorite(&desktop.db, &theirs, true).unwrap();
+    let cover = give_cover(&desktop, &theirs);
+    crate::assets::set_preferred_game_asset(&desktop.db, &theirs, &cover).unwrap();
 
     desktop.merge(&tablet.back_up(), &[]);
-    assert_eq!(desktop.links(), HashMap::from([(theirs, first.clone())]));
+    assert_eq!(
+        desktop.links(),
+        HashMap::from([(theirs.clone(), first.clone())])
+    );
     // The game that shows the app now shows it as the player did.
     desktop.act();
     let shown_now = games::get_game(&desktop.db, &first).unwrap();
@@ -7070,6 +7076,27 @@ fn unlinked_game_stays_apart() {
     let metadata: crate::db::models::GameMetadata =
         serde_json::from_str(&shown_now.metadata_json).unwrap();
     assert!(metadata.favorite);
+    assert_eq!(metadata.preferred_cover_asset_id.as_deref(), Some(&*cover));
+    // Its cover lies in its own folder, where a restore and a merge of the
+    // next backup look for it.
+    let moved = crate::db::repo::game_assets::get_asset(&desktop.db, &cover).unwrap();
+    let cached = desktop.assets.cache_dir().join(&first).join("cover.jpg");
+    assert_eq!(
+        moved.cache_path,
+        Some(cached.to_string_lossy().into_owned())
+    );
+    assert_eq!(
+        fs::read_to_string(&cached).unwrap(),
+        format!("cover of {theirs}")
+    );
+    let backup = desktop.back_up();
+    assert!(
+        backup
+            .join(ASSET_CACHE_DIR)
+            .join(&first)
+            .join("cover.jpg")
+            .is_file()
+    );
     let mut shown = desktop.shown();
     shown.sort();
     let mut expected = vec![first, ours];

@@ -71,11 +71,11 @@ mod merged;
 mod plan;
 
 use copy::copy_annotations;
-use copy::copy_artwork;
 use copy::copy_from;
 use copy::copy_in;
 pub(in crate::backup) use copy::copy_notes;
 use copy::copy_relayed_ledgers;
+use copy::{carry_covers, copy_artwork};
 use linking::{chosen_links, take_links};
 pub use merged::SharedPlay;
 #[cfg(test)]
@@ -751,7 +751,7 @@ fn apply_planned<'db>(
     summary.safety_backup_path =
         Some(auto::back_up_before_merge(db, asset_manager, app_context)?.backup_path);
     staged.close();
-    let copied_assets = copy_from(db, &staged.db_path, |conn| {
+    let art = copy_from(db, &staged.db_path, |conn| {
         // Read before the copy changes them.
         let now_ms = chrono::Utc::now().timestamp_millis();
         let before = slices::spans_beside_sessions(conn, &grown(plan), now_ms)?;
@@ -776,17 +776,20 @@ fn apply_planned<'db>(
     // Checks remembered for the sessions that grew or were vouched for go by
     // themselves, as these gained events or ledger entries.
     took_in(db);
+    // From this PC's own cache, while the lock keeps a restore from
+    // swapping it.
+    carry_covers(&art.carried);
     // The images download without the lock. Should a restore come
     // meanwhile, those of games it took away go at the next start.
     let _ledger = match via.cloud() {
         Some(cloud) => {
             drop(ledger);
-            fetch_missing_artwork(staged, &copied_assets, cloud.fetch_artwork);
+            fetch_missing_artwork(staged, &art.rows, cloud.fetch_artwork);
             crate::backup::ledger_moves(db)
         }
         None => ledger,
     };
-    copy_artwork(staged, asset_manager, &copied_assets);
+    copy_artwork(staged, asset_manager, &art.rows);
 
     for planned in &plan.sessions {
         match planned.take {

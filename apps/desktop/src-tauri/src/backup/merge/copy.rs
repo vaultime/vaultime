@@ -16,7 +16,22 @@ use log::warn;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// The artwork a merge took in, for its files to follow once it committed.
+pub(super) struct CopiedArt {
+    /// The rows of games that came along, as game id and file name.
+    pub(super) rows: Vec<(String, String)>,
+    /// The covers carried over to the game that shows their app now.
+    pub(super) carried: Vec<Carried>,
+}
+
+/// A cover that went along to the game that shows its app now: the cached
+/// file it had and the file its row names since, in that game's folder.
+pub(super) struct Carried {
+    from: PathBuf,
+    to: PathBuf,
+}
 
 /// Runs `copy` in one transaction with the staged backup at `path`
 /// attached.
@@ -139,8 +154,7 @@ pub(super) fn copy_relayed_ledgers(conn: &Connection, keys: &HashSet<String>) ->
 }
 
 /// Copies everything the plan takes in, inside the open transaction, and
-/// vouches for the sessions that passed. Returns the artwork rows it copied,
-/// as game id and file name.
+/// vouches for the sessions that passed. Returns the artwork it took in.
 pub(super) fn copy_in(
     conn: &Connection,
     plan: &Plan,
@@ -148,7 +162,7 @@ pub(super) fn copy_in(
     source: &str,
     backup_id: &str,
     asset_manager: &AssetManager,
-) -> Result<Vec<(String, String)>> {
+) -> Result<CopiedArt> {
     // The plan was made before the safety backup, so nothing here may have
     // changed since: no session that comes in was removed meanwhile, and
     // the ones vouched for now are as they were checked.
@@ -186,7 +200,7 @@ pub(super) fn copy_in(
         }
     }
     let linked: HashSet<&str> = links.iter().map(|(game, _)| game.as_str()).collect();
-    let copied = copy_artwork_rows(
+    let rows = copy_artwork_rows(
         conn,
         &json_list(
             plan.new_games
@@ -196,10 +210,11 @@ pub(super) fn copy_in(
         ),
         asset_manager,
     )?;
+    let mut carried = Vec::new();
     for (old, new) in &plan.moved {
         let target = links.iter().rev().find(|(game, _)| game == old);
         if target.is_some_and(|(_, target)| target == new) {
-            carry_over(conn, old, new)?;
+            carried.extend(carry_over(conn, old, new, asset_manager)?);
         }
     }
     // This PC vouches only for sessions that passed, at the event checked.
@@ -220,13 +235,20 @@ pub(super) fn copy_in(
             backup_id,
         )?;
     }
-    Ok(copied)
+    Ok(CopiedArt { rows, carried })
 }
 
 /// Lets `new`, which shows an app here in place of `old` from now on, show it
 /// as `old` did: under its title, hidden or not, a favorite or not, stepping
-/// aside or not, and with its cover, which goes along.
-fn carry_over(conn: &Connection, old: &str, new: &str) -> Result<()> {
+/// aside or not, and with its cover, which goes along. Its row names the
+/// file in the folder of `new`, where a restore and a merge look for it, and
+/// the cover returned goes there once the merge committed.
+fn carry_over(
+    conn: &Connection,
+    old: &str,
+    new: &str,
+    asset_manager: &AssetManager,
+) -> Result<Option<Carried>> {
     let read = |id: &str| -> Result<(String, bool, GameMetadata)> {
         let (title, hidden, metadata): (String, bool, String) = conn.query_row(
             "SELECT title, is_hidden, metadata_json FROM main.games WHERE id = ?1",
@@ -243,12 +265,35 @@ fn carry_over(conn: &Connection, old: &str, new: &str) -> Result<()> {
     let (_, _, mut metadata) = read(new)?;
     metadata.favorite = before.favorite;
     metadata.steps_aside = before.steps_aside;
+    let mut carried = None;
     if let Some(cover) = before.preferred_cover_asset_id.as_deref() {
-        let moved = conn.execute(
-            "UPDATE main.game_assets SET game_id = ?2 WHERE id = ?1 AND game_id = ?3",
-            params![cover, new, old],
-        )?;
-        if moved > 0 {
+        let cached: Option<Option<String>> = conn
+            .query_row(
+                "SELECT cache_path FROM main.game_assets WHERE id = ?1 AND game_id = ?2",
+                params![cover, old],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(cached) = cached {
+            // Found by its folder and file name, as a cover read finds it.
+            carried = cached.as_deref().and_then(|path| {
+                let mut parts = path.rsplit(['/', '\\']).filter(|part| !part.is_empty());
+                let (name, folder) = (parts.next()?, parts.next()?);
+                (is_plain_name(name) && is_plain_name(folder) && is_plain_name(new)).then(|| {
+                    Carried {
+                        from: asset_manager.cache_dir().join(folder).join(name),
+                        to: asset_manager.cache_dir().join(new).join(name),
+                    }
+                })
+            });
+            let to = carried
+                .as_ref()
+                .map(|carried| carried.to.to_string_lossy().into_owned());
+            conn.execute(
+                "UPDATE main.game_assets SET game_id = ?2, cache_path = COALESCE(?3, cache_path)
+                     WHERE id = ?1",
+                params![cover, new, to],
+            )?;
             metadata.preferred_cover_asset_id = Some(cover.to_owned());
             if let Some(crop) = before.cover_crops.get(cover) {
                 metadata.cover_crops.insert(cover.to_owned(), *crop);
@@ -261,7 +306,7 @@ fn carry_over(conn: &Connection, old: &str, new: &str) -> Result<()> {
         "UPDATE main.games SET title = ?2, is_hidden = ?3, metadata_json = ?4 WHERE id = ?1",
         params![new, title, hidden, metadata],
     )?;
-    Ok(())
+    Ok(carried)
 }
 
 /// The PCs of the sessions, marked as merged, so only they may change their
@@ -526,17 +571,37 @@ pub(super) fn copy_artwork(
         if !listed.contains(relative.as_str()) {
             continue;
         }
-        let target_dir = asset_manager.cache_dir().join(game_id);
-        let target = target_dir.join(name);
-        // Its row is in already, so a cover read meanwhile must never find
-        // half the image and keep a thumbnail and colors made from it.
-        let passing = target.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-        let copied = fs::create_dir_all(&target_dir)
-            .and_then(|()| fs::copy(staged.backup_dir.join(&relative), &passing))
-            .and_then(|_| fs::rename(&passing, &target));
-        if let Err(error) = copied {
-            let _ = fs::remove_file(&passing);
+        let target = asset_manager.cache_dir().join(game_id).join(name);
+        if let Err(error) = copy_into_cache(&staged.backup_dir.join(&relative), &target) {
             warn!("artwork {relative} not merged: {error}");
         }
     }
+}
+
+/// Copies the files of the covers `carried` over into the folders their rows
+/// name now. The one each came from goes with the next sweep of the cache,
+/// as no row names it. A file that fails to copy only leaves its game
+/// without the picture.
+pub(super) fn carry_covers(carried: &[Carried]) {
+    for Carried { from, to } in carried {
+        if let Err(error) = copy_into_cache(from, to) {
+            warn!("cover {} not carried over: {error}", from.display());
+        }
+    }
+}
+
+/// Copies `source` to `target` in the cache. Its row is in already, so a
+/// cover read meanwhile must never find half the image and keep a thumbnail
+/// and colors made from it.
+fn copy_into_cache(source: &Path, target: &Path) -> std::io::Result<()> {
+    let passing = target.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let copied = target
+        .parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| fs::copy(source, &passing))
+        .and_then(|_| fs::rename(&passing, target));
+    if copied.is_err() {
+        let _ = fs::remove_file(&passing);
+    }
+    copied
 }
