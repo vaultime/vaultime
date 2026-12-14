@@ -184,18 +184,24 @@ pub struct SameGame {
 }
 
 /// An install as the rule of one install compares it: its program and its
-/// install folder as path keys. Two are one install where their programs or
-/// their folders are one, or where one's program lies in the other's folder
-/// and that folder is a game's own, as its launcher gives every game a
-/// folder of its own. A folder the player or a scan named may hold other
-/// games, and a whole drive is no game's own folder. So two launchers that
-/// name one folder, or a launcher that names the root of a game seen
-/// running, give one game.
+/// install folder as path keys. Two are one install where their programs
+/// are one, where one's folder is a game's own, as its launcher gives every
+/// game a folder of its own, and the other names that folder or a program
+/// in it, or where launchers list both with one folder, as a launcher's
+/// game whose program an update changed keeps its folder. The folder of a
+/// scan's find, a program seen running or a game the player added is only
+/// where its program lies and may hold other games, and a whole drive is no
+/// game's own folder. So two launchers that name one folder, or a launcher
+/// that names the root of a game seen running, give one game, while two
+/// programs a scan found in one folder give two.
 pub(crate) struct Install {
     program: Option<String>,
     folder: Option<String>,
     /// Whether a program in `folder` is part of this install.
     holds: bool,
+    /// Whether a launcher lists it, so its folder is the one the launcher
+    /// names for the game.
+    listed: bool,
 }
 
 impl Install {
@@ -225,6 +231,9 @@ impl Install {
             folder: folder_text.map(folder_key).filter(|key| !key.is_empty()),
             holds: folder_text.is_some_and(below_a_root)
                 && source.is_some_and(|source| FOLDER_MATCH_LAUNCHERS.contains(&source)),
+            // A game the player added has no launcher, or an empty one as a
+            // candidate made of it.
+            listed: source.is_some_and(|source| !source.is_empty() && source != "folder_scan"),
         }
     }
 
@@ -242,14 +251,16 @@ impl Install {
                 program: Some(program.to_owned()),
                 folder: None,
                 holds: false,
+                listed: false,
             })
     }
 
     /// Whether this and `other` are one install.
     pub(crate) fn is_one_with(&self, other: &Self) -> bool {
         let same = |a: &Option<String>, b: &Option<String>| a.is_some() && a == b;
+        let folder_names_game = self.holds || other.holds || (self.listed && other.listed);
         same(&self.program, &other.program)
-            || same(&self.folder, &other.folder)
+            || (folder_names_game && same(&self.folder, &other.folder))
             || self.holds_program_of(other)
             || other.holds_program_of(self)
     }
@@ -922,6 +933,53 @@ mod tests {
         };
         let marked = mark_same_games(&db, vec![candidate]).unwrap();
         assert!(marked[0].already_added);
+    }
+
+    #[test]
+    fn loose_programs_stay_apart() {
+        // A folder scan names a program's folder, which may hold other games.
+        let db = Database::open_in_memory().unwrap();
+        let find = |name: &str| DiscoveredGame {
+            title: name.into(),
+            executable_path: format!("/usr/games/{name}"),
+            install_folder: Some("/usr/games".into()),
+            source: "folder_scan".into(),
+            source_id: None,
+            already_added: false,
+            same_game: None,
+        };
+        let picked = [find("supertux2"), find("frozen-bubble")];
+        let added = db
+            .with_transaction(|conn| Ok(create_in(conn, &picked)?.len()))
+            .unwrap();
+        assert_eq!(added, 2);
+        let marked = mark_same_games(&db, vec![find("xmoto")]).unwrap();
+        assert!(!marked[0].already_added);
+    }
+
+    #[test]
+    fn launcher_new_program_stays_one() {
+        // Lutris names only the folder its program lies in, which an update kept.
+        let db = Database::open_in_memory().unwrap();
+        let celeste = |program: &str| DiscoveredGame {
+            title: "Celeste".into(),
+            executable_path: format!("/games/celeste/{program}"),
+            install_folder: Some("/games/celeste".into()),
+            source: "lutris".into(),
+            source_id: Some("celeste".into()),
+            already_added: false,
+            same_game: None,
+        };
+        let first = [celeste("Celeste.bin.x86_64")];
+        db.with_transaction(|conn| create_in(conn, &first).map(drop))
+            .unwrap();
+
+        let updated = [celeste("Celeste")];
+        assert!(mark_same_games(&db, updated.to_vec()).unwrap()[0].already_added);
+        let added = db
+            .with_transaction(|conn| Ok(create_in(conn, &updated)?.len()))
+            .unwrap();
+        assert_eq!(added, 0);
     }
 
     #[test]
