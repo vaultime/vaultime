@@ -7,14 +7,12 @@
 
 use std::cell::RefCell;
 use std::ptr::NonNull;
-use std::sync::Once;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use log::info;
 use objc2::rc::Retained;
-use objc2::{ClassType, sel};
 use objc2_game_controller::{
     GCController, GCControllerButtonInput, GCControllerElement, GCDevice, GCExtendedGamepad,
 };
@@ -22,10 +20,6 @@ use objc2_game_controller::{
 use super::Pad;
 
 pub const STRATEGY: &str = "game_controller";
-
-/// The label below macOS 11.3, where no controller is read, as on a system
-/// without a controller reader.
-pub const NO_STRATEGY: &str = "none";
 
 /// `GameController` reports sticks from -1 to 1 and triggers from 0 to 1.
 /// Scaled to the 16 bits other controller APIs report, the noise rule of
@@ -52,11 +46,6 @@ pub fn connected_count() -> usize {
 /// Starts reading controllers that came since the last tick. Runs on the
 /// main queue. A gamepad that already has a handler is read already.
 fn refresh() {
-    if !background_events_supported() {
-        static TOLD: Once = Once::new();
-        TOLD.call_once(|| info!("controllers count from macOS 11.3"));
-        return;
-    }
     // SAFETY: called on the main queue, where GameController hands out its
     // controllers and calls the handlers.
     let controllers = unsafe { GCController::controllers() }.to_vec();
@@ -78,21 +67,12 @@ fn refresh() {
     }
 }
 
-/// Whether this macOS lets an app in the background see controller input,
-/// which 11.3 and later only do once asked. Safe on any thread, as it only
-/// looks up a method.
-pub fn background_events_supported() -> bool {
-    GCController::class()
-        .class_method(sel!(setShouldMonitorBackgroundEvents:))
-        .is_some()
-}
-
 /// Asks for controller input while another app is in front. Only set once
 /// a controller is there, as setting it before the first one connected
 /// crashed on some macOS versions.
 fn monitor_background_events() {
-    // SAFETY: both exist from macOS 11.3, which `refresh` checked, and run on
-    // the main queue.
+    // SAFETY: both exist from macOS 11.3, older than any macOS Vaultime
+    // runs on, and run on the main queue.
     unsafe {
         if !GCController::shouldMonitorBackgroundEvents() {
             GCController::setShouldMonitorBackgroundEvents(true);

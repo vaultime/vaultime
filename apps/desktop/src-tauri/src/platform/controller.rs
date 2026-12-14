@@ -31,10 +31,6 @@ pub fn idle_duration() -> Option<Duration> {
 
 /// Short label for the controller detection, shown in diagnostics.
 pub fn detection_strategy() -> &'static str {
-    #[cfg(target_os = "macos")]
-    if !imp::background_events_supported() {
-        return imp::NO_STRATEGY;
-    }
     imp::STRATEGY
 }
 
