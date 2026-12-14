@@ -14,8 +14,24 @@ use serde::{Deserialize, Serialize};
 
 use super::checks::signed_by;
 use super::identity;
+use crate::constants::MAX_LEDGER_KEYS_PER_PC;
 use crate::error::Result;
 use crate::hex;
+
+/// The keys a device names to another or to a server: the one it signs
+/// with, then the others of `keys` in a fixed order, as many as a server
+/// keeps for a PC, so what carries them fits its caps.
+pub fn named_keys(current: &str, keys: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut others: Vec<String> = keys
+        .into_iter()
+        .filter(|key| !key.eq_ignore_ascii_case(current))
+        .collect();
+    others.sort();
+    others.truncate(MAX_LEDGER_KEYS_PER_PC - 1);
+    let mut named = vec![current.to_owned()];
+    named.extend(others);
+    named
+}
 
 /// A signature of one ledger key over a claim.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

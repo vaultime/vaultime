@@ -325,7 +325,8 @@ impl Ledger for Database {
 /// and the name it fits.
 pub fn introduction(db: &Database) -> Result<Introduction> {
     let device_id = ledger::this_device()?;
-    let ledger_keys = super::pair::claimed_keys(&ledger::key_id()?, ledger::own_keys()?);
+    // As many as fit `PAIRING_INTRODUCTION_BYTES`.
+    let ledger_keys = ledger::named_keys(&ledger::key_id()?, ledger::own_keys()?);
     // A device without a name shows as what it is, while a database that
     // fails stops the pairing rather than leave it nameless.
     let name = match devices::get_device(db, &device_id) {

@@ -29,8 +29,8 @@ use super::pins::{self, KnownNet, Pin, Role, key_text};
 use super::wire::{Channel, KEY_BYTES, Key, Pattern};
 use crate::assets::is_plain_name;
 use crate::constants::{
-    MAX_LEDGER_KEYS_PER_PC, PAIRING_APPROVE_SECS, PAIRING_CODE_ADDRESSES, PAIRING_CODE_SECS,
-    PAIRING_CODE_TRIES, PAIRING_CONNECTION_SECS, PAIRING_INTRODUCTION_BYTES, PAIRING_KEEP_SECS,
+    PAIRING_APPROVE_SECS, PAIRING_CODE_ADDRESSES, PAIRING_CODE_SECS, PAIRING_CODE_TRIES,
+    PAIRING_CONNECTION_SECS, PAIRING_INTRODUCTION_BYTES, PAIRING_KEEP_SECS,
 };
 use crate::error::{Result, VaultimeError};
 use crate::integrity::ledger::{Proof, Side, Standing, standing};
@@ -112,21 +112,6 @@ fn claim<S: Read + Write>(
         .iter()
         .any(|pin| pin.device_id == other.device_id && pin.key != key);
     Ok((!replaces || stands == Standing::Proven).then_some(stands))
-}
-
-/// The ledger keys a device claims when it pairs: the one it signs with,
-/// then the others in a fixed order, as many as a cloud server keeps for a
-/// PC, so its introduction fits `PAIRING_INTRODUCTION_BYTES`.
-pub(super) fn claimed_keys(current: &str, own: HashSet<String>) -> Vec<String> {
-    let mut others: Vec<String> = own
-        .into_iter()
-        .filter(|key| !key.eq_ignore_ascii_case(current))
-        .collect();
-    others.sort();
-    others.truncate(MAX_LEDGER_KEYS_PER_PC - 1);
-    let mut keys = vec![current.to_owned()];
-    keys.extend(others);
-    keys
 }
 
 /// `me` with its proofs for `side` of the handshake of `channel`.
@@ -782,13 +767,12 @@ mod tests {
     fn largest_introduction_is_read() {
         // Each text at its longest in what JSON writes longest, a control character.
         use crate::constants::{
-            DEVICE_ID_MAX_CHARS, DEVICE_NAME_MAX_CHARS, PAIRING_PLATFORM_MAX_CHARS,
+            DEVICE_ID_MAX_CHARS, DEVICE_NAME_MAX_CHARS, MAX_LEDGER_KEYS_PER_PC,
+            PAIRING_PLATFORM_MAX_CHARS,
         };
         assert!(std::env::consts::OS.chars().count() <= PAIRING_PLATFORM_MAX_CHARS);
-        let own = (0..2 * MAX_LEDGER_KEYS_PER_PC)
-            .map(|n| format!("{n:064x}"))
-            .collect();
-        let keys = claimed_keys(&"f".repeat(64), own);
+        let own = (0..2 * MAX_LEDGER_KEYS_PER_PC).map(|n| format!("{n:064x}"));
+        let keys = crate::integrity::ledger::named_keys(&"f".repeat(64), own);
         assert_eq!(keys.len(), MAX_LEDGER_KEYS_PER_PC);
         let largest = Introduction {
             device_id: "\u{1}".repeat(DEVICE_ID_MAX_CHARS),
@@ -813,7 +797,7 @@ mod tests {
         let current = "b".repeat(64);
         let own = HashSet::from(["c".repeat(64), current.to_uppercase(), "a".repeat(64)]);
         assert_eq!(
-            claimed_keys(&current, own),
+            crate::integrity::ledger::named_keys(&current, own),
             [current.clone(), "a".repeat(64), "c".repeat(64)]
         );
     }

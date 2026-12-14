@@ -66,7 +66,7 @@ use checks::signed_by;
 #[cfg(test)]
 use checks::state_of;
 pub(crate) use checks::trusted_by;
-pub use claims::{Proof, Side, Standing, prove, standing};
+pub use claims::{Proof, Side, Standing, named_keys, prove, standing};
 pub(crate) use identity::NewKey;
 #[cfg(test)]
 pub(crate) use identity::act_as;

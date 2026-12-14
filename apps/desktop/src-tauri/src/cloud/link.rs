@@ -31,7 +31,7 @@ use super::session::{self, Online};
 use super::tags::Tags;
 use crate::assets::is_plain_name;
 use crate::backup::crypto::seal_pc_name;
-use crate::constants::{LINK_CODE_DIGITS, MAX_LEDGER_KEYS_PER_PC, MAX_SCAN_FRAME_PIXELS};
+use crate::constants::{LINK_CODE_DIGITS, MAX_SCAN_FRAME_PIXELS};
 use crate::db::repo::devices::clean_name;
 use crate::error::{Result, VaultimeError};
 use crate::hex;
@@ -346,17 +346,7 @@ impl OwnLedger {
     /// fixed order, as many as a server keeps for a device, so a request and
     /// a grant fit the server's caps.
     fn sent_keys(&self) -> Vec<String> {
-        let mut others: Vec<String> = self
-            .keys
-            .iter()
-            .filter(|key| !key.eq_ignore_ascii_case(&self.current))
-            .cloned()
-            .collect();
-        others.sort();
-        others.truncate(MAX_LEDGER_KEYS_PER_PC - 1);
-        let mut keys = vec![self.current.clone()];
-        keys.extend(others);
-        keys
+        ledger::named_keys(&self.current, self.keys.iter().cloned())
     }
 
     /// This device's proofs over `exchange` by the keys of `keys` it holds.
@@ -1163,7 +1153,7 @@ mod tests {
     use super::*;
     use crate::constants::{
         ACCOUNT_KEY_BYTES, DEVICE_NAME_MAX_CHARS, LINK_GRANT_MAX_HEX_CHARS,
-        LINK_REQUEST_MAX_HEX_CHARS,
+        LINK_REQUEST_MAX_HEX_CHARS, MAX_LEDGER_KEYS_PER_PC,
     };
     use crate::error::PinnedBy;
 

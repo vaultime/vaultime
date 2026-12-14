@@ -58,7 +58,7 @@ use crate::constants::{
     CLOUD_LEAST_TRANSFER_BYTES_PER_SEC, CLOUD_LEDGER_KEY_LIST_MAX_BYTES,
     CLOUD_MISSED_ARTWORK_SETTING, CLOUD_PACE_MAX_SECS, CLOUD_REQUEST_TIMEOUT, CLOUD_TRANSFER_GRACE,
     CLOUD_UPLOAD_LOCK_WAIT, CLOUD_UPLOADED_SETTING, CLOUD_WRITER_LIST_MAX_BYTES, DATABASE_FILE,
-    DEVICE_ID_MAX_CHARS, MAX_LEDGER_KEYS_PER_PC, PHONE_CLOUD_BACKUP_INTERVAL_SECS,
+    DEVICE_ID_MAX_CHARS, PHONE_CLOUD_BACKUP_INTERVAL_SECS,
 };
 use crate::db::connection::Database;
 use crate::db::repo::{devices, settings};
@@ -1174,13 +1174,7 @@ fn register_writer(
 /// Read under the ledger lock, so a restore that takes another PC over
 /// never brings its keys in between.
 fn other_keys(key: &str) -> Result<Vec<String>> {
-    let mut others: Vec<String> = ledger::own_keys()?
-        .into_iter()
-        .filter(|own| !own.eq_ignore_ascii_case(key))
-        .collect();
-    others.sort();
-    others.truncate(MAX_LEDGER_KEYS_PER_PC - 1);
-    Ok(others)
+    Ok(ledger::named_keys(key, ledger::own_keys()?).split_off(1))
 }
 
 /// Takes this PC's place back from another install that now backs up as it,
