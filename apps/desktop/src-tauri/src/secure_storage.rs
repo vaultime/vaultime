@@ -56,8 +56,6 @@ const LEDGER_KEY_ACCOUNT_PREFIX: &str = "ledger-key:";
 /// forgets it also while the folder is away. It belongs to the data folder
 /// as the ledger key does and is kept the same way.
 const SYNC_FOLDER_KEY_ACCOUNT: &str = "sync-folder-key";
-/// Written and deleted again to see that the store takes writes.
-const WRITE_CHECK_ACCOUNT: &str = "write-check";
 
 /// What a write says whose value the store did not give back.
 const NOT_KEPT: &str = "secure storage error: the store did not keep what Vaultime wrote";
@@ -499,14 +497,6 @@ pub fn load_ledger_key(public: &str) -> Result<Option<Secret>> {
 
 pub fn clear_ledger_key(public: &str) -> Result<()> {
     remove(&format!("{LEDGER_KEY_ACCOUNT_PREFIX}{public}"))
-}
-
-/// Fails while the store takes no writes, or no bytes it gives back as they
-/// were. A locked Secret Service answers a read of a missing entry without
-/// asking to be unlocked, while a write asks.
-pub fn check_writes() -> Result<()> {
-    write_kept(WRITE_CHECK_ACCOUNT, Kept::Bytes(&[1]))?;
-    remove(WRITE_CHECK_ACCOUNT)
 }
 
 /// Stores the key a passphrase gives. With `expected_key_check`, the key check
@@ -1486,7 +1476,6 @@ mod tests {
         let error = store_account_session("[]").unwrap_err();
         assert!(error.to_string().contains("did not keep"), "{error}");
         quietly(|| store_account_session("[]")).unwrap_err();
-        check_writes().unwrap_err();
         drop_writes(false);
         // What this run holds stays what the store kept.
         lock_quietly(true);
@@ -1503,8 +1492,6 @@ mod tests {
         fail_next(0, false);
         // A write the store takes and gives back counts.
         store_pairing_key("key").unwrap();
-        check_writes().unwrap();
-        assert_eq!(store::get(WRITE_CHECK_ACCOUNT, Form::Bytes).unwrap(), None);
     }
 
     #[test]

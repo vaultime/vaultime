@@ -476,6 +476,11 @@ impl SecretHex {
     pub fn of(bytes: &[u8]) -> Self {
         Self(Zeroizing::new(hex::encode(bytes)))
     }
+
+    /// Hex the sign-in record kept.
+    pub fn kept(hex: &str) -> Self {
+        Self(Zeroizing::new(hex.to_owned()))
+    }
 }
 
 impl Serialize for SecretHex {

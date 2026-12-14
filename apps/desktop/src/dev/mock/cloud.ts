@@ -124,6 +124,9 @@ export function cloudIpc(cmd: string, args: Record<string, unknown>): unknown {
       return account;
     case "cloud_old_account":
       return oldAccount;
+    case "cloud_pending":
+    case "cloud_finish":
+      return null;
     case "cloud_sign_in":
       reachable();
       if (args.password !== MOCK_CLOUD_PASSWORD) refused("invalid", "the username or password is wrong.");
@@ -134,7 +137,7 @@ export function cloudIpc(cmd: string, args: Record<string, unknown>): unknown {
       if (params.get("signup") === "closed") refused("cloud", "this server takes no new accounts");
       if (mockCodeRequired && args.signupCode !== MOCK_SIGNUP_CODE) refused("cloud", "the sign-up code is not right");
       account = signedInAs(String(args.username));
-      return { key: MOCK_RECOVERY_KEY, unsettled: null };
+      return { key: MOCK_RECOVERY_KEY };
     case "cloud_recover":
       reachable();
       if (!sameKey(args.recoveryKey)) refused("invalid", "the username or the recovery key is wrong.");
@@ -149,7 +152,7 @@ export function cloudIpc(cmd: string, args: Record<string, unknown>): unknown {
       }
       account = signedInAs(oldAccount.username);
       oldAccount = null;
-      return { key: MOCK_RECOVERY_KEY, unsettled: null };
+      return { key: MOCK_RECOVERY_KEY };
     case "cloud_change_password":
       reachable();
       if (args.current !== MOCK_CLOUD_PASSWORD) refused("invalid", "the current password is wrong.");
@@ -157,7 +160,7 @@ export function cloudIpc(cmd: string, args: Record<string, unknown>): unknown {
     case "cloud_new_recovery_key":
       reachable();
       if (args.password !== MOCK_CLOUD_PASSWORD) refused("invalid", "the current password is wrong.");
-      return { key: MOCK_RECOVERY_KEY, unsettled: null };
+      return { key: MOCK_RECOVERY_KEY };
     case "cloud_delete_account":
       reachable();
       if (args.password !== MOCK_CLOUD_PASSWORD) refused("invalid", "the current password is wrong.");

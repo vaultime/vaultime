@@ -252,11 +252,15 @@ impl RequestId {
 
 /// A change as it goes to the server, made once for each change the player
 /// starts, so every send of it carries the same id and the same body.
+#[derive(Clone)]
 pub struct Change {
     id: RequestId,
     method: Method,
     path: String,
     body: Option<Zeroizing<Vec<u8>>>,
+    /// The signature of the body by the new keys of an account, as a
+    /// sign-up carries.
+    body_signature: Option<String>,
 }
 
 impl Change {
@@ -271,7 +275,27 @@ impl Change {
             method,
             path: path.to_owned(),
             body,
+            body_signature: None,
         })
+    }
+
+    /// A change the sign-in record named under `id`, with the body it kept.
+    pub fn named(id: RequestId, method: Method, path: &str, body: Vec<u8>) -> Self {
+        Self {
+            id,
+            method,
+            path: path.to_owned(),
+            body: Some(Zeroizing::new(body)),
+            body_signature: None,
+        }
+    }
+
+    /// The same change with its body signed by the new keys of an account
+    /// under `label`, as a sign-up or the move of an account of 0.7.
+    #[must_use]
+    pub fn signed_by_keys(mut self, label: &str, signer: &SigningKey) -> Self {
+        self.body_signature = Some(body_signature(signer, label, self.bytes()));
+        self
     }
 
     pub fn id(&self) -> &RequestId {
@@ -518,34 +542,6 @@ impl Server {
         read_answer_within(self.exchange(request)?, largest)
     }
 
-    /// Sends a change without an id once, as a change that opens a sign-in,
-    /// telling apart an answer that got lost, after which the change may
-    /// have gone through.
-    fn send_once<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<Once<T>> {
-        let response = match request.send() {
-            Ok(response) => response,
-            // Nothing left this device before a connection stood.
-            Err(error) if error.is_connect() => {
-                return Err(self.refused.explain(unreachable(error)));
-            }
-            Err(error) => return Ok(Once::Lost(unreachable(error))),
-        };
-        // A proxy that gave up waiting for the server, which may have made it.
-        if matches!(
-            response.status(),
-            StatusCode::BAD_GATEWAY | StatusCode::GATEWAY_TIMEOUT
-        ) {
-            return Ok(Once::Lost(Refusal::of(response).into_error()));
-        }
-        if !response.status().is_success() {
-            return Ok(Once::Answered(Err(Refusal::of(response))));
-        }
-        Ok(match read(response) {
-            Ok(answer) => Once::Answered(Ok(answer)),
-            Err(error) => Once::Lost(error),
-        })
-    }
-
     /// Sends `request` and hands back the answer as it comes, as for a
     /// download.
     pub fn exchange(&self, request: RequestBuilder) -> Result<Answer<Response>> {
@@ -574,71 +570,12 @@ impl Server {
         self.send(request)?.map_err(Refusal::into_error)
     }
 
-    /// Sends `body` signed by `signer` over `challenge`, once and without an
-    /// id, as a change that opens a sign-in.
-    pub fn signed<T: DeserializeOwned>(
-        &self,
-        method: Method,
-        path: &str,
-        token: Option<&str>,
-        body: Option<&impl Serialize>,
-        signature: (&str, &SigningKey),
-    ) -> Result<Answer<T>> {
-        self.send(self.signed_request(method, path, token, body, signature)?)
-    }
-
-    /// The request `signed` sends.
-    fn signed_request(
-        &self,
-        method: Method,
-        path: &str,
-        token: Option<&str>,
-        body: Option<&impl Serialize>,
-        (challenge, signer): (&str, &SigningKey),
-    ) -> Result<RequestBuilder> {
-        let bytes = match body {
-            Some(body) => serde_json::to_vec(body).map_err(|error| {
-                VaultimeError::Cloud(format!("failed to write a request: {error}"))
-            })?,
-            None => Vec::new(),
-        };
-        let signature = change_signature(signer, challenge, method.as_str(), path, &bytes);
-        let mut request = self
-            .request(method, path, token)
-            .header(SIGNATURE_HEADER, signature);
-        if body.is_some() {
-            request = request
-                .timeout(body_wait(bytes.len()))
-                .header(CONTENT_TYPE, "application/json")
-                .body(bytes);
-        }
-        Ok(request)
-    }
-
-    /// Sends a body the new keys of an account sign under `label`, as a
-    /// sign-up or the move of an account of 0.7 does, which the server
-    /// makes once, without an id, as it opens a sign-in.
-    pub fn self_signed<T: DeserializeOwned>(
-        &self,
-        path: &str,
-        token: Option<&str>,
-        body: &impl Serialize,
-        (label, signer): (&str, &SigningKey),
-    ) -> Result<Once<T>> {
-        let bytes = serde_json::to_vec(body)
-            .map_err(|error| VaultimeError::Cloud(format!("failed to write a request: {error}")))?;
-        let request = self
-            .request(Method::POST, path, token)
-            .timeout(body_wait(bytes.len()))
-            .header(SIGNATURE_HEADER, body_signature(signer, label, &bytes))
-            .header(CONTENT_TYPE, "application/json")
-            .body(bytes);
-        self.send_once(request)
-    }
-
     /// One send of `change` with the token of a session if any.
     fn change_request(&self, change: &Change, token: Option<&str>) -> RequestBuilder {
         let mut request = self.request(change.method.clone(), &change.path, token);
+        if let Some(signature) = &change.body_signature {
+            request = request.header(SIGNATURE_HEADER, signature);
+        }
         if let Some(body) = &change.body {
             request = request
                 .timeout(body_wait(body.len()))
@@ -646,6 +583,39 @@ impl Server {
                 .body(body.to_vec());
         }
         request
+    }
+
+    /// Sends `change`, whose body carries its own signature if any, as a
+    /// sign-up does, under its id on every send, see `deliver`.
+    pub fn send_change<T: DeserializeOwned>(
+        &self,
+        change: &Change,
+        token: Option<&str>,
+    ) -> Result<Once<T>> {
+        Ok(read_once(self.deliver(change.id(), || {
+            Ok(self.change_request(change, token))
+        })?))
+    }
+
+    /// The answer the server kept for `change`, which goes once more under
+    /// its id with `token`, also one that ran out, and without a signature,
+    /// so it makes nothing. None when the server kept no answer that took
+    /// the change.
+    pub fn kept_answer<T: DeserializeOwned>(
+        &self,
+        change: &Change,
+        token: &str,
+    ) -> Result<Option<T>> {
+        let request = Change {
+            body_signature: None,
+            ..change.clone()
+        };
+        match self.deliver(request.id(), || {
+            Ok(self.change_request(&request, Some(token)))
+        })? {
+            Once::Answered(Ok(response)) if replayed(&response) => read(response).map(Some),
+            _ => Ok(None),
+        }
     }
 
     /// Sends `change` signed by `signer` over a challenge, as an account
@@ -1451,14 +1421,16 @@ mod tests {
         let (address, served) = serve(vec![("201 Created", "{}".into())]);
         let signer = SigningKey::from_bytes(&[6; 32]);
         let body = json!({ "username": "anna" });
+        let change = Change::named(
+            RequestId::new().unwrap(),
+            Method::POST,
+            "/v2/auth/signup",
+            serde_json::to_vec(&body).unwrap(),
+        )
+        .signed_by_keys("vaultime signup v1", &signer);
         let _: Once<Value> = Server::new(&address)
             .unwrap()
-            .self_signed(
-                "/v2/auth/signup",
-                None,
-                &body,
-                ("vaultime signup v1", &signer),
-            )
+            .send_change(&change, None)
             .unwrap();
         let sent = &served.join().unwrap()[0];
         assert_eq!(

@@ -3,9 +3,4 @@
 /**
  * A recovery key to show once.
  */
-export type ShownKey = { key: string, 
-/**
- * What is not finished yet and what to do, when the server's answer
- * got lost before Vaultime could finish. None once the key works.
- */
-unsettled: string | null, };
+export type ShownKey = { key: string, };

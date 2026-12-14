@@ -64,7 +64,7 @@ pub async fn cloud_sign_up(
     signup_code: Option<String>,
 ) -> Result<account::ShownKey, VaultimeError> {
     on_blocking_pool(move || {
-        account::sign_up_shown(
+        account::sign_up(
             &server,
             &username,
             &password,
@@ -131,6 +131,27 @@ pub async fn cloud_delete_account(password: String) -> Result<(), VaultimeError>
     on_blocking_pool(move || account::delete_account(&password)).await
 }
 
+/// The step of the sign-in that is not finished yet, if any, read like
+/// `cloud_account`.
+#[tauri::command]
+pub async fn cloud_pending(unlock: bool) -> Result<Option<account::PendingStep>, VaultimeError> {
+    on_blocking_pool(move || {
+        if unlock {
+            account::pending()
+        } else {
+            secure_storage::quietly(account::pending)
+        }
+    })
+    .await
+}
+
+/// Finishes the step of the sign-in that is not finished yet. Returns the
+/// recovery key it made, which the page shows once.
+#[tauri::command]
+pub async fn cloud_finish(app: AppHandle) -> Result<Option<account::ShownKey>, VaultimeError> {
+    on_blocking_pool(move || account::finish(&this_device(&app)?)).await
+}
+
 /// Saves the recovery key the page shows to a text file the player picked.
 /// Returns where it went.
 #[tauri::command]
@@ -171,7 +192,7 @@ pub async fn cloud_move_old_account(
     old_passphrase: Option<String>,
 ) -> Result<account::ShownKey, VaultimeError> {
     on_blocking_pool(move || {
-        account::move_old_account_shown(
+        account::move_old_account(
             &old_password,
             &new_password,
             old_passphrase.as_deref(),

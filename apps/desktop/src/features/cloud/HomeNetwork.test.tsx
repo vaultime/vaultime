@@ -35,6 +35,7 @@ vi.mock("@/lib/tauri", () => ({
   cloudJoinLink: vi.fn(),
   cloudMergeDue: vi.fn(async () => []),
   cloudOldAccount: vi.fn(async () => null),
+  cloudPending: vi.fn(async () => null),
   isDevelopmentBuild: vi.fn(async () => false),
   mayReachServer: vi.fn(),
   openAppSettings: vi.fn(async () => {}),

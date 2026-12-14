@@ -979,7 +979,8 @@ mod tests {
         assert_eq!(wrong.unwrap_err().kind(), "invalid");
         let recovery =
             account::move_old_account(&old_password, "a new password for the move", None, &device)
-                .unwrap();
+                .unwrap()
+                .key;
         assert!(crate::cloud::keys::RecoveryKey::parse(&recovery).is_some());
         assert_eq!(account::old_account().unwrap(), None);
         let refused = http
@@ -1005,7 +1006,8 @@ mod tests {
         };
         let recovery =
             crate::cloud::account::sign_up(&api, &name, "e2e password, long enough", None, &device)
-                .unwrap();
+                .unwrap()
+                .key;
         assert!(crate::cloud::keys::RecoveryKey::parse(&recovery).is_some());
         let online = crate::cloud::session::Online::open().unwrap();
         let cloud = Cloud(&online);

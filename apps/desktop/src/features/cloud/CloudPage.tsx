@@ -22,7 +22,7 @@ import {
   SECOND_MS,
 } from "@/lib/constants";
 import { ANY_DEVICE, DEVICE, PHONE } from "@/lib/platform";
-import type { CloudBackupRecord, CloudStorage } from "@/lib/types";
+import type { CloudBackupRecord, CloudStorage, PendingStep } from "@/lib/types";
 import { getThisPc } from "@/lib/tauri";
 import { formatHoursShort } from "@/lib/time";
 import { coreErrorKind, describeError } from "@/lib/utils";
@@ -55,8 +55,10 @@ export function CloudPage() {
     homeNetwork,
     initializing,
     listBackups,
+    finish,
     locked,
     oldAccount,
+    pending,
     reclaimPc,
     restoreRemoteBackup,
     server,
@@ -189,6 +191,22 @@ export function CloudPage() {
   function showDone(message: string) {
     setErrorMessage(null);
     setStatusMessage(message);
+  }
+
+  /** Sends the step whose answer got lost again. */
+  async function handleFinish() {
+    await accountAction(async () => {
+      await finish();
+      return "Finished.";
+    });
+  }
+
+  /** Leaves a sign-in whose answer got lost, as a sign-out does. */
+  async function handleLeave() {
+    await accountAction(async () => {
+      await signOut();
+      return null;
+    });
   }
 
   /** Runs an action of the Account section, which shows what it did or why it failed. */
@@ -378,6 +396,22 @@ export function CloudPage() {
             </Button>
           </Notice>
         )}
+        {pending && (
+          <Notice tone="warning" className="mt-6">
+            {pendingText(pending)}
+            <span className="flex gap-2">
+              <Button size="sm" onClick={() => void handleFinish()} disabled={authBusy}>
+                <RefreshCw className="size-3.5" />
+                Finish
+              </Button>
+              {!account && (
+                <Button size="sm" variant="ghost" onClick={() => void handleLeave()} disabled={authBusy}>
+                  Leave
+                </Button>
+              )}
+            </span>
+          </Notice>
+        )}
         {!account && signInEnded && (
           <Notice tone="warning" className="mt-6">
             This {DEVICE} is no longer signed in to the cloud server. The server ends a sign-in that went 30 days
@@ -387,7 +421,7 @@ export function CloudPage() {
         )}
         {account && <HomeNetworkNotice className="mt-6" />}
 
-        {!account && locked ? null : !account && oldAccount ? (
+        {!account && (locked || pending) ? null : !account && oldAccount ? (
           <PageSection
             title="Move your account"
             description={`This ${DEVICE} is signed in to ${oldAccount.username} on ${formatServerAddress(oldAccount.server)} with an older Vaultime. Choose a new password to keep the account and its backups. Your other ${ANY_DEVICE}s then sign in with it.`}
@@ -615,4 +649,19 @@ export function CloudPage() {
       />
     </div>
   );
+}
+
+/** What the Cloud page says of a step whose answer got lost. */
+function pendingText({ step, server, username }: PendingStep) {
+  const where = `${username} on ${formatServerAddress(server)}`;
+  const what = {
+    sign_up: `Creating the account ${where}`,
+    move: `Moving the account ${where}`,
+    sign_in: `Signing in to ${where}`,
+    recover: `Setting a new password for ${where}`,
+    new_password: "The new password",
+    new_recovery_key: "The new recovery key",
+    delete_account: "Deleting the account",
+  }[step];
+  return `${what} is not finished, as the server's answer got lost. Finish sends it again once the server answers, and the server makes it only once.`;
 }

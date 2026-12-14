@@ -14,10 +14,10 @@ vi.mock("@/lib/tauri", async (original) => ({ ...(await original<object>()), ...
 
 const KEY = "7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G";
 
-function renderKey(replaced = false, exposed: string | null = null, unsettled: string | null = null) {
+function renderKey(replaced = false, exposed: string | null = null) {
   const dismissRecoveryKey = vi.fn();
   const dialog = (shown: boolean) => {
-    const recoveryKey = shown ? { key: KEY, replaced, exposed, unsettled } : null;
+    const recoveryKey = shown ? { key: KEY, replaced, exposed } : null;
     const cloud = { recoveryKey, dismissRecoveryKey } as unknown as CloudSessionContextValue;
     return (
       <CloudSessionContext.Provider value={cloud}>
@@ -73,12 +73,6 @@ describe("the recovery key", () => {
     expect(path.parentElement!.textContent).toBe("Saved to /home/anna/vaultime.txt.");
     expect(path.className).toContain("font-mono");
     await waitFor(() => expect(core.cloudSaveRecoveryKey).toHaveBeenCalledWith("/home/anna/vaultime", KEY));
-  });
-
-  it("asks to keep both keys", () => {
-    renderKey(true, null, "the server's answer got lost, so Vaultime could not tell whether this recovery key replaced the one you saved before. Keep both.");
-    expect(screen.getByText(/The server's answer got lost, so Vaultime could not tell .* Keep both/)).toBeTruthy();
-    expect(screen.queryByText(/no longer works/)).toBeNull();
   });
 
   it("cancelled save writes nothing", async () => {

@@ -22,7 +22,7 @@ use super::client::{
     read_answer_within, replayed,
 };
 use super::keys::AccountKey;
-use super::record::{self, Record, Trust, Writing};
+use super::record::{self, Pending, Record, Trust, Writing};
 use crate::backup::remote::checked_base_url;
 use crate::constants::{SIGN_OUT_RETRY_DAYS, TOKEN_RENEWAL_MARGIN_SECS};
 use crate::error::{Result, VaultimeError};
@@ -30,6 +30,15 @@ use crate::secure_storage::{self, SecretText};
 
 /// Shown when this device is not signed in.
 pub const NOT_SIGNED_IN: &str = "sign in to use cloud backup.";
+
+/// Shown for a step while one before is not finished.
+pub const STEP_PENDING: &str =
+    "a step before is not finished yet. Pick Finish on the Cloud page first.";
+
+/// Shown when a sign-out or another sign-in took the place of a step
+/// before its answer was written.
+pub const STEP_LEFT: &str =
+    "the sign-in changed while this step ran, so it was left. Check the Cloud page.";
 
 /// Renewals one at a time, so two requests never spend the same refresh
 /// token, which the server takes for a stolen copy.
@@ -126,9 +135,88 @@ pub fn put(stored: &Stored, key: &AccountKey) -> Result<()> {
     )
 }
 
-/// The sign-in as kept, None while signed out.
+/// The sign-in as kept, None while signed out or while a step that opens
+/// it is not finished.
 pub fn kept() -> Result<Option<Stored>> {
-    Ok(record::read(&record::writing())?.map(|kept| kept.stored()))
+    Ok(kept_record()?.and_then(|kept| kept.stored()))
+}
+
+/// The sign-in record as kept.
+pub fn kept_record() -> Result<Option<Record>> {
+    record::read(&record::writing())
+}
+
+/// Fails while this device keeps a sign-in or a step that reads, which a
+/// new sign-in never takes the place of.
+pub fn may_begin() -> Result<()> {
+    may_begin_with(&record::writing())
+}
+
+fn may_begin_with(writing: &Writing) -> Result<()> {
+    if !record::reads(writing)? {
+        return Ok(());
+    }
+    let pending = record::read(writing)
+        .ok()
+        .flatten()
+        .is_some_and(|kept| kept.pending_step().is_some());
+    Err(VaultimeError::Invalid(if pending {
+        STEP_PENDING.into()
+    } else {
+        concat!(
+            "This ",
+            device!(),
+            " is signed in already. Sign out first to sign in again."
+        )
+        .into()
+    }))
+}
+
+/// Writes `record`, a step that opens a sign-in, before it goes, as
+/// `may_begin` allows.
+pub fn begin(record: &Record) -> Result<()> {
+    let writing = record::writing();
+    may_begin_with(&writing)?;
+    record::write(&writing, record)
+}
+
+/// Names `change` in the record of the sign-in to `account_id` before it
+/// goes, unless the record names one already, as one goes at a time.
+pub fn begin_change(account_id: &str, change: &Pending) -> Result<()> {
+    let writing = record::writing();
+    let kept = record::read(&writing)?
+        .filter(|kept| {
+            kept.stored()
+                .is_some_and(|kept| kept.account_id == account_id)
+        })
+        .ok_or_else(|| VaultimeError::SignedOut(NOT_SIGNED_IN.into()))?;
+    if kept.change().is_some() {
+        return Err(VaultimeError::Invalid(STEP_PENDING.into()));
+    }
+    record::write(&writing, &kept.with_change(Some(change.clone())))
+}
+
+/// Puts what `make` makes of the record in its place once the request of
+/// `id` that it names was answered, or deletes it where `make` gives none.
+/// Says whether the record still named it, as a sign-out or another step
+/// may have taken its place.
+pub fn complete(id: &RequestId, make: impl FnOnce(&Record) -> Option<Record>) -> Result<bool> {
+    let writing = record::writing();
+    let Some(kept) = record::read(&writing)? else {
+        return Ok(false);
+    };
+    let names = kept
+        .pending_step()
+        .or(kept.change())
+        .is_some_and(|pending| &pending.request_id == id);
+    if !names {
+        return Ok(false);
+    }
+    match make(&kept) {
+        Some(next) => record::write(&writing, &next)?,
+        None => record::clear(&writing)?,
+    }
+    Ok(true)
 }
 
 /// Trusts the certificate of `fingerprint` for the sign-in, when it is to
@@ -155,7 +243,7 @@ pub fn unlock() -> Result<bool> {
     let mut read = Vec::new();
     let signed_in = {
         let writing = record::writing();
-        let signed_in = record::read(&writing)?.is_some();
+        let signed_in = record::read(&writing)?.is_some_and(|kept| kept.stored().is_some());
         // What 0.8 kept goes once it moved, also when a crash left it.
         if let Err(error) = record::forget_old() {
             log::warn!("could not forget the sign-in of 0.8: {error}");
@@ -212,7 +300,7 @@ fn forget_kept(writing: &Writing) -> (Option<Stored>, Result<()>) {
     let kept = record::read(writing)
         .ok()
         .flatten()
-        .map(|kept| kept.stored());
+        .and_then(|kept| kept.stored());
     let forgotten = record::clear(writing);
     if forgotten.is_ok() {
         crate::backup::folder::forget_shared();
@@ -231,13 +319,32 @@ pub struct Online {
 }
 
 impl Online {
-    /// The sign-in, renewed first when its token is about to run out.
+    /// The sign-in, renewed first when its token is about to run out. It
+    /// fails while the record names a change of the account that is not
+    /// finished, as what the server holds of the account may have changed
+    /// with it, and Finish, which takes it up, uses `open_as_kept`.
     pub fn open() -> Result<Self> {
         end_pending_sign_outs();
-        let kept = record::read(&record::writing())?
-            .ok_or_else(|| VaultimeError::SignedOut(NOT_SIGNED_IN.into()))?;
+        if kept_record()?.is_some_and(|kept| kept.change().is_some()) {
+            return Err(VaultimeError::Invalid(STEP_PENDING.into()));
+        }
+        let online = Self::open_as_kept()?;
+        if !clock_ahead().load(Ordering::Relaxed) && runs_out_soon(&online.tokens()) {
+            online.renew()?;
+        }
+        Ok(online)
+    }
+
+    /// The sign-in with the tokens as kept, renewed only once the server
+    /// refuses them.
+    pub fn open_as_kept() -> Result<Self> {
+        let Some((kept, stored)) = kept_record()?.and_then(|kept| {
+            let stored = kept.stored()?;
+            Some((kept, stored))
+        }) else {
+            return Err(VaultimeError::SignedOut(NOT_SIGNED_IN.into()));
+        };
         let key = kept.key()?;
-        let stored = kept.stored();
         let online = Self {
             server: Server::trusting(&stored.server, &kept.trust)?,
             account_id: stored.account_id.clone(),
@@ -245,9 +352,6 @@ impl Online {
             key,
             stored: Mutex::new(stored),
         };
-        if !clock_ahead().load(Ordering::Relaxed) && runs_out_soon(&online.tokens()) {
-            online.renew()?;
-        }
         Ok(online)
     }
 
@@ -401,9 +505,12 @@ impl Online {
         let ours = self.tokens();
         let (presented, id) = {
             let writing = record::writing();
-            let kept = record::read(&writing)?
+            let (kept, presented) = record::read(&writing)?
+                .and_then(|kept| {
+                    let presented = kept.stored()?;
+                    Some((kept, presented))
+                })
                 .ok_or_else(|| VaultimeError::SignedOut(NOT_SIGNED_IN.into()))?;
-            let presented = kept.stored();
             if presented.account_id != ours.account_id {
                 return Err(VaultimeError::SignedOut(NOT_SIGNED_IN.into()));
             }
@@ -455,8 +562,10 @@ impl Online {
         };
         let writing = record::writing();
         let now = record::read(&writing)?.filter(|now| {
-            let now = now.stored();
-            now.account_id == presented.account_id && now.refresh_token == presented.refresh_token
+            now.stored().is_some_and(|now| {
+                now.account_id == presented.account_id
+                    && now.refresh_token == presented.refresh_token
+            })
         });
         let (tokens, now) = match (renewed, now) {
             (Ok(tokens), Some(now)) => (tokens, now),
@@ -1048,6 +1157,7 @@ mod tests {
         serde_json::from_slice::<Record>(&bytes)
             .unwrap()
             .stored()
+            .unwrap()
             .refresh_token
             .to_string()
     }
@@ -1374,7 +1484,7 @@ mod tests {
         let key = AccountKey::new().unwrap();
         kept_by_old(&stored, &key, Some("AB:CD"));
         let moved = record::read(&record::writing()).unwrap().unwrap();
-        assert_eq!(moved.stored(), stored);
+        assert_eq!(moved.stored().as_ref(), Some(&stored));
         assert_eq!(moved.trust, Trust::Leaf("AB:CD".into()));
         assert!(moved.key().unwrap() == key);
         assert_eq!(secure_storage::load_account_session().unwrap(), None);

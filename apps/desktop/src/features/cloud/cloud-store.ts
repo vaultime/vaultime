@@ -27,8 +27,10 @@ import {
   cloudMergeDue,
   cloudMoveOldAccount,
   cloudNewRecoveryKey,
+  cloudFinish,
   cloudOldAccount,
   cloudOpenLink,
+  cloudPending,
   cloudPcs,
   cloudPreviewMerge,
   cloudReclaimPc,
@@ -46,7 +48,7 @@ import {
   protectWindow,
   trustServerCertificate,
 } from "@/lib/tauri";
-import type { AutoMerge, CloudAccount, CloudServerInfo, GameChoice, OldAccount, ShownKey } from "@/lib/types";
+import type { AutoMerge, CloudAccount, CloudServerInfo, GameChoice, OldAccount, PendingStep, ShownKey } from "@/lib/types";
 import { coreErrorKind, describeError, logFailure, refusedCertificate } from "@/lib/utils";
 import { holdProtection } from "@/lib/window-protection";
 
@@ -74,8 +76,6 @@ export interface ShownRecoveryKey {
   replaced: boolean;
   /** Why the window is not kept out of screenshots, so the key stays hidden until the player shows it, or null. */
   exposed: string | null;
-  /** What the core says is not finished before the key works, null once it does. */
-  unsettled: string | null;
 }
 
 /** What the pages show of the cloud. */
@@ -86,6 +86,8 @@ export interface CloudState {
   account: CloudAccount | null;
   /** An account of 0.7 this PC is still signed in to, which moves with a new password. */
   oldAccount: OldAccount | null;
+  /** A step of the sign-in whose answer got lost, which Finish sends again, until it is done or left. */
+  pending: PendingStep | null;
   /** The server to sign in to, checked, while this PC is signed out. */
   server: CloudServerInfo | null;
   /** Why the server refused this PC's backup as another install backs up as it, until one works. */
@@ -149,6 +151,7 @@ export class CloudStore {
       bootstrapping: true,
       account: null,
       oldAccount: null,
+      pending: null,
       server: null,
       writerMoved: null,
       autoBackup: settings.autoBackup,
@@ -202,13 +205,17 @@ export class CloudStore {
       locked ||= coreErrorKind(error) === "locked";
       return null;
     };
-    const [account, oldAccount] = await Promise.all([cloudAccount().catch(unread), cloudOldAccount().catch(unread)]);
+    const [account, oldAccount, pending] = await Promise.all([
+      cloudAccount().catch(unread),
+      cloudOldAccount().catch(unread),
+      cloudPending().catch(unread),
+    ]);
     // The core read the sign-in in front while these waited, so it holds it now.
     if (locked && reads !== this.signInReads) {
       this.started = false;
       return this.start(decided, settingsRead);
     }
-    const signedIn = account !== null || oldAccount !== null;
+    const signedIn = account !== null || oldAccount !== null || pending !== null;
     // A PC that never decided keeps cloud backup only while it is signed in.
     // Turning it off takes a credential store and settings that could be
     // read, so a locked store at login decides nothing for good. A
@@ -223,7 +230,7 @@ export class CloudStore {
     // A store locked to reads that never ask starts again once the player unlocked it.
     if (locked) this.started = false;
     // A sign-in that finished meanwhile knows better.
-    this.setFor(generation, { account, oldAccount, locked });
+    this.setFor(generation, { account, oldAccount, pending, locked });
     this.set({ bootstrapping: false });
   };
 
@@ -249,8 +256,8 @@ export class CloudStore {
   /** Reads again which account this PC is signed in to, after the core changed it. */
   private async readAccount() {
     const generation = this.generation;
-    const [account, oldAccount] = await Promise.all([cloudAccount(), cloudOldAccount()]);
-    this.setFor(generation, { account, oldAccount });
+    const [account, oldAccount, pending] = await Promise.all([cloudAccount(), cloudOldAccount(), cloudPending()]);
+    this.setFor(generation, { account, oldAccount, pending });
   }
 
   /**
@@ -447,24 +454,43 @@ export class CloudStore {
    * sets a new password on its own, so the window is out of screenshots and
    * shared screens before its first frame and until it closes.
    */
-  private async showRecoveryKey(key: string, replaced: boolean, unsettled: string | null = null) {
+  private async showRecoveryKey(key: string, replaced: boolean) {
     const exposed = await holdProtection("the key");
     // A key shown meanwhile holds the protection already.
     if (this.state.recoveryKey) void protectWindow(false).catch(() => {});
-    this.set({ recoveryKey: { key, replaced, exposed, unsettled } });
+    this.set({ recoveryKey: { key, replaced, exposed } });
+  }
+
+  /** Shows the key of a new or moved account and signs in anew. */
+  private async madeAccount(shown: ShownKey) {
+    // Shown before anything else can fail, as the account exists from here.
+    await this.showRecoveryKey(shown.key, false);
+    await this.signedInAnew();
   }
 
   /**
-   * Shows the key of a new or moved account and signs in anew, failing
-   * with what is not finished while the server may not have made it.
+   * Runs a step that may leave the sign-in with a step whose answer got
+   * lost, which the page then offers to finish.
    */
-  private async madeAccount(shown: ShownKey) {
-    // Shown before anything else can fail, as the account may exist from here.
-    await this.showRecoveryKey(shown.key, false, shown.unsettled);
-    // The form says what is not finished and what to do.
-    if (shown.unsettled !== null) throw new Error(shown.unsettled);
-    await this.signedInAnew();
+  private async stepping<T>(step: () => Promise<T>): Promise<T> {
+    try {
+      return await step();
+    } catch (error) {
+      await this.readAccount().catch(logFailure("reading the cloud sign-in again"));
+      throw error;
+    }
   }
+
+  /** Sends the step whose answer got lost again and shows the recovery key it made. */
+  readonly finish = async () => {
+    const pending = this.state.pending;
+    const signedIn = this.state.account !== null;
+    const shown = await this.stepping(() => (signedIn ? this.signedIn(cloudFinish) : cloudFinish()));
+    if (shown) await this.showRecoveryKey(shown.key, pending?.step === "new_recovery_key");
+    if (pending?.step === "delete_account") this.signedOut();
+    else if (!signedIn) await this.signedInAnew();
+    else await this.readAccount();
+  };
 
   readonly dismissRecoveryKey = () => {
     if (!this.state.recoveryKey) return;
@@ -473,49 +499,45 @@ export class CloudStore {
   };
 
   readonly signIn = async (server: string, username: string, password: string) => {
-    await cloudSignIn(server, username, password);
+    await this.stepping(() => cloudSignIn(server, username, password));
     await this.signedInAnew();
   };
 
   /** Makes the account and shows its recovery key. `signupCode` only for a server that asks for one. */
   readonly signUp = async (server: string, username: string, password: string, signupCode: string | null) => {
-    const shown = await cloudSignUp(server, username, password, signupCode).catch(async (error: unknown) => {
-      // A server that started asking for a code since its check gets the field shown now.
-      if (coreErrorKind(error) !== "offline") {
-        await this.connectServer(server).catch(logFailure("checking the server again"));
-      }
-      throw error;
-    });
+    const shown = await this.stepping(() => cloudSignUp(server, username, password, signupCode)).catch(
+      async (error: unknown) => {
+        // A server that started asking for a code since its check gets the field shown now.
+        if (coreErrorKind(error) !== "offline") {
+          await this.connectServer(server).catch(logFailure("checking the server again"));
+        }
+        throw error;
+      },
+    );
     await this.madeAccount(shown);
   };
 
   /** Sets a new password with the recovery key and signs this PC in. */
   readonly recover = async (server: string, username: string, recoveryKey: string, newPassword: string) => {
-    await cloudRecover(server, username, recoveryKey, newPassword);
+    await this.stepping(() => cloudRecover(server, username, recoveryKey, newPassword));
     await this.signedInAnew();
   };
 
   /** Moves the account of 0.7 with a new password and shows its recovery key. */
   readonly moveOldAccount = async (oldPassword: string, newPassword: string, oldPassphrase: string | null) => {
-    let shown: ShownKey;
-    try {
-      shown = await cloudMoveOldAccount(oldPassword, newPassword, oldPassphrase);
-    } catch (error) {
-      // A sign-in of 0.7 that no longer works is gone from the core.
-      if (coreErrorKind(error) === "signed_out") await this.readAccount().catch(logFailure("reading the cloud sign-in again"));
-      throw error;
-    }
+    // A sign-in of 0.7 that no longer works is gone from the core.
+    const shown = await this.stepping(() => cloudMoveOldAccount(oldPassword, newPassword, oldPassphrase));
     await this.madeAccount(shown);
   };
 
   readonly changePassword = async (current: string, next: string, signOutOthers: boolean) => {
-    await this.signedIn(() => cloudChangePassword(current, next, signOutOthers));
+    await this.stepping(() => this.signedIn(() => cloudChangePassword(current, next, signOutOthers)));
   };
 
-  /** Replaces the recovery key with the current password and shows the new one, also while it may not work yet. */
+  /** Replaces the recovery key with the current password and shows the new one. */
   readonly newRecoveryKey = async (password: string) => {
-    const shown = await this.signedIn(() => cloudNewRecoveryKey(password));
-    await this.showRecoveryKey(shown.key, true, shown.unsettled);
+    const shown = await this.stepping(() => this.signedIn(() => cloudNewRecoveryKey(password)));
+    await this.showRecoveryKey(shown.key, true);
   };
 
   readonly signOut = async () => {
@@ -525,7 +547,7 @@ export class CloudStore {
 
   /** Deletes the account and its backups on the server with the current password, which signs this PC out. */
   readonly deleteAccount = async (password: string) => {
-    await this.signedIn(() => cloudDeleteAccount(password));
+    await this.stepping(() => this.signedIn(() => cloudDeleteAccount(password)));
     this.signedOut();
   };
 
@@ -535,6 +557,7 @@ export class CloudStore {
     this.set({
       account: null,
       oldAccount: null,
+      pending: null,
       writerMoved: null,
       autoBackupError: null,
       autoMergeError: null,

@@ -105,6 +105,8 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
       unlock: store.unlock,
       account: state.account,
       oldAccount: state.oldAccount,
+      pending: state.pending,
+      finish: store.finish,
       writerMoved: state.writerMoved,
       autoBackup: state.autoBackup,
       autoBackupError: state.autoBackupError,

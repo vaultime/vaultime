@@ -220,6 +220,8 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         commands::account::cloud_save_recovery_key,
         commands::account::cloud_describe_device,
         commands::account::cloud_old_account,
+        commands::account::cloud_pending,
+        commands::account::cloud_finish,
         commands::account::cloud_move_old_account,
         commands::account::cloud_sign_out,
         commands::account::cloud_delete_account,

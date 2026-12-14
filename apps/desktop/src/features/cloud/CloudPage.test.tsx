@@ -77,6 +77,8 @@ function renderPage(
     initializing: false,
     account: ACCOUNT,
     oldAccount: null,
+    pending: null,
+    finish: vi.fn(),
     writerMoved: null,
     homeNetwork: null,
     autoBackup: true,
@@ -260,6 +262,21 @@ describe("the account on the Cloud page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Move the account" }));
     await waitFor(() => expect(moveOldAccount).toHaveBeenCalledWith("my old password", password, "my old passphrase"));
     expect(await screen.findByText("Signed in as player@example.com.")).toBeTruthy();
+  });
+
+  it("finishes a lost step", async () => {
+    // The forms wait while a sign-up is not finished, which may also be left.
+    const finish = vi.fn(async () => {});
+    const signOut = vi.fn(async () => {});
+    const pending = { step: "sign_up", server: "https://vaultime.example.com", username: "anna" } as const;
+    renderPage(cloudBackup("this-pc"), restored(null), { account: null, pending, finish, signOut });
+    expect(screen.getByText(/Creating the account anna on vaultime.example.com is not finished/)).toBeTruthy();
+    expect(screen.queryByText("Your server")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Finish" }));
+    expect(await screen.findByText("Finished.")).toBeTruthy();
+    expect(finish).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "Leave" }));
+    await waitFor(() => expect(signOut).toHaveBeenCalledOnce());
   });
 
   it("warns before 0.7 sign-out", async () => {

@@ -51,6 +51,7 @@ import type {
   NotableEvent,
   OldAccount,
   OpenedLink,
+  PendingStep,
   OpenedPairing,
   PairedDevice,
   PairedRole,
@@ -167,6 +168,16 @@ export async function cloudAccount(unlock = false): Promise<CloudAccount | null>
 /** An account of 0.7 this PC is still signed in to, which moves with a new password. */
 export async function cloudOldAccount(): Promise<OldAccount | null> {
   return invoke<OldAccount | null>("cloud_old_account");
+}
+
+/** The step of the sign-in whose answer got lost, if any. Only `unlock`, which the player asked for, lets a locked credential store ask. */
+export async function cloudPending(unlock = false): Promise<PendingStep | null> {
+  return invoke<PendingStep | null>("cloud_pending", { unlock });
+}
+
+/** Sends the step whose answer got lost again. Returns the recovery key it made, which the page shows once. */
+export async function cloudFinish(): Promise<ShownKey | null> {
+  return invoke<ShownKey | null>("cloud_finish");
 }
 
 /** Makes an account and signs this PC in. Returns the recovery key, which the page shows once. */

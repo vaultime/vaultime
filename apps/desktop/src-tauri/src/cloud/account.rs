@@ -9,7 +9,6 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, Utc};
 use reqwest::{Method, StatusCode};
@@ -17,18 +16,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use zeroize::Zeroizing;
 
-use super::client::{Answer, Change, Once, Refusal, Server};
+use super::client::{Answer, Change, Once, Refusal, RequestId, Server};
 use super::keys::{
     AccountKey, KdfSettings, KdfWire, PasswordKeys, RecoveryKey, SecretHex, stretch,
 };
+use super::record::{Pending, Record, Step};
 use super::session::{self, Online, Stored, Tokens};
 use super::tags::Tags;
 use crate::backup::crypto::seal_pc_name;
 #[cfg(unix)]
 use crate::constants::PRIVATE_FILE_MODE;
 use crate::constants::{
-    BACKUP_KEY_BYTES, CLOUD_BACKUP_LIST_MAX_BYTES, LOST_ANSWER_RESENDS, MIN_PASSWORD_CHARS,
-    MIN_PASSWORD_DISTINCT_CHARS,
+    BACKUP_KEY_BYTES, CLOUD_BACKUP_LIST_MAX_BYTES, MIN_PASSWORD_CHARS, MIN_PASSWORD_DISTINCT_CHARS,
+    SIGNUP_CODE_MAX_BYTES,
 };
 use crate::error::{Result, VaultimeError};
 use crate::hex;
@@ -224,112 +224,509 @@ pub fn new_password_problem(password: &str) -> Option<String> {
     }
 }
 
-// What a change the server makes once says when its answer got lost.
-const PASSWORD_UNKNOWN: &str = "the server's answer got lost and the server did not answer \
-    again, so the password may have changed. If the old one no longer works, use the new one.";
-const PASSWORD_LOST: &str = "the server's answers got lost, and the password has not changed \
-    yet. Try again once the server answers, and if the old password no longer works by then, \
-    use the new one.";
-const RECOVERY_KEY_UNSETTLED: &str = "the server's answer got lost, so Vaultime could not tell \
-    whether this recovery key replaced the one you saved before. Keep both, and make a new one \
-    once the server answers.";
-const DELETE_UNKNOWN: &str = concat!(
-    "the server's answer got lost and the server did not answer again, so the account may ",
-    "have been deleted. Pick Delete account again once the server answers, and if it was, ",
-    "this ",
-    device!(),
-    " signs out."
-);
+/// Shown when a step is not finished, as its answer got lost.
+const UNFINISHED: &str = "the server's answer got lost, so this is not finished yet. Pick \
+    Finish on the Cloud page once the server answers, also after a restart.";
+
+/// Shown when the server ended this device's sign-in while its deletion
+/// of the account was not finished.
 const DELETE_SIGNED_OUT: &str = concat!(
-    "the server's answer got lost, and the server ended the sign-in of this ",
+    "the server ended the sign-in of this ",
     device!(),
-    " meanwhile, so the account may have been deleted. Sign in to see whether it is still ",
-    "there."
-);
-const DELETE_LOST: &str = concat!(
-    "the server's answers got lost, and the account was still there when Vaultime last asked. ",
-    "Pick Delete account again once the server answers. If this ",
-    device!(),
-    " is signed out by then, the account may be gone."
+    " before Vaultime heard whether it deleted the account. Sign in to see whether it is ",
+    "still there."
 );
 
-/// What a sign-up or a move from 0.7 says when its answer got lost.
-struct LostTexts {
-    /// The server did not say whether it made the change.
-    unsettled: &'static str,
-    /// It made the change, but this device could not sign in to it yet.
-    sign_in_later: &'static str,
-    /// Every answer got lost, and the server said it made nothing so far.
-    resent: &'static str,
-    /// It made the change with the password typed the first time.
-    first_password: &'static str,
-}
+/// Shown when the server ended this device's sign-in while a change of the
+/// account was not finished.
+const CHANGE_SIGNED_OUT: &str = concat!(
+    "the server ended the sign-in of this ",
+    device!(),
+    " before Vaultime heard whether the change went through. Sign in again to see."
+);
 
-static SIGN_UP_LOST: LostTexts = LostTexts {
-    unsettled: "the server's answer got lost and the server did not answer again, so Vaultime \
-        could not tell whether it made the account. Keep the recovery key it showed, which is \
-        the account's if it did, and pick Create account again once the server answers: \
-        Vaultime then finishes the account with the same keys.",
-    sign_in_later: concat!(
-        "the server made the account, but this ",
-        device!(),
-        " could not sign in to it yet. Pick Create account again to sign in."
-    ),
-    resent: "the server's answers got lost, and it held no such account when Vaultime last \
-        asked. Keep the recovery key it showed, in case the last try still came through, and \
-        pick Create account again once the server answers.",
-    first_password: "the server made this account with the password you typed the first time. \
-        Type that one again to finish the account.",
-};
+/// Shown for a sign-up code longer than the app sends.
+const CODE_TOO_LONG: &str = concat!(
+    "this sign-up code is too long to keep on this ",
+    device!(),
+    " while the server answers."
+);
 
-static MOVE_LOST: LostTexts = LostTexts {
-    unsettled: "the server's answer got lost and the server did not answer again, so Vaultime \
-        could not tell whether the account moved. Keep the recovery key it showed, which is \
-        the account's if it did, and pick Move the account again once the server answers: \
-        Vaultime then finishes the move with the same keys.",
-    sign_in_later: concat!(
-        "the account moved, but this ",
-        device!(),
-        " could not sign in to it yet. Pick Move the account again to sign in."
-    ),
-    resent: "the server's answers got lost, and the account had not moved when Vaultime last \
-        asked. Keep the recovery key it showed, in case the last try still came through, and \
-        pick Move the account again once the server answers.",
-    first_password: "the account moved with the new password you typed the first time. Type \
-        that one again to finish the move.",
-};
+/// The label a new account's keys sign the body of a sign-up under. Same
+/// as in the API.
+const SIGN_UP_LABEL: &str = "vaultime signup v1";
+
+/// The label a new account's keys sign the body of a move from 0.7 under.
+/// Same as in the API.
+const MOVE_LABEL: &str = "vaultime upgrade v1";
 
 /// A recovery key to show once.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ShownKey {
     pub key: String,
-    /// What is not finished yet and what to do, when the server's answer
-    /// got lost before Vaultime could finish. None once the key works.
-    pub unsettled: Option<String>,
 }
 
 impl ShownKey {
-    fn of(recovery: &RecoveryKey, unsettled: Option<&str>) -> Self {
+    fn of(recovery: &RecoveryKey) -> Self {
         Self {
             key: String::clone(&recovery.display()),
-            unsettled: unsettled.map(str::to_owned),
-        }
-    }
-
-    /// The key once it works, else what is not finished as the error, for
-    /// tests.
-    #[cfg(test)]
-    fn settled(self) -> Result<String> {
-        match self.unsettled {
-            None => Ok(self.key),
-            Some(unsettled) => Err(VaultimeError::Offline(unsettled)),
         }
     }
 }
 
-/// The keys of a new account, made once, so a change sent again after its
-/// answer got lost sends the same.
+/// What a step that is not finished does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub enum PendingKind {
+    SignUp,
+    Move,
+    SignIn,
+    Recover,
+    NewPassword,
+    NewRecoveryKey,
+    DeleteAccount,
+}
+
+impl PendingKind {
+    fn of(step: &Step) -> Self {
+        match step {
+            Step::SignUp => Self::SignUp,
+            Step::Move { .. } => Self::Move,
+            Step::Register { .. } => Self::SignIn,
+            Step::Recover { .. } => Self::Recover,
+            Step::NewPassword => Self::NewPassword,
+            Step::NewRecoveryKey => Self::NewRecoveryKey,
+            Step::DeleteAccount => Self::DeleteAccount,
+        }
+    }
+}
+
+/// A step the sign-in record names that is not finished yet, which Finish
+/// takes up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct PendingStep {
+    pub step: PendingKind,
+    pub server: String,
+    pub username: String,
+}
+
+/// The step the sign-in record names that is not finished yet, if any.
+pub fn pending() -> Result<Option<PendingStep>> {
+    Ok(session::kept_record()?.and_then(|kept| {
+        let pending = kept.pending_step().or(kept.change())?;
+        // A move names its account by the sign-in of 0.7.
+        let username = match &pending.step {
+            Step::Move { .. } => old_session()
+                .ok()
+                .flatten()
+                .map_or_else(String::new, |old| old.user.username),
+            _ => kept.username.clone(),
+        };
+        Some(PendingStep {
+            step: PendingKind::of(&pending.step),
+            server: kept.server.clone(),
+            username,
+        })
+    }))
+}
+
+/// Finishes the step the sign-in record names: sends it again under its id,
+/// which a server answers with what it answered the first time, if the
+/// step came through then. Returns the recovery key it makes, to show once.
+pub fn finish(device: &ThisDevice) -> Result<Option<ShownKey>> {
+    let Some(kept) = session::kept_record()? else {
+        return Ok(None);
+    };
+    if let Some(pending) = kept.pending_step().cloned() {
+        let shown = shown_of(&pending);
+        finish_sign_in(&kept, pending, AtHand::default(), device)?;
+        return Ok(shown);
+    }
+    let Some(change) = kept.change().cloned() else {
+        return Ok(None);
+    };
+    // With the token it went with, renewed only once the server refuses
+    // it, as a server that made it answers by what it kept, also once the
+    // token ran out or a deletion ended the sign-in.
+    finish_change(&Online::open_as_kept()?, change)
+}
+
+/// The recovery key `pending` makes, to show once it is done.
+fn shown_of(pending: &Pending) -> Option<ShownKey> {
+    pending.key_to_show.as_ref().map(|key| ShownKey {
+        key: key.to_string(),
+    })
+}
+
+/// What the first send of a step has at hand, which a later one fetches.
+#[derive(Default)]
+struct AtHand {
+    /// A challenge the sign-in or the recovery handed out.
+    challenge: Option<String>,
+    /// The access token of the sign-in of 0.7, renewed for the move.
+    old_access_token: Option<SecretText>,
+}
+
+/// How a request whose answer the server keeps ended.
+enum Ended<T> {
+    Done(T),
+    /// The server refused it for good and made nothing.
+    Refused(Refusal),
+}
+
+/// What `once` says of a request whose answer the server keeps, failing
+/// while it is not finished: its answer got lost, or the server turned it
+/// down for now.
+fn ended<T>(once: Once<T>) -> Result<Ended<T>> {
+    match once {
+        Once::Answered(Ok(answer)) => Ok(Ended::Done(answer)),
+        Once::Answered(Err(refusal)) if refusal.is_final() => Ok(Ended::Refused(refusal)),
+        Once::Answered(Err(refusal)) => Err(refusal.into_error()),
+        Once::Lost(error) => {
+            log::warn!("the answer to a step got lost: {error}");
+            Err(VaultimeError::Offline(UNFINISHED.into()))
+        }
+    }
+}
+
+/// Names `pending`, a step that opens a sign-in to `server` as `username`
+/// with `key`, in the sign-in record before it goes, then sends it.
+fn open(
+    server: &Server,
+    username: &str,
+    key: &AccountKey,
+    pending: Pending,
+    at_hand: AtHand,
+    device: &ThisDevice,
+) -> Result<()> {
+    // Told in the background, as a sign-in may follow one ended before.
+    session::end_pending_sign_outs();
+    let record = Record::pending(
+        server.address(),
+        server.trust(),
+        username,
+        key,
+        pending.clone(),
+    );
+    session::begin(&record)?;
+    finish_sign_in(&record, pending, at_hand, device)
+}
+
+/// Sends `pending`, the step of `kept` that opens a sign-in, under its id
+/// and puts the sign-in it opened in place of it. A step the server refused
+/// for good goes from the record.
+fn finish_sign_in(
+    kept: &Record,
+    pending: Pending,
+    at_hand: AtHand,
+    device: &ThisDevice,
+) -> Result<()> {
+    let server = Server::trusting(&kept.server, &kept.trust)?;
+    let key = kept.key()?;
+    let signer = key.signing_key();
+    let id = pending.request_id.clone();
+    let body = pending.body.as_bytes().to_vec();
+    let sent = match &pending.step {
+        Step::SignUp => {
+            let change = Change::named(id.clone(), Method::POST, "/v2/auth/signup", body)
+                .signed_by_keys(SIGN_UP_LABEL, &signer);
+            server.send_change::<SessionReply>(&change, None)?
+        }
+        Step::Move { .. } => {
+            let change = Change::named(id.clone(), Method::POST, "/v2/auth/upgrade", body)
+                .signed_by_keys(MOVE_LABEL, &signer);
+            let kept_token = match at_hand.old_access_token {
+                Some(token) => Some(token),
+                None => old_session()?.and_then(|old| old.access_token),
+            };
+            let sent = match kept_token {
+                Some(token) => Some(server.send_change::<SessionReply>(&change, Some(&token))?),
+                None => None,
+            };
+            match sent {
+                Some(Once::Answered(Err(refusal)))
+                    if refusal.status == StatusCode::UNAUTHORIZED =>
+                {
+                    let token = renewed_for_move(&server, &id)?;
+                    server.send_change(&change, Some(&token))?
+                }
+                Some(sent) => sent,
+                None => {
+                    let token = renewed_for_move(&server, &id)?;
+                    server.send_change(&change, Some(&token))?
+                }
+            }
+        }
+        Step::Register { login_key } => {
+            let change = Change::named(id.clone(), Method::POST, "/v2/devices/register", body);
+            let mut first = at_hand.challenge;
+            server.send_signed::<SessionReply>(&change, None, &signer, || match first.take() {
+                Some(challenge) => Ok(challenge),
+                None => Ok(logged_in(&server, &kept.username, login_key)?.challenge),
+            })?
+        }
+        Step::Recover {
+            recovery_login_key,
+            login_key,
+        } => {
+            let change = Change::named(id.clone(), Method::POST, "/v2/auth/recover/password", body);
+            let mut first = at_hand.challenge;
+            let sent = server.send_signed::<()>(&change, None, &signer, || match first.take() {
+                Some(challenge) => Ok(challenge),
+                None => Ok(recovery_reply(&server, &kept.username, recovery_login_key)?.challenge),
+            })?;
+            return match ended(sent)? {
+                // With the login key of the new password.
+                Ended::Done(()) => register_next(kept, &id, login_key.clone(), None, None, device),
+                Ended::Refused(refusal) => refused(&id, refusal),
+            };
+        }
+        Step::NewPassword | Step::NewRecoveryKey | Step::DeleteAccount => {
+            return Err(VaultimeError::Cloud(
+                "the kept sign-in names a change where a sign-in belongs".into(),
+            ));
+        }
+    };
+    match ended(sent)? {
+        Ended::Done(reply) => {
+            let opened = stored_of(&server, reply);
+            if !session::complete(&id, |kept| Some(kept.opened(&opened)))? {
+                // A Finish beside this one kept the same answer, which the
+                // server handed to both.
+                if session::kept()?.is_some_and(|now| now.refresh_token == opened.refresh_token) {
+                    return Ok(());
+                }
+                // A sign-out or another step took its place meanwhile.
+                session::end_on_server(
+                    server.address(),
+                    "/v2/auth/logout",
+                    &opened.refresh_token,
+                    opened.refresh_expires_at,
+                );
+                return Err(VaultimeError::Invalid(session::STEP_LEFT.into()));
+            }
+            if let Step::Move { old_account_id } = &pending.step {
+                forget_old(old_account_id);
+            }
+            crate::backup::folder::forget_shared();
+            Ok(())
+        }
+        Ended::Refused(refusal)
+            if pending.step == Step::SignUp && refusal.status == StatusCode::CONFLICT =>
+        {
+            made_before(kept, &server, &pending, refusal, device)
+        }
+        Ended::Refused(refusal) => refused(&id, refusal),
+    }
+}
+
+/// A sign-up sent again whose name the server says is taken, as when it
+/// made the account the first time and no longer keeps that answer. The
+/// login key of the sign-up's body opens the account's key only for the
+/// account this sign-up made, which this device then registers with,
+/// showing the recovery key the account was made with. Any other account
+/// keeps the name, and the sign-up goes.
+fn made_before(
+    kept: &Record,
+    server: &Server,
+    pending: &Pending,
+    taken: Refusal,
+    device: &ThisDevice,
+) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Sent {
+        login_key: SecretText,
+    }
+    let id = &pending.request_id;
+    let key = kept.key()?;
+    let login_key = serde_json::from_str::<Sent>(&pending.body)
+        .map_err(|error| VaultimeError::Cloud(format!("the kept sign-up is damaged: {error}")))?
+        .login_key;
+    let reply = match logged_in(server, &kept.username, &login_key) {
+        Ok(reply) if reply.key_id == key.key_id() => reply,
+        Ok(_) | Err(VaultimeError::Invalid(_)) => return refused(id, taken),
+        Err(error) => return Err(error),
+    };
+    let key_to_show = pending.key_to_show.clone();
+    register_next(
+        kept,
+        id,
+        login_key,
+        key_to_show,
+        Some(reply.challenge),
+        device,
+    )
+}
+
+/// Lets go of the step of `id` the server refused for good, failing with
+/// what it said.
+fn refused(id: &RequestId, refusal: Refusal) -> Result<()> {
+    session::complete(id, |_| None)?;
+    Err(refusal.into_error())
+}
+
+/// The access token of the sign-in of 0.7 for a move sent again, renewed
+/// with its refresh token. A sign-in of 0.7 the server ended, as the move
+/// does once it came through, ends the move of `id` too.
+fn renewed_for_move(server: &Server, id: &RequestId) -> Result<SecretText> {
+    let renewed = old_session()?
+        .ok_or_else(|| VaultimeError::SignedOut(OLD_SIGN_IN_GONE.into()))
+        .and_then(|old| renew_old(server, &old));
+    if let Err(VaultimeError::SignedOut(_)) = &renewed {
+        session::complete(id, |_| None)?;
+    }
+    renewed
+}
+
+/// Puts this device's register with `login_key` in the record in place of
+/// the step of `id`, which the server took, as a step of its own, then
+/// sends it, signed over `challenge` when one is at hand. The register
+/// shows `key_to_show` once it is done.
+fn register_next(
+    kept: &Record,
+    id: &RequestId,
+    login_key: SecretText,
+    key_to_show: Option<SecretText>,
+    challenge: Option<String>,
+    device: &ThisDevice,
+) -> Result<()> {
+    let key = kept.key()?;
+    let register = Pending {
+        request_id: RequestId::new()?,
+        step: Step::Register { login_key },
+        body: json_text(&device.body(&key)?)?,
+        key_to_show,
+    };
+    if !session::complete(id, |kept| Some(kept.with_pending(register.clone())))? {
+        return Err(VaultimeError::Invalid(session::STEP_LEFT.into()));
+    }
+    let at_hand = AtHand {
+        challenge,
+        old_access_token: None,
+    };
+    finish_sign_in(
+        &kept.with_pending(register.clone()),
+        register,
+        at_hand,
+        device,
+    )
+}
+
+/// The sign-in a server opened with `reply`.
+fn stored_of(server: &Server, reply: SessionReply) -> Stored {
+    Stored {
+        server: server.address().to_owned(),
+        account_id: reply.account.id,
+        username: reply.account.username,
+        device_id: reply.device.id,
+        access_token: reply.tokens.access_token,
+        refresh_token: reply.tokens.refresh_token,
+        expires_at: reply.tokens.expires_at,
+        refresh_expires_at: reply.tokens.refresh_expires_at,
+    }
+}
+
+/// `value` as the JSON a body carries, wiped once dropped.
+fn json_text(value: &impl Serialize) -> Result<SecretText> {
+    serde_json::to_string(value)
+        .map(|text| SecretText::from(Zeroizing::new(text)))
+        .map_err(|error| VaultimeError::Cloud(format!("failed to write a request: {error}")))
+}
+
+/// `bytes` as the hex the record keeps of a key, wiped once dropped.
+fn hex_text(bytes: &[u8]) -> SecretText {
+    SecretText::from(Zeroizing::new(hex::encode(bytes)))
+}
+
+/// Names the change `step` with `body` of the signed-in account in the
+/// sign-in record before it goes, then sends it.
+fn change(
+    online: &Online,
+    step: Step,
+    body: &impl Serialize,
+    key_to_show: Option<SecretText>,
+) -> Result<Option<ShownKey>> {
+    let change = Pending {
+        request_id: RequestId::new()?,
+        step,
+        body: json_text(body)?,
+        key_to_show,
+    };
+    session::begin_change(&online.account_id, &change)?;
+    finish_change(online, change)
+}
+
+/// Sends `change`, the change the sign-in record names, under its id,
+/// signed over a challenge for each send, and lets go of it once the server
+/// answered.
+fn finish_change(online: &Online, change: Pending) -> Result<Option<ShownKey>> {
+    let (method, path) = match change.step {
+        Step::NewPassword => (Method::POST, "/v2/account/password"),
+        Step::NewRecoveryKey => (Method::POST, "/v2/account/recovery"),
+        Step::DeleteAccount => (Method::DELETE, "/v2/account"),
+        _ => {
+            return Err(VaultimeError::Cloud(
+                "the kept sign-in names a sign-in where a change belongs".into(),
+            ));
+        }
+    };
+    let id = change.request_id.clone();
+    let sent = Change::named(id.clone(), method, path, change.body.as_bytes().to_vec());
+    let deletion = change.step == Step::DeleteAccount;
+    let once = match online.change_once::<()>(&sent) {
+        // The server ended the sign-in, as a deletion that went through
+        // does, so only an answer it kept tells how the change went.
+        Err(VaultimeError::SignedOut(_)) => {
+            let token = online.tokens().access_token;
+            match online.server.kept_answer::<()>(&sent, &token) {
+                Ok(Some(())) => Once::Answered(Ok(())),
+                kept => {
+                    if let Err(error) = kept {
+                        log::warn!("could not ask for the answer of a change: {error}");
+                    }
+                    if let Err(error) = session::complete(&id, |_| None) {
+                        log::warn!("the sign-in the server ended was not forgotten: {error}");
+                    }
+                    let text = if deletion {
+                        DELETE_SIGNED_OUT
+                    } else {
+                        CHANGE_SIGNED_OUT
+                    };
+                    return Err(VaultimeError::SignedOut(text.into()));
+                }
+            }
+        }
+        other => other?,
+    };
+    let done = |kept: &Record| Some(kept.with_change(None));
+    match ended(once)? {
+        Ended::Done(()) if deletion => {
+            // The server holds nothing of it anymore, so a sign-in kept by
+            // mistake is refused and forgotten at its next use.
+            if let Err(error) = session::complete(&id, |_| None) {
+                log::warn!("the account is deleted, but its sign-in was not forgotten: {error}");
+            }
+            Ok(None)
+        }
+        Ended::Done(()) => {
+            // One the store did not let go of goes again at Finish, which
+            // the server answers as now.
+            if let Err(error) = session::complete(&id, done) {
+                log::warn!("the change went through, but the record still names it: {error}");
+            }
+            Ok(shown_of(&change))
+        }
+        Ended::Refused(refusal) => {
+            session::complete(&id, done)?;
+            Err(refusal.into_error())
+        }
+    }
+}
+
+/// The keys of a new account, made once.
 struct NewAccount {
     key: AccountKey,
     recovery: RecoveryKey,
@@ -354,11 +751,6 @@ impl NewAccount {
         })
     }
 
-    /// Whether these keys came from `password`.
-    fn of_password(&self, password: &str) -> Result<bool> {
-        Ok(stretch(password, &self.settings)?.login_key == self.keys.login_key)
-    }
-
     fn body(&self, device: &ThisDevice) -> Result<NewKeys> {
         Ok(NewKeys {
             kdf: self.settings.wire(),
@@ -372,330 +764,51 @@ impl NewAccount {
         })
     }
 
-    /// Whether the account `username` on `server` has these keys, by the
-    /// random salt of their password, which the server names for it.
-    fn landed(&self, server: &Server, username: &str) -> Landed {
-        landed(server, username, &self.settings)
+    /// The step of this account with `body`, its recovery key to show.
+    fn pending(&self, step: Step, body: &impl Serialize) -> Result<Pending> {
+        Ok(Pending {
+            request_id: RequestId::new()?,
+            step,
+            body: json_text(body)?,
+            key_to_show: Some(SecretText::from(self.recovery.display())),
+        })
     }
-
-    /// Signs this device in to the account these keys made.
-    fn sign_in(&self, server: &Server, username: &str, device: &ThisDevice) -> Result<()> {
-        let reply = log_in_with(server, username, &self.keys)?;
-        open_and_register(server, &reply, &self.keys, &self.settings, device)
-    }
-}
-
-/// Whether a change whose answer got lost went through, as the server
-/// tells when asked.
-enum Landed {
-    Yes,
-    No,
-    Unknown,
-}
-
-/// Whether the password of the account `username` is stretched with
-/// `settings`, whose salt is random, so only a change this device made
-/// names it.
-fn landed(server: &Server, username: &str, settings: &KdfSettings) -> Landed {
-    let named: Result<KdfWire> = server.call(
-        Method::POST,
-        "/v2/auth/params",
-        None,
-        Some(&json!({ "username": username })),
-    );
-    match named {
-        Ok(wire) if wire.salt.eq_ignore_ascii_case(&settings.wire().salt) => Landed::Yes,
-        Ok(_) => Landed::No,
-        Err(error) => {
-            log::warn!("could not ask whether a change went through: {error}");
-            Landed::Unknown
-        }
-    }
-}
-
-/// How a change the server makes once ended.
-enum Settled<T> {
-    /// The server answered.
-    Answered(T),
-    /// Its answer got lost, and the server says it made the change.
-    Landed,
-    /// Its answer got lost, and the server did not say whether it made it.
-    Unknown,
-    /// Every answer got lost, or the server turned the last try down for
-    /// now, with the reason it gave if it gave one, and it says it made
-    /// nothing yet.
-    Lost(Option<String>),
-}
-
-/// `text`, followed by the reason the server gave when it turned the last
-/// try down for now, if it did.
-fn with_reason(text: &str, reason: Option<&str>) -> String {
-    match reason {
-        Some(reason) => format!("{text} The server said: {reason}"),
-        None => text.to_owned(),
-    }
-}
-
-/// Sends a change the server makes once with `send`, where a change with an
-/// id goes again under it first while its answers get lost, see
-/// `Server::deliver`. When its answer still got lost, asks the server with
-/// `landed` whether it made the change, and sends it again while it says
-/// no. Once a change went out before, as
-/// `sent_before` says at first, the one before may still come through late,
-/// so a refusal for good is the server's only when `landed` says it made nothing,
-/// and a send that fails leaves it unknown.
-fn settle<T>(
-    mut sent_before: bool,
-    mut send: impl FnMut() -> Result<Once<T>>,
-    landed: impl Fn() -> Landed,
-) -> Result<Settled<T>> {
-    for _ in 0..=LOST_ANSWER_RESENDS {
-        let once = match send() {
-            Ok(once) => once,
-            Err(error) if sent_before => {
-                log::warn!("sending a change again failed: {error}");
-                return Ok(Settled::Unknown);
-            }
-            Err(error) => return Err(error),
-        };
-        let answer = match once {
-            Once::Answered(answer) => answer,
-            Once::Lost(error) => {
-                log::warn!("the answer to a change got lost: {error}");
-                sent_before = true;
-                match landed() {
-                    Landed::Yes => return Ok(Settled::Landed),
-                    Landed::No => continue,
-                    Landed::Unknown => return Ok(Settled::Unknown),
-                }
-            }
-        };
-        return match answer {
-            Ok(answer) => Ok(Settled::Answered(answer)),
-            Err(refusal) if sent_before => match landed() {
-                Landed::Yes => Ok(Settled::Landed),
-                Landed::No if refusal.is_final() => Err(refusal.into_error()),
-                // A server that failed or asked to wait may still make the
-                // one sent before.
-                Landed::No => {
-                    let said = refusal.said();
-                    let reason = refusal.into_error().user_message();
-                    log::warn!("a change sent again was not taken: {reason}");
-                    Ok(Settled::Lost(said.then_some(reason)))
-                }
-                Landed::Unknown => {
-                    log::warn!("a change sent again was refused: {}", refusal.into_error());
-                    Ok(Settled::Unknown)
-                }
-            },
-            Err(refusal) => Err(refusal.into_error()),
-        };
-    }
-    Ok(Settled::Lost(None))
-}
-
-/// A sign-up or a move whose answer got lost before Vaultime could tell
-/// whether the server made it, kept while Vaultime runs, so trying again
-/// asks first and finishes it with the same keys.
-struct Unsettled {
-    server: String,
-    username: String,
-    /// The account of 0.7 a move is for, None for a sign-up.
-    old_id: Option<String>,
-    account: Box<NewAccount>,
-}
-
-#[cfg(not(test))]
-fn unsettled() -> MutexGuard<'static, Option<Unsettled>> {
-    static UNSETTLED: Mutex<Option<Unsettled>> = Mutex::new(None);
-    UNSETTLED.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// The same for each test thread, as each keeps a credential store of its own.
-#[cfg(test)]
-fn unsettled() -> MutexGuard<'static, Option<Unsettled>> {
-    thread_local! {
-        static UNSETTLED: &'static Mutex<Option<Unsettled>> = Box::leak(Box::default());
-    }
-    UNSETTLED.with(|unsettled| unsettled.lock().unwrap_or_else(PoisonError::into_inner))
-}
-
-/// A sign-up or a move from 0.7: a change the server makes once, which
-/// gives the account new keys and signs this device in.
-struct Making<'a> {
-    server: &'a Server,
-    username: &'a str,
-    /// The account of 0.7 a move is for, None for a sign-up.
-    old_id: Option<&'a str>,
-    device: &'a ThisDevice,
-    lost: &'static LostTexts,
-}
-
-/// Where a sign-up or a move begun before stands.
-enum Begun {
-    /// None was begun for the account, or one with another password that
-    /// the server did not make.
-    No,
-    /// The server did not make it, so its keys go again.
-    Again(Box<NewAccount>),
-    /// Its key, finished now or still unsettled.
-    Shown(ShownKey),
-}
-
-impl Making<'_> {
-    /// Takes up the change begun before for the same account, asking the
-    /// server whether it made it.
-    fn begun(&self, password: &str) -> Result<Begun> {
-        let taken = unsettled().take();
-        let account = match taken {
-            Some(begun)
-                if begun.server == self.server.address()
-                    && begun.username == self.username
-                    && begun.old_id.as_deref() == self.old_id =>
-            {
-                begun.account
-            }
-            other => {
-                *unsettled() = other;
-                return Ok(Begun::No);
-            }
-        };
-        let same = account.of_password(password)?;
-        match account.landed(self.server, self.username) {
-            Landed::Yes if same => self.finish(account).map(Begun::Shown),
-            Landed::No if same => Ok(Begun::Again(account)),
-            Landed::No => Ok(Begun::No),
-            Landed::Yes => {
-                self.keep(account, self.lost.first_password);
-                Err(VaultimeError::Invalid(self.lost.first_password.into()))
-            }
-            Landed::Unknown if same => Ok(Begun::Shown(self.keep(account, self.lost.unsettled))),
-            Landed::Unknown => {
-                self.keep(account, self.lost.unsettled);
-                Err(VaultimeError::Offline(self.lost.unsettled.into()))
-            }
-        }
-    }
-
-    /// Sends `account` with `send` until the server made it or tells
-    /// nothing more. `again` when it went out before.
-    fn send(
-        &self,
-        account: Box<NewAccount>,
-        again: bool,
-        mut send: impl FnMut(&NewAccount) -> Result<Once<SessionReply>>,
-    ) -> Result<ShownKey> {
-        let settled = settle(
-            again,
-            || send(&account),
-            || account.landed(self.server, self.username),
-        )?;
-        match settled {
-            Settled::Answered(reply) => match keep_or_end(self.server, reply, &account.key) {
-                Ok(()) => {
-                    self.done();
-                    Ok(ShownKey::of(&account.recovery, None))
-                }
-                Err(error) => {
-                    log::warn!("the server made the change, but its sign-in was not kept: {error}");
-                    Ok(self.keep(account, self.lost.sign_in_later))
-                }
-            },
-            Settled::Landed => self.finish(account),
-            Settled::Unknown => Ok(self.keep(account, self.lost.unsettled)),
-            // The last one may still come through.
-            Settled::Lost(reason) => {
-                Ok(self.keep(account, &with_reason(self.lost.resent, reason.as_deref())))
-            }
-        }
-    }
-
-    /// Signs this device in to the account the server made with `account`
-    /// when its answer got lost.
-    fn finish(&self, account: Box<NewAccount>) -> Result<ShownKey> {
-        if let Err(error) = account.sign_in(self.server, self.username, self.device) {
-            log::warn!("the server made the change, but signing in after it failed: {error}");
-            return Ok(self.keep(account, self.lost.sign_in_later));
-        }
-        self.done();
-        Ok(ShownKey::of(&account.recovery, None))
-    }
-
-    /// Forgets the sign-in of 0.7 once its account moved.
-    fn done(&self) {
-        if let Some(old_id) = self.old_id {
-            forget_old(old_id);
-        }
-    }
-
-    /// Keeps `account` for the next try, and returns its key with what is
-    /// not finished.
-    fn keep(&self, account: Box<NewAccount>, unsettled_text: &str) -> ShownKey {
-        let shown = ShownKey::of(&account.recovery, Some(unsettled_text));
-        *unsettled() = Some(Unsettled {
-            server: self.server.address().to_owned(),
-            username: self.username.to_owned(),
-            old_id: self.old_id.map(str::to_owned),
-            account,
-        });
-        shown
-    }
-}
-
-/// `sign_up_shown`, failing while the account is not finished, for tests.
-#[cfg(test)]
-pub(crate) fn sign_up(
-    address: &str,
-    username: &str,
-    password: &str,
-    signup_code: Option<&str>,
-    device: &ThisDevice,
-) -> Result<String> {
-    sign_up_shown(address, username, password, signup_code, device)?.settled()
 }
 
 /// Makes an account with new keys and signs this device in. Returns the
-/// recovery key to show once, also when the account is not finished. A
-/// sign-up whose answer got lost before Vaultime could tell whether the
-/// server made the account is finished by the next one with the same
-/// server, username and password.
-pub fn sign_up_shown(
+/// recovery key to show once. A sign-up whose answer got lost stays in the
+/// sign-in record, and Finish sends it again under its id.
+pub fn sign_up(
     address: &str,
     username: &str,
     password: &str,
     signup_code: Option<&str>,
     device: &ThisDevice,
 ) -> Result<ShownKey> {
-    store_answers()?;
+    session::may_begin()?;
     let server = Server::new(address)?;
     server.require_replay()?;
     let username = username.trim();
     let signup_code = signup_code.map(str::trim).filter(|code| !code.is_empty());
-    let making = Making {
-        server: &server,
+    if signup_code.is_some_and(|code| code.len() > SIGNUP_CODE_MAX_BYTES) {
+        return Err(VaultimeError::Invalid(CODE_TOO_LONG.into()));
+    }
+    let account = NewAccount::new(password, None)?;
+    let body = SignUp {
+        keys: account.body(device)?,
         username,
-        old_id: None,
+        signup_code,
+    };
+    let pending = account.pending(Step::SignUp, &body)?;
+    open(
+        &server,
+        username,
+        &account.key,
+        pending,
+        AtHand::default(),
         device,
-        lost: &SIGN_UP_LOST,
-    };
-    let (account, again) = match making.begun(password)? {
-        Begun::Shown(shown) => return Ok(shown),
-        Begun::Again(account) => (account, true),
-        Begun::No => (Box::new(NewAccount::new(password, None)?), false),
-    };
-    making.send(account, again, |account| {
-        let body = SignUp {
-            keys: account.body(device)?,
-            username,
-            signup_code,
-        };
-        server.self_signed(
-            "/v2/auth/signup",
-            None,
-            &body,
-            ("vaultime signup v1", &account.key.signing_key()),
-        )
-    })
+    )?;
+    Ok(ShownKey::of(&account.recovery))
 }
 
 /// The keys of a new account, as a sign-up and a move from 0.7 send them.
@@ -730,6 +843,10 @@ struct Upgrade<'a> {
 #[derive(Deserialize)]
 struct OldSession {
     server: String,
+    /// What a move sent again tries first, as a server that took it
+    /// answers by what it kept also once the token ran out.
+    #[serde(default)]
+    access_token: Option<SecretText>,
     refresh_token: SecretText,
     user: OldUser,
 }
@@ -785,34 +902,24 @@ const OLD_PASSWORD_MISSING: &str = "enter the password you signed in with on the
 const OLD_BACKUP_KEY_MISSING: &str = "this account has backups from the older Vaultime. \
     Enter the backup passphrase you used for them, so they move along.";
 
-/// `move_old_account_shown`, failing while the move is not finished, for
-/// tests.
-#[cfg(test)]
-pub(crate) fn move_old_account(
-    old_password: &str,
-    new_password: &str,
-    old_passphrase: Option<&str>,
-    device: &ThisDevice,
-) -> Result<String> {
-    move_old_account_shown(old_password, new_password, old_passphrase, device)?.settled()
-}
-
 /// Moves the account this install is signed in to with 0.7 to the keys of
 /// 0.8, with its password of 0.7, which the server checks against the hash
 /// it kept, and a new password, and signs this device in. The account's 0.7
 /// backup key comes along inside the new wraps, so its older backups still
 /// open: the one this install keeps, else the one of `old_passphrase`,
 /// which the newest backup checks. An account without backups needs no old
-/// key. Returns the recovery key to show once, also when the move is not
-/// finished. A move whose answer got lost before Vaultime could tell
-/// whether the server made it is finished by the next one with the same
-/// new password.
-pub fn move_old_account_shown(
+/// key. Returns the recovery key to show once. A move whose answer got lost
+/// stays in the sign-in record, with the password of 0.7 in its body until
+/// the answer, and Finish sends it again under its id. The sign-in of 0.7
+/// stays until the move came through, so a move the server refused, as for
+/// a wrong password, can go again.
+pub fn move_old_account(
     old_password: &str,
     new_password: &str,
     old_passphrase: Option<&str>,
     device: &ThisDevice,
 ) -> Result<ShownKey> {
+    session::may_begin()?;
     let old = old_session()?.ok_or_else(|| VaultimeError::SignedOut(OLD_SIGN_IN_GONE.into()))?;
     if old_password.is_empty() {
         return Err(VaultimeError::Invalid(OLD_PASSWORD_MISSING.into()));
@@ -820,51 +927,31 @@ pub fn move_old_account_shown(
     if let Some(problem) = new_password_problem(new_password) {
         return Err(VaultimeError::Invalid(problem));
     }
-    // Before the server renews the sign-in of 0.7, whose new tokens this
-    // device could not keep otherwise.
-    store_answers()?;
     let server = Server::new(&old.server)?;
     // A server still on 0.7 or 0.8 says so, instead of failing the move
     // halfway or taking it twice.
     server.require_replay()?;
-    let making = Making {
-        server: &server,
-        username: &old.user.username,
-        old_id: Some(&old.user.id),
-        device,
-        lost: &MOVE_LOST,
-    };
-    let begun = match making.begun(new_password)? {
-        Begun::Shown(shown) => return Ok(shown),
-        Begun::Again(account) => Some(account),
-        Begun::No => None,
-    };
     let access_token = renew_old(&server, &old)?;
-    let (account, again) = if let Some(account) = begun {
-        (account, true)
-    } else {
-        // The server takes the move once, so a key left behind stays behind.
-        let legacy = match secure_storage::find_cloud_backup_key(&old.user.id)? {
-            Some(legacy) => Some(legacy),
-            None => old_key_from(&server, &access_token, &old.user.id, old_passphrase)?,
-        };
-        (
-            Box::new(NewAccount::new(new_password, legacy.as_deref())?),
-            false,
-        )
+    // The server takes the move once, so a key left behind stays behind.
+    let legacy = match secure_storage::find_cloud_backup_key(&old.user.id)? {
+        Some(legacy) => Some(legacy),
+        None => old_key_from(&server, &access_token, &old.user.id, old_passphrase)?,
     };
-    making.send(account, again, |account| {
-        let body = Upgrade {
-            keys: account.body(device)?,
-            old_password,
-        };
-        server.self_signed(
-            "/v2/auth/upgrade",
-            Some(&*access_token),
-            &body,
-            ("vaultime upgrade v1", &account.key.signing_key()),
-        )
-    })
+    let account = NewAccount::new(new_password, legacy.as_deref())?;
+    let body = Upgrade {
+        keys: account.body(device)?,
+        old_password,
+    };
+    let step = Step::Move {
+        old_account_id: old.user.id.clone(),
+    };
+    let pending = account.pending(step, &body)?;
+    let at_hand = AtHand {
+        challenge: None,
+        old_access_token: Some(access_token),
+    };
+    open(&server, "", &account.key, pending, at_hand, device)?;
+    Ok(ShownKey::of(&account.recovery))
 }
 
 /// Renews the sign-in of 0.7, whose kept access token may have run out, and
@@ -969,30 +1056,34 @@ fn forget_old(account_id: &str) {
     }
 }
 
-/// Signs this device in with the password.
+/// Signs this device in with the password. A register whose answer got
+/// lost stays in the sign-in record, and Finish sends it again under its
+/// id, signed over a challenge the password's login key fetches.
 pub fn sign_in(address: &str, username: &str, password: &str, device: &ThisDevice) -> Result<()> {
-    store_answers()?;
+    session::may_begin()?;
     let server = Server::new(address)?;
+    let username = username.trim();
     let (reply, keys, settings) = log_in(&server, username, password)?;
-    open_and_register(&server, &reply, &keys, &settings, device)
-}
-
-/// Opens the account key a sign-in handed out with the password's `keys`
-/// and registers this device with it.
-fn open_and_register(
-    server: &Server,
-    reply: &SignInReply,
-    keys: &PasswordKeys,
-    settings: &KdfSettings,
-    device: &ThisDevice,
-) -> Result<()> {
-    let key = AccountKey::open_password_wrap(&reply.password_wrap, keys, settings, &reply.key_id)
+    let key = AccountKey::open_password_wrap(&reply.password_wrap, &keys, &settings, &reply.key_id)
         .ok_or_else(foreign_key)?;
-    register(server, &reply.challenge, &key, device)
+    let pending = Pending {
+        request_id: RequestId::new()?,
+        step: Step::Register {
+            login_key: hex_text(&keys.login_key),
+        },
+        body: json_text(&device.body(&key)?)?,
+        key_to_show: None,
+    };
+    let at_hand = AtHand {
+        challenge: Some(reply.challenge),
+        old_access_token: None,
+    };
+    open(&server, username, &key, pending, at_hand, device)
 }
 
 /// Sets a new password with the recovery key and signs this device in with
-/// it. The other devices stay signed in.
+/// it. The other devices stay signed in. A new password whose answer got
+/// lost stays in the sign-in record, and Finish sends it again under its id.
 pub fn recover(
     address: &str,
     username: &str,
@@ -1005,69 +1096,68 @@ pub fn recover(
             "this is not the recovery key. Check each group of four characters.".into(),
         )
     })?;
-    store_answers()?;
+    session::may_begin()?;
     let server = Server::new(address)?;
     server.require_replay()?;
+    let username = username.trim();
+    let recovery_login_key = hex_text(&*recovery.login_key());
+    let reply = recovery_reply(&server, username, &recovery_login_key)?;
+    let key = AccountKey::open_recovery_wrap(&reply.recovery_wrap, &recovery, &reply.key_id)
+        .ok_or_else(foreign_key)?;
+    let (body, keys, _) = NewPassword::with_keys(new_password, &key, false)?;
+    let pending = Pending {
+        request_id: RequestId::new()?,
+        step: Step::Recover {
+            recovery_login_key,
+            login_key: hex_text(&keys.login_key),
+        },
+        body: json_text(&body)?,
+        key_to_show: None,
+    };
+    let at_hand = AtHand {
+        challenge: Some(reply.challenge),
+        old_access_token: None,
+    };
+    open(&server, username, &key, pending, at_hand, device)
+}
+
+/// The account key of `username` wrapped by the recovery key whose login
+/// key is `recovery_login_key`, in hex, with a challenge for a new
+/// password, as the server hands them out for the recovery key.
+fn recovery_reply(
+    server: &Server,
+    username: &str,
+    recovery_login_key: &str,
+) -> Result<RecoveryReply> {
     let answer: Answer<RecoveryReply> =
         server.send(server.request(Method::POST, "/v2/auth/recover", None).json(
             &RecoveryProbe {
-                username: username.trim(),
-                recovery_login_key: SecretHex::of(&*recovery.login_key()),
+                username,
+                recovery_login_key: SecretHex::kept(recovery_login_key),
             },
         ))?;
-    let reply = answer.map_err(|refusal| {
+    answer.map_err(|refusal| {
         if refusal.status == StatusCode::UNAUTHORIZED {
             VaultimeError::Invalid("the username or the recovery key is wrong.".into())
         } else {
             refusal.into_error()
         }
-    })?;
-    let key = AccountKey::open_recovery_wrap(&reply.recovery_wrap, &recovery, &reply.key_id)
-        .ok_or_else(foreign_key)?;
-    let (body, keys, settings) = NewPassword::with_keys(new_password, &key, false)?;
-    let _: () = server
-        .signed(
-            Method::POST,
-            "/v2/auth/recover/password",
-            None,
-            Some(&body),
-            (&reply.challenge, &key.signing_key()),
-        )?
-        .map_err(Refusal::into_error)?;
-    // This device just stretched the new password, so it signs in with
-    // those keys instead of asking how to stretch it.
-    let signed_in = log_in_with(&server, username.trim(), &keys)?;
-    open_and_register(&server, &signed_in, &keys, &settings, device)
+    })
 }
 
 /// Sets a new password from this signed-in device, with the current one,
 /// which the server checks. With `sign_out_others`, every other device
-/// signs in again. A change whose answer still got lost once it went again
-/// under its id is checked with the server by the salt of the new password,
-/// and sent again while the server says it made none.
+/// signs in again. A change whose answer got lost stays in the sign-in
+/// record, and Finish sends it again under its id.
 pub fn change_password(current: &str, new: &str, sign_out_others: bool) -> Result<()> {
     let online = Online::open()?;
     online.server.require_replay()?;
-    let (change, _, settings) = NewPassword::with_keys(new, &online.key, sign_out_others)?;
+    let (change_body, _, _) = NewPassword::with_keys(new, &online.key, sign_out_others)?;
     let body = Proven {
-        change,
+        change: change_body,
         proof: Proof::of(&online, current)?,
     };
-    let change = Change::new(Method::POST, "/v2/account/password", Some(&body))?;
-    let username = online.tokens().username;
-    let settled = settle(
-        false,
-        || online.change_once::<()>(&change),
-        || landed(&online.server, &username, &settings),
-    )?;
-    match settled {
-        Settled::Answered(()) | Settled::Landed => Ok(()),
-        Settled::Unknown => Err(VaultimeError::Offline(PASSWORD_UNKNOWN.into())),
-        Settled::Lost(reason) => Err(VaultimeError::Offline(with_reason(
-            PASSWORD_LOST,
-            reason.as_deref(),
-        ))),
-    }
+    change(&online, Step::NewPassword, &body, None).map(drop)
 }
 
 /// Tells the server this device's name, system and version again, as after
@@ -1084,12 +1174,9 @@ pub fn describe(device: &ThisDevice) -> Result<()> {
 }
 
 /// Replaces the recovery key, with the current password, which the server
-/// checks. Returns the new one to show once. A change whose answer still
-/// got lost once it went again under its id is checked with the server by
-/// a recovery with the new key, and sent again while the server says it
-/// made none. When Vaultime cannot tell, the
-/// key comes back unsettled, as the earlier one may still be the one that
-/// works.
+/// checks. Returns the new one to show once. A change whose answer got lost
+/// stays in the sign-in record with the new key, and Finish sends it again
+/// under its id and shows the key once it went through.
 pub fn new_recovery_key(password: &str) -> Result<ShownKey> {
     let online = Online::open()?;
     online.server.require_replay()?;
@@ -1102,106 +1189,26 @@ pub fn new_recovery_key(password: &str) -> Result<ShownKey> {
         },
         proof,
     };
-    let change = Change::new(Method::POST, "/v2/account/recovery", Some(&body))?;
-    let username = online.tokens().username;
-    let settled = settle(
-        false,
-        || online.change_once::<()>(&change),
-        || recovers(&online.server, &username, &recovery),
-    )?;
-    Ok(match settled {
-        Settled::Answered(()) | Settled::Landed => ShownKey::of(&recovery, None),
-        // One sent last may still come through.
-        Settled::Unknown => ShownKey::of(&recovery, Some(RECOVERY_KEY_UNSETTLED)),
-        Settled::Lost(reason) => ShownKey::of(
-            &recovery,
-            Some(&with_reason(RECOVERY_KEY_UNSETTLED, reason.as_deref())),
-        ),
-    })
-}
-
-/// Whether `recovery` is the recovery key of the account `username`, as a
-/// recovery with it tells.
-fn recovers(server: &Server, username: &str, recovery: &RecoveryKey) -> Landed {
-    let probe = RecoveryProbe {
-        username,
-        recovery_login_key: SecretHex::of(&*recovery.login_key()),
-    };
-    let answer: Result<Answer<serde_json::Value>> = server.send(
-        server
-            .request(Method::POST, "/v2/auth/recover", None)
-            .json(&probe),
-    );
-    match answer {
-        Ok(Ok(_)) => Landed::Yes,
-        Ok(Err(refusal)) if refusal.status == StatusCode::UNAUTHORIZED => Landed::No,
-        Ok(Err(refusal)) => {
-            let error = refusal.into_error();
-            log::warn!("could not ask whether a new recovery key went through: {error}");
-            Landed::Unknown
-        }
-        Err(error) => {
-            log::warn!("could not ask whether a new recovery key went through: {error}");
-            Landed::Unknown
-        }
-    }
+    let key_to_show = Some(SecretText::from(recovery.display()));
+    change(&online, Step::NewRecoveryKey, &body, key_to_show)?;
+    Ok(ShownKey::of(&recovery))
 }
 
 /// Deletes the account on the server, with its current password, which the
-/// server checks, and forgets this device's sign-in. A deletion whose answer
-/// still got lost once it went again under its id is sent again while this
-/// device's sign-in still works, which
-/// shows that the account is still there. A sign-in the server refuses
-/// tells nothing, as another device may have ended it, so Vaultime then
-/// says that the account may be gone.
+/// server checks, and forgets this device's sign-in. A deletion whose
+/// answer got lost stays in the sign-in record, and Finish sends it again
+/// under its id with the token it went with, which a server that made it
+/// answers by what it kept.
 pub fn delete_account(password: &str) -> Result<()> {
     let online = Online::open()?;
     online.server.require_replay()?;
     let proof = Proof::of(&online, password)?;
-    let change = Change::new(Method::DELETE, "/v2/account", Some(&proof))?;
-    let settled = settle(
-        false,
-        || online.change_once::<()>(&change),
-        || still_there(&online),
-    )?;
-    let pending = match settled {
-        Settled::Answered(()) | Settled::Landed => None,
-        Settled::Unknown => Some(DELETE_UNKNOWN.to_owned()),
-        Settled::Lost(reason) => Some(with_reason(DELETE_LOST, reason.as_deref())),
-    };
-    if let Some(pending) = pending {
-        // A sign-in the server refused meanwhile is forgotten already.
-        return Err(if session::kept()?.is_none() {
-            VaultimeError::SignedOut(DELETE_SIGNED_OUT.into())
-        } else {
-            VaultimeError::Offline(pending)
-        });
-    }
-    // The server holds nothing of it anymore, so a sign-in kept by mistake
-    // is refused and forgotten at its next use.
-    if let Err(error) = session::forget() {
-        log::warn!("the account is deleted, but its sign-in was not forgotten: {error}");
-    }
-    Ok(())
-}
-
-/// Whether the account is still there, as this device's sign-in still
-/// working shows.
-fn still_there(online: &Online) -> Landed {
-    match online.call::<serde_json::Value>(Method::GET, "/v2/account/challenge", None::<&()>) {
-        Ok(_) => Landed::No,
-        Err(error) => {
-            log::warn!("could not ask whether the account is still there: {error}");
-            Landed::Unknown
-        }
-    }
+    change(&online, Step::DeleteAccount, &proof, None).map(drop)
 }
 
 /// Signs this device out and forgets its keys. The server ends the session
 /// when it can be reached.
 pub fn sign_out() -> Result<()> {
-    // A change begun before is the player's to leave behind.
-    *unsettled() = None;
     // Forgotten first, so a renewal that ends meanwhile ends its own tokens.
     // A server that cannot be reached hears of it later.
     let ended = session::forget_and_end();
@@ -1296,12 +1303,17 @@ fn log_in(
 
 /// Asks the server for the sign-in with the login key of `keys`.
 fn log_in_with(server: &Server, username: &str, keys: &PasswordKeys) -> Result<SignInReply> {
+    logged_in(server, username, &hex_text(&keys.login_key))
+}
+
+/// Asks the server for the sign-in with `login_key`, in hex.
+fn logged_in(server: &Server, username: &str, login_key: &str) -> Result<SignInReply> {
     let answer: Answer<SignInReply> = server.send(
         server
             .request(Method::POST, "/v2/auth/login", None)
             .json(&LogIn {
                 username,
-                login_key: SecretHex::of(&keys.login_key),
+                login_key: SecretHex::kept(login_key),
             }),
     )?;
     answer.map_err(|refusal| {
@@ -1316,40 +1328,6 @@ fn log_in_with(server: &Server, username: &str, keys: &PasswordKeys) -> Result<S
         };
         VaultimeError::Invalid(format!("the username or password is wrong.{hint}"))
     })
-}
-
-/// Registers this device with a challenge of the sign-in and keeps its
-/// session.
-fn register(server: &Server, challenge: &str, key: &AccountKey, device: &ThisDevice) -> Result<()> {
-    let reply: SessionReply = server
-        .signed(
-            Method::POST,
-            "/v2/devices/register",
-            None,
-            Some(&device.body(key)?),
-            (challenge, &key.signing_key()),
-        )?
-        .map_err(Refusal::into_error)?;
-    keep_or_end(server, reply, key)
-}
-
-/// Keeps the session of `reply`, else ends it on the server, as nothing
-/// on this device would hold its token.
-fn keep_or_end(server: &Server, reply: SessionReply, key: &AccountKey) -> Result<()> {
-    let (token, until) = (
-        reply.tokens.refresh_token.clone(),
-        reply.tokens.refresh_expires_at,
-    );
-    keep_session(server, reply, key).inspect_err(|_| session::end_through(server, &token, until))
-}
-
-/// Starts telling servers of sign-outs kept for later in the background,
-/// also while the store takes no writes. Then fails while it takes none,
-/// before the server makes an account or a sign-in this device could not
-/// keep, whose recovery key would never show.
-fn store_answers() -> Result<()> {
-    session::end_pending_sign_outs();
-    secure_storage::check_writes()
 }
 
 pub(super) fn keep_session(server: &Server, reply: SessionReply, key: &AccountKey) -> Result<()> {
@@ -1379,6 +1357,10 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     use super::super::client::{SERVER_OUTDATED, note_replaying};
+    use std::thread::JoinHandle;
+
+    use super::super::record;
+
     use super::super::fake::{NO_ANSWER, Request, serve, serve_fn};
     use super::*;
 
@@ -1424,8 +1406,7 @@ mod tests {
         // The name and the code are trimmed, and the recovery key opens the wrap.
         let (address, served) = serve(vec![("201 Created", session_reply("anna"))]);
         note_replaying(&address);
-        let shown = sign_up_shown(&address, " Anna ", PASSWORD, Some(" code "), &device()).unwrap();
-        assert_eq!(shown.unsettled, None);
+        let shown = sign_up(&address, " Anna ", PASSWORD, Some(" code "), &device()).unwrap();
         let recovery = shown.key;
         assert!(RecoveryKey::parse(&recovery).is_some());
 
@@ -1503,26 +1484,6 @@ mod tests {
     }
 
     #[test]
-    fn unwritable_store_stops_sign_in() {
-        // Before the server hears of it, for a sign up, a sign in or a recovery.
-        let (address, served) = serve(Vec::new());
-        let recovery = RecoveryKey::new().unwrap().display();
-        // A store that answers reads but takes no writes is a locked one.
-        for reads in [true, false] {
-            secure_storage::fail_next(usize::MAX, reads);
-            for error in [
-                sign_up(&address, "anna", PASSWORD, None, &device()).unwrap_err(),
-                sign_in(&address, "anna", PASSWORD, &device()).unwrap_err(),
-                recover(&address, "anna", &recovery, PASSWORD, &device()).unwrap_err(),
-            ] {
-                assert!(error.to_string().contains("secure storage"), "{error}");
-            }
-        }
-        secure_storage::fail_next(0, false);
-        assert!(served.join().unwrap().is_empty());
-    }
-
-    #[test]
     fn unwritable_store_stops_move() {
         let (address, served) = serve(Vec::new());
         signed_in_with_old(&address);
@@ -1537,16 +1498,570 @@ mod tests {
     }
 
     #[test]
-    fn refused_store_tells_sign_outs() {
-        let (address, served) = serve(vec![(NO_ANSWER, String::new()), ("200 OK", "{}".into())]);
+    fn unwritable_store_stops_sign_in() {
+        // Before the server makes anything, for a sign up, a sign in or a
+        // recovery. A store that answers reads but takes no writes is a
+        // locked one.
+        let (address, served) = serve(Vec::new());
+        note_replaying(&address);
+        let recovery = RecoveryKey::new().unwrap().display();
+        secure_storage::fail_next(usize::MAX, true);
+        for error in [
+            sign_up(&address, "anna", PASSWORD, None, &device()).unwrap_err(),
+            sign_in(&address, "anna", PASSWORD, &device()).unwrap_err(),
+            recover(&address, "anna", &recovery, PASSWORD, &device()).unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("secure storage"), "{error}");
+        }
+        secure_storage::fail_next(usize::MAX, false);
+        let error = sign_up(&address, "anna", PASSWORD, None, &device()).unwrap_err();
+        secure_storage::fail_next(0, false);
+        assert!(error.to_string().contains("secure storage"), "{error}");
+        assert!(served.join().unwrap().is_empty());
+    }
+
+    #[test]
+    fn unwritable_store_registers_nothing() {
+        let key = AccountKey::new().unwrap();
+        let settings = KdfSettings::new().unwrap();
+        let (address, served) = serve(vec![kdf(&settings), login(&key, &settings, "c7")]);
+        secure_storage::fail_next(usize::MAX, false);
+        let error = sign_in(&address, "anna", PASSWORD, &device()).unwrap_err();
+        secure_storage::fail_next(0, false);
+        assert!(error.to_string().contains("secure storage"), "{error}");
+        assert_eq!(served.join().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn sign_up_tells_sign_outs() {
+        // Ended before, whose server did not answer then.
+        let (address, served) = serve(vec![no_answer(), ("200 OK", "{}".into())]);
+        note_replaying(&address);
         let until = Utc::now() + TimeDelta::days(1);
         session::end_on_server(&address, "/v2/auth/logout", "kept-token", until);
         // The store takes no write from here on.
         secure_storage::fail_next(usize::MAX, false);
-        let checked = store_answers();
+        let error = sign_up(&address, "anna", PASSWORD, None, &device()).unwrap_err();
         secure_storage::fail_next(0, false);
-        checked.unwrap_err();
+        assert!(error.to_string().contains("secure storage"), "{error}");
         assert_eq!(served.join().unwrap().len(), 2);
+    }
+
+    /// The sign-in of an account with `key`, handing out `challenge`.
+    fn login(key: &AccountKey, settings: &KdfSettings, challenge: &str) -> (&'static str, String) {
+        let keys = stretch(PASSWORD, settings).unwrap();
+        let login = json!({
+            "challenge": challenge,
+            "password_wrap": key.wrap_with_password(&keys, settings).unwrap(),
+            "key_id": key.key_id(),
+        });
+        ("200 OK", login.to_string())
+    }
+
+    /// The step the record names, by kind.
+    fn pending_kind() -> Option<PendingKind> {
+        pending().unwrap().map(|pending| pending.step)
+    }
+
+    #[test]
+    fn long_code_never_sent() {
+        let (address, served) = serve(Vec::new());
+        note_replaying(&address);
+        let code = "\u{E9}".repeat(SIGNUP_CODE_MAX_BYTES / 2 + 1);
+        let error = sign_up(&address, "anna", PASSWORD, Some(&code), &device()).unwrap_err();
+        assert_eq!(error.kind(), "invalid", "{error}");
+        assert_eq!(pending_kind(), None);
+        assert!(served.join().unwrap().is_empty());
+    }
+
+    #[test]
+    fn signed_in_refuses_sign_in() {
+        // Before the server is asked.
+        let (address, served) = serve(Vec::new());
+        signed_in(&address, &AccountKey::new().unwrap());
+        let error = sign_in(&address, "anna", PASSWORD, &device()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(concat!("This ", device!(), " is signed in already")),
+            "{error}"
+        );
+        assert!(served.join().unwrap().is_empty());
+    }
+
+    #[test]
+    fn lost_sign_up_finished_later() {
+        // Every send carries one id and one body, signed by the new keys.
+        let (address, served) = serve(vec![
+            no_answer(),
+            ("504 Gateway Timeout", String::new()),
+            ("201 Created", session_reply("anna")),
+        ]);
+        note_replaying(&address);
+        let error = sign_up(&address, "anna", PASSWORD, None, &device()).unwrap_err();
+        assert_eq!(error.kind(), "offline", "{error}");
+        assert!(error.to_string().contains("Finish"), "{error}");
+        assert_eq!(pending_kind(), Some(PendingKind::SignUp));
+        assert_eq!(session::kept().unwrap(), None);
+        // As after a restart, from the record alone.
+        let shown = finish(&device()).unwrap().unwrap();
+        assert_eq!(pending_kind(), None);
+        let requests = served.join().unwrap();
+        let id = requests[0].header("idempotency-key").unwrap();
+        for sent in &requests[1..] {
+            assert_eq!(sent.header("idempotency-key"), Some(id));
+            assert_eq!(sent.body, requests[0].body);
+            assert_eq!(
+                sent.header("vaultime-signature"),
+                requests[0].header("vaultime-signature")
+            );
+        }
+        signed_up_with(&shown, &requests);
+    }
+
+    #[test]
+    fn refused_sign_up_lets_go() {
+        let wrong = r#"{"error":{"message":"the sign-up code is not right"}}"#;
+        let (address, served) = serve(vec![
+            no_answer(),
+            no_answer(),
+            ("403 Forbidden", wrong.into()),
+        ]);
+        note_replaying(&address);
+        sign_up(&address, "anna", PASSWORD, None, &device()).unwrap_err();
+        let error = finish(&device()).unwrap_err();
+        assert!(error.to_string().contains("not right"), "{error}");
+        assert_eq!(pending_kind(), None);
+        assert_eq!(finish(&device()).unwrap(), None);
+        served.join().unwrap();
+    }
+
+    /// A server that made the account of a sign-up, whose answer it no
+    /// longer keeps when the sign-up goes again, and that signs in whoever
+    /// holds `login_key`, else the sign-up's own, for `count` requests.
+    fn made_and_forgot(
+        login_key: Option<String>,
+        count: usize,
+    ) -> (String, JoinHandle<Vec<Request>>) {
+        serve_fn(count, move |requests| {
+            let sent = requests[0].json();
+            match requests.len() {
+                1 | 2 => no_answer(),
+                3 => {
+                    let taken = r#"{"error":{"message":"that username is taken"}}"#;
+                    ("409 Conflict", taken.into())
+                }
+                4 if login_key
+                    .as_deref()
+                    .is_some_and(|key| requests[3].json()["login_key"] != key) =>
+                {
+                    let wrong = r#"{"error":{"message":"invalid username or password"}}"#;
+                    ("401 Unauthorized", wrong.into())
+                }
+                4 => {
+                    let login = json!({
+                        "challenge": "c4",
+                        "password_wrap": sent["password_wrap"],
+                        "key_id": sent["key_id"],
+                    });
+                    ("200 OK", login.to_string())
+                }
+                _ => ("200 OK", session_reply("anna")),
+            }
+        })
+    }
+
+    #[test]
+    fn forgotten_sign_up_signs_in() {
+        // Its own login key opens the account, which then shows its key.
+        let (address, served) = made_and_forgot(None, 5);
+        note_replaying(&address);
+        sign_up(&address, "anna", PASSWORD, None, &device()).unwrap_err();
+        let shown = finish(&device()).unwrap().unwrap();
+        assert_eq!(pending_kind(), None);
+        let requests = served.join().unwrap();
+        assert_eq!(
+            requests[3].json()["login_key"],
+            requests[0].json()["login_key"]
+        );
+        assert!(requests[4].head.starts_with("POST /v2/devices/register "));
+        assert!(
+            requests[4]
+                .header("vaultime-signature")
+                .unwrap()
+                .starts_with("c4.")
+        );
+        signed_up_with(&shown, &requests);
+    }
+
+    #[test]
+    fn taken_name_lets_go() {
+        let (address, served) = made_and_forgot(Some("another key".into()), 4);
+        note_replaying(&address);
+        sign_up(&address, "anna", PASSWORD, None, &device()).unwrap_err();
+        let error = finish(&device()).unwrap_err();
+        assert!(error.to_string().contains("taken"), "{error}");
+        assert_eq!(pending_kind(), None);
+        assert_eq!(served.join().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn pending_step_refuses_another() {
+        let (address, served) = serve(vec![no_answer(), no_answer()]);
+        note_replaying(&address);
+        sign_up(&address, "anna", PASSWORD, None, &device()).unwrap_err();
+        let error = sign_in(&address, "anna", PASSWORD, &device()).unwrap_err();
+        assert!(error.to_string().contains("Finish"), "{error}");
+        assert_eq!(served.join().unwrap().len(), 2);
+        // Signing out leaves it, and a new one may go.
+        sign_out().unwrap();
+        assert_eq!(pending_kind(), None);
+        session::may_begin().unwrap();
+    }
+
+    #[test]
+    fn unkept_answer_finished_later() {
+        // The server made the account, whose sign-in the store did not take.
+        let (address, served) = serve(vec![
+            ("201 Created", session_reply("anna")),
+            ("201 Created", session_reply("anna")),
+        ]);
+        note_replaying(&address);
+        // The record of the step goes in, the sign-in it opened does not.
+        secure_storage::fail_after(1, 1, false);
+        let error = sign_up(&address, "anna", PASSWORD, None, &device()).unwrap_err();
+        assert!(error.to_string().contains("secure storage"), "{error}");
+        assert_eq!(pending_kind(), Some(PendingKind::SignUp));
+        let shown = finish(&device()).unwrap().unwrap();
+        let requests = served.join().unwrap();
+        assert_eq!(
+            requests[1].header("idempotency-key"),
+            requests[0].header("idempotency-key")
+        );
+        signed_up_with(&shown, &requests);
+    }
+
+    #[test]
+    fn lost_register_finished_later() {
+        // Each send signs over a challenge of its own sign-in.
+        let key = AccountKey::new().unwrap();
+        let settings = KdfSettings::new().unwrap();
+        let (address, served) = serve(vec![
+            kdf(&settings),
+            login(&key, &settings, "c7"),
+            no_answer(),
+            login(&key, &settings, "c8"),
+            no_answer(),
+            login(&key, &settings, "c9"),
+            ("200 OK", session_reply("anna")),
+        ]);
+        note_replaying(&address);
+        let error = sign_in(&address, "anna", PASSWORD, &device()).unwrap_err();
+        assert_eq!(error.kind(), "offline", "{error}");
+        assert_eq!(pending_kind(), Some(PendingKind::SignIn));
+        assert_eq!(finish(&device()).unwrap(), None);
+        assert!(session::Online::open().unwrap().key == key);
+        let requests = served.join().unwrap();
+        let keys = stretch(PASSWORD, &settings).unwrap();
+        for (at, challenge) in [(2, "c7"), (4, "c8"), (6, "c9")] {
+            assert!(requests[at].head.starts_with("POST /v2/devices/register "));
+            assert_eq!(requests[at].body, requests[2].body);
+            assert_eq!(
+                requests[at].header("idempotency-key"),
+                requests[2].header("idempotency-key")
+            );
+            let signature = requests[at].header("vaultime-signature").unwrap();
+            assert!(signature.starts_with(&format!("{challenge}.")));
+            assert_eq!(
+                requests[at - 1].json()["login_key"],
+                hex::encode(&keys.login_key)
+            );
+        }
+    }
+
+    #[test]
+    fn recovery_key_sets_new_password() {
+        // Its change is signed over the recovery's challenge, and this device
+        // then registers with the keys of the new password, at a server that
+        // went away meanwhile and came back.
+        let key = AccountKey::new().unwrap();
+        let recovery = RecoveryKey::new().unwrap();
+        let reply = json!({
+            "account_id": "account-1",
+            "challenge": "r1",
+            "recovery_wrap": key.wrap_with_recovery(&recovery).unwrap(),
+            "key_id": key.key_id(),
+        });
+        let login = json!({ "challenge": "l2", "password_wrap": "unread", "key_id": key.key_id() });
+        let (address, served) = serve(vec![
+            ("200 OK", reply.to_string()),
+            ("204 No Content", String::new()),
+            ("503 Service Unavailable", String::new()),
+            ("200 OK", login.to_string()),
+            ("200 OK", session_reply("anna")),
+        ]);
+        note_replaying(&address);
+        let typed = recovery.display().to_lowercase();
+        let new = "a whole new password, long";
+        assert!(recover(&address, "anna", &typed, new, &device()).is_err());
+        assert_eq!(pending_kind(), Some(PendingKind::SignIn));
+        assert_eq!(finish(&device()).unwrap(), None);
+        assert!(session::Online::open().unwrap().key == key);
+
+        let requests = served.join().unwrap();
+        assert_eq!(
+            requests[0].json()["recovery_login_key"],
+            hex::encode(&*recovery.login_key())
+        );
+        let body = requests[1].json();
+        assert_eq!(body["sign_out_others"], false);
+        opens_with(&body, new, &key);
+        for at in [2, 3] {
+            assert!(requests[at].head.starts_with("POST /v2/auth/login "));
+            assert_eq!(requests[at].json()["login_key"], body["login_key"]);
+        }
+        assert!(
+            requests[4]
+                .header("vaultime-signature")
+                .unwrap()
+                .starts_with("l2.")
+        );
+        let (challenge, signature) = requests[1]
+            .header("vaultime-signature")
+            .unwrap()
+            .split_once('.')
+            .unwrap();
+        assert_eq!(challenge, "r1");
+        verify(
+            &hex::encode(key.signing_key().verifying_key().as_bytes()),
+            &format!(
+                "vaultime change v1\nr1\nPOST /v2/auth/recover/password\n{}",
+                digest(&requests[1].body)
+            ),
+            signature,
+        );
+    }
+
+    #[test]
+    fn lost_recovery_key_finished_later() {
+        let (address, served) = serve(vec![
+            kdf(&KdfSettings::new().unwrap()),
+            challenge("c5"),
+            no_answer(),
+            challenge("c6"),
+            no_answer(),
+            challenge("c7"),
+            ("204 No Content", String::new()),
+        ]);
+        signed_in(&address, &AccountKey::new().unwrap());
+        let error = new_recovery_key(PASSWORD).unwrap_err();
+        assert_eq!(error.kind(), "offline", "{error}");
+        assert_eq!(pending_kind(), Some(PendingKind::NewRecoveryKey));
+        // Nothing else uses the account meanwhile.
+        let paused = session::Online::open().err().unwrap();
+        assert!(paused.to_string().contains("Finish"), "{paused}");
+        let shown = finish(&device()).unwrap().unwrap();
+        assert_eq!(pending_kind(), None);
+        let requests = served.join().unwrap();
+        for at in [4, 6] {
+            assert_eq!(requests[at].body, requests[2].body);
+            assert_eq!(
+                requests[at].header("idempotency-key"),
+                requests[2].header("idempotency-key")
+            );
+        }
+        assert!(
+            requests[6]
+                .header("vaultime-signature")
+                .unwrap()
+                .starts_with("c7.")
+        );
+        let recovery = RecoveryKey::parse(&shown.key).unwrap();
+        assert_eq!(
+            requests[2].json()["recovery_login_key"],
+            hex::encode(&*recovery.login_key())
+        );
+    }
+
+    #[test]
+    fn refused_change_lets_go() {
+        let wrong =
+            r#"{"error":{"code":"wrong_password","message":"the current password is wrong"}}"#;
+        let (address, served) = serve(vec![
+            kdf(&KdfSettings::new().unwrap()),
+            challenge("c5"),
+            no_answer(),
+            challenge("c6"),
+            no_answer(),
+            challenge("c7"),
+            ("403 Forbidden", wrong.into()),
+        ]);
+        signed_in(&address, &AccountKey::new().unwrap());
+        change_password(PASSWORD, NEW_PASSWORD, false).unwrap_err();
+        let error = finish(&device()).unwrap_err();
+        assert_eq!(error.kind(), "invalid", "{error}");
+        assert_eq!(pending_kind(), None);
+        assert!(session::Online::open().is_ok());
+        served.join().unwrap();
+    }
+
+    /// A deletion of the account whose answer got lost.
+    fn lost_deletion(mut after: Vec<(&'static str, String)>) -> (String, JoinHandle<Vec<Request>>) {
+        let mut answers = vec![
+            kdf(&KdfSettings::new().unwrap()),
+            challenge("c8"),
+            no_answer(),
+            challenge("c9"),
+            no_answer(),
+        ];
+        answers.append(&mut after);
+        let (address, served) = serve(answers);
+        signed_in(&address, &AccountKey::new().unwrap());
+        let error = delete_account(PASSWORD).unwrap_err();
+        assert_eq!(error.kind(), "offline", "{error}");
+        assert_eq!(pending_kind(), Some(PendingKind::DeleteAccount));
+        (address, served)
+    }
+
+    #[test]
+    fn lost_deletion_finished_later() {
+        let (_, served) = lost_deletion(vec![challenge("c10"), ("204 No Content", String::new())]);
+        assert_eq!(finish(&device()).unwrap(), None);
+        assert_eq!(session::kept_record().unwrap(), None);
+        let requests = served.join().unwrap();
+        assert!(requests[6].head.starts_with("DELETE /v2/account "));
+        assert_eq!(requests[6].body, requests[2].body);
+    }
+
+    #[test]
+    fn ended_deletion_answers_kept() {
+        // The sign-in went with the account, so only the answer the server
+        // kept tells, for the token it went with.
+        let (_, served) = lost_deletion(vec![
+            refused(),
+            refused(),
+            ("204 No Content\r\nIdempotent-Replayed: true", String::new()),
+        ]);
+        assert_eq!(finish(&device()).unwrap(), None);
+        assert_eq!(session::kept_record().unwrap(), None);
+        let requests = served.join().unwrap();
+        assert!(requests[6].head.starts_with("POST /v2/auth/refresh "));
+        let asked = &requests[7];
+        assert!(asked.head.starts_with("DELETE /v2/account "));
+        assert_eq!(asked.header("authorization"), Some("Bearer access"));
+        assert_eq!(asked.header("vaultime-signature"), None);
+        assert_eq!(
+            asked.header("idempotency-key"),
+            requests[2].header("idempotency-key")
+        );
+    }
+
+    #[test]
+    fn ended_deletion_signs_out() {
+        // A server that kept no answer made nothing of the deletion.
+        let (_, served) = lost_deletion(vec![refused(), refused(), refused()]);
+        let error = finish(&device()).unwrap_err();
+        assert_eq!(error.kind(), "signed_out", "{error}");
+        assert!(error.to_string().contains("still there"), "{error}");
+        assert_eq!(session::kept_record().unwrap(), None);
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn largest_steps_fit() {
+        // Every part at its longest, the letters of four bytes each.
+        let wide = |count: usize| "\u{1F600}".repeat(count);
+        let device = ThisDevice {
+            client_device_id: "install-1".into(),
+            name: Some(wide(crate::constants::DEVICE_NAME_MAX_CHARS)),
+        };
+        let account = NewAccount::new(PASSWORD, None).unwrap();
+        let username = "a".repeat(64);
+        let code = wide(SIGNUP_CODE_MAX_BYTES / 4);
+        let body = SignUp {
+            keys: account.body(&device).unwrap(),
+            username: &username,
+            signup_code: Some(&code),
+        };
+        let pending = account.pending(Step::SignUp, &body).unwrap();
+        let sign_up = Record::pending(
+            &record::longest_address(),
+            record::longest_trust(),
+            &username,
+            &account.key,
+            pending,
+        );
+        let old_name = wide(254);
+        // The older Vaultime set no longest password.
+        let old_password = wide(64);
+        let body = Upgrade {
+            keys: account.body(&device).unwrap(),
+            old_password: &old_password,
+        };
+        let step = Step::Move {
+            old_account_id: "0".repeat(36),
+        };
+        let pending = account.pending(step, &body).unwrap();
+        let moving = Record::pending(
+            &record::longest_address(),
+            record::longest_trust(),
+            "",
+            &account.key,
+            pending,
+        );
+        let recovery = RecoveryKey::new().unwrap();
+        let proof = Proof {
+            current_login_key: SecretHex::of(&[0; 32]),
+            key_id: account.key.key_id(),
+        };
+        let body = Proven {
+            change: NewRecovery {
+                recovery_login_key: SecretHex::of(&*recovery.login_key()),
+                recovery_wrap: account.key.wrap_with_recovery(&recovery).unwrap(),
+            },
+            proof,
+        };
+        let change = Pending {
+            request_id: RequestId::new().unwrap(),
+            step: Step::NewRecoveryKey,
+            body: json_text(&body).unwrap(),
+            key_to_show: Some(SecretText::from(recovery.display())),
+        };
+        // A name of 0.7 as long as a mail address can be, 254 bytes.
+        let name = format!("{}@a", wide(63));
+        let changing =
+            record::largest_signed_in(name.clone(), &account.key).with_change(Some(change));
+        let (new_body, _, _) = NewPassword::with_keys(NEW_PASSWORD, &account.key, true).unwrap();
+        let body = Proven {
+            change: new_body,
+            proof: Proof {
+                current_login_key: SecretHex::of(&[0; 32]),
+                key_id: account.key.key_id(),
+            },
+        };
+        let change = Pending {
+            request_id: RequestId::new().unwrap(),
+            step: Step::NewPassword,
+            body: json_text(&body).unwrap(),
+            key_to_show: None,
+        };
+        let new_password = record::largest_signed_in(name, &account.key).with_change(Some(change));
+        // A deletion fits beside any name of 0.7.
+        let proof = Proof {
+            current_login_key: SecretHex::of(&[0; 32]),
+            key_id: account.key.key_id(),
+        };
+        let change = Pending {
+            request_id: RequestId::new().unwrap(),
+            step: Step::DeleteAccount,
+            body: json_text(&proof).unwrap(),
+            key_to_show: None,
+        };
+        let deleting = record::largest_signed_in(old_name, &account.key).with_change(Some(change));
+        for record in [sign_up, moving, changing, new_password, deleting] {
+            record::write(&record::writing(), &record).unwrap();
+            assert_eq!(session::kept_record().unwrap(), Some(record));
+        }
     }
 
     #[test]
@@ -1604,88 +2119,6 @@ mod tests {
         };
         session::keep_over(&stored, key).unwrap();
         note_replaying(address);
-    }
-
-    #[test]
-    fn sign_in_keeps_earlier_one() {
-        let key = AccountKey::new().unwrap();
-        let settings = KdfSettings::new().unwrap();
-        let keys = stretch(PASSWORD, &settings).unwrap();
-        let login = json!({
-            "account_id": "account-1",
-            "challenge": "c7",
-            "password_wrap": key.wrap_with_password(&keys, &settings).unwrap(),
-            "key_id": key.key_id(),
-        });
-        let (address, served) = serve(vec![
-            ("200 OK", serde_json::to_string(&settings.wire()).unwrap()),
-            ("200 OK", login.to_string()),
-            ("200 OK", session_reply("anna")),
-            ("200 OK", r#"{"success":true}"#.into()),
-        ]);
-        // A claim kept a sign-in while this one was asked.
-        let earlier = AccountKey::new().unwrap();
-        signed_in(&address, &earlier);
-        let refused = sign_in(&address, "anna", PASSWORD, &device()).unwrap_err();
-        assert!(
-            refused
-                .to_string()
-                .contains(concat!("This ", device!(), " is signed in already")),
-            "{refused}"
-        );
-        assert!(session::Online::open().unwrap().key == earlier);
-        // The session the server handed out for this sign-in ends.
-        let requests = served.join().unwrap();
-        assert!(requests[3].head.starts_with("POST /v2/auth/logout "));
-    }
-
-    #[test]
-    fn recovery_key_sets_new_password() {
-        // Its change is signed over the recovery's challenge.
-        let key = AccountKey::new().unwrap();
-        let recovery = RecoveryKey::new().unwrap();
-        let reply = json!({
-            "account_id": "account-1",
-            "challenge": "r1",
-            "recovery_wrap": key.wrap_with_recovery(&recovery).unwrap(),
-            "key_id": key.key_id(),
-        });
-        // The sign-in after it, with the keys of the new password, ends at
-        // a server that went away meanwhile.
-        let (address, served) = serve(vec![
-            ("200 OK", reply.to_string()),
-            ("204 No Content", String::new()),
-            ("503 Service Unavailable", String::new()),
-        ]);
-        note_replaying(&address);
-        let typed = recovery.display().to_lowercase();
-        let new = "a whole new password, long";
-        assert!(recover(&address, "anna", &typed, new, &device()).is_err());
-
-        let requests = served.join().unwrap();
-        assert_eq!(
-            requests[0].json()["recovery_login_key"],
-            hex::encode(&*recovery.login_key())
-        );
-        let body = requests[1].json();
-        assert_eq!(body["sign_out_others"], false);
-        opens_with(&body, new, &key);
-        assert!(requests[2].head.starts_with("POST /v2/auth/login "));
-        assert_eq!(requests[2].json()["login_key"], body["login_key"]);
-        let (challenge, signature) = requests[1]
-            .header("vaultime-signature")
-            .unwrap()
-            .split_once('.')
-            .unwrap();
-        assert_eq!(challenge, "r1");
-        verify(
-            &hex::encode(key.signing_key().verifying_key().as_bytes()),
-            &format!(
-                "vaultime change v1\nr1\nPOST /v2/auth/recover/password\n{}",
-                digest(&requests[1].body)
-            ),
-            signature,
-        );
     }
 
     #[test]
@@ -1757,7 +2190,6 @@ mod tests {
         ]);
         signed_in(&address, &key);
         let shown = new_recovery_key(PASSWORD).unwrap();
-        assert_eq!(shown.unsettled, None);
         let recovery = RecoveryKey::parse(&shown.key).unwrap();
 
         let requests = served.join().unwrap();
@@ -1777,168 +2209,6 @@ mod tests {
         assert!(opened == Some(key));
     }
 
-    #[test]
-    fn lost_recovery_key_counts() {
-        let current = KdfSettings::new().unwrap();
-        let (address, served) = serve_fn(6, move |requests| match requests.len() {
-            1 => kdf(&current),
-            2 => challenge("c5"),
-            3 | 5 => no_answer(),
-            4 => challenge("c6"),
-            _ => ("200 OK", r#"{"challenge":"r1"}"#.into()),
-        });
-        signed_in(&address, &AccountKey::new().unwrap());
-        let shown = new_recovery_key(PASSWORD).unwrap();
-        assert_eq!(shown.unsettled, None);
-        let requests = served.join().unwrap();
-        assert!(requests[5].head.starts_with("POST /v2/auth/recover "));
-        let (sent, probe) = (requests[2].json(), requests[5].json());
-        assert_eq!(probe["username"], "anna");
-        assert_eq!(probe["recovery_login_key"], sent["recovery_login_key"]);
-        let recovery = RecoveryKey::parse(&shown.key).unwrap();
-        assert_eq!(
-            sent["recovery_login_key"],
-            hex::encode(&*recovery.login_key())
-        );
-    }
-
-    #[test]
-    fn lost_recovery_key_sent_again() {
-        let current = KdfSettings::new().unwrap();
-        let (address, served) = serve(vec![
-            kdf(&current),
-            challenge("c5"),
-            no_answer(),
-            challenge("c6"),
-            no_answer(),
-            ("401 Unauthorized", String::new()),
-            challenge("c7"),
-            ("204 No Content", String::new()),
-        ]);
-        signed_in(&address, &AccountKey::new().unwrap());
-        assert_eq!(new_recovery_key(PASSWORD).unwrap().unsettled, None);
-        let requests = served.join().unwrap();
-        // Every send carries the same body under the same id.
-        for again in [4, 7] {
-            assert_eq!(requests[again].body, requests[2].body);
-            assert_eq!(
-                requests[again].header("idempotency-key"),
-                requests[2].header("idempotency-key")
-            );
-        }
-    }
-
-    #[test]
-    fn busy_resend_leaves_unsettled() {
-        // The server failed the second try, and the first may still come through.
-        let updated = || {
-            (
-                "503 Service Unavailable",
-                r#"{"error":{"message":"the server is being updated"}}"#.to_owned(),
-            )
-        };
-        let (address, served) = serve(vec![
-            kdf(&KdfSettings::new().unwrap()),
-            challenge("c5"),
-            no_answer(),
-            challenge("c6"),
-            no_answer(),
-            ("401 Unauthorized", String::new()),
-            challenge("c7"),
-            updated(),
-            challenge("c8"),
-            updated(),
-            ("401 Unauthorized", String::new()),
-        ]);
-        signed_in(&address, &AccountKey::new().unwrap());
-        let unsettled = new_recovery_key(PASSWORD).unwrap().unsettled.unwrap();
-        assert!(unsettled.contains("Keep both"));
-        assert!(unsettled.contains("server is being updated"), "{unsettled}");
-        served.join().unwrap();
-    }
-
-    #[test]
-    fn bare_refusal_adds_no_reason() {
-        // As above, from a proxy in front that answers with its own text.
-        let (address, served) = serve(vec![
-            kdf(&KdfSettings::new().unwrap()),
-            challenge("c5"),
-            no_answer(),
-            challenge("c6"),
-            no_answer(),
-            ("401 Unauthorized", String::new()),
-            challenge("c7"),
-            ("503 Service Unavailable", "Down for now".into()),
-            challenge("c8"),
-            ("503 Service Unavailable", "Down for now".into()),
-            ("401 Unauthorized", String::new()),
-        ]);
-        signed_in(&address, &AccountKey::new().unwrap());
-        let unsettled = new_recovery_key(PASSWORD).unwrap().unsettled.unwrap();
-        assert!(unsettled.contains("Keep both"));
-        assert!(!unsettled.contains("server said"), "{unsettled}");
-        served.join().unwrap();
-    }
-
-    #[test]
-    fn failed_resend_leaves_unsettled() {
-        // The first may still come through after the server said it had not.
-        let (address, served) = serve(vec![
-            kdf(&KdfSettings::new().unwrap()),
-            challenge("c5"),
-            no_answer(),
-            challenge("c6"),
-            no_answer(),
-            ("401 Unauthorized", String::new()),
-            no_answer(),
-        ]);
-        signed_in(&address, &AccountKey::new().unwrap());
-        let shown = new_recovery_key(PASSWORD).unwrap();
-        assert!(shown.unsettled.unwrap().contains("Keep both"));
-        served.join().unwrap();
-    }
-
-    #[test]
-    fn refused_password_resend_unknown() {
-        let current = KdfSettings::new().unwrap();
-        let wrong =
-            r#"{"error":{"code":"wrong_password","message":"the current password is wrong"}}"#;
-        let (address, served) = serve(vec![
-            kdf(&current),
-            challenge("c6"),
-            no_answer(),
-            challenge("c7"),
-            no_answer(),
-            kdf(&current),
-            challenge("c8"),
-            ("403 Forbidden", wrong.into()),
-            no_answer(),
-        ]);
-        signed_in(&address, &AccountKey::new().unwrap());
-        let error = change_password(PASSWORD, NEW_PASSWORD, false).unwrap_err();
-        assert_eq!(error.kind(), "offline", "{error}");
-        assert!(error.to_string().contains("may have changed"), "{error}");
-        served.join().unwrap();
-    }
-
-    #[test]
-    fn unknown_recovery_key_shown_unsettled() {
-        let current = KdfSettings::new().unwrap();
-        let (address, served) = serve(vec![
-            kdf(&current),
-            challenge("c5"),
-            no_answer(),
-            challenge("c6"),
-            no_answer(),
-            no_answer(),
-        ]);
-        signed_in(&address, &AccountKey::new().unwrap());
-        let shown = new_recovery_key(PASSWORD).unwrap();
-        assert!(RecoveryKey::parse(&shown.key).is_some());
-        assert!(shown.unsettled.unwrap().contains("Keep both"));
-        served.join().unwrap();
-    }
-
     /// A request that gets no answer.
     fn no_answer() -> (&'static str, String) {
         (NO_ANSWER, String::new())
@@ -1951,115 +2221,6 @@ mod tests {
     /// The settings of a password the server names.
     fn kdf(settings: &KdfSettings) -> (&'static str, String) {
         ("200 OK", serde_json::to_string(&settings.wire()).unwrap())
-    }
-
-    /// The settings of the password `request` sent, as the server names them.
-    fn sent_kdf(request: &Request) -> (&'static str, String) {
-        ("200 OK", request.json()["kdf"].to_string())
-    }
-
-    #[test]
-    fn lost_password_counts_made() {
-        let current = KdfSettings::new().unwrap();
-        let (address, served) = serve_fn(6, move |requests| match requests.len() {
-            1 => kdf(&current),
-            2 => challenge("c6"),
-            3 | 5 => no_answer(),
-            4 => challenge("c7"),
-            _ => sent_kdf(&requests[2]),
-        });
-        signed_in(&address, &AccountKey::new().unwrap());
-        change_password(PASSWORD, NEW_PASSWORD, false).unwrap();
-        let requests = served.join().unwrap();
-        assert!(requests[5].head.starts_with("POST /v2/auth/params "));
-        assert_eq!(requests[5].json()["username"], "anna");
-    }
-
-    #[test]
-    fn lost_new_password_sent_again() {
-        let current = KdfSettings::new().unwrap();
-        let (address, served) = serve(vec![
-            kdf(&current),
-            challenge("c6"),
-            no_answer(),
-            challenge("c7"),
-            no_answer(),
-            kdf(&current),
-            challenge("c8"),
-            ("204 No Content", String::new()),
-        ]);
-        signed_in(&address, &AccountKey::new().unwrap());
-        change_password(PASSWORD, NEW_PASSWORD, false).unwrap();
-        let requests = served.join().unwrap();
-        // The same body under the same id, signed over a new challenge.
-        for (again, challenge) in [(4, "c7."), (7, "c8.")] {
-            assert_eq!(requests[again].body, requests[2].body);
-            assert_eq!(
-                requests[again].header("idempotency-key"),
-                requests[2].header("idempotency-key")
-            );
-            let signature = requests[again].header("vaultime-signature").unwrap();
-            assert!(signature.starts_with(challenge), "{signature}");
-        }
-    }
-
-    #[test]
-    fn late_password_counts_refused() {
-        // The first came through only after the server said it had not.
-        let current = KdfSettings::new().unwrap();
-        let wrong =
-            r#"{"error":{"code":"wrong_password","message":"the current password is wrong"}}"#;
-        let (address, served) = serve_fn(9, move |requests| match requests.len() {
-            1 | 6 => kdf(&current),
-            2 | 4 | 7 => challenge("c6"),
-            3 | 5 => no_answer(),
-            8 => ("403 Forbidden", wrong.into()),
-            _ => sent_kdf(&requests[2]),
-        });
-        signed_in(&address, &AccountKey::new().unwrap());
-        change_password(PASSWORD, NEW_PASSWORD, false).unwrap();
-        served.join().unwrap();
-    }
-
-    #[test]
-    fn unknown_new_password_says_so() {
-        let current = KdfSettings::new().unwrap();
-        let (address, served) = serve(vec![
-            kdf(&current),
-            challenge("c6"),
-            no_answer(),
-            challenge("c7"),
-            no_answer(),
-            no_answer(),
-        ]);
-        signed_in(&address, &AccountKey::new().unwrap());
-        let error = change_password(PASSWORD, NEW_PASSWORD, false).unwrap_err();
-        assert_eq!(error.kind(), "offline");
-        assert!(error.to_string().contains("may have changed"), "{error}");
-        served.join().unwrap();
-    }
-
-    #[test]
-    fn password_lost_twice_says_so() {
-        let current = KdfSettings::new().unwrap();
-        let (address, served) = serve(vec![
-            kdf(&current),
-            challenge("c6"),
-            no_answer(),
-            challenge("c7"),
-            no_answer(),
-            kdf(&current),
-            challenge("c8"),
-            no_answer(),
-            challenge("c9"),
-            no_answer(),
-            kdf(&current),
-        ]);
-        signed_in(&address, &AccountKey::new().unwrap());
-        let error = change_password(PASSWORD, NEW_PASSWORD, false).unwrap_err();
-        assert_eq!(error.kind(), "offline");
-        assert!(error.to_string().contains("has not changed yet"), "{error}");
-        served.join().unwrap();
     }
 
     /// A refusal of the sign-in, as for a deleted account.
@@ -2106,128 +2267,9 @@ mod tests {
         served.join().unwrap();
     }
 
-    #[test]
-    fn lost_deletion_says_so() {
-        // Deleted, or another device ended this one's sign-in meanwhile.
-        let (address, served) = serve(vec![
-            kdf(&KdfSettings::new().unwrap()),
-            challenge("c8"),
-            no_answer(),
-            challenge("c9"),
-            no_answer(),
-            refused(),
-            refused(),
-        ]);
-        signed_in(&address, &AccountKey::new().unwrap());
-        let error = delete_account(PASSWORD).unwrap_err();
-        assert_eq!(error.kind(), "signed_out", "{error}");
-        assert!(
-            error.to_string().contains("may have been deleted"),
-            "{error}"
-        );
-        assert_eq!(session::kept().unwrap(), None);
-        let requests = served.join().unwrap();
-        assert!(requests[5].head.starts_with("GET /v2/account/challenge "));
-    }
-
-    #[test]
-    fn lost_deletion_sent_again() {
-        let (address, served) = serve(vec![
-            kdf(&KdfSettings::new().unwrap()),
-            challenge("c8"),
-            no_answer(),
-            challenge("c9"),
-            no_answer(),
-            challenge("c10"),
-            challenge("c11"),
-            ("204 No Content", String::new()),
-        ]);
-        signed_in(&address, &AccountKey::new().unwrap());
-        delete_account(PASSWORD).unwrap();
-        let requests = served.join().unwrap();
-        assert!(requests[7].head.starts_with("DELETE /v2/account "));
-        assert_eq!(requests[7].json(), requests[2].json());
-        assert_eq!(session::kept().unwrap(), None);
-    }
-
-    #[test]
-    fn resent_deletion_signs_out() {
-        let (address, served) = serve(vec![
-            kdf(&KdfSettings::new().unwrap()),
-            challenge("c8"),
-            no_answer(),
-            challenge("c9"),
-            no_answer(),
-            challenge("c10"),
-            refused(),
-            refused(),
-        ]);
-        signed_in(&address, &AccountKey::new().unwrap());
-        let error = delete_account(PASSWORD).unwrap_err();
-        assert_eq!(error.kind(), "signed_out", "{error}");
-        assert!(
-            error.to_string().contains("may have been deleted"),
-            "{error}"
-        );
-        assert_eq!(session::kept().unwrap(), None);
-        served.join().unwrap();
-    }
-
-    #[test]
-    fn unknown_deletion_says_so() {
-        let (address, served) = serve(vec![
-            kdf(&KdfSettings::new().unwrap()),
-            challenge("c8"),
-            no_answer(),
-            challenge("c9"),
-            no_answer(),
-            no_answer(),
-        ]);
-        signed_in(&address, &AccountKey::new().unwrap());
-        let error = delete_account(PASSWORD).unwrap_err();
-        assert_eq!(error.kind(), "offline", "{error}");
-        assert!(
-            error.to_string().contains("may have been deleted"),
-            "{error}"
-        );
-        assert!(session::kept().unwrap().is_some());
-        served.join().unwrap();
-    }
-
-    /// Answers a sign-up or a move the server made whose answer got lost,
-    /// by what request `sent_at` sent: `before` answers the requests up to
-    /// it and some after, then come `probes` times the settings of its
-    /// password, a sign-in with its wrap and the session of its device.
-    fn made_account(
-        sent_at: usize,
-        before: Vec<(&'static str, String)>,
-        probes: usize,
-    ) -> impl FnMut(&[Request]) -> (&'static str, String) {
-        move |requests| {
-            let index = requests.len() - 1;
-            let Some(after) = index.checked_sub(before.len()) else {
-                return before[index].clone();
-            };
-            let sent = requests[sent_at].json();
-            if after < probes {
-                return ("200 OK", sent["kdf"].to_string());
-            }
-            if after > probes {
-                return ("200 OK", session_reply("anna"));
-            }
-            let login = json!({
-                "challenge": "c1",
-                "password_wrap": sent["password_wrap"],
-                "key_id": sent["key_id"],
-            });
-            ("200 OK", login.to_string())
-        }
-    }
-
     /// Checks that `shown` is the recovery key of the account the first
     /// request of `requests` made, and that this device is signed in to it.
     fn signed_up_with(shown: &ShownKey, requests: &[Request]) {
-        assert_eq!(shown.unsettled, None);
         let sent = requests[0].json();
         let opened = AccountKey::open_recovery_wrap(
             sent["recovery_wrap"].as_str().unwrap(),
@@ -2235,21 +2277,6 @@ mod tests {
             sent["key_id"].as_str().unwrap(),
         );
         assert!(opened == Some(session::Online::open().unwrap().key));
-    }
-
-    #[test]
-    fn lost_sign_up_signs_in() {
-        // A proxy that gave up waiting for the server's answer.
-        let (address, served) = serve_fn(
-            4,
-            made_account(0, vec![("504 Gateway Timeout", String::new())], 1),
-        );
-        note_replaying(&address);
-        let shown = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
-        let requests = served.join().unwrap();
-        assert!(requests[1].head.starts_with("POST /v2/auth/params "));
-        assert!(requests[3].head.starts_with("POST /v2/devices/register "));
-        signed_up_with(&shown, &requests);
     }
 
     #[test]
@@ -2281,106 +2308,6 @@ mod tests {
     }
 
     #[test]
-    fn lost_sign_up_sent_again() {
-        let made_up =
-            json!({ "salt": "ab".repeat(16), "memory_kib": 65536, "passes": 3, "lanes": 4 });
-        let (address, served) = serve(vec![
-            (NO_ANSWER, String::new()),
-            ("200 OK", made_up.to_string()),
-            ("201 Created", session_reply("anna")),
-        ]);
-        note_replaying(&address);
-        let shown = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
-        let requests = served.join().unwrap();
-        let (first, again) = (requests[0].json(), requests[2].json());
-        assert_eq!(
-            (&again["kdf"], &again["key_id"]),
-            (&first["kdf"], &first["key_id"])
-        );
-        signed_up_with(&shown, &requests);
-    }
-
-    #[test]
-    fn unknown_sign_up_finished_later() {
-        let (address, served) = serve_fn(5, made_account(0, vec![no_answer(), no_answer()], 1));
-        note_replaying(&address);
-        let unsettled = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
-        assert!(unsettled.unsettled.unwrap().contains("could not tell"));
-        assert_eq!(session::kept().unwrap(), None);
-        // Trying again asks the server first and finishes with the same keys.
-        let shown = sign_up_shown(&address, " anna ", PASSWORD, None, &device()).unwrap();
-        assert_eq!(shown.key, unsettled.key);
-        signed_up_with(&shown, &served.join().unwrap());
-    }
-
-    #[test]
-    fn refused_sign_up_keeps_key() {
-        // Taken by the first, which came through after the server said no.
-        let made_up =
-            json!({ "salt": "ab".repeat(16), "memory_kib": 65536, "passes": 3, "lanes": 4 });
-        let taken = r#"{"error":{"code":"conflict","message":"this username is taken"}}"#;
-        let (address, served) = serve(vec![
-            no_answer(),
-            ("200 OK", made_up.to_string()),
-            ("409 Conflict", taken.into()),
-            no_answer(),
-        ]);
-        note_replaying(&address);
-        let shown = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
-        assert!(shown.unsettled.unwrap().contains("could not tell"));
-        assert!(RecoveryKey::parse(&shown.key).is_some());
-        served.join().unwrap();
-    }
-
-    #[test]
-    fn refused_keychain_signs_in_later() {
-        // The server made the account, whose sign-in the keychain did not take,
-        // so its session ends on the server.
-        let before = vec![
-            ("201 Created", session_reply("anna")),
-            ("200 OK", "{}".into()),
-        ];
-        let (address, served) = serve_fn(5, made_account(0, before, 1));
-        note_replaying(&address);
-        secure_storage::fail_after(2, 1, false);
-        let pending = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
-        assert!(pending.unsettled.unwrap().contains("could not sign in"));
-        assert_eq!(session::kept().unwrap(), None);
-        let shown = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
-        assert_eq!(shown.key, pending.key);
-        let requests = served.join().unwrap();
-        assert!(requests[1].head.starts_with("POST /v2/auth/logout "));
-        assert_eq!(requests[1].json()["refresh_token"], "refresh");
-        signed_up_with(&shown, &requests);
-    }
-
-    #[test]
-    fn unkept_sign_in_signs_out() {
-        // The credential store takes the check but not the sign in's write.
-        let key = AccountKey::new().unwrap();
-        let settings = KdfSettings::new().unwrap();
-        let keys = stretch(PASSWORD, &settings).unwrap();
-        let login = json!({
-            "account_id": "account-1",
-            "challenge": "c7",
-            "password_wrap": key.wrap_with_password(&keys, &settings).unwrap(),
-            "key_id": key.key_id(),
-        });
-        let (address, served) = serve(vec![
-            ("200 OK", serde_json::to_string(&settings.wire()).unwrap()),
-            ("200 OK", login.to_string()),
-            ("200 OK", session_reply("anna")),
-            ("200 OK", "{}".into()),
-        ]);
-        // The write check goes through, the sign-in's write does not.
-        secure_storage::fail_after(2, 1, false);
-        sign_in(&address, "anna", PASSWORD, &device()).unwrap_err();
-        let requests = served.join().unwrap();
-        assert!(requests[3].head.starts_with("POST /v2/auth/logout "));
-        assert_eq!(requests[3].json()["refresh_token"], "refresh");
-    }
-
-    #[test]
     fn failed_delete_still_signs_out() {
         let (address, served) = serve(vec![("200 OK", "{}".into())]);
         signed_in(&address, &AccountKey::new().unwrap());
@@ -2406,71 +2333,6 @@ mod tests {
         let requests = served.join().unwrap();
         assert!(requests[1].head.starts_with("POST /v1/auth/logout "));
         assert_eq!(old_account().unwrap(), None);
-    }
-
-    #[test]
-    fn lost_sign_ups_keep_keys() {
-        let made_up = || {
-            let wire =
-                json!({ "salt": "ab".repeat(16), "memory_kib": 65536, "passes": 3, "lanes": 4 });
-            ("200 OK", wire.to_string())
-        };
-        let before = vec![no_answer(), made_up(), no_answer(), made_up()];
-        let (address, served) = serve_fn(7, made_account(0, before, 1));
-        note_replaying(&address);
-        let pending = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
-        assert!(pending.unsettled.unwrap().contains("in case the last try"));
-        // The last one came through after all.
-        let shown = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
-        assert_eq!(shown.key, pending.key);
-        signed_up_with(&shown, &served.join().unwrap());
-    }
-
-    #[test]
-    fn sign_out_drops_unsettled() {
-        let (address, served) = serve(vec![
-            no_answer(),
-            no_answer(),
-            ("201 Created", session_reply("anna")),
-        ]);
-        note_replaying(&address);
-        let pending = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
-        assert!(pending.unsettled.is_some());
-        sign_out().unwrap();
-        // Asks nothing of the one before and makes new keys.
-        let shown = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
-        assert_ne!(shown.key, pending.key);
-        let requests = served.join().unwrap();
-        assert!(requests[2].head.starts_with("POST /v2/auth/signup "));
-    }
-
-    #[test]
-    fn second_sign_up_keeps_unsettled() {
-        let before = vec![
-            no_answer(),
-            no_answer(),
-            ("201 Created", session_reply("bob")),
-        ];
-        let (address, served) = serve_fn(6, made_account(0, before, 1));
-        note_replaying(&address);
-        let pending = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
-        sign_up_shown(&address, "bob", PASSWORD, None, &device()).unwrap();
-        // Bob signs out before Anna's sign-up goes on.
-        session::forget().unwrap();
-        let shown = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
-        assert_eq!(shown.key, pending.key);
-        signed_up_with(&shown, &served.join().unwrap());
-    }
-
-    #[test]
-    fn sign_up_takes_first_password() {
-        let (address, served) = serve_fn(6, made_account(0, vec![no_answer(), no_answer()], 2));
-        note_replaying(&address);
-        sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
-        let error = sign_up_shown(&address, "anna", NEW_PASSWORD, None, &device()).unwrap_err();
-        assert!(error.to_string().contains("first time"), "{error}");
-        let shown = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
-        signed_up_with(&shown, &served.join().unwrap());
     }
 
     #[test]
@@ -2606,7 +2468,7 @@ mod tests {
         );
         // The new password opens the account key, with the old backup key in it.
         assert_eq!(moved_key(&sent, NEW_PASSWORD).legacy(), Some(&*legacy));
-        assert!(RecoveryKey::parse(&recovery).is_some());
+        assert!(RecoveryKey::parse(&recovery.key).is_some());
         // The sign-in of 0.8 replaces the old one.
         assert!(session::kept().unwrap().is_some());
         assert_eq!(old_account().unwrap(), None);
@@ -2719,63 +2581,60 @@ mod tests {
     }
 
     #[test]
-    fn lost_move_finishes_once_moved() {
-        let before = vec![health(), renewed(), no_answer()];
-        let (address, served) = serve_fn(6, made_account(2, before, 1));
+    fn lost_move_finished_later() {
+        // Sent again with the token of 0.7 as kept, renewed before the move.
+        let (address, served) = serve(vec![
+            health(),
+            renewed(),
+            no_answer(),
+            no_answer(),
+            ("200 OK", session_reply("anna@example.com")),
+        ]);
         let legacy = signed_in_with_old(&address);
-        let shown = move_old_account_shown(OLD_PASSWORD, NEW_PASSWORD, None, &device()).unwrap();
+        let error = move_old_account(OLD_PASSWORD, NEW_PASSWORD, None, &device()).unwrap_err();
+        assert_eq!(error.kind(), "offline", "{error}");
+        assert_eq!(pending_kind(), Some(PendingKind::Move));
+        assert!(old_account().unwrap().is_some());
+        let shown = finish(&device()).unwrap().unwrap();
+        assert_eq!(old_account().unwrap(), None);
         let requests = served.join().unwrap();
-        assert!(requests[3].head.starts_with("POST /v2/auth/params "));
-        assert_eq!(requests[3].json()["username"], "anna@example.com");
+        for at in [3, 4] {
+            assert_eq!(requests[at].body, requests[2].body);
+            assert_eq!(
+                requests[at].header("idempotency-key"),
+                requests[2].header("idempotency-key")
+            );
+            assert_eq!(requests[at].header("authorization"), Some("Bearer renewed"));
+        }
         assert_eq!(
             moved_key(&requests[2].json(), NEW_PASSWORD).legacy(),
             Some(&*legacy)
         );
         signed_up_with(&shown, &requests[2..]);
-        assert_eq!(old_account().unwrap(), None);
     }
 
     #[test]
-    fn lost_move_sent_again() {
-        let made_up =
-            json!({ "salt": "ab".repeat(16), "memory_kib": 65536, "passes": 3, "lanes": 4 });
+    fn spent_move_ends() {
+        // The server kept no answer for the token of 0.7, which ran out, and
+        // ended its sign-in.
+        let refused = r#"{"error":{"message":"refresh token is invalid or expired"}}"#;
         let (address, served) = serve(vec![
             health(),
             renewed(),
             no_answer(),
-            ("200 OK", made_up.to_string()),
-            ("200 OK", session_reply("anna@example.com")),
+            no_answer(),
+            ("401 Unauthorized", refused.into()),
+            ("401 Unauthorized", refused.into()),
         ]);
         signed_in_with_old(&address);
-        let shown = move_old_account_shown(OLD_PASSWORD, NEW_PASSWORD, None, &device()).unwrap();
-        let requests = served.join().unwrap();
-        let (first, again) = (requests[2].json(), requests[4].json());
-        assert_eq!(
-            (&again["kdf"], &again["key_id"]),
-            (&first["kdf"], &first["key_id"])
-        );
-        assert_eq!(requests[4].header("authorization"), Some("Bearer renewed"));
-        signed_up_with(&shown, &requests[2..]);
+        move_old_account(OLD_PASSWORD, NEW_PASSWORD, None, &device()).unwrap_err();
+        let error = finish(&device()).unwrap_err();
+        assert_eq!(error.kind(), "signed_out", "{error}");
+        assert!(error.to_string().contains("new password"), "{error}");
+        assert_eq!(session::kept_record().unwrap(), None);
         assert_eq!(old_account().unwrap(), None);
-    }
-
-    #[test]
-    fn unknown_move_finished_later() {
-        let before = vec![health(), renewed(), no_answer(), no_answer()];
-        let (address, served) = serve_fn(7, made_account(2, before, 1));
-        signed_in_with_old(&address);
-        let error = move_old_account(OLD_PASSWORD, NEW_PASSWORD, None, &device()).unwrap_err();
-        assert!(
-            error.to_string().contains("whether the account moved"),
-            "{error}"
-        );
-        assert!(old_account().unwrap().is_some());
-        // Trying again asks the server first and finishes with the same keys.
-        let shown = move_old_account_shown(OLD_PASSWORD, NEW_PASSWORD, None, &device()).unwrap();
         let requests = served.join().unwrap();
-        assert!(requests[4].head.starts_with("POST /v2/auth/params "));
-        signed_up_with(&shown, &requests[2..]);
-        assert_eq!(old_account().unwrap(), None);
+        assert!(requests[5].head.starts_with("POST /v1/auth/refresh "));
     }
 
     #[test]

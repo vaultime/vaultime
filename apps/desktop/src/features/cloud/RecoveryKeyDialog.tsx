@@ -62,7 +62,6 @@ export function RecoveryKeyDialog() {
             recoveryKey={recoveryKey.key}
             replaced={recoveryKey.replaced}
             exposed={recoveryKey.exposed}
-            unsettled={recoveryKey.unsettled}
             onDone={dismissRecoveryKey}
           />
         )}
@@ -71,25 +70,17 @@ export function RecoveryKeyDialog() {
   );
 }
 
-/** What the dialog says of a key that replaced another, or what the core says is not finished yet. */
-function keyNote(replaced: boolean, unsettled: string | null, replacedNote: string) {
-  if (unsettled !== null) return ` ${describeError(unsettled)}`;
-  return replaced ? ` ${replacedNote}` : null;
-}
-
 /** A recovery key of `kind` shown once, with the tick that closes it. */
 export function RecoveryKeyContent({
   recoveryKey,
   replaced,
   exposed,
-  unsettled = null,
   onDone,
   kind = "account",
 }: {
   recoveryKey: string;
   replaced: boolean;
   exposed: string | null;
-  unsettled?: string | null;
   onDone: () => void;
   kind?: RecoveryKind;
 }) {
@@ -129,7 +120,7 @@ export function RecoveryKeyContent({
         <DialogTitle>{text.title}</DialogTitle>
         <DialogDescription>
           {text.opens} Vaultime shows it only this once.
-          {keyNote(replaced, unsettled, text.replaced)}
+          {replaced && ` ${text.replaced}`}
         </DialogDescription>
       </DialogHeader>
       {exposed && !shownAnyway ? (

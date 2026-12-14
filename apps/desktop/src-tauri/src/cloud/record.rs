@@ -3,7 +3,10 @@
 
 //! The sign-in of this device as one entry of the credential store,
 //! `cloud-sign-in`: its server and what it trusts there beyond the system's
-//! checks, the account with its key, and the tokens of the session. Every
+//! checks, the account with its key, and the tokens of the session. It
+//! names every request that would change it before that request goes, a
+//! step that opens a sign-in or a change of a signed-in device, and the
+//! answer, first or sent again under the request's id, completes it. Every
 //! write puts the whole record and counts once the store gave it back, so
 //! no step leaves part of a sign-in behind. The sign-in of 0.8, kept in two
 //! entries, moves into it once.
@@ -24,9 +27,9 @@ use crate::secure_storage::{self, SecretText};
 
 /// Shown for a record that does not fit one credential.
 const TOO_LONG: &str = concat!(
-    "this sign-in does not fit the credential store of this ",
+    "this does not fit the credential store of this ",
     device!(),
-    ", as its server address or account name is too long."
+    ", as the server address, a name or a password takes too much room."
 );
 
 /// Shown for a record a newer Vaultime wrote.
@@ -86,7 +89,52 @@ pub struct Record {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum State {
+    /// A step that opens a sign-in went or is about to go.
+    Pending(Pending),
     SignedIn(SignedIn),
+}
+
+/// A request named before it goes, whose answer is not written yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pending {
+    pub request_id: RequestId,
+    pub step: Step,
+    /// The body as it went, which every send carries byte for byte.
+    pub body: SecretText,
+    /// The recovery key the step makes, shown once it is done.
+    pub key_to_show: Option<SecretText>,
+}
+
+/// What a pending request does.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "route", rename_all = "snake_case")]
+pub enum Step {
+    /// A new account, whose body its new keys sign.
+    SignUp,
+    /// The move of an account of 0.7, whose body its new keys sign and its
+    /// sign-in of 0.7 proves, with the access token as kept, renewed once
+    /// the server refuses it. That sign-in stays until the move came
+    /// through.
+    Move {
+        old_account_id: String,
+    },
+    /// This device's register, signed over a challenge the login key of
+    /// the password fetches for each send.
+    Register {
+        login_key: SecretText,
+    },
+    /// A new password the recovery key sets, signed over a challenge the
+    /// recovery key's login key fetches for each send. This device then
+    /// registers with the login key of the new password.
+    Recover {
+        recovery_login_key: SecretText,
+        login_key: SecretText,
+    },
+    /// The changes of a signed-in device, signed over a challenge of its
+    /// session.
+    NewPassword,
+    NewRecoveryKey,
+    DeleteAccount,
 }
 
 /// A sign-in the server opened, with the tokens of its session.
@@ -103,6 +151,8 @@ struct SignedIn {
     /// kept until its answer was written, so every send of it, also after
     /// a restart, carries the same.
     renewal: Option<RequestId>,
+    /// A change of the account named before it goes.
+    change: Option<Pending>,
 }
 
 impl Record {
@@ -123,14 +173,58 @@ impl Record {
                 refresh_token: stored.refresh_token.clone(),
                 refresh_expires_at: stored.refresh_expires_at,
                 renewal: None,
+                change: None,
             }),
         }
     }
 
-    /// The sign-in as requests use it.
-    pub fn stored(&self) -> Stored {
-        let State::SignedIn(signed_in) = &self.state;
-        Stored {
+    /// The record of a step that opens a sign-in to `server` as `username`
+    /// with `key`, trusting `trust` there, before it goes. A move from 0.7
+    /// names no account, as its sign-in of 0.7 does.
+    pub fn pending(
+        server: &str,
+        trust: Trust,
+        username: &str,
+        key: &AccountKey,
+        pending: Pending,
+    ) -> Self {
+        Self {
+            version: SIGN_IN_RECORD_VERSION,
+            server: server.to_owned(),
+            trust,
+            username: username.to_owned(),
+            account_key: SecretText::from(key.stored().as_str()),
+            state: State::Pending(pending),
+        }
+    }
+
+    /// The same record with the sign-in `stored` that the pending step
+    /// opened in place of it.
+    #[must_use]
+    pub fn opened(&self, stored: &Stored) -> Self {
+        Self {
+            username: stored.username.clone(),
+            state: State::SignedIn(SignedIn {
+                account_id: stored.account_id.clone(),
+                device_id: stored.device_id.clone(),
+                access_token: stored.access_token.clone(),
+                expires_at: stored.expires_at,
+                refresh_token: stored.refresh_token.clone(),
+                refresh_expires_at: stored.refresh_expires_at,
+                renewal: None,
+                change: None,
+            }),
+            ..self.clone()
+        }
+    }
+
+    /// The sign-in as requests use it, None while a step that opens it is
+    /// pending.
+    pub fn stored(&self) -> Option<Stored> {
+        let State::SignedIn(signed_in) = &self.state else {
+            return None;
+        };
+        Some(Stored {
             server: self.server.clone(),
             account_id: signed_in.account_id.clone(),
             username: self.username.clone(),
@@ -139,6 +233,52 @@ impl Record {
             refresh_token: signed_in.refresh_token.clone(),
             expires_at: signed_in.expires_at,
             refresh_expires_at: signed_in.refresh_expires_at,
+        })
+    }
+
+    /// The step that opens a sign-in, while it is pending.
+    pub fn pending_step(&self) -> Option<&Pending> {
+        match &self.state {
+            State::Pending(pending) => Some(pending),
+            State::SignedIn(_) => None,
+        }
+    }
+
+    /// The same record with `pending` in place of the step before.
+    #[must_use]
+    pub fn with_pending(&self, pending: Pending) -> Self {
+        Self {
+            state: State::Pending(pending),
+            ..self.clone()
+        }
+    }
+
+    /// The change of the signed-in account named ahead, if one is.
+    pub fn change(&self) -> Option<&Pending> {
+        match &self.state {
+            State::SignedIn(signed_in) => signed_in.change.as_ref(),
+            State::Pending(_) => None,
+        }
+    }
+
+    /// The same sign-in with `change` named ahead, or none.
+    #[must_use]
+    pub fn with_change(&self, change: Option<Pending>) -> Self {
+        self.signed_in_as(|signed_in| SignedIn {
+            change,
+            ..signed_in.clone()
+        })
+    }
+
+    /// The same record with the sign-in `make` makes of the one kept, for
+    /// a record that is signed in, as the callers know it is.
+    fn signed_in_as(&self, make: impl FnOnce(&SignedIn) -> SignedIn) -> Self {
+        match &self.state {
+            State::SignedIn(signed_in) => Self {
+                state: State::SignedIn(make(signed_in)),
+                ..self.clone()
+            },
+            State::Pending(_) => self.clone(),
         }
     }
 
@@ -149,38 +289,32 @@ impl Record {
 
     /// The renewal of the tokens named ahead, if one is.
     pub fn renewal(&self) -> Option<&RequestId> {
-        let State::SignedIn(signed_in) = &self.state;
-        signed_in.renewal.as_ref()
+        match &self.state {
+            State::SignedIn(signed_in) => signed_in.renewal.as_ref(),
+            State::Pending(_) => None,
+        }
     }
 
     /// The same sign-in with the renewal of `id` named ahead.
     #[must_use]
     pub fn renewing(&self, id: RequestId) -> Self {
-        let State::SignedIn(signed_in) = &self.state;
-        Self {
-            state: State::SignedIn(SignedIn {
-                renewal: Some(id),
-                ..signed_in.clone()
-            }),
-            ..self.clone()
-        }
+        self.signed_in_as(|signed_in| SignedIn {
+            renewal: Some(id),
+            ..signed_in.clone()
+        })
     }
 
     /// The same sign-in with the tokens of `renewed`, whose renewal ended.
     #[must_use]
     pub fn renewed(&self, renewed: &Stored) -> Self {
-        let State::SignedIn(signed_in) = &self.state;
-        Self {
-            state: State::SignedIn(SignedIn {
-                access_token: renewed.access_token.clone(),
-                expires_at: renewed.expires_at,
-                refresh_token: renewed.refresh_token.clone(),
-                refresh_expires_at: renewed.refresh_expires_at,
-                renewal: None,
-                ..signed_in.clone()
-            }),
-            ..self.clone()
-        }
+        self.signed_in_as(|signed_in| SignedIn {
+            access_token: renewed.access_token.clone(),
+            expires_at: renewed.expires_at,
+            refresh_token: renewed.refresh_token.clone(),
+            refresh_expires_at: renewed.refresh_expires_at,
+            renewal: None,
+            ..signed_in.clone()
+        })
     }
 }
 
@@ -319,44 +453,59 @@ fn moved_from_old(writing: &Writing) -> Result<Option<Record>> {
     Ok(Some(record))
 }
 
+/// The longest access token a server hands out: its head, its claims with
+/// three ids and two times of the most digits, and an HS256 signature, each
+/// in base64url, as `ACCESS_TOKEN_MAX_CHARS` in the API's constants works
+/// it out.
+#[cfg(test)]
+fn longest_access_token() -> String {
+    let base64 = |bytes: usize| (bytes * 4).div_ceil(3);
+    let digits = usize::MAX.ilog10() as usize + 1;
+    let claims = r#"{"sub":"","exp":,"iat":,"sid":"","did":""}"#.len() + 3 * 36 + 2 * digits;
+    let head = r#"{"typ":"JWT","alg":"HS256"}"#.len();
+    "a".repeat(base64(head) + 1 + base64(claims) + 1 + base64(32))
+}
+
+/// The longest server address the record takes.
+#[cfg(test)]
+pub fn longest_address() -> String {
+    let start = "https://a.example/";
+    format!(
+        "{start}{}",
+        "p".repeat(crate::constants::SERVER_ADDRESS_MAX_BYTES - start.len())
+    )
+}
+
+/// Trust in a certificate, at its longest.
+#[cfg(test)]
+pub fn longest_trust() -> Trust {
+    Trust::Leaf(vec!["AB"; 32].join(":"))
+}
+
+/// A sign-in with every part at its longest, with `key`, and its account
+/// named by `username`.
+#[cfg(test)]
+pub fn largest_signed_in(username: String, key: &AccountKey) -> Record {
+    let stored = Stored {
+        server: longest_address(),
+        account_id: "0".repeat(36),
+        username,
+        device_id: "0".repeat(36),
+        access_token: longest_access_token().as_str().into(),
+        // 32 random bytes in base64url.
+        refresh_token: "r".repeat(43).as_str().into(),
+        expires_at: DateTime::<Utc>::MAX_UTC,
+        refresh_expires_at: DateTime::<Utc>::MAX_UTC,
+    };
+    Record::signed_in(&stored, key, longest_trust()).renewing(RequestId::new().unwrap())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::constants::SERVER_ADDRESS_MAX_BYTES;
 
-    /// The longest access token a server hands out: its head, its claims
-    /// with three ids and two times of the most digits, and an HS256
-    /// signature, each in base64url, as `ACCESS_TOKEN_MAX_CHARS` in the
-    /// API's constants works it out.
-    fn longest_access_token() -> String {
-        let base64 = |bytes: usize| (bytes * 4).div_ceil(3);
-        let digits = usize::MAX.ilog10() as usize + 1;
-        let claims = r#"{"sub":"","exp":,"iat":,"sid":"","did":""}"#.len() + 3 * 36 + 2 * digits;
-        let head = r#"{"typ":"JWT","alg":"HS256"}"#.len();
-        "a".repeat(base64(head) + 1 + base64(claims) + 1 + base64(32))
-    }
-
-    /// A sign-in with every part at its longest and its account named by
-    /// `username`.
     fn signed_in_as(username: String) -> Record {
-        let start = "https://a.example/";
-        let stored = Stored {
-            server: format!(
-                "{start}{}",
-                "p".repeat(SERVER_ADDRESS_MAX_BYTES - start.len())
-            ),
-            account_id: "0".repeat(36),
-            username,
-            device_id: "0".repeat(36),
-            access_token: longest_access_token().as_str().into(),
-            // 32 random bytes in base64url.
-            refresh_token: "r".repeat(43).as_str().into(),
-            expires_at: DateTime::<Utc>::MAX_UTC,
-            refresh_expires_at: DateTime::<Utc>::MAX_UTC,
-        };
-        let trust = Trust::Leaf(vec!["AB"; 32].join(":"));
-        Record::signed_in(&stored, &AccountKey::new().unwrap(), trust)
-            .renewing(RequestId::new().unwrap())
+        largest_signed_in(username, &AccountKey::new().unwrap())
     }
 
     #[test]

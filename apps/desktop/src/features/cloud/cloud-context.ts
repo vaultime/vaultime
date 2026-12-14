@@ -19,6 +19,7 @@ import type {
   MergeSummary,
   OldAccount,
   OpenedLink,
+  PendingStep,
 } from "@/lib/types";
 import type { HomeNetwork, ShownRecoveryKey, UntrustedServer } from "./cloud-store";
 
@@ -46,6 +47,10 @@ export interface CloudSessionContextValue {
   account: CloudAccount | null;
   /** An account of 0.7 this PC is still signed in to, which moves with a new password. */
   oldAccount: OldAccount | null;
+  /** A step of the sign-in whose answer got lost, until it is done or left. */
+  pending: PendingStep | null;
+  /** Sends the step whose answer got lost again, and shows the recovery key it made. */
+  finish: () => Promise<void>;
   /** Why the server refused this PC's backup as another install backs up as it, until one works. */
   writerMoved: string | null;
   /** Whether a signed in device uploads its backups by itself. */

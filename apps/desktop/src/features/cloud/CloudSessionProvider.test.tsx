@@ -12,10 +12,10 @@ import {
   cloudBackUpIfDue,
   cloudBackups,
   cloudDeleteAccount,
+  cloudFinish,
   cloudMergeDue,
-  cloudMoveOldAccount,
-  cloudNewRecoveryKey,
   cloudOldAccount,
+  cloudPending,
   cloudReclaimPc,
   cloudSignIn,
   cloudSignOut,
@@ -24,7 +24,7 @@ import {
   protectWindow,
   trustServerCertificate,
 } from "@/lib/tauri";
-import type { AutoMerge, CloudAccount, CloudServerInfo } from "@/lib/types";
+import type { AutoMerge, CloudAccount, CloudServerInfo, PendingStep } from "@/lib/types";
 import { usageReadsSettled } from "@/features/phone/usage-read";
 import { useCloudSession, type CloudSessionContextValue } from "./cloud-context";
 import { CloudSessionProvider } from "./CloudSessionProvider";
@@ -41,10 +41,12 @@ vi.mock("@/lib/tauri", () => ({
   cloudBackUpIfDue: vi.fn(async () => null),
   cloudBackups: vi.fn(async () => []),
   cloudDeleteAccount: vi.fn(async () => {}),
+  cloudFinish: vi.fn(),
   cloudMergeDue: vi.fn(async () => []),
   cloudMoveOldAccount: vi.fn(),
   cloudNewRecoveryKey: vi.fn(),
   cloudOldAccount: vi.fn(async () => null),
+  cloudPending: vi.fn(async () => null),
   cloudReclaimPc: vi.fn(async () => {}),
   cloudSignIn: vi.fn(async () => {}),
   cloudSignOut: vi.fn(async () => {}),
@@ -89,6 +91,7 @@ function watch() {
 beforeEach(() => {
   vi.mocked(cloudAccount).mockReset().mockResolvedValue(ACCOUNT);
   vi.mocked(cloudOldAccount).mockReset().mockResolvedValue(null);
+  vi.mocked(cloudPending).mockReset().mockResolvedValue(null);
   vi.mocked(cloudBackUpIfDue).mockReset().mockResolvedValue(null);
   vi.mocked(cloudMergeDue).mockReset().mockResolvedValue([]);
 });
@@ -369,10 +372,54 @@ describe("signing in and out", () => {
   });
 });
 
-/** What the core hands back for a sign-up, not finished while `unsettled` says why. */
-function shownKey(unsettled: string | null = null) {
-  return { key: "7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G", unsettled };
+/** What the core hands back for a sign-up. */
+function shownKey() {
+  return { key: "7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G" };
 }
+
+describe("a step whose answer got lost", () => {
+  const SIGN_UP: PendingStep = { step: "sign_up", server: ACCOUNT.server, username: "player" };
+
+  it("shows after the failed step", async () => {
+    vi.mocked(cloudAccount).mockResolvedValue(null);
+    vi.mocked(cloudSignUp).mockRejectedValueOnce({ kind: "offline", message: "the server's answer got lost." });
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitUntil(() => expect(seen.current?.initializing).toBe(false));
+    vi.mocked(cloudPending).mockResolvedValue(SIGN_UP);
+    await act(async () => {
+      await seen.current!.signUp(ACCOUNT.server, "player", "four words in a row", null).catch(() => {});
+    });
+    expect(seen.current?.pending).toEqual(SIGN_UP);
+    expect(seen.current?.recoveryKey).toBeNull();
+  });
+
+  it("finishes with its key", async () => {
+    // As after a restart, read from the core.
+    vi.mocked(cloudAccount).mockResolvedValueOnce(null);
+    vi.mocked(cloudPending).mockResolvedValueOnce(SIGN_UP);
+    vi.mocked(cloudFinish).mockResolvedValueOnce(shownKey());
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitUntil(() => expect(seen.current?.pending).toEqual(SIGN_UP));
+    await act(async () => seen.current!.finish());
+    expect(seen.current?.recoveryKey).toEqual({ key: shownKey().key, replaced: false, exposed: null });
+    expect(seen.current?.account).toEqual(ACCOUNT);
+    expect(seen.current?.pending).toBeNull();
+  });
+
+  it("signs out after a deletion", async () => {
+    vi.mocked(cloudPending).mockResolvedValueOnce({ ...SIGN_UP, step: "delete_account" });
+    vi.mocked(cloudFinish).mockResolvedValueOnce(null);
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitUntil(() => expect(seen.current?.pending?.step).toBe("delete_account"));
+    await act(async () => seen.current!.finish());
+    expect(seen.current?.account).toBeNull();
+    expect(seen.current?.pending).toBeNull();
+    expect(seen.current?.recoveryKey).toBeNull();
+  });
+});
 
 describe("the recovery key", () => {
   it("stays until player saved it", async () => {
@@ -431,65 +478,6 @@ describe("the recovery key", () => {
     expect(shown.textContent).toContain("so the key stays hidden. No window.");
     fireEvent.click(screen.getByRole("button", { name: "Show anyway" }));
     expect(screen.getByRole("dialog").textContent).toContain("7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G");
-  });
-
-  it("shows an unsettled key", async () => {
-    vi.mocked(cloudAccount).mockResolvedValueOnce(null);
-    vi.mocked(cloudSignUp).mockResolvedValueOnce(shownKey("the server's answer got lost."));
-    const { seen, element } = watch();
-    start({ cloud_backup: "true" }, true, element);
-    await waitUntil(() => expect(seen.current?.initializing).toBe(false));
-    let failed: unknown = null;
-    await act(async () => {
-      await seen.current!.signUp(ACCOUNT.server, "player", "four words in a row", null).catch((error) => {
-        failed = error;
-      });
-    });
-    expect(failed).toEqual(new Error("the server's answer got lost."));
-    expect(seen.current?.recoveryKey).toEqual({
-      key: shownKey().key,
-      replaced: false,
-      exposed: null,
-      unsettled: "the server's answer got lost.",
-    });
-    expect((await screen.findByRole("dialog")).textContent).toContain("The server's answer got lost.");
-    expect(cloudAccount).toHaveBeenCalledOnce();
-  });
-
-  it("shows an unsettled new key", async () => {
-    vi.mocked(cloudNewRecoveryKey).mockResolvedValueOnce(shownKey("the server's answer got lost."));
-    const { seen, element } = watch();
-    start({ cloud_backup: "true" }, true, element);
-    await waitUntil(() => expect(seen.current?.account).toEqual(ACCOUNT));
-    await act(async () => {
-      await seen.current!.newRecoveryKey("my password");
-    });
-    expect(seen.current?.recoveryKey).toEqual({
-      key: shownKey().key,
-      replaced: true,
-      exposed: null,
-      unsettled: "the server's answer got lost.",
-    });
-  });
-
-  it("shows an unsettled move key", async () => {
-    vi.mocked(cloudAccount).mockResolvedValue(null);
-    vi.mocked(cloudOldAccount).mockResolvedValue({ server: ACCOUNT.server, username: "player", has_backup_key: true });
-    vi.mocked(cloudMoveOldAccount).mockResolvedValueOnce(shownKey("the server's answer got lost."));
-    const { seen, element } = watch();
-    start({ cloud_backup: "true" }, true, element);
-    await waitUntil(() => expect(seen.current?.oldAccount).not.toBeNull());
-    const moving = seen.current!.moveOldAccount("old password", "four words in a row", null);
-    await act(async () => {
-      await expect(moving).rejects.toEqual(new Error("the server's answer got lost."));
-    });
-    expect(seen.current?.recoveryKey).toEqual({
-      key: shownKey().key,
-      replaced: false,
-      exposed: null,
-      unsettled: "the server's answer got lost.",
-    });
-    expect(seen.current?.oldAccount).not.toBeNull();
   });
 
   it("shows despite failed sign-in read", async () => {

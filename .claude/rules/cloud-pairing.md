@@ -37,9 +37,18 @@ The cloud client and server, phone links and pairing at home. The docs of
   token, which the server reads only to count the renewal among that
   device's requests. The requests
   that open a sign-in (sign-up, register, a recovered password, the move
-  from 0.7, a phone's claim) carry an id only once the record names it
-  ahead, as the server holds a sign-in to ids from its first request that
-  carried one.
+  from 0.7) and the signed-in changes (password, recovery key, deletion)
+  are written into the record with their id, their exact body and the
+  recovery key to show before they go, one at a time (`cloud/account.rs`
+  `open`, `change`). Finish sends them again from the record alone, the
+  answer completes them, a final refusal lets go of them, and a lost one
+  stays. While a change waits, `Online::open` refuses, so nothing else
+  uses the account. A sign-in that ended while a change waited asks the
+  server for the change's kept answer with the token it went with,
+  unsigned, so the request makes nothing. A sign-up whose kept answer
+  expired meets a taken name, and the body's login key tells whether the
+  account is its own. A phone's claim carries no id until the record
+  names it.
 - Every write to the credential store is read back and compared, and on
   Android an empty commit of the store's file says whether the disk took
   it, as the store keeps no answer of its own (`secure_storage.rs`). So a
