@@ -500,12 +500,7 @@ fn finish_sign_in(
                     return Ok(());
                 }
                 // A sign-out or another step took its place meanwhile.
-                session::end_on_server(
-                    server.address(),
-                    "/v2/auth/logout",
-                    &opened.refresh_token,
-                    opened.refresh_expires_at,
-                );
+                session::end_through(&server, &opened.refresh_token, opened.refresh_expires_at);
                 return Err(VaultimeError::Invalid(session::STEP_LEFT.into()));
             }
             if let Step::Move { old_account_id } = &pending.step {
@@ -616,7 +611,7 @@ fn register_next(
 }
 
 /// The sign-in a server opened with `reply`.
-fn stored_of(server: &Server, reply: SessionReply) -> Stored {
+pub(super) fn stored_of(server: &Server, reply: SessionReply) -> Stored {
     Stored {
         server: server.address().to_owned(),
         account_id: reply.account.id,
@@ -1328,20 +1323,6 @@ fn logged_in(server: &Server, username: &str, login_key: &str) -> Result<SignInR
         };
         VaultimeError::Invalid(format!("the username or password is wrong.{hint}"))
     })
-}
-
-pub(super) fn keep_session(server: &Server, reply: SessionReply, key: &AccountKey) -> Result<()> {
-    let stored = Stored {
-        server: server.address().to_owned(),
-        account_id: reply.account.id,
-        username: reply.account.username,
-        device_id: reply.device.id,
-        access_token: reply.tokens.access_token,
-        refresh_token: reply.tokens.refresh_token,
-        expires_at: reply.tokens.expires_at,
-        refresh_expires_at: reply.tokens.refresh_expires_at,
-    };
-    session::keep(&stored, key, server.trust())
 }
 
 /// The server handed out a key that is not this account's.

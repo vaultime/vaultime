@@ -99,9 +99,19 @@ struct Challenge {
 /// one write, unless this device keeps a sign-in that reads, as a claim or
 /// another sign-in may have kept one meanwhile, which a new one never takes
 /// the place of. One that no longer reads goes, as nothing could end it.
-pub fn keep(stored: &Stored, key: &AccountKey, trust: Trust) -> Result<()> {
+/// Says whether it wrote, as a claim beside this one may have kept the very
+/// sign-in, which the server handed to both.
+pub fn keep(stored: &Stored, key: &AccountKey, trust: Trust) -> Result<bool> {
     let writing = record::writing();
     if record::reads(&writing)? {
+        let same = record::read(&writing).ok().flatten().is_some_and(|kept| {
+            kept.stored().is_some_and(|kept| {
+                kept.account_id == stored.account_id && kept.refresh_token == stored.refresh_token
+            })
+        });
+        if same {
+            return Ok(false);
+        }
         return Err(VaultimeError::Invalid(
             concat!(
                 "This ",
@@ -113,7 +123,7 @@ pub fn keep(stored: &Stored, key: &AccountKey, trust: Trust) -> Result<()> {
     }
     record::write(&writing, &Record::signed_in(stored, key, trust))?;
     crate::backup::folder::forget_shared();
-    Ok(())
+    Ok(true)
 }
 
 /// Keeps `stored` in place of any sign-in kept before, as a test sets up a
@@ -121,7 +131,7 @@ pub fn keep(stored: &Stored, key: &AccountKey, trust: Trust) -> Result<()> {
 #[cfg(test)]
 pub fn keep_over(stored: &Stored, key: &AccountKey) -> Result<()> {
     record::clear(&record::writing())?;
-    keep(stored, key, Trust::None)
+    keep(stored, key, Trust::None).map(drop)
 }
 
 /// Puts `stored` in the record as another step would, leaving what this
@@ -277,30 +287,37 @@ pub fn unlock() -> Result<bool> {
 /// sign-in it forgot, for the server to end.
 pub fn forget() -> Result<Option<Stored>> {
     let (kept, forgotten) = forget_kept(&record::writing());
-    forgotten.map(|()| kept)
+    forgotten.map(|()| kept.map(|(kept, _)| kept))
 }
 
 /// Forgets the sign-in as `forget` does and tells its server that it ended,
 /// also when a delete failed, as its token may be gone from this device.
 pub fn forget_and_end() -> Result<()> {
     let (kept, forgotten) = forget_kept(&record::writing());
-    if let Some(ended) = kept {
-        end_on_server(
-            &ended.server,
-            "/v2/auth/logout",
-            &ended.refresh_token,
-            ended.refresh_expires_at,
-        );
+    if let Some((ended, trust)) = kept {
+        // Through the certificate the record trusted, which this device
+        // may keep nowhere else, as one a phone's code named.
+        let pending = PendingSignOut {
+            server: ended.server,
+            path: "/v2/auth/logout".to_owned(),
+            refresh_token: ended.refresh_token.to_string(),
+            until: ended.refresh_expires_at,
+            pin: trust.leaf().map(str::to_owned),
+        };
+        if !told(&pending) {
+            keep_for_later(pending);
+        }
     }
     forgotten
 }
 
-/// The same: the sign-in it read, and whether the deletes went through.
-fn forget_kept(writing: &Writing) -> (Option<Stored>, Result<()>) {
+/// The same: the sign-in it read with the certificate it trusted, and
+/// whether the deletes went through.
+fn forget_kept(writing: &Writing) -> (Option<(Stored, Trust)>, Result<()>) {
     let kept = record::read(writing)
         .ok()
         .flatten()
-        .and_then(|kept| kept.stored());
+        .and_then(|kept| Some((kept.stored()?, kept.trust)));
     let forgotten = record::clear(writing);
     if forgotten.is_ok() {
         crate::backup::folder::forget_shared();
@@ -571,9 +588,8 @@ impl Online {
             (Ok(tokens), Some(now)) => (tokens, now),
             (Ok(tokens), None) => {
                 drop(writing);
-                end_on_server(
-                    self.server.address(),
-                    "/v2/auth/logout",
+                end_through(
+                    &self.server,
                     &tokens.refresh_token,
                     tokens.refresh_expires_at,
                 );
@@ -748,7 +764,7 @@ fn keep_for_later(pending: PendingSignOut) {
 /// Ends the session of `refresh_token`, good until `until`, that `server`
 /// opened for this device but that it does not keep, through the checks
 /// `server` was made with, which may trust a certificate this device keeps
-/// nowhere yet, else at a later call through the same checks.
+/// nowhere else, else at a later call through the same checks.
 pub(super) fn end_through(server: &Server, refresh_token: &str, until: DateTime<Utc>) {
     let ended: Result<Answer<serde_json::Value>> = server.send(
         server
@@ -768,7 +784,7 @@ pub(super) fn end_through(server: &Server, refresh_token: &str, until: DateTime<
             path: "/v2/auth/logout".to_owned(),
             refresh_token: refresh_token.to_owned(),
             until,
-            pin: server.code_pin().map(str::to_owned),
+            pin: server.trust().leaf().map(str::to_owned),
         });
     }
 }

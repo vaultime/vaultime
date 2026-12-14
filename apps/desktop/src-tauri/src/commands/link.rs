@@ -9,6 +9,8 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use tauri::{AppHandle, Manager};
@@ -16,8 +18,9 @@ use tauri::{AppHandle, Manager};
 use super::on_blocking_pool;
 use crate::cloud::link::{self, ClaimStatus, LinkPreview, LinkStatus, OpenedLink, OwnLedger};
 use crate::cloud::session::Online;
+use crate::constants::CLOUD_LINK_TRUST_SETTING;
 use crate::db::connection::Database;
-use crate::db::repo::devices;
+use crate::db::repo::{devices, settings};
 use crate::error::VaultimeError;
 use crate::integrity::ledger;
 
@@ -101,6 +104,7 @@ pub async fn cloud_claim_link(app: AppHandle) -> Result<ClaimStatus, VaultimeErr
         link::claim(
             &own_ledger()?,
             &|device| db.with_conn(|conn| ledger::known_keys(conn, device)),
+            &mut |noted| note_trust(&db, noted),
             &mut |device, keys| trust_keys(&db, device, keys),
         )
     })
@@ -117,10 +121,102 @@ fn trust_keys(db: &Database, device: &str, keys: &HashSet<String>) -> Result<(),
     Ok(())
 }
 
+/// The keys of the PC that let this phone in, as a claim notes them.
+#[derive(Serialize, Deserialize)]
+struct NotedTrust {
+    device_id: String,
+    keys: HashSet<String>,
+}
+
+/// Notes the keys of the PC that let this phone in, or lets go of them.
+fn note_trust(db: &Database, noted: Option<(&str, &HashSet<String>)>) -> Result<(), VaultimeError> {
+    let value = match noted {
+        Some((device_id, keys)) => serde_json::to_string(&NotedTrust {
+            device_id: device_id.to_owned(),
+            keys: keys.clone(),
+        })
+        .map_err(|error| VaultimeError::Cloud(format!("failed to note the keys: {error}")))?,
+        None => String::new(),
+    };
+    settings::set_setting(db, CLOUD_LINK_TRUST_SETTING, &value)
+}
+
+/// Records the keys of the PC that let this phone in, which a claim noted
+/// but did not record, at a start, see `link::trust_left_over`.
+pub(crate) fn trust_noted(db: &Database) -> Result<(), VaultimeError> {
+    let Some(value) =
+        settings::get_setting(db, CLOUD_LINK_TRUST_SETTING)?.filter(|value| !value.is_empty())
+    else {
+        return Ok(());
+    };
+    // A note that does not read vouches for nothing.
+    if let Ok(noted) = serde_json::from_str::<NotedTrust>(&value) {
+        link::trust_left_over(&noted.device_id, &noted.keys, &mut |device, keys| {
+            trust_keys(db, device, keys)
+        })?;
+    }
+    note_trust(db, None)
+}
+
 fn own_ledger() -> Result<OwnLedger, VaultimeError> {
     Ok(OwnLedger {
         device_id: ledger::this_device()?,
         current: ledger::key_id()?,
         keys: ledger::own_keys()?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cloud::keys::AccountKey;
+
+    /// A database with a ledger begun, as this device's.
+    fn database() -> Database {
+        let db = Database::open_in_memory().unwrap();
+        let device = ledger::this_device().unwrap();
+        devices::ensure_device(&db, &device, "android", "0.0.0").unwrap();
+        db.with_transaction(|conn| ledger::begin_if_empty(conn, "first_start"))
+            .unwrap();
+        db
+    }
+
+    fn trusted(db: &Database) -> Option<HashSet<String>> {
+        db.with_conn(|conn| ledger::known_keys(conn, "pc-1"))
+            .unwrap()
+    }
+
+    #[test]
+    fn noted_keys_trusted_at_start() {
+        let db = database();
+        let keys = HashSet::from(["ab".repeat(32)]);
+        note_trust(&db, Some(("pc-1", &keys))).unwrap();
+        crate::cloud::fake::signed_in(
+            "http://127.0.0.1:9",
+            "account-1",
+            &AccountKey::new().unwrap(),
+        );
+        trust_noted(&db).unwrap();
+        assert_eq!(trusted(&db), Some(keys));
+        assert_eq!(
+            settings::get_setting(&db, CLOUD_LINK_TRUST_SETTING)
+                .unwrap()
+                .as_deref(),
+            Some("")
+        );
+    }
+
+    #[test]
+    fn signed_out_note_trusts_nothing() {
+        let db = database();
+        note_trust(&db, Some(("pc-1", &HashSet::from(["ab".repeat(32)])))).unwrap();
+        trust_noted(&db).unwrap();
+        assert_eq!(trusted(&db), Some(HashSet::new()));
+        assert_eq!(
+            settings::get_setting(&db, CLOUD_LINK_TRUST_SETTING)
+                .unwrap()
+                .as_deref(),
+            Some("")
+        );
+    }
 }

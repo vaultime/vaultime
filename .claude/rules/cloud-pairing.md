@@ -47,8 +47,13 @@ The cloud client and server, phone links and pairing at home. The docs of
   server for the change's kept answer with the token it went with,
   unsigned, so the request makes nothing. A sign-up whose kept answer
   expired meets a taken name, and the body's login key tells whether the
-  account is its own. A phone's claim carries no id until the record
-  names it.
+  account is its own. A phone's claim carries one id for its join in
+  memory, so overlapping and resent claims get the same sign-in, keeps it
+  with the certificate the code named in one record write, and records
+  the PC's ledger keys after it, noted in `cloud_link_trust` before the
+  write, so a start records what a claim left (`trust_noted`), and only
+  while a sign-in is kept. Sign-outs go through the certificate the record
+  or the server trusts (`end_through`, `forget_and_end`).
 - Every write to the credential store is read back and compared, and on
   Android an empty commit of the store's file says whether the disk took
   it, as the store keeps no answer of its own (`secure_storage.rs`). So a

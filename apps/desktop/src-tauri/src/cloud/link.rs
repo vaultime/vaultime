@@ -8,7 +8,7 @@
 //! compares before the PC lets the phone in.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -24,8 +24,8 @@ use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::{Zeroize, Zeroizing};
 
-use super::account::{SessionReply, keep_session, plain_label_for};
-use super::client::{Refusal, Server, read as read_json};
+use super::account::{SessionReply, plain_label_for, stored_of};
+use super::client::{Once, Refusal, RequestId, Server, read as read_json};
 use super::keys::AccountKey;
 use super::session::{self, Online};
 use super::tags::Tags;
@@ -36,7 +36,6 @@ use crate::db::repo::devices::clean_name;
 use crate::error::{Result, VaultimeError};
 use crate::hex;
 use crate::integrity::ledger::{self, Proof, Side, Standing, standing};
-use crate::secure_storage;
 
 /// The start of a link's QR code, with the version of the exchange.
 const SCHEME: &str = "vaultime-link";
@@ -362,6 +361,11 @@ impl OwnLedger {
 pub type Known<'a> = &'a dyn Fn(&str) -> Result<Option<HashSet<String>>>;
 /// Records that this device trusts `keys` as keys of the device `device_id`.
 pub type Trust<'a> = &'a mut dyn FnMut(&str, &HashSet<String>) -> Result<()>;
+/// Notes the keys of the PC that let this phone in, as `Some`, before the
+/// claim keeps its sign-in, and lets go of them with `None` once `Trust`
+/// recorded them or the sign-in was not kept, so a start that finds them
+/// still noted records them then, see `trust_left_over`.
+pub type Note<'a> = &'a mut dyn FnMut(Option<(&str, &HashSet<String>)>) -> Result<()>;
 
 /// The link a PC opened and the text its QR code shows.
 #[derive(Debug, Clone, Serialize)]
@@ -725,6 +729,9 @@ enum PhoneLink {
 
 struct Joining {
     code: LinkCode,
+    /// The id every claim of this join carries, so a claim sent again gets
+    /// the sign-in the server handed out before.
+    claim_id: RequestId,
     /// What it sent, sent the same again on a retry.
     body: Value,
     claim: [u8; KEY_BYTES],
@@ -745,12 +752,6 @@ static JOINING: Mutex<Option<PhoneLink>> = Mutex::new(None);
 fn joining() -> MutexGuard<'static, Option<PhoneLink>> {
     JOINING.lock().unwrap_or_else(PoisonError::into_inner)
 }
-
-/// Held over the whole of a claim, so two never overlap: the server ends
-/// the session it handed out before at each claim, and a claim that came
-/// first could keep the session the later one ended. One that comes while
-/// another runs waits for the page's next poll.
-static CLAIMING: Mutex<()> = Mutex::new(());
 
 #[derive(Deserialize)]
 struct Claimed {
@@ -901,43 +902,52 @@ fn start_join(code: LinkCode, text: &str, me: &OwnLedger, name: &str) -> Result<
     });
     Ok(Joining {
         code,
+        claim_id: RequestId::new()?,
         body,
         claim,
         agreement,
     })
 }
 
-/// Asks for the sign-in the PC let this phone in with. Once it comes, it
-/// checks that it is the account of the code and this device, and with
-/// `known` that the PC takes no place here, as the PC checks the phone. It
-/// then keeps it and records with `trust` the keys of the PC that let it in,
-/// or ends a sign-in it refuses on the server and forgets the code.
-pub fn claim(me: &OwnLedger, known: Known<'_>, trust: Trust<'_>) -> Result<ClaimStatus> {
-    let _claiming = match CLAIMING.try_lock() {
-        Ok(claiming) => claiming,
-        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-        Err(TryLockError::WouldBlock) => return Ok(ClaimStatus::Waiting),
-    };
+/// Asks for the sign-in the PC let this phone in with, under the join's
+/// claim id, so one sent again gets the same. Once it comes, it checks that
+/// it is the account of the code and this device, and with `known` that the
+/// PC takes no place here, as the PC checks the phone. It then keeps it in
+/// one write of the sign-in record, with the certificate the code named
+/// where this device's own checks refuse it, and records with `trust` the
+/// keys of the PC that let it in, noted with `note` before, or ends a
+/// sign-in it refuses on the server and forgets the code.
+pub fn claim(
+    me: &OwnLedger,
+    known: Known<'_>,
+    note: Note<'_>,
+    trust: Trust<'_>,
+) -> Result<ClaimStatus> {
     // A claim before may have kept its sign-in while the player scanned a
     // new code, which then takes none over it.
     refuse_while_signed_in()?;
     // The code stays where the player's Cancel and a new code find it while
     // the server is asked.
-    let (server, sent, request) = {
+    let (server, sent, request, id) = {
         let guard = joining();
         let Some(PhoneLink::Joined(joining)) = guard.as_ref() else {
             return Err(no_code());
         };
         let server = Server::with_pin(&joining.code.server, Some(joining.code.pin()))?;
         let body = json!({ "token": joining.body["token"], "claim": hex::encode(&joining.claim) });
-        (server, Sent(body), joining.body["request"].clone())
+        let id = joining.claim_id.clone();
+        (server, Sent(body), joining.body["request"].clone(), id)
     };
     server.require_replay()?;
-    let answer = server.exchange(
-        server
+    let answer = match server.deliver(&id, || {
+        Ok(server
             .request(Method::POST, "/v2/links/claim", None)
-            .json(&sent.0),
-    )?;
+            .json(&sent.0))
+    })? {
+        Once::Answered(answer) => answer,
+        // The next poll sends it again under its id.
+        Once::Lost(error) => return Err(error),
+    };
     // As in `join`, told by the sealed request, which holds no secret.
     let mut guard = joining();
     let still = matches!(
@@ -961,82 +971,83 @@ pub fn claim(me: &OwnLedger, known: Known<'_>, trust: Trust<'_>) -> Result<Claim
         Ok(response) => response,
     };
     let claimed: Claimed = read_json(response)?;
-    // The link is spent either way. Claims never overlap, so it goes now,
-    // and a new code or Cancel waits for none of the steps that follow.
-    let Some(PhoneLink::Joined(joining)) = guard.take() else {
+    let Some(PhoneLink::Joined(joining)) = guard.as_ref() else {
         return Ok(ClaimStatus::Ended);
     };
+    let taken = take_grant(joining, &claimed, me, known);
+    // The code stays until the sign-in is kept, so a claim beside this one
+    // that got the same answer keeps it too instead of ending it.
     drop(guard);
-    let tokens = &claimed.session.tokens;
-    let handed_out = (tokens.refresh_token.clone(), tokens.refresh_expires_at);
-    let mut certificate_before = None;
-    let joined = take_grant(&joining, &claimed, me, known)
+    let stored = stored_of(&server, claimed.session);
+    let kept = taken
         .and_then(|taken| taken)
         .and_then(|(key, grant, stands)| {
+            // The keys of a computer that only says it is one known here count
+            // once the player confirms them, as for a backup that brings them.
+            let keys: HashSet<String> = grant.ledger_keys.iter().cloned().collect();
+            let to_trust = stands.trusts().then_some((grant.device_id, keys));
+            if let Some((device, keys)) = &to_trust {
+                note(Some((device, keys)))?;
+            }
             // Only a certificate this device's own checks refuse as no
-            // authority vouches for it, as a server's own, needs keeping.
-            if let Some(seen) = server.seen().filter(|seen| seen.own) {
-                certificate_before = keep_certificate(server.address(), &seen.fingerprint)?;
-            }
-            // The keys of a computer that only says it is one known here
-            // count once the player confirms them, as for a backup that
-            // brings them.
-            if stands.trusts() {
-                trust(
-                    &grant.device_id,
-                    &grant.ledger_keys.iter().cloned().collect(),
-                )?;
-            }
-            keep_session(&server, claimed.session, &key)
+            // authority vouches for it, as a server's own, goes into the record.
+            session::keep(&stored, &key, server.trust())
+                .inspect_err(|_| {
+                    if to_trust.is_some()
+                        && let Err(error) = note(None)
+                    {
+                        log::warn!("could not let go of the keys of a claim that failed: {error}");
+                    }
+                })
+                .map(|_| to_trust)
         });
-    if let Err(error) = joined {
-        if let Some(replaced) = certificate_before {
-            put_back_certificate(server.address(), replaced);
+    forget_code(&request);
+    let to_trust = match kept {
+        Ok(to_trust) => to_trust,
+        Err(error) => {
+            session::end_through(&server, &stored.refresh_token, stored.refresh_expires_at);
+            return Err(error);
         }
-        session::end_through(&server, &handed_out.0, handed_out.1);
-        return Err(error);
+    };
+    if let Some((device, keys)) = to_trust {
+        match trust(&device, &keys) {
+            Ok(()) => {
+                if let Err(error) = note(None) {
+                    log::warn!("the keys of the PC that let this phone in stay noted: {error}");
+                }
+            }
+            Err(error) => log::warn!(
+                "the keys of the PC that let this phone in go into its ledger at the next start: {error}"
+            ),
+        }
     }
     Ok(ClaimStatus::Joined)
 }
 
-/// The certificate a join kept for a server's address, with what was kept
-/// there before.
-struct Replaced {
-    before: Option<String>,
-    written: String,
+/// Lets go of the code of the join that sent `request`, which its claim
+/// spent, unless the player picked another one meanwhile.
+fn forget_code(request: &Value) {
+    let mut guard = joining();
+    if matches!(guard.as_ref(), Some(PhoneLink::Joined(joining)) if &joining.body["request"] == request)
+    {
+        *guard = None;
+    }
 }
 
-/// Keeps `fingerprint` as the certificate of the server at `address`. Says
-/// what was kept for it before when that differed, for a join that fails to
-/// put back.
-fn keep_certificate(address: &str, fingerprint: &str) -> Result<Option<Replaced>> {
-    let before = secure_storage::load_server_certificate(address)?;
-    if before.as_deref() == Some(fingerprint) {
-        return Ok(None);
+/// Records with `trust` the keys of the PC that let this phone in, `device`
+/// with `keys`, which a claim noted but did not record, while this device
+/// keeps a sign-in, as the claim kept it before the keys. Once it returns,
+/// the note may go.
+pub(crate) fn trust_left_over(
+    device: &str,
+    keys: &HashSet<String>,
+    trust: Trust<'_>,
+) -> Result<()> {
+    // A claim that kept no sign-in vouches for nothing.
+    if session::kept()?.is_none() {
+        return Ok(());
     }
-    secure_storage::store_server_certificate(address, fingerprint)?;
-    Ok(Some(Replaced {
-        before,
-        written: fingerprint.to_owned(),
-    }))
-}
-
-/// Puts back what was kept for the server at `address` before a join that
-/// failed, so that join leaves no certificate trusted. A certificate the
-/// player trusted there meanwhile stays.
-fn put_back_certificate(address: &str, replaced: Replaced) {
-    let put = secure_storage::load_server_certificate(address).and_then(|now| {
-        if now.as_deref() != Some(replaced.written.as_str()) {
-            return Ok(());
-        }
-        match &replaced.before {
-            Some(fingerprint) => secure_storage::store_server_certificate(address, fingerprint),
-            None => secure_storage::clear_server_certificate(address),
-        }
-    });
-    if let Err(error) = put {
-        log::warn!("could not forget the certificate of a join that failed: {error}");
-    }
+    trust(device, keys)
 }
 
 /// A copy of what a claim sends, wiped as it drops like `Joining`.
@@ -1068,6 +1079,11 @@ fn end_unwanted(
         && let Ok(claimed) = read_json::<Claimed>(response)
     {
         let tokens = &claimed.session.tokens;
+        // A claim beside this one kept the very sign-in.
+        let kept = session::kept().ok().flatten();
+        if kept.is_some_and(|kept| kept.refresh_token == tokens.refresh_token) {
+            return;
+        }
         session::end_through(server, &tokens.refresh_token, tokens.refresh_expires_at);
     }
 }
@@ -1154,11 +1170,13 @@ mod tests {
     use super::super::certificate;
     use super::super::fake::{TestCertificate, serve, serve_tls_for, serve_tls_with};
     use super::*;
+    use crate::cloud::record::Trust as RecordTrust;
     use crate::constants::{
         ACCOUNT_KEY_BYTES, DEVICE_NAME_MAX_CHARS, LINK_GRANT_MAX_HEX_CHARS,
         LINK_REQUEST_MAX_HEX_CHARS, MAX_LEDGER_KEYS_PER_PC,
     };
     use crate::error::PinnedBy;
+    use crate::secure_storage;
 
     /// The link a PC opened and the code a phone read are one each for the
     /// whole app, so the tests that use them take turns.
@@ -1836,6 +1854,9 @@ mod tests {
         })
     }
 
+    /// The device whose keys the last claim of this thread left noted.
+    static NOTED: Mutex<Option<String>> = Mutex::new(None);
+
     fn claim_answer(agreement: &Agreement, grant: &Grant, session: &Value) -> String {
         json!({ "session": session, "grant": agreement.seal_grant(grant).unwrap() }).to_string()
     }
@@ -1843,14 +1864,15 @@ mod tests {
     /// How the claim of a phone that joined the account of a PC goes, when
     /// `answer` makes the server's answer of the grant the PC sealed and the
     /// session the server hands out, at a server that shows `certificate`.
-    /// A phone that `refuses` the grant, or whose ledger does not take its
-    /// keys as with `trust_fails`, ends that session on the server and
-    /// forgets the code. Hands back the server's address, how the claim went
-    /// and the keys the phone trusted.
+    /// A phone that `refuses` the grant, or whose note of the keys fails as
+    /// with `note_fails`, ends that session on the server and forgets the
+    /// code, while one whose ledger does not take the keys as with
+    /// `trust_fails` keeps them noted. Hands back the server's address, how
+    /// the claim went and the keys the phone trusted.
     fn claimed(
         certificate: TestCertificate,
         known: Known<'_>,
-        ends: (bool, bool),
+        ends: (bool, bool, bool),
         answer: impl FnOnce(&Agreement, Grant, Value) -> String,
     ) -> (String, Result<ClaimStatus>, Trusted) {
         claimed_after(str::to_owned, certificate, known, ends, answer)
@@ -1862,10 +1884,10 @@ mod tests {
         code_server: impl FnOnce(&str) -> String,
         certificate: TestCertificate,
         known: Known<'_>,
-        (refuses, trust_fails): (bool, bool),
+        (refuses, note_fails, trust_fails): (bool, bool, bool),
         answer: impl FnOnce(&Agreement, Grant, Value) -> String,
     ) -> (String, Result<ClaimStatus>, Trusted) {
-        let ends = refuses || trust_fails;
+        let ends = refuses || note_fails;
         let phone = device("phone-1", "b");
         let pc = signing("pc-1", "a");
         let key = AccountKey::new().unwrap();
@@ -1893,7 +1915,14 @@ mod tests {
             answers
         });
         let mut trusted = Vec::new();
-        let claimed = claim(&phone, known, &mut |device, keys| {
+        let mut note = |noted: Option<(&str, &HashSet<String>)>| {
+            if note_fails && noted.is_some() {
+                return Err(VaultimeError::Cloud("the note did not go in".into()));
+            }
+            *NOTED.lock().unwrap() = noted.map(|(device, _)| device.to_owned());
+            Ok(())
+        };
+        let claimed = claim(&phone, known, &mut note, &mut |device, keys| {
             if trust_fails {
                 return Err(VaultimeError::Cloud(
                     "the ledger did not take the keys".into(),
@@ -1935,7 +1964,7 @@ mod tests {
         assert!(error.to_string().contains(outdated), "{error}");
         // The code stays, to join once the server runs a newer Vaultime.
         assert!(matches!(*joining(), Some(PhoneLink::Joined(_))));
-        let error = claim(&phone, &nobody, &mut |_, _| Ok(())).unwrap_err();
+        let error = claim(&phone, &nobody, &mut |_| Ok(()), &mut |_, _| Ok(())).unwrap_err();
         assert!(error.to_string().contains(outdated), "{error}");
         *joining() = None;
         let requests = served.join().unwrap();
@@ -1957,7 +1986,7 @@ mod tests {
         let (address, claimed, trusted) = claimed(
             certificate,
             &signer,
-            (false, false),
+            (false, false, false),
             |agreement, grant, session| claim_answer(agreement, &grant, &session),
         );
         assert_eq!(claimed.unwrap(), ClaimStatus::Joined);
@@ -1967,10 +1996,16 @@ mod tests {
             (kept.server.as_str(), kept.device_id.as_str()),
             (address.as_str(), "device-9")
         );
+        // The record trusts it, and the address keeps nothing of it.
+        assert_eq!(
+            session::kept_record().unwrap().unwrap().trust,
+            RecordTrust::Leaf(pin)
+        );
         assert_eq!(
             secure_storage::load_server_certificate(&address).unwrap(),
-            Some(pin)
+            None
         );
+        assert_eq!(*NOTED.lock().unwrap(), None);
     }
 
     #[test]
@@ -2003,15 +2038,7 @@ mod tests {
                     return;
                 };
                 if turn == 1 {
-                    // A poll meanwhile finds no code, unless it waits for
-                    // the next one, as a claim runs.
-                    let link = code.take();
-                    drop(code);
-                    let mut trust =
-                        |_: &str, _: &HashSet<String>| -> Result<()> { panic!("trusted") };
-                    let polled = claim(&device("phone-1", "b"), &nobody, &mut trust);
-                    waiting.store(matches!(polled, Ok(ClaimStatus::Waiting)), Ordering::SeqCst);
-                    *joining() = link;
+                    waiting.store(code.is_some(), Ordering::SeqCst);
                 } else {
                     // The player lets go of the code while the second asks.
                     *code = None;
@@ -2020,12 +2047,12 @@ mod tests {
         );
         let mut trust = |_: &str, _: &HashSet<String>| -> Result<()> { panic!("trusted") };
         assert_eq!(
-            claim(&phone, &nobody, &mut trust).unwrap(),
+            claim(&phone, &nobody, &mut |_| Ok(()), &mut trust).unwrap(),
             ClaimStatus::Waiting
         );
-        assert!(waited.load(Ordering::SeqCst), "claims overlapped");
+        assert!(waited.load(Ordering::SeqCst), "the code went while waiting");
         assert_eq!(
-            claim(&phone, &nobody, &mut trust).unwrap(),
+            claim(&phone, &nobody, &mut |_| Ok(()), &mut trust).unwrap(),
             ClaimStatus::Ended
         );
         assert!(
@@ -2114,7 +2141,7 @@ mod tests {
             },
         );
         let mut trust = |_: &str, _: &HashSet<String>| -> Result<()> { panic!("trusted") };
-        claim(&phone, &nobody, &mut trust).unwrap_err();
+        claim(&phone, &nobody, &mut |_| Ok(()), &mut trust).unwrap_err();
         assert!(scanned.load(Ordering::SeqCst), "the scan waited");
         // The claim leaves the new code alone.
         assert!(matches!(*joining(), Some(PhoneLink::Read { .. })));
@@ -2148,7 +2175,7 @@ mod tests {
         };
         session::keep(&stored, &key, crate::cloud::record::Trust::None).unwrap();
         let mut trust = |_: &str, _: &HashSet<String>| -> Result<()> { panic!("trusted") };
-        let refused = claim(&phone, &nobody, &mut trust).unwrap_err();
+        let refused = claim(&phone, &nobody, &mut |_| Ok(()), &mut trust).unwrap_err();
         assert!(
             refused
                 .to_string()
@@ -2162,19 +2189,49 @@ mod tests {
     #[test]
     fn unkept_claim_ends_session() {
         let _turn = turn();
-        let (address, claimed, _) = claimed(
+        let signer = |_: &str| Ok(Some(HashSet::from([ledger::key_id().unwrap()])));
+        let (address, claimed, trusted) = claimed(
             TestCertificate::own(),
-            &nobody,
-            (false, true),
+            &signer,
+            (false, true, false),
             |agreement, grant, session| claim_answer(agreement, &grant, &session),
         );
-        assert!(claimed.unwrap_err().to_string().contains("ledger"));
+        assert!(claimed.unwrap_err().to_string().contains("note"));
         assert_eq!(session::kept().unwrap(), None);
+        assert!(trusted.is_empty());
         // Nor does the certificate of the code stay trusted.
         assert_eq!(
             secure_storage::load_server_certificate(&address).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn unrecorded_keys_stay_noted() {
+        // The sign-in stays, and a start records the keys.
+        let _turn = turn();
+        let signer = |_: &str| Ok(Some(HashSet::from([ledger::key_id().unwrap()])));
+        let (_, claimed, trusted) = claimed(
+            TestCertificate::own(),
+            &signer,
+            (false, false, true),
+            |agreement, grant, session| claim_answer(agreement, &grant, &session),
+        );
+        assert_eq!(claimed.unwrap(), ClaimStatus::Joined);
+        assert!(session::kept().unwrap().is_some());
+        assert!(trusted.is_empty());
+        assert_eq!(NOTED.lock().unwrap().as_deref(), Some("pc-1"));
+        let mut later = Vec::new();
+        let keys = signing("pc-1", "a").keys;
+        trust_left_over("pc-1", &keys, &mut |device, keys| {
+            later.push((device.to_owned(), keys.clone()));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(later, [("pc-1".to_owned(), keys.clone())]);
+        // Without the sign-in, the note vouches for nothing.
+        session::forget().unwrap();
+        trust_left_over("pc-1", &keys, &mut |_, _| panic!("trusted")).unwrap();
     }
 
     #[test]
@@ -2187,28 +2244,17 @@ mod tests {
             |address| format!("{address}/"),
             certificate,
             &nobody,
-            (false, false),
+            (false, false, false),
             |agreement, grant, session| claim_answer(agreement, &grant, &session),
         );
         assert_eq!(claimed.unwrap(), ClaimStatus::Joined);
         assert_eq!(
-            secure_storage::load_server_certificate(&address).unwrap(),
-            Some(pin)
+            session::kept_record().unwrap().unwrap().trust,
+            RecordTrust::Leaf(pin)
         );
-    }
-
-    #[test]
-    fn put_back_spares_newer_certificate() {
-        let address = "https://vaultime.example.com:8443";
-        let replaced = keep_certificate(address, "joined").unwrap().unwrap();
-        // The player trusted another certificate there meanwhile.
-        secure_storage::store_server_certificate(address, "newer").unwrap();
-        put_back_certificate(address, replaced);
         assert_eq!(
-            secure_storage::load_server_certificate(address)
-                .unwrap()
-                .as_deref(),
-            Some("newer")
+            secure_storage::load_server_certificate(&address).unwrap(),
+            None
         );
     }
 
@@ -2222,7 +2268,7 @@ mod tests {
             },
             TestCertificate::own(),
             &nobody,
-            (false, true),
+            (false, true, false),
             |agreement, grant, session| claim_answer(agreement, &grant, &session),
         );
         claimed.unwrap_err();
@@ -2253,7 +2299,7 @@ mod tests {
             ]
         });
         let mut trust = |_: &str, _: &HashSet<String>| -> Result<()> { panic!("trusted") };
-        claim(&phone, &nobody, &mut trust).unwrap_err();
+        claim(&phone, &nobody, &mut |_| Ok(()), &mut trust).unwrap_err();
         // Told through the certificate of the code, which this device kept
         // nowhere.
         session::end_pending_sign_outs();
@@ -2272,7 +2318,7 @@ mod tests {
         let (address, claimed, _) = claimed(
             certificate,
             &nobody,
-            (false, false),
+            (false, false, false),
             |agreement, grant, session| claim_answer(agreement, &grant, &session),
         );
         certificate::trust_authority(None);
@@ -2280,6 +2326,10 @@ mod tests {
         assert_eq!(
             secure_storage::load_server_certificate(&address).unwrap(),
             None
+        );
+        assert_eq!(
+            session::kept_record().unwrap().unwrap().trust,
+            RecordTrust::None
         );
     }
 
@@ -2367,8 +2417,12 @@ mod tests {
             Box::new(changed(|grant, _| grant.device_id = "../pc-1".into())),
         ];
         for answer in answers {
-            let (address, claimed, trusted) =
-                claimed(TestCertificate::own(), &nobody, (true, false), answer);
+            let (address, claimed, trusted) = claimed(
+                TestCertificate::own(),
+                &nobody,
+                (true, false, false),
+                answer,
+            );
             let error = claimed.unwrap_err();
             assert!(error.to_string().contains("another account"), "{error}");
             assert!(trusted.is_empty());
@@ -2382,7 +2436,7 @@ mod tests {
         let (_, claimed, trusted) = claimed(
             TestCertificate::own(),
             &nobody,
-            (true, false),
+            (true, false, false),
             changed(|grant, _| grant.device_id = "phone-1".into()),
         );
         let error = claimed.unwrap_err();
@@ -2405,7 +2459,7 @@ mod tests {
             let (_, claimed, trusted) = claimed(
                 TestCertificate::own(),
                 known,
-                (false, false),
+                (false, false, false),
                 |agreement, grant, session| claim_answer(agreement, &grant, &session),
             );
             assert_eq!(claimed.unwrap(), ClaimStatus::Joined);
@@ -2428,7 +2482,14 @@ mod tests {
                 trusted.push((device.to_owned(), keys.clone()));
                 Ok(())
             };
-            match claim(phone, &|_| Ok(Some(HashSet::new())), &mut record).unwrap() {
+            match claim(
+                phone,
+                &|_| Ok(Some(HashSet::new())),
+                &mut |_| Ok(()),
+                &mut record,
+            )
+            .unwrap()
+            {
                 ClaimStatus::Waiting => std::thread::sleep(std::time::Duration::from_millis(200)),
                 ClaimStatus::Joined => return trusted,
                 ClaimStatus::Ended => panic!("the link ended"),
@@ -2480,8 +2541,8 @@ mod tests {
             let digits = join(&phone, "Pixel").unwrap();
             let trusted = claim_until_joined(&phone);
             let kept = session::kept().unwrap().unwrap();
-            let pin = secure_storage::load_server_certificate(&kept.server).unwrap();
-            (preview, digits, trusted, kept, pin)
+            let trust = session::kept_record().unwrap().unwrap().trust;
+            (preview, digits, trusted, kept, trust)
         });
 
         let known = |_: &str| Ok(Some(HashSet::new()));
@@ -2507,7 +2568,7 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
-        let (preview, digits, phone_trusted, kept, pin) = joined.join().unwrap();
+        let (preview, digits, phone_trusted, kept, trust) = joined.join().unwrap();
 
         let text = opened.text.clone();
         let third = own("second", "c");
@@ -2542,7 +2603,7 @@ mod tests {
             [(pc.device_id.clone(), HashSet::from(["a".repeat(64)]))]
         );
         assert_eq!(kept.account_id, online.account_id);
-        assert_eq!(pin, Some(fingerprint));
+        assert_eq!(trust, RecordTrust::Leaf(fingerprint));
         let listed = devices::list(&online).unwrap();
         let joined = listed
             .iter()

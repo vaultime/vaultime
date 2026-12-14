@@ -773,6 +773,10 @@ pub const CLOUD_BACKUP_METADATA_MAX_BYTES: usize = 8_192;
 /// Setting with the id and fingerprint of this PC's last cloud backup, as
 /// JSON, so the automatic one waits until something changed.
 pub const CLOUD_UPLOADED_SETTING: &str = "cloud_uploaded";
+/// Setting with the keys of the PC that let this phone in, as JSON, noted
+/// while its claim keeps the sign-in and until its ledger recorded them,
+/// so a start records the ones a claim left.
+pub const CLOUD_LINK_TRUST_SETTING: &str = "cloud_link_trust";
 /// Setting with the images that cloud merges took in without their files,
 /// as their download or its check failed, as JSON, so the next merge checks
 /// fetch them again.

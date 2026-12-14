@@ -120,6 +120,13 @@ pub fn boot(app_dir: PathBuf, ask: impl FnOnce(&str, &Path) -> bool) -> Result<C
     }
     begin_ledger(&database, restored.as_deref())?;
     restore_copy(&database, &asset_cache_dir, &context, asked)?;
+    // The keys of a PC whose claim of this phone kept the sign-in but not
+    // them go into the ledger now.
+    if let Err(error) =
+        crate::secure_storage::quietly(|| crate::commands::link::trust_noted(&database))
+    {
+        log::warn!("the keys of the PC that let this phone in wait for the next start: {error}");
+    }
     if let Err(error) =
         database.with_conn(|conn| db::repo::settings::note_changes_from_before(conn, &device_id))
     {
