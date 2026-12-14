@@ -12,11 +12,13 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 /// Opens the staged copy of a backup database at `path` once it passed
-/// every check: no parts of its own, intact, the schema this version
-/// creates once migrated, and game ids that are plain names.
+/// every check: no parts of its own, intact, no row that points at nothing,
+/// the schema this version creates once migrated, and game ids that are
+/// plain names.
 pub(crate) fn open_staged_database(path: &Path) -> Result<Database> {
     check_plain_schema(path)?;
     check_integrity(path)?;
+    check_references(path)?;
     let newer = forget_newer_migrations(path)?;
     let staged = Database::open(path)?;
     check_same_schema(&staged).map_err(|refused| {
@@ -123,6 +125,27 @@ fn check_integrity(database_path: &Path) -> Result<()> {
     if verdict != "ok" {
         return Err(VaultimeError::Refused(
             "this backup database is damaged, so it was not used".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses a backup database with a row that points at a game, a session or
+/// a device it does not hold, which no Vaultime writes, as it keeps foreign
+/// keys on. A restore copies tables with them off, so such a row would stay
+/// in the library, where a later migration that rebuilds its table could
+/// not carry it over and the database would no longer open.
+fn check_references(database_path: &Path) -> Result<()> {
+    let conn =
+        Connection::open_with_flags(database_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(check_failed)?;
+    let dangling = conn
+        .prepare("PRAGMA foreign_key_check")
+        .and_then(|mut check| check.exists([]))
+        .map_err(check_failed)?;
+    if dangling {
+        return Err(VaultimeError::Refused(
+            "this backup holds rows that point at games, sessions or devices it does not hold, so it was not used".into(),
         ));
     }
     Ok(())

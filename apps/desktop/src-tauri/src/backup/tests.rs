@@ -475,6 +475,26 @@ fn newer_backup_moving_indexes_opens() {
 }
 
 #[test]
+fn dangling_rows_are_refused() {
+    // An image of a game the backup does not hold, which only a database
+    // written with foreign keys off can keep.
+    let folder = crate::test_support::scratch("dangling-backup");
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(DATABASE_FILE);
+    drop(Database::open(&path).unwrap());
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "PRAGMA foreign_keys=OFF;
+             INSERT INTO game_assets (id, game_id, asset_type, source, file_path)
+             VALUES ('asset-1', 'gone', 'cover', 'local_import', 'cover.png');",
+        )
+        .unwrap();
+    let refused = open_staged_database(&path).err().unwrap().to_string();
+    assert!(refused.contains("point at"), "{refused}");
+}
+
+#[test]
 fn newer_changed_table_is_refused() {
     // It is refused as the backup of a newer Vaultime.
     let (_scratch, path) = newer_database("ALTER TABLE games ADD COLUMN future TEXT;");

@@ -50,6 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Guides and docs by their marks.** The list of guides shows each launcher's mark, a guide shows it above its title, and each page of the docs has an icon in their list.
 - **Release days in the changelog.** Each release in the changelog shows its version with the day it came out.
 
+### Fixes
+
+- **A backup whose rows point at nothing is refused.** A backup that holds a row for a game, a session or a device it does not hold, which only a damaged or made-up backup can, is no longer restored or merged, as such a row could stop a later version from opening the library. Your library stays as it was.
+
 ## [0.8.0] - 2026-12-14
 
 ### Android

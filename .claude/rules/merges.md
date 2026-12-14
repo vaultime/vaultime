@@ -38,8 +38,9 @@ how each step works.
   merged here by any way (`ledger::comes_after`), so no older copy brings
   back play removed there. A restore keeps these records true to the
   library it brings (`merge::after_restore`).
-- A backup must pass SQLite's integrity check and match a fresh database's
-  schema, and a merge checks the rows and hashes it copied against its
+- A backup must pass SQLite's integrity check and its foreign key check,
+  as a restore copies tables with foreign keys off, and match a fresh
+  database's schema, and a merge checks the rows and hashes it copied against its
   plan. A restore adopts only sessions that pass this way or that this
   PC's earlier pins confirm up to their newest timing event.
 - Each merge record keeps `made_at` (`merged::made_after`), which Home

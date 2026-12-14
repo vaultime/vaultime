@@ -112,7 +112,7 @@ A restore takes in only the sessions that pass their check with the keys this PC
 
 On a fresh install with no history of its own, restoring a backup of another PC makes this PC continue as that PC. The restore preview asks first, with a switch that is on by default. Turn it off and this PC stays the PC it is, and the backup's sessions come in as another PC's, as on a PC with history of its own. See [Several PCs](several-pcs.md#setting-a-pc-up-again). A phone never continues as another device: the sessions of a backup another device made stay that device's, and the phone goes on as itself, under its own name, never with the keys of the device that made the backup.
 
-Vaultime refuses a backup that is damaged or holds database parts it never writes.
+Vaultime refuses a backup that is damaged, holds database parts it never writes or holds rows that point at games, sessions or devices it does not hold.
 
 Before every restore, from a folder, a file, the sync folder or the cloud, Vaultime saves a backup of what it replaces, also while automatic backups are off, so restoring that backup undoes a restore made by mistake. A device without games has nothing to keep and saves none. These backups stay in the `backups` folder inside the data folder, named `vaultime-before-restore`, and the newest three are kept, counted once a restore went through, so a restore of the oldest of them that fails keeps it. A restore that failed and is tried again saves no second one. **History** lists them as Before a restore.
 
