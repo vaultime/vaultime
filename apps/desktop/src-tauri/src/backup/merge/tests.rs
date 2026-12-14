@@ -25,12 +25,22 @@ use crate::tracking::live::LiveSessions;
 
 /// Changes a backup the way someone could, its checksums made to match.
 fn rewrite(backup: &Path, change: impl FnOnce(&Connection)) {
+    rewrite_as(backup, change, |_| {});
+}
+
+/// `rewrite`, with `describe` changing what the manifest says of it.
+fn rewrite_as(
+    backup: &Path,
+    change: impl FnOnce(&Connection),
+    describe: impl FnOnce(&mut LocalBackupManifest),
+) {
     let conn = Connection::open(backup.join(DATABASE_FILE)).unwrap();
     change(&conn);
     drop(conn);
     let manifest_path = backup.join(BACKUP_MANIFEST_FILE);
     let mut manifest: LocalBackupManifest =
         serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    describe(&mut manifest);
     manifest.files = collect_backup_files(backup)
         .unwrap()
         .into_iter()
@@ -4071,6 +4081,66 @@ fn notes_after_merge_come_next() {
             .iter()
             .any(|change| change.game_id == game && change.status == "finished")
     );
+}
+
+#[test]
+fn older_backup_keeps_statuses() {
+    // A backup of 0.8, whose table refuses on hold, merges and restores.
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    laptop.act();
+    annotations::set_game_status(&laptop.db, &game, "playing").unwrap();
+    let backup = laptop.back_up();
+    rewrite_as(
+        &backup,
+        |conn| {
+            conn.execute_batch(
+                "ALTER TABLE game_status_changes RENAME TO newer;
+                 CREATE TABLE game_status_changes (
+                     id TEXT PRIMARY KEY,
+                     game_id TEXT NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+                     status TEXT NOT NULL
+                         CHECK (status IN ('backlog', 'playing', 'finished', 'dropped', 'none')),
+                     changed_at TEXT NOT NULL,
+                     clock INTEGER NOT NULL DEFAULT 0
+                 );
+                 INSERT INTO game_status_changes SELECT * FROM newer;
+                 DROP TABLE newer;
+                 CREATE INDEX game_status_changes_game_idx
+                     ON game_status_changes(game_id, changed_at);
+                 CREATE INDEX game_status_changes_clock_idx ON game_status_changes(clock);
+                 DELETE FROM _migrations WHERE name = '0026_on_hold_status';",
+            )
+            .unwrap();
+        },
+        |manifest| {
+            manifest.backup_version = 6;
+            manifest
+                .schema_migrations
+                .retain(|name| name != "0026_on_hold_status");
+        },
+    );
+
+    let desktop = Pc::new("desktop");
+    desktop.merge(&backup, &[]);
+    let spare = Pc::new("spare");
+    spare.act();
+    import_local_backup(&spare.db, &spare.assets, &spare.context, &backup, false).unwrap();
+    for pc in [&desktop, &spare] {
+        pc.act();
+        let shown: Vec<(String, String)> = annotations::list_status_changes(&pc.db)
+            .unwrap()
+            .into_iter()
+            .map(|change| (change.game_id, change.status))
+            .collect();
+        assert_eq!(shown, [(game.clone(), "playing".to_owned())]);
+        assert!(
+            annotations::set_game_status(&pc.db, &game, "on_hold")
+                .unwrap()
+                .is_some()
+        );
+    }
 }
 
 #[test]

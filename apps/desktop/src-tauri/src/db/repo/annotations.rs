@@ -14,7 +14,14 @@ use crate::error::{Result, VaultimeError};
 use crate::integrity;
 
 /// Statuses a game can have. `none` clears it.
-pub const GAME_STATUSES: &[&str] = &["backlog", "playing", "finished", "dropped", STATUS_NONE];
+pub const GAME_STATUSES: &[&str] = &[
+    "backlog",
+    "playing",
+    "on_hold",
+    "finished",
+    "dropped",
+    STATUS_NONE,
+];
 /// The status that clears a game's status.
 pub const STATUS_NONE: &str = "none";
 
@@ -201,6 +208,8 @@ mod tests {
         );
         assert!(set_game_status(&db, &id, "playing").unwrap().is_some());
         assert!(set_game_status(&db, &id, "playing").unwrap().is_none());
+        assert!(set_game_status(&db, &id, "on_hold").unwrap().is_some());
+        assert!(set_game_status(&db, &id, "on_hold").unwrap().is_none());
         assert!(set_game_status(&db, &id, "finished").unwrap().is_some());
         assert!(set_game_status(&db, &id, "won").is_err());
         let statuses: Vec<String> = list_status_changes(&db)
@@ -208,7 +217,7 @@ mod tests {
             .into_iter()
             .map(|change| change.status)
             .collect();
-        assert_eq!(statuses, ["playing", "finished"]);
+        assert_eq!(statuses, ["playing", "on_hold", "finished"]);
     }
 
     #[test]

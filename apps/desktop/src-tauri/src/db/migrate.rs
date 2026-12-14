@@ -115,6 +115,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0025_offered_removals",
         include_str!("../../migrations/0025_offered_removals.sql"),
     ),
+    (
+        "0026_on_hold_status",
+        include_str!("../../migrations/0026_on_hold_status.sql"),
+    ),
 ];
 
 /// Names of all migrations this build knows about.
@@ -286,6 +290,7 @@ mod tests {
             ("0022_play_span_real_time", 4),
             ("0023_play_span_yields", 5),
             ("0025_offered_removals", 6),
+            ("0026_on_hold_status", 7),
         ];
         // Each later migration that writes rows but keeps what they mean,
         // like one that removes settings nothing reads any more.
@@ -353,6 +358,62 @@ mod tests {
         let refused = apply_pending(&conn).err().unwrap().to_string();
         assert!(refused.contains("newer version of Vaultime"), "{refused}");
         assert!(refused.contains("9999_from_a_newer_version"), "{refused}");
+    }
+
+    #[test]
+    fn on_hold_keeps_older_statuses() {
+        // A database of 0.8, whose changes keep their rows, order and clocks,
+        // but for one whose game is gone.
+        let ran: Vec<(&str, &str)> = MIGRATIONS
+            .iter()
+            .copied()
+            .take_while(|(name, _)| *name < "0026")
+            .collect();
+        let conn = Connection::open_in_memory().unwrap();
+        apply(&conn, &ran).unwrap();
+        conn.execute_batch("INSERT INTO games (id, title) VALUES ('hades', 'Hades II');")
+            .unwrap();
+        let insert = |id: &str, status: &str, clock: i64| {
+            conn.execute(
+                "INSERT INTO game_status_changes (id, game_id, status, changed_at, clock)
+                 VALUES (?1, 'hades', ?2, '2026-11-01T20:00:00Z', ?3)",
+                rusqlite::params![id, status, clock],
+            )
+        };
+        insert("b", "playing", 9).unwrap();
+        insert("a", "finished", 4).unwrap();
+        assert!(insert("c", "on_hold", 12).is_err(), "0.8 refuses it");
+        // A change whose game is gone, as a restore with foreign keys off can
+        // leave, and the foreign keys on as the app opens a database.
+        conn.execute_batch(
+            "PRAGMA foreign_keys=OFF;
+             INSERT INTO game_status_changes (id, game_id, status, changed_at, clock)
+                 VALUES ('gone', 'removed', 'playing', '2026-11-01T20:00:00Z', 10);
+             PRAGMA foreign_keys=ON;",
+        )
+        .unwrap();
+
+        apply_pending(&conn).unwrap();
+        assert!(crate::backup::has_fresh_schema(&conn).unwrap());
+        insert("c", "on_hold", 12).unwrap();
+        assert!(insert("d", "won", 13).is_err());
+        let mut stmt = conn
+            .prepare("SELECT id, status, clock FROM game_status_changes ORDER BY rowid")
+            .unwrap();
+        let kept: Vec<(String, String, i64)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let expected = [
+            ("b", "playing", 9),
+            ("a", "finished", 4),
+            ("c", "on_hold", 12),
+        ];
+        assert_eq!(
+            kept,
+            expected.map(|(id, status, clock)| (id.to_owned(), status.to_owned(), clock))
+        );
     }
 
     #[test]

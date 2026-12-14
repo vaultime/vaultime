@@ -24,8 +24,8 @@ pub struct Game {
     pub origin_device_id: Option<String>,
 }
 
-/// A game's status from a moment on: `backlog`, `playing`, `finished`,
-/// `dropped`, or `none` when it was cleared.
+/// A game's status from a moment on: `backlog`, `playing`, `on_hold`,
+/// `finished`, `dropped`, or `none` when it was cleared.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct GameStatusChange {
