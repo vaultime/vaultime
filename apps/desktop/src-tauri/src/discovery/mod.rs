@@ -115,15 +115,19 @@ fn seen_games_under(
             seen::forget(db, &program.path)?;
         }
     }
-    Ok(mark_same_games(db, candidates)?
-        .into_iter()
-        .zip(front)
-        .filter(|(candidate, _)| !candidate.already_added)
-        .map(|(candidate, front_seconds)| SeenGame {
-            candidate,
-            front_seconds,
-        })
-        .collect())
+    // One install with a library game is a game of the library too.
+    let mut offered = Vec::new();
+    for (candidate, front_seconds) in mark_same_games(db, candidates)?.into_iter().zip(front) {
+        if candidate.already_added {
+            seen::forget(db, &candidate.executable_path)?;
+        } else {
+            offered.push(SeenGame {
+                candidate,
+                front_seconds,
+            });
+        }
+    }
+    Ok(offered)
 }
 
 /// A game candidate found during discovery. The user picks which ones to import.
@@ -798,6 +802,41 @@ mod tests {
             "the added and the gone are forgotten"
         );
         std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn seen_part_of_game_is_forgotten() {
+        // It lies in the folder of a launcher's game, so it counts as that game.
+        let db = Database::open_in_memory().unwrap();
+        let folder = crate::test_support::scratch("seen-part");
+        let game_folder = folder.join("Hades");
+        let program = game_folder.join("bin").join("Hades.exe");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, b"MZ").unwrap();
+        let program = program.to_string_lossy().into_owned();
+        let minutes = i64::try_from(SEEN_RUNNING_MIN.as_secs()).unwrap();
+        seen::add_front_time(&db, &program, "Hades", minutes).unwrap();
+        games::create_game(
+            &db,
+            &CreateGame {
+                title: "Hades".into(),
+                executable_path: Some(game_folder.join("Launcher.exe").to_string_lossy().into()),
+                install_folder: Some(game_folder.to_string_lossy().into()),
+                launcher_source: Some(STEAM_SOURCE.into()),
+            },
+        )
+        .unwrap();
+
+        let root = folder.to_string_lossy().into_owned();
+        assert!(
+            seen_games_under(&db, std::slice::from_ref(&root), &[])
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            seen::list(&db, 0).unwrap().is_empty(),
+            "forgotten with its game"
+        );
     }
 
     #[test]
