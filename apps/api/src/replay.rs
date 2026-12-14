@@ -80,7 +80,10 @@ const KIND_BACKUP: u8 = 1;
 /// What a request's id is claimed under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
-    /// The device of a signed-in change.
+    /// The device of a signed-in change. A stored answer of a status
+    /// alone, as a change of the account's keys keeps, holds no secret, so
+    /// a resend gets it also once its token ran out, as the session may
+    /// have ended meanwhile.
     Device,
     /// The device of a change that ends its session, the deletion of the
     /// account or the removal of a device. Its stored answer holds no
@@ -418,9 +421,10 @@ pub async fn claimed(
     .await
 }
 
-/// A request whose token names no scope, which its route refuses. Only the
+/// A request whose token names no scope, which its route refuses. The
 /// resend of a change that ended its session gets its stored answer also
-/// once its token ran out, by a lookup that claims nothing.
+/// once its token ran out, by a lookup that claims nothing, and so does
+/// the resend of another change of a device whose answer is a status alone.
 async fn late(
     state: &AppState,
     (scope, id): (Scope, [u8; REQUEST_ID_BYTES]),
@@ -428,9 +432,10 @@ async fn late(
     next: Next,
 ) -> Response {
     let device = match scope {
-        Scope::Ending => device_of_late_token(&state.config, &parts),
+        Scope::Ending | Scope::Device => device_of_late_token(&state.config, &parts),
         _ => None,
     };
+    let status_alone = scope == Scope::Device;
     let Some(device) = device else {
         return next.run(Request::from_parts(parts, body)).await;
     };
@@ -439,7 +444,8 @@ async fn late(
         Err(refused) => return refused,
     };
     let scope = format!("device:{device}");
-    match late_answer(&state.db, &scope, id, fingerprint(&parts, &bytes)).await {
+    let sent = fingerprint(&parts, &bytes);
+    match late_answer(&state.db, &scope, (id, sent), status_alone).await {
         Ok(Some(answer)) => answer,
         Ok(None) => {
             next.run(Request::from_parts(parts, Body::from(bytes)))
@@ -450,12 +456,13 @@ async fn late(
 }
 
 /// The stored answer of `id` in `scope` for the request of `fingerprint`
-/// while it is kept, none otherwise.
+/// while it is kept, none otherwise, and with `status_alone` none that
+/// holds more than a status.
 async fn late_answer(
     db: &PgPool,
     scope: &str,
-    id: [u8; REQUEST_ID_BYTES],
-    fingerprint: [u8; 32],
+    (id, fingerprint): ([u8; REQUEST_ID_BYTES], [u8; 32]),
+    status_alone: bool,
 ) -> AppResult<Option<Response>> {
     let key_hash: [u8; 32] = Sha256::digest(id).into();
     let stored = sqlx::query_as::<_, (Vec<u8>, i16, Vec<u8>)>(
@@ -470,6 +477,9 @@ async fn late_answer(
         return Ok(None);
     };
     let plain = open(&id, scope, &key_hash, &answer)?;
+    if status_alone && plain[..] != [KIND_BODY] {
+        return Ok(None);
+    }
     Ok(Some(replayed(db, status, &plain).await?))
 }
 
@@ -1044,6 +1054,43 @@ mod db_tests {
             .await;
         assert_eq!(theirs.status, StatusCode::CREATED);
         assert!(!theirs.replayed());
+    }
+
+    #[sqlx::test]
+    async fn late_token_gets_status_alone(db: PgPool) {
+        let server = Server::new(db);
+        let (anna, desk) = signed_up(&server).await;
+        let rename = server
+            .signed(
+                &anna,
+                &desk.access,
+                Method::POST,
+                CURRENT,
+                Some(renamed("Desk")),
+            )
+            .await;
+        let id = new_id();
+        let first = server.send_change(&rename, &desk.access, Some(&id)).await;
+        assert_eq!(first.status, StatusCode::NO_CONTENT, "{}", first.body);
+        // Its answer is a status alone, which a token that ran out gets.
+        let late = crate::auth::ran_out(&server.state.config, &desk.access);
+        let again = server.send_change(&rename, &late, Some(&id)).await;
+        assert_eq!(again.status, StatusCode::NO_CONTENT);
+        assert!(again.replayed());
+
+        // An answer with a body stays with a token that is good.
+        let id = new_id();
+        let token = (Some(desk.access.as_str()), None);
+        let opened = server
+            .request(Method::POST, "/v2/links", token, Some(&link(1)), Some(&id))
+            .await;
+        assert_eq!(opened.status, StatusCode::CREATED, "{}", opened.body);
+        let token = (Some(late.as_str()), None);
+        let resent = server
+            .request(Method::POST, "/v2/links", token, Some(&link(1)), Some(&id))
+            .await;
+        assert_eq!(resent.status, StatusCode::UNAUTHORIZED);
+        assert!(!resent.replayed());
     }
 
     #[sqlx::test]
