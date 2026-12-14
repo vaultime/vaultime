@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use axum::Json;
-use axum::http::StatusCode;
+use axum::http::header::RETRY_AFTER;
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use thiserror::Error;
+
+use crate::constants::{REPLAY_RETRY_AFTER_SECS, REQUEST_ID_BYTES};
 
 pub type AppResult<T> = Result<T, AppError>;
 
@@ -48,6 +51,18 @@ pub enum AppError {
         message: String,
         retry_after_secs: i64,
     },
+    /// A resend of a request whose original still runs under the same id.
+    #[error("the first send of this request still runs. Try again in a moment.")]
+    InProgress,
+    /// A request id that came before with another request.
+    #[error("this request id came before with another request")]
+    RequestIdReused,
+    /// A request id that is not one.
+    #[error(
+        "Idempotency-Key has to be {digits} lowercase hex digits in double quotes",
+        digits = 2 * REQUEST_ID_BYTES
+    )]
+    BadRequestId,
     /// A route of an older app that this server no longer takes.
     #[error("{0}")]
     Gone(String),
@@ -147,9 +162,27 @@ impl IntoResponse for AppError {
             | Self::Busy {
                 retry_after_secs, ..
             } => Some(*retry_after_secs),
+            Self::InProgress => Some(REPLAY_RETRY_AFTER_SECS),
             _ => None,
         };
+        // A resend asks again once the header's wait passed.
+        let retry_header = matches!(self, Self::InProgress);
         let (status, code, message) = match self {
+            Self::InProgress => (
+                StatusCode::CONFLICT,
+                "request_in_progress",
+                self.to_string(),
+            ),
+            Self::RequestIdReused => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "idempotency_key_reused",
+                self.to_string(),
+            ),
+            Self::BadRequestId => (
+                StatusCode::BAD_REQUEST,
+                "bad_idempotency_key",
+                self.to_string(),
+            ),
             Self::BadRequest(message) => (StatusCode::BAD_REQUEST, "bad_request", message),
             Self::Unauthorized(message) => (StatusCode::UNAUTHORIZED, "unauthorized", message),
             Self::Forbidden(message) => (StatusCode::FORBIDDEN, "forbidden", message),
@@ -174,7 +207,7 @@ impl IntoResponse for AppError {
             }
         };
 
-        (
+        let mut response = (
             status,
             Json(ErrorBody {
                 error: ErrorDetails {
@@ -184,7 +217,13 @@ impl IntoResponse for AppError {
                 },
             }),
         )
-            .into_response()
+            .into_response();
+        if retry_header {
+            response
+                .headers_mut()
+                .insert(RETRY_AFTER, HeaderValue::from(REPLAY_RETRY_AFTER_SECS));
+        }
+        response
     }
 }
 
@@ -275,6 +314,19 @@ mod tests {
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(body["error"]["code"], "internal_error");
         assert_eq!(body["error"]["message"], "internal server error");
+    }
+
+    #[tokio::test]
+    async fn running_original_says_when() {
+        let response = AppError::InProgress.into_response();
+        assert_eq!(response.headers()[RETRY_AFTER], "1");
+        let (status, body) = body_of(AppError::InProgress).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"]["code"], "request_in_progress");
+        assert_eq!(body["error"]["retry_after_secs"], 1);
+        let (status, body) = body_of(AppError::RequestIdReused).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["code"], "idempotency_key_reused");
     }
 
     #[tokio::test]

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Your own server
+
+- **A resend changes nothing twice.** A device may send a change again under the id it sent with it the first time, as when the answer got lost, and the server then answers with the answer it kept instead of making the change again. It keeps the answers of the changes of signed-in devices for a day, at most 64 for each device, sealed with a key that comes from the id, so the database holds none it can read, and its hourly cleanup removes those whose time is over. A resend while the first send still runs is asked to try again in a second. Devices that send no id work as before.
+
 ### Interface
 
 - **Xbox, HoYoPlay and Amazon Games get symbols of their own.** The library's launchers in the rail show a gamepad for Xbox, sparkles for HoYoPlay and a parcel for Amazon Games, where all three showed the same shop before. Their owners allow no such use of their logos, so these are plain symbols.

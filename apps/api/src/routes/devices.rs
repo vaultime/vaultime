@@ -18,6 +18,7 @@ use crate::constants::{
 };
 use crate::error::{AppError, AppResult};
 use crate::models::{DeviceResponse, RegisterDeviceRequest};
+use crate::replay::Replay;
 
 /// A device as it registers, its fields checked.
 pub(super) struct NewDevice {
@@ -140,6 +141,7 @@ pub async fn remove_signed(
 pub async fn describe_current(
     session: DeviceSession,
     State(state): State<AppState>,
+    replay: Replay,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -169,6 +171,7 @@ pub async fn describe_current(
     if updated == 0 {
         return Err(AppError::not_found("device not found"));
     }
+    replay.store_status(&mut tx, StatusCode::NO_CONTENT).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

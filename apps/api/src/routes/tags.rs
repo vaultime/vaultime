@@ -26,6 +26,7 @@ use crate::auth::DeviceSession;
 use crate::challenges::{Lock, signed_by_session};
 use crate::constants::{DEVICE_TAG_HEX_CHARS, MAX_DEVICE_FIELD_CHARS, MAX_TAG_MOVES_PER_REQUEST};
 use crate::error::{AppError, AppResult};
+use crate::replay::Replay;
 
 /// Whether `text` has the form of a tag: an HMAC-SHA256 in lowercase hex.
 pub(super) fn is_tag(text: &str) -> bool {
@@ -118,6 +119,7 @@ fn checked(body: &[u8]) -> AppResult<Vec<Move>> {
 pub async fn move_to_tags(
     session: DeviceSession,
     State(state): State<AppState>,
+    replay: Replay,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -145,6 +147,7 @@ pub async fn move_to_tags(
         }
         move_device(&mut tx, account_id, session.device_id, each).await?;
     }
+    replay.store_status(&mut tx, StatusCode::NO_CONTENT).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::connect_info::MockConnectInfo;
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -62,6 +62,36 @@ impl Session {
             refresh: token("refresh_token"),
         }
     }
+}
+
+/// A new request id, as the app makes one for each change.
+pub fn new_id() -> String {
+    hex::encode(Uuid::new_v4().as_bytes())
+}
+
+/// An answer with its headers.
+pub struct Sent {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub body: Value,
+}
+
+impl Sent {
+    /// Whether it is the stored answer of an earlier send.
+    pub fn replayed(&self) -> bool {
+        self.headers
+            .get("idempotent-replayed")
+            .is_some_and(|value| value == "true")
+    }
+}
+
+/// A change signed over a challenge of its device, which a test may send
+/// more than once, as an app resends it.
+pub struct Change {
+    pub method: Method,
+    pub path: String,
+    pub body: Option<Value>,
+    pub signature: String,
 }
 
 /// The tag a device of the tests named `name` goes by, as an app makes it
@@ -569,6 +599,91 @@ impl Server {
             status,
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         )
+    }
+
+    /// `body` to `path` as a change `account` signs on the device of
+    /// `token`, over a fresh challenge. No body signs an empty one.
+    pub async fn signed(
+        &self,
+        account: &NewAccount,
+        token: &str,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Change {
+        let challenge = self.challenge(token).await;
+        let bytes = body.as_ref().map(Value::to_string).unwrap_or_default();
+        let signature = account.sign_bytes(&challenge, method.as_str(), path, bytes.as_bytes());
+        Change {
+            method,
+            path: path.to_owned(),
+            body,
+            signature,
+        }
+    }
+
+    /// Sends `change` from the device of `token`, with `id` as its request
+    /// id where given.
+    pub async fn send_change(&self, change: &Change, token: &str, id: Option<&str>) -> Sent {
+        self.request(
+            change.method.clone(),
+            &change.path,
+            (Some(token), Some(&change.signature)),
+            change.body.as_ref(),
+            id,
+        )
+        .await
+    }
+
+    /// A request with a JSON body, a token, a signature and a request id,
+    /// each where given, answered with its headers.
+    pub async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        (token, signature): (Option<&str>, Option<&str>),
+        body: Option<&Value>,
+        id: Option<&str>,
+    ) -> Sent {
+        let mut request = Request::builder().method(method).uri(path);
+        if let Some(token) = token {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        if let Some(signature) = signature {
+            request = request.header("vaultime-signature", signature);
+        }
+        if let Some(id) = id {
+            request = request.header("idempotency-key", format!("\"{id}\""));
+        }
+        let body = match body {
+            Some(body) => {
+                request = request.header(header::CONTENT_TYPE, "application/json");
+                Body::from(body.to_string())
+            }
+            None => Body::empty(),
+        };
+        let response = self
+            .router
+            .clone()
+            .oneshot(request.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = to_bytes(response.into_body(), MAX_ANSWER_BYTES)
+            .await
+            .unwrap();
+        let body = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+        };
+        Sent {
+            status,
+            headers,
+            body,
+        }
     }
 
     /// A challenge for a change the device of `token` signs.

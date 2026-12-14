@@ -31,6 +31,7 @@ use crate::models::{
     ChallengeResponse, DeviceNewPasswordRequest, KeyChangeProof, NewPasswordRequest,
     NewRecoveryKeyRequest, RecoverRequest, RecoveryResponse,
 };
+use crate::replay::Replay;
 
 /// Why a change of keys whose current password is wrong is refused.
 const WRONG_PASSWORD: &str = "the current password is wrong";
@@ -136,8 +137,8 @@ pub async fn new_password(
     session: DeviceSession,
     State(state): State<AppState>,
     Client(client): Client,
-    method: Method,
-    uri: Uri,
+    replay: Replay,
+    (method, uri): (Method, Uri),
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<StatusCode> {
@@ -154,6 +155,7 @@ pub async fn new_password(
     )
     .await?;
     current.passed(&state, &mut tx).await?;
+    replay.store_status(&mut tx, StatusCode::NO_CONTENT).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -244,8 +246,8 @@ pub async fn new_recovery_key(
     session: DeviceSession,
     State(state): State<AppState>,
     Client(client): Client,
-    method: Method,
-    uri: Uri,
+    replay: Replay,
+    (method, uri): (Method, Uri),
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<StatusCode> {
@@ -270,6 +272,7 @@ pub async fn new_recovery_key(
     end_all(&mut *tx, session.account_id).await?;
     links::end_all(&mut *tx, session.account_id).await?;
     current.passed(&state, &mut tx).await?;
+    replay.store_status(&mut tx, StatusCode::NO_CONTENT).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -544,7 +544,110 @@ pub const LOG_REPEAT_INTERVAL_SECS: u64 = 60;
 // from the caps of what it holds, and `answers_fit` in `routes/mod.rs`
 // builds it. The desktop core keeps the same values in its `constants.rs`,
 // so a later server that raises a cap behind one keeps its answers to older
-// apps within it. Only the tests read them here, so only they build them.
+// apps within it. The answers that list nothing also hold the stored answer
+// of a request id. Only the tests read the others, so only they build them.
+
+/// A UUID in its text form, fixed by its format.
+pub const UUID_CHARS: usize = 36;
+/// Longest time an answer names: the widest chrono reads, with the
+/// microseconds PostgreSQL keeps, as in `+262142-12-31T23:59:59.999999Z`.
+pub const TIMESTAMP_MAX_CHARS: usize = 30;
+/// Most digits of a time in seconds as an access token's claims hold it.
+pub const TOKEN_TIME_MAX_DIGITS: usize = usize::MAX.ilog10() as usize + 1;
+/// Longest text of a device or a backup the server takes, as JSON.
+pub const DEVICE_FIELD_MAX_BYTES: usize = MAX_DEVICE_FIELD_CHARS * JSON_CHAR_MAX_BYTES;
+
+/// Characters of `bytes` in base64url without padding.
+pub const fn base64_chars(bytes: usize) -> usize {
+    (bytes * 4).div_ceil(3)
+}
+
+/// Largest device a list names, every field at its longest. A device of
+/// 0.7 may still go by an id in the clear.
+pub const MAX_DEVICE_BYTES: usize = r#"{"id":"","client_device_id":"","device_name":"","platform":"","app_version":"","sealed_name":"","registered_at":"","last_seen_at":""}"#.len()
+    + UUID_CHARS
+    + 4 * DEVICE_FIELD_MAX_BYTES
+    + MAX_SEALED_NAME_CHARS
+    + 2 * TIMESTAMP_MAX_CHARS;
+/// An HS256 signature, fixed by its format.
+pub const HS256_SIGNATURE_BYTES: usize = 32;
+/// Longest access token of a device: the head jsonwebtoken writes, the
+/// claims with its account, session and device and two times, and the
+/// signature, each in base64url, apart by dots.
+pub const ACCESS_TOKEN_MAX_CHARS: usize = base64_chars(r#"{"typ":"JWT","alg":"HS256"}"#.len())
+    + ".".len()
+    + base64_chars(
+        r#"{"sub":"","exp":,"iat":,"sid":"","did":""}"#.len()
+            + 3 * UUID_CHARS
+            + 2 * TOKEN_TIME_MAX_DIGITS,
+    )
+    + ".".len()
+    + base64_chars(HS256_SIGNATURE_BYTES);
+/// Largest session of a device, in bytes: its tokens and their ends, its
+/// account by a name of 0.7 at its longest, and the device.
+pub const MAX_SESSION_BYTES: usize = r#"{"access_token":"","refresh_token":"","expires_at":"","refresh_expires_at":"","account":{"id":"","username":""},"device":}"#.len()
+    + ACCESS_TOKEN_MAX_CHARS
+    + base64_chars(REFRESH_TOKEN_BYTES)
+    + 2 * TIMESTAMP_MAX_CHARS
+    + UUID_CHARS
+    + SIGN_IN_NAME_MAX_CHARS * JSON_CHAR_MAX_BYTES
+    + MAX_DEVICE_BYTES;
+/// Largest answer that lists nothing, in bytes: a phone's claim, with its
+/// session and the grant a PC sealed for it. Same as
+/// `CLOUD_ANSWER_MAX_BYTES` in the desktop core's `constants.rs`.
+pub const MAX_SINGLE_ANSWER_BYTES: usize =
+    r#"{"session":,"grant":""}"#.len() + MAX_SESSION_BYTES + MAX_LINK_GRANT_HEX_CHARS;
+
+// Request ids
+//
+// See `replay.rs`.
+
+/// Random bytes of a request id, which the app sends as twice as many
+/// lowercase hex digits in `Idempotency-Key`.
+pub const REQUEST_ID_BYTES: usize = 16;
+/// Answers of changes one device keeps stored at a time. A new change past
+/// them drops the oldest stored answer of the device, never the claim of a
+/// change that still runs, and is refused while all of them run. A claim
+/// comes before its request takes a place among the account's requests in
+/// flight, so only a device that sends more at once than those places,
+/// whose extra requests are refused anyway, meets that.
+pub const REPLAYS_PER_DEVICE: i64 = 64;
+const _: () = assert!(
+    (MAX_REQUESTS_PER_ACCOUNT as i64) < REPLAYS_PER_DEVICE,
+    "a device within its requests in flight never has every place of its stored answers running"
+);
+/// How long the answer of a change of a signed-in device, or of a move from
+/// 0.7, stays stored for a resend, in seconds, so a device that lost the
+/// answer learns it also after a night switched off.
+pub const REPLAY_DEVICE_KEEP_SECS: i64 = 24 * SECS_PER_HOUR;
+/// How long the answer of a sign-up, a registration, a recovered password
+/// or a phone's claim stays stored for a resend, in seconds. An app resends
+/// within minutes, and a claim's answer outlives its link.
+pub const REPLAY_PUBLIC_KEEP_SECS: i64 = 15 * SECS_PER_MINUTE;
+const _: () = assert!(
+    REPLAY_PUBLIC_KEEP_SECS > LINK_LIFETIME_SECS,
+    "a claim's answer outlives its link"
+);
+/// Longest a request may run once it claimed its id, in seconds. The server
+/// cancels one that runs longer, and a resend then takes its claim over. It
+/// is the longest a request may wait for its answer, which a connection to a
+/// server with its own certificate may stay silent for, so no request the
+/// server allows is cut. Only a server stopped mid request leaves a claim
+/// that long.
+pub const REPLAY_CLAIM_DEADLINE_SECS: u64 = TLS_IDLE_SECS;
+/// How long a resend beside its original, which still runs, is told to wait
+/// before it asks again, in seconds.
+pub const REPLAY_RETRY_AFTER_SECS: i64 = 1;
+/// How often a claim looks again at an id whose row another request removed
+/// or took meanwhile, before it answers as for a resend beside its original.
+pub const REPLAY_CLAIM_TRIES: usize = 3;
+/// The byte in front of a stored answer that says what kind it is.
+pub const REPLAY_KIND_BYTES: usize = 1;
+/// Largest stored answer, in bytes: its kind, the largest answer that lists
+/// nothing, and the seal. A new backup's answer, which may list every image
+/// it names, is stored as the backup's id.
+pub const REPLAY_ANSWER_MAX_BYTES: usize =
+    REPLAY_KIND_BYTES + MAX_SINGLE_ANSWER_BYTES + SEAL_OVERHEAD_BYTES;
 
 #[cfg(test)]
 pub use answers::*;
@@ -553,41 +656,20 @@ pub use answers::*;
 mod answers {
     use super::*;
 
-    /// A UUID in its text form, fixed by its format.
-    pub const UUID_CHARS: usize = 36;
-    /// Longest time an answer names: the widest chrono reads, with the
-    /// microseconds PostgreSQL keeps, as in `+262142-12-31T23:59:59.999999Z`.
-    pub const TIMESTAMP_MAX_CHARS: usize = 30;
     /// Most digits of a size, an age or a sequence an answer names, each a
     /// count from 0 within an `i64`.
     pub const COUNT_MAX_DIGITS: usize = i64::MAX.ilog10() as usize + 1;
-    /// Most digits of a time in seconds as an access token's claims hold it.
-    pub const TOKEN_TIME_MAX_DIGITS: usize = usize::MAX.ilog10() as usize + 1;
-    /// Longest text of a device or a backup the server takes, as JSON.
-    pub const DEVICE_FIELD_MAX_BYTES: usize = MAX_DEVICE_FIELD_CHARS * JSON_CHAR_MAX_BYTES;
     /// A backup's storage key, its account and its id, as `insert_backup`
     /// names it.
     pub const BACKUP_STORAGE_KEY_CHARS: usize = 2 * UUID_CHARS + "/.vaultime.enc".len();
     /// Longest state of a backup: `pending` or `complete`.
     pub const BACKUP_STATUS_MAX_CHARS: usize = "complete".len();
 
-    /// Characters of `bytes` in base64url without padding.
-    pub const fn base64_chars(bytes: usize) -> usize {
-        (bytes * 4).div_ceil(3)
-    }
-
     /// Bytes of a JSON list of `items`, each `item_bytes` long.
     pub const fn json_list_bytes(items: usize, item_bytes: usize) -> usize {
         "[]".len() + items * item_bytes + items.saturating_sub(1)
     }
 
-    /// Largest device a list names, every field at its longest. A device of
-    /// 0.7 may still go by an id in the clear.
-    pub const MAX_DEVICE_BYTES: usize = r#"{"id":"","client_device_id":"","device_name":"","platform":"","app_version":"","sealed_name":"","registered_at":"","last_seen_at":""}"#.len()
-        + UUID_CHARS
-        + 4 * DEVICE_FIELD_MAX_BYTES
-        + MAX_SEALED_NAME_CHARS
-        + 2 * TIMESTAMP_MAX_CHARS;
     /// Largest list of an account's devices, in bytes, as many rows as it
     /// holds at most. Same as `CLOUD_DEVICE_LIST_MAX_BYTES` in the desktop
     /// core's `constants.rs`.
@@ -643,32 +725,4 @@ mod answers {
     /// `CLOUD_IMAGE_PAGE_MAX_BYTES` in the desktop core's `constants.rs`.
     pub const MAX_BLOB_PAGE_BYTES: usize =
         json_list_bytes(BLOB_PAGE_IDS, r#""""#.len() + SHA256_HEX_CHARS);
-    /// An HS256 signature, fixed by its format.
-    pub const HS256_SIGNATURE_BYTES: usize = 32;
-    /// Longest access token of a device: the head jsonwebtoken writes, the
-    /// claims with its account, session and device and two times, and the
-    /// signature, each in base64url, apart by dots.
-    pub const ACCESS_TOKEN_MAX_CHARS: usize = base64_chars(r#"{"typ":"JWT","alg":"HS256"}"#.len())
-        + ".".len()
-        + base64_chars(
-            r#"{"sub":"","exp":,"iat":,"sid":"","did":""}"#.len()
-                + 3 * UUID_CHARS
-                + 2 * TOKEN_TIME_MAX_DIGITS,
-        )
-        + ".".len()
-        + base64_chars(HS256_SIGNATURE_BYTES);
-    /// Largest session of a device, in bytes: its tokens and their ends, its
-    /// account by a name of 0.7 at its longest, and the device.
-    pub const MAX_SESSION_BYTES: usize = r#"{"access_token":"","refresh_token":"","expires_at":"","refresh_expires_at":"","account":{"id":"","username":""},"device":}"#.len()
-        + ACCESS_TOKEN_MAX_CHARS
-        + base64_chars(REFRESH_TOKEN_BYTES)
-        + 2 * TIMESTAMP_MAX_CHARS
-        + UUID_CHARS
-        + SIGN_IN_NAME_MAX_CHARS * JSON_CHAR_MAX_BYTES
-        + MAX_DEVICE_BYTES;
-    /// Largest answer that lists nothing, in bytes: a phone's claim, with its
-    /// session and the grant a PC sealed for it. Same as
-    /// `CLOUD_ANSWER_MAX_BYTES` in the desktop core's `constants.rs`.
-    pub const MAX_SINGLE_ANSWER_BYTES: usize =
-        r#"{"session":,"grant":""}"#.len() + MAX_SESSION_BYTES + MAX_LINK_GRANT_HEX_CHARS;
 }

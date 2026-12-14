@@ -35,6 +35,7 @@ use crate::models::{
     AccountResponse, ApproveLinkRequest, ClaimLinkRequest, JoinLinkRequest, LinkClaimedResponse,
     LinkOpenedResponse, LinkResponse, LinkStateResponse, OpenLinkRequest, RegisterDeviceRequest,
 };
+use crate::replay::Replay;
 
 /// The refusal of a link that is not open, or not to the caller. The same
 /// for every way it can be gone, so a caller learns nothing about links it
@@ -48,6 +49,7 @@ fn gone() -> AppError {
 pub async fn open(
     session: DeviceSession,
     State(state): State<AppState>,
+    replay: Replay,
     Json(payload): Json<OpenLinkRequest>,
 ) -> AppResult<(StatusCode, Json<LinkOpenedResponse>)> {
     let id = secret_hex(&payload.id, "id")?;
@@ -69,8 +71,12 @@ pub async fn open(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::conflict("that link exists already"))?;
+    let opened = LinkOpenedResponse { expires_at };
+    replay
+        .store_json(&mut tx, StatusCode::CREATED, &opened)
+        .await?;
     tx.commit().await?;
-    Ok((StatusCode::CREATED, Json(LinkOpenedResponse { expires_at })))
+    Ok((StatusCode::CREATED, Json(opened)))
 }
 
 /// How far a link of the session's account got, with the phone's sealed
@@ -113,8 +119,8 @@ pub async fn approve(
     session: DeviceSession,
     State(state): State<AppState>,
     Path(id): Path<String>,
-    method: Method,
-    uri: Uri,
+    replay: Replay,
+    (method, uri): (Method, Uri),
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<StatusCode> {
@@ -174,6 +180,7 @@ pub async fn approve(
             "no phone waits to be let in, the link is {open}"
         )));
     }
+    replay.store_status(&mut tx, StatusCode::NO_CONTENT).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -40,6 +40,7 @@ use crate::files::{make_folder, sync_folder};
 use crate::models::{
     BackupRecordResponse, CreateBackupRequest, CreateDeviceBackupRequest, CreatedBackupResponse,
 };
+use crate::replay::Replay;
 use crate::requests::{Work, paced_body};
 
 /// The field of a backup's metadata that names the PC it is of.
@@ -493,20 +494,25 @@ pub async fn delete_signed_backup(
     session: DeviceSession,
     State(state): State<AppState>,
     AxumPath(backup_id): AxumPath<Uuid>,
-    method: Method,
-    uri: Uri,
+    replay: Replay,
+    (method, uri): (Method, Uri),
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<StatusCode> {
     let signed = signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
-    drop_backup(&state, &signed, backup_id).await
+    drop_backup(&state, &signed, backup_id, &replay).await
 }
 
 /// Removes a backup, the row in the transaction that holds the signed
 /// request and the files after it. An unfinished backup goes also while an
 /// upload of its account runs, but its files stay to that upload, which may
 /// be writing them and finds its backup gone, or else to the maintenance.
-async fn drop_backup(state: &AppState, signed: &Signed, backup_id: Uuid) -> AppResult<StatusCode> {
+async fn drop_backup(
+    state: &AppState,
+    signed: &Signed,
+    backup_id: Uuid,
+    replay: &Replay,
+) -> AppResult<StatusCode> {
     let account_id = signed.account_id;
     let upload = state.limits.uploads.try_lock(account_id);
     let mut tx = state.db.begin().await?;
@@ -520,6 +526,7 @@ async fn drop_backup(state: &AppState, signed: &Signed, backup_id: Uuid) -> AppR
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::not_found("backup not found"))?;
+    replay.store_status(&mut tx, StatusCode::NO_CONTENT).await?;
     tx.commit().await?;
     if upload.is_some() || status == "complete" {
         remove_files_of(state, backup_id, &storage_key).await;

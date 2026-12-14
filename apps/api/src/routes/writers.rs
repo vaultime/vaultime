@@ -44,6 +44,7 @@ use crate::constants::{MAX_LEDGER_KEYS_PER_PC, MAX_LEDGER_PCS_PER_ACCOUNT};
 use crate::error::{AppError, AppResult};
 use crate::keys::{public_key, verify_signed};
 use crate::models::{LedgerMoveRequest, MoveWriterRequest, WriterResponse};
+use crate::replay::Replay;
 
 /// An entry of a ledger: its sequence in the chain of its key, and its hash.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,6 +217,7 @@ pub(super) async fn advance(
 pub async fn move_writer(
     session: DeviceSession,
     State(state): State<AppState>,
+    replay: Replay,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -253,6 +255,7 @@ pub async fn move_writer(
     .bind(&wanted)
     .execute(&mut *tx)
     .await?;
+    replay.store_status(&mut tx, StatusCode::NO_CONTENT).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

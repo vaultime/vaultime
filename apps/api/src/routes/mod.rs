@@ -19,6 +19,8 @@ pub use account_deletion::spawn_sweep;
 pub use maintenance::spawn_maintenance;
 
 use axum::extract::DefaultBodyLimit;
+use axum::handler::Handler;
+use axum::middleware::from_fn_with_state;
 use axum::routing::{any, delete, get, post, put};
 use axum::{Json, Router, extract::State};
 use tower_http::trace::TraceLayer;
@@ -31,12 +33,16 @@ use crate::constants::{
 };
 use crate::error::AppError;
 use crate::models::HealthResponse;
+use crate::replay::{self, Scope};
 use crate::requests::body_limit;
 
 // No CORS headers: only the app calls the server, from its core, so no web
 // page can make the browsers of its visitors sign in or sign up. Each body
-// has its limits by the most its route takes, see `body_limit`.
+// has its limits by the most its route takes, see `body_limit`. A change an
+// app may send again takes a request id, claimed before the route's own
+// checks, see `replay.rs`.
 pub(crate) fn router(state: AppState) -> Router {
+    let device = || from_fn_with_state((state.clone(), Scope::Device), replay::claimed);
     // The routes that take no session, which anyone may call. A device's
     // sign-in and a recovered password are signed with the account's key,
     // which the server checks only once their body came.
@@ -62,26 +68,41 @@ pub(crate) fn router(state: AppState) -> Router {
     Router::new()
         .route("/v2/account", delete(account_deletion::delete_account))
         .route("/v2/account/challenge", get(recovery::challenge))
-        .route("/v2/account/password", post(recovery::new_password))
-        .route("/v2/account/recovery", post(recovery::new_recovery_key))
-        .route("/v2/links", post(links::open))
+        .route(
+            "/v2/account/password",
+            post(recovery::new_password.layer(device())),
+        )
+        .route(
+            "/v2/account/recovery",
+            post(recovery::new_recovery_key.layer(device())),
+        )
+        .route("/v2/links", post(links::open.layer(device())))
         .route("/v2/links/{id}", get(links::state).delete(links::end))
-        .route("/v2/links/{id}/approve", post(links::approve))
+        .route(
+            "/v2/links/{id}/approve",
+            post(links::approve.layer(device())),
+        )
         .route("/v2/devices", get(devices::list_for_device))
-        .route("/v2/devices/current", post(devices::describe_current))
+        .route(
+            "/v2/devices/current",
+            post(devices::describe_current.layer(device())),
+        )
         .route("/v2/devices/{device_id}", delete(devices::remove_signed))
         .route("/v2/ledger-keys", get(ledger_keys::list))
         .route(
             "/v2/folder-keys/{folder}",
             get(folder_keys::get)
-                .put(folder_keys::put)
-                .delete(folder_keys::delete),
+                .put(folder_keys::put.layer(device()))
+                .delete(folder_keys::delete.layer(device())),
         )
-        .route("/v2/writers", get(writers::list).post(writers::move_writer))
-        .route("/v2/tags", post(tags::move_to_tags))
+        .route(
+            "/v2/writers",
+            get(writers::list).post(writers::move_writer.layer(device())),
+        )
+        .route("/v2/tags", post(tags::move_to_tags.layer(device())))
         .route(
             "/v2/backups/{backup_id}",
-            get(backups::get_backup).delete(backups::delete_signed_backup),
+            get(backups::get_backup).delete(backups::delete_signed_backup.layer(device())),
         )
         .route(
             "/v2/backups/{backup_id}/download",
@@ -496,6 +517,11 @@ mod tests {
             grant: hex(MAX_LINK_GRANT_HEX_CHARS),
         };
         assert_eq!(bytes(&claim), MAX_SINGLE_ANSWER_BYTES);
+        // It is the largest answer stored for a resend too.
+        assert_eq!(
+            crate::replay::sealed_bytes(&claim),
+            crate::constants::REPLAY_ANSWER_MAX_BYTES
+        );
         let link = LinkResponse {
             state: "approved".into(),
             request: Some(hex(MAX_LINK_REQUEST_HEX_CHARS)),

@@ -235,6 +235,15 @@ fn decode_claims(config: &Config, token: &str) -> AppResult<AccessClaims> {
     Ok(decoded.claims)
 }
 
+/// The device of a request's access token, from its signature and expiry
+/// alone, which reads no database, so a request id is claimed before the
+/// session is looked up. None without a sound token of a device.
+pub fn device_of_token(config: &Config, parts: &Parts) -> Option<Uuid> {
+    let claims = decode_claims(config, bearer_token(parts).ok()?).ok()?;
+    claims.sid?;
+    claims.did
+}
+
 fn bearer_token(parts: &Parts) -> AppResult<&str> {
     parts
         .headers

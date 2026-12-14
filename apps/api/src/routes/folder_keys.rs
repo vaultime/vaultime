@@ -25,6 +25,7 @@ use crate::constants::{
 };
 use crate::error::{AppError, AppResult};
 use crate::models::{FolderKeyRemoval, FolderKeyRequest, FolderKeyResponse};
+use crate::replay::Replay;
 
 /// The copy of the key of the sync folder `folder`.
 pub async fn get(
@@ -52,8 +53,8 @@ pub async fn put(
     session: DeviceSession,
     State(state): State<AppState>,
     Path(folder): Path<String>,
-    method: Method,
-    uri: Uri,
+    replay: Replay,
+    (method, uri): (Method, Uri),
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<StatusCode> {
@@ -139,6 +140,7 @@ pub async fn put(
     .bind(request.sealed_key.to_ascii_lowercase())
     .execute(&mut *tx)
     .await?;
+    replay.store_status(&mut tx, StatusCode::NO_CONTENT).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -150,8 +152,8 @@ pub async fn delete(
     session: DeviceSession,
     State(state): State<AppState>,
     Path(folder): Path<String>,
-    method: Method,
-    uri: Uri,
+    replay: Replay,
+    (method, uri): (Method, Uri),
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<StatusCode> {
@@ -191,6 +193,7 @@ pub async fn delete(
             AppError::not_found("no key of that sync folder")
         });
     }
+    replay.store_status(&mut tx, StatusCode::NO_CONTENT).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
