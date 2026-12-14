@@ -113,6 +113,20 @@ describe("the backups of other devices", () => {
     );
   });
 
+  it("say why a pick failed", async () => {
+    // As when a phone could not copy the picked file through its cache.
+    can.useFiles = true;
+    can.saveFiles = true;
+    vi.mocked(open)
+      .mockRejectedValueOnce(new Error("the picked file could not be copied"))
+      .mockRejectedValueOnce(new Error("the folder could not be opened"));
+    renderSection();
+    fireEvent.click(screen.getByRole("button", { name: "Pick a file" }));
+    expect(await screen.findByText("The picked file could not be copied")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Pick a folder" }));
+    expect(await screen.findByText("The folder could not be opened")).toBeTruthy();
+  });
+
   it("name pairing and cloud only", () => {
     // No file can be picked in this build.
     can.useFiles = false;

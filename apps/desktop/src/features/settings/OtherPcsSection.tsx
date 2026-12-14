@@ -90,10 +90,10 @@ export function OtherPcsSection() {
   async function pickBackup() {
     setError(null);
     setMessage(null);
-    const selected = await openFileDialog({ multiple: false, directory: true, title: `Pick a backup of another ${ANY_DEVICE}` });
-    if (typeof selected !== "string") return;
-    setBusy("folder");
     try {
+      const selected = await openFileDialog({ multiple: false, directory: true, title: `Pick a backup of another ${ANY_DEVICE}` });
+      if (typeof selected !== "string") return;
+      setBusy("folder");
       setPending({
         preview: await api.previewMerge(selected),
         readAgain: (trustNewKeys) => api.previewMerge(selected, trustNewKeys),
@@ -109,20 +109,23 @@ export function OtherPcsSection() {
   async function pickBackupFile() {
     setError(null);
     setMessage(null);
-    const file = await openFile({ title: `Pick a backup file of another ${ANY_DEVICE}`, filters: BACKUP_FILES_TO_OPEN });
-    if (!file) return;
-    setBusy("file");
+    // A phone copies the picked file through its cache, which may fail too.
+    let release = () => {};
     try {
+      const file = await openFile({ title: `Pick a backup file of another ${ANY_DEVICE}`, filters: BACKUP_FILES_TO_OPEN });
+      if (!file) return;
+      release = () => void file.release();
+      setBusy("file");
       const preview = await api.previewMerge(file.path);
-      if (open.current === false) return void file.release();
+      if (open.current === false) return release();
       setPending({
         preview,
         readAgain: (trustNewKeys) => api.previewMerge(file.path, trustNewKeys),
         mergeWith: (choices, trustNewKeys) => api.mergeBackup(file.path, choices, trustNewKeys),
-        release: () => void file.release(),
+        release,
       });
     } catch (pickError) {
-      void file.release();
+      release();
       setError(describeError(pickError));
     } finally {
       setBusy(null);
