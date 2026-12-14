@@ -51,6 +51,14 @@ pub enum AppError {
         message: String,
         retry_after_secs: i64,
     },
+    /// A request without a checked credential while all such requests in
+    /// flight take what they may, with the seconds to wait before it asks
+    /// again.
+    #[error("{message}")]
+    Unavailable {
+        message: String,
+        retry_after_secs: i64,
+    },
     /// A resend of a request whose original still runs under the same id.
     #[error("the first send of this request still runs. Try again in a moment.")]
     InProgress,
@@ -140,6 +148,25 @@ impl AppError {
         }
     }
 
+    /// The answer of a request of a device that has as many in flight as
+    /// it may.
+    pub fn device_busy() -> Self {
+        Self::Busy {
+            message: "this device has as many requests running as it may. Try again in a moment."
+                .into(),
+            retry_after_secs: crate::constants::ACCOUNT_BUSY_RETRY_SECS,
+        }
+    }
+
+    /// The answer of a request without a checked credential while all such
+    /// requests in flight take what they may.
+    pub fn anonymous_busy() -> Self {
+        Self::Unavailable {
+            message: "the server is busy. Try again in a moment.".into(),
+            retry_after_secs: crate::constants::ANONYMOUS_BUSY_RETRY_SECS,
+        }
+    }
+
     pub fn too_many_requests() -> Self {
         Self::TooManyRequests("too many attempts. Try again in a few minutes.".into())
     }
@@ -161,12 +188,17 @@ impl IntoResponse for AppError {
             }
             | Self::Busy {
                 retry_after_secs, ..
+            }
+            | Self::Unavailable {
+                retry_after_secs, ..
             } => Some(*retry_after_secs),
             Self::InProgress => Some(REPLAY_RETRY_AFTER_SECS),
             _ => None,
         };
         // A resend asks again once the header's wait passed.
-        let retry_header = matches!(self, Self::InProgress);
+        let retry_header = matches!(self, Self::InProgress | Self::Unavailable { .. })
+            .then_some(retry_after_secs)
+            .flatten();
         let (status, code, message) = match self {
             Self::InProgress => (
                 StatusCode::CONFLICT,
@@ -195,6 +227,9 @@ impl IntoResponse for AppError {
             Self::TooManyRequests(message) | Self::Busy { message, .. } => {
                 (StatusCode::TOO_MANY_REQUESTS, "too_many_requests", message)
             }
+            Self::Unavailable { message, .. } => {
+                (StatusCode::SERVICE_UNAVAILABLE, "server_busy", message)
+            }
             Self::WrongPassword(message) => (StatusCode::FORBIDDEN, "wrong_password", message),
             Self::Gone(message) => (StatusCode::GONE, "gone", message),
             Self::Configuration(detail) | Self::Internal(detail) => {
@@ -218,10 +253,10 @@ impl IntoResponse for AppError {
             }),
         )
             .into_response();
-        if retry_header {
+        if let Some(secs) = retry_header {
             response
                 .headers_mut()
-                .insert(RETRY_AFTER, HeaderValue::from(REPLAY_RETRY_AFTER_SECS));
+                .insert(RETRY_AFTER, HeaderValue::from(secs));
         }
         response
     }
@@ -327,6 +362,16 @@ mod tests {
         let (status, body) = body_of(AppError::RequestIdReused).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(body["error"]["code"], "idempotency_key_reused");
+    }
+
+    #[tokio::test]
+    async fn busy_server_says_when() {
+        let response = AppError::anonymous_busy().into_response();
+        assert_eq!(response.headers()[RETRY_AFTER], "10");
+        let (status, body) = body_of(AppError::anonymous_busy()).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"]["code"], "server_busy");
+        assert_eq!(body["error"]["retry_after_secs"], 10);
     }
 
     #[tokio::test]

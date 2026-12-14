@@ -34,15 +34,21 @@ use crate::constants::{
     MAX_REQUEST_BYTES, REPLAY_VERSION, SIGN_IN_VERSION,
 };
 use crate::error::AppError;
+use crate::limits;
 use crate::models::HealthResponse;
 use crate::replay::{self, Scope};
 use crate::requests::body_limit;
 
+/// The route that renews a device's sign-in, which counts among that
+/// device's places when it sends the token it replaces (`limits::places`).
+pub const RENEWAL_PATH: &str = "/v2/auth/refresh";
+
 // No CORS headers: only the app calls the server, from its core, so no web
 // page can make the browsers of its visitors sign in or sign up. Each body
-// has its limits by the most its route takes, see `body_limit`. A change an
-// app may send again takes a request id, claimed before the route's own
-// checks, see `replay.rs`.
+// has its limits by the most its route takes, see `body_limit`. Each
+// request first takes its places among those in flight, see
+// `limits::places`. A change an app may send again takes a request id,
+// claimed before the route's own checks, see `replay.rs`.
 pub(crate) fn router(state: AppState) -> Router {
     let device = || from_fn_with_state((state.clone(), Scope::Device), replay::claimed);
     let ending = || from_fn_with_state((state.clone(), Scope::Ending), replay::claimed);
@@ -61,7 +67,7 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v2/auth/params", post(accounts::kdf_settings))
         .route("/v2/auth/signup", post(accounts::sign_up.layer(route())))
         .route("/v2/auth/login", post(accounts::login))
-        .route("/v2/auth/refresh", post(accounts::refresh.layer(family())))
+        .route(RENEWAL_PATH, post(accounts::refresh.layer(family())))
         .route("/v2/auth/logout", post(auth::logout))
         .route(
             "/v2/devices/register",
@@ -156,6 +162,8 @@ pub(crate) fn router(state: AppState) -> Router {
         )
         .route("/v2/blobs/{blob_id}", put(blobs::upload_blob))
         .merge(public)
+        // Before any route, so its places bound the claim of an id too.
+        .layer(from_fn_with_state(state.clone(), limits::places))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
@@ -202,7 +210,7 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::connections::PlainListener;
-    use crate::constants::AUTH_REQUESTS_PER_WINDOW_PER_CLIENT;
+    use crate::constants::{ANONYMOUS_SHARE, AUTH_REQUESTS_PER_WINDOW_PER_CLIENT};
     use crate::requests::{Deadlines, serve};
 
     /// How long a test waits for an answer that comes at once.
@@ -764,6 +772,46 @@ mod tests {
                 "{expected}: {last}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn share_counts_whole_bodies() {
+        // A body still on its way holds no place of the share, one that
+        // came whole does. The test server has no database.
+        let config = Config {
+            open_signups: false,
+            ..Config::for_tests()
+        };
+        let state = AppState::for_tests(config);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let listener = PlainListener::new(listener, state.config.trusted_proxies.clone());
+        let app = router(state.clone());
+        tokio::spawn(serve(listener, app, Deadlines::proxied(), pending()));
+        let share = &state.limits.anonymous;
+        let mut held: Vec<_> = (1..ANONYMOUS_SHARE)
+            .map(|_| share.hold(()).unwrap())
+            .collect();
+        let mut slow = TcpStream::connect(address).await.unwrap();
+        let head = head("/v2/auth/params", MAX_PUBLIC_REQUEST_BYTES);
+        slow.write_all(head.as_bytes()).await.unwrap();
+        // So the server takes its head first.
+        tokio::time::sleep(ANSWER_WAIT / 50).await;
+        let health = send(address, "GET /healthz", "").await;
+        assert!(health.starts_with("HTTP/1.1 200 "), "{health}");
+        held.push(share.hold(()).unwrap());
+        let health = send(address, "GET /healthz", "").await;
+        assert!(health.starts_with("HTTP/1.1 503 "), "{health}");
+        assert!(
+            health.to_lowercase().contains("retry-after: 10"),
+            "{health}"
+        );
+        let params = send(address, "POST /v2/auth/params", r#"{"username":"anna"}"#).await;
+        assert!(params.starts_with("HTTP/1.1 503 "), "{params}");
+        // A route that reads no body takes its place once it answered.
+        let unread = send(address, "GET /healthz", "x").await;
+        assert!(unread.starts_with("HTTP/1.1 503 "), "{unread}");
+        drop((held, slow));
     }
 
     #[tokio::test]

@@ -17,11 +17,11 @@ use crate::AppState;
 use crate::config::Config;
 use crate::connections::SignedIn;
 use crate::constants::{
-    ACCESS_TOKEN_TTL_MINUTES, REFRESH_TOKEN_BYTES, REFRESH_TOKEN_TTL_DAYS, SECS_PER_HOUR,
-    SIGN_UP_CODE_FAILURES_FORGOTTEN_SECS, SIGN_UP_CODE_FAILURES_PER_DAY,
+    ACCESS_TOKEN_TTL_MINUTES, REFRESH_TOKEN_BYTES, REFRESH_TOKEN_TTL_DAYS,
+    REPLACED_TOKEN_GRACE_SECS, SECS_PER_HOUR, SIGN_UP_CODE_FAILURES_FORGOTTEN_SECS,
+    SIGN_UP_CODE_FAILURES_PER_DAY,
 };
 use crate::error::{AppError, AppResult, whole_units};
-use crate::requests::{Connected, Work};
 
 #[derive(Debug, Clone)]
 pub struct AuthenticatedAccount {
@@ -264,6 +264,21 @@ pub fn device_of_late_token(config: &Config, parts: &Parts) -> Option<Uuid> {
     claims.did
 }
 
+/// The account and device of the access token a renewal replaces, which
+/// it may send along, from its signature alone, also once it ran out, up to
+/// `REPLACED_TOKEN_GRACE_SECS` ago. It reads no database and gives the
+/// renewal no authority, which its refresh token alone carries, so it only
+/// counts the renewal among its device's places (`limits::places`).
+pub fn device_of_replaced_token(config: &Config, parts: &Parts) -> Option<(Uuid, Uuid)> {
+    let validation = Validation {
+        leeway: u64::try_from(REPLACED_TOKEN_GRACE_SECS).ok()?,
+        ..Validation::default()
+    };
+    let claims = decode_claims_by(config, bearer_token(parts).ok()?, &validation).ok()?;
+    claims.sid?;
+    Some((Uuid::parse_str(&claims.sub).ok()?, claims.did?))
+}
+
 /// Checks the signature and every claim but the token's expiry.
 fn late_validation() -> Validation {
     Validation {
@@ -275,8 +290,14 @@ fn late_validation() -> Validation {
 /// `token` signed again as one that ran out an hour ago, for the tests.
 #[cfg(all(test, feature = "db-tests"))]
 pub fn ran_out(config: &Config, token: &str) -> String {
+    ran_out_since(config, token, Duration::hours(1))
+}
+
+/// `token` signed again as one that ran out `ago`, for the tests.
+#[cfg(all(test, feature = "db-tests"))]
+pub fn ran_out_since(config: &Config, token: &str, ago: Duration) -> String {
     let mut claims = decode_claims_by(config, token, &late_validation()).unwrap();
-    let expired = Utc::now() - Duration::hours(1);
+    let expired = Utc::now() - ago;
     claims.exp = unix_seconds(expired);
     claims.iat = unix_seconds(expired - Duration::minutes(ACCESS_TOKEN_TTL_MINUTES));
     sign_claims(config, &claims, expired).unwrap().0
@@ -331,8 +352,6 @@ impl FromRequestParts<AppState> for DeviceSession {
         if access_state != "active" {
             return Err(AppError::forbidden("this account is locked"));
         }
-        let who = SignedIn::Device(session.device_id);
-        signed_in(parts, state, (session.account_id, who))?;
         Ok(session)
     }
 }
@@ -371,32 +390,22 @@ impl FromRequestParts<AppState> for AuthenticatedAccount {
         if access_state != "active" {
             return Err(AppError::forbidden("this account is locked"));
         }
-        signed_in(parts, state, (account_id, SignedIn::OldAccount(account_id)))?;
         Ok(Self { account_id })
     }
 }
 
-/// Tells the request's connection that it carried a session of `who` that
-/// checked out, see `Connected::signed_in`, and holds a place among the
-/// requests `account_id` may have in flight until the answer went out, or
-/// refuses the request while the account has as many as it may.
-fn signed_in(
-    parts: &Parts,
-    state: &AppState,
-    (account_id, who): (Uuid, SignedIn),
-) -> AppResult<()> {
-    let place = state
-        .limits
-        .requests_by_account
-        .hold(account_id)
-        .ok_or_else(AppError::account_busy)?;
-    if let Some(work) = parts.extensions.get::<Work>() {
-        work.keep(place);
+/// The account of a request's access token whose signature and expiry
+/// check, with who sent it: its device, or for a session of 0.7 its
+/// account. It reads no database, so a request takes its places among those
+/// in flight before anything else (`limits::places`).
+pub fn holder_of_token(config: &Config, parts: &Parts) -> Option<(Uuid, SignedIn)> {
+    let claims = decode_claims(config, bearer_token(parts).ok()?).ok()?;
+    let account = Uuid::parse_str(&claims.sub).ok()?;
+    match (claims.sid, claims.did) {
+        (Some(_), Some(device)) => Some((account, SignedIn::Device(device))),
+        (None, None) => Some((account, SignedIn::OldAccount(account))),
+        _ => None,
     }
-    if let Some(connected) = parts.extensions.get::<Connected>() {
-        connected.signed_in(who);
-    }
-    Ok(())
 }
 
 #[cfg(test)]

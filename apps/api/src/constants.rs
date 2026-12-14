@@ -186,10 +186,29 @@ pub const IPV4_RUNG_PREFIX_BITS: [u8; 1] = [24];
 /// counts there, so nothing counts under one key for all.
 pub const TOP_RUNG_PREFIX_BITS: u8 = 16;
 /// Requests one account may have in flight at once, from the check of its
-/// session until its answer went out, so one account cannot hold every
-/// connection the server takes with slow downloads or long lists. A device
-/// makes a few at a time.
+/// access token's signature until its answer went out, so one account
+/// cannot hold every connection the server takes with slow downloads or
+/// long lists (`limits::places`). A device makes a few at a time.
 pub const MAX_REQUESTS_PER_ACCOUNT: usize = 16;
+/// Requests one device may have in flight at once, counted as those of its
+/// account, so one device leaves the others of its account room among
+/// `MAX_REQUESTS_PER_ACCOUNT`.
+pub const MAX_REQUESTS_PER_DEVICE: usize = 8;
+const _: () = assert!(
+    MAX_REQUESTS_PER_DEVICE < MAX_REQUESTS_PER_ACCOUNT,
+    "one device leaves its account room"
+);
+/// Requests without an access token whose signature and expiry check that
+/// all clients together may have in flight at once, from when their body
+/// arrived whole until their answer went out whole, where answers piled up
+/// unread on one connection hold the place of one request: a quarter of
+/// `MAX_OPEN_CONNECTIONS`, so a flood of them leaves the rest to signed-in
+/// devices and to connections the cap may close (`limits::places`).
+/// Sign-ins, sign-ups, renewals and the joins of phones count here.
+pub const ANONYMOUS_SHARE: usize = MAX_OPEN_CONNECTIONS / 4;
+/// How long a request that finds `ANONYMOUS_SHARE` taken is told to wait
+/// before it asks again, in seconds, as long as a busy account waits.
+pub const ANONYMOUS_BUSY_RETRY_SECS: i64 = ACCOUNT_BUSY_RETRY_SECS;
 /// How long an account that has `MAX_REQUESTS_PER_ACCOUNT` in flight is
 /// told to wait before it asks again, in seconds.
 pub const ACCOUNT_BUSY_RETRY_SECS: i64 = 10;
@@ -608,13 +627,14 @@ pub const REQUEST_ID_BYTES: usize = 16;
 /// Answers of changes one device keeps stored at a time. A new change past
 /// them drops the oldest stored answer of the device, never the claim of a
 /// change that still runs, and is refused while all of them run. A claim
-/// comes before its request takes a place among the account's requests in
-/// flight, so only a device that sends more at once than those places,
-/// whose extra requests are refused anyway, meets that.
+/// comes after its request took a place among the device's requests in
+/// flight (`limits::places`), so the claims that run stay far below it:
+/// only one that a dropped request frees after its places went back, or
+/// one a stopped server left until its deadline, comes on top.
 pub const REPLAYS_PER_DEVICE: i64 = 64;
 const _: () = assert!(
-    (MAX_REQUESTS_PER_ACCOUNT as i64) < REPLAYS_PER_DEVICE,
-    "a device within its requests in flight never has every place of its stored answers running"
+    (MAX_REQUESTS_PER_DEVICE as i64) < REPLAYS_PER_DEVICE,
+    "the requests a device has in flight never take every place of its stored answers"
 );
 /// How long the answer of a change of a signed-in device, or of a move from
 /// 0.7, stays stored for a resend, in seconds, so a device that lost the
@@ -625,6 +645,13 @@ pub const REPLAY_DEVICE_KEEP_SECS: i64 = 24 * SECS_PER_HOUR;
 /// seconds. An app resends within minutes, and a claim's answer outlives
 /// its link.
 pub const REPLAY_PUBLIC_KEEP_SECS: i64 = 15 * SECS_PER_MINUTE;
+/// How long after it ran out the access token a renewal replaces still
+/// counts the renewal among its device's places, in seconds: the life of
+/// the refresh token issued with it and the time a renewal's answer stays
+/// stored, as no renewal with that token works or gets its answer again
+/// later.
+pub const REPLACED_TOKEN_GRACE_SECS: i64 =
+    REFRESH_TOKEN_TTL_DAYS * 24 * SECS_PER_HOUR + REPLAY_PUBLIC_KEEP_SECS;
 const _: () = assert!(
     REPLAY_PUBLIC_KEEP_SECS > LINK_LIFETIME_SECS,
     "a claim's answer outlives its link"

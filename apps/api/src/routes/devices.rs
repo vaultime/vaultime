@@ -317,7 +317,8 @@ mod db_tests {
     use uuid::Uuid;
 
     use crate::constants::{
-        ACCOUNT_BUSY_RETRY_SECS, MAX_DEVICES_PER_ACCOUNT, MAX_REQUESTS_PER_ACCOUNT,
+        ACCOUNT_BUSY_RETRY_SECS, ANONYMOUS_BUSY_RETRY_SECS, ANONYMOUS_SHARE,
+        MAX_DEVICES_PER_ACCOUNT, MAX_REQUESTS_PER_ACCOUNT, MAX_REQUESTS_PER_DEVICE,
     };
     use crate::testing::{NewAccount, Server, error_of, new_id, tag, until_held_up};
 
@@ -337,6 +338,62 @@ mod db_tests {
             .await;
         assert_eq!(status, StatusCode::OK, "{list}");
         list.as_array().unwrap().clone()
+    }
+
+    #[sqlx::test]
+    async fn busy_device_asked_to_wait(db: PgPool) {
+        let server = Server::new(db.clone());
+        let anna = NewAccount::new("anna");
+        let pc = server.sign_up_device(&anna).await;
+        let pc_id: Uuid = sqlx::query_scalar("SELECT id FROM cloud_devices")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let phone = server.add_device(&anna, "phone-anna").await;
+        let places = &server.state.limits.requests_by_device;
+        let held: Vec<_> = (0..MAX_REQUESTS_PER_DEVICE)
+            .map(|_| places.hold(pc_id).unwrap())
+            .collect();
+        let (status, answer) = server
+            .send(Method::GET, "/v2/devices", Some(&pc.access), None)
+            .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+        assert_eq!(answer["error"]["retry_after_secs"], ACCOUNT_BUSY_RETRY_SECS);
+        // The account's other device is not held up.
+        listed(&server, &phone.access).await;
+        drop(held);
+        listed(&server, &pc.access).await;
+    }
+
+    #[sqlx::test]
+    async fn full_share_spares_signed_in(db: PgPool) {
+        // Requests without a checked credential wait, signed-in ones go on.
+        let server = Server::new(db);
+        let pc = server.sign_up_device(&NewAccount::new("anna")).await;
+        let share = &server.state.limits.anonymous;
+        let held: Vec<_> = (0..ANONYMOUS_SHARE)
+            .map(|_| share.hold(()).unwrap())
+            .collect();
+        let params = json!({ "username": "anna" });
+        let path = "/v2/auth/params";
+        let busy = server
+            .request(Method::POST, path, (None, None), Some(&params), None)
+            .await;
+        assert_eq!(
+            busy.status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{}",
+            busy.body
+        );
+        assert_eq!(error_of(&busy.body).0, "server_busy");
+        let retry = ANONYMOUS_BUSY_RETRY_SECS.to_string();
+        assert_eq!(busy.headers["retry-after"], retry.as_str());
+        listed(&server, &pc.access).await;
+        drop(held);
+        let asked = server
+            .request(Method::POST, path, (None, None), Some(&params), None)
+            .await;
+        assert_eq!(asked.status, StatusCode::OK, "{}", asked.body);
     }
 
     #[sqlx::test]

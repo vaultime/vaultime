@@ -951,7 +951,7 @@ mod db_tests {
     use tower::ServiceExt;
 
     use super::*;
-    use crate::constants::CLAIMS_PER_WINDOW_PER_CLIENT;
+    use crate::constants::{CLAIMS_PER_WINDOW_PER_CLIENT, MAX_REQUESTS_PER_DEVICE};
     use crate::testing::{NewAccount, Server, Session, error_of, new_id, tag, until_held_up};
 
     const CURRENT: &str = "/v2/devices/current";
@@ -1122,6 +1122,41 @@ mod db_tests {
         let after = server.send_change(&rename, &desk.access, Some(&id)).await;
         assert_eq!(after.status, StatusCode::NO_CONTENT);
         assert!(after.replayed());
+    }
+
+    #[sqlx::test]
+    async fn busy_device_claims_nothing(db: PgPool) {
+        // Its places come before the claim, so a device past them writes
+        // no row.
+        let server = Server::new(db.clone());
+        let (anna, desk) = signed_up(&server).await;
+        let rename = server
+            .signed(
+                &anna,
+                &desk.access,
+                Method::POST,
+                CURRENT,
+                Some(renamed("desk")),
+            )
+            .await;
+        let device: Uuid = sqlx::query_scalar("SELECT id FROM cloud_devices")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let places = &server.state.limits.requests_by_device;
+        let held: Vec<_> = (0..MAX_REQUESTS_PER_DEVICE)
+            .map(|_| places.hold(device).unwrap())
+            .collect();
+        let busy = server
+            .send_change(&rename, &desk.access, Some(&new_id()))
+            .await;
+        assert_eq!(busy.status, StatusCode::TOO_MANY_REQUESTS, "{}", busy.body);
+        assert_eq!(rows(&db).await, 0);
+        drop(held);
+        let done = server
+            .send_change(&rename, &desk.access, Some(&new_id()))
+            .await;
+        assert_eq!(done.status, StatusCode::NO_CONTENT, "{}", done.body);
     }
 
     #[sqlx::test]

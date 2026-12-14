@@ -148,9 +148,17 @@ impl Connected {
     }
 
     /// `response` under the deadlines of its answer, holding its request
-    /// in flight with what `begun` holds until it went out.
-    fn answer(&self, response: Response, begun: Begun) -> Response {
-        let pace = self.deadlines.pace();
+    /// in flight with what `begun` holds until it went out. A refusal for
+    /// want of a place has no grace, see `Begun::refused`.
+    fn answer(&self, response: Response, begun: Begun, refused: bool) -> Response {
+        let pace = Pace {
+            grace: if refused {
+                Duration::ZERO
+            } else {
+                self.deadlines.grace
+            },
+            ..self.deadlines.pace()
+        };
         if let Some(in_flight) = &begun.in_flight {
             self.connection.answering(in_flight, pace);
         }
@@ -183,16 +191,43 @@ pub struct Work(Option<Arc<Mutex<Begun>>>);
 struct Begun {
     connection: Option<Arc<Connection>>,
     in_flight: Option<InFlight>,
-    /// What else it holds, as its account's place among the requests one
-    /// account may have in flight.
+    /// What else it holds, as its places among the requests one device, one
+    /// account or all requests without a sign-in may have in flight, which
+    /// its connection keeps once the request ends until its answer went
+    /// out whole (`InFlight::park`).
     kept: Vec<Box<dyn Any + Send>>,
+    /// A place it takes once it begins, see `Work::take_when_begun`.
+    taking: Option<Taking>,
+    /// The answer of a request that found no place as it began, which
+    /// takes the place of the route's.
+    refusal: Option<Response>,
+    /// Whether its answer is a refusal for want of a place, which goes out
+    /// at the least rate from its start, so one that a client leaves
+    /// unread holds its connection no longer than it takes.
+    refused: bool,
 }
+
+impl Drop for Begun {
+    fn drop(&mut self) {
+        if let Some(in_flight) = self.in_flight.as_mut() {
+            in_flight.park(std::mem::take(&mut self.kept));
+        }
+    }
+}
+
+/// Takes a place for a request once it begins, or gives the answer of one
+/// that finds none, see `Work::take_when_begun`.
+pub type Taking = Box<dyn FnOnce() -> Result<Box<dyn Any + Send>, Response> + Send>;
 
 impl Work {
     fn of(connection: &Arc<Connection>) -> Self {
         Self(Some(Arc::new(Mutex::new(Begun {
             connection: Some(Arc::clone(connection)),
-            ..Begun::default()
+            in_flight: None,
+            kept: Vec::new(),
+            taking: None,
+            refusal: None,
+            refused: false,
         }))))
     }
 
@@ -208,13 +243,85 @@ impl Work {
         begun.in_flight.is_some()
     }
 
-    /// `begin`, as the error of a request whose connection closes.
+    /// `begin`, as the error of a request whose connection closes, and
+    /// the place `take_when_begun` asked for, as the error of a request
+    /// that finds none.
     fn begin_or_end(&self) -> io::Result<()> {
-        if self.begin() {
+        if !self.begin() {
+            return Err(io::Error::new(ErrorKind::ConnectionAborted, CLOSING));
+        }
+        if self.take_pending() {
             Ok(())
         } else {
-            Err(io::Error::new(ErrorKind::ConnectionAborted, CLOSING))
+            Err(io::Error::other(NO_PLACE))
         }
+    }
+
+    /// Takes the place `take_when_begun` asked for, if it waits still, and
+    /// says whether the request has what it asked for. One that finds none
+    /// gets the answer `taking` gave.
+    fn take_pending(&self) -> bool {
+        let Some(mut begun) = self.begun() else {
+            return true;
+        };
+        let Some(taking) = begun.taking.take() else {
+            return true;
+        };
+        match taking() {
+            Ok(place) => {
+                begun.kept.push(place);
+                true
+            }
+            Err(refusal) => {
+                begun.refusal = Some(refusal);
+                begun.refused = true;
+                false
+            }
+        }
+    }
+
+    /// Notes that the request's answer is a refusal for want of a place,
+    /// see `Begun::refused`.
+    pub fn refuse(&self) {
+        if let Some(mut begun) = self.begun() {
+            begun.refused = true;
+        }
+    }
+
+    /// Whether the server tracks the request, as it does but in a test that
+    /// calls the routes alone.
+    pub fn tracked(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// Has the request take a place through `taking` once it begins its
+    /// work, so one whose body is still on its way holds none, and hold it
+    /// until its answer went out. A request that began already takes it at
+    /// once and gets the answer `taking` gives when it finds none. One
+    /// whose body finds none ends that body in an error, and the answer
+    /// `taking` gave takes the place of the route's. An untracked request
+    /// takes nothing.
+    pub fn take_when_begun(&self, taking: Taking) -> Result<(), Response> {
+        let Some(mut begun) = self.begun() else {
+            return Ok(());
+        };
+        if begun.in_flight.is_none() {
+            begun.taking = Some(taking);
+            return Ok(());
+        }
+        let place = taking()?;
+        begun.kept.push(place);
+        Ok(())
+    }
+
+    /// The answer of a request that found no place as it began.
+    fn refusal(&self) -> Option<Response> {
+        self.begun()?.refusal.take()
+    }
+
+    /// Whether the request's answer is a refusal for want of a place.
+    fn refused(&self) -> bool {
+        self.begun().is_some_and(|begun| begun.refused)
     }
 
     /// Holds `held` until the request's answer went out.
@@ -304,17 +411,24 @@ where
         let answering = self.0.call(request);
         Box::pin(async move {
             let response = answering.await?;
-            // An answer before its body, as a refusal, goes out in flight too.
+            // An answer before its body, as a refusal, goes out in flight too,
+            // with the place it waited for, as of a route that reads none.
             if !work.begin() {
                 return Ok(closing());
             }
-            Ok(connected.answer(response, work.finish()))
+            work.take_pending();
+            let response = work.refusal().unwrap_or(response);
+            let refused = work.refused();
+            Ok(connected.answer(response, work.finish(), refused))
         })
     }
 }
 
 /// Why a request ends whose connection the server asked to close.
 pub const CLOSING: &str = "the server closed the connection to make room for a new one";
+
+/// Why the body of a request ends that found no place as it began.
+const NO_PLACE: &str = "the server takes no more such requests at the moment";
 
 /// The answer of a request whose connection the server asked to close,
 /// which ends it before this answer goes out.
@@ -761,11 +875,15 @@ pub(crate) mod tests {
             connection,
             deadlines: roomy(),
         };
-        let answer = connected.answer(Response::new(Body::from("ok")), work.finish());
+        let answer = connected.answer(Response::new(Body::from("ok")), work.finish(), false);
         assert!(!dropped.load(std::sync::atomic::Ordering::SeqCst));
         axum::body::to_bytes(answer.into_body(), usize::MAX)
             .await
             .unwrap();
+        // Its connection holds it until the stream wrote it out, which here
+        // never comes, so it goes with the connection.
+        assert!(!dropped.load(std::sync::atomic::Ordering::SeqCst));
+        drop(connected);
         assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
     }
 

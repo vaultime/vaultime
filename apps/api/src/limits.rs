@@ -8,30 +8,39 @@
 //! so the counts alone, without that key, cannot be matched against a list
 //! of addresses.
 
+use std::any::Any;
 use std::collections::{HashMap, hash_map};
+use std::hash::Hash;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::time::{Duration, Instant};
 
-use axum::extract::{ConnectInfo, FromRequestParts};
-use axum::http::HeaderMap;
+use axum::extract::{ConnectInfo, FromRequestParts, Request, State};
 use axum::http::request::Parts;
+use axum::http::{HeaderMap, Method};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
 use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
 
 use crate::AppState;
+use crate::auth::{device_of_replaced_token, holder_of_token};
 use crate::config::Config;
+use crate::connections::SignedIn;
 use crate::constants::{
-    AUTH_REQUESTS_PER_WINDOW_PER_CLIENT, CHALLENGES_PER_WINDOW_PER_SESSION,
+    ANONYMOUS_SHARE, AUTH_REQUESTS_PER_WINDOW_PER_CLIENT, CHALLENGES_PER_WINDOW_PER_SESSION,
     CLAIMS_PER_WINDOW_PER_CLIENT, FORWARDED_IPV6_PREFIX_BITS, IPV4_RUNG_PREFIX_BITS,
     IPV6_RUNG_PREFIX_BITS, LINK_REQUESTS_PER_WINDOW_PER_LINK,
     LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT, LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT,
-    MAX_CONCURRENT_OLD_PASSWORD_CHECKS, MAX_REQUESTS_PER_ACCOUNT, RATE_LIMIT_KEYS_PER_RUNG,
-    RATE_LIMIT_OWN_KEYS, RATE_WINDOW_SECS, REFRESHES_PER_WINDOW_PER_SESSION, SECS_PER_HOUR,
-    SIGN_IN_FAILURES_FORGOTTEN_SECS, TOP_RUNG_PREFIX_BITS, UPLOAD_LOCK_WAIT_SECS,
+    MAX_CONCURRENT_OLD_PASSWORD_CHECKS, MAX_REQUESTS_PER_ACCOUNT, MAX_REQUESTS_PER_DEVICE,
+    RATE_LIMIT_KEYS_PER_RUNG, RATE_LIMIT_OWN_KEYS, RATE_WINDOW_SECS,
+    REFRESHES_PER_WINDOW_PER_SESSION, SECS_PER_HOUR, SIGN_IN_FAILURES_FORGOTTEN_SECS,
+    TOP_RUNG_PREFIX_BITS, UPLOAD_LOCK_WAIT_SECS,
 };
 use crate::error::{AppError, AppResult, whole_units};
 use crate::keys::keyed_hash;
+use crate::requests::{Connected, Taking, Work};
+use crate::routes::RENEWAL_PATH;
 
 pub struct Limits {
     /// Asks for the password settings, sign-ups, sign-ins and recoveries per
@@ -57,8 +66,13 @@ pub struct Limits {
     /// apart from the passwords.
     recoveries_by_name_and_client: RateLimiter,
     pub uploads: AccountLocks,
-    /// The requests each account has in flight.
-    pub requests_by_account: AccountRequests,
+    /// The requests each account has in flight, see `places`.
+    pub requests_by_account: InFlightCap<Uuid>,
+    /// The requests each device has in flight, see `places`.
+    pub requests_by_device: InFlightCap<Uuid>,
+    /// The requests without a checked credential in flight, all under one
+    /// holder, see `places`.
+    pub anonymous: InFlightCap<()>,
     /// Checks of passwords of 0.7 that may run at once.
     pub old_password_checks: tokio::sync::Semaphore,
 }
@@ -85,7 +99,9 @@ impl Limits {
                 LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT,
             ),
             uploads: AccountLocks::default(),
-            requests_by_account: AccountRequests::default(),
+            requests_by_account: InFlightCap::new(MAX_REQUESTS_PER_ACCOUNT),
+            requests_by_device: InFlightCap::new(MAX_REQUESTS_PER_DEVICE),
+            anonymous: InFlightCap::new(ANONYMOUS_SHARE),
             old_password_checks: tokio::sync::Semaphore::new(MAX_CONCURRENT_OLD_PASSWORD_CHECKS),
         }
     }
@@ -572,44 +588,145 @@ impl AccountLocks {
     }
 }
 
-/// The requests each account has in flight, at most
-/// `MAX_REQUESTS_PER_ACCOUNT`.
-#[derive(Default)]
-pub struct AccountRequests(Arc<Mutex<HashMap<Uuid, usize>>>);
+/// The requests each holder has in flight, at most `max` of one: of an
+/// account, of a device, or under one holder for all of them, of the
+/// requests without a checked credential.
+pub struct InFlightCap<K> {
+    held: Arc<Mutex<HashMap<K, usize>>>,
+    max: usize,
+}
 
-impl AccountRequests {
-    /// A place for one more request of `account_id`, held until it drops,
-    /// or none while the account has as many in flight as it may.
-    pub fn hold(&self, account_id: Uuid) -> Option<AccountRequest> {
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let count = held.entry(account_id).or_default();
-        if *count >= MAX_REQUESTS_PER_ACCOUNT {
+impl<K: Copy + Eq + Hash> InFlightCap<K> {
+    pub fn new(max: usize) -> Self {
+        Self {
+            held: Arc::default(),
+            max,
+        }
+    }
+
+    /// A place for one more request of `holder`, held until it drops, or
+    /// none while the holder has as many in flight as it may.
+    pub fn hold(&self, holder: K) -> Option<Place<K>> {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = held.entry(holder).or_default();
+        if *count >= self.max {
             return None;
         }
         *count += 1;
-        Some(AccountRequest {
-            requests: Arc::clone(&self.0),
-            account_id,
+        Some(Place {
+            held: Arc::clone(&self.held),
+            holder,
         })
     }
 }
 
-/// A request of an account in flight, counted until it drops.
-pub struct AccountRequest {
-    requests: Arc<Mutex<HashMap<Uuid, usize>>>,
-    account_id: Uuid,
+impl<K: Copy + Eq + Hash> InFlightCap<K> {
+    /// The places `holder` holds, for the tests.
+    #[cfg(test)]
+    pub fn held(&self, holder: K) -> usize {
+        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        held.get(&holder).copied().unwrap_or_default()
+    }
 }
 
-impl Drop for AccountRequest {
+/// A request in flight, counted until it drops.
+pub struct Place<K: Copy + Eq + Hash> {
+    held: Arc<Mutex<HashMap<K, usize>>>,
+    holder: K,
+}
+
+impl<K: Copy + Eq + Hash> Drop for Place<K> {
     fn drop(&mut self) {
-        let mut held = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
-        if let hash_map::Entry::Occupied(mut count) = held.entry(self.account_id) {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        if let hash_map::Entry::Occupied(mut count) = held.entry(self.holder) {
             *count.get_mut() -= 1;
             if *count.get() == 0 {
                 count.remove();
             }
         }
     }
+}
+
+/// Holds the places a request takes among those in flight before any route
+/// sees it, so they bound the claim of its id too (`replay`). A request
+/// whose access token's signature and expiry check takes one of its
+/// device's and one of its account's at once, or for a session of 0.7 one
+/// of its account's. So does a renewal that sends along the token it
+/// replaces, also once that ran out (`auth::device_of_replaced_token`),
+/// though that token proves nothing, as the renewal rests on its refresh
+/// token alone, and one that ran out marks no connection. Any other has no
+/// checked credential and takes a place of the share of such requests once
+/// it begins its work, as its body arrived whole (`requests::Work`), so one
+/// whose body is still on its way holds none. Each holds its places until
+/// its answer went out whole. A device or an account that holds as many as
+/// it may is told to wait with 429, a request that finds the share taken
+/// with 503, each answer at the least rate from its start
+/// (`requests::Work::refuse`). A request with a token whose expiry checks
+/// also tells its connection who sent it, so the cap of connections closes
+/// it last (`connections::Connections`). The guessing limits keep counting
+/// by address on their own.
+pub async fn places(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let (parts, body) = request.into_parts();
+    let work = parts.extensions.get::<Work>().cloned().unwrap_or_default();
+    let refused = |refusal: AppError| {
+        work.refuse();
+        refusal.into_response()
+    };
+    let limits = &state.limits;
+    let mut held: Vec<Box<dyn Any + Send>> = Vec::new();
+    let holder = match holder_of_token(&state.config, &parts) {
+        Some((account, who)) => {
+            if let Some(connected) = parts.extensions.get::<Connected>() {
+                connected.signed_in(who);
+            }
+            Some((account, who))
+        }
+        None if parts.method == Method::POST && parts.uri.path() == RENEWAL_PATH => {
+            device_of_replaced_token(&state.config, &parts)
+                .map(|(account, device)| (account, SignedIn::Device(device)))
+        }
+        None => None,
+    };
+    if let Some((account, who)) = holder {
+        if let SignedIn::Device(device) = who {
+            let Some(place) = limits.requests_by_device.hold(device) else {
+                return refused(AppError::device_busy());
+            };
+            held.push(Box::new(place));
+        }
+        let Some(place) = limits.requests_by_account.hold(account) else {
+            return refused(AppError::account_busy());
+        };
+        held.push(Box::new(place));
+    } else {
+        let limits = Arc::clone(&state.limits);
+        let taking: Taking = Box::new(move || {
+            let place = limits.anonymous.hold(());
+            place
+                .map(|place| Box::new(place) as Box<dyn Any + Send>)
+                .ok_or_else(|| AppError::anonymous_busy().into_response())
+        });
+        if work.tracked() {
+            if let Err(refusal) = work.take_when_begun(taking) {
+                work.refuse();
+                return refusal;
+            }
+        } else {
+            match taking() {
+                Ok(place) => held.push(place),
+                Err(refusal) => return refusal,
+            }
+        }
+    }
+    // Held until the answer went out, where the server tracks the request.
+    if work.tracked() {
+        for place in held.drain(..) {
+            work.keep(place);
+        }
+    }
+    let response = next.run(Request::from_parts(parts, body)).await;
+    drop(held);
+    response
 }
 
 /// The client a request counts against, see `client`. A reverse proxy that
@@ -1330,7 +1447,7 @@ mod tests {
 
     #[test]
     fn accounts_hold_few_requests() {
-        let requests = AccountRequests::default();
+        let requests = InFlightCap::new(MAX_REQUESTS_PER_ACCOUNT);
         let (anna, ben) = (Uuid::new_v4(), Uuid::new_v4());
         let held: Vec<_> = (0..MAX_REQUESTS_PER_ACCOUNT)
             .map(|_| requests.hold(anna).unwrap())
@@ -1340,7 +1457,7 @@ mod tests {
         drop(held);
         assert!(requests.hold(anna).is_some());
         assert!(
-            requests.0.lock().unwrap().is_empty(),
+            requests.held.lock().unwrap().is_empty(),
             "nothing stays behind"
         );
     }

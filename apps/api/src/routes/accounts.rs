@@ -520,19 +520,23 @@ pub async fn refresh(
 #[cfg(all(test, feature = "db-tests"))]
 mod tests {
     use axum::http::{Method, StatusCode};
+    use chrono::Duration;
     use serde_json::{Value, json};
     use sqlx::PgPool;
+    use uuid::Uuid;
 
     use futures_util::future::join_all;
 
+    use crate::auth::{ran_out, ran_out_since};
     use crate::challenges::KEYS_CHANGED;
     use crate::constants::{
-        DEFAULT_KDF_MEMORY_KIB, LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT,
+        ANONYMOUS_SHARE, DEFAULT_KDF_MEMORY_KIB, LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT,
         LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT, MAX_DEVICES_PER_ACCOUNT,
-        SIGN_IN_FAILURES_BEFORE_WAIT,
+        MAX_REQUESTS_PER_DEVICE, REPLACED_TOKEN_GRACE_SECS, SIGN_IN_FAILURES_BEFORE_WAIT,
     };
     use crate::failures;
     use crate::keys::{LoginKind, login_hash};
+    use crate::routes::RENEWAL_PATH;
     use crate::testing::{
         NewAccount, OLD_PASSWORD, Server, Session, error_of, key_change, new_id, tag, until_held_up,
     };
@@ -1367,6 +1371,74 @@ mod tests {
             )
             .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[sqlx::test]
+    async fn renewal_counts_with_its_device(db: PgPool) {
+        // By the token it replaces, which ran out, while the share is full.
+        let server = Server::new(db.clone());
+        let pc = server.sign_up_device(&NewAccount::new("anna")).await;
+        let pc_id: Uuid = sqlx::query_scalar("SELECT id FROM cloud_devices")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let late = ran_out(&server.state.config, &pc.access);
+        let share = &server.state.limits.anonymous;
+        let _full: Vec<_> = (0..ANONYMOUS_SHARE)
+            .map(|_| share.hold(()).unwrap())
+            .collect();
+        let renew = || Some(json!({ "refresh_token": pc.refresh }));
+        let places = &server.state.limits.requests_by_device;
+        let busy: Vec<_> = (0..MAX_REQUESTS_PER_DEVICE)
+            .map(|_| places.hold(pc_id).unwrap())
+            .collect();
+        let (status, answer) = server
+            .send(Method::POST, RENEWAL_PATH, Some(&late), renew())
+            .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+        drop(busy);
+        let (status, answer) = server
+            .send(Method::POST, RENEWAL_PATH, Some(&late), renew())
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+
+    #[sqlx::test]
+    async fn renewal_without_token_shares(db: PgPool) {
+        // Also with a forged token or one that ran out too long ago.
+        let server = Server::new(db.clone());
+        let pc = server.sign_up_device(&NewAccount::new("anna")).await;
+        let pc_id: Uuid = sqlx::query_scalar("SELECT id FROM cloud_devices")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let ben = server.sign_up_device(&NewAccount::new("ben")).await;
+        let (claims, _) = pc.access.rsplit_once('.').unwrap();
+        let (_, signature) = ben.access.rsplit_once('.').unwrap();
+        let forged = format!("{claims}.{signature}");
+        let too_old = Duration::seconds(REPLACED_TOKEN_GRACE_SECS) + Duration::minutes(1);
+        let old = ran_out_since(&server.state.config, &pc.access, too_old);
+        let renew = || Some(json!({ "refresh_token": pc.refresh }));
+        let share = &server.state.limits.anonymous;
+        let full: Vec<_> = (0..ANONYMOUS_SHARE)
+            .map(|_| share.hold(()).unwrap())
+            .collect();
+        for token in [None, Some(forged.as_str()), Some(old.as_str())] {
+            let (status, answer) = server
+                .send(Method::POST, RENEWAL_PATH, token, renew())
+                .await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+        }
+        drop(full);
+        // The device's places do not hold it up.
+        let places = &server.state.limits.requests_by_device;
+        let _busy: Vec<_> = (0..MAX_REQUESTS_PER_DEVICE)
+            .map(|_| places.hold(pc_id).unwrap())
+            .collect();
+        let (status, answer) = server
+            .send(Method::POST, RENEWAL_PATH, Some(&old), renew())
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
     }
 
     #[sqlx::test]

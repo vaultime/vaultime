@@ -13,6 +13,7 @@
 //! a request in flight, one that never carried a signed-in request first,
 //! or is closed itself while every connection has a request in flight.
 
+use std::any::Any;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Display;
@@ -437,11 +438,13 @@ pub struct Answering {
 }
 
 /// The answer the server writes on a connection, and the request whose
-/// answer ended last and goes out with the next flush.
+/// answer ended last and goes out with the next flush, with the places
+/// among the requests in flight that request held, see `InFlight::park`.
 #[derive(Default)]
 struct Answers {
     current: Option<Answering>,
     ended: Option<u64>,
+    parked: Vec<Box<dyn Any + Send>>,
 }
 
 impl Connection {
@@ -456,7 +459,11 @@ impl Connection {
             .ok()?;
         let request = self.next_request.fetch_add(1, Ordering::Relaxed);
         self.touch();
-        Some(InFlight(Arc::clone(self), request))
+        Some(InFlight {
+            connection: Arc::clone(self),
+            request,
+            places: Vec::new(),
+        })
     }
 
     /// Asks the connection to close unless a request is in flight on it, or
@@ -521,7 +528,7 @@ impl Connection {
     /// Puts the answer of the request `held` under `pace` from now on.
     pub fn answering(&self, held: &InFlight, pace: Pace) {
         self.answers().current = Some(Answering {
-            request: held.1,
+            request: held.request,
             since: Instant::now(),
             pace,
             written: self.written(),
@@ -538,10 +545,15 @@ impl Connection {
     fn flushed(&self) {
         let before = self.state.fetch_and(!UNFLUSHED, Ordering::AcqRel);
         if before & UNFLUSHED != 0 {
-            let mut answers = self.answers();
-            if answers.current.map(|answer| answer.request) == answers.ended {
-                answers.current = None;
-            }
+            let parked = {
+                let mut answers = self.answers();
+                if answers.current.map(|answer| answer.request) == answers.ended {
+                    answers.current = None;
+                }
+                std::mem::take(&mut answers.parked)
+            };
+            // Its answer went out whole, so its places go back.
+            drop(parked);
         }
     }
 
@@ -559,18 +571,39 @@ impl Connection {
     }
 }
 
-/// A request in flight on its connection, and its number. Once it drops,
-/// its answer counts as out whole when the stream next wrote out all it was
-/// given.
-pub struct InFlight(Arc<Connection>, u64);
+/// A request in flight on its connection, its number, and its places among
+/// the requests in flight once it parked them. Once it drops, its answer
+/// counts as out whole when the stream next wrote out all it was given.
+pub struct InFlight {
+    connection: Arc<Connection>,
+    request: u64,
+    places: Vec<Box<dyn Any + Send>>,
+}
+
+impl InFlight {
+    /// Has the connection hold `places` from when the request ends until
+    /// its answer went out whole, as only then the connection may close
+    /// for a new one. A connection holds those of its last request whose
+    /// answer still goes out, so answers piled up unread on one connection
+    /// hold the places of one request, as they hold one connection.
+    pub fn park(&mut self, places: Vec<Box<dyn Any + Send>>) {
+        self.places.extend(places);
+    }
+}
 
 impl Drop for InFlight {
     fn drop(&mut self) {
         // The end first, so the answer never looks out before it is.
-        self.0.answers().ended = Some(self.1);
-        self.0.state.fetch_or(UNFLUSHED, Ordering::AcqRel);
-        self.0.state.fetch_sub(IN_FLIGHT, Ordering::AcqRel);
-        self.0.touch();
+        let earlier = {
+            let mut answers = self.connection.answers();
+            answers.ended = Some(self.request);
+            std::mem::replace(&mut answers.parked, std::mem::take(&mut self.places))
+        };
+        drop(earlier);
+        let state = &self.connection.state;
+        state.fetch_or(UNFLUSHED, Ordering::AcqRel);
+        state.fetch_sub(IN_FLIGHT, Ordering::AcqRel);
+        self.connection.touch();
     }
 }
 
@@ -1308,6 +1341,28 @@ pub(crate) mod tests {
         connection.flushed();
         assert!(connection.close_idle());
         assert!(connection.hand_over().is_none(), "it closes");
+    }
+
+    #[test]
+    fn places_wait_for_flush() {
+        // Of answers piled up unread, those of the last request hold on.
+        let cap = crate::limits::InFlightCap::new(8);
+        let place = || -> Vec<Box<dyn Any + Send>> { vec![Box::new(cap.hold(()).unwrap())] };
+        let connection = Arc::new(Connection::default());
+        let mut first = connection.hand_over().unwrap();
+        first.park(place());
+        drop(first);
+        assert_eq!(cap.held(()), 1, "its answer has not gone out");
+        let mut second = connection.hand_over().unwrap();
+        second.park(place());
+        drop(second);
+        assert_eq!(cap.held(()), 1, "the first one's went back");
+        connection.flushed();
+        assert_eq!(cap.held(()), 0);
+        let mut last = connection.hand_over().unwrap();
+        last.park(place());
+        drop((last, connection));
+        assert_eq!(cap.held(()), 0, "they go with the connection");
     }
 
     #[test]
