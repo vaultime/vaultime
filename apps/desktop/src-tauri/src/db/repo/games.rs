@@ -447,7 +447,8 @@ pub fn set_favorite(db: &Database, id: &str, favorite: bool) -> Result<Game> {
     change_by_player(db, id, |metadata| metadata.favorite = favorite)
 }
 
-/// `change_metadata` for a change the player makes.
+/// `change_metadata_in` for a change the player makes, with the note of
+/// it in the same transaction.
 fn change_by_player(
     db: &Database,
     id: &str,
@@ -483,9 +484,8 @@ pub fn launcher_id(game: &Game) -> Option<String> {
         .launcher_id
 }
 
-/// Reads a game's metadata, changes it and writes it back in one
-/// transaction, so two changes at once both stay. A change that leaves it as
-/// it was writes nothing.
+/// `change_metadata_in` in a transaction of its own.
+#[cfg(test)]
 pub(crate) fn change_metadata(
     db: &Database,
     id: &str,
@@ -494,7 +494,9 @@ pub(crate) fn change_metadata(
     db.with_transaction(|conn| change_metadata_in(conn, id, change))
 }
 
-/// `change_metadata` on `conn`, as in a transaction of the caller.
+/// Reads a game's metadata, changes it and writes it back, in a transaction
+/// of the caller, so two changes at once both stay. A change that leaves it
+/// as it was writes nothing.
 pub(crate) fn change_metadata_in(
     conn: &rusqlite::Connection,
     id: &str,

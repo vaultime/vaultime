@@ -592,12 +592,12 @@ pub fn import_game_asset(
         crop,
         PLAYER_ARTWORK_SOURCE,
     )?;
-    db.with_conn(settings::note_player_change)?;
     list_game_assets(db, asset_manager, game_id)
 }
 
 /// `import_game_asset` for an image from `source`, like the player's own
-/// picture or an app's icon.
+/// picture or an app's icon. One the player picked, from
+/// `PLAYER_ARTWORK_SOURCE`, notes their change in the same transaction.
 pub(crate) fn add_cover(
     db: &Database,
     asset_manager: &AssetManager,
@@ -614,30 +614,40 @@ pub(crate) fn add_cover(
     let crop = crop.unwrap_or_else(|| fill_crop(image.width(), image.height()));
     let cache_path = cache_cover(asset_manager, &game, &image, crop)?;
 
-    let existing = game_assets::list_assets_for_game(db, game_id)?
-        .into_iter()
-        .find(|asset| asset.hash.as_deref() == Some(hash.as_str()));
-    let asset = match existing {
-        // The same image from wherever the player picked it now.
-        Some(asset) => replace_cover(
-            db,
-            asset_manager,
-            &asset,
-            (source, source_path),
-            &cache_path,
-        )?,
-        None => game_assets::create_asset(
-            db,
-            game_id,
-            "cover",
-            source,
-            source_path,
-            Some(&cache_path),
-            Some(&hash),
-        )?,
-    };
-
-    use_cover(db, &game, &asset.id, Some(crop))
+    let replaced = db.with_transaction(|conn| {
+        let existing = game_assets::list_assets_for_game_in(conn, game_id)?
+            .into_iter()
+            .find(|asset| asset.hash.as_deref() == Some(hash.as_str()));
+        let asset = match &existing {
+            // The same image from wherever the player picked it now.
+            Some(asset) => game_assets::replace_asset_image_in(
+                conn,
+                &asset.id,
+                "cover",
+                source,
+                source_path,
+                &cache_path,
+            )?,
+            None => game_assets::create_asset_in(
+                conn,
+                game_id,
+                "cover",
+                source,
+                source_path,
+                Some(&cache_path),
+                Some(&hash),
+            )?,
+        };
+        use_cover_in(conn, game_id, &asset.id, Some(crop))?;
+        if source == PLAYER_ARTWORK_SOURCE {
+            settings::note_player_change(conn)?;
+        }
+        Ok(existing)
+    })?;
+    if let Some(asset) = replaced {
+        drop_old_cover(asset_manager, &asset, &cache_path);
+    }
+    Ok(())
 }
 
 /// Deletes one of the game's images with its cached copy, never the file it
@@ -650,15 +660,17 @@ pub fn delete_game_asset(
     asset_id: &str,
 ) -> Result<Vec<GameAssetView>> {
     let (_, asset) = game_and_asset(db, game_id, asset_id)?;
-    game_assets::delete_asset(db, &asset.id)?;
-    cleanup_assets(asset_manager, std::slice::from_ref(&asset));
-
-    games::change_metadata(db, game_id, |metadata| {
-        metadata.cover_crops.remove(&asset.id);
+    db.with_transaction(|conn| {
+        game_assets::delete_asset_in(conn, &asset.id)?;
+        games::change_metadata_in(conn, game_id, |metadata| {
+            metadata.cover_crops.remove(&asset.id);
+        })?;
+        // The next image takes over when it was the cover.
+        ensure_preferred_asset_in(conn, game_id, None)?;
+        settings::note_player_change(conn)
     })?;
-    // The next image takes over when it was the cover.
-    ensure_preferred_asset(db, game_id, None)?;
-    db.with_conn(settings::note_player_change)?;
+    // Once no row points at it.
+    cleanup_assets(asset_manager, std::slice::from_ref(&asset));
     list_game_assets(db, asset_manager, game_id)
 }
 
@@ -674,16 +686,20 @@ pub fn crop_game_asset(
     let (game, asset) = game_and_asset(db, game_id, asset_id)?;
     let (image, from_original) = asset_source(&asset)?;
     let cache_path = cache_cover(asset_manager, &game, &image, crop)?;
-    let asset = replace_cover(
-        db,
-        asset_manager,
-        &asset,
-        (PLAYER_ARTWORK_SOURCE, &asset.file_path),
-        &cache_path,
-    )?;
-    // A crop of the cached cover says nothing about the original file.
-    use_cover(db, &game, &asset.id, from_original.then_some(crop))?;
-    db.with_conn(settings::note_player_change)?;
+    db.with_transaction(|conn| {
+        game_assets::replace_asset_image_in(
+            conn,
+            &asset.id,
+            "cover",
+            PLAYER_ARTWORK_SOURCE,
+            &asset.file_path,
+            &cache_path,
+        )?;
+        // A crop of the cached cover says nothing about the original file.
+        use_cover_in(conn, &game.id, &asset.id, from_original.then_some(crop))?;
+        settings::note_player_change(conn)
+    })?;
+    drop_old_cover(asset_manager, &asset, &cache_path);
     list_game_assets(db, asset_manager, game_id)
 }
 
@@ -734,31 +750,27 @@ fn cache_cover(
     Ok(cache_path.to_string_lossy().to_string())
 }
 
-/// Points an asset at a new cover cut from the file at the path, from the
-/// source with it, and removes its old cached file.
-fn replace_cover(
-    db: &Database,
-    asset_manager: &AssetManager,
-    asset: &GameAsset,
-    (source, file_path): (&str, &str),
-    cache_path: &str,
-) -> Result<GameAsset> {
-    let replaced =
-        game_assets::replace_asset_image(db, &asset.id, "cover", source, file_path, cache_path)?;
+/// Removes the cached file `asset` had before it was pointed at the new
+/// cover at `cache_path`, once the change went in.
+fn drop_old_cover(asset_manager: &AssetManager, asset: &GameAsset, cache_path: &str) {
     if asset.cache_path.as_deref() != Some(cache_path) {
         cleanup_assets(asset_manager, std::slice::from_ref(asset));
     }
-    Ok(replaced)
 }
 
-/// Makes an asset the cover and remembers its crop. Crops of assets that are
-/// gone are dropped on the way.
-fn use_cover(db: &Database, game: &Game, asset_id: &str, crop: Option<CropRect>) -> Result<()> {
-    let assets: HashSet<String> = game_assets::list_assets_for_game(db, &game.id)?
+/// Makes an asset the cover and remembers its crop, in a transaction of the
+/// caller. Crops of assets that are gone are dropped on the way.
+fn use_cover_in(
+    conn: &rusqlite::Connection,
+    game_id: &str,
+    asset_id: &str,
+    crop: Option<CropRect>,
+) -> Result<()> {
+    let assets: HashSet<String> = game_assets::list_assets_for_game_in(conn, game_id)?
         .into_iter()
         .map(|asset| asset.id)
         .collect();
-    games::change_metadata(db, &game.id, |metadata| {
+    games::change_metadata_in(conn, game_id, |metadata| {
         metadata.preferred_cover_asset_id = Some(asset_id.to_string());
         metadata.cover_crops.retain(|id, _| assets.contains(id));
         match crop {
@@ -778,10 +790,12 @@ pub fn set_preferred_game_asset(db: &Database, game_id: &str, asset_id: &str) ->
         ));
     }
 
-    games::change_metadata(db, &game.id, |metadata| {
-        metadata.preferred_cover_asset_id = Some(asset.id);
+    db.with_transaction(|conn| {
+        games::change_metadata_in(conn, &game.id, |metadata| {
+            metadata.preferred_cover_asset_id = Some(asset.id);
+        })?;
+        settings::note_player_change(conn)
     })?;
-    db.with_conn(settings::note_player_change)?;
     Ok(true)
 }
 
@@ -794,9 +808,18 @@ fn ensure_preferred_asset(
     game_id: &str,
     best_found_asset_id: Option<&str>,
 ) -> Result<()> {
-    let assets = game_assets::list_assets_for_game(db, game_id)?;
+    db.with_transaction(|conn| ensure_preferred_asset_in(conn, game_id, best_found_asset_id))
+}
+
+/// `ensure_preferred_asset` in a transaction of the caller.
+fn ensure_preferred_asset_in(
+    conn: &rusqlite::Connection,
+    game_id: &str,
+    best_found_asset_id: Option<&str>,
+) -> Result<()> {
+    let assets = game_assets::list_assets_for_game_in(conn, game_id)?;
     let find = |asset_id: &str| assets.iter().find(|asset| asset.id == asset_id);
-    games::change_metadata(db, game_id, |metadata| {
+    games::change_metadata_in(conn, game_id, |metadata| {
         metadata.preferred_cover_asset_id = metadata
             .preferred_cover_asset_id
             .as_deref()
@@ -1560,6 +1583,100 @@ mod tests {
         pc.act();
         import_game_asset(&pc.db, &asset_manager, &game, &logo.to_string_lossy(), None).unwrap();
         assert!(crate::backup::holds_own(&pc.db).unwrap());
+    }
+
+    /// Makes the note of the player's change fail to go in.
+    fn refuse_note(db: &Database) {
+        db.with_conn(|conn| {
+            conn.execute_batch(&format!(
+                "CREATE TEMP TRIGGER refuse_note BEFORE INSERT ON settings
+                     WHEN NEW.key = '{}' BEGIN SELECT RAISE(ABORT, 'refused'); END",
+                crate::constants::PLAYER_CHANGES_SETTING
+            ))?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn import_keeps_note_of_change() {
+        let db = Database::open_in_memory().unwrap();
+        let (_scratch, asset_manager) = test_cache();
+        let game = create_game(&db);
+        let logo = asset_manager.cache_dir().join("logo.png");
+        write_logo(&logo);
+        refuse_note(&db);
+        assert!(
+            import_game_asset(&db, &asset_manager, &game.id, &logo.to_string_lossy(), None)
+                .is_err()
+        );
+        assert!(
+            game_assets::list_assets_for_game(&db, &game.id)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            preferred_asset_id(&games::get_game(&db, &game.id).unwrap()),
+            None
+        );
+    }
+
+    #[test]
+    fn pick_keeps_note_of_change() {
+        let db = Database::open_in_memory().unwrap();
+        let (_scratch, asset_manager) = test_cache();
+        let (game, cover) = scanned_game(&db, &asset_manager);
+        write_logo(&cover.parent().unwrap().join("screenshot-1.png"));
+        let found = scan_game_assets(&db, &asset_manager, &game.id).unwrap();
+        let other = found.iter().find(|asset| !asset.is_preferred).unwrap();
+        let shown = preferred_asset_id(&games::get_game(&db, &game.id).unwrap());
+        refuse_note(&db);
+        assert!(set_preferred_game_asset(&db, &game.id, &other.id).is_err());
+        assert_eq!(
+            preferred_asset_id(&games::get_game(&db, &game.id).unwrap()),
+            shown
+        );
+    }
+
+    #[test]
+    fn crop_keeps_note_of_change() {
+        let db = Database::open_in_memory().unwrap();
+        let (_scratch, asset_manager) = test_cache();
+        let (game, _) = scanned_game(&db, &asset_manager);
+        let scanned = game_assets::list_assets_for_game(&db, &game.id)
+            .unwrap()
+            .remove(0);
+        let whole = CropRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+        };
+        refuse_note(&db);
+        assert!(crop_game_asset(&db, &asset_manager, &game.id, &scanned.id, whole).is_err());
+        let kept = game_assets::get_asset(&db, &scanned.id).unwrap();
+        assert_eq!(kept.source, scanned.source);
+        assert_eq!(kept.cache_path, scanned.cache_path);
+        assert!(Path::new(kept.cache_path.as_deref().unwrap()).is_file());
+        assert_eq!(crop_of(&db, &game.id, &scanned.id), None);
+    }
+
+    #[test]
+    fn delete_keeps_note_of_change() {
+        let db = Database::open_in_memory().unwrap();
+        let (_scratch, asset_manager) = test_cache();
+        let (game, _) = scanned_game(&db, &asset_manager);
+        let scanned = game_assets::list_assets_for_game(&db, &game.id)
+            .unwrap()
+            .remove(0);
+        refuse_note(&db);
+        assert!(delete_game_asset(&db, &asset_manager, &game.id, &scanned.id).is_err());
+        let kept = game_assets::get_asset(&db, &scanned.id).unwrap();
+        assert!(Path::new(kept.cache_path.as_deref().unwrap()).is_file());
+        assert_eq!(
+            preferred_asset_id(&games::get_game(&db, &game.id).unwrap()),
+            Some(scanned.id)
+        );
     }
 
     #[test]

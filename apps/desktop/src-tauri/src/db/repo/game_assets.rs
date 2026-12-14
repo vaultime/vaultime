@@ -127,21 +127,7 @@ pub(crate) fn delete_asset_in(conn: &Connection, asset_id: &str) -> Result<bool>
 }
 
 /// Points an asset at a new cached image cut from `file_path`, as after the
-/// player cropped it.
-pub fn replace_asset_image(
-    db: &Database,
-    asset_id: &str,
-    asset_type: &str,
-    source: &str,
-    file_path: &str,
-    cache_path: &str,
-) -> Result<GameAsset> {
-    db.with_conn(|conn| {
-        replace_asset_image_in(conn, asset_id, asset_type, source, file_path, cache_path)
-    })
-}
-
-/// `replace_asset_image` on `conn`, as in a transaction of the caller.
+/// player cropped it, on `conn` in a transaction of the caller.
 pub(crate) fn replace_asset_image_in(
     conn: &Connection,
     asset_id: &str,
