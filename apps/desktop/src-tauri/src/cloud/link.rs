@@ -593,7 +593,8 @@ fn ended(reason: LinkEnd) -> LinkStatus {
 
 /// How the claim of the other side of a link to be `device_id` with `keys`
 /// stands, signed with `proofs` from `side` over `exchange`, as a pairing
-/// weighs it. None when it names this device or no id a device can have.
+/// weighs it. None when it names this device. Its callers refuse an id no
+/// device can have before, as what came does not read then.
 fn claim_of(
     own: &OwnLedger,
     device_id: &str,
@@ -601,7 +602,7 @@ fn claim_of(
     known: Known<'_>,
     (side, exchange, proofs): (Side, &[u8], &[Proof]),
 ) -> Result<Option<Standing>> {
-    if device_id == own.device_id || !is_plain_name(device_id) {
+    if device_id == own.device_id {
         return Ok(None);
     }
     let known = known(device_id)?;
@@ -629,6 +630,7 @@ fn read_request(
     };
     let Some((request, phone_key)) = serde_json::from_slice::<PhoneRequest>(&raw)
         .ok()
+        .filter(|request| is_plain_name(&request.device_id))
         .and_then(|request| Some((decode_key(&request.ephemeral)?, request)))
         .map(|(key, request)| (request, key))
     else {
@@ -1099,7 +1101,7 @@ fn take_grant(
     if session.account.id != joining.code.account_id
         || session.account.username != joining.code.username
         || session.device.client_device_id != Tags::of(&key).tag(&me.device_id)
-        || grant.device_id == me.device_id
+        || !is_plain_name(&grant.device_id)
     {
         return Ok(Err(foreign()));
     }
@@ -1625,12 +1627,20 @@ mod tests {
             Err(LinkEnd::KnownDevice)
         );
 
-        // Nothing, a request for another code, one that is not a request
-        // and one with a key of low order cannot be read.
+        // Nothing, a request for another code, one that is not a request,
+        // one with a key of low order and one that names no id a device can
+        // have cannot be read.
         let (_, elsewhere) = joined_by(&opened_link(&link.code.server, &key, &any_pin()), &phone);
         let seal = |raw: &[u8]| seal_request(&link.text, &link.code.secret, raw).unwrap();
         let low = PhoneRequest {
             ephemeral: encode_key(&[0; KEY_BYTES]),
+            ..serde_json::from_slice(
+                &open_request(&link.text, &link.code.secret, &request).unwrap(),
+            )
+            .unwrap()
+        };
+        let no_id = PhoneRequest {
+            device_id: "../phone-1".into(),
             ..serde_json::from_slice(
                 &open_request(&link.text, &link.code.secret, &request).unwrap(),
             )
@@ -1641,6 +1651,7 @@ mod tests {
             Some(elsewhere),
             Some(seal(b"no request")),
             Some(seal(&serde_json::to_vec(&low).unwrap())),
+            Some(seal(&serde_json::to_vec(&no_id).unwrap())),
         ] {
             assert_eq!(
                 asks(&link, sealed.as_deref(), &nobody),
@@ -2325,7 +2336,7 @@ mod tests {
             Box::new(changed(|_, session| {
                 session["device"]["client_device_id"] = json!("phone-2");
             })),
-            Box::new(changed(|grant, _| grant.device_id = "phone-1".into())),
+            Box::new(changed(|grant, _| grant.device_id = "../pc-1".into())),
         ];
         for answer in answers {
             let (address, claimed, trusted) =
@@ -2339,6 +2350,17 @@ mod tests {
                 None
             );
         }
+        // A computer that names this phone says so.
+        let (_, claimed, trusted) = claimed(
+            TestCertificate::own(),
+            &nobody,
+            (true, false),
+            changed(|grant, _| grant.device_id = "phone-1".into()),
+        );
+        let error = claimed.unwrap_err();
+        assert!(error.to_string().contains("named this"), "{error}");
+        assert!(trusted.is_empty());
+        assert_eq!(session::kept().unwrap(), None);
     }
 
     #[test]
