@@ -224,9 +224,12 @@ fn hex_bytes(field: &str, value: &str, length: usize) -> AppResult<Vec<u8>> {
 }
 
 /// A name typed to sign in, as accounts are looked up. Names of 0.7 were
-/// email addresses, so sign-in takes any characters a name ever had.
+/// email addresses, so sign-in takes any characters a name ever had. Only
+/// ASCII is lowercased, as a server of 0.7 and `new_username` kept names,
+/// so a lookup matches the kept name exactly and a name has one count of
+/// tries, whatever the database's locale.
 pub fn sign_in_name(raw: &str) -> AppResult<String> {
-    let name = raw.trim().to_lowercase();
+    let name = raw.trim().to_ascii_lowercase();
     if name.is_empty() || name.chars().count() > SIGN_IN_NAME_MAX_CHARS {
         return Err(AppError::bad_request("a username is required"));
     }
@@ -377,12 +380,13 @@ mod tests {
 
     #[test]
     fn sign_in_names_trimmed_lowercase() {
-        // Blank and over long names are refused.
+        // Only ASCII, as 0.7 kept names, and blank and over long names are refused.
         assert_eq!(sign_in_name("  Anna ").unwrap(), "anna");
         assert_eq!(
             sign_in_name("Player@Example.com").unwrap(),
             "player@example.com"
         );
+        assert_eq!(sign_in_name("JÖRG@x.de").unwrap(), "jÖrg@x.de");
         assert!(sign_in_name("   ").is_err());
         assert!(sign_in_name(&"a".repeat(SIGN_IN_NAME_MAX_CHARS + 1)).is_err());
     }

@@ -888,6 +888,58 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn moved_umlaut_name_signs_in(db: PgPool) {
+        // A server of 0.7 lowercased only ASCII, so "JÖRG" stayed "jÖrg".
+        let server = Server::new(db);
+        let desk = server.old_account("jÖrg@example.com").await;
+        let keys = NewAccount::new("JÖRG@example.com");
+        let body = keys.upgrade_body(OLD_PASSWORD);
+        let signature = keys.signature_of_upgrade(&body);
+        let (status, answer) = server
+            .send_signed(
+                Method::POST,
+                "/v2/auth/upgrade",
+                Some(&desk.access),
+                &body,
+                signature,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+
+        let typed = "JÖRG@Example.com";
+        let (_, settings) = server
+            .send(
+                Method::POST,
+                "/v2/auth/params",
+                None,
+                Some(json!({ "username": typed })),
+            )
+            .await;
+        assert_eq!(settings["salt"], keys.body()["kdf"]["salt"]);
+        let (status, answer) = server.log_in(typed, &keys.login_key()).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let recover = json!({ "username": typed, "recovery_login_key": keys.recovery_login_key() });
+        let (status, answer) = server
+            .send(Method::POST, "/v2/auth/recover", None, Some(recover))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        // A wrong try counts where the move counted its password.
+        let wrong = NewAccount::new("ben").login_key();
+        assert_eq!(
+            server.log_in(typed, &wrong).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        let counted: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM cloud_sign_in_failures WHERE name_hash = $1)",
+        )
+        .bind(failures::name_key(&server.state.config, "jÖrg@example.com"))
+        .fetch_one(&server.db)
+        .await
+        .unwrap();
+        assert!(counted);
+    }
+
+    #[sqlx::test]
     async fn old_account_needs_password(db: PgPool) {
         let server = Server::new(db);
         let desk = server.old_account("anna@example.com").await;
