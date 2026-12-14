@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The sign-in of this device: its tokens and the account key, kept in the
-//! system's credential store, never in the page. A request whose token the
-//! server refuses renews the sign-in once and goes again, and a renewal the
-//! server refuses signs this device out. Work in the background renews only
+//! system's credential store as one record, see `record`, never in the
+//! page. A request whose token the server refuses renews the sign-in once
+//! and goes again, and a renewal the server refuses signs this device out. Work in the background renews only
 //! while the store can keep the new tokens without asking.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,17 +16,17 @@ use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use zeroize::Zeroizing;
 
 use super::client::{
     Answer, Change, Once, Refusal, RequestId, Server, answer_wait, json_body, read_answer,
     read_answer_within,
 };
 use super::keys::AccountKey;
+use super::record::{self, Record, Trust, Writing};
 use crate::backup::remote::checked_base_url;
 use crate::constants::{SIGN_OUT_RETRY_DAYS, TOKEN_RENEWAL_MARGIN_SECS};
 use crate::error::{Result, VaultimeError};
-use crate::secure_storage::{self, Secret, SecretText};
+use crate::secure_storage::{self, SecretText};
 
 /// Shown when this device is not signed in.
 pub const NOT_SIGNED_IN: &str = "sign in to use cloud backup.";
@@ -34,14 +34,6 @@ pub const NOT_SIGNED_IN: &str = "sign in to use cloud backup.";
 /// Renewals one at a time, so two requests never spend the same refresh
 /// token, which the server takes for a stolen copy.
 static RENEWAL: Mutex<()> = Mutex::new(());
-
-/// Held over every write of the sign-in, so a renewal that ends late never
-/// writes over a sign-out or another sign-in.
-static WRITES: Mutex<()> = Mutex::new(());
-
-fn writes() -> MutexGuard<'static, ()> {
-    WRITES.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// Set once a renewal brought tokens that look run out by this device's
 /// clock, which then runs ahead of the server's. Every token would look run
@@ -65,32 +57,31 @@ fn clock_ahead() -> &'static AtomicBool {
 /// and written again at each later use, as the server renews only its
 /// refresh token from then on.
 #[cfg(not(test))]
-fn unsaved() -> &'static Mutex<Option<Stored>> {
-    static UNSAVED: Mutex<Option<Stored>> = Mutex::new(None);
+fn unsaved() -> &'static Mutex<Option<Record>> {
+    static UNSAVED: Mutex<Option<Record>> = Mutex::new(None);
     &UNSAVED
 }
 
 /// The same for each test thread, as each keeps a credential store of its own.
 #[cfg(test)]
-fn unsaved() -> &'static Mutex<Option<Stored>> {
+fn unsaved() -> &'static Mutex<Option<Record>> {
     thread_local! {
-        static UNSAVED: &'static Mutex<Option<Stored>> = Box::leak(Box::default());
+        static UNSAVED: &'static Mutex<Option<Record>> = Box::leak(Box::default());
     }
     UNSAVED.with(|unsaved| *unsaved)
 }
 
-fn unsaved_sign_in() -> MutexGuard<'static, Option<Stored>> {
+fn unsaved_sign_in() -> MutexGuard<'static, Option<Record>> {
     unsaved().lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Writes a renewed sign-in the credential store did not take before, for a
-/// caller that holds `WRITES`.
-fn write_unsaved() {
+/// Writes a renewed sign-in the credential store did not take before.
+fn write_unsaved(writing: &Writing) {
     let mut unsaved = unsaved_sign_in();
-    let Some(stored) = unsaved.as_ref() else {
+    let Some(kept) = unsaved.as_ref() else {
         return;
     };
-    match to_json(stored).and_then(|json| secure_storage::store_account_session(&json)) {
+    match record::write(writing, kept) {
         Ok(()) => *unsaved = None,
         Err(error) => log::warn!("the renewed sign-in is still not kept: {error}"),
     }
@@ -101,7 +92,7 @@ fn runs_out_soon(stored: &Stored) -> bool {
     stored.expires_at <= Utc::now() + TimeDelta::seconds(TOKEN_RENEWAL_MARGIN_SECS)
 }
 
-/// What the credential store keeps of a sign-in.
+/// A sign-in as requests use it, as its record keeps it and as 0.8 kept it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stored {
     pub server: String,
@@ -129,15 +120,13 @@ struct Challenge {
     challenge: String,
 }
 
-/// Keeps a new sign-in and its key, unless this device keeps a sign-in that
-/// reads, as a claim or another sign-in may have kept one meanwhile, which a
-/// new one never takes the place of. One that no longer reads goes with its
-/// key, as nothing could end it. The sign-in goes first and goes again when
-/// the store does not take its key, so the store never keeps a key while the
-/// page shows this device signed out.
-pub fn keep(stored: &Stored, key: &AccountKey) -> Result<()> {
-    let _writes = writes();
-    if unsaved_sign_in().is_some() || kept_one_that_reads()? {
+/// Keeps a new sign-in with its key, trusting `trust` on its server, in
+/// one write, unless this device keeps a sign-in that reads, as a claim or
+/// another sign-in may have kept one meanwhile, which a new one never takes
+/// the place of. One that no longer reads goes, as nothing could end it.
+pub fn keep(stored: &Stored, key: &AccountKey, trust: Trust) -> Result<()> {
+    let writing = record::writing();
+    if unsaved_sign_in().is_some() || record::reads(&writing)? {
         return Err(VaultimeError::Invalid(
             concat!(
                 "This ",
@@ -147,16 +136,7 @@ pub fn keep(stored: &Stored, key: &AccountKey) -> Result<()> {
             .into(),
         ));
     }
-    secure_storage::store_account_session(&to_json(stored)?)?;
-    // The key of a sign-in that no longer read goes with it.
-    secure_storage::store_account_key(&stored.account_id, &key.stored()).inspect_err(|_| {
-        if let Err(error) = secure_storage::clear_account_session() {
-            log::warn!("could not forget the sign-in whose key was not kept: {error}");
-        }
-        if let Err(error) = secure_storage::clear_account_key() {
-            log::warn!("could not forget the key of the sign-in before: {error}");
-        }
-    })?;
+    record::write(&writing, &Record::signed_in(stored, key, trust))?;
     crate::backup::folder::forget_shared();
     Ok(())
 }
@@ -166,48 +146,70 @@ pub fn keep(stored: &Stored, key: &AccountKey) -> Result<()> {
 #[cfg(test)]
 pub fn keep_over(stored: &Stored, key: &AccountKey) -> Result<()> {
     {
-        let _writes = writes();
+        let writing = record::writing();
         *unsaved_sign_in() = None;
-        secure_storage::clear_account_session()?;
+        record::clear(&writing)?;
     }
-    keep(stored, key)
+    keep(stored, key, Trust::None)
 }
 
-/// Whether the store keeps a sign-in that reads.
-fn kept_one_that_reads() -> Result<bool> {
-    Ok(secure_storage::load_account_session()?
-        .is_some_and(|json| serde_json::from_str::<Stored>(&json).is_ok()))
+/// Puts `stored` in the record as another step would, leaving what this
+/// run holds of the sign-in before alone, as a test of a sign-in that lands
+/// meanwhile.
+#[cfg(test)]
+pub fn put(stored: &Stored, key: &AccountKey) -> Result<()> {
+    record::write(
+        &record::writing(),
+        &Record::signed_in(stored, key, Trust::None),
+    )
+}
+
+/// The record of the sign-in, the one this run did not get kept first.
+fn kept_record(writing: &Writing) -> Result<Option<Record>> {
+    if let Some(unsaved) = unsaved_sign_in().clone() {
+        return Ok(Some(unsaved));
+    }
+    record::read(writing)
 }
 
 /// The sign-in as kept, None while signed out.
 pub fn kept() -> Result<Option<Stored>> {
-    if let Some(unsaved) = unsaved_sign_in().clone() {
-        return Ok(Some(unsaved));
-    }
-    secure_storage::load_account_session()?
-        .map(|json| {
-            serde_json::from_str(&json).map_err(|error| {
-                VaultimeError::Cloud(format!("the kept sign-in is damaged: {error}"))
-            })
-        })
-        .transpose()
+    Ok(kept_record(&record::writing())?.map(|kept| kept.stored()))
 }
 
-/// Reads the sign-in, its key, the sign-outs kept for later and the
-/// certificates trusted for their servers as the player asked, which may
-/// have the store ask to unlock it, so work in the background finds them
-/// for the rest of the run. Says whether this device is signed in.
+/// Trusts the certificate of `fingerprint` for the sign-in, when it is to
+/// the server at `address`, a checked base address, as the player trusted
+/// it there.
+pub fn retrust(address: &str, fingerprint: &str) -> Result<()> {
+    let writing = record::writing();
+    let Some(mut kept) = kept_record(&writing)? else {
+        return Ok(());
+    };
+    if checked_base_url(&kept.server).ok().as_deref() != Some(address) {
+        return Ok(());
+    }
+    kept.trust = Trust::Leaf(fingerprint.to_owned());
+    record::write(&writing, &kept)?;
+    // A renewed sign-in this run held alone is kept now.
+    *unsaved_sign_in() = None;
+    Ok(())
+}
+
+/// Reads the sign-in, the sign-outs kept for later and the certificates
+/// trusted for their servers as the player asked, which may have the store
+/// ask to unlock it, so work in the background finds them for the rest of
+/// the run. Moves the sign-in of 0.8 into the record, which a Mac does only
+/// here. Says whether this device is signed in.
 pub fn unlock() -> Result<bool> {
     let mut read = Vec::new();
-    let signed_in = match kept()? {
-        Some(kept) => {
-            secure_storage::load_account_key(&kept.account_id)?;
-            let address = checked_base_url(&kept.server)?;
-            secure_storage::load_server_certificate(&address)?;
-            read.push(address);
-            true
+    let signed_in = {
+        let writing = record::writing();
+        let signed_in = kept_record(&writing)?.is_some();
+        // What 0.8 kept goes once it moved, also when a crash left it.
+        if let Err(error) = record::forget_old() {
+            log::warn!("could not forget the sign-in of 0.8: {error}");
         }
-        None => false,
+        signed_in
     };
     // Told in the background, which reads them only quietly, also after
     // this device signed out. A store that does not read them leaves them
@@ -235,18 +237,14 @@ pub fn unlock() -> Result<bool> {
 /// Forgets the sign-in and the account key on this device. Returns the
 /// sign-in it forgot, for the server to end.
 pub fn forget() -> Result<Option<Stored>> {
-    let _writes = writes();
-    let (kept, forgotten) = forget_kept();
+    let (kept, forgotten) = forget_kept(&record::writing());
     forgotten.map(|()| kept)
 }
 
 /// Forgets the sign-in as `forget` does and tells its server that it ended,
 /// also when a delete failed, as its token may be gone from this device.
 pub fn forget_and_end() -> Result<()> {
-    let (kept, forgotten) = {
-        let _writes = writes();
-        forget_kept()
-    };
+    let (kept, forgotten) = forget_kept(&record::writing());
     if let Some(ended) = kept {
         end_on_server(
             &ended.server,
@@ -258,13 +256,14 @@ pub fn forget_and_end() -> Result<()> {
     forgotten
 }
 
-/// The same, for a caller that holds `WRITES`: the sign-in it read, and
-/// whether both deletes went through.
-fn forget_kept() -> (Option<Stored>, Result<()>) {
-    let kept = kept().ok().flatten();
+/// The same: the sign-in it read, and whether the deletes went through.
+fn forget_kept(writing: &Writing) -> (Option<Stored>, Result<()>) {
+    let kept = kept_record(writing)
+        .ok()
+        .flatten()
+        .map(|kept| kept.stored());
     *unsaved_sign_in() = None;
-    let forgotten =
-        secure_storage::clear_account_session().and_then(|()| secure_storage::clear_account_key());
+    let forgotten = record::clear(writing);
     if forgotten.is_ok() {
         crate::backup::folder::forget_shared();
     }
@@ -285,29 +284,16 @@ impl Online {
     /// The sign-in, renewed first when its token is about to run out.
     pub fn open() -> Result<Self> {
         end_pending_sign_outs();
-        let writes = writes();
-        write_unsaved();
-        let stored = kept()?.ok_or_else(|| VaultimeError::SignedOut(NOT_SIGNED_IN.into()))?;
-        let Some(key) = secure_storage::load_account_key(&stored.account_id)?
-            .and_then(|text| AccountKey::from_stored(&text))
-        else {
-            // A sign-in without its key opens nothing, so the page shows this
-            // device signed out instead of failing every call, and the server
-            // ends it too.
-            let (_, forgotten) = forget_kept();
-            drop(writes);
-            end_on_server(
-                &stored.server,
-                "/v2/auth/logout",
-                &stored.refresh_token,
-                stored.refresh_expires_at,
-            );
-            forgotten?;
-            return Err(VaultimeError::SignedOut(NOT_SIGNED_IN.into()));
-        };
-        drop(writes);
+        let kept = {
+            let writing = record::writing();
+            write_unsaved(&writing);
+            kept_record(&writing)?
+        }
+        .ok_or_else(|| VaultimeError::SignedOut(NOT_SIGNED_IN.into()))?;
+        let key = kept.key()?;
+        let stored = kept.stored();
         let online = Self {
-            server: Server::new(&stored.server)?,
+            server: Server::trusting(&stored.server, &kept.trust)?,
             account_id: stored.account_id.clone(),
             device_id: stored.device_id.clone(),
             key,
@@ -461,7 +447,7 @@ impl Online {
         }
         // A renewal spends the refresh token, so work in the background
         // renews only while the store can keep the new one without asking.
-        if secure_storage::is_quiet() && !secure_storage::account_session_open()? {
+        if secure_storage::is_quiet() && !secure_storage::sign_in_open()? {
             return Err(secure_storage::locked());
         }
         // Before the server spends the refresh token, so a store that takes
@@ -490,14 +476,15 @@ impl Online {
                 }
             }
         };
-        let writes = writes();
-        let still_kept = once_more(kept)?.is_some_and(|now| {
+        let writing = record::writing();
+        let now = once_more(|| kept_record(&writing))?.filter(|now| {
+            let now = now.stored();
             now.account_id == presented.account_id && now.refresh_token == presented.refresh_token
         });
-        let tokens = match renewed {
-            Ok(tokens) if still_kept => tokens,
-            Ok(tokens) => {
-                drop(writes);
+        let (tokens, now) = match (renewed, now) {
+            (Ok(tokens), Some(now)) => (tokens, now),
+            (Ok(tokens), None) => {
+                drop(writing);
                 end_on_server(
                     self.server.address(),
                     "/v2/auth/logout",
@@ -506,13 +493,13 @@ impl Online {
                 );
                 return Err(VaultimeError::SignedOut(NOT_SIGNED_IN.into()));
             }
-            Err(refusal) if refusal.status == StatusCode::UNAUTHORIZED => {
-                if still_kept {
-                    forget_kept().1?;
+            (Err(refusal), now) if refusal.status == StatusCode::UNAUTHORIZED => {
+                if now.is_some() {
+                    forget_kept(&writing).1?;
                 }
                 return Err(VaultimeError::SignedOut(refusal.message));
             }
-            Err(refusal) => return Err(refusal.into_error()),
+            (Err(refusal), _) => return Err(refusal.into_error()),
         };
         let next = Stored {
             access_token: tokens.access_token,
@@ -526,18 +513,20 @@ impl Online {
                 "this device's clock runs ahead of the cloud server's, so the sign-in is renewed only when the server asks"
             );
         }
-        *self.stored.lock().unwrap_or_else(PoisonError::into_inner) = next.clone();
-        let json = to_json(&next)?;
-        match once_more(|| secure_storage::store_account_session(&json)) {
+        // Renewed in what is kept now, so a certificate trusted meanwhile
+        // stays.
+        let renewed = now.renewed(&next);
+        *self.stored.lock().unwrap_or_else(PoisonError::into_inner) = next;
+        match once_more(|| record::write(&writing, &renewed)) {
             Ok(()) => *unsaved_sign_in() = None,
             Err(error) => {
                 log::warn!(
                     "the renewed sign-in was not kept, so it is written again at the next use: {error}"
                 );
-                *unsaved_sign_in() = Some(next);
+                *unsaved_sign_in() = Some(renewed);
             }
         }
-        drop(writes);
+        drop(writing);
         Ok(())
     }
 }
@@ -909,12 +898,6 @@ pub(super) fn old_sign_out_until() -> DateTime<Utc> {
     Utc::now()
 }
 
-fn to_json(stored: &Stored) -> Result<Secret> {
-    serde_json::to_string(stored)
-        .map(Zeroizing::new)
-        .map_err(|error| VaultimeError::Cloud(format!("failed to keep the sign-in: {error}")))
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
@@ -968,17 +951,13 @@ mod tests {
             ..stored.clone()
         };
         // Also when the sign-in before no longer reads.
-        secure_storage::store_account_session("not a sign-in").unwrap();
-        keep(&other, &AccountKey::new().unwrap()).unwrap();
-        assert_eq!(secure_storage::load_account_key("account-1").unwrap(), None);
-        assert!(
-            secure_storage::load_account_key("account-2")
-                .unwrap()
-                .is_some()
-        );
+        secure_storage::store_sign_in(b"not a sign-in").unwrap();
+        let key = AccountKey::new().unwrap();
+        keep(&other, &key, Trust::None).unwrap();
+        assert!(kept_key() == key);
         // One that reads stays, as a claim or another sign-in may have kept
         // it meanwhile.
-        keep(&stored, &AccountKey::new().unwrap()).unwrap_err();
+        keep(&stored, &AccountKey::new().unwrap(), Trust::None).unwrap_err();
         assert_eq!(kept().unwrap(), Some(other));
     }
 
@@ -1039,10 +1018,7 @@ mod tests {
         let error = Online::open().err().unwrap();
         assert_ne!(error.kind(), "signed_out");
         assert_eq!(kept().unwrap(), Some(stored));
-        assert_eq!(
-            secure_storage::load_account_key("account-1").unwrap(),
-            Some(key.stored())
-        );
+        assert!(kept_key() == key);
         let requests = served.join().unwrap();
         assert_eq!(requests.len(), 4);
         for request in &requests {
@@ -1077,11 +1053,21 @@ mod tests {
 
     /// The refresh token the credential store holds.
     fn stored_refresh_token() -> String {
-        let json = secure_storage::load_account_session().unwrap().unwrap();
-        serde_json::from_str::<Stored>(&json)
+        let bytes = secure_storage::load_sign_in().unwrap().unwrap();
+        serde_json::from_slice::<Record>(&bytes)
             .unwrap()
+            .stored()
             .refresh_token
             .to_string()
+    }
+
+    /// The account key the record holds.
+    fn kept_key() -> AccountKey {
+        record::read(&record::writing())
+            .unwrap()
+            .unwrap()
+            .key()
+            .unwrap()
     }
 
     #[test]
@@ -1241,10 +1227,7 @@ mod tests {
             });
             assert_eq!(opened.err().map(|error| error.kind()), Some("signed_out"));
             assert_eq!(kept().unwrap(), Some(other));
-            assert_eq!(
-                secure_storage::load_account_key("account-2").unwrap(),
-                Some(key.stored())
-            );
+            assert!(kept_key() == key);
         }
     }
 
@@ -1347,14 +1330,106 @@ mod tests {
         );
     }
 
+    /// Keeps `stored` with `key` as 0.8 did, in two entries, with the
+    /// certificate `pin` trusted for its server.
+    fn kept_by_old(stored: &Stored, key: &AccountKey, pin: Option<&str>) {
+        let json = serde_json::to_string(stored).unwrap();
+        secure_storage::store_account_session(&json).unwrap();
+        secure_storage::store_account_key(&stored.account_id, &key.stored()).unwrap();
+        if let Some(pin) = pin {
+            secure_storage::store_server_certificate(&stored.server, pin).unwrap();
+        }
+    }
+
     #[test]
-    fn keyless_sign_in_ends() {
+    fn old_sign_in_moves_once() {
+        let (stored, _) = signed_in("https://cloud.example.com", TimeDelta::minutes(15));
+        forget().unwrap();
+        let key = AccountKey::new().unwrap();
+        kept_by_old(&stored, &key, Some("AB:CD"));
+        let moved = record::read(&record::writing()).unwrap().unwrap();
+        assert_eq!(moved.stored(), stored);
+        assert_eq!(moved.trust, Trust::Leaf("AB:CD".into()));
+        assert!(moved.key().unwrap() == key);
+        assert_eq!(secure_storage::load_account_session().unwrap(), None);
+        assert_eq!(
+            secure_storage::load_account_key(&stored.account_id).unwrap(),
+            None
+        );
+        // The address keeps its certificate for Connect.
+        assert!(
+            secure_storage::load_server_certificate(&stored.server)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn halfway_move_keeps_record() {
+        // A crash between the record's write and the deletes left both.
+        let (stored, key) = signed_in("https://cloud.example.com", TimeDelta::minutes(15));
+        let older = Stored {
+            refresh_token: "older-refresh".into(),
+            ..stored.clone()
+        };
+        kept_by_old(&older, &key, None);
+        assert_eq!(kept().unwrap(), Some(stored.clone()));
+        assert!(secure_storage::load_account_session().unwrap().is_some());
+        // The next read in front deletes them.
+        assert!(unlock().unwrap());
+        assert_eq!(secure_storage::load_account_session().unwrap(), None);
+        assert_eq!(kept().unwrap(), Some(stored));
+    }
+
+    #[test]
+    fn old_sign_in_moves_in_front() {
+        // A new run after an update, whose store stays locked to calls
+        // that never ask, as a Mac's after an update.
+        let (stored, _) = signed_in("https://cloud.example.com", TimeDelta::minutes(15));
+        forget().unwrap();
+        kept_by_old(&stored, &AccountKey::new().unwrap(), None);
+        secure_storage::forget_held();
+        secure_storage::lock_quietly(true);
+        assert_eq!(secure_storage::quietly(kept).unwrap_err().kind(), "locked");
+        assert!(unlock().unwrap());
+        assert_eq!(secure_storage::quietly(kept).unwrap(), Some(stored));
+        secure_storage::lock_quietly(false);
+        assert_eq!(secure_storage::load_account_session().unwrap(), None);
+    }
+
+    /// A Mac moves the sign-in of 0.8 only in front, as its keychain reads
+    /// the entries of 0.8 only once the player let this build in.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_moves_old_sign_in_in_front() {
+        let (stored, _) = signed_in("https://cloud.example.com", TimeDelta::minutes(15));
+        forget().unwrap();
+        kept_by_old(&stored, &AccountKey::new().unwrap(), None);
+        assert_eq!(secure_storage::quietly(kept).unwrap_err().kind(), "locked");
+        assert_eq!(kept().unwrap(), Some(stored));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn background_moves_old_sign_in() {
+        let (stored, _) = signed_in("https://cloud.example.com", TimeDelta::minutes(15));
+        forget().unwrap();
+        kept_by_old(&stored, &AccountKey::new().unwrap(), None);
+        assert_eq!(secure_storage::quietly(kept).unwrap(), Some(stored));
+        assert_eq!(secure_storage::load_account_session().unwrap(), None);
+    }
+
+    #[test]
+    fn keyless_old_sign_in_ends() {
+        // Its key is another account's, so nothing opens it.
         let (address, served) = serve(vec![("200 OK", "{}".into())]);
         let (stored, _) = signed_in(&address, TimeDelta::minutes(10));
-        secure_storage::clear_account_key().unwrap();
-        let error = Online::open().err().unwrap();
-        assert_eq!(error.kind(), "signed_out", "{error}");
+        forget().unwrap();
+        kept_by_old(&stored, &AccountKey::new().unwrap(), None);
+        secure_storage::store_account_key("account-2", &AccountKey::new().unwrap().stored())
+            .unwrap();
         assert_eq!(kept().unwrap(), None);
+        assert_eq!(secure_storage::load_account_session().unwrap(), None);
         let requests = served.join().unwrap();
         assert!(requests[0].head.starts_with("POST /v2/auth/logout "));
         assert_eq!(requests[0].json()["refresh_token"], &*stored.refresh_token);
@@ -1457,10 +1532,10 @@ mod tests {
                 pin: None,
             });
         }
-        // The sign-in, its key, its certificate, three places and the empty
-        // one after them, and the other certificate, so the read after them
-        // fails.
-        secure_storage::fail_after(8, 1, true);
+        // The record, the deletes of what 0.8 kept, three places and the
+        // empty one after them, and the two certificates, so the read after
+        // them fails.
+        secure_storage::fail_after(9, 1, true);
         assert!(unlock().unwrap());
         secure_storage::load_account_session().unwrap_err();
     }
@@ -1607,29 +1682,9 @@ mod tests {
         let key = AccountKey::new().unwrap();
         // The store does not take the sign-in.
         secure_storage::fail_next(1, false);
-        keep(&stored, &key).unwrap_err();
-        assert_eq!(secure_storage::load_account_key("account-1").unwrap(), None);
-        // It takes the sign-in but not its key.
-        secure_storage::fail_after(1, 1, false);
-        keep(&stored, &key).unwrap_err();
+        keep(&stored, &key, Trust::None).unwrap_err();
         assert_eq!(kept().unwrap(), None);
-        assert_eq!(secure_storage::load_account_key("account-1").unwrap(), None);
-    }
-
-    #[test]
-    fn unkept_replacement_leaves_nothing() {
-        let (stored, _) = signed_in("https://cloud.example.com", TimeDelta::minutes(15));
-        let other = Stored {
-            account_id: "account-2".into(),
-            ..stored
-        };
-        // The sign-in before no longer reads, and the store takes the other
-        // sign-in but not its key.
-        secure_storage::store_account_session("not a sign-in").unwrap();
-        secure_storage::fail_after(1, 1, false);
-        keep(&other, &AccountKey::new().unwrap()).unwrap_err();
-        assert_eq!(kept().unwrap(), None);
-        assert_eq!(secure_storage::load_account_key("account-1").unwrap(), None);
+        assert_eq!(secure_storage::load_sign_in().unwrap(), None);
     }
 
     #[test]

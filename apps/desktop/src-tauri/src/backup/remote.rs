@@ -58,7 +58,7 @@ use crate::constants::{
     CLOUD_LEAST_TRANSFER_BYTES_PER_SEC, CLOUD_LEDGER_KEY_LIST_MAX_BYTES,
     CLOUD_MISSED_ARTWORK_SETTING, CLOUD_PACE_MAX_SECS, CLOUD_REQUEST_TIMEOUT, CLOUD_TRANSFER_GRACE,
     CLOUD_UPLOAD_LOCK_WAIT, CLOUD_UPLOADED_SETTING, CLOUD_WRITER_LIST_MAX_BYTES, DATABASE_FILE,
-    DEVICE_ID_MAX_CHARS, PHONE_CLOUD_BACKUP_INTERVAL_SECS,
+    DEVICE_ID_MAX_CHARS, PHONE_CLOUD_BACKUP_INTERVAL_SECS, SERVER_ADDRESS_MAX_BYTES,
 };
 use crate::db::connection::Database;
 use crate::db::repo::{devices, settings};
@@ -1797,8 +1797,22 @@ pub(crate) const USER_AGENT: &str = concat!("Vaultime/", env!("CARGO_PKG_VERSION
 /// as in the round trip test.
 pub(crate) fn checked_base_url(raw: &str) -> Result<String> {
     let base_url = raw.trim().trim_end_matches('/');
-    let url = reqwest::Url::parse(base_url)
-        .map_err(|_| VaultimeError::Cloud("that is not a server address.".into()))?;
+    let not_an_address = || VaultimeError::Cloud("that is not a server address.".into());
+    // The sign-in record keeps the address as it is, in JSON, where these
+    // would take more room than they count. No address holds one.
+    if base_url
+        .chars()
+        .any(|c| c.is_control() || c == '"' || c == '\\')
+    {
+        return Err(not_an_address());
+    }
+    if base_url.len() > SERVER_ADDRESS_MAX_BYTES {
+        return Err(VaultimeError::Cloud(format!(
+            "this server address is too long. Vaultime takes addresses of up to \
+             {SERVER_ADDRESS_MAX_BYTES} characters."
+        )));
+    }
+    let url = reqwest::Url::parse(base_url).map_err(|_| not_an_address())?;
     let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
     if url.scheme() == "https" || (url.scheme() == "http" && local) {
         Ok(base_url.to_string())
@@ -2108,6 +2122,26 @@ mod tests {
         assert!(checked_base_url("http://vaultime.example").is_err());
         assert!(checked_base_url("http://127.0.0.1.example.com").is_err());
         assert!(checked_base_url("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn address_fits_sign_in_record() {
+        use super::checked_base_url;
+        let start = "https://a.example/";
+        let longest = format!(
+            "{start}{}",
+            "p".repeat(SERVER_ADDRESS_MAX_BYTES - start.len())
+        );
+        assert_eq!(checked_base_url(&longest).unwrap(), longest);
+        let error = checked_base_url(&format!("{longest}p")).unwrap_err();
+        assert!(error.to_string().contains("too long"), "{error}");
+        for odd in [
+            "https://a.example/x\ty",
+            "https://a.example/\"x",
+            "https://a.example\\x",
+        ] {
+            assert!(checked_base_url(odd).is_err(), "{odd}");
+        }
     }
 
     use super::*;
@@ -3011,7 +3045,7 @@ mod tests {
             expires_at: Utc::now() + TimeDelta::minutes(15),
             refresh_expires_at: Utc::now() + TimeDelta::days(30),
         };
-        session::keep(&stored, &key).unwrap();
+        session::keep(&stored, &key, crate::cloud::record::Trust::None).unwrap();
         let online = Online::open().unwrap();
         assert_eq!(
             names_keys(&Cloud(&online)),

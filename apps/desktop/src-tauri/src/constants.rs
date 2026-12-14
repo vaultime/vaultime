@@ -1181,6 +1181,17 @@ pub const REQUEST_ID_BYTES: usize = 16;
 /// from its health check: it keeps the answer of each change under its id
 /// and answers a resend with it. Servers before 0.9 name none.
 pub const REPLAY_VERSION: u32 = 1;
+/// The layout of the sign-in record `cloud-sign-in`, which a build reads
+/// only in the layout it writes.
+pub const SIGN_IN_RECORD_VERSION: u32 = 1;
+/// What one credential of Windows holds, in bytes, fixed by its format. The
+/// sign-in record keeps to it on every system, so a sign-in kept on one
+/// reads alike on all of them.
+pub const CREDENTIAL_MAX_BYTES: usize = 2560;
+/// Longest server address the core takes, in bytes, so the sign-in record
+/// that names it fits one credential with every other part at its longest:
+/// 256 plain characters, fewer with letters beyond ASCII.
+pub const SERVER_ADDRESS_MAX_BYTES: usize = 256;
 /// A cloud token that runs out sooner than this is renewed before a request.
 pub const TOKEN_RENEWAL_MARGIN_SECS: i64 = 60;
 /// Digits both screens show when a phone joins by QR code, for the player

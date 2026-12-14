@@ -1363,7 +1363,7 @@ pub(super) fn keep_session(server: &Server, reply: SessionReply, key: &AccountKe
         expires_at: reply.tokens.expires_at,
         refresh_expires_at: reply.tokens.refresh_expires_at,
     };
-    session::keep(&stored, key)
+    session::keep(&stored, key, server.trust())
 }
 
 /// The server handed out a key that is not this account's.
@@ -2836,7 +2836,12 @@ mod tests {
             expires_at: Utc::now(),
             refresh_expires_at: Utc::now(),
         };
-        session::keep(&stored, &AccountKey::new().unwrap()).unwrap();
+        session::keep(
+            &stored,
+            &AccountKey::new().unwrap(),
+            crate::cloud::record::Trust::None,
+        )
+        .unwrap();
         let path = dir.join("Vaultime recovery key.TXT");
         assert_eq!(save_recovery_key(&path, &key.to_lowercase()).unwrap(), path);
         let note = fs::read_to_string(&path).unwrap();
@@ -2861,7 +2866,12 @@ mod tests {
             expires_at: Utc::now(),
             refresh_expires_at: Utc::now(),
         };
-        session::keep(&stored, &AccountKey::new().unwrap()).unwrap();
+        session::keep(
+            &stored,
+            &AccountKey::new().unwrap(),
+            crate::cloud::record::Trust::None,
+        )
+        .unwrap();
         sign_out().unwrap();
         let requests = served.join().unwrap();
         assert_eq!(requests[0].json()["refresh_token"], "refresh-1");
@@ -2875,7 +2885,12 @@ mod tests {
             ..stored
         };
         let hung_up = std::thread::spawn(move || drop(listener.accept().unwrap()));
-        session::keep(&offline, &AccountKey::new().unwrap()).unwrap();
+        session::keep(
+            &offline,
+            &AccountKey::new().unwrap(),
+            crate::cloud::record::Trust::None,
+        )
+        .unwrap();
         sign_out().unwrap();
         hung_up.join().unwrap();
         assert_eq!(session::kept().unwrap(), None);

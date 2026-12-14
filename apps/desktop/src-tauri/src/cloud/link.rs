@@ -456,7 +456,7 @@ pub fn open(online: &Online) -> Result<OpenedLink> {
     let id = link_id(&token(&secret));
     // On connections of its own, so the code names the certificate the
     // server shows now.
-    let fresh = Server::unshared(address)?;
+    let fresh = online.server.unshared()?;
     let reply: OpenedReply = online
         .send_over(&fresh, |server, token| {
             server
@@ -1677,7 +1677,7 @@ mod tests {
             expires_at: Utc::now() + TimeDelta::minutes(15),
             refresh_expires_at: Utc::now() + TimeDelta::days(30),
         };
-        session::keep(&stored, key).unwrap();
+        session::keep(&stored, key, crate::cloud::record::Trust::None).unwrap();
         Online::open().unwrap()
     }
 
@@ -2146,7 +2146,7 @@ mod tests {
             expires_at: Utc::now() + TimeDelta::minutes(15),
             refresh_expires_at: Utc::now() + TimeDelta::days(30),
         };
-        session::keep(&stored, &key).unwrap();
+        session::keep(&stored, &key, crate::cloud::record::Trust::None).unwrap();
         let mut trust = |_: &str, _: &HashSet<String>| -> Result<()> { panic!("trusted") };
         let refused = claim(&phone, &nobody, &mut trust).unwrap_err();
         assert!(
@@ -2337,17 +2337,6 @@ mod tests {
                 .head
                 .starts_with("POST /v2/links ")
         );
-    }
-
-    #[test]
-    fn unreadable_store_opens_no_link() {
-        let _turn = turn();
-        let online = signed_in("https://vaultime.example.com", &AccountKey::new().unwrap());
-        // The read of the certificate trusted for the server fails.
-        secure_storage::fail_next(1, true);
-        let error = open(&online).unwrap_err();
-        assert!(error.to_string().contains("secure storage"), "{error}");
-        assert!(opened().is_none());
     }
 
     #[test]

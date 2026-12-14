@@ -176,7 +176,12 @@ mod tests {
             expires_at: chrono::Utc::now() + chrono::TimeDelta::minutes(15),
             refresh_expires_at: chrono::Utc::now() + chrono::TimeDelta::days(30),
         };
-        session::keep(&stored, &crate::cloud::keys::AccountKey::new().unwrap()).unwrap();
+        session::keep(
+            &stored,
+            &crate::cloud::keys::AccountKey::new().unwrap(),
+            crate::cloud::record::Trust::None,
+        )
+        .unwrap();
         secure_storage::forget_held();
         secure_storage::lock_quietly(true);
         let background =

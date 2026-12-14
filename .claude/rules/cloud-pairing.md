@@ -41,6 +41,14 @@ The cloud client and server, phone links and pairing at home. The docs of
   the next start. A Mac reads nothing back, as the keychain says itself
   when a write fails and a read would ask a player who allowed Vaultime
   only once a second time.
+- The sign-in is one record, `cloud-sign-in` (`cloud/record.rs`): server,
+  trust, account, key and tokens, written whole under `record::writing`.
+  While signed in it holds the certificate its server is trusted by, and
+  `Server::trusting` reaches the server by it, while the address entry
+  serves Connect. It keeps to one credential of Windows
+  (`CREDENTIAL_MAX_BYTES`) on every system, and `largest_record_fits`
+  builds it with every part at its longest. The sign-in of 0.8 moves into
+  it once, on a Mac only in front.
 - A renewal of the sign-in in the background waits for a store that takes
   the new tokens without asking (`cloud/session.rs`), and the Cloud page
   asks for Unlock.

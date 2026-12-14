@@ -432,7 +432,12 @@ mod tests {
     /// a sign-in never takes the place of one kept.
     fn signed_in(address: &str, key: &AccountKey) {
         session::forget().unwrap();
-        session::keep(&sign_in_to(address, "account-1"), key).unwrap();
+        session::keep(
+            &sign_in_to(address, "account-1"),
+            key,
+            crate::cloud::record::Trust::None,
+        )
+        .unwrap();
     }
 
     /// The answers a first copy of a key to the account takes.
@@ -1273,9 +1278,7 @@ mod tests {
         // copy took its mark.
         let (address, served) = serve(vec![("204 No Content", String::new())]);
         let other = AccountKey::new().unwrap();
-        crate::secure_storage::store_account_key("account-2", &other.stored()).unwrap();
-        let stored = serde_json::to_string(&sign_in_to(&address, "account-2")).unwrap();
-        crate::secure_storage::store_account_session(&stored).unwrap();
+        session::put(&sign_in_to(&address, "account-2"), &other).unwrap();
         shared_by(&laptop, &ring);
         probe(&address);
         let requests = served.join().unwrap();

@@ -30,11 +30,12 @@ const KEYRING_SERVICE: &str = if cfg!(debug_assertions) {
 };
 const CLOUD_SESSION_ACCOUNT: &str = "cloud-session";
 const CLOUD_BACKUP_KEY_ACCOUNT_PREFIX: &str = "cloud-backup-key:";
-/// The sign-in from 0.8 on, which the core keeps instead of the page.
+/// The sign-in from 0.9 on, one record of all its parts, see
+/// `cloud::record`.
+const SIGN_IN_ACCOUNT: &str = "cloud-sign-in";
+/// The sign-in of 0.8, which moves into the record.
 const ACCOUNT_SESSION_ACCOUNT: &str = "cloud-account";
-/// The account key of that sign-in with the id of its account, in one entry,
-/// so each sign-in replaces the key of the one before even when that one's
-/// sign-in no longer reads.
+/// The account key of the sign-in of 0.8 with the id of its account.
 const ACCOUNT_KEY_ACCOUNT: &str = "cloud-account-key";
 /// A sign-out whose server did not hear of it yet, to tell it later, by
 /// its place from 0. Each has an entry of its own, as a list outgrows what
@@ -232,8 +233,8 @@ pub fn locked() -> VaultimeError {
 
 /// Whether the store answers for the sign-in without asking, so it would
 /// take a renewed one too.
-pub fn account_session_open() -> Result<bool> {
-    Ok(store::get_quietly(ACCOUNT_SESSION_ACCOUNT, Form::Text)? != Quiet::Locked)
+pub fn sign_in_open() -> Result<bool> {
+    Ok(store::get_quietly(SIGN_IN_ACCOUNT, Form::Bytes)? != Quiet::Locked)
 }
 
 /// Holds `value` for `account` as the call of `turn` found it, unless a
@@ -247,21 +248,25 @@ fn hold(account: &str, turn: u64, value: Option<SecretBytes>) {
 }
 
 fn read(account: &str) -> Result<Option<Secret>> {
+    read_kept(account, Form::Text)?.map(into_text).transpose()
+}
+
+fn read_kept(account: &str, form: Form) -> Result<Option<SecretBytes>> {
     // A read counts from its start, as a write that ended meanwhile may be
     // in its answer or not.
     let turn = next_turn();
     let value = if is_quiet() {
-        match store::get_quietly(account, Form::Text)? {
+        match store::get_quietly(account, form)? {
             Quiet::Found(value) => Some(value),
             Quiet::Missing => None,
             Quiet::Locked => holding(|held| held.get(account).map(|(_, value)| value.clone()))
                 .ok_or_else(locked)?,
         }
     } else {
-        store::get(account, Form::Text)?
+        store::get(account, form)?
     };
     hold(account, turn, value.clone());
-    value.map(into_text).transpose()
+    Ok(value)
 }
 
 /// The text of `bytes`, leaving no copy of it behind unwiped.
@@ -346,10 +351,26 @@ pub fn clear_cloud_session() -> Result<()> {
     remove(CLOUD_SESSION_ACCOUNT)
 }
 
+/// Keeps the sign-in record, which every store keeps as the bytes it is.
+pub fn store_sign_in(record: &[u8]) -> Result<()> {
+    write_kept(SIGN_IN_ACCOUNT, Kept::Bytes(record))
+}
+
+pub fn load_sign_in() -> Result<Option<SecretBytes>> {
+    read_kept(SIGN_IN_ACCOUNT, Form::Bytes)
+}
+
+pub fn clear_sign_in() -> Result<()> {
+    remove(SIGN_IN_ACCOUNT)
+}
+
+/// Keeps a sign-in as 0.8 did, for tests of its move.
+#[cfg(test)]
 pub fn store_account_session(json: &str) -> Result<()> {
     write(ACCOUNT_SESSION_ACCOUNT, json)
 }
 
+/// The sign-in of 0.8, if it is still kept.
 pub fn load_account_session() -> Result<Option<Secret>> {
     read(ACCOUNT_SESSION_ACCOUNT)
 }
@@ -358,6 +379,8 @@ pub fn clear_account_session() -> Result<()> {
     remove(ACCOUNT_SESSION_ACCOUNT)
 }
 
+/// Keeps an account key as 0.8 did, for tests of its move.
+#[cfg(test)]
 pub fn store_account_key(account_id: &str, stored: &str) -> Result<()> {
     write(
         ACCOUNT_KEY_ACCOUNT,
@@ -365,8 +388,8 @@ pub fn store_account_key(account_id: &str, stored: &str) -> Result<()> {
     )
 }
 
-/// The account key kept for `account_id`, None when the one kept belongs
-/// to another account.
+/// The account key of 0.8 kept for `account_id`, None when the one kept
+/// belongs to another account.
 pub fn load_account_key(account_id: &str) -> Result<Option<Secret>> {
     Ok(read(ACCOUNT_KEY_ACCOUNT)?.and_then(|kept| {
         let (owner, stored) = kept.split_once('\n')?;
@@ -1502,12 +1525,12 @@ mod tests {
         );
         assert_eq!(quietly(clear_account_session).unwrap_err().kind(), "locked");
         assert_eq!(quietly(load_account_session).unwrap(), secret("{}"));
-        assert!(!account_session_open().unwrap());
+        assert!(!sign_in_open().unwrap());
         // What the player writes is held too.
         clear_account_session().unwrap();
         assert_eq!(quietly(load_account_session).unwrap(), None);
         lock_quietly(false);
-        assert!(account_session_open().unwrap());
+        assert!(sign_in_open().unwrap());
         quietly(|| store_account_session("[]")).unwrap();
         assert_eq!(load_account_session().unwrap(), secret("[]"));
     }

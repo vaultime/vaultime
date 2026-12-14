@@ -94,7 +94,7 @@ mod tests {
             expires_at: Utc::now() + TimeDelta::minutes(15),
             refresh_expires_at: Utc::now() + TimeDelta::days(30),
         };
-        session::keep(&stored, key).unwrap();
+        session::keep(&stored, key, crate::cloud::record::Trust::None).unwrap();
     }
 
     fn row(id: &str, sealed: Option<String>) -> serde_json::Value {

@@ -314,7 +314,8 @@ impl ServerCertVerifier for Pinned {
 
 /// Trusts the certificate with `fingerprint` for the server at `address`,
 /// as the player typed it, once they compared it with the one the server
-/// shows.
+/// shows: for a sign-in to it, which keeps what it trusts, and for the
+/// address, which Connect reads.
 pub fn trust(address: &str, fingerprint: &str) -> Result<()> {
     let address = checked_base_url(&typed_address(address))?;
     let fingerprint = fingerprint.trim().to_ascii_uppercase();
@@ -327,6 +328,7 @@ pub fn trust(address: &str, fingerprint: &str) -> Result<()> {
             "That is not a certificate's fingerprint.".into(),
         ));
     }
+    crate::cloud::session::retrust(&address, &fingerprint)?;
     secure_storage::store_server_certificate(&address, &fingerprint)
 }
 
@@ -340,6 +342,8 @@ mod tests {
     use crate::backup::server;
     use crate::cloud::client::Server;
     use crate::cloud::fake::serve_tls;
+    use crate::cloud::keys::AccountKey;
+    use crate::cloud::session::Online;
 
     fn health() -> (&'static str, String) {
         let body = json!({ "service": "vaultime-api", "signups_open": true, "sign_in": 2 });
@@ -407,6 +411,35 @@ mod tests {
         trust(&address, &fingerprint.to_ascii_lowercase()).unwrap();
         assert_eq!(refused(&address), [None, None]);
         assert_eq!(served.join().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn sign_in_keeps_its_certificate() {
+        // The sign-in reaches its server by the certificate it trusts,
+        // whatever the address trusts since, and one trusted anew while
+        // signed in counts for both.
+        let (address, fingerprint, served) = serve_tls(vec![health()]);
+        crate::cloud::fake::signed_in(&address, "account-1", &AccountKey::new().unwrap());
+        let health = |online: &Online| {
+            online.call::<serde_json::Value>(Method::GET, "/healthz", None::<&()>)
+        };
+        let (_, other, _) = serve_tls(Vec::new());
+        trust(&address, &other).unwrap();
+        assert!(matches!(
+            health(&Online::open().unwrap()),
+            Err(VaultimeError::UntrustedCertificate {
+                pinned: Some(PinnedBy::ThisDevice),
+                ..
+            })
+        ));
+        trust(&address, &fingerprint).unwrap();
+        assert_eq!(
+            secure_storage::load_server_certificate(&address).unwrap(),
+            Some(fingerprint)
+        );
+        secure_storage::clear_server_certificate(&address).unwrap();
+        health(&Online::open().unwrap()).unwrap();
+        assert_eq!(served.join().unwrap().len(), 1);
     }
 
     #[test]

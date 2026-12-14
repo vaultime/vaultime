@@ -17,5 +17,6 @@ pub mod folder_keys;
 pub mod home;
 pub mod keys;
 pub mod link;
+pub mod record;
 pub mod session;
 pub mod tags;

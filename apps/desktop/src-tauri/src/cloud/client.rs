@@ -29,6 +29,7 @@ use zeroize::Zeroizing;
 
 use crate::backup::remote::{USER_AGENT, checked_base_url};
 use crate::cloud::certificate::{self, Refused, Seen};
+use crate::cloud::record::Trust;
 use crate::constants::{
     CLOUD_ANSWER_MAX_BYTES, CLOUD_IDLE_CONNECTION_TIMEOUT, CLOUD_LEAST_TRANSFER_BYTES_PER_SEC,
     CLOUD_REQUEST_TIMEOUT, LOST_ANSWER_RESEND_PAUSE_MS, LOST_ANSWER_RESENDS, REPLAY_VERSION,
@@ -82,6 +83,9 @@ pub struct Server {
     address: String,
     /// The certificate a code pinned for these requests, if one did.
     code_pin: Option<String>,
+    /// The certificate these requests trust by its fingerprint, if any,
+    /// with where it came from.
+    pin: Option<(String, PinnedBy)>,
 }
 
 /// The server's error envelope.
@@ -339,8 +343,24 @@ impl Server {
     /// requests only, else the one the player trusted for the address.
     pub fn with_pin(address: &str, pin: Option<String>) -> Result<Self> {
         let address = checked_base_url(address)?;
-        let code_pin = pin.clone();
-        let pin = certificate::pin_for(&address, pin)?;
+        let trusted = certificate::pin_for(&address, pin.clone())?;
+        Self::pinned(address, pin, trusted)
+    }
+
+    /// The server at `address` of a sign-in that trusts `trust` there,
+    /// whatever the player trusted for the address since.
+    pub fn trusting(address: &str, trust: &Trust) -> Result<Self> {
+        let pin = trust
+            .leaf()
+            .map(|fingerprint| (fingerprint.to_owned(), PinnedBy::ThisDevice));
+        Self::pinned(checked_base_url(address)?, None, pin)
+    }
+
+    fn pinned(
+        address: String,
+        code_pin: Option<String>,
+        pin: Option<(String, PinnedBy)>,
+    ) -> Result<Self> {
         let mut last = REUSED.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(kept) = last
             .as_ref()
@@ -351,12 +371,13 @@ impl Server {
                 refused: kept.refused.clone(),
                 address,
                 code_pin,
+                pin,
             });
         }
         let (tls, refused) = certificate::tls_with(pin.clone())?;
         let server = Self {
             code_pin,
-            ..Self::with_tls(address, tls, refused)?
+            ..Self::with_tls(address, tls, refused, pin.clone())?
         };
         let before = last.replace(Reused {
             address: server.address.clone(),
@@ -371,13 +392,28 @@ impl Server {
         Ok(server)
     }
 
-    /// The server at `address` on connections of its own, so its first
-    /// request makes a handshake and its checks see the certificate the
-    /// server shows now, not one an open connection still holds.
-    pub fn unshared(address: &str) -> Result<Self> {
-        let address = checked_base_url(address)?;
-        let (tls, refused) = certificate::tls_with(certificate::pin_for(&address, None)?)?;
-        Self::with_tls(address, tls, refused)
+    /// The same server with the same checks on connections of its own, so
+    /// its first request makes a handshake and its checks see the
+    /// certificate the server shows now, not one an open connection still
+    /// holds.
+    pub fn unshared(&self) -> Result<Self> {
+        let (tls, refused) = certificate::tls_with(self.pin.clone())?;
+        Self::with_tls(self.address.clone(), tls, refused, self.pin.clone())
+    }
+
+    /// What a sign-in through these requests trusts on the server beyond
+    /// the system's checks: the certificate the player trusted for it, or
+    /// a code's where the system's checks refuse it, as no authority
+    /// vouches for it.
+    pub fn trust(&self) -> Trust {
+        match &self.pin {
+            Some((fingerprint, PinnedBy::ThisDevice)) => Trust::Leaf(fingerprint.clone()),
+            Some((_, PinnedBy::Code)) => self
+                .seen()
+                .filter(|seen| seen.own)
+                .map_or(Trust::None, |seen| Trust::Leaf(seen.fingerprint)),
+            None => Trust::None,
+        }
     }
 
     /// The certificate the checks for this server let through last.
@@ -385,7 +421,12 @@ impl Server {
         self.refused.seen()
     }
 
-    fn with_tls(address: String, tls: rustls::ClientConfig, refused: Refused) -> Result<Self> {
+    fn with_tls(
+        address: String,
+        tls: rustls::ClientConfig,
+        refused: Refused,
+        pin: Option<(String, PinnedBy)>,
+    ) -> Result<Self> {
         let http = Client::builder()
             .tls_backend_preconfigured(tls)
             .timeout(answer_wait(0, CLOUD_ANSWER_MAX_BYTES))
@@ -403,6 +444,7 @@ impl Server {
             refused,
             address,
             code_pin: None,
+            pin,
         })
     }
 
