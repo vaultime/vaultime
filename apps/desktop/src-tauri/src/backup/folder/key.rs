@@ -44,7 +44,7 @@ use crate::secure_storage::{self, Quiet};
 const KEY_FILE_VERSION: u32 = 1;
 const FOLDER_ID_BYTES: usize = 16;
 /// Bytes of a PC tag, a folder name of 32 hex characters.
-const TAG_BYTES: usize = 16;
+pub(super) const TAG_BYTES: usize = 16;
 const KEY_CHECK_LABEL: &[u8] = b"vaultime sync key check v1";
 const FILES_INFO: &[u8] = b"vaultime sync files v1";
 const NAMES_INFO: &[u8] = b"vaultime sync names v1";
@@ -785,7 +785,7 @@ pub(super) fn key_files(root: &Path) -> KeyFiles {
 }
 
 /// Lowercase hex of `bytes` bytes, as Vaultime writes every id and check.
-fn is_hex(text: &str, bytes: usize) -> bool {
+pub(super) fn is_hex(text: &str, bytes: usize) -> bool {
     text.len() == 2 * bytes
         && text
             .bytes()

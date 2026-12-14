@@ -20,7 +20,7 @@ use log::{info, warn};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::key::{self, Ring};
+use super::key::{self, Ring, is_hex};
 use super::seal::{self, Binding, Kind, Refusal, Sealed};
 use super::{Sort, is_checksum, is_link, let_go_of_damaged, note_published, put_file, remove};
 use crate::backup::{
@@ -37,8 +37,6 @@ use crate::error::{Result, VaultimeError};
 
 /// Random bytes in the name of a sealed file.
 const NAME_BYTES: usize = 16;
-/// Bytes of a PC tag, the name of its folder.
-const TAG_BYTES: usize = 16;
 /// Ending of the folder beside a staged backup where its packs are opened.
 const SCRATCH_EXTENSION: &str = "packs";
 
@@ -130,14 +128,7 @@ fn kind_of(name: &str) -> Option<Kind> {
 
 /// Whether `folder` is named as a PC's sealed folder is.
 pub(super) fn is_tag(folder: &str) -> bool {
-    is_hex(folder, TAG_BYTES)
-}
-
-fn is_hex(text: &str, bytes: usize) -> bool {
-    text.len() == 2 * bytes
-        && text
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    is_hex(folder, key::TAG_BYTES)
 }
 
 /// Whether the folder `own` holds a file of a sealed backup.
@@ -874,7 +865,7 @@ pub(super) fn put_together(
 /// Cuts the images of `found` that `targets` names places for out of their
 /// packs, each into every place it names, through `scratch`, which it
 /// clears after. An image whose pack has not come whole, or which does not
-/// match its checksum, is left out. Returns how many images came.
+/// match its checksum, is left out.
 pub(super) fn cut_images(
     own: &Path,
     ring: &Ring,
@@ -882,8 +873,7 @@ pub(super) fn cut_images(
     found: &Found,
     scratch: &Path,
     targets: &dyn Fn(&Image) -> Vec<PathBuf>,
-) -> usize {
-    let mut cut = 0;
+) {
     for (index, pack) in found.head.packs.iter().enumerate() {
         let wanted: Vec<(&Image, Vec<PathBuf>)> = found
             .head
@@ -905,14 +895,12 @@ pub(super) fn cut_images(
             continue;
         }
         for (image, targets) in wanted {
-            match cut_one(&opened, image, &targets) {
-                Ok(()) => cut += 1,
-                Err(error) => warn!("an image of the pack {} is left out: {error}", pack.name),
+            if let Err(error) = cut_one(&opened, image, &targets) {
+                warn!("an image of the pack {} is left out: {error}", pack.name);
             }
         }
     }
     remove(scratch);
-    cut
 }
 
 /// Copies `image` out of the opened pack at `opened` into each of
