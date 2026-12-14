@@ -119,6 +119,7 @@ GUIDES_NAV = [
         ("ubisoft-connect-playtime.md", "Ubisoft Connect"),
         ("battle-net-playtime.md", "Battle.net"),
         ("riot-games-playtime.md", "League of Legends and VALORANT"),
+        ("hoyoplay-playtime.md", "HoYoPlay"),
         ("linux-playtime.md", "Heroic and Lutris on Linux"),
     ]),
 ]

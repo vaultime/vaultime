@@ -46,6 +46,7 @@ How each launcher shows your playtime and what it counts:
 - [Ubisoft Connect](ubisoft-connect-playtime.md)
 - [Battle.net](battle-net-playtime.md)
 - [League of Legends and VALORANT](riot-games-playtime.md)
+- [Genshin Impact and other HoYoPlay games](hoyoplay-playtime.md)
 - [Heroic and Lutris on Linux](linux-playtime.md)
 
 ## Your data stays on your PC
