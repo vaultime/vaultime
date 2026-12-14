@@ -17,10 +17,11 @@ use crate::constants::{
     STEAM_THUMBNAIL_MAX_BYTES,
 };
 use crate::db::connection::Database;
-use crate::db::repo::{games, map_db, settings};
+use crate::db::repo::{games, map_db, sessions, settings};
 use crate::discovery::steam;
 use crate::discovery::steam_screenshots::{self, SteamScreenshot};
 use crate::error::{Result, VaultimeError};
+use crate::playtime::extent;
 
 /// A screenshot taken during a session.
 #[derive(Debug, Clone, Serialize)]
@@ -47,7 +48,8 @@ pub struct SessionScreenshots {
     pub shots: Vec<Screenshot>,
 }
 
-/// When a session of this PC ran, a running one up to now.
+/// Where the play of a session of this PC lies on the clock, see
+/// `extent::play_extent`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SessionRange {
     session_id: String,
@@ -149,32 +151,27 @@ fn session_ranges(
 ) -> Result<Vec<SessionRange>> {
     let ids =
         serde_json::to_string(ids).map_err(|error| VaultimeError::Invalid(error.to_string()))?;
-    let rows: Vec<(String, String, String, Option<String>)> = db.with_conn(|conn| {
+    db.with_conn(|conn| {
         let mut stmt = conn.prepare(
-            "SELECT id, game_id, started_at_wall, ended_at_wall FROM sessions
+            "SELECT * FROM sessions
                  WHERE device_id = ?1 AND id IN (SELECT value FROM json_each(?2))",
         )?;
-        let rows = stmt.query_map([device_id, ids.as_str()], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        })?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(map_db)
-    })?;
-    let ms = |text: &str| {
-        chrono::DateTime::parse_from_rfc3339(text)
-            .ok()
-            .map(|time| time.timestamp_millis())
-    };
-    Ok(rows
-        .into_iter()
-        .filter_map(|(session_id, game_id, started, ended)| {
-            Some(SessionRange {
-                session_id,
-                game_id,
-                start_ms: ms(&started)?,
-                end_ms: ended.as_deref().map_or(Some(now_ms), ms)?,
-            })
-        })
-        .collect())
+        let rows = stmt.query_map([device_id, ids.as_str()], sessions::row_to_session)?;
+        let found = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(map_db)?;
+        let ends = extent::Ends::new(conn, now_ms, None)?;
+        let mut ranges = Vec::with_capacity(found.len());
+        for session in found {
+            if let Some((start_ms, end_ms)) = extent::play_extent(conn, &session, &ends)? {
+                ranges.push(SessionRange {
+                    session_id: session.id,
+                    game_id: session.game_id,
+                    start_ms,
+                    end_ms,
+                });
+            }
+        }
+        Ok(ranges)
+    })
 }
 
 /// Each screenshot goes to the session of its game that ran when it was
@@ -225,7 +222,7 @@ fn data_url(path: &Path, max_bytes: u64) -> Option<String> {
 mod tests {
     use super::*;
     use crate::db::models::CreateGame;
-    use crate::db::repo::{devices, sessions};
+    use crate::db::repo::devices;
 
     fn shot(app_id: &str, file: &str, taken_at: i64) -> SteamScreenshot {
         SteamScreenshot {
@@ -299,6 +296,7 @@ mod tests {
     #[test]
     fn ranges_cover_only_this_pc() {
         // A session still running reaches up to now.
+        crate::integrity::ledger::act_as(Some(&crate::integrity::ledger::test_pc("this-pc")));
         let db = Database::open_in_memory().unwrap();
         let game = games::create_game(
             &db,
@@ -329,5 +327,98 @@ mod tests {
                 end_ms: now_ms,
             }]
         );
+        crate::integrity::ledger::act_as(None);
+    }
+
+    #[test]
+    fn ranges_follow_play_past_step() {
+        use crate::playtime::testing::Mark::{Check, Step};
+        use crate::playtime::testing::{database, game, recorded, utc};
+
+        let db = database();
+        let one = game(&db, "One");
+        // From 18:35, set back half an hour at 18:45, ended at 18:17, so
+        // its play lies from 18:35 to 18:45 and from 18:15 to 18:17.
+        let id = recorded(
+            &db,
+            &one,
+            "device",
+            "2026-10-02T18:35:00Z",
+            &[Check(10, 10, 10), Step(10, -30), Check(12, 12, 12)],
+        );
+        let now_ms = utc("2026-10-02T19:00:00Z").timestamp_millis();
+        assert_eq!(
+            session_ranges(&db, "device", std::slice::from_ref(&id), now_ms).unwrap(),
+            vec![SessionRange {
+                session_id: id,
+                game_id: one,
+                start_ms: utc("2026-10-02T18:15:00Z").timestamp_millis(),
+                end_ms: utc("2026-10-02T18:45:00Z").timestamp_millis(),
+            }]
+        );
+    }
+
+    #[test]
+    fn ranges_end_where_takeover_left() {
+        use crate::backup::testing::{MINUTE, Pc};
+        use crate::playtime::testing::utc;
+
+        let desktop = Pc::new("desktop");
+        let game = desktop.game("Hades", None);
+        desktop.act();
+        // Still running when the backup was made, its last event at 16:10.
+        let started = utc("2026-10-02T16:00:00Z");
+        let running = sessions::create_session_at(&desktop.db, &game, "desktop", started).unwrap();
+        desktop
+            .db
+            .with_transaction(|conn| {
+                crate::integrity::append_session_event(
+                    conn,
+                    &running.id,
+                    "heartbeat",
+                    "2026-10-02T16:10:00.000Z",
+                    Some(10 * MINUTE),
+                    &serde_json::json!({ "runtime_ms": 10 * MINUTE, "active_ms": 10 * MINUTE, "idle_ms": 0 })
+                        .to_string(),
+                )?;
+                conn.execute(
+                    "UPDATE sessions SET runtime_ms = ?1, active_ms = ?1 WHERE id = ?2",
+                    rusqlite::params![10 * MINUTE, running.id],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let during_play = desktop.back_up();
+
+        let fresh = Pc::new("reinstalled");
+        fresh.act();
+        crate::backup::import_local_backup(
+            &fresh.db,
+            &fresh.assets,
+            &fresh.context,
+            &during_play,
+            true,
+        )
+        .unwrap();
+        fresh.act();
+        // Steam's screenshots of the next day are no part of it.
+        let now_ms = utc("2026-10-03T12:00:00Z").timestamp_millis();
+        let ranges = session_ranges(
+            &fresh.db,
+            "desktop",
+            std::slice::from_ref(&running.id),
+            now_ms,
+        )
+        .unwrap();
+        assert_eq!(
+            ranges,
+            vec![SessionRange {
+                session_id: running.id,
+                game_id: game,
+                start_ms: started.timestamp_millis(),
+                end_ms: utc("2026-10-02T16:10:00Z").timestamp_millis(),
+            }]
+        );
+        crate::integrity::ledger::act_as(None);
     }
 }
