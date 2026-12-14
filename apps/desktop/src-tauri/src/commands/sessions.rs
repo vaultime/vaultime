@@ -10,6 +10,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use tauri::State;
 
+use super::on_blocking_pool;
 use crate::AppContext;
 use crate::constants::RECENT_PLAY_MAX_DAYS;
 use crate::db::connection::Database;
@@ -238,16 +239,20 @@ pub fn export_sessions(
 /// Counts a closed session only up to `ended_at`, with a reason, in the
 /// stretch of its clock at `offset_ms` where its clock showed that moment
 /// twice. It waits for a restore or a merge, so it runs off the main thread.
-#[tauri::command(async)]
-pub fn trim_session(
+#[tauri::command]
+pub async fn trim_session(
     db: State<'_, Arc<Database>>,
     session_id: String,
     ended_at: String,
     offset_ms: Option<i64>,
     reason: String,
 ) -> Result<Session, VaultimeError> {
-    crate::integrity::ledger::read_key_for_player(&db)?;
-    corrections::trim_session_at(&db, &session_id, &ended_at, offset_ms, &reason)
+    let db = Arc::clone(&db);
+    on_blocking_pool(move || {
+        crate::integrity::ledger::read_key_for_player(&db)?;
+        corrections::trim_session_at(&db, &session_id, &ended_at, offset_ms, &reason)
+    })
+    .await
 }
 
 /// What a closed session would keep when it counted only up to `ended_at`,
@@ -263,14 +268,18 @@ pub fn preview_trim(
 }
 
 /// Takes all time out of a closed session, with a reason.
-#[tauri::command(async)]
-pub fn discard_session(
+#[tauri::command]
+pub async fn discard_session(
     db: State<'_, Arc<Database>>,
     session_id: String,
     reason: String,
 ) -> Result<Session, VaultimeError> {
-    crate::integrity::ledger::read_key_for_player(&db)?;
-    corrections::discard_session(&db, &session_id, &reason)
+    let db = Arc::clone(&db);
+    on_blocking_pool(move || {
+        crate::integrity::ledger::read_key_for_player(&db)?;
+        corrections::discard_session(&db, &session_id, &reason)
+    })
+    .await
 }
 
 /// The timer running for play away from this PC, if any.
@@ -296,8 +305,8 @@ pub fn clear_away_timer(db: State<'_, Arc<Database>>) -> Result<(), VaultimeErro
 
 /// Saves the timed play as a Manual session and stops the timer, both or
 /// neither. `launcher` is `steam` when Steam counted the play too.
-#[tauri::command(async)]
-pub fn save_away_play(
+#[tauri::command]
+pub async fn save_away_play(
     db: State<'_, Arc<Database>>,
     game_id: String,
     started_at: String,
@@ -305,21 +314,25 @@ pub fn save_away_play(
     reason: String,
     launcher: Option<String>,
 ) -> Result<Session, VaultimeError> {
-    crate::integrity::ledger::read_key_for_player(&db)?;
-    away::save(
-        &db,
-        &game_id,
-        &started_at,
-        runtime_ms,
-        &reason,
-        launcher.as_deref(),
-    )
+    let db = Arc::clone(&db);
+    on_blocking_pool(move || {
+        crate::integrity::ledger::read_key_for_player(&db)?;
+        away::save(
+            &db,
+            &game_id,
+            &started_at,
+            runtime_ms,
+            &reason,
+            launcher.as_deref(),
+        )
+    })
+    .await
 }
 
 /// Adds play Vaultime did not see, labeled Manual. `launcher` is `steam`
 /// when Steam counted the play too.
-#[tauri::command(async)]
-pub fn add_manual_session(
+#[tauri::command]
+pub async fn add_manual_session(
     db: State<'_, Arc<Database>>,
     game_id: String,
     started_at: String,
@@ -327,15 +340,19 @@ pub fn add_manual_session(
     reason: String,
     launcher: Option<String>,
 ) -> Result<Session, VaultimeError> {
-    crate::integrity::ledger::read_key_for_player(&db)?;
-    corrections::add_manual_session_here(
-        &db,
-        &game_id,
-        &started_at,
-        runtime_ms,
-        &reason,
-        launcher.as_deref(),
-    )
+    let db = Arc::clone(&db);
+    on_blocking_pool(move || {
+        crate::integrity::ledger::read_key_for_player(&db)?;
+        corrections::add_manual_session_here(
+            &db,
+            &game_id,
+            &started_at,
+            runtime_ms,
+            &reason,
+            launcher.as_deref(),
+        )
+    })
+    .await
 }
 
 #[tauri::command(async)]

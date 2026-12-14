@@ -6,8 +6,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
+use super::on_blocking_pool;
 use crate::assets::crop::ArtworkSource;
 use crate::assets::{self, AssetManager, GameAssetView};
 use crate::db::connection::Database;
@@ -60,14 +61,14 @@ pub fn update_game(
     games::update_game(&db, &id, &input)
 }
 
-#[tauri::command(async)]
-pub fn delete_game(
-    db: State<'_, Arc<Database>>,
-    asset_manager: State<'_, AssetManager>,
-    id: String,
-) -> Result<bool, VaultimeError> {
-    crate::integrity::ledger::read_key_for_player(&db)?;
-    library::delete_game(&db, &asset_manager, &id)
+#[tauri::command]
+pub async fn delete_game(app: AppHandle, id: String) -> Result<bool, VaultimeError> {
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        crate::integrity::ledger::read_key_for_player(&db)?;
+        library::delete_game(&db, &app.state::<AssetManager>(), &id)
+    })
+    .await
 }
 
 /// Makes a game count only while no other game runs, like a launcher, or

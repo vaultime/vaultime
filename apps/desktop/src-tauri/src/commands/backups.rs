@@ -7,8 +7,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use log::warn;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
+use super::on_blocking_pool;
 use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::backup::{self, LocalBackupSummary};
@@ -125,18 +126,26 @@ pub fn inspect_local_backup(
     })
 }
 
-#[tauri::command(async)]
-pub fn import_local_backup(
-    db: State<'_, Arc<Database>>,
-    asset_manager: State<'_, AssetManager>,
-    app_context: State<'_, AppContext>,
-    engine: State<'_, TrackingEngine>,
+#[tauri::command]
+pub async fn import_local_backup(
+    app: AppHandle,
     path: String,
     take_over: bool,
 ) -> Result<LocalBackupSummary, VaultimeError> {
+    on_blocking_pool(move || import(&app, &path, take_over)).await
+}
+
+/// `import_local_backup` on the blocking pool.
+fn import(
+    app: &AppHandle,
+    path: &str,
+    take_over: bool,
+) -> Result<LocalBackupSummary, VaultimeError> {
+    let db = app.state::<Arc<Database>>();
+    let (asset_manager, app_context) = (app.state::<AssetManager>(), app.state::<AppContext>());
     crate::integrity::ledger::read_key_for_player(&db)?;
-    let summary = engine.while_paused(&db, || {
-        backup::packed::unpacked(&app_context.app_dir, Path::new(&path), |backup| {
+    let summary = app.state::<TrackingEngine>().while_paused(&db, || {
+        backup::packed::unpacked(&app_context.app_dir, Path::new(path), |backup| {
             backup::import_local_backup(&db, &asset_manager, &app_context, backup, take_over)
         })
     })?;
@@ -145,7 +154,7 @@ pub fn import_local_backup(
         &db,
         &summary.source_device_id,
         &summary.overall_checksum,
-        &backup::packed::history_location(Path::new(&path), &summary),
+        &backup::packed::history_location(Path::new(path), &summary),
         "Local restore",
     );
 

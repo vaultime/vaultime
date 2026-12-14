@@ -49,9 +49,10 @@ pub struct OpenedPairing {
 
 /// Reads this device's pairing key, which may ask the player to unlock the
 /// credential store, so syncs in the background work again.
-#[tauri::command(async)]
-pub fn pairing_unlock(app_context: State<'_, AppContext>) -> Result<(), VaultimeError> {
-    crate::pairing::unlock(&app_context.app_dir)
+#[tauri::command]
+pub async fn pairing_unlock(app_context: State<'_, AppContext>) -> Result<(), VaultimeError> {
+    let app_dir = app_context.app_dir.clone();
+    on_blocking_pool(move || crate::pairing::unlock(&app_dir)).await
 }
 
 /// The devices this one paired with.
@@ -328,11 +329,22 @@ pub fn pairing_preview_merge(
 
 /// Merges the backup the preview showed, with the player's choice for each
 /// game, and notes that nothing of that device waits any longer.
-#[tauri::command(async)]
-pub fn pairing_merge(
+#[tauri::command]
+pub async fn pairing_merge(
     local: State<'_, Arc<Local>>,
     device_id: String,
     choices: Vec<GameChoice>,
+    trust_new_keys: bool,
+) -> Result<MergeSummary, VaultimeError> {
+    let local = Arc::clone(&local);
+    on_blocking_pool(move || merge(&local, &device_id, &choices, trust_new_keys)).await
+}
+
+/// `pairing_merge` on the blocking pool.
+fn merge(
+    local: &Local,
+    device_id: &str,
+    choices: &[GameChoice],
     trust_new_keys: bool,
 ) -> Result<MergeSummary, VaultimeError> {
     crate::integrity::ledger::read_key_for_player(&local.db)?;
@@ -340,8 +352,8 @@ pub fn pairing_merge(
         &local.db,
         &local.assets,
         &local.app,
-        &device_id,
-        &choices,
+        device_id,
+        choices,
         trust_new_keys,
     )?;
     pins::update(&local.app.app_dir, |pins| {

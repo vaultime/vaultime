@@ -7,8 +7,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
+use super::on_blocking_pool;
 use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::backup::merge::{GameChoice, MergePreview, MergeSummary, SharedPlay};
@@ -44,24 +45,26 @@ pub fn preview_merge(
 }
 
 /// Merges another PC's backup, with the player's choice for each game.
-#[tauri::command(async)]
-pub fn merge_backup(
-    db: State<'_, Arc<Database>>,
-    asset_manager: State<'_, AssetManager>,
-    app_context: State<'_, AppContext>,
+#[tauri::command]
+pub async fn merge_backup(
+    app: AppHandle,
     path: String,
     choices: Vec<GameChoice>,
     trust_new_keys: bool,
 ) -> Result<MergeSummary, VaultimeError> {
-    crate::integrity::ledger::read_key_for_player(&db)?;
-    backup::merge::apply(
-        &db,
-        &asset_manager,
-        &app_context,
-        Path::new(&path),
-        &choices,
-        trust_new_keys,
-    )
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        crate::integrity::ledger::read_key_for_player(&db)?;
+        backup::merge::apply(
+            &db,
+            &app.state::<AssetManager>(),
+            &app.state::<AppContext>(),
+            Path::new(&path),
+            &choices,
+            trust_new_keys,
+        )
+    })
+    .await
 }
 
 /// This PC: its name and what the ledgers say about the history.
@@ -118,18 +121,26 @@ pub fn get_this_pc(db: State<'_, Arc<Database>>) -> Result<ThisPc, VaultimeError
 
 /// Reads this PC's key from the credential store as the player asked, which
 /// may let the store ask to be unlocked, and signs the play it waited for.
-#[tauri::command(async)]
-pub fn unlock_ledger_key(db: State<'_, Arc<Database>>) -> Result<ThisPc, VaultimeError> {
-    ledger::read_key(&db, true)?;
-    this_pc(&db, &ledger::this_device()?)
+#[tauri::command]
+pub async fn unlock_ledger_key(db: State<'_, Arc<Database>>) -> Result<ThisPc, VaultimeError> {
+    let db = Arc::clone(&db);
+    on_blocking_pool(move || {
+        ledger::read_key(&db, true)?;
+        this_pc(&db, &ledger::this_device()?)
+    })
+    .await
 }
 
 /// Lets this PC's ledger go on under a new key while the old one waits for
 /// a credential store that lost it or no longer opens.
-#[tauri::command(async)]
-pub fn sign_with_new_key(db: State<'_, Arc<Database>>) -> Result<ThisPc, VaultimeError> {
-    ledger::begin_anew(&db, true)?;
-    this_pc(&db, &ledger::this_device()?)
+#[tauri::command]
+pub async fn sign_with_new_key(db: State<'_, Arc<Database>>) -> Result<ThisPc, VaultimeError> {
+    let db = Arc::clone(&db);
+    on_blocking_pool(move || {
+        ledger::begin_anew(&db, true)?;
+        this_pc(&db, &ledger::this_device()?)
+    })
+    .await
 }
 
 #[tauri::command(async)]

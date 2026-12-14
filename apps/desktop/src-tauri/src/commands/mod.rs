@@ -8,8 +8,10 @@
 //! another thread holds the database. Small writes stay on the main thread,
 //! which runs them in the order the page sent them, so the last of two quick
 //! changes wins. Cloud transfers, pairings and syncs with paired devices,
-//! the network checks of a phone and the OS credential store run on the
-//! blocking pool, see `on_blocking_pool`.
+//! the network checks of a phone and every step that reads a key as the
+//! player asked, which may have the OS credential store ask them, run on
+//! the blocking pool, see `on_blocking_pool`. A read of the store that
+//! never asks runs where its command runs.
 
 use crate::error::VaultimeError;
 
