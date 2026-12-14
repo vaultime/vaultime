@@ -1162,9 +1162,25 @@ pub const SIGN_IN_VERSION: u32 = 2;
 /// that runs ahead of the server's drops none early. Same as
 /// `REFRESH_TOKEN_TTL_DAYS` in the API's `constants.rs`.
 pub const SIGN_OUT_RETRY_DAYS: i64 = 30;
-/// How often a change the server makes once is sent again right away, once
-/// its answer got lost and the server says it did not make it.
+/// How often a change goes again under its id to a server that replays,
+/// once its answer got lost, the server failed it or another send of it
+/// still ran there, and how often a change the server makes once is sent
+/// again after that, once the server says it did not make it.
 pub const LOST_ANSWER_RESENDS: usize = 1;
+/// How long a change waits before it goes again after its answer got lost
+/// or the server failed it, in milliseconds, so a connection that dropped
+/// or a server that restarts has a moment.
+pub const LOST_ANSWER_RESEND_PAUSE_MS: u64 = 500;
+/// The longest a change waits before it goes again while another send of
+/// it still runs on the server, in seconds, however long the server asks.
+pub const REQUEST_IN_PROGRESS_WAIT_MAX_SECS: u64 = 5;
+/// Random bytes in the id of a change, 128 bits, which the server reads as
+/// 32 hex characters.
+pub const REQUEST_ID_BYTES: usize = 16;
+/// The replay a server has to speak for account changes and a phone's join,
+/// from its health check: it keeps the answer of each change under its id
+/// and answers a resend with it. Servers before 0.9 name none.
+pub const REPLAY_VERSION: u32 = 1;
 /// A cloud token that runs out sooner than this is renewed before a request.
 pub const TOKEN_RENEWAL_MARGIN_SECS: i64 = 60;
 /// Digits both screens show when a phone joins by QR code, for the player

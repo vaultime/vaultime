@@ -61,7 +61,8 @@ impl Request {
 pub const NO_ANSWER: &str = "";
 
 /// Answers each request with the next of `answers`, a status line and a
-/// body, and hands back the requests once all are answered.
+/// body, and hands back the requests once all are answered. A status line
+/// may carry header lines after it, as `409 Conflict\r\nRetry-After: 1`.
 pub fn serve(answers: Vec<(&'static str, String)>) -> (String, thread::JoinHandle<Vec<Request>>) {
     serve_with(answers, |_| {})
 }

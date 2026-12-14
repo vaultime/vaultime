@@ -19,7 +19,8 @@ use serde_json::json;
 use zeroize::Zeroizing;
 
 use super::client::{
-    Answer, Once, Refusal, Server, answer_wait, json_body, read_answer, read_answer_within,
+    Answer, Change, Once, Refusal, RequestId, Server, answer_wait, json_body, read_answer,
+    read_answer_within,
 };
 use super::keys::AccountKey;
 use crate::backup::remote::checked_base_url;
@@ -346,16 +347,23 @@ impl Online {
         self.exchange_over(&self.server, build)
     }
 
+    /// A change `build` makes carries one id on every send, also the one
+    /// after a renewal, and goes again as `Server::deliver` says.
     fn exchange_over(
         &self,
         server: &Server,
         build: impl Fn(&Server, &str) -> Result<RequestBuilder>,
     ) -> Result<Answer<Response>> {
-        let answer = server.exchange(build(server, &self.token())?)?;
-        match answer {
+        let id = RequestId::new()?;
+        let send = || {
+            server
+                .deliver(&id, || build(server, &self.token()))?
+                .into_answer()
+        };
+        match send()? {
             Err(refusal) if refusal.status == StatusCode::UNAUTHORIZED => {
                 self.renew()?;
-                server.exchange(build(server, &self.token())?)
+                send()
             }
             answer => Ok(answer),
         }
@@ -397,30 +405,24 @@ impl Online {
         path: &str,
         body: Option<&impl Serialize>,
     ) -> Result<Answer<T>> {
-        let attempt = || -> Result<Answer<T>> {
-            let request = self.signed_change(method.clone(), path, body)?;
-            self.server.send(request)
-        };
-        match attempt()? {
-            Err(refusal) if refusal.status == StatusCode::UNAUTHORIZED => {
-                self.renew()?;
-                attempt()
-            }
-            answer => Ok(answer),
-        }
+        self.change_once(&Change::new(method, path, body)?)?
+            .into_answer()
     }
 
-    /// The same for a change the server makes once, telling apart an answer
-    /// that got lost, see `Server::send_once`.
-    pub fn change_once<T: DeserializeOwned>(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<&impl Serialize>,
-    ) -> Result<Once<T>> {
-        let attempt = || -> Result<Once<T>> {
-            let request = self.signed_change(method.clone(), path, body)?;
-            self.server.send_once(request)
+    /// The same for a change made once for the step of the player that
+    /// sends it, telling apart an answer that got lost. Every send of it,
+    /// also after a renewal and when a step sends it again, carries its id
+    /// and its body, signed over a challenge fetched for that send, see
+    /// `Server::send_signed`.
+    pub fn change_once<T: DeserializeOwned>(&self, change: &Change) -> Result<Once<T>> {
+        let signer = self.key.signing_key();
+        let attempt = || {
+            self.server
+                .send_signed(change, Some(&self.token()), &signer, || {
+                    let challenge: Challenge =
+                        self.call(Method::GET, "/v2/account/challenge", None::<&()>)?;
+                    Ok(challenge.challenge)
+                })
         };
         match attempt()? {
             Once::Answered(Err(refusal)) if refusal.status == StatusCode::UNAUTHORIZED => {
@@ -429,23 +431,6 @@ impl Online {
             }
             once => Ok(once),
         }
-    }
-
-    /// A change signed over a challenge the server hands out for it.
-    fn signed_change(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<&impl Serialize>,
-    ) -> Result<RequestBuilder> {
-        let challenge: Challenge = self.call(Method::GET, "/v2/account/challenge", None::<&()>)?;
-        self.server.signed_request(
-            method,
-            path,
-            Some(&*self.token()),
-            body,
-            (&challenge.challenge, &self.key.signing_key()),
-        )
     }
 
     pub fn tokens(&self) -> Stored {
@@ -492,7 +477,9 @@ impl Online {
         // A renewal whose answer got lost goes again at once, which the
         // server renews while the token it handed out was never presented.
         // One lost again leaves the old token, which renews the same way
-        // the next time.
+        // the next time. It carries no id, as a server that replays ends
+        // the sign-in once a token it replaced comes under another id, and
+        // an id kept in memory alone is gone after a restart.
         let renewed: Answer<Tokens> = match self.server.send_once(request())? {
             Once::Answered(answer) => answer,
             Once::Lost(error) => {
@@ -1281,6 +1268,55 @@ mod tests {
         assert_eq!(
             requests[1].header("authorization"),
             Some("Bearer renewed-access")
+        );
+    }
+
+    #[test]
+    fn older_server_takes_backups_and_renewals() {
+        // Never asked whether it replays, and a renewal carries no id.
+        let (address, served) = serve(vec![("200 OK", tokens()), ("201 Created", "{}".into())]);
+        signed_in(&address, TimeDelta::seconds(5));
+        let online = Online::open().unwrap();
+        let _: Value = online
+            .call(
+                Method::POST,
+                "/v2/backups",
+                Some(&json!({ "checksum": "c" })),
+            )
+            .unwrap();
+        let requests = served.join().unwrap();
+        assert!(requests[0].head.starts_with("POST /v2/auth/refresh "));
+        assert_eq!(requests[0].header("idempotency-key"), None);
+        assert!(requests[1].head.starts_with("POST /v2/backups "));
+        assert!(requests[1].header("idempotency-key").is_some());
+    }
+
+    #[test]
+    fn renewal_keeps_change_id() {
+        // The change goes again with the new token, under its id.
+        let (address, served) = serve(vec![
+            expired(),
+            ("200 OK", tokens()),
+            ("201 Created", "{}".into()),
+        ]);
+        signed_in(&address, TimeDelta::minutes(10));
+        let online = Online::open().unwrap();
+        let _: Value = online
+            .call(
+                Method::POST,
+                "/v2/backups",
+                Some(&json!({ "checksum": "c" })),
+            )
+            .unwrap();
+        let requests = served.join().unwrap();
+        assert_eq!(
+            requests[2].header("authorization"),
+            Some("Bearer new-access")
+        );
+        assert!(requests[0].header("idempotency-key").is_some());
+        assert_eq!(
+            requests[2].header("idempotency-key"),
+            requests[0].header("idempotency-key")
         );
     }
 

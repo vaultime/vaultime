@@ -24,6 +24,16 @@ The cloud client and server, phone links and pairing at home. The docs of
 
 ## Cloud
 
+- Every change of a signed-in device carries one id for all its sends,
+  in `Idempotency-Key`, and goes again after a lost answer, a failure or
+  a send that still runs only to a server whose health check names replay
+  (`cloud/client.rs`). Account changes and a phone's join and claim are
+  refused on a server without it, which says it needs an update, while
+  sign-ins, backups and renewals go on there. Renewals and the requests
+  that open a sign-in (sign-up, register, a recovered password, the move
+  from 0.7, a phone's claim) carry an id only once the sign-in record
+  names it ahead, as the server holds a sign-in to ids from its first
+  request that carried one.
 - A renewal of the sign-in in the background waits for a store that takes
   the new tokens without asking (`cloud/session.rs`), and the Cloud page
   asks for Unlock.

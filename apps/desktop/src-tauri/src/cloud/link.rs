@@ -843,6 +843,8 @@ pub fn join(me: &OwnLedger, name: &str) -> Result<String> {
         taken
     };
     let server = Server::with_pin(&address, Some(pin))?;
+    // Its claim needs a server that replays, so the join asks it first.
+    server.require_replay()?;
     let answer = server.send::<Value>(
         server
             .request(Method::POST, "/v2/links/join", None)
@@ -930,6 +932,7 @@ pub fn claim(me: &OwnLedger, known: Known<'_>, trust: Trust<'_>) -> Result<Claim
         let body = json!({ "token": joining.body["token"], "claim": hex::encode(&joining.claim) });
         (server, Sent(body), joining.body["request"].clone())
     };
+    server.require_replay()?;
     let answer = server.exchange(
         server
             .request(Method::POST, "/v2/links/claim", None)
@@ -1538,7 +1541,14 @@ mod tests {
 
     /// A link a PC opened for the account of `key` at `server`, which
     /// showed the PC the certificate of fingerprint `pin`.
+    /// A link opened on `server`, which replays, as a server a phone joins.
     fn opened_link(server: &str, key: &AccountKey, pin: &str) -> Opened {
+        super::super::client::note_replaying(server);
+        link_on(server, key, pin)
+    }
+
+    /// The same on a server that may not replay.
+    fn link_on(server: &str, key: &AccountKey, pin: &str) -> Opened {
         let (own, pc_key) = one_time_key().unwrap();
         let code = LinkCode {
             server: server.into(),
@@ -1902,6 +1912,38 @@ mod tests {
             assert_eq!(requests[1].json()["refresh_token"], "refresh");
         }
         (address, claimed, trusted)
+    }
+
+    #[test]
+    fn older_server_refuses_phone_join() {
+        // Neither the join nor the claim reaches a server of 0.8.
+        let _turn = turn();
+        let certificate = TestCertificate::own();
+        let pin = certificate.fingerprint.clone();
+        let phone = device("phone-1", "b");
+        let old = || {
+            let health = json!({ "service": "vaultime-api", "sign_in": 2 });
+            ("200 OK", health.to_string())
+        };
+        let (_, served) = serve_tls_for(certificate, |address| {
+            let link = link_on(address, &AccountKey::new().unwrap(), &pin);
+            read(&link.text).unwrap();
+            vec![old(), old()]
+        });
+        let outdated = super::super::client::SERVER_OUTDATED;
+        let error = join(&phone, "Pixel").unwrap_err();
+        assert!(error.to_string().contains(outdated), "{error}");
+        // The code stays, to join once the server runs a newer Vaultime.
+        assert!(matches!(*joining(), Some(PhoneLink::Joined(_))));
+        let error = claim(&phone, &nobody, &mut |_, _| Ok(())).unwrap_err();
+        assert!(error.to_string().contains(outdated), "{error}");
+        *joining() = None;
+        let requests = served.join().unwrap();
+        assert!(
+            requests
+                .iter()
+                .all(|sent| sent.head.starts_with("GET /healthz "))
+        );
     }
 
     #[test]

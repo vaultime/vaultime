@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use zeroize::Zeroizing;
 
-use super::client::{Answer, Once, Refusal, Server};
+use super::client::{Answer, Change, Once, Refusal, Server};
 use super::keys::{
     AccountKey, KdfSettings, KdfWire, PasswordKeys, RecoveryKey, SecretHex, stretch,
 };
@@ -436,9 +436,11 @@ fn with_reason(text: &str, reason: Option<&str>) -> String {
     }
 }
 
-/// Sends a change the server makes once with `send`. When its answer got
-/// lost, asks the server with `landed` whether it made the change, and
-/// sends it again while it says no. Once a change went out before, as
+/// Sends a change the server makes once with `send`, where a change with an
+/// id goes again under it first while its answers get lost, see
+/// `Server::deliver`. When its answer still got lost, asks the server with
+/// `landed` whether it made the change, and sends it again while it says
+/// no. Once a change went out before, as
 /// `sent_before` says at first, the one before may still come through late,
 /// so a refusal for good is the server's only when `landed` says it made nothing,
 /// and a send that fails leaves it unknown.
@@ -666,6 +668,7 @@ pub fn sign_up_shown(
 ) -> Result<ShownKey> {
     store_answers()?;
     let server = Server::new(address)?;
+    server.require_replay()?;
     let username = username.trim();
     let signup_code = signup_code.map(str::trim).filter(|code| !code.is_empty());
     let making = Making {
@@ -820,9 +823,10 @@ pub fn move_old_account_shown(
     // Before the server renews the sign-in of 0.7, whose new tokens this
     // device could not keep otherwise.
     store_answers()?;
-    // A server still on 0.7 says so, instead of failing the move halfway.
-    crate::backup::server::check(&old.server)?;
     let server = Server::new(&old.server)?;
+    // A server still on 0.7 or 0.8 says so, instead of failing the move
+    // halfway or taking it twice.
+    server.require_replay()?;
     let making = Making {
         server: &server,
         username: &old.user.username,
@@ -1003,6 +1007,7 @@ pub fn recover(
     })?;
     store_answers()?;
     let server = Server::new(address)?;
+    server.require_replay()?;
     let answer: Answer<RecoveryReply> =
         server.send(server.request(Method::POST, "/v2/auth/recover", None).json(
             &RecoveryProbe {
@@ -1037,20 +1042,22 @@ pub fn recover(
 
 /// Sets a new password from this signed-in device, with the current one,
 /// which the server checks. With `sign_out_others`, every other device
-/// signs in again. A change whose answer got lost is checked with the
-/// server by the salt of the new password, and sent again while the server
-/// says it made none.
+/// signs in again. A change whose answer still got lost once it went again
+/// under its id is checked with the server by the salt of the new password,
+/// and sent again while the server says it made none.
 pub fn change_password(current: &str, new: &str, sign_out_others: bool) -> Result<()> {
     let online = Online::open()?;
+    online.server.require_replay()?;
     let (change, _, settings) = NewPassword::with_keys(new, &online.key, sign_out_others)?;
     let body = Proven {
         change,
         proof: Proof::of(&online, current)?,
     };
+    let change = Change::new(Method::POST, "/v2/account/password", Some(&body))?;
     let username = online.tokens().username;
     let settled = settle(
         false,
-        || online.change_once::<()>(Method::POST, "/v2/account/password", Some(&body)),
+        || online.change_once::<()>(&change),
         || landed(&online.server, &username, &settings),
     )?;
     match settled {
@@ -1077,13 +1084,15 @@ pub fn describe(device: &ThisDevice) -> Result<()> {
 }
 
 /// Replaces the recovery key, with the current password, which the server
-/// checks. Returns the new one to show once. A change whose answer got lost
-/// is checked with the server by a recovery with the new key, and sent
-/// again while the server says it made none. When Vaultime cannot tell, the
+/// checks. Returns the new one to show once. A change whose answer still
+/// got lost once it went again under its id is checked with the server by
+/// a recovery with the new key, and sent again while the server says it
+/// made none. When Vaultime cannot tell, the
 /// key comes back unsettled, as the earlier one may still be the one that
 /// works.
 pub fn new_recovery_key(password: &str) -> Result<ShownKey> {
     let online = Online::open()?;
+    online.server.require_replay()?;
     let proof = Proof::of(&online, password)?;
     let recovery = RecoveryKey::new()?;
     let body = Proven {
@@ -1093,10 +1102,11 @@ pub fn new_recovery_key(password: &str) -> Result<ShownKey> {
         },
         proof,
     };
+    let change = Change::new(Method::POST, "/v2/account/recovery", Some(&body))?;
     let username = online.tokens().username;
     let settled = settle(
         false,
-        || online.change_once::<()>(Method::POST, "/v2/account/recovery", Some(&body)),
+        || online.change_once::<()>(&change),
         || recovers(&online.server, &username, &recovery),
     )?;
     Ok(match settled {
@@ -1139,16 +1149,19 @@ fn recovers(server: &Server, username: &str, recovery: &RecoveryKey) -> Landed {
 
 /// Deletes the account on the server, with its current password, which the
 /// server checks, and forgets this device's sign-in. A deletion whose answer
-/// got lost is sent again while this device's sign-in still works, which
+/// still got lost once it went again under its id is sent again while this
+/// device's sign-in still works, which
 /// shows that the account is still there. A sign-in the server refuses
 /// tells nothing, as another device may have ended it, so Vaultime then
 /// says that the account may be gone.
 pub fn delete_account(password: &str) -> Result<()> {
     let online = Online::open()?;
+    online.server.require_replay()?;
     let proof = Proof::of(&online, password)?;
+    let change = Change::new(Method::DELETE, "/v2/account", Some(&proof))?;
     let settled = settle(
         false,
-        || online.change_once::<()>(Method::DELETE, "/v2/account", Some(&proof)),
+        || online.change_once::<()>(&change),
         || still_there(&online),
     )?;
     let pending = match settled {
@@ -1365,6 +1378,7 @@ mod tests {
     use serde_json::Value;
     use sha2::{Digest, Sha256};
 
+    use super::super::client::{SERVER_OUTDATED, note_replaying};
     use super::super::fake::{NO_ANSWER, Request, serve, serve_fn};
     use super::*;
 
@@ -1409,6 +1423,7 @@ mod tests {
     fn new_account_signed_and_kept() {
         // The name and the code are trimmed, and the recovery key opens the wrap.
         let (address, served) = serve(vec![("201 Created", session_reply("anna"))]);
+        note_replaying(&address);
         let shown = sign_up_shown(&address, " Anna ", PASSWORD, Some(" code "), &device()).unwrap();
         assert_eq!(shown.unsettled, None);
         let recovery = shown.key;
@@ -1588,6 +1603,7 @@ mod tests {
             refresh_expires_at: Utc::now() + TimeDelta::days(30),
         };
         session::keep_over(&stored, key).unwrap();
+        note_replaying(address);
     }
 
     #[test]
@@ -1641,6 +1657,7 @@ mod tests {
             ("204 No Content", String::new()),
             ("503 Service Unavailable", String::new()),
         ]);
+        note_replaying(&address);
         let typed = recovery.display().to_lowercase();
         let new = "a whole new password, long";
         assert!(recover(&address, "anna", &typed, new, &device()).is_err());
@@ -1763,18 +1780,19 @@ mod tests {
     #[test]
     fn lost_recovery_key_counts() {
         let current = KdfSettings::new().unwrap();
-        let (address, served) = serve_fn(4, move |requests| match requests.len() {
+        let (address, served) = serve_fn(6, move |requests| match requests.len() {
             1 => kdf(&current),
             2 => challenge("c5"),
-            3 => no_answer(),
+            3 | 5 => no_answer(),
+            4 => challenge("c6"),
             _ => ("200 OK", r#"{"challenge":"r1"}"#.into()),
         });
         signed_in(&address, &AccountKey::new().unwrap());
         let shown = new_recovery_key(PASSWORD).unwrap();
         assert_eq!(shown.unsettled, None);
         let requests = served.join().unwrap();
-        assert!(requests[3].head.starts_with("POST /v2/auth/recover "));
-        let (sent, probe) = (requests[2].json(), requests[3].json());
+        assert!(requests[5].head.starts_with("POST /v2/auth/recover "));
+        let (sent, probe) = (requests[2].json(), requests[5].json());
         assert_eq!(probe["username"], "anna");
         assert_eq!(probe["recovery_login_key"], sent["recovery_login_key"]);
         let recovery = RecoveryKey::parse(&shown.key).unwrap();
@@ -1791,29 +1809,45 @@ mod tests {
             kdf(&current),
             challenge("c5"),
             no_answer(),
-            ("401 Unauthorized", String::new()),
             challenge("c6"),
+            no_answer(),
+            ("401 Unauthorized", String::new()),
+            challenge("c7"),
             ("204 No Content", String::new()),
         ]);
         signed_in(&address, &AccountKey::new().unwrap());
         assert_eq!(new_recovery_key(PASSWORD).unwrap().unsettled, None);
         let requests = served.join().unwrap();
-        assert_eq!(requests[5].json(), requests[2].json());
+        // Every send carries the same body under the same id.
+        for again in [4, 7] {
+            assert_eq!(requests[again].body, requests[2].body);
+            assert_eq!(
+                requests[again].header("idempotency-key"),
+                requests[2].header("idempotency-key")
+            );
+        }
     }
 
     #[test]
     fn busy_resend_leaves_unsettled() {
         // The server failed the second try, and the first may still come through.
+        let updated = || {
+            (
+                "503 Service Unavailable",
+                r#"{"error":{"message":"the server is being updated"}}"#.to_owned(),
+            )
+        };
         let (address, served) = serve(vec![
             kdf(&KdfSettings::new().unwrap()),
             challenge("c5"),
             no_answer(),
-            ("401 Unauthorized", String::new()),
             challenge("c6"),
-            (
-                "503 Service Unavailable",
-                r#"{"error":{"message":"the server is being updated"}}"#.into(),
-            ),
+            no_answer(),
+            ("401 Unauthorized", String::new()),
+            challenge("c7"),
+            updated(),
+            challenge("c8"),
+            updated(),
             ("401 Unauthorized", String::new()),
         ]);
         signed_in(&address, &AccountKey::new().unwrap());
@@ -1830,8 +1864,12 @@ mod tests {
             kdf(&KdfSettings::new().unwrap()),
             challenge("c5"),
             no_answer(),
-            ("401 Unauthorized", String::new()),
             challenge("c6"),
+            no_answer(),
+            ("401 Unauthorized", String::new()),
+            challenge("c7"),
+            ("503 Service Unavailable", "Down for now".into()),
+            challenge("c8"),
             ("503 Service Unavailable", "Down for now".into()),
             ("401 Unauthorized", String::new()),
         ]);
@@ -1848,6 +1886,8 @@ mod tests {
         let (address, served) = serve(vec![
             kdf(&KdfSettings::new().unwrap()),
             challenge("c5"),
+            no_answer(),
+            challenge("c6"),
             no_answer(),
             ("401 Unauthorized", String::new()),
             no_answer(),
@@ -1867,8 +1907,10 @@ mod tests {
             kdf(&current),
             challenge("c6"),
             no_answer(),
-            kdf(&current),
             challenge("c7"),
+            no_answer(),
+            kdf(&current),
+            challenge("c8"),
             ("403 Forbidden", wrong.into()),
             no_answer(),
         ]);
@@ -1885,6 +1927,8 @@ mod tests {
         let (address, served) = serve(vec![
             kdf(&current),
             challenge("c5"),
+            no_answer(),
+            challenge("c6"),
             no_answer(),
             no_answer(),
         ]);
@@ -1917,17 +1961,18 @@ mod tests {
     #[test]
     fn lost_password_counts_made() {
         let current = KdfSettings::new().unwrap();
-        let (address, served) = serve_fn(4, move |requests| match requests.len() {
+        let (address, served) = serve_fn(6, move |requests| match requests.len() {
             1 => kdf(&current),
             2 => challenge("c6"),
-            3 => no_answer(),
+            3 | 5 => no_answer(),
+            4 => challenge("c7"),
             _ => sent_kdf(&requests[2]),
         });
         signed_in(&address, &AccountKey::new().unwrap());
         change_password(PASSWORD, NEW_PASSWORD, false).unwrap();
         let requests = served.join().unwrap();
-        assert!(requests[3].head.starts_with("POST /v2/auth/params "));
-        assert_eq!(requests[3].json()["username"], "anna");
+        assert!(requests[5].head.starts_with("POST /v2/auth/params "));
+        assert_eq!(requests[5].json()["username"], "anna");
     }
 
     #[test]
@@ -1937,16 +1982,25 @@ mod tests {
             kdf(&current),
             challenge("c6"),
             no_answer(),
-            kdf(&current),
             challenge("c7"),
+            no_answer(),
+            kdf(&current),
+            challenge("c8"),
             ("204 No Content", String::new()),
         ]);
         signed_in(&address, &AccountKey::new().unwrap());
         change_password(PASSWORD, NEW_PASSWORD, false).unwrap();
         let requests = served.join().unwrap();
-        assert_eq!(requests[5].json(), requests[2].json());
-        let signature = requests[5].header("vaultime-signature").unwrap();
-        assert!(signature.starts_with("c7."));
+        // The same body under the same id, signed over a new challenge.
+        for (again, challenge) in [(4, "c7."), (7, "c8.")] {
+            assert_eq!(requests[again].body, requests[2].body);
+            assert_eq!(
+                requests[again].header("idempotency-key"),
+                requests[2].header("idempotency-key")
+            );
+            let signature = requests[again].header("vaultime-signature").unwrap();
+            assert!(signature.starts_with(challenge), "{signature}");
+        }
     }
 
     #[test]
@@ -1955,11 +2009,11 @@ mod tests {
         let current = KdfSettings::new().unwrap();
         let wrong =
             r#"{"error":{"code":"wrong_password","message":"the current password is wrong"}}"#;
-        let (address, served) = serve_fn(7, move |requests| match requests.len() {
-            1 | 4 => kdf(&current),
-            2 | 5 => challenge("c6"),
-            3 => no_answer(),
-            6 => ("403 Forbidden", wrong.into()),
+        let (address, served) = serve_fn(9, move |requests| match requests.len() {
+            1 | 6 => kdf(&current),
+            2 | 4 | 7 => challenge("c6"),
+            3 | 5 => no_answer(),
+            8 => ("403 Forbidden", wrong.into()),
             _ => sent_kdf(&requests[2]),
         });
         signed_in(&address, &AccountKey::new().unwrap());
@@ -1973,6 +2027,8 @@ mod tests {
         let (address, served) = serve(vec![
             kdf(&current),
             challenge("c6"),
+            no_answer(),
+            challenge("c7"),
             no_answer(),
             no_answer(),
         ]);
@@ -1990,8 +2046,12 @@ mod tests {
             kdf(&current),
             challenge("c6"),
             no_answer(),
-            kdf(&current),
             challenge("c7"),
+            no_answer(),
+            kdf(&current),
+            challenge("c8"),
+            no_answer(),
+            challenge("c9"),
             no_answer(),
             kdf(&current),
         ]);
@@ -2053,6 +2113,8 @@ mod tests {
             kdf(&KdfSettings::new().unwrap()),
             challenge("c8"),
             no_answer(),
+            challenge("c9"),
+            no_answer(),
             refused(),
             refused(),
         ]);
@@ -2065,7 +2127,7 @@ mod tests {
         );
         assert_eq!(session::kept().unwrap(), None);
         let requests = served.join().unwrap();
-        assert!(requests[3].head.starts_with("GET /v2/account/challenge "));
+        assert!(requests[5].head.starts_with("GET /v2/account/challenge "));
     }
 
     #[test]
@@ -2075,14 +2137,16 @@ mod tests {
             challenge("c8"),
             no_answer(),
             challenge("c9"),
+            no_answer(),
             challenge("c10"),
+            challenge("c11"),
             ("204 No Content", String::new()),
         ]);
         signed_in(&address, &AccountKey::new().unwrap());
         delete_account(PASSWORD).unwrap();
         let requests = served.join().unwrap();
-        assert!(requests[5].head.starts_with("DELETE /v2/account "));
-        assert_eq!(requests[5].json(), requests[2].json());
+        assert!(requests[7].head.starts_with("DELETE /v2/account "));
+        assert_eq!(requests[7].json(), requests[2].json());
         assert_eq!(session::kept().unwrap(), None);
     }
 
@@ -2093,6 +2157,8 @@ mod tests {
             challenge("c8"),
             no_answer(),
             challenge("c9"),
+            no_answer(),
+            challenge("c10"),
             refused(),
             refused(),
         ]);
@@ -2112,6 +2178,8 @@ mod tests {
         let (address, served) = serve(vec![
             kdf(&KdfSettings::new().unwrap()),
             challenge("c8"),
+            no_answer(),
+            challenge("c9"),
             no_answer(),
             no_answer(),
         ]);
@@ -2176,11 +2244,40 @@ mod tests {
             4,
             made_account(0, vec![("504 Gateway Timeout", String::new())], 1),
         );
+        note_replaying(&address);
         let shown = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
         let requests = served.join().unwrap();
         assert!(requests[1].head.starts_with("POST /v2/auth/params "));
         assert!(requests[3].head.starts_with("POST /v2/devices/register "));
         signed_up_with(&shown, &requests);
+    }
+
+    #[test]
+    fn older_server_refuses_account_changes() {
+        // A server of 0.8, asked each time, as its owner may update it.
+        let old = || {
+            let health = json!({ "service": "vaultime-api", "sign_in": 2 });
+            ("200 OK", health.to_string())
+        };
+        let (address, served) = serve(vec![old(), old(), old()]);
+        let outdated = |error: VaultimeError| {
+            assert_eq!(
+                error.to_string(),
+                VaultimeError::Cloud(SERVER_OUTDATED.into()).to_string()
+            );
+        };
+        outdated(sign_up(&address, "anna", PASSWORD, None, &device()).unwrap_err());
+        let recovery = RecoveryKey::new().unwrap().display();
+        outdated(recover(&address, "anna", &recovery, PASSWORD, &device()).unwrap_err());
+        super::super::fake::signed_in(&address, "account-1", &AccountKey::new().unwrap());
+        outdated(change_password(PASSWORD, NEW_PASSWORD, false).unwrap_err());
+        let requests = served.join().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(
+            requests
+                .iter()
+                .all(|sent| sent.head.starts_with("GET /healthz "))
+        );
     }
 
     #[test]
@@ -2192,6 +2289,7 @@ mod tests {
             ("200 OK", made_up.to_string()),
             ("201 Created", session_reply("anna")),
         ]);
+        note_replaying(&address);
         let shown = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
         let requests = served.join().unwrap();
         let (first, again) = (requests[0].json(), requests[2].json());
@@ -2205,6 +2303,7 @@ mod tests {
     #[test]
     fn unknown_sign_up_finished_later() {
         let (address, served) = serve_fn(5, made_account(0, vec![no_answer(), no_answer()], 1));
+        note_replaying(&address);
         let unsettled = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
         assert!(unsettled.unsettled.unwrap().contains("could not tell"));
         assert_eq!(session::kept().unwrap(), None);
@@ -2226,6 +2325,7 @@ mod tests {
             ("409 Conflict", taken.into()),
             no_answer(),
         ]);
+        note_replaying(&address);
         let shown = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
         assert!(shown.unsettled.unwrap().contains("could not tell"));
         assert!(RecoveryKey::parse(&shown.key).is_some());
@@ -2241,6 +2341,7 @@ mod tests {
             ("200 OK", "{}".into()),
         ];
         let (address, served) = serve_fn(5, made_account(0, before, 1));
+        note_replaying(&address);
         secure_storage::fail_after(2, 1, false);
         let pending = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
         assert!(pending.unsettled.unwrap().contains("could not sign in"));
@@ -2316,6 +2417,7 @@ mod tests {
         };
         let before = vec![no_answer(), made_up(), no_answer(), made_up()];
         let (address, served) = serve_fn(7, made_account(0, before, 1));
+        note_replaying(&address);
         let pending = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
         assert!(pending.unsettled.unwrap().contains("in case the last try"));
         // The last one came through after all.
@@ -2331,6 +2433,7 @@ mod tests {
             no_answer(),
             ("201 Created", session_reply("anna")),
         ]);
+        note_replaying(&address);
         let pending = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
         assert!(pending.unsettled.is_some());
         sign_out().unwrap();
@@ -2349,6 +2452,7 @@ mod tests {
             ("201 Created", session_reply("bob")),
         ];
         let (address, served) = serve_fn(6, made_account(0, before, 1));
+        note_replaying(&address);
         let pending = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
         sign_up_shown(&address, "bob", PASSWORD, None, &device()).unwrap();
         // Bob signs out before Anna's sign-up goes on.
@@ -2361,6 +2465,7 @@ mod tests {
     #[test]
     fn sign_up_takes_first_password() {
         let (address, served) = serve_fn(6, made_account(0, vec![no_answer(), no_answer()], 2));
+        note_replaying(&address);
         sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
         let error = sign_up_shown(&address, "anna", NEW_PASSWORD, None, &device()).unwrap_err();
         assert!(error.to_string().contains("first time"), "{error}");
@@ -2438,6 +2543,7 @@ mod tests {
         let body = json!({
             "service": "vaultime-api",
             "sign_in": crate::constants::SIGN_IN_VERSION,
+            "replay": crate::constants::REPLAY_VERSION,
         });
         ("200 OK", body.to_string())
     }
@@ -2530,10 +2636,8 @@ mod tests {
             health(),
             ("200 OK", renewed.clone()),
             ("200 OK", backups.clone()),
-            health(),
             ("200 OK", renewed.clone()),
             ("200 OK", backups.clone()),
-            health(),
             ("200 OK", renewed),
             ("200 OK", backups),
             ("200 OK", session_reply("anna@example.com")),
@@ -2564,7 +2668,7 @@ mod tests {
         assert!(requests[2].head.starts_with("GET /v1/backups "));
         assert_eq!(requests[2].header("authorization"), Some("Bearer renewed"));
         assert_eq!(
-            moved_key(&requests[9].json(), NEW_PASSWORD).legacy(),
+            moved_key(&requests[7].json(), NEW_PASSWORD).legacy(),
             Some(&*legacy)
         );
     }
@@ -2657,8 +2761,8 @@ mod tests {
 
     #[test]
     fn unknown_move_finished_later() {
-        let before = vec![health(), renewed(), no_answer(), no_answer(), health()];
-        let (address, served) = serve_fn(8, made_account(2, before, 1));
+        let before = vec![health(), renewed(), no_answer(), no_answer()];
+        let (address, served) = serve_fn(7, made_account(2, before, 1));
         signed_in_with_old(&address);
         let error = move_old_account(OLD_PASSWORD, NEW_PASSWORD, None, &device()).unwrap_err();
         assert!(
@@ -2669,7 +2773,7 @@ mod tests {
         // Trying again asks the server first and finishes with the same keys.
         let shown = move_old_account_shown(OLD_PASSWORD, NEW_PASSWORD, None, &device()).unwrap();
         let requests = served.join().unwrap();
-        assert!(requests[5].head.starts_with("POST /v2/auth/params "));
+        assert!(requests[4].head.starts_with("POST /v2/auth/params "));
         signed_up_with(&shown, &requests[2..]);
         assert_eq!(old_account().unwrap(), None);
     }

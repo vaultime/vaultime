@@ -4,37 +4,64 @@
 //! Requests to the Vaultime server the player runs. Every change to the
 //! account carries a signature of the account key over a challenge the
 //! server handed out once, the request's path and its body.
+//!
+//! Every change of a signed-in device carries an id, one for each change
+//! the player starts, so a server that replays answers a change sent again
+//! under its id with what it answered the first time, and nothing happens
+//! twice. A change goes again only to such a server, as its health check
+//! says. Renewals and the changes that open a sign-in, as a sign-up, carry
+//! none yet, as such a server renews a sign-in that sent an id only under
+//! ids of its own.
 
 use std::io::Read;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ed25519_dalek::{Signer, SigningKey};
 use log::warn;
-use reqwest::blocking::{Client, RequestBuilder, Response};
-use reqwest::header::CONTENT_TYPE;
+use reqwest::blocking::{Client, Request, RequestBuilder, Response};
+use reqwest::header::{CONTENT_TYPE, HeaderValue, RETRY_AFTER};
 use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 use crate::backup::remote::{USER_AGENT, checked_base_url};
 use crate::cloud::certificate::{self, Refused, Seen};
 use crate::constants::{
     CLOUD_ANSWER_MAX_BYTES, CLOUD_IDLE_CONNECTION_TIMEOUT, CLOUD_LEAST_TRANSFER_BYTES_PER_SEC,
-    CLOUD_REQUEST_TIMEOUT,
+    CLOUD_REQUEST_TIMEOUT, LOST_ANSWER_RESEND_PAUSE_MS, LOST_ANSWER_RESENDS, REPLAY_VERSION,
+    REQUEST_ID_BYTES, REQUEST_IN_PROGRESS_WAIT_MAX_SECS,
 };
 use crate::error::{PinnedBy, Result, VaultimeError};
 use crate::hex;
 
 /// Header of a signed request. Same as `SIGNATURE_HEADER` in the API.
 const SIGNATURE_HEADER: &str = "vaultime-signature";
+/// Header that names a change by its id, written as a Structured Field
+/// string.
+const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 /// Error code of the server when another install now writes as this PC.
 const WRITER_MOVED: &str = "writer_moved";
 /// The code of a backup the server refuses as too soon after the last.
 pub(crate) const TOO_SOON: &str = "too_soon";
 /// The code of a change of keys whose current password is wrong.
 const WRONG_PASSWORD: &str = "wrong_password";
+/// The code of a change another send of which still runs on the server.
+const REQUEST_IN_PROGRESS: &str = "request_in_progress";
+/// The code of a change whose id named a change with another body before.
+const IDEMPOTENCY_KEY_REUSED: &str = "idempotency_key_reused";
+
+/// Shown for a server too old for what a step needs: to sign in at all, or
+/// to take account changes and a phone's join.
+pub const SERVER_OUTDATED: &str =
+    "this server runs an older Vaultime. Its owner needs to update it first.";
+
+/// Shown when the server refused a change as its id named another one
+/// before, which only a mistake in Vaultime makes.
+const KEY_REUSED: &str = "the server refused this change, as Vaultime sent another one under \
+    its id before. Try again, and if it stays, update Vaultime.";
 
 /// The client of the server this device reached last, with the checks it
 /// made for it, so the next requests there reuse its connections and the
@@ -164,6 +191,145 @@ pub enum Once<T> {
     Lost(VaultimeError),
 }
 
+impl<T> Once<T> {
+    /// The answer, with an answer that got lost as the error.
+    pub fn into_answer(self) -> Result<Answer<T>> {
+        match self {
+            Self::Answered(answer) => Ok(answer),
+            Self::Lost(error) => Err(error),
+        }
+    }
+}
+
+/// The id of a change the player started: random bits from the system,
+/// sent with every send of that change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestId(String);
+
+impl RequestId {
+    pub fn new() -> Result<Self> {
+        let mut bytes = [0_u8; REQUEST_ID_BYTES];
+        getrandom::fill(&mut bytes)
+            .map_err(|error| VaultimeError::Cloud(format!("no random bytes: {error}")))?;
+        Ok(Self(hex::encode(&bytes)))
+    }
+
+    /// The id as its header carries it, a Structured Field string.
+    fn header(&self) -> HeaderValue {
+        HeaderValue::from_str(&format!("\"{}\"", self.0)).expect("hex in quotes is a header value")
+    }
+}
+
+/// A change as it goes to the server, made once for each change the player
+/// starts, so every send of it carries the same id and the same body.
+pub struct Change {
+    id: RequestId,
+    method: Method,
+    path: String,
+    body: Option<Zeroizing<Vec<u8>>>,
+}
+
+impl Change {
+    /// A change to `path` of the API, with `body` as JSON.
+    pub fn new(method: Method, path: &str, body: Option<&impl Serialize>) -> Result<Self> {
+        let body = body
+            .map(|body| serde_json::to_vec(body).map(Zeroizing::new))
+            .transpose()
+            .map_err(|error| VaultimeError::Cloud(format!("failed to write a request: {error}")))?;
+        Ok(Self {
+            id: RequestId::new()?,
+            method,
+            path: path.to_owned(),
+            body,
+        })
+    }
+
+    pub fn id(&self) -> &RequestId {
+        &self.id
+    }
+
+    fn bytes(&self) -> &[u8] {
+        self.body.as_deref().map_or(&[], Vec::as_slice)
+    }
+}
+
+/// What a send of a change found.
+enum Tried {
+    /// Nothing left this device.
+    Unsent(VaultimeError),
+    /// An answer that holds for the change, or a refusal of it.
+    Answered(Answer<Response>),
+    /// The server failed it and made nothing of this send.
+    Failed(Refusal),
+    /// It may have reached the server, whose answer got lost.
+    Lost(VaultimeError),
+    /// Another send of it still runs on the server, which asks to wait.
+    Running(Refusal, Duration),
+    /// The server refuses its id, which named another change before.
+    Reused(Refusal),
+}
+
+/// What the health check of a server says of its replay.
+#[derive(Deserialize)]
+struct Health {
+    /// Servers before 0.9 send none.
+    #[serde(default)]
+    replay: u32,
+}
+
+/// The servers this run found to replay, by address. One without it is
+/// asked again each time, as its owner may update it meanwhile.
+#[cfg(not(test))]
+fn replaying() -> MutexGuard<'static, Vec<String>> {
+    static REPLAYING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    REPLAYING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The same for each test thread, as each runs servers of its own.
+#[cfg(test)]
+fn replaying() -> MutexGuard<'static, Vec<String>> {
+    thread_local! {
+        static REPLAYING: &'static Mutex<Vec<String>> = Box::leak(Box::default());
+    }
+    REPLAYING.with(|replaying| replaying.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// Notes the server at `address` as one that replays, as an earlier step
+/// of this run found, for tests of what comes after.
+#[cfg(test)]
+pub(crate) fn note_replaying(address: &str) {
+    replaying().push(checked_base_url(address).unwrap());
+}
+
+/// The pause before a change goes again after its answer got lost or the
+/// server failed it.
+fn resend_pause() -> Duration {
+    Duration::from_millis(LOST_ANSWER_RESEND_PAUSE_MS)
+}
+
+/// How long the server asks to wait before a change goes again, by the
+/// seconds of its `Retry-After` header, at most
+/// `REQUEST_IN_PROGRESS_WAIT_MAX_SECS`, else the pause before any resend.
+fn asked_wait(retry_after: Option<&str>) -> Duration {
+    retry_after
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map_or_else(resend_pause, |secs| {
+            Duration::from_secs(secs.min(REQUEST_IN_PROGRESS_WAIT_MAX_SECS))
+        })
+}
+
+/// The JSON of `once`, with an answer that broke off as one that got lost.
+fn read_once<T: DeserializeOwned>(once: Once<Response>) -> Once<T> {
+    match once {
+        Once::Answered(Ok(response)) => match read(response) {
+            Ok(answer) => Once::Answered(Ok(answer)),
+            Err(error) => Once::Lost(error),
+        },
+        Once::Answered(Err(refusal)) => Once::Answered(Err(refusal)),
+        Once::Lost(error) => Once::Lost(error),
+    }
+}
+
 impl Server {
     pub fn new(address: &str) -> Result<Self> {
         Self::with_pin(address, None)
@@ -275,8 +441,9 @@ impl Server {
         read_answer_within(self.exchange(request)?, largest)
     }
 
-    /// Sends a change the server makes once, telling apart an answer that
-    /// got lost, after which the change may have gone through.
+    /// Sends a change without an id once, as a renewal or a change that
+    /// opens a sign-in, telling apart an answer that got lost, after which
+    /// the change may have gone through.
     pub fn send_once<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<Once<T>> {
         let response = match request.send() {
             Ok(response) => response,
@@ -330,7 +497,8 @@ impl Server {
         self.send(request)?.map_err(Refusal::into_error)
     }
 
-    /// Sends `body` signed by `signer` over `challenge`, as an account change.
+    /// Sends `body` signed by `signer` over `challenge`, once and without an
+    /// id, as a change that opens a sign-in.
     pub fn signed<T: DeserializeOwned>(
         &self,
         method: Method,
@@ -343,7 +511,7 @@ impl Server {
     }
 
     /// The request `signed` sends.
-    pub fn signed_request(
+    fn signed_request(
         &self,
         method: Method,
         path: &str,
@@ -372,7 +540,7 @@ impl Server {
 
     /// Sends a body the new keys of an account sign under `label`, as a
     /// sign-up or the move of an account of 0.7 does, which the server
-    /// makes once.
+    /// makes once, without an id, as it opens a sign-in.
     pub fn self_signed<T: DeserializeOwned>(
         &self,
         path: &str,
@@ -389,6 +557,201 @@ impl Server {
             .header(CONTENT_TYPE, "application/json")
             .body(bytes);
         self.send_once(request)
+    }
+
+    /// One send of `change` with the token of a session if any.
+    fn change_request(&self, change: &Change, token: Option<&str>) -> RequestBuilder {
+        let mut request = self.request(change.method.clone(), &change.path, token);
+        if let Some(body) = &change.body {
+            request = request
+                .timeout(body_wait(body.len()))
+                .header(CONTENT_TYPE, "application/json")
+                .body(body.to_vec());
+        }
+        request
+    }
+
+    /// Sends `change` signed by `signer` over a challenge, as an account
+    /// change, under its id on every send, see `deliver`. Each send signs
+    /// over the challenge `challenge` hands out for it, as the one before
+    /// may be spent.
+    pub fn send_signed<T: DeserializeOwned>(
+        &self,
+        change: &Change,
+        token: Option<&str>,
+        signer: &SigningKey,
+        mut challenge: impl FnMut() -> Result<String>,
+    ) -> Result<Once<T>> {
+        Ok(read_once(self.deliver(change.id(), || {
+            let signature = change_signature(
+                signer,
+                &challenge()?,
+                change.method.as_str(),
+                &change.path,
+                change.bytes(),
+            );
+            Ok(self
+                .change_request(change, token)
+                .header(SIGNATURE_HEADER, signature))
+        })?))
+    }
+
+    /// Sends what `build` makes. A read goes once and fails when it got no
+    /// answer. A change carries `id` on every send and goes again, built
+    /// anew, after a pause when its answer got lost or the server failed it,
+    /// and after the wait the server asks for while another send of it
+    /// still runs there, at most `LOST_ANSWER_RESENDS` times and only to a
+    /// server that replays, which answers a send that came through before
+    /// with what it answered then. A change that may have come through ends
+    /// as lost. It fails when nothing left this device, or when the server
+    /// refuses its id as another change's.
+    pub fn deliver(
+        &self,
+        id: &RequestId,
+        mut build: impl FnMut() -> Result<RequestBuilder>,
+    ) -> Result<Once<Response>> {
+        // What the sends before found, kept for a resend that never leaves.
+        let mut before: Option<Once<Response>> = None;
+        // Whether a send before may have reached the server.
+        let mut arrived = false;
+        let mut resends = 0;
+        loop {
+            let made = build().and_then(|request| {
+                let (client, request) = request.build_split();
+                request.map(|request| (client, request)).map_err(|error| {
+                    VaultimeError::Cloud(format!("failed to write a request: {error}"))
+                })
+            });
+            let (client, mut request) = match made {
+                Ok(made) => made,
+                Err(error) => return before.ok_or(error),
+            };
+            if request.method().is_safe() {
+                return self.exchange_built(&client, request).map(Once::Answered);
+            }
+            request
+                .headers_mut()
+                .insert(IDEMPOTENCY_KEY_HEADER, id.header());
+            let (outcome, wait) = match self.try_change(&client, request) {
+                Tried::Unsent(error) => return before.ok_or(error),
+                Tried::Answered(answer) => return Ok(Once::Answered(answer)),
+                Tried::Reused(refusal) => {
+                    log::error!(
+                        "the server refused a change as its id named another one: {}",
+                        refusal.message
+                    );
+                    return Err(VaultimeError::Cloud(KEY_REUSED.into()));
+                }
+                Tried::Failed(refusal) if arrived => {
+                    (Once::Lost(refusal.into_error()), resend_pause())
+                }
+                Tried::Failed(refusal) => (Once::Answered(Err(refusal)), resend_pause()),
+                Tried::Lost(error) => {
+                    arrived = true;
+                    (Once::Lost(error), resend_pause())
+                }
+                Tried::Running(refusal, wait) => {
+                    arrived = true;
+                    (Once::Lost(refusal.into_error()), wait)
+                }
+            };
+            if resends == LOST_ANSWER_RESENDS || !self.replays_now() {
+                return Ok(outcome);
+            }
+            resends += 1;
+            warn!("a change goes again under its id, as its answer got lost or the server failed");
+            before = Some(outcome);
+            std::thread::sleep(wait);
+        }
+    }
+
+    /// Sends a read once, as `exchange` does.
+    fn exchange_built(&self, client: &Client, request: Request) -> Result<Answer<Response>> {
+        let response = client
+            .execute(request)
+            .map_err(|error| self.refused.explain(unreachable(error)))?;
+        if response.status().is_success() {
+            Ok(Ok(response))
+        } else {
+            Ok(Err(Refusal::of(response)))
+        }
+    }
+
+    /// One send of a change, told apart by what may follow it.
+    fn try_change(&self, client: &Client, request: Request) -> Tried {
+        let response = match client.execute(request) {
+            Ok(response) => response,
+            Err(error) if error.is_connect() || error.is_builder() => {
+                return Tried::Unsent(self.refused.explain(unreachable(error)));
+            }
+            Err(error) => return Tried::Lost(unreachable(error)),
+        };
+        let status = response.status();
+        if status.is_success() {
+            return Tried::Answered(Ok(response));
+        }
+        let wait = asked_wait(
+            response
+                .headers()
+                .get(RETRY_AFTER)
+                .and_then(|value| value.to_str().ok()),
+        );
+        let refusal = Refusal::of(response);
+        let code = refusal.code.as_deref();
+        match status {
+            // A proxy that gave up waiting for the server, which may have
+            // made it.
+            StatusCode::BAD_GATEWAY | StatusCode::GATEWAY_TIMEOUT => {
+                Tried::Lost(refusal.into_error())
+            }
+            StatusCode::INTERNAL_SERVER_ERROR | StatusCode::SERVICE_UNAVAILABLE => {
+                Tried::Failed(refusal)
+            }
+            StatusCode::CONFLICT if code == Some(REQUEST_IN_PROGRESS) => {
+                Tried::Running(refusal, wait)
+            }
+            StatusCode::UNPROCESSABLE_ENTITY if code == Some(IDEMPOTENCY_KEY_REUSED) => {
+                Tried::Reused(refusal)
+            }
+            _ => Tried::Answered(Err(refusal)),
+        }
+    }
+
+    /// Whether the server keeps the answer of each change under its id and
+    /// answers a resend with it, as its health check says. Read once a run
+    /// for a server that does.
+    pub fn replays(&self) -> Result<bool> {
+        if replaying().contains(&self.address) {
+            return Ok(true);
+        }
+        let health: Health = self
+            .send(self.request(Method::GET, "/healthz", None))?
+            .map_err(Refusal::into_error)?;
+        let replays = health.replay >= REPLAY_VERSION;
+        let mut found = replaying();
+        if replays && !found.contains(&self.address) {
+            found.push(self.address.clone());
+        }
+        Ok(replays)
+    }
+
+    /// The same, as no when the health check does not answer.
+    fn replays_now(&self) -> bool {
+        self.replays().unwrap_or_else(|error| {
+            warn!("could not ask whether the server takes a change again: {error}");
+            false
+        })
+    }
+
+    /// Fails with `SERVER_OUTDATED` unless the server replays, before a
+    /// change whose answer must never get lost: an account change or a
+    /// phone's join.
+    pub fn require_replay(&self) -> Result<()> {
+        if self.replays()? {
+            Ok(())
+        } else {
+            Err(VaultimeError::Cloud(SERVER_OUTDATED.into()))
+        }
     }
 }
 
@@ -576,7 +939,7 @@ mod tests {
     use ed25519_dalek::{Signature, Verifier};
     use serde_json::{Value, json};
 
-    use super::super::fake::serve;
+    use super::super::fake::{self, NO_ANSWER, serve};
     use super::*;
 
     #[test]
@@ -659,22 +1022,22 @@ mod tests {
         }
     }
 
+    /// Sends `change` to the server at `address` with a token, signed over
+    /// `challenge` on every send.
+    fn signed(address: &str, change: &Change, challenge: &str) -> Result<Once<Value>> {
+        let signer = SigningKey::from_bytes(&[4; 32]);
+        Server::new(address)
+            .unwrap()
+            .send_signed(change, Some("token"), &signer, || Ok(challenge.to_owned()))
+    }
+
     #[test]
     fn change_signed_as_server_checks() {
         let (address, handed) = serve(vec![("204 No Content", String::new())]);
-        let server = Server::new(&format!("{address}/")).unwrap();
-        let signer = SigningKey::from_bytes(&[4; 32]);
         let body = json!({ "sign_out_others": true });
-        let answer: Answer<Value> = server
-            .signed(
-                Method::POST,
-                "/v2/account/password",
-                Some("token"),
-                Some(&body),
-                ("ab12", &signer),
-            )
-            .unwrap();
-        assert_eq!(answer.unwrap(), Value::Null);
+        let change = Change::new(Method::POST, "/v2/account/password", Some(&body)).unwrap();
+        let once = signed(&format!("{address}/"), &change, "ab12").unwrap();
+        assert!(matches!(once, Once::Answered(Ok(Value::Null))));
 
         let sent = &handed.join().unwrap()[0];
         assert!(
@@ -693,6 +1056,7 @@ mod tests {
             hex::encode(&Sha256::digest(sent.body.as_bytes()))
         );
         let signature = Signature::from_slice(&hex::decode(signature).unwrap()).unwrap();
+        let signer = SigningKey::from_bytes(&[4; 32]);
         signer
             .verifying_key()
             .verify(message.as_bytes(), &signature)
@@ -703,27 +1067,240 @@ mod tests {
     fn signed_path_skips_server_prefix() {
         let (address, handed) = serve(vec![("200 OK", "{}".into())]);
         // A proxy that serves the API below /vaultime hands the server /v2/...
-        let server = Server::new(&format!("{address}/vaultime")).unwrap();
-        let signer = SigningKey::from_bytes(&[4; 32]);
-        let _: Answer<Value> = server
-            .signed(
-                Method::DELETE,
-                "/v2/devices/7",
-                Some("token"),
-                None::<&Value>,
-                ("c1", &signer),
-            )
-            .unwrap();
+        let change = Change::new(Method::DELETE, "/v2/devices/7", None::<&Value>).unwrap();
+        signed(&format!("{address}/vaultime"), &change, "c1").unwrap();
         let sent = &handed.join().unwrap()[0];
         assert!(
             sent.head.starts_with("DELETE /vaultime/v2/devices/7 "),
             "{}",
             sent.head
         );
+        let signer = SigningKey::from_bytes(&[4; 32]);
         assert_eq!(
             sent.header("vaultime-signature").unwrap(),
             change_signature(&signer, "c1", "DELETE", "/v2/devices/7", b"")
         );
+    }
+
+    /// The health check of a server that names `replay`.
+    fn health(replay: u32) -> (&'static str, String) {
+        let body = json!({ "service": "vaultime-api", "sign_in": 2, "replay": replay });
+        ("200 OK", body.to_string())
+    }
+
+    /// The id `request` carries, without its quotes.
+    fn sent_id(request: &fake::Request) -> &str {
+        let quoted = request.header("idempotency-key").unwrap();
+        quoted
+            .strip_prefix('"')
+            .and_then(|id| id.strip_suffix('"'))
+            .unwrap()
+    }
+
+    /// A change of the tags, as a test sends it.
+    fn tags() -> Change {
+        Change::new(Method::POST, "/v2/tags", Some(&json!({ "tags": [] }))).unwrap()
+    }
+
+    #[test]
+    fn change_keeps_its_id() {
+        // Its resend carries the same id and body, a new change a new id.
+        let (address, served) = serve(vec![
+            ("500 Internal Server Error", "{}".into()),
+            health(1),
+            ("204 No Content", String::new()),
+            ("204 No Content", String::new()),
+        ]);
+        let change = tags();
+        let once = signed(&address, &change, "c1").unwrap();
+        assert!(matches!(once, Once::Answered(Ok(Value::Null))));
+        signed(&address, &tags(), "c2").unwrap();
+
+        let requests = served.join().unwrap();
+        assert!(requests[1].head.starts_with("GET /healthz "));
+        let id = sent_id(&requests[0]);
+        assert_eq!(id, change.id().0);
+        assert_eq!(id.len(), 2 * REQUEST_ID_BYTES);
+        assert!(
+            id.chars()
+                .all(|digit| matches!(digit, '0'..='9' | 'a'..='f'))
+        );
+        assert_eq!(sent_id(&requests[2]), id);
+        assert_eq!(requests[2].body, requests[0].body);
+        assert_ne!(sent_id(&requests[3]), id);
+    }
+
+    #[test]
+    fn failed_change_sent_again() {
+        // A 500 or a 503, signed over a new challenge, under the same id.
+        for failed in ["500 Internal Server Error", "503 Service Unavailable"] {
+            let (address, served) = serve(vec![
+                (failed, "{}".into()),
+                ("204 No Content", String::new()),
+            ]);
+            note_replaying(&address);
+            let change = tags();
+            let mut challenges = ["c1", "c2"].into_iter();
+            let once = Server::new(&address)
+                .unwrap()
+                .send_signed::<Value>(&change, None, &SigningKey::from_bytes(&[4; 32]), || {
+                    Ok(challenges.next().unwrap().to_owned())
+                })
+                .unwrap();
+            assert!(matches!(once, Once::Answered(Ok(Value::Null))), "{failed}");
+            let requests = served.join().unwrap();
+            assert_eq!(sent_id(&requests[0]), sent_id(&requests[1]));
+            let challenge = |request: &fake::Request| {
+                let signature = request.header("vaultime-signature").unwrap();
+                signature.split_once('.').unwrap().0.to_owned()
+            };
+            assert_eq!(
+                (challenge(&requests[0]), challenge(&requests[1])),
+                ("c1".into(), "c2".into())
+            );
+        }
+    }
+
+    #[test]
+    fn failed_twice_counts_refused() {
+        // No send came through, so the last refusal holds.
+        let (address, served) = serve(vec![
+            ("503 Service Unavailable", "{}".into()),
+            ("500 Internal Server Error", "{}".into()),
+        ]);
+        note_replaying(&address);
+        let once = signed(&address, &tags(), "c1").unwrap();
+        let Once::Answered(Err(refusal)) = once else {
+            panic!("the server's refusal holds");
+        };
+        assert_eq!(refusal.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(served.join().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn lost_then_failed_counts_lost() {
+        // The first may have come through, which a failure after it hides.
+        let (address, served) = serve(vec![
+            (NO_ANSWER, String::new()),
+            ("503 Service Unavailable", "{}".into()),
+        ]);
+        note_replaying(&address);
+        assert!(matches!(
+            signed(&address, &tags(), "c1").unwrap(),
+            Once::Lost(_)
+        ));
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn lost_answer_comes_again() {
+        let (address, served) = serve(vec![
+            (NO_ANSWER, String::new()),
+            ("200 OK", r#"{"done":true}"#.into()),
+        ]);
+        note_replaying(&address);
+        let once = signed(&address, &tags(), "c1").unwrap();
+        assert!(matches!(once, Once::Answered(Ok(answer)) if answer["done"] == true));
+        let requests = served.join().unwrap();
+        assert_eq!(sent_id(&requests[0]), sent_id(&requests[1]));
+        assert_eq!(requests[0].body, requests[1].body);
+    }
+
+    #[test]
+    fn running_change_waits_asked() {
+        // The first send still runs, and the server asks to wait a second.
+        let running = r#"{"error":{"code":"request_in_progress","message":"it still runs"}}"#;
+        let (address, served) = serve(vec![
+            ("409 Conflict\r\nRetry-After: 1", running.into()),
+            ("204 No Content", String::new()),
+        ]);
+        note_replaying(&address);
+        let started = std::time::Instant::now();
+        let once = signed(&address, &tags(), "c1").unwrap();
+        assert!(matches!(once, Once::Answered(Ok(Value::Null))));
+        assert!(started.elapsed() >= Duration::from_secs(1));
+        let requests = served.join().unwrap();
+        assert_eq!(sent_id(&requests[0]), sent_id(&requests[1]));
+    }
+
+    #[test]
+    fn asked_wait_has_a_cap() {
+        assert_eq!(asked_wait(Some(" 2 ")), Duration::from_secs(2));
+        let cap = Duration::from_secs(REQUEST_IN_PROGRESS_WAIT_MAX_SECS);
+        assert_eq!(asked_wait(Some("86400")), cap);
+        // A date or nothing waits as any resend does.
+        assert_eq!(
+            asked_wait(Some("Wed, 21 Oct 2026 07:28:00 GMT")),
+            resend_pause()
+        );
+        assert_eq!(asked_wait(None), resend_pause());
+    }
+
+    #[test]
+    fn reused_id_fails_change() {
+        let reused = r#"{"error":{"code":"idempotency_key_reused","message":"another body"}}"#;
+        let (address, served) = serve(vec![("422 Unprocessable Entity", reused.into())]);
+        note_replaying(&address);
+        let error = signed(&address, &tags(), "c1").err().unwrap();
+        assert_eq!(error.kind(), "cloud");
+        assert!(
+            error.to_string().contains("sent another one under its id"),
+            "{error}"
+        );
+        assert_eq!(served.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn older_server_gets_change_once() {
+        // A server before 0.9 might make it twice.
+        let (address, served) = serve(vec![("500 Internal Server Error", "{}".into()), health(0)]);
+        let once = signed(&address, &tags(), "c1").unwrap();
+        assert!(matches!(once, Once::Answered(Err(refusal)) if refusal.status.as_u16() == 500));
+        let requests = served.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1].head.starts_with("GET /healthz "));
+    }
+
+    #[test]
+    fn health_read_once_a_run() {
+        // For a server that replays, while one without is asked each time.
+        let (address, served) = serve(vec![
+            health(1),
+            ("500 Internal Server Error", "{}".into()),
+            ("204 No Content", String::new()),
+        ]);
+        let api = Server::new(&address).unwrap();
+        api.require_replay().unwrap();
+        api.require_replay().unwrap();
+        signed(&address, &tags(), "c1").unwrap();
+        assert_eq!(served.join().unwrap().len(), 3);
+
+        let (address, served) = serve(vec![health(0), health(0)]);
+        let api = Server::new(&address).unwrap();
+        for _ in 0..2 {
+            let error = api.require_replay().unwrap_err();
+            assert_eq!(
+                error.user_message(),
+                "This server runs an older Vaultime. Its owner needs to update it first."
+            );
+        }
+        assert_eq!(served.join().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn reads_go_once() {
+        // Without an id, also once their answer got lost.
+        let (address, served) = serve(vec![("503 Service Unavailable", "{}".into())]);
+        note_replaying(&address);
+        let api = Server::new(&address).unwrap();
+        let id = RequestId::new().unwrap();
+        let once = api
+            .deliver(&id, || Ok(api.request(Method::GET, "/v2/storage", None)))
+            .unwrap();
+        assert!(matches!(once, Once::Answered(Err(_))));
+        let requests = served.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].header("idempotency-key"), None);
     }
 
     #[test]

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Cloud backup
+
+- **A change goes again, never twice.** Every change a signed-in device makes to your account or its backups, apart from signing out, carries an id of its own. When its answer gets lost, or the server fails it or still works on it, Vaultime sends it again under that id, and a server of 0.9 answers with what it did the first time. Creating an account, a new password or recovery key, Forgot your password, deleting the account, moving from 0.7 and a phone joining ask the server first and say when its owner needs to update it, while signing in and backups go on with an older server.
+
 ### Your own server
 
 - **Update the server first.** The health check `/healthz` and the answer to a challenge now say `"replay": 1`, as the server answers a resent change with the answer it kept. Vaultime 0.9 changes an account or lets a phone join only on a server that says so and asks to update it otherwise, while backups and renewals of a sign-in go on with a server of 0.8. Update with `docker compose pull` and `docker compose up -d`. Vaultime 0.8 works with this server as before.

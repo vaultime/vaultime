@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::remote::{USER_AGENT, checked_base_url};
 use crate::cloud::certificate;
-use crate::cloud::client::{answer_wait, read_within};
+use crate::cloud::client::{SERVER_OUTDATED, answer_wait, read_within};
 use crate::constants::{CLOUD_ANSWER_MAX_BYTES, SIGN_IN_VERSION};
 use crate::error::{Result, VaultimeError};
 
@@ -70,9 +70,7 @@ pub fn check(address: &str) -> Result<ServerInfo> {
         return Err(not_vaultime());
     }
     if health.sign_in < SIGN_IN_VERSION {
-        return Err(VaultimeError::Cloud(
-            "this server runs an older Vaultime. Its owner needs to update it first.".into(),
-        ));
+        return Err(VaultimeError::Cloud(SERVER_OUTDATED.into()));
     }
     Ok(ServerInfo {
         address,
