@@ -26,6 +26,7 @@ use crate::error::{AppError, AppResult};
 use crate::files::sync_folder;
 use crate::limits::Client;
 use crate::models::KeyChangeProof;
+use crate::replay::Replay;
 
 /// Deletes the account of the device's session with its devices,
 /// sessions, keys, backups and artwork. The change is signed over a
@@ -36,8 +37,8 @@ pub async fn delete_account(
     session: DeviceSession,
     State(state): State<AppState>,
     Client(client): Client,
-    method: Method,
-    uri: Uri,
+    replay: Replay,
+    (method, uri): (Method, Uri),
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<StatusCode> {
@@ -56,6 +57,8 @@ pub async fn delete_account(
         .execute(&mut *tx)
         .await?;
     current.passed(&state, &mut tx).await?;
+    // The answer outlives the account, as its row names none.
+    replay.store_status(&mut tx, StatusCode::NO_CONTENT).await?;
     tx.commit().await?;
     tracing::info!(%account_id, "an account was deleted");
     // An upload that runs writes into the folder, which the sweep takes.
@@ -149,7 +152,9 @@ mod tests {
 
     use super::sweep;
     use crate::challenges::{KEYS_CHANGED, NOT_SIGNED};
-    use crate::testing::{NewAccount, Server, Session, error_of, key_change, until_held_up};
+    use crate::testing::{
+        NewAccount, Server, Session, error_of, key_change, new_id, until_held_up,
+    };
 
     const PATH: &str = "/v2/account";
 
@@ -260,6 +265,54 @@ mod tests {
         // Another account keeps all of its own, and the name is free.
         assert!(folder(ben_id).exists() && rows(&db, ben_id).await > 0);
         server.sign_up_device(&NewAccount::new("anna")).await;
+    }
+
+    #[sqlx::test]
+    async fn deletion_replays_once_gone(db: PgPool) {
+        let server = Server::new(db.clone());
+        let (anna, desk, anna_id) = with_backup(&server, "anna").await;
+        let body = proof(&anna, &anna.login_key());
+        let deletion = server
+            .signed(&anna, &desk.access, Method::DELETE, PATH, Some(body))
+            .await;
+        let id = new_id();
+        let first = server.send_change(&deletion, &desk.access, Some(&id)).await;
+        assert_eq!(first.status, StatusCode::NO_CONTENT, "{}", first.body);
+        assert_eq!(rows(&db, anna_id).await, 0);
+        // Its session went with the account, and a resend still learns how
+        // the deletion went.
+        let resent = server.send_change(&deletion, &desk.access, Some(&id)).await;
+        assert_eq!(resent.status, StatusCode::NO_CONTENT);
+        assert!(resent.replayed());
+        // Also once the token it came with ran out.
+        let late = crate::auth::ran_out(&server.state.config, &desk.access);
+        let late = server.send_change(&deletion, &late, Some(&id)).await;
+        assert_eq!(late.status, StatusCode::NO_CONTENT);
+        assert!(late.replayed());
+        let bare = server.send_change(&deletion, &desk.access, None).await;
+        assert_eq!(bare.status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[sqlx::test]
+    async fn late_token_claims_nothing(db: PgPool) {
+        // A token that ran out only looks up an answer kept already.
+        let server = Server::new(db.clone());
+        let (anna, desk, anna_id) = with_backup(&server, "anna").await;
+        let body = proof(&anna, &anna.login_key());
+        let deletion = server
+            .signed(&anna, &desk.access, Method::DELETE, PATH, Some(body))
+            .await;
+        let before = rows(&db, anna_id).await;
+        let late = crate::auth::ran_out(&server.state.config, &desk.access);
+        let sent = server.send_change(&deletion, &late, Some(&new_id())).await;
+        assert_eq!(sent.status, StatusCode::UNAUTHORIZED);
+        assert!(!sent.replayed());
+        let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cloud_replays")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(kept, 0);
+        assert_eq!(rows(&db, anna_id).await, before);
     }
 
     #[sqlx::test]

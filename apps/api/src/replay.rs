@@ -14,9 +14,11 @@
 //! over. The same id with another request is refused, as only a bug sends
 //! that.
 //!
-//! An id is claimed in a scope: the device of a signed-in change, read from
-//! its token's signature before the session is looked up, so a change that
-//! ends its own session still answers its resend. The answer is sealed under
+//! An id is claimed in a scope: the device of a signed-in change, or the
+//! account of a move from 0.7, read from its token's signature before the
+//! session is looked up, so a change that ends its own session, as a
+//! deletion of the account, still answers its resend, as no foreign key
+//! takes its row along. The answer is sealed under
 //! a key that comes from the id, which the table holds only as a hash, so a
 //! copy of the database holds no token that works. No log line names an id
 //! or its hash. Requests without an id run as before.
@@ -43,7 +45,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::AppState;
-use crate::auth::{device_of_token, random_bytes};
+use crate::auth::{device_of_late_token, device_of_token, old_account_of_token, random_bytes};
 use crate::constants::{
     REPLAY_ANSWER_MAX_BYTES, REPLAY_CLAIM_DEADLINE_SECS, REPLAY_CLAIM_TRIES,
     REPLAY_DEVICE_KEEP_SECS, REPLAYS_PER_DEVICE, REQUEST_ID_BYTES, SEAL_OVERHEAD_BYTES,
@@ -66,13 +68,20 @@ const KIND_BODY: u8 = 0;
 pub enum Scope {
     /// The device of a signed-in change.
     Device,
+    /// The device of a change that ends its session, the deletion of the
+    /// account or the removal of a device. Its stored answer holds no
+    /// secret, so a resend gets it also once its token ran out.
+    Ending,
+    /// The account of a session of 0.7, which its move to 0.8 ends, as an
+    /// account of 0.7 has no device yet.
+    OldAccount,
 }
 
 impl Scope {
     /// How long the answer of a change in the scope stays stored, in seconds.
     fn keep_secs(self) -> i64 {
         match self {
-            Self::Device => REPLAY_DEVICE_KEEP_SECS,
+            Self::Device | Self::Ending | Self::OldAccount => REPLAY_DEVICE_KEEP_SECS,
         }
     }
 
@@ -80,9 +89,11 @@ impl Scope {
     /// with a token that does not check out. The route then refuses it.
     fn of(self, state: &AppState, parts: &Parts) -> Option<String> {
         match self {
-            Self::Device => {
+            Self::Device | Self::Ending => {
                 device_of_token(&state.config, parts).map(|device| format!("device:{device}"))
             }
+            Self::OldAccount => old_account_of_token(&state.config, parts)
+                .map(|account| format!("account:{account}")),
         }
     }
 }
@@ -217,7 +228,7 @@ pub async fn claimed(
         Err(error) => return error.into_response(),
     };
     let Some(name) = scope.of(&state, &parts) else {
-        return next.run(Request::from_parts(parts, body)).await;
+        return late(&state, (scope, id), (parts, body), next).await;
     };
     let bytes = match buffered(&parts, body).await {
         Ok(bytes) => bytes,
@@ -239,6 +250,61 @@ pub async fn claimed(
         deadline,
     )
     .await
+}
+
+/// A request whose token names no scope, which its route refuses. Only the
+/// resend of a change that ended its session gets its stored answer also
+/// once its token ran out, by a lookup that claims nothing.
+async fn late(
+    state: &AppState,
+    (scope, id): (Scope, [u8; REQUEST_ID_BYTES]),
+    (parts, body): (Parts, Body),
+    next: Next,
+) -> Response {
+    let device = match scope {
+        Scope::Ending => device_of_late_token(&state.config, &parts),
+        _ => None,
+    };
+    let Some(device) = device else {
+        return next.run(Request::from_parts(parts, body)).await;
+    };
+    let bytes = match buffered(&parts, body).await {
+        Ok(bytes) => bytes,
+        Err(refused) => return refused,
+    };
+    let scope = format!("device:{device}");
+    match late_answer(&state.db, &scope, id, fingerprint(&parts, &bytes)).await {
+        Ok(Some(answer)) => answer,
+        Ok(None) => {
+            next.run(Request::from_parts(parts, Body::from(bytes)))
+                .await
+        }
+        Err(error) => error.into_response(),
+    }
+}
+
+/// The stored answer of `id` in `scope` for the request of `fingerprint`
+/// while it is kept, none otherwise.
+async fn late_answer(
+    db: &PgPool,
+    scope: &str,
+    id: [u8; REQUEST_ID_BYTES],
+    fingerprint: [u8; 32],
+) -> AppResult<Option<Response>> {
+    let key_hash: [u8; 32] = Sha256::digest(id).into();
+    let stored = sqlx::query_as::<_, (Vec<u8>, i16, Vec<u8>)>(
+        "SELECT fingerprint, status, answer FROM cloud_replays
+         WHERE scope = $1 AND key_hash = $2 AND state = 'done' AND expires_at > NOW()",
+    )
+    .bind(scope)
+    .bind(key_hash.as_slice())
+    .fetch_optional(db)
+    .await?;
+    let Some((_, status, answer)) = stored.filter(|(stored, ..)| *stored == fingerprint) else {
+        return Ok(None);
+    };
+    let plain = open(&id, scope, &key_hash, &answer)?;
+    Ok(Some(replayed(status, &plain)?))
 }
 
 /// The id a request sent, or none. One of another form, or more than one,
@@ -387,7 +453,7 @@ async fn insert(
     token: Uuid,
 ) -> AppResult<bool> {
     let mut tx = db.begin().await?;
-    if kind == Scope::Device {
+    if matches!(kind, Scope::Device | Scope::Ending) {
         make_room(&mut tx, scope).await?;
     }
     let inserted = sqlx::query(

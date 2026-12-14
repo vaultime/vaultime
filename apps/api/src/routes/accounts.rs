@@ -41,6 +41,7 @@ use crate::models::{
     RefreshRequest, RegisterDeviceRequest, SessionResponse, SignInResponse, TokensResponse,
     UpgradeRequest,
 };
+use crate::replay::Replay;
 
 /// Why a move whose password of 0.7 is wrong is refused.
 const WRONG_OLD_PASSWORD: &str = "the password of the older Vaultime is wrong";
@@ -151,6 +152,7 @@ pub async fn upgrade(
     account: AuthenticatedAccount,
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    replay: Replay,
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<Json<SessionResponse>> {
@@ -197,6 +199,8 @@ pub async fn upgrade(
     };
     // Also on an account full of devices of 0.7, which cannot remove theirs.
     let session = open_session(&mut tx, &state, account, device, Cap::Move).await?;
+    // A resend gets this session, as the move ended the one it came with.
+    replay.store_json(&mut tx, StatusCode::OK, &session).await?;
     tx.commit().await?;
     Ok(Json(session))
 }
@@ -516,7 +520,7 @@ mod tests {
     use crate::keys::{LoginKind, login_hash};
     use crate::limits::client_key;
     use crate::testing::{
-        NewAccount, OLD_PASSWORD, Server, Session, error_of, key_change, tag, until_held_up,
+        NewAccount, OLD_PASSWORD, Server, Session, error_of, key_change, new_id, tag, until_held_up,
     };
 
     #[sqlx::test]
@@ -913,6 +917,57 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(tries, 0, "the right password gave the try back");
+    }
+
+    #[sqlx::test]
+    async fn old_move_replays(db: PgPool) {
+        // The move ends the session it came with, and a resend gets the
+        // session it handed out.
+        let server = Server::new(db);
+        let desk = server.old_account("anna@example.com").await;
+        let keys = NewAccount::new("anna@example.com");
+        let body = keys.upgrade_body(OLD_PASSWORD);
+        let signature = keys.signature_of_upgrade(&body);
+        let id = new_id();
+        let send = |id: Option<String>| {
+            let (server, body, signed) = (
+                &server,
+                &body,
+                (Some(desk.access.as_str()), Some(signature.as_str())),
+            );
+            async move {
+                server
+                    .request(
+                        Method::POST,
+                        "/v2/auth/upgrade",
+                        signed,
+                        Some(body),
+                        id.as_deref(),
+                    )
+                    .await
+            }
+        };
+        let first = send(Some(id.clone())).await;
+        assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+        let resent = send(Some(id.clone())).await;
+        assert_eq!((resent.status, &resent.body), (StatusCode::OK, &first.body));
+        assert!(resent.replayed());
+        assert_eq!(send(None).await.status, StatusCode::UNAUTHORIZED);
+        // Its answer holds a session, so once the token ran out a resend
+        // gets none, and the player signs in again with the password.
+        let late = crate::auth::ran_out(&server.state.config, &desk.access);
+        let signed = (Some(late.as_str()), Some(signature.as_str()));
+        let path = "/v2/auth/upgrade";
+        let late = server
+            .request(Method::POST, path, signed, Some(&body), Some(&id))
+            .await;
+        assert_eq!(late.status, StatusCode::UNAUTHORIZED);
+        assert!(!late.replayed());
+        let devices: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cloud_devices")
+            .fetch_one(&server.db)
+            .await
+            .unwrap();
+        assert_eq!(devices, 1);
     }
 
     #[sqlx::test]

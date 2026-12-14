@@ -43,6 +43,8 @@ use crate::requests::body_limit;
 // checks, see `replay.rs`.
 pub(crate) fn router(state: AppState) -> Router {
     let device = || from_fn_with_state((state.clone(), Scope::Device), replay::claimed);
+    let ending = || from_fn_with_state((state.clone(), Scope::Ending), replay::claimed);
+    let old_account = || from_fn_with_state((state.clone(), Scope::OldAccount), replay::claimed);
     // The routes that take no session, which anyone may call. A device's
     // sign-in and a recovered password are signed with the account's key,
     // which the server checks only once their body came.
@@ -66,7 +68,10 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v2/links/claim", post(links::claim))
         .route_layer(body_limit(MAX_PUBLIC_REQUEST_BYTES));
     Router::new()
-        .route("/v2/account", delete(account_deletion::delete_account))
+        .route(
+            "/v2/account",
+            delete(account_deletion::delete_account.layer(ending())),
+        )
         .route("/v2/account/challenge", get(recovery::challenge))
         .route(
             "/v2/account/password",
@@ -87,7 +92,10 @@ pub(crate) fn router(state: AppState) -> Router {
             "/v2/devices/current",
             post(devices::describe_current.layer(device())),
         )
-        .route("/v2/devices/{device_id}", delete(devices::remove_signed))
+        .route(
+            "/v2/devices/{device_id}",
+            delete(devices::remove_signed.layer(ending())),
+        )
         .route("/v2/ledger-keys", get(ledger_keys::list))
         .route(
             "/v2/folder-keys/{folder}",
@@ -124,7 +132,8 @@ pub(crate) fn router(state: AppState) -> Router {
         )
         .route(
             "/v2/auth/upgrade",
-            post(accounts::upgrade).route_layer(body_limit(MAX_OLD_APP_REQUEST_BYTES)),
+            post(accounts::upgrade.layer(old_account()))
+                .route_layer(body_limit(MAX_OLD_APP_REQUEST_BYTES)),
         )
         .route(
             "/v2/backups",

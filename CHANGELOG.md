@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Your own server
 
-- **A resend changes nothing twice.** A device may send a change again under the id it sent with it the first time, as when the answer got lost, and the server then answers with the answer it kept instead of making the change again. It keeps the answers of the changes of signed-in devices for a day, at most 64 for each device, sealed with a key that comes from the id, so the database holds none it can read, and its hourly cleanup removes those whose time is over. A resend while the first send still runs is asked to try again in a second. Devices that send no id work as before.
+- **A resend changes nothing twice.** A device may send a change again under the id it sent with it the first time, as when the answer got lost, and the server then answers with the answer it kept instead of making the change again, also once the change ended the session it came with, as when a device removed itself or deleted the account, for a day also once its access token ran out, or moved an account of 0.7, while its access token is good, which lasts 15 minutes, after which the player signs in again with their password. It keeps the answers of the changes of signed-in devices and of moves for a day, at most 64 for each device, sealed with a key that comes from the id, so the database holds none it can read, and its hourly cleanup removes those whose time is over. A resend while the first send still runs is asked to try again in a second. Devices that send no id work as before.
 
 ### Interface
 

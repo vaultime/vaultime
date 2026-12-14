@@ -126,13 +126,13 @@ pub async fn remove_signed(
     session: DeviceSession,
     State(state): State<AppState>,
     Path(device_id): Path<Uuid>,
-    method: Method,
-    uri: Uri,
+    replay: Replay,
+    (method, uri): (Method, Uri),
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<StatusCode> {
     let signed = signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
-    remove_row(&state.db, &signed, device_id).await
+    remove_row(&state.db, &signed, device_id, &replay).await
 }
 
 /// Updates the name, system and version of the device a session belongs
@@ -178,8 +178,14 @@ pub async fn describe_current(
 
 /// Takes the account, then the links, then the device with its sessions, in
 /// the order a refresh, a claim and a new link take them, so none of them
-/// deadlocks with it.
-async fn remove_row(db: &PgPool, signed: &Signed, device_id: Uuid) -> AppResult<StatusCode> {
+/// deadlocks with it. The answer outlives the device, which may be the one
+/// that asked.
+async fn remove_row(
+    db: &PgPool,
+    signed: &Signed,
+    device_id: Uuid,
+    replay: &Replay,
+) -> AppResult<StatusCode> {
     let account_id = signed.account_id;
     let mut tx = db.begin().await?;
     signed.hold(&mut tx, Lock::NoKeyUpdate).await?;
@@ -193,6 +199,7 @@ async fn remove_row(db: &PgPool, signed: &Signed, device_id: Uuid) -> AppResult<
     if removed == 0 {
         return Err(AppError::not_found("device not found"));
     }
+    replay.store_status(&mut tx, StatusCode::NO_CONTENT).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -312,7 +319,7 @@ mod db_tests {
     use crate::constants::{
         ACCOUNT_BUSY_RETRY_SECS, MAX_DEVICES_PER_ACCOUNT, MAX_REQUESTS_PER_ACCOUNT,
     };
-    use crate::testing::{NewAccount, Server, error_of, tag, until_held_up};
+    use crate::testing::{NewAccount, Server, error_of, new_id, tag, until_held_up};
 
     fn device(id: &str, name: &str) -> Value {
         json!({
@@ -523,6 +530,39 @@ mod db_tests {
             .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(list.as_array().unwrap().len(), 1);
+    }
+
+    #[sqlx::test]
+    async fn own_removal_replays(db: PgPool) {
+        // The phone removes itself, which ends the session it asked with.
+        let server = Server::new(db.clone());
+        let anna = NewAccount::new("anna");
+        let pc = server.sign_up_device(&anna).await;
+        let phone = server.add_device(&anna, "phone-anna").await;
+        let phone_id: Uuid =
+            sqlx::query_scalar("SELECT id FROM cloud_devices WHERE client_device_id = $1")
+                .bind(tag("phone-anna"))
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        let path = format!("/v2/devices/{phone_id}");
+        let removal = server
+            .signed(&anna, &phone.access, Method::DELETE, &path, None)
+            .await;
+        let id = new_id();
+        let first = server.send_change(&removal, &phone.access, Some(&id)).await;
+        assert_eq!(first.status, StatusCode::NO_CONTENT, "{}", first.body);
+        let resent = server.send_change(&removal, &phone.access, Some(&id)).await;
+        assert_eq!(resent.status, StatusCode::NO_CONTENT);
+        assert!(resent.replayed());
+        // Also once the token it came with ran out.
+        let late = crate::auth::ran_out(&server.state.config, &phone.access);
+        let late = server.send_change(&removal, &late, Some(&id)).await;
+        assert_eq!(late.status, StatusCode::NO_CONTENT);
+        assert!(late.replayed());
+        let bare = server.send_change(&removal, &phone.access, None).await;
+        assert_eq!(bare.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(listed(&server, &pc.access).await.len(), 1);
     }
 
     #[sqlx::test]

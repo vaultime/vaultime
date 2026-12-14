@@ -223,12 +223,22 @@ pub fn decode_access_token(config: &Config, token: &str) -> AppResult<Uuid> {
 }
 
 fn decode_claims(config: &Config, token: &str) -> AppResult<AccessClaims> {
+    decode_claims_by(config, token, &Validation::default())
+}
+
+/// The claims of `token` once its signature checks, and what else
+/// `validation` asks for.
+fn decode_claims_by(
+    config: &Config,
+    token: &str,
+    validation: &Validation,
+) -> AppResult<AccessClaims> {
     let rejected = || AppError::unauthorized("access token is invalid or expired");
 
     let key = DecodingKey::from_secret(config.access_token_secret.as_bytes()).map_err(|error| {
         AppError::internal(format!("failed to read the access token secret: {error}"))
     })?;
-    let decoded = decode::<AccessClaims>(token, &key, &Validation::default()).map_err(|error| {
+    let decoded = decode::<AccessClaims>(token, &key, validation).map_err(|error| {
         tracing::debug!(error = %error, "rejected access token");
         rejected()
     })?;
@@ -242,6 +252,38 @@ pub fn device_of_token(config: &Config, parts: &Parts) -> Option<Uuid> {
     let claims = decode_claims(config, bearer_token(parts).ok()?).ok()?;
     claims.sid?;
     claims.did
+}
+
+/// `device_of_token` for a token whose signature checks, also once its time
+/// ran out. It only looks up the stored answer of a change that ended its
+/// session, which holds no secret.
+pub fn device_of_late_token(config: &Config, parts: &Parts) -> Option<Uuid> {
+    let claims = decode_claims_by(config, bearer_token(parts).ok()?, &late_validation()).ok()?;
+    claims.sid?;
+    claims.did
+}
+
+/// Checks the signature and every claim but the token's expiry.
+fn late_validation() -> Validation {
+    Validation {
+        validate_exp: false,
+        ..Validation::default()
+    }
+}
+
+/// `token` signed again as one that ran out an hour ago, for the tests.
+#[cfg(all(test, feature = "db-tests"))]
+pub fn ran_out(config: &Config, token: &str) -> String {
+    let mut claims = decode_claims_by(config, token, &late_validation()).unwrap();
+    let expired = Utc::now() - Duration::hours(1);
+    claims.exp = unix_seconds(expired);
+    claims.iat = unix_seconds(expired - Duration::minutes(ACCESS_TOKEN_TTL_MINUTES));
+    sign_claims(config, &claims, expired).unwrap().0
+}
+
+/// The account of a request's access token of 0.7, as `device_of_token`.
+pub fn old_account_of_token(config: &Config, parts: &Parts) -> Option<Uuid> {
+    decode_access_token(config, bearer_token(parts).ok()?).ok()
 }
 
 fn bearer_token(parts: &Parts) -> AppResult<&str> {
