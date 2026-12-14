@@ -51,6 +51,12 @@ export function EarlierPlaytimeSection() {
     }
   }
 
+  // A close by the player takes along what the dialog said, so the section never shows it after.
+  function close() {
+    setOpen(false);
+    setError(null);
+  }
+
   async function runImport() {
     setBusy(true);
     setError(null);
@@ -112,7 +118,7 @@ export function EarlierPlaytimeSection() {
         </Notice>
       )}
 
-      <Dialog open={open} onOpenChange={setOpen}>
+      <Dialog open={open} onOpenChange={(shown) => !shown && close()}>
         <DialogContent className="sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>Playtime from Steam</DialogTitle>
@@ -158,7 +164,7 @@ export function EarlierPlaytimeSection() {
           {error && open && <Notice tone="warning">{error}</Notice>}
 
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setOpen(false)}>
+            <Button variant="ghost" onClick={close}>
               Cancel
             </Button>
             <Button onClick={() => void runImport()} disabled={busy || adds.length === 0}>

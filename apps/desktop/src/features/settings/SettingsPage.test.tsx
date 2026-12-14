@@ -122,6 +122,11 @@ describe("the settings page", () => {
     const dialog = await screen.findByRole("dialog", { name: "Playtime from Steam" });
     fireEvent.click(await within(dialog).findByRole("button", { name: /^Add to/ }));
     expect(await within(dialog).findByText(/import_steam_playtime failed/i)).toBeTruthy();
+    // Closed, the dialog takes it along instead of leaving it in the section.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const earlier = screen.getByRole("heading", { level: 2, name: "Earlier playtime" }).closest("section")!;
+    expect(within(earlier).queryByText(/import_steam_playtime failed/i)).toBeNull();
   });
 
   it("shows rest when diagnostics fail", { timeout: 20_000 }, async () => {
