@@ -187,6 +187,14 @@ pub struct SameGame {
     pub launcher_source: Option<String>,
 }
 
+/// Whether a launcher lists a game of `source`, so the folder it names is
+/// the one the launcher names for that game. A scan's find, a program seen
+/// running and a game the player added, which has no launcher or an empty
+/// one as a candidate made of it, name only where their program lies.
+pub(crate) fn listed_by_launcher(source: Option<&str>) -> bool {
+    source.is_some_and(|source| !source.is_empty() && source != "folder_scan")
+}
+
 /// An install as the rule of one install compares it: its program and its
 /// install folder as path keys. Two are one install where their programs
 /// are one, where one's folder is a game's own, as its launcher gives every
@@ -237,7 +245,7 @@ impl Install {
                 && source.is_some_and(|source| FOLDER_MATCH_LAUNCHERS.contains(&source)),
             // A game the player added has no launcher, or an empty one as a
             // candidate made of it.
-            listed: source.is_some_and(|source| !source.is_empty() && source != "folder_scan"),
+            listed: listed_by_launcher(source),
         }
     }
 

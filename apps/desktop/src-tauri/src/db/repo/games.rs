@@ -350,6 +350,14 @@ pub fn delete_game(db: &Database, id: &str) -> Result<bool> {
     db.with_transaction(|conn| delete_in(conn, id))
 }
 
+/// The program, install folder, origin and launcher of a game that goes.
+type Removed = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
 /// `delete_game` on `conn`, inside a transaction of a caller that holds
 /// `ledger_moves`.
 pub(crate) fn delete_in(conn: &rusqlite::Connection, id: &str) -> Result<bool> {
@@ -369,18 +377,24 @@ pub(crate) fn delete_in(conn: &rusqlite::Connection, id: &str) -> Result<bool> {
     }
     let mut deleted = false;
     for game_id in &ids {
-        let found: Option<(Option<String>, Option<String>, Option<String>)> = conn
+        let found: Option<Removed> = conn
             .query_row(
-                "SELECT executable_path, install_folder, origin_device_id FROM games WHERE id = ?1",
+                "SELECT executable_path, install_folder, origin_device_id, launcher_source
+                 FROM games WHERE id = ?1",
                 [game_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?;
-        // A game of another PC names paths on that PC. Its folder too, so an
-        // update that changes the program a launcher names keeps it out.
+        // A game of another PC names paths on that PC. The folder of one a
+        // launcher lists too, so an update that changes the program it names
+        // keeps it out, while one a scan found or the player added may hold
+        // other games.
         let paths = found
-            .filter(|(_, _, origin)| origin.is_none() || *origin == this)
-            .map(|(program, folder, _)| [program, folder]);
+            .filter(|(_, _, origin, _)| origin.is_none() || *origin == this)
+            .map(|(program, folder, _, source)| {
+                let listed = crate::discovery::listed_by_launcher(source.as_deref());
+                [program, folder.filter(|_| listed)]
+            });
         for path in paths.into_iter().flatten().flatten() {
             let key = folder_key(&path);
             if !key.is_empty() {
@@ -645,6 +659,32 @@ mod tests {
                 .unwrap()
                 .contains(&folder_key("C:/Games/Doomed/doomed.exe"))
         );
+    }
+
+    #[test]
+    fn delete_marks_launcher_folder_only() {
+        // A scanned game's folder may hold other games, a launcher's is its own.
+        let db = test_db();
+        let add = |title: &str, program: &str, source: &str| {
+            create_game(
+                &db,
+                &CreateGame {
+                    title: title.into(),
+                    executable_path: Some(program.into()),
+                    install_folder: Some("/usr/games".into()),
+                    launcher_source: Some(source.into()),
+                },
+            )
+            .unwrap()
+        };
+        let marks = || crate::db::repo::offered::keys(&db).unwrap();
+        let scanned = add("SuperTux", "/usr/games/supertux2", "folder_scan");
+        assert!(delete_game(&db, &scanned.id).unwrap());
+        assert!(marks().contains(&folder_key("/usr/games/supertux2")));
+        assert!(!marks().contains(&folder_key("/usr/games")));
+        let listed = add("Frozen Bubble", "/usr/games/frozen-bubble", "lutris");
+        assert!(delete_game(&db, &listed.id).unwrap());
+        assert!(marks().contains(&folder_key("/usr/games")));
     }
 
     #[test]
