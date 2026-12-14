@@ -344,7 +344,7 @@ function RhythmChapter({ story, stats }: ChapterProps) {
     <>
       <Eyebrow>When you play</Eyebrow>
       {rhythm && (
-        <p className="font-prose mt-1.5 text-[21px] leading-snug text-pretty">
+        <p className="font-prose mt-1.5 text-story leading-snug text-pretty">
           <PhraseText phrase={rhythm} />
         </p>
       )}
@@ -377,7 +377,7 @@ function LaunchersChapter({ story }: ChapterProps) {
   return (
     <>
       <Eyebrow>Where your hours came from</Eyebrow>
-      <p className="font-prose mt-1.5 text-[21px] leading-snug text-pretty">{lead}</p>
+      <p className="font-prose mt-1.5 text-story leading-snug text-pretty">{lead}</p>
       <ul className="mt-5 flex flex-col gap-3">
         {story.launchers.map((entry) => (
           <li key={entry.launcher}>
@@ -402,7 +402,7 @@ function FinishedChapter({ story, game, cover }: ChapterProps) {
   return (
     <>
       <Eyebrow>Finished this year</Eyebrow>
-      <p className="font-prose mt-1.5 text-[21px] leading-snug">
+      <p className="font-prose mt-1.5 text-story leading-snug">
         {capitalize(countWords(story.finished.length, "game"))} seen through to the end.
       </p>
       <ul className="mt-4 grid grid-cols-3 gap-2.5">
