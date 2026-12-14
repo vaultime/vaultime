@@ -26,6 +26,7 @@ import type { CloudBackupRecord, CloudStorage } from "@/lib/types";
 import { getThisPc } from "@/lib/tauri";
 import { formatHoursShort } from "@/lib/time";
 import { coreErrorKind, describeError } from "@/lib/utils";
+import { plural } from "@/lib/words";
 import { BackupRow, DeleteBackupDialog, RestoreBackupDialog } from "./BackupDialogs";
 import { HomeNetworkNotice } from "./HomeNetworkNotice";
 import { JoinByCodeSection } from "./JoinByCode";
@@ -254,7 +255,7 @@ export function CloudPage() {
         return next;
       });
       setStatusMessage(
-        `Cloud backup uploaded with ${result.payload_summary.games_count} games and ${result.payload_summary.sessions_count} sessions.`,
+        `Cloud backup uploaded with ${plural(result.payload_summary.games_count, "game")} and ${plural(result.payload_summary.sessions_count, "session")}.`,
       );
     } catch (error) {
       if (stillShown()) setErrorMessage(describeError(error));

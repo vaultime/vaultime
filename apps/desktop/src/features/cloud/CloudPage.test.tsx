@@ -388,6 +388,15 @@ describe("the list of cloud backups", () => {
     await waitFor(() => expect(listBackups).toHaveBeenCalledTimes(2));
   });
 
+  it("words an upload of one each", async () => {
+    const uploadRemoteBackup = vi
+      .fn()
+      .mockResolvedValue({ backup: cloudBackup("this-pc"), payload_summary: { games_count: 1, sessions_count: 1 } });
+    renderPage(cloudBackup("this-pc"), restored(null), { uploadRemoteBackup });
+    fireEvent.click(screen.getByRole("button", { name: "Back up now" }));
+    expect(await screen.findByText("Cloud backup uploaded with 1 game and 1 session.")).toBeTruthy();
+  });
+
   it("reads again after early refusal", async () => {
     // Back up now comes too soon after an automatic backup, which then shows.
     const listBackups = vi.fn(async () => [cloudBackup("this-pc")]);

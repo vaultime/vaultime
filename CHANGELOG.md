@@ -306,6 +306,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A failed cloud restore says why in its dialog.** When restoring a backup from the Cloud page failed, the dialog stayed open without a word, as the reason showed only on the page behind it. The dialog now says why.
 - **The longest session of a week counts only play.** The journal named a week's longest session once three sessions had ended, also where some of them were no play, like a launcher that stepped aside for all of its time. It now counts only sessions that are play.
 - **Time set aside under a minute says so.** A session that set aside less than a minute for other play, or counted that little with another copy, said nothing of it, so a launcher open for 50 seconds beside a game read "No play counted" without a reason. Its line now says "Under a minute set aside for other play at the same time", and the correction dialog names that part too.
+- **One game reads as one game.** **Back up now** on the Cloud page said a backup went up "with 1 games and 1 sessions". It now says "with 1 game and 1 session".
 
 ## [0.7.1] - 2026-11-18
 
