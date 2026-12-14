@@ -507,7 +507,7 @@ fn decrypt_chunks(
 
         let plaintext = open(index, flags[0], &ciphertext).map_err(|_| {
             VaultimeError::Backup(
-                "the backup does not decrypt, it is damaged or the passphrase differs".into(),
+                "the backup does not decrypt, it is damaged or was sealed with another key".into(),
             )
         })?;
         if plaintext.len() != plaintext_len {
@@ -794,7 +794,9 @@ mod tests {
         ] {
             assert!(open(&other, &KEY).is_err(), "{other:?}");
         }
-        assert!(open(&context, &[8_u8; BACKUP_KEY_BYTES]).is_err());
+        // As 0.8 accounts have no passphrase.
+        let error = open(&context, &[8_u8; BACKUP_KEY_BYTES]).unwrap_err();
+        assert!(error.to_string().contains("another key"), "{error}");
         assert!(decrypt_file(&sealed, &opened, &KEY).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
