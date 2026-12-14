@@ -144,7 +144,7 @@ export const CLOUD_AFTER_PLAY_INTERVAL_MS = HOUR_MS;
 
 /**
  * How often the page asks the core how a phone's link to the account goes, on the PC and on the phone.
- * `LINK_REQUESTS_PER_WINDOW_PER_CLIENT` in `apps/api/src/constants.rs` counts on a phone asking this often.
+ * Same as `LINK_POLL_SECS` in `apps/api/src/constants.rs`, which the server's limit for a link works out from.
  */
 export const LINK_POLL_MS = 2 * SECOND_MS;
 
