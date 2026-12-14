@@ -45,12 +45,21 @@ pub fn set_sync_folder(
     app_context: State<'_, AppContext>,
     path: Option<String>,
 ) -> Result<ChosenFolder, VaultimeError> {
-    let Some(path) = path
-        .as_deref()
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-    else {
-        folder::leave(&db)?;
+    pick(&db, path.as_deref(), || {
+        auto::back_up_to_sync_folder(&db, &asset_manager, &app_context).map(|_| ())
+    })
+}
+
+/// `set_sync_folder` with `copy` for the backup a new folder gets.
+fn pick(
+    db: &Database,
+    path: Option<&str>,
+    copy: impl FnOnce() -> Result<(), VaultimeError>,
+) -> Result<ChosenFolder, VaultimeError> {
+    // Only for none, as `folder::choose` refuses a path with spaces around
+    // it instead of picking another folder than the one named.
+    let Some(path) = path.filter(|path| !path.trim().is_empty()) else {
+        folder::leave(db)?;
         return Ok(ChosenFolder {
             folder: None,
             recovery_key: None,
@@ -60,9 +69,7 @@ pub fn set_sync_folder(
     if !Path::new(path).is_dir() {
         return Err(VaultimeError::Invalid("That folder is not there.".into()));
     }
-    folder::choose(&db, Path::new(path), || {
-        auto::back_up_to_sync_folder(&db, &asset_manager, &app_context).map(|_| ())
-    })
+    folder::choose(db, Path::new(path), copy)
 }
 
 /// How the sync folder is encrypted, as this PC sees it, read without
@@ -371,4 +378,21 @@ pub fn restore_sync_backup(
         RESTORE_LABEL,
     );
     Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backup::testing::Pc;
+
+    #[test]
+    fn spaced_path_not_picked() {
+        // Its folder is there under the name without the space.
+        let laptop = Pc::new("laptop");
+        let named = laptop.context.app_dir.join("Dropbox");
+        std::fs::create_dir_all(&named).unwrap();
+        let spaced = format!("{} ", named.display());
+        assert!(pick(&laptop.db, Some(&spaced), || Ok(())).is_err());
+        assert_eq!(folder::root(&laptop.db), None);
+    }
 }
