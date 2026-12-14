@@ -16,7 +16,7 @@ use crate::constants::{
     SECS_PER_MINUTE, SIGN_IN_FAILURES_BEFORE_WAIT, SIGN_IN_FAILURES_FORGOTTEN_SECS,
     SIGN_IN_FIRST_WAIT_SECS, SIGN_IN_LONGEST_WAIT_SECS,
 };
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, whole_units};
 use crate::keys::keyed_hash;
 
 /// How a name is kept, so a typed name that belongs to no account is never
@@ -100,10 +100,9 @@ fn wait_secs(failures: i32) -> Option<i64> {
 }
 
 fn waiting(seconds: i64) -> AppError {
-    let minutes = (seconds + SECS_PER_MINUTE - 1) / SECS_PER_MINUTE;
-    let unit = if minutes == 1 { "minute" } else { "minutes" };
+    let minutes = whole_units(seconds, SECS_PER_MINUTE, "minute");
     AppError::TooManyRequests(format!(
-        "too many wrong passwords for this account. Try again in {minutes} {unit}."
+        "too many wrong passwords for this account. Try again in {minutes}."
     ))
 }
 
@@ -142,6 +141,8 @@ mod tests {
             AppError::TooManyRequests(message) => message,
             other => panic!("{other:?}"),
         };
+        // Under a second left counts as no whole second.
+        assert!(message(0).ends_with("in 1 minute."));
         assert!(message(30).ends_with("in 1 minute."));
         assert!(message(60).ends_with("in 1 minute."));
         assert!(message(61).ends_with("in 2 minutes."));
