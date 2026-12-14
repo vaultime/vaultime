@@ -164,6 +164,7 @@ pub enum Status {
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PairingEnd"))]
 pub enum End {
+    /// The code ran out, or the device that asked got no answer in time.
     Expired,
     TurnedAway,
     /// The device is this one or known here by other keys.
@@ -354,23 +355,26 @@ impl Codes {
         }
     }
 
-    /// Waits until the player answers the device that asks for the code
-    /// `code`, or that code ends.
-    fn wait_for_the_player(&self, code: u64) -> bool {
-        let until = Instant::now() + Duration::from_secs(PAIRING_APPROVE_SECS);
+    /// Waits at most `wait` until the player answers the device that asks
+    /// for the code `code`. None when that code ended first, or when the
+    /// wait ran out, which ends it as expired.
+    fn wait_for_the_player(&self, code: u64, wait: Duration) -> Option<bool> {
+        let until = Instant::now() + wait;
         let mut guard = self.open_code();
         loop {
-            match guard.as_ref() {
-                Some(open) if open.code == code && matches!(open.status, Status::Asking { .. }) => {
-                    if let Some(allow) = open.answer {
-                        return allow;
-                    }
-                }
-                _ => return false,
+            let open = guard
+                .as_mut()
+                .filter(|open| open.code == code && matches!(open.status, Status::Asking { .. }))?;
+            if open.answer.is_some() {
+                return open.answer;
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return false;
+                // Under the lock, so no answer comes after it.
+                open.status = Status::Ended {
+                    reason: End::Expired,
+                };
+                return None;
             }
             guard = self
                 .answered
@@ -450,14 +454,19 @@ pub fn serve<S: Read + Write>(
         };
         open.answer = None;
     }
-    if !codes.wait_for_the_player(code) {
-        codes.set_status(
-            code,
-            Status::Ended {
-                reason: End::TurnedAway,
-            },
-        );
-        return channel.send(TURNED_AWAY, b"turned away");
+    match codes.wait_for_the_player(code, Duration::from_secs(PAIRING_APPROVE_SECS)) {
+        Some(true) => {}
+        answer => {
+            if answer == Some(false) {
+                codes.set_status(
+                    code,
+                    Status::Ended {
+                        reason: End::TurnedAway,
+                    },
+                );
+            }
+            return channel.send(TURNED_AWAY, b"turned away");
+        }
     }
     codes.set_status(
         code,
@@ -716,4 +725,40 @@ pub fn ask<S: Read + Write>(
         }
     }
     Ok(pin)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unanswered_device_expires_code() {
+        // The wait for the player ran out, which is no answer.
+        let codes = Codes::default();
+        let me = Introduction {
+            device_id: "pc".into(),
+            name: "PC".into(),
+            platform: "windows".into(),
+            app_version: "0.8.0".into(),
+            ledger_keys: Vec::new(),
+            addresses: Vec::new(),
+            proofs: Vec::new(),
+        };
+        codes.open(Vec::new(), [1; KEY_BYTES], me).unwrap();
+        let code = codes.open_code().as_ref().unwrap().code;
+        let asking = Status::Asking {
+            name: "Phone".into(),
+            platform: "android".into(),
+            unproven: false,
+        };
+        codes.set_status(code, asking);
+        assert_eq!(codes.wait_for_the_player(code, Duration::ZERO), None);
+        assert_eq!(
+            codes.status(),
+            Some(Status::Ended {
+                reason: End::Expired
+            })
+        );
+        assert!(codes.answer(true).is_err(), "an answer comes too late");
+    }
 }
