@@ -143,6 +143,14 @@ pub const LINK_POLL_SECS: i64 = 2;
 /// `LINK_POLL_SECS` for the link's whole lifetime sends, so retries of lost
 /// answers fit, and the window outlasts the link.
 pub const LINK_REQUESTS_PER_WINDOW_PER_LINK: u32 = (2 * LINK_LIFETIME_SECS / LINK_POLL_SECS) as u32;
+/// Requests with an id before a sign-in, a sign-up, the sign-in of a new
+/// device, a recovered password or a phone's ask for its session, that one
+/// client address may make per window. Counted before the id's claim writes
+/// its row, so a flood of made-up ones writes nothing: each sign-up,
+/// sign-in or recovery the client's limit for them lets through, and each
+/// ask of one phone over a whole link.
+pub const CLAIMS_PER_WINDOW_PER_CLIENT: u32 =
+    AUTH_REQUESTS_PER_WINDOW_PER_CLIENT + LINK_REQUESTS_PER_WINDOW_PER_LINK;
 /// Failed sign-ins per account name and window from one client address.
 pub const LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT: u32 = 10;
 /// Failed sign-ins per account name from one client address within

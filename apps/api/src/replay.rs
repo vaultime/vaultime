@@ -18,19 +18,22 @@
 //! account of a move from 0.7, read from its token's signature before the
 //! session is looked up, so a change that ends its own session, as a
 //! deletion of the account, still answers its resend, as no foreign key
-//! takes its row along. The answer is sealed under
-//! a key that comes from the id, which the table holds only as a hash, so a
-//! copy of the database holds no token that works. No log line names an id
-//! or its hash. Requests without an id run as before.
+//! takes its row along. A phone's claim of its session is claimed under its
+//! link, and a sign-up, a registration or a recovered password under its
+//! route. The answer is sealed under a key that comes from the id, which the
+//! table holds only as a hash, so a copy of the database holds no token that
+//! works. No log line names an id or its hash. Requests without an id run as
+//! before.
 
 use std::convert::Infallible;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::Json;
 use axum::body::{Body, Bytes};
-use axum::extract::{FromRequest, FromRequestParts, Request, State};
+use axum::extract::{ConnectInfo, FromRequest, FromRequestParts, Request, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::request::Parts;
 use axum::http::{HeaderName, HeaderValue, StatusCode};
@@ -49,9 +52,13 @@ use crate::AppState;
 use crate::auth::{device_of_late_token, device_of_token, old_account_of_token, random_bytes};
 use crate::constants::{
     REPLAY_ANSWER_MAX_BYTES, REPLAY_CLAIM_DEADLINE_SECS, REPLAY_CLAIM_TRIES,
-    REPLAY_DEVICE_KEEP_SECS, REPLAYS_PER_DEVICE, REQUEST_ID_BYTES, SEAL_OVERHEAD_BYTES,
+    REPLAY_DEVICE_KEEP_SECS, REPLAY_PUBLIC_KEEP_SECS, REPLAYS_PER_DEVICE, REQUEST_ID_BYTES,
+    SEAL_OVERHEAD_BYTES,
 };
 use crate::error::{AppError, AppResult};
+use crate::limits::client_key;
+use crate::models::ClaimLinkRequest;
+use crate::routes::link_id;
 
 /// The header that carries a request's id.
 pub const ID_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
@@ -79,6 +86,10 @@ pub enum Scope {
     /// The account of a session of 0.7, which its move to 0.8 ends, as an
     /// account of 0.7 has no device yet.
     OldAccount,
+    /// The link whose token a phone's claim names.
+    Link,
+    /// The route of a request before a sign-in.
+    Route,
 }
 
 impl Scope {
@@ -86,18 +97,59 @@ impl Scope {
     fn keep_secs(self) -> i64 {
         match self {
             Self::Device | Self::Ending | Self::OldAccount => REPLAY_DEVICE_KEEP_SECS,
+            Self::Link | Self::Route => REPLAY_PUBLIC_KEEP_SECS,
         }
     }
 
-    /// The scope a request names, or none when it names none soundly, as
-    /// with a token that does not check out. The route then refuses it.
-    fn of(self, state: &AppState, parts: &Parts) -> Option<String> {
+    /// Whether the request's token names the scope, which is then read
+    /// before the body, so no body is read for a token that does not check
+    /// out.
+    fn in_token(self) -> bool {
+        matches!(self, Self::Device | Self::Ending | Self::OldAccount)
+    }
+
+    /// The scope a request's token names, or none when it does not check
+    /// out or the scope is not one of a token. The route then refuses it.
+    fn of_token(self, state: &AppState, parts: &Parts) -> Option<String> {
         match self {
             Self::Device | Self::Ending => {
                 device_of_token(&state.config, parts).map(|device| format!("device:{device}"))
             }
             Self::OldAccount => old_account_of_token(&state.config, parts)
                 .map(|account| format!("account:{account}")),
+            Self::Link | Self::Route => None,
+        }
+    }
+
+    /// The scope a request before a sign-in names with `body` or its
+    /// route, or none when it names none soundly. The route then refuses
+    /// it.
+    fn of_body(self, parts: &Parts, body: &[u8]) -> Option<String> {
+        match self {
+            Self::Device | Self::Ending | Self::OldAccount => None,
+            Self::Link => serde_json::from_slice::<ClaimLinkRequest>(body)
+                .ok()
+                .and_then(|claim| link_id(&claim.token).ok())
+                .map(|link| format!("link:{link}")),
+            Self::Route => Some(format!("route:{}", parts.uri.path())),
+        }
+    }
+
+    /// Counts a request with an id before a sign-in against its client, so
+    /// a flood of made-up ones ends before its claim writes a row. A device
+    /// shows a token of its own first.
+    async fn counted(self, state: &AppState, parts: &mut Parts) -> AppResult<()> {
+        if self.in_token() {
+            return Ok(());
+        }
+        let ConnectInfo(peer) = ConnectInfo::<SocketAddr>::from_request_parts(parts, state)
+            .await
+            .map_err(|_| AppError::internal("the client's address is unknown"))?;
+        let client = client_key(&state.config, peer, &parts.headers);
+        if state.limits.claims_by_client.allow(&client) {
+            Ok(())
+        } else {
+            Err(AppError::too_many_requests())
         }
     }
 }
@@ -240,18 +292,27 @@ pub async fn claimed(
     request: Request,
     next: Next,
 ) -> Response {
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     let id = match request_id(&parts) {
         Ok(Some(id)) => id,
         Ok(None) => return next.run(Request::from_parts(parts, body)).await,
         Err(error) => return error.into_response(),
     };
-    let Some(name) = scope.of(&state, &parts) else {
+    let by_token = scope.of_token(&state, &parts);
+    if scope.in_token() && by_token.is_none() {
         return late(&state, (scope, id), (parts, body), next).await;
-    };
+    }
+    if let Err(error) = scope.counted(&state, &mut parts).await {
+        return error.into_response();
+    }
     let bytes = match buffered(&parts, body).await {
         Ok(bytes) => bytes,
         Err(refused) => return refused,
+    };
+    let Some(name) = by_token.or_else(|| scope.of_body(&parts, &bytes)) else {
+        return next
+            .run(Request::from_parts(parts, Body::from(bytes)))
+            .await;
     };
     // From before the claim, so the request ends before a resend may take
     // its claim over.
@@ -804,6 +865,7 @@ mod db_tests {
     use tower::ServiceExt;
 
     use super::*;
+    use crate::constants::CLAIMS_PER_WINDOW_PER_CLIENT;
     use crate::testing::{NewAccount, Server, Session, error_of, new_id, tag, until_held_up};
 
     const CURRENT: &str = "/v2/devices/current";
@@ -1107,6 +1169,80 @@ mod db_tests {
             assert_eq!(error_of(&body), ("conflict", "refused after all"));
         }
         assert_eq!(rows(&db).await, 1, "only the lost answer stays");
+    }
+
+    /// Every row of `cloud_replays` as text, as a dump of the table holds it.
+    async fn dump(db: &PgPool) -> Vec<String> {
+        sqlx::query_scalar("SELECT r::TEXT FROM cloud_replays r")
+            .fetch_all(db)
+            .await
+            .unwrap()
+    }
+
+    /// Whether `dump` holds `token` in the clear or as the hex of its bytes.
+    fn holds(dump: &[String], token: &str) -> bool {
+        let hex = hex::encode(token);
+        dump.iter()
+            .any(|row| row.contains(token) || row.contains(&hex))
+    }
+
+    #[sqlx::test]
+    async fn no_token_readable(db: PgPool) {
+        let server = Server::new(db.clone());
+        let anna = NewAccount::new("anna");
+        let signature = anna.signature_of_body();
+        let signed = (None, Some(signature.as_str()));
+        let path = "/v2/auth/signup";
+        let session = server
+            .request(
+                Method::POST,
+                path,
+                signed,
+                Some(anna.body()),
+                Some(&new_id()),
+            )
+            .await;
+        assert_eq!(session.status, StatusCode::CREATED, "{}", session.body);
+        let dump = dump(&db).await;
+        assert_eq!(dump.len(), 1);
+        for key in ["access_token", "refresh_token"] {
+            assert!(!holds(&dump, session.body[key].as_str().unwrap()), "{key}");
+        }
+        // The check sees a token where one is.
+        assert!(holds(&[hex::encode("a token")], "a token"));
+    }
+
+    #[sqlx::test]
+    async fn made_up_flood_writes_nothing(db: PgPool) {
+        // A made-up request frees its claim, and once the client used up
+        // its count, the next one claims nothing.
+        let server = Server::new(db.clone());
+        let made_up = json!({ "device_name": "not a device" });
+        let path = "/v2/devices/register";
+        let send = |id: Option<String>| {
+            let made_up = &made_up;
+            let server = &server;
+            async move {
+                server
+                    .request(
+                        Method::POST,
+                        path,
+                        (None, None),
+                        Some(made_up),
+                        id.as_deref(),
+                    )
+                    .await
+                    .status
+            }
+        };
+        assert_eq!(send(Some(new_id())).await, StatusCode::BAD_REQUEST);
+        let client = server.client();
+        for _ in 1..CLAIMS_PER_WINDOW_PER_CLIENT {
+            assert!(server.state.limits.claims_by_client.allow(&client));
+        }
+        assert_eq!(send(Some(new_id())).await, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(send(None).await, StatusCode::BAD_REQUEST, "no id, no count");
+        assert_eq!(rows(&db).await, 0);
     }
 
     #[sqlx::test]

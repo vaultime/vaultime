@@ -87,6 +87,7 @@ pub async fn kdf_settings(
 pub async fn sign_up(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    replay: Replay,
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<(StatusCode, Json<SessionResponse>)> {
@@ -139,6 +140,9 @@ pub async fn sign_up(
         username,
     };
     let session = open_session(&mut tx, &state, account, device, Cap::Devices).await?;
+    replay
+        .store_json(&mut tx, StatusCode::CREATED, &session)
+        .await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(session)))
 }
@@ -441,6 +445,7 @@ pub async fn login(
 /// and gives it a session of its own.
 pub async fn register_device(
     State(state): State<AppState>,
+    replay: Replay,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -470,6 +475,8 @@ pub async fn register_device(
         username,
     };
     let session = open_session(&mut tx, &state, account, device, Cap::Devices).await?;
+    // A resend gets this session, so no second one stays behind unheld.
+    replay.store_json(&mut tx, StatusCode::OK, &session).await?;
     tx.commit().await?;
     Ok(Json(session))
 }
@@ -504,7 +511,7 @@ pub async fn refresh(
 
 #[cfg(all(test, feature = "db-tests"))]
 mod tests {
-    use axum::http::{HeaderMap, Method, StatusCode};
+    use axum::http::{Method, StatusCode};
     use serde_json::{Value, json};
     use sqlx::PgPool;
 
@@ -518,7 +525,6 @@ mod tests {
     };
     use crate::failures;
     use crate::keys::{LoginKind, login_hash};
-    use crate::limits::client_key;
     use crate::testing::{
         NewAccount, OLD_PASSWORD, Server, Session, error_of, key_change, new_id, tag, until_held_up,
     };
@@ -818,8 +824,7 @@ mod tests {
         let server = Server::new(db);
         let anna = NewAccount::new("anna");
         server.sign_up_device(&anna).await;
-        let peer = std::net::SocketAddr::from(([127, 0, 0, 1], 40_000));
-        let client = client_key(&server.state.config, peer, &HeaderMap::new());
+        let client = server.client();
         for _ in 0..LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT {
             let _ = server.state.limits.try_sign_in("anna", &client);
         }
@@ -917,6 +922,82 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(tries, 0, "the right password gave the try back");
+    }
+
+    #[sqlx::test]
+    async fn sign_up_replays(db: PgPool) {
+        // A resend gets the first session, and no second account comes.
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let signature = anna.signature_of_body();
+        let id = new_id();
+        let send = || {
+            let signed = (None, Some(signature.as_str()));
+            server.request(
+                Method::POST,
+                "/v2/auth/signup",
+                signed,
+                Some(anna.body()),
+                Some(&id),
+            )
+        };
+        let first = send().await;
+        assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
+        let resent = send().await;
+        assert_eq!(
+            (resent.status, &resent.body),
+            (StatusCode::CREATED, &first.body)
+        );
+        assert!(resent.replayed());
+        let access = resent.body["access_token"].as_str().unwrap();
+        let (status, devices) = server
+            .send(Method::GET, "/v2/devices", Some(access), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{devices}");
+        let (status, _) = server
+            .sign_up_with_keys(&anna, anna.signature_of_body())
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "the name is taken");
+    }
+
+    #[sqlx::test]
+    async fn registration_replays(db: PgPool) {
+        // A resend gets the first session and leaves no second one behind.
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        server.sign_up_device(&anna).await;
+        let (_, begun) = server.log_in("anna", &anna.login_key()).await;
+        let challenge = begun["challenge"].as_str().unwrap();
+        let phone = json!({
+            "client_device_id": tag("phone-anna"), "device_name": "Vaultime Android",
+            "platform": "android", "app_version": "0.9.0",
+        });
+        let path = "/v2/devices/register";
+        let signature = anna.sign_change(challenge, "POST", path, &phone);
+        let id = new_id();
+        let send = |id: Option<String>| {
+            let (server, phone, signed) = (&server, &phone, (None, Some(signature.as_str())));
+            async move {
+                server
+                    .request(Method::POST, path, signed, Some(phone), id.as_deref())
+                    .await
+            }
+        };
+        let first = send(Some(id.clone())).await;
+        assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+        let resent = send(Some(id)).await;
+        assert_eq!((resent.status, &resent.body), (StatusCode::OK, &first.body));
+        assert!(resent.replayed());
+        assert_eq!(send(None).await.status, StatusCode::FORBIDDEN);
+        let sessions: i64 = sqlx::query_scalar(
+            "SELECT COUNT(DISTINCT t.family_id) FROM cloud_refresh_tokens t
+             JOIN cloud_devices d ON d.id = t.device_id WHERE d.client_device_id = $1",
+        )
+        .bind(tag("phone-anna"))
+        .fetch_one(&server.db)
+        .await
+        .unwrap();
+        assert_eq!(sessions, 1);
     }
 
     #[sqlx::test]

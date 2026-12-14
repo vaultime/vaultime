@@ -23,12 +23,12 @@ use crate::AppState;
 use crate::config::Config;
 use crate::constants::{
     AUTH_REQUESTS_PER_WINDOW_PER_CLIENT, CHALLENGES_PER_WINDOW_PER_SESSION,
-    FORWARDED_IPV6_PREFIX_BITS, IPV4_RUNG_PREFIX_BITS, IPV6_RUNG_PREFIX_BITS,
-    LINK_REQUESTS_PER_WINDOW_PER_LINK, LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT,
-    LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT, MAX_CONCURRENT_OLD_PASSWORD_CHECKS,
-    MAX_REQUESTS_PER_ACCOUNT, RATE_LIMIT_KEYS_PER_RUNG, RATE_LIMIT_OWN_KEYS, RATE_WINDOW_SECS,
-    REFRESHES_PER_WINDOW_PER_SESSION, SECS_PER_HOUR, SIGN_IN_FAILURES_FORGOTTEN_SECS,
-    TOP_RUNG_PREFIX_BITS, UPLOAD_LOCK_WAIT_SECS,
+    CLAIMS_PER_WINDOW_PER_CLIENT, FORWARDED_IPV6_PREFIX_BITS, IPV4_RUNG_PREFIX_BITS,
+    IPV6_RUNG_PREFIX_BITS, LINK_REQUESTS_PER_WINDOW_PER_LINK,
+    LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT, LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT,
+    MAX_CONCURRENT_OLD_PASSWORD_CHECKS, MAX_REQUESTS_PER_ACCOUNT, RATE_LIMIT_KEYS_PER_RUNG,
+    RATE_LIMIT_OWN_KEYS, RATE_WINDOW_SECS, REFRESHES_PER_WINDOW_PER_SESSION, SECS_PER_HOUR,
+    SIGN_IN_FAILURES_FORGOTTEN_SECS, TOP_RUNG_PREFIX_BITS, UPLOAD_LOCK_WAIT_SECS,
 };
 use crate::error::{AppError, AppResult, whole_units};
 use crate::keys::keyed_hash;
@@ -43,6 +43,9 @@ pub struct Limits {
     /// Calls of phones joining by QR code per link, so a phone asking every
     /// few seconds holds up no sign-in of the PC beside it.
     pub links_by_link: RateLimiter,
+    /// Requests with an id before a sign-in per client address, counted
+    /// before the id's claim writes its row.
+    pub claims_by_client: RateLimiter,
     /// Challenges for changes per session, by its family of refresh tokens.
     pub challenges_by_session: RateLimiter,
     /// Sign-in tries per account name from one client address, a quick
@@ -67,6 +70,7 @@ impl Limits {
             auth_by_client: RateLimiter::new(window, AUTH_REQUESTS_PER_WINDOW_PER_CLIENT),
             refreshes_by_session: RateLimiter::new(window, REFRESHES_PER_WINDOW_PER_SESSION),
             links_by_link: RateLimiter::new(window, LINK_REQUESTS_PER_WINDOW_PER_LINK),
+            claims_by_client: RateLimiter::new(window, CLAIMS_PER_WINDOW_PER_CLIENT),
             challenges_by_session: RateLimiter::new(window, CHALLENGES_PER_WINDOW_PER_SESSION),
             sign_ins_by_name_and_client: RateLimiter::new(
                 window,
@@ -150,6 +154,7 @@ impl Limits {
             &self.auth_by_client,
             &self.refreshes_by_session,
             &self.links_by_link,
+            &self.claims_by_client,
             &self.challenges_by_session,
             &self.sign_ins_by_name_and_client,
             &self.daily_sign_ins_by_name_and_client,

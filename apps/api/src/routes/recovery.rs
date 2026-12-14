@@ -110,6 +110,7 @@ pub async fn recover(
 /// challenge. Every session may be ended with it.
 pub async fn recovered_password(
     State(state): State<AppState>,
+    replay: Replay,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -126,6 +127,7 @@ pub async fn recovered_password(
     .await?;
     let mut tx = state.db.begin().await?;
     set_password(&mut tx, &signed, &payload, None, None).await?;
+    replay.store_status(&mut tx, StatusCode::NO_CONTENT).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -348,7 +350,8 @@ mod tests {
     };
     use crate::keys::{LoginKind, login_hash};
     use crate::testing::{
-        NewAccount, Server, allow_deletes, error_of, key_change, refuse_deletes, tag, until_held_up,
+        NewAccount, Server, allow_deletes, error_of, key_change, new_id, refuse_deletes, tag,
+        until_held_up,
     };
 
     /// What the app sends for a new password made from `seed`.
@@ -388,6 +391,34 @@ mod tests {
             !columns.iter().any(|column| column == "updated_at"),
             "{columns:?}"
         );
+    }
+
+    #[sqlx::test]
+    async fn recovered_password_replays(db: PgPool) {
+        // The resend reaches no spent challenge and changes nothing again.
+        let server = Server::new(db);
+        let (anna, _) = signed_up(&server, "anna").await;
+        let recover =
+            json!({ "username": "anna", "recovery_login_key": anna.recovery_login_key() });
+        let (_, begun) = server
+            .send(Method::POST, "/v2/auth/recover", None, Some(recover))
+            .await;
+        let challenge = begun["challenge"].as_str().unwrap();
+        let path = "/v2/auth/recover/password";
+        let (body, login_key) = new_password("anna again", true);
+        let signature = anna.sign_change(challenge, "POST", path, &body);
+        let id = new_id();
+        let send = || {
+            let signed = (None, Some(signature.as_str()));
+            server.request(Method::POST, path, signed, Some(&body), Some(&id))
+        };
+        let first = send().await;
+        assert_eq!(first.status, StatusCode::NO_CONTENT, "{}", first.body);
+        let resent = send().await;
+        assert_eq!(resent.status, StatusCode::NO_CONTENT);
+        assert!(resent.replayed());
+        let (status, _) = server.log_in("anna", &login_key).await;
+        assert_eq!(status, StatusCode::OK);
     }
 
     #[sqlx::test]

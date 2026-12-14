@@ -17,6 +17,7 @@ mod writers;
 
 pub use account_deletion::spawn_sweep;
 pub(crate) use backups::created_again;
+pub(crate) use links::link_id;
 pub use maintenance::spawn_maintenance;
 
 use axum::extract::DefaultBodyLimit;
@@ -46,6 +47,8 @@ pub(crate) fn router(state: AppState) -> Router {
     let device = || from_fn_with_state((state.clone(), Scope::Device), replay::claimed);
     let ending = || from_fn_with_state((state.clone(), Scope::Ending), replay::claimed);
     let old_account = || from_fn_with_state((state.clone(), Scope::OldAccount), replay::claimed);
+    let link = || from_fn_with_state((state.clone(), Scope::Link), replay::claimed);
+    let route = || from_fn_with_state((state.clone(), Scope::Route), replay::claimed);
     // The routes that take no session, which anyone may call. A device's
     // sign-in and a recovered password are signed with the account's key,
     // which the server checks only once their body came.
@@ -55,18 +58,21 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v1/auth/refresh", post(auth::refresh))
         .route("/v1/auth/logout", post(auth::logout))
         .route("/v2/auth/params", post(accounts::kdf_settings))
-        .route("/v2/auth/signup", post(accounts::sign_up))
+        .route("/v2/auth/signup", post(accounts::sign_up.layer(route())))
         .route("/v2/auth/login", post(accounts::login))
         .route("/v2/auth/refresh", post(accounts::refresh))
         .route("/v2/auth/logout", post(auth::logout))
-        .route("/v2/devices/register", post(accounts::register_device))
+        .route(
+            "/v2/devices/register",
+            post(accounts::register_device.layer(route())),
+        )
         .route("/v2/auth/recover", post(recovery::recover))
         .route(
             "/v2/auth/recover/password",
-            post(recovery::recovered_password),
+            post(recovery::recovered_password.layer(route())),
         )
         .route("/v2/links/join", post(links::join))
-        .route("/v2/links/claim", post(links::claim))
+        .route("/v2/links/claim", post(links::claim.layer(link())))
         .route_layer(body_limit(MAX_PUBLIC_REQUEST_BYTES));
     Router::new()
         .route(

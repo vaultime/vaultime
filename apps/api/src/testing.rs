@@ -5,7 +5,7 @@
 //! PostgreSQL. `scripts/api-tests.sh` runs them, CI runs them with a
 //! PostgreSQL service.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -23,7 +23,10 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::config::Config;
-use crate::limits::Limits;
+use crate::limits::{LimitKey, Limits, client_key};
+
+/// The address every request of the tests comes from.
+const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40_000);
 
 /// No test answer comes near this.
 const MAX_ANSWER_BYTES: usize = 64 * 1024 * 1024;
@@ -279,6 +282,11 @@ impl Pc {
 }
 
 impl Server {
+    /// The key the rate limits count the tests' requests under.
+    pub fn client(&self) -> LimitKey {
+        client_key(&self.state.config, PEER, &HeaderMap::new())
+    }
+
     /// The id of the account `username`.
     pub async fn account_id(&self, username: &str) -> Uuid {
         sqlx::query_scalar("SELECT id FROM cloud_accounts WHERE username = $1")
@@ -389,8 +397,7 @@ impl Server {
             db: db.clone(),
             limits: Arc::new(Limits::new()),
         };
-        let router = crate::routes::router(state.clone())
-            .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40_000))));
+        let router = crate::routes::router(state.clone()).layer(MockConnectInfo(PEER));
         Self {
             router,
             db,

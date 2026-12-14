@@ -233,11 +233,14 @@ pub async fn join(
 }
 
 /// The phone asks for its session. Until the PC lets it in it waits, then
-/// it gets a session and the grant. Asking again, as after a lost answer,
-/// ends the session it got before and gives a new one.
+/// it gets a session and the grant. A resend under the claim's id gets that
+/// answer again, and while it waits each ask runs anew. Asking again under
+/// no or another id, as an app of 0.8 does after a lost answer, ends the
+/// session it got before and gives a new one.
 pub async fn claim(
     State(state): State<AppState>,
     Client(client): Client,
+    replay: Replay,
     Json(payload): Json<ClaimLinkRequest>,
 ) -> AppResult<Response> {
     let id = link_id(&payload.token)?;
@@ -330,8 +333,10 @@ pub async fn claim(
         .bind(family)
         .execute(&mut *tx)
         .await?;
+    let claimed = LinkClaimedResponse { session, grant };
+    replay.store_json(&mut tx, StatusCode::OK, &claimed).await?;
     tx.commit().await?;
-    Ok(Json(LinkClaimedResponse { session, grant }).into_response())
+    Ok(Json(claimed).into_response())
 }
 
 /// Ends every link of the account, as when a device goes or the password or
@@ -365,7 +370,7 @@ fn limit(state: &AppState, id: &str, client: &Ladder) -> AppResult<()> {
 }
 
 /// The id of the link a token belongs to: the hash of the token's bytes.
-fn link_id(token: &str) -> AppResult<String> {
+pub(crate) fn link_id(token: &str) -> AppResult<String> {
     Ok(hex::encode(Sha256::digest(secret_bytes(token, "token")?)))
 }
 
@@ -407,7 +412,7 @@ mod tests {
     use sha2::{Digest, Sha256};
     use sqlx::PgPool;
 
-    use crate::testing::{NewAccount, Server, Session, tag, until_held_up};
+    use crate::testing::{NewAccount, Server, Session, new_id, tag, until_held_up};
 
     /// The token of a link's QR code and the id the server knows it by.
     fn token(byte: u8) -> (String, String) {
@@ -530,6 +535,52 @@ mod tests {
                 None,
                 Some(refresh(&renewed.refresh)),
             )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+
+    #[sqlx::test]
+    async fn claim_replays_its_session(db: PgPool) {
+        // While it waits, each ask under the same id runs anew.
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let pc = server.sign_up_device(&anna).await;
+        let (token, id) = token(1);
+        open(&server, &pc, &id).await;
+        assert_eq!(
+            join(&server, &token, &"ab".repeat(80)).await.0,
+            StatusCode::OK
+        );
+        let secret = "22".repeat(32);
+        let body = json!({ "token": token, "claim": secret });
+        let request_id = new_id();
+        let ask = || {
+            server.request(
+                Method::POST,
+                "/v2/links/claim",
+                (None, None),
+                Some(&body),
+                Some(&request_id),
+            )
+        };
+        let waiting = ask().await;
+        assert_eq!(waiting.status, StatusCode::ACCEPTED, "{}", waiting.body);
+        assert!(!waiting.replayed());
+        let (status, answer) =
+            approve(&server, &anna, &pc, &id, &approval("phone-1", &secret)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+
+        let first = ask().await;
+        assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+        assert!(!first.replayed());
+        let resent = ask().await;
+        assert_eq!((resent.status, &resent.body), (StatusCode::OK, &first.body));
+        assert!(resent.replayed());
+        // The resend ended no session, so the first one renews.
+        let phone = Session::of(&first.body["session"]);
+        let renew = json!({ "refresh_token": phone.refresh });
+        let (status, answer) = server
+            .send(Method::POST, "/v2/auth/refresh", None, Some(renew))
             .await;
         assert_eq!(status, StatusCode::OK, "{answer}");
     }
