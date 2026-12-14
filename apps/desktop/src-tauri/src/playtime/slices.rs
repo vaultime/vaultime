@@ -1816,12 +1816,12 @@ fn rebuild_around(
     }
     let now_ms = chrono::Utc::now().timestamp_millis();
     let asked: Vec<&str> = first.iter().map(String::as_str).collect();
-    let mut spans = spans_beside_with(conn, &asked, now_ms)?;
+    let mut spans = spans_beside_sessions(conn, &asked, now_ms)?;
     let cuts = copies::cuts_for(conn, Some(&first))?;
     for id in &first {
         rebuild_session_with(conn, id, stepping, &cuts, strays)?;
     }
-    spans.extend(spans_beside_with(conn, &asked, now_ms)?);
+    spans.extend(spans_beside_sessions(conn, &asked, now_ms)?);
     let mut rest = ids;
     rest.extend(launchers_around(conn, &spans, stepping)?);
     let rest: Vec<String> = rest.into_iter().filter(|id| !first.contains(id)).collect();
@@ -1856,7 +1856,7 @@ pub fn rebuild_session_and_around(conn: &Connection, session_id: &str) -> Result
     let (stepping, strays) = (stepping_games(conn)?, Strays::default());
     rebuild_with(conn, session_id, &stepping, &strays)?;
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let spans = spans_beside_with(conn, &[session_id], now_ms)?;
+    let spans = spans_beside_sessions(conn, &[session_id], now_ms)?;
     let around = aside_sessions_around(conn, &spans, &stepping)?;
     rebuild_around(conn, around, &stepping, &strays)
 }
@@ -1904,7 +1904,7 @@ pub fn rebuild_merged_in(
         rebuild_session_with(conn, id, &stepping, &cuts, &strays)?;
     }
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let after = spans_beside_with(conn, &changed, now_ms)?;
+    let after = spans_beside_sessions(conn, &changed, now_ms)?;
     around.extend(aside_sessions_around(conn, &after, &stepping)?);
     let changed: std::collections::HashSet<&str> = changed.into_iter().collect();
     let around = around
@@ -2002,16 +2002,6 @@ pub fn spans_beside_sessions(
     ids: &[&str],
     now_ms: i64,
 ) -> Result<Vec<(String, String, String)>> {
-    spans_beside_with(conn, ids, now_ms)
-}
-
-/// `spans_beside_sessions` as a caller that reads the games that step
-/// aside does.
-fn spans_beside_with(
-    conn: &Connection,
-    ids: &[&str],
-    now_ms: i64,
-) -> Result<Vec<(String, String, String)>> {
     let ends = extent::Ends::new(conn, now_ms, None)?;
     let mut spans = Vec::new();
     for id in ids {
@@ -2026,6 +2016,7 @@ fn spans_beside_with(
 
 /// Builds again, once each, the slices of the sessions that step aside
 /// around any of `spans`, each a start, an end and a PC.
+#[cfg(test)]
 pub fn rebuild_aside_around_spans(db: &Database, spans: &[(String, String, String)]) -> Result<()> {
     db.with_transaction(|conn| rebuild_aside_around_spans_in(conn, spans))
 }
