@@ -10,3 +10,4 @@
 # colons, for
 #   openssl pkcs12 -in vaultime-macos.p12 -nokeys -clcerts | openssl x509 -noout -fingerprint -sha256
 # Either form counts, in capitals or not.
+3ec7c54066eaf12bc11ac38a9266459d5053f2221308d4755d6d7375b6e3fcd9
