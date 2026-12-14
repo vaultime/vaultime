@@ -127,6 +127,11 @@ pub fn boot(app_dir: PathBuf, ask: impl FnOnce(&str, &Path) -> bool) -> Result<C
     {
         log::warn!("the keys of the PC that let this phone in wait for the next start: {error}");
     }
+    // Before the player's changes and the slices are read from them and
+    // anything is backed up, see `db::dangling`.
+    if let Err(error) = crate::secure_storage::quietly(|| db::dangling::repair(&database)) {
+        log::warn!("rows that point at nothing stay until the next start: {error}");
+    }
     if let Err(error) =
         database.with_conn(|conn| db::repo::settings::note_changes_from_before(conn, &device_id))
     {
@@ -1652,6 +1657,39 @@ mod tests {
         crate::secure_storage::lock_quietly(false);
         let read = integrity::ledger::read_key(&started.database, false).unwrap();
         assert_eq!(read, KeyState::Ready);
+        integrity::ledger::act_as(None);
+    }
+
+    #[test]
+    fn start_drops_dangling_session() {
+        let dir = crate::test_support::scratch("dangling-start");
+        let first = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let session = played_once(&first.database, &first.context.device_id);
+        // As a restore of an older version left it, with foreign keys off.
+        execute(
+            &first.database,
+            &format!(
+                "PRAGMA foreign_keys=OFF;
+                 DELETE FROM games WHERE id = (SELECT game_id FROM sessions WHERE id = '{session}');
+                 PRAGMA foreign_keys=ON;"
+            ),
+        );
+        drop(first);
+        // A start whose store keeps the key locked leaves it.
+        crate::secure_storage::forget_held();
+        crate::secure_storage::lock_quietly(true);
+        let locked = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        crate::secure_storage::lock_quietly(false);
+        assert!(owner_of(&locked.database, &session).is_some());
+        drop(locked);
+
+        let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert_eq!(owner_of(&started.database, &session), None);
+        let report = started
+            .database
+            .with_conn(integrity::ledger::report)
+            .unwrap();
+        assert_eq!(report.missing_sessions, 0);
         integrity::ledger::act_as(None);
     }
 

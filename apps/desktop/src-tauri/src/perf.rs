@@ -1145,6 +1145,10 @@ fn large_history() {
         let report = db.with_conn(integrity::ledger::report).unwrap();
         format!("{} sessions covered", report.covered_sessions)
     });
+    // What every start pays for a library without such rows.
+    timed("look for rows that point at nothing", &mut || {
+        format!("{:?}", crate::db::dangling::repair(&db).unwrap())
+    });
     let listed = listing_timings(&db, &timed);
     timed("backup fingerprint", &mut || {
         let artwork = std::env::temp_dir().join("vaultime-perf-no-artwork");

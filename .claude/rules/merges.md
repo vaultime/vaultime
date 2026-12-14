@@ -5,6 +5,7 @@ paths:
   - "apps/desktop/src-tauri/src/db/repo/{games,clock}.rs"
   - "apps/desktop/src-tauri/src/tracking/usage/games.rs"
   - "apps/desktop/src-tauri/src/integrity/ledger/{trust,lifecycle}.rs"
+  - "apps/desktop/src-tauri/src/db/dangling.rs"
 ---
 
 # Merges and games
@@ -43,6 +44,13 @@ how each step works.
   database's schema, and a merge checks the rows and hashes it copied against its
   plan. A restore adopts only sessions that pass this way or that this
   PC's earlier pins confirm up to their newest timing event.
+- A library that took in rows pointing at nothing before that check
+  drops them at the first start that holds the ledger key
+  (`db::dangling`). A session whose game or device is gone goes with a
+  `removed` entry, as its check reads neither, so it may be pinned. The
+  rows of a gone session or game go without one, and the history of
+  backups names no device the library lacks. Every foreign key needs its
+  fix there, which a test asks for.
 - Each merge record keeps `made_at` (`merged::made_after`), which Home
   shows for each other device, and nothing decides by it.
 - A fresh install (`ledger::fresh_install`) that restores another PC's
