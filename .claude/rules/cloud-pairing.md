@@ -24,44 +24,45 @@ The cloud client and server, phone links and pairing at home. The docs of
 
 ## Cloud
 
-- Every change of a signed-in device carries one id for all its sends,
-  in `Idempotency-Key`, and goes again after a lost answer, a failure or
-  a send that still runs only to a server whose health check names replay
+- Every change of a signed-in device carries one id for all its sends, in
+  `Idempotency-Key`, and goes again after a lost answer, a failure or a
+  send that still runs only to a server whose health check names replay
   (`cloud/client.rs`). Account changes and a phone's join and claim are
   refused on a server without it, which says it needs an update, while
-  sign-ins, backups and renewals go on there. A renewal carries the id
-  the sign-in record names for it before it goes, one at a time, reused
-  until its answer was written, and a renewal answered from the server's
-  memory with tokens that ran out renews once more at once. A renewal
-  also sends the access token it replaces, expired or not, as its bearer
-  token, which the server reads only to count the renewal among that
-  device's requests. The requests
-  that open a sign-in (sign-up, register, a recovered password, the move
-  from 0.7) and the signed-in changes (password, recovery key, deletion)
-  are written into the record with their id, their exact body and the
-  recovery key to show before they go, one at a time (`cloud/account.rs`
-  `open`, `change`). Finish sends them again from the record alone, the
-  answer completes them, a final refusal lets go of them, and a lost one
-  stays. A step without a recovery key to show finishes by itself
-  (`finish_quietly`, before the pages' merges and backups, and at start
-  for a step that opens a sign-in), and one with a key waits for Finish,
-  which shows it. While a change waits, `Online::open` refuses, so nothing
-  else uses the account, no renewal can end a sign-in that holds a key to
-  show, and no other request pushes the change's answer out of the
-  server's 64. Each challenge says whether the server replays
-  (`note_replay`), and a change of the account goes only while it does.
-  A resent sign-up refused for any reason, and a resent new password
-  refused as a wrong password, check their own login key first. A sign-in that ended while a change waited asks the
+  sign-ins, backups and renewals go on there. A renewal carries the id the
+  sign-in record names for it before it goes, one at a time, reused until
+  its answer was written, and a renewal answered from the server's memory
+  with tokens that ran out renews once more at once. A renewal also sends
+  the access token it replaces, expired or not, as its bearer token, which
+  the server reads only to count the renewal among that device's requests.
+  The requests that open a sign-in (sign-up, register, a recovered
+  password, the move from 0.7) and the signed-in changes (password,
+  recovery key, deletion) are written into the record with their id, their
+  exact body and the recovery key to show before they go, one at a time
+  (`cloud/account.rs` `open`, `change`). Finish sends them again from the
+  record alone, the answer completes them, a final refusal lets go of
+  them, and a lost one stays. A step without a recovery key to show
+  finishes by itself (`finish_quietly`, before the pages' merges and
+  backups, and at start for a step that opens a sign-in), and one with a
+  key waits for Finish, which shows it. While a change waits,
+  `Online::open` refuses, so nothing else uses the account, no renewal can
+  end a sign-in that holds a key to show, and no other request pushes the
+  change's answer out of the server's 64. Each challenge says whether the
+  server replays (`note_replay`), and a change of the account goes only
+  while it does. A sign-in that ended while a change waited asks the
   server for the change's kept answer with the token it went with,
-  unsigned, so the request makes nothing. A sign-up whose kept answer
-  expired meets a taken name, and the body's login key tells whether the
-  account is its own. A phone's claim carries one id for its join in
-  memory, so overlapping and resent claims get the same sign-in, keeps it
-  with the certificate the code named in one record write, and records
-  the PC's ledger keys after it, noted in `cloud_link_trust` before the
-  write, so a start records what a claim left (`trust_noted`), and only
-  while a sign-in is kept. Sign-outs go through the certificate the record
-  or the server trusts (`end_through`, `forget_and_end`).
+  unsigned, so the request makes nothing. A server that let an answer go
+  refuses a resend as a new request, so a resent sign-up refused for any
+  reason, a resent new password refused as a wrong password and a move
+  resent once the sign-in of 0.7 ended check their own login key first,
+  which opens the account only where the step came through. A phone's
+  claim carries one id for its join in memory, so overlapping and resent
+  claims get the same sign-in, keeps it with the certificate the code
+  named in one record write, and records the PC's ledger keys after it,
+  noted in `cloud_link_trust` before the write, so a start records what a
+  claim left (`trust_noted`), and only while a sign-in is kept. Sign-outs
+  go through the certificate the record or the server trusts
+  (`end_through`, `forget_and_end`).
 - Sign-outs a server has not heard of wait in `SIGN_OUT_SLOTS` slots of
   the credential store, each a whole entry with its server, path, refresh
   token, end and trusted certificate. A new one takes the first free slot,
