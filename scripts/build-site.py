@@ -160,6 +160,17 @@ UNMARKED_LAUNCHERS = [
     ("Big Fish", None),
 ]
 
+# One session of the sample game, the evening of the landing page's
+# journal, as its parts of active and idle time in minutes, with a note
+# under each idle part.
+TIME_FIGURE_START = (18, 40)
+TIME_FIGURE_PARTS = [
+    ("active", 75, None),
+    ("idle", 14, "Away"),
+    ("active", 146, None),
+    ("idle", 10, "In the background"),
+]
+
 # A page lists its sections beside the text once it has this many.
 TOC_MIN_SECTIONS = 3
 
@@ -480,6 +491,73 @@ def spoken_list(items):
     return ", ".join(items[:-1]) + " and " + items[-1]
 
 
+def duration(minutes):
+    """4h 05m with smaller units, as the app writes big numbers."""
+    hours, rest = divmod(minutes, 60)
+    if not hours:
+        return f"{rest}<small>m</small>"
+    return f"{hours}<small>h</small> {rest:02d}<small>m</small>"
+
+
+def spoken_duration(minutes):
+    """1 hour 15 minutes, as a screen reader says it."""
+    hours, rest = divmod(minutes, 60)
+    words = [f"{hours} hour{'' if hours == 1 else 's'}"] if hours else []
+    if rest or not hours:
+        words.append(f"{rest} minute{'' if rest == 1 else 's'}")
+    return " ".join(words)
+
+
+def time_figure():
+    """The sample session as a bar of its active and idle parts, with what
+    each kind of time means, for the landing page and the docs."""
+
+    def clock(minutes):
+        return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+    total = sum(minutes for _, minutes, _ in TIME_FIGURE_PARTS)
+    spent = {kind: sum(minutes for part, minutes, _ in TIME_FIGURE_PARTS if part == kind) for kind in ("active", "idle")}
+    hour, minute = TIME_FIGURE_START
+    start = hour * 60 + minute
+    parts, notes, left = [], [], 0
+    for kind, minutes, note in TIME_FIGURE_PARTS:
+        width = 100 * minutes / total
+        parts.append(f'<span class="{kind}" style="left: {left:.2f}%; width: {width:.2f}%"></span>')
+        if note:
+            # The note of the last part keeps to the right edge.
+            place = ' class="end"' if left + width >= 100 - 1e-9 else f' style="left: {left + width / 2:.2f}%"'
+            notes.append(f"<span{place}>{note} {minutes}m</span>")
+        left += width
+    stretches = ", then ".join(
+        f"{'active' if kind == 'active' else (note or 'idle').lower()} for {spoken_duration(minutes)}"
+        for kind, minutes, note in TIME_FIGURE_PARTS
+    )
+    label = (
+        f"From {clock(start)} to {clock(start + total)}: {stretches}. "
+        f"{spoken_duration(spent['active'])} active and {spoken_duration(spent['idle'])} idle "
+        f"in {spoken_duration(total)}."
+    )
+    key = [
+        ("runtime", "Runtime", total, "How long the game was open."),
+        ("active", "Active", spent["active"], "The game in front and you at the keyboard, mouse or controller."),
+        ("idle", "Idle", spent["idle"], "You were away, or the game sat in the background."),
+    ]
+    cells = "".join(
+        f'<div class="part {kind}"><div class="part-name">{name}</div><div class="part-time">{duration(minutes)}</div>'
+        f'<div class="part-what">{what}</div></div>'
+        for kind, name, minutes, what in key
+    )
+    return (
+        '<figure class="times">'
+        '<div class="times-head"><span class="times-title">The whole evening went to <em class="velvet-static">Velvet Static</em></span>'
+        f'<span class="mono times-when">{clock(start)} to {clock(start + total)}</span></div>'
+        f'<div class="times-bar" role="img" aria-label="{html.escape(label)}">{"".join(parts)}</div>'
+        f'<div class="times-notes" aria-hidden="true">{"".join(notes)}</div>'
+        f'<div class="times-key">{cells}</div>'
+        "</figure>"
+    )
+
+
 def launcher_band():
     """The launchers of the landing page: each mark or symbol with its name,
     linked to its guide, and a line for the launchers without either."""
@@ -522,9 +600,10 @@ def launcher_band():
 
 def landing_page(template):
     """The landing page with what search engines show about the app."""
-    if "<!--launchers-->" not in template:
-        raise SystemExit("index.html has no <!--launchers--> for the launchers")
-    template = template.replace("<!--launchers-->", launcher_band())
+    for marker in ("<!--launchers-->", "<!--times-->"):
+        if marker not in template:
+            raise SystemExit(f"index.html has no {marker}")
+    template = template.replace("<!--launchers-->", launcher_band()).replace("<!--times-->", time_figure())
     description = html.unescape(re.search(r'<meta name="description" content="([^"]*)"', template).group(1))
     app = {
         "@context": "https://schema.org",
@@ -616,6 +695,7 @@ def build_docs(template, nav=DOCS_NAV, folder=DOCS, url=doc_url, name="Docs", in
     for position, (group, source, label) in enumerate(order):
         rendered = pages[source]
         body = "\n".join(rendered.blocks).replace("<!--contents-->", docs_contents(pages, nav, url))
+        body = body.replace("<!--times-->", time_figure())
         sections = rendered.sections if len([s for s in rendered.sections if s[0] == 2]) >= TOC_MIN_SECTIONS else []
         pager = []
         if position > 0:

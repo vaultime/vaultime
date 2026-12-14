@@ -4,11 +4,7 @@ Every five seconds Vaultime looks at which of your games run, whether one of the
 
 ## Three kinds of time
 
-| Time | Meaning |
-|---|---|
-| Runtime | How long the game was running |
-| Active | Runtime while the game was in front and you were at your PC |
-| Idle | Runtime while the game sat in the background or you were away |
+::: times
 
 Runtime is always active and idle time together. Each session in the journal and each game's totals show all three.
 

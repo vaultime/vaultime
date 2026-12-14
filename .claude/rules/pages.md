@@ -131,7 +131,9 @@ Premium and image-rich while open. Never ship stock component styling.
   launcher marks of `launcher-marks.json` like the rail. A launcher whose
   owner allows no such use of its logo gets a plain symbol in lines from
   `launcher-symbols.json` there and in the rail, never a likeness of the
-  logo.
+  logo. Pictures that explain the app, like the bar of the three kinds of
+  time, are built once by `scripts/build-site.py` for the landing page
+  and the docs alike.
 
 ## Frontend checks
 

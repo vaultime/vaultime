@@ -17,6 +17,8 @@
   --text: #f1f2f2; --soft: #b5b7bb; --faint: #8a8c90;
   --accent: oklch(0.678 0.107 346); --accent-hover: oklch(0.748 0.082 346); --accent-ink: oklch(0.183 0.040 346);
   --amber: #f0b45b;
+  /* Idle time, as the app draws it beside the accent of active time. */
+  --idle: oklch(0.55 0.06 255);
   /* Edges of form fields, 3:1 against the ground as WCAG asks of controls. */
   --field-edge: #66686c;
   --display: "Mona Sans", system-ui, sans-serif; --prose: "Newsreader", Georgia, serif;
@@ -165,6 +167,35 @@ a.launcher:hover span { color: var(--soft); }
 .launchers-note { margin-top: 8px; font-size: 12px; color: var(--faint); }
 @container (max-width: 400px) { .launchers { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (prefers-reduced-motion: reduce) { .launcher { transition: none; } }
+
+/* One session as a bar of its active and idle parts, with what each kind
+   of time means, on the landing page and in the docs. */
+.times { margin: 0 0 8px; container-type: inline-size; }
+.times-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 16px; }
+.times-title { font-family: var(--prose); font-size: 22px; line-height: 1.25; color: var(--text); }
+.times em.velvet-static { background-image: var(--velvet-static); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.times-when { font-size: 13px; color: var(--faint); }
+.times-bar { position: relative; height: 14px; margin-top: 16px; border-radius: 7px; background: var(--raised); overflow: hidden; }
+.times-bar span { position: absolute; top: 0; bottom: 0; }
+.times-bar span + span { box-shadow: inset 2px 0 0 var(--ink); }
+.times-bar .active { background: var(--accent); }
+.times-bar .idle { background: var(--idle); }
+.times-notes { position: relative; height: 28px; margin-top: 4px; font-size: 12px; color: var(--faint); }
+.times-notes span { position: absolute; top: 0; padding-top: 9px; white-space: nowrap; transform: translateX(-50%); }
+.times-notes span::before { content: ""; position: absolute; top: 0; left: 50%; width: 1px; height: 6px; background: var(--field-edge); }
+.times-notes span.end { right: 0; transform: none; }
+.times-notes span.end::before { left: auto; right: 9px; }
+.times-key { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; margin-top: 18px; }
+.times-key .part { padding-top: 12px; border-top: 2px solid var(--field-edge); }
+.times-key .part.active { border-top-color: var(--accent); }
+.times-key .part.idle { border-top-color: var(--idle); }
+.part-name { font-size: 13px; font-weight: 500; color: var(--soft); }
+.part-time { margin-top: 2px; font-size: 26px; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; color: var(--text); }
+.part-time small { margin-left: 1px; font-size: 0.62em; font-weight: 500; }
+.part-what { margin-top: 6px; font-size: 14px; line-height: 1.5; color: var(--faint); }
+@container (max-width: 520px) { .times-key { grid-template-columns: minmax(0, 1fr); gap: 16px; } }
+.times + .row { margin-top: 36px; padding-top: 16px; border-top: 1px solid var(--rule); }
+.docs-article .times { margin-top: 24px; }
 
 /* Documentation: sidebar, text and the sections of the page. */
 .docs { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 64px; max-width: 1280px; margin: 0 auto; padding: 0 32px; }

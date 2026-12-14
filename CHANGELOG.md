@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Website
 
 - **Every launcher on the landing page.** The landing page shows the launchers Vaultime reads by their marks, each linked to its guide.
+- **The three kinds of time, drawn.** The landing page and How playtime is counted show one evening of play as a bar of its active and idle time, with what runtime, active and idle time mean.
 
 ## [0.8.0] - 2026-12-14
 
