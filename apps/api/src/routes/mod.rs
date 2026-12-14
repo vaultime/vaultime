@@ -787,7 +787,7 @@ mod tests {
         assert!(sign_up.starts_with("HTTP/1.1 403 "), "{sign_up}");
         assert!(
             sign_up.ends_with(
-                r#"{"error":{"code":"forbidden","message":"this server needs a sign-up code, which Vaultime asks for from version 0.7.1 on"}}"#
+                r#"{"error":{"code":"forbidden","message":"this server needs a sign-up code"}}"#
             ),
             "{sign_up}"
         );

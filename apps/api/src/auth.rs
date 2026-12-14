@@ -86,9 +86,7 @@ pub async fn check_signup_code(
     sent: Option<&str>,
 ) -> AppResult<()> {
     let Some(sent) = sent else {
-        return Err(AppError::forbidden(
-            "this server needs a sign-up code, which Vaultime asks for from version 0.7.1 on",
-        ));
+        return Err(AppError::forbidden("this server needs a sign-up code"));
     };
     // Refused without the row's lock while the day's guesses are used up.
     let used_up = sqlx::query_scalar::<_, i64>(
