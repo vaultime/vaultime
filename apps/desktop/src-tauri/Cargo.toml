@@ -3,7 +3,7 @@
 
 [package]
 name = "vaultime"
-version = "0.7.1"
+version = "0.8.0"
 description = "Game library and playtime tracker"
 authors = ["schwimmbeck"]
 license = "GPL-3.0-or-later"
