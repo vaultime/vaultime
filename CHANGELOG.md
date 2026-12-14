@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Cloud backup
 
 - **A change goes again, never twice.** Every change a signed-in device makes to your account or its backups, apart from signing out, carries an id of its own. When its answer gets lost, or the server fails it or still works on it, Vaultime sends it again under that id, and a server of 0.9 answers with what it did the first time. Creating an account, a new password or recovery key, Forgot your password, deleting the account, moving from 0.7 and a phone joining ask the server first and say when its owner needs to update it, while signing in and backups go on with an older server.
+- **A write the keychain did not keep says so.** On Windows, Linux and Android Vaultime reads back everything it keeps in the system's keychain, and on Android checks that the file of its store took it, so a sign-in, a key or a pairing the keychain dropped, as on a full disk, fails at once instead of going missing later.
 
 ### Your own server
 

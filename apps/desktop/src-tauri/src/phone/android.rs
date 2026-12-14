@@ -4,10 +4,13 @@
 //! What the core needs from Android before it reaches a cloud server: the
 //! system's certificate checks and the Keystore for the sign-in and keys.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use jni::JavaVM;
 use jni::objects::JObject;
+
+use crate::secure_storage;
 
 /// Whether the system's certificate checks are set up. The verifier stops
 /// the app on a check it has to run without them.
@@ -23,7 +26,8 @@ pub(crate) fn prepare() {
         }
         Err(error) => log::error!("certificate checks could not be set up: {error}"),
     }
-    match android_native_keyring_store::Store::new() {
+    let file = HashMap::from([("filename", secure_storage::ANDROID_STORE_FILE)]);
+    match android_native_keyring_store::Store::new_with_configuration(&file) {
         Ok(store) => {
             keyring_core::set_default_store(store);
             log::info!("the credential store opened");

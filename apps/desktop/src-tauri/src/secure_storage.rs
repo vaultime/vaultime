@@ -4,7 +4,8 @@
 //! The cloud sign-in and keys, kept in the system's credential store. Work
 //! in the background calls it only `quietly`, which never lets the store ask
 //! the player to unlock it, and finds what this run read or wrote while the
-//! store stays locked.
+//! store stays locked. Every write but one on a Mac reads back what it
+//! wrote, as a store may say done for a write it did not keep.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -57,6 +58,14 @@ const SYNC_FOLDER_KEY_ACCOUNT: &str = "sync-folder-key";
 /// Written and deleted again to see that the store takes writes.
 const WRITE_CHECK_ACCOUNT: &str = "write-check";
 
+/// What a write says whose value the store did not give back.
+const NOT_KEPT: &str = "secure storage error: the store did not keep what Vaultime wrote";
+
+/// The file Android's store keeps its entries in, which its defaults name,
+/// so the entries of earlier versions stay found.
+#[cfg(target_os = "android")]
+pub const ANDROID_STORE_FILE: &str = "keyring-default";
+
 /// What a call says that the store would have answered only by asking.
 const LOCKED: &str = concat!(
     "the credential store of this ",
@@ -96,6 +105,41 @@ pub fn is_quiet() -> bool {
 
 /// A secret as the store gave it, wiped from memory once dropped.
 pub type Secret = Zeroizing<String>;
+
+/// Bytes as the store gave them, wiped from memory once dropped.
+pub type SecretBytes = Zeroizing<Vec<u8>>;
+
+/// How an entry keeps its value: as text, which Windows keeps as UTF-16, or
+/// as bytes, which every store keeps as they are, so up to 2,560 of them fit
+/// a credential of Windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Form {
+    Text,
+    Bytes,
+}
+
+/// A value to keep, in its form.
+#[derive(Clone, Copy)]
+enum Kept<'a> {
+    Text(&'a str),
+    Bytes(&'a [u8]),
+}
+
+impl<'a> Kept<'a> {
+    fn form(self) -> Form {
+        match self {
+            Self::Text(_) => Form::Text,
+            Self::Bytes(_) => Form::Bytes,
+        }
+    }
+
+    fn bytes(self) -> &'a [u8] {
+        match self {
+            Self::Text(text) => text.as_bytes(),
+            Self::Bytes(bytes) => bytes,
+        }
+    }
+}
 
 /// Secret text inside what is kept or sent as JSON, like the tokens of a
 /// sign-in, wiped from memory once dropped and never shown in debug output.
@@ -143,7 +187,8 @@ impl std::fmt::Debug for SecretText {
 
 /// What this run read from the store or wrote to it last, by entry, with
 /// the turn of that call, so a slower call never takes a newer one's place.
-type Held = BTreeMap<String, (u64, Option<Secret>)>;
+/// Text is held as its UTF-8 bytes.
+type Held = BTreeMap<String, (u64, Option<SecretBytes>)>;
 
 /// Hands out the turns of the calls on the store.
 static TURNS: AtomicU64 = AtomicU64::new(1);
@@ -188,12 +233,12 @@ pub fn locked() -> VaultimeError {
 /// Whether the store answers for the sign-in without asking, so it would
 /// take a renewed one too.
 pub fn account_session_open() -> Result<bool> {
-    Ok(store::get_quietly(ACCOUNT_SESSION_ACCOUNT)? != Quiet::Locked)
+    Ok(store::get_quietly(ACCOUNT_SESSION_ACCOUNT, Form::Text)? != Quiet::Locked)
 }
 
 /// Holds `value` for `account` as the call of `turn` found it, unless a
 /// newer call left its answer.
-fn hold(account: &str, turn: u64, value: Option<Secret>) {
+fn hold(account: &str, turn: u64, value: Option<SecretBytes>) {
     holding(|held| {
         if held.get(account).is_none_or(|(noted, _)| *noted < turn) {
             held.insert(account.to_owned(), (turn, value));
@@ -206,22 +251,39 @@ fn read(account: &str) -> Result<Option<Secret>> {
     // in its answer or not.
     let turn = next_turn();
     let value = if is_quiet() {
-        match store::get_quietly(account)? {
+        match store::get_quietly(account, Form::Text)? {
             Quiet::Found(value) => Some(value),
             Quiet::Missing => None,
-            Quiet::Locked => {
-                return holding(|held| held.get(account).map(|(_, value)| value.clone()))
-                    .ok_or_else(locked);
-            }
+            Quiet::Locked => holding(|held| held.get(account).map(|(_, value)| value.clone()))
+                .ok_or_else(locked)?,
         }
     } else {
-        store::get(account)?
+        store::get(account, Form::Text)?
     };
     hold(account, turn, value.clone());
-    Ok(value)
+    value.map(into_text).transpose()
+}
+
+/// The text of `bytes`, leaving no copy of it behind unwiped.
+fn into_text(mut bytes: SecretBytes) -> Result<Secret> {
+    match String::from_utf8(std::mem::take(&mut *bytes)) {
+        Ok(text) => Ok(Zeroizing::new(text)),
+        Err(error) => {
+            drop(Zeroizing::new(error.into_bytes()));
+            Err(VaultimeError::Cloud(
+                "secure storage error: a secret that is no text".into(),
+            ))
+        }
+    }
 }
 
 fn write(account: &str, value: &str) -> Result<()> {
+    write_kept(account, Kept::Text(value))
+}
+
+/// Writes `value` for `account` and, but on a Mac, reads it back. Android's
+/// store also says whether its file took the write, see `keyring_store::set`.
+fn write_kept(account: &str, value: Kept) -> Result<()> {
     if is_quiet() {
         if !store::set_quietly(account, value)? {
             return Err(locked());
@@ -229,8 +291,34 @@ fn write(account: &str, value: &str) -> Result<()> {
     } else {
         store::set(account, value)?;
     }
+    // The keychain says itself when a write fails, and a read after it
+    // would ask a player who allowed Vaultime only once a second time.
+    if !cfg!(target_os = "macos") {
+        read_back(account, value)?;
+    }
     // A write counts from its end, as every read that starts after sees it.
-    hold(account, next_turn(), Some(Zeroizing::new(value.to_owned())));
+    hold(
+        account,
+        next_turn(),
+        Some(Zeroizing::new(value.bytes().to_vec())),
+    );
+    Ok(())
+}
+
+/// Fails unless the store gives back for `account` what it took.
+fn read_back(account: &str, value: Kept) -> Result<()> {
+    let back = if is_quiet() {
+        match store::get_quietly(account, value.form())? {
+            Quiet::Found(back) => Some(back),
+            Quiet::Missing | Quiet::Locked => None,
+        }
+    } else {
+        store::get(account, value.form())?
+    };
+    if back.as_deref().map(Vec::as_slice) != Some(value.bytes()) {
+        log::warn!("the credential store gave back another value than it took");
+        return Err(VaultimeError::Cloud(NOT_KEPT.into()));
+    }
     Ok(())
 }
 
@@ -326,17 +414,28 @@ pub fn load_pairing_key() -> Result<Option<Secret>> {
 
 /// What a read of a secret that never asks the player found.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Quiet {
-    Found(Secret),
+pub enum Quiet<T = Secret> {
+    Found(T),
     Missing,
     /// The store keeps it locked until the player unlocks it.
     Locked,
 }
 
+impl Quiet<SecretBytes> {
+    /// What was found, as text.
+    fn into_text(self) -> Result<Quiet> {
+        Ok(match self {
+            Self::Found(bytes) => Quiet::Found(into_text(bytes)?),
+            Self::Missing => Quiet::Missing,
+            Self::Locked => Quiet::Locked,
+        })
+    }
+}
+
 /// Reads the pairing key without letting the store ask the player to unlock
 /// it, as work in the background does.
 pub fn load_pairing_key_quietly() -> Result<Quiet> {
-    store::get_quietly(PAIRING_KEY_ACCOUNT)
+    store::get_quietly(PAIRING_KEY_ACCOUNT, Form::Text)?.into_text()
 }
 
 /// Keeps the sync folder's key. `scope` is empty outside tests, where each
@@ -352,7 +451,7 @@ pub fn load_sync_folder_key(scope: &str) -> Result<Option<Secret>> {
 /// Reads the sync folder's key without letting the store ask the player
 /// to unlock it, as work in the background does.
 pub fn load_sync_folder_key_quietly(scope: &str) -> Result<Quiet> {
-    store::get_quietly(&format!("{SYNC_FOLDER_KEY_ACCOUNT}{scope}"))
+    store::get_quietly(&format!("{SYNC_FOLDER_KEY_ACCOUNT}{scope}"), Form::Text)?.into_text()
 }
 
 pub fn clear_sync_folder_key(scope: &str) -> Result<()> {
@@ -379,10 +478,11 @@ pub fn clear_ledger_key(public: &str) -> Result<()> {
     remove(&format!("{LEDGER_KEY_ACCOUNT_PREFIX}{public}"))
 }
 
-/// Fails while the store takes no writes. A locked Secret Service answers a
-/// read of a missing entry without asking to be unlocked, while a write asks.
+/// Fails while the store takes no writes, or no bytes it gives back as they
+/// were. A locked Secret Service answers a read of a missing entry without
+/// asking to be unlocked, while a write asks.
 pub fn check_writes() -> Result<()> {
-    write(WRITE_CHECK_ACCOUNT, "1")?;
+    write_kept(WRITE_CHECK_ACCOUNT, Kept::Bytes(&[1]))?;
     remove(WRITE_CHECK_ACCOUNT)
 }
 
@@ -461,6 +561,7 @@ mod keyring_store {
     use keyring_core::Entry;
     use keyring_core::Error;
 
+    use super::{Form, Kept, Quiet, SecretBytes};
     use crate::error::{Result, VaultimeError};
 
     /// The ignored test writes to a service of its own, never to the app's.
@@ -507,36 +608,64 @@ mod keyring_store {
         None
     }
 
-    pub(super) fn get(account: &str) -> Result<Option<super::Secret>> {
+    pub(super) fn get(account: &str, form: Form) -> Result<Option<SecretBytes>> {
         let _calling = calling();
-        match entry(account)?.get_password() {
-            Ok(value) => Ok(Some(zeroize::Zeroizing::new(value))),
+        match read_entry(&entry(account)?, form) {
+            Ok(value) => Ok(Some(value)),
             Err(Error::NoEntry) => Ok(None),
             Err(error) => Err(failed(error)),
         }
     }
 
-    pub(super) fn set(account: &str, value: &str) -> Result<()> {
+    /// Keeps `value`, failing on Android also when the store's file did not
+    /// take it, see `android::written`.
+    pub(super) fn set(account: &str, value: Kept) -> Result<()> {
         let _calling = calling();
-        entry(account)?.set_password(value).map_err(failed)
+        write_entry(&entry(account)?, value).map_err(failed)?;
+        #[cfg(target_os = "android")]
+        android::written()?;
+        Ok(())
     }
 
     pub(super) fn delete(account: &str) -> Result<()> {
         let _calling = calling();
         match entry(account)?.delete_credential() {
-            Ok(()) | Err(Error::NoEntry) => Ok(()),
+            Ok(()) => {
+                #[cfg(target_os = "android")]
+                android::written()?;
+                Ok(())
+            }
+            Err(Error::NoEntry) => Ok(()),
             Err(error) => Err(failed(error)),
+        }
+    }
+
+    /// The value of `entry` in `form`. The bytes of text are its own, as
+    /// the store turns them into text and back.
+    fn read_entry(entry: &Entry, form: Form) -> keyring_core::Result<SecretBytes> {
+        match form {
+            Form::Text => entry
+                .get_password()
+                .map(|text| zeroize::Zeroizing::new(text.into_bytes())),
+            Form::Bytes => entry.get_secret().map(zeroize::Zeroizing::new),
+        }
+    }
+
+    fn write_entry(entry: &Entry, value: Kept) -> keyring_core::Result<()> {
+        match value {
+            Kept::Text(text) => entry.set_password(text),
+            Kept::Bytes(bytes) => entry.set_secret(bytes),
         }
     }
 
     /// Windows' and Android's stores never ask.
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    pub(super) fn get_quietly(account: &str) -> Result<super::Quiet> {
-        Ok(get(account)?.map_or(super::Quiet::Missing, super::Quiet::Found))
+    pub(super) fn get_quietly(account: &str, form: Form) -> Result<Quiet<SecretBytes>> {
+        Ok(get(account, form)?.map_or(Quiet::Missing, Quiet::Found))
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    pub(super) fn set_quietly(account: &str, value: &str) -> Result<bool> {
+    pub(super) fn set_quietly(account: &str, value: Kept) -> Result<bool> {
         set(account, value).map(|()| true)
     }
 
@@ -548,22 +677,16 @@ mod keyring_store {
     /// The Secret Service unlocks an item it reads, which asks the player,
     /// so only an item it holds unlocked is read. It tells an entry missing
     /// only while its default collection is open, as a locked one may keep
-    /// its items out of a search.
+    /// its items out of a search. It keeps text as its UTF-8 bytes, so both
+    /// forms read alike.
     #[cfg(target_os = "linux")]
-    pub(super) fn get_quietly(account: &str) -> Result<super::Quiet> {
+    pub(super) fn get_quietly(account: &str, _form: Form) -> Result<Quiet<SecretBytes>> {
         secrets::with_item(account, |item| match item {
-            secrets::Item::Unlocked(item) => {
-                let secret = zeroize::Zeroizing::new(item.get_secret().map_err(secrets::failed)?);
-                std::str::from_utf8(&secret)
-                    .map(|text| super::Quiet::Found(zeroize::Zeroizing::new(text.to_owned())))
-                    .map_err(|_| {
-                        VaultimeError::Cloud(
-                            "secure storage error: a secret that is no text".into(),
-                        )
-                    })
-            }
-            secrets::Item::Missing(Some(_)) => Ok(super::Quiet::Missing),
-            secrets::Item::Missing(None) | secrets::Item::Locked => Ok(super::Quiet::Locked),
+            secrets::Item::Unlocked(item) => Ok(Quiet::Found(zeroize::Zeroizing::new(
+                item.get_secret().map_err(secrets::failed)?,
+            ))),
+            secrets::Item::Missing(Some(_)) => Ok(Quiet::Missing),
+            secrets::Item::Missing(None) | secrets::Item::Locked => Ok(Quiet::Locked),
         })
     }
 
@@ -571,17 +694,17 @@ mod keyring_store {
     /// without asking, and a new item goes only into an open default
     /// collection, where the keyring's store puts it too.
     #[cfg(target_os = "linux")]
-    pub(super) fn set_quietly(account: &str, value: &str) -> Result<bool> {
+    pub(super) fn set_quietly(account: &str, value: Kept) -> Result<bool> {
         secrets::with_item(account, |item| match item {
             secrets::Item::Unlocked(item) => item
-                .set_secret(value.as_bytes(), secrets::CONTENT_TYPE)
+                .set_secret(value.bytes(), secrets::CONTENT_TYPE)
                 .map(|()| true)
                 .map_err(secrets::failed),
             secrets::Item::Missing(Some(collection)) => collection
                 .create_item(
                     &format!("keyring:{account}@{}", service(account)),
                     secrets::attributes(account),
-                    value.as_bytes(),
+                    value.bytes(),
                     true,
                     secrets::CONTENT_TYPE,
                 )
@@ -730,22 +853,22 @@ mod keyring_store {
     /// The keychain asks when it is locked or when the app's signature
     /// changed since it wrote the entry, so prompts are off for the read.
     #[cfg(target_os = "macos")]
-    pub(super) fn get_quietly(account: &str) -> Result<super::Quiet> {
+    pub(super) fn get_quietly(account: &str, form: Form) -> Result<Quiet<SecretBytes>> {
         let _calling = calling();
         let _quiet = keychain_quiet()?;
-        match entry(account)?.get_password() {
-            Ok(value) => Ok(super::Quiet::Found(zeroize::Zeroizing::new(value))),
-            Err(Error::NoEntry) => Ok(super::Quiet::Missing),
-            Err(error) if would_ask(&error) => Ok(super::Quiet::Locked),
+        match read_entry(&entry(account)?, form) {
+            Ok(value) => Ok(Quiet::Found(value)),
+            Err(Error::NoEntry) => Ok(Quiet::Missing),
+            Err(error) if would_ask(&error) => Ok(Quiet::Locked),
             Err(error) => Err(failed(error)),
         }
     }
 
     #[cfg(target_os = "macos")]
-    pub(super) fn set_quietly(account: &str, value: &str) -> Result<bool> {
+    pub(super) fn set_quietly(account: &str, value: Kept) -> Result<bool> {
         let _calling = calling();
         let _quiet = keychain_quiet()?;
-        match entry(account)?.set_password(value) {
+        match write_entry(&entry(account)?, value) {
             Ok(()) => Ok(true),
             Err(error) if would_ask(&error) => Ok(false),
             Err(error) => Err(failed(error)),
@@ -824,6 +947,66 @@ mod keyring_store {
         let modifiers = std::collections::HashMap::from([("persistence", "local")]);
         keyring_core::Entry::new_with_modifiers(service(account), account, &modifiers)
             .map(|inner| Entry { inner })
+    }
+
+    /// Android's store answers reads from memory, which its writes change
+    /// at once, and drops the result of the commit that then writes its
+    /// file. A commit without changes writes the file again while it lags
+    /// behind memory, and says whether the file holds what memory does.
+    #[cfg(target_os = "android")]
+    mod android {
+        use jni::objects::{JObject, JValue};
+        use jni::vm::JavaVM;
+        use jni::{jni_sig, jni_str};
+
+        use crate::error::{Result, VaultimeError};
+
+        /// `Context.MODE_PRIVATE`, as the store opens its file.
+        const MODE_PRIVATE: i32 = 0;
+
+        /// Fails unless the store's file holds what its last write put in
+        /// memory.
+        pub fn written() -> Result<()> {
+            let context = ndk_context::android_context();
+            // SAFETY: the window put the process's own VM and a global
+            // reference to the application into ndk-context, which hold for
+            // as long as it runs, as `phone::android` says.
+            let vm = unsafe { JavaVM::from_raw(context.vm().cast()) };
+            let took = vm.attach_current_thread(|env| -> jni::errors::Result<bool> {
+                // SAFETY: a global reference JNI takes as a local one, lent
+                // to this call alone, as in `phone::android`.
+                let app = unsafe { JObject::from_raw(env, context.context().cast()) };
+                let name = env.new_string(super::super::ANDROID_STORE_FILE)?;
+                let file = env
+                    .call_method(
+                        &app,
+                        jni_str!("getSharedPreferences"),
+                        jni_sig!("(Ljava/lang/String;I)Landroid/content/SharedPreferences;"),
+                        &[JValue::Object(&name), JValue::Int(MODE_PRIVATE)],
+                    )?
+                    .l()?;
+                let editor = env
+                    .call_method(
+                        &file,
+                        jni_str!("edit"),
+                        jni_sig!("()Landroid/content/SharedPreferences$Editor;"),
+                        &[],
+                    )?
+                    .l()?;
+                env.call_method(&editor, jni_str!("commit"), jni_sig!("()Z"), &[])?
+                    .z()
+            });
+            match took {
+                Ok(true) => Ok(()),
+                Ok(false) => {
+                    log::warn!("the file of the credential store did not take a write");
+                    Err(VaultimeError::Cloud(super::super::NOT_KEPT.into()))
+                }
+                Err(error) => Err(VaultimeError::Cloud(format!(
+                    "secure storage error: {error}"
+                ))),
+            }
+        }
     }
 
     fn failed(error: Error) -> VaultimeError {
@@ -977,7 +1160,8 @@ mod keyring_store {
 
 #[cfg(test)]
 pub use memory_store::{
-    fail_after, fail_next, lock_quietly, share, shared, without_store, without_store_for_player,
+    drop_writes, fail_after, fail_next, lock_quietly, share, shared, without_store,
+    without_store_for_player,
 };
 
 /// Secrets of the test thread, so tests never touch the system's store. A
@@ -988,9 +1172,11 @@ mod memory_store {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex, PoisonError};
 
+    use super::{Form, Kept, Quiet, SecretBytes};
     use crate::error::{Result, VaultimeError};
 
-    pub type Secrets = Arc<Mutex<HashMap<String, String>>>;
+    /// The bytes of each entry, those of text in UTF-8.
+    pub type Secrets = Arc<Mutex<HashMap<String, Vec<u8>>>>;
 
     thread_local! {
         static SECRETS: RefCell<Secrets> = RefCell::default();
@@ -1003,6 +1189,14 @@ mod memory_store {
         static MISSING: Cell<bool> = const { Cell::new(false) };
         /// Whether the calls of this thread that may ask find no store.
         static MISSING_FOR_PLAYER: Cell<bool> = const { Cell::new(false) };
+        /// Whether writes of this thread say done and keep nothing.
+        static DROPPING: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Makes writes of this thread say done and keep nothing, as Android's
+    /// store does when the commit of its file fails.
+    pub fn drop_writes(dropping: bool) {
+        DROPPING.set(dropping);
     }
 
     /// Makes every call of this thread find no store, as on a system
@@ -1074,36 +1268,36 @@ mod memory_store {
         SECRETS.set(secrets);
     }
 
-    fn with<T>(change: impl FnOnce(&mut HashMap<String, String>) -> T) -> T {
+    fn with<T>(change: impl FnOnce(&mut HashMap<String, Vec<u8>>) -> T) -> T {
         SECRETS.with_borrow(|secrets| {
             change(&mut secrets.lock().unwrap_or_else(PoisonError::into_inner))
         })
     }
 
-    pub(super) fn get(account: &str) -> Result<Option<super::Secret>> {
+    /// Both forms read alike, as an entry keeps its bytes.
+    pub(super) fn get(account: &str, _form: Form) -> Result<Option<SecretBytes>> {
         answers_player(true)?;
         Ok(fetch(account))
     }
 
-    fn fetch(account: &str) -> Option<super::Secret> {
+    fn fetch(account: &str) -> Option<SecretBytes> {
         with(|secrets| secrets.get(account).cloned().map(zeroize::Zeroizing::new))
     }
 
-    pub(super) fn get_quietly(account: &str) -> Result<super::Quiet> {
+    pub(super) fn get_quietly(account: &str, _form: Form) -> Result<Quiet<SecretBytes>> {
         if LOCKED.get() {
-            return Ok(super::Quiet::Locked);
+            return Ok(Quiet::Locked);
         }
         answers(true)?;
-        Ok(fetch(account).map_or(super::Quiet::Missing, super::Quiet::Found))
+        Ok(fetch(account).map_or(Quiet::Missing, Quiet::Found))
     }
 
-    pub(super) fn set_quietly(account: &str, value: &str) -> Result<bool> {
+    pub(super) fn set_quietly(account: &str, value: Kept) -> Result<bool> {
         if LOCKED.get() {
             return Ok(false);
         }
         answers(false)?;
-        with(|secrets| secrets.insert(account.into(), value.into()));
-        Ok(true)
+        keep(account, value).map(|()| true)
     }
 
     pub(super) fn delete_quietly(account: &str) -> Result<bool> {
@@ -1116,17 +1310,29 @@ mod memory_store {
     }
 
     /// The most bytes a credential of Windows holds, which keeps a password
-    /// as UTF-16, so every value a test keeps fits there too.
+    /// as UTF-16 and bytes as they are, so every value a test keeps fits
+    /// there too.
     const WINDOWS_CREDENTIAL_BYTES: usize = 2560;
 
-    pub(super) fn set(account: &str, value: &str) -> Result<()> {
+    pub(super) fn set(account: &str, value: Kept) -> Result<()> {
         answers_player(false)?;
-        if value.encode_utf16().count() * 2 > WINDOWS_CREDENTIAL_BYTES {
+        keep(account, value)
+    }
+
+    /// Keeps `value` as Windows would, unless writes are dropped.
+    fn keep(account: &str, value: Kept) -> Result<()> {
+        let size = match value {
+            Kept::Text(text) => text.encode_utf16().count() * 2,
+            Kept::Bytes(bytes) => bytes.len(),
+        };
+        if size > WINDOWS_CREDENTIAL_BYTES {
             return Err(VaultimeError::Cloud(
                 "secure storage error: the value is longer than a credential holds".into(),
             ));
         }
-        with(|secrets| secrets.insert(account.into(), value.into()));
+        if !DROPPING.get() {
+            with(|secrets| secrets.insert(account.into(), value.bytes().to_vec()));
+        }
         Ok(())
     }
 
@@ -1147,6 +1353,11 @@ mod tests {
     fn secret(text: &str) -> Option<Secret> {
         Some(Zeroizing::new(text.to_owned()))
     }
+
+    /// `text` as the store gives its bytes back.
+    fn secret_bytes(text: &str) -> Option<SecretBytes> {
+        Some(Zeroizing::new(text.as_bytes().to_vec()))
+    }
     const PASSPHRASE: &str = "correct horse battery staple";
 
     #[test]
@@ -1164,23 +1375,23 @@ mod tests {
         // what the store held before.
         let began = next_turn();
         write(account, "new").unwrap();
-        hold(account, began, secret("old"));
+        hold(account, began, secret_bytes("old"));
         assert_eq!(held(), secret("new"));
         // One that began after it counts.
         let began = next_turn();
-        hold(account, began, secret("newer"));
+        hold(account, began, secret_bytes("newer"));
         assert_eq!(held(), secret("newer"));
         // So does a removal that ended after a read began.
         let began = next_turn();
         remove(account).unwrap();
-        hold(account, began, secret("newer"));
+        hold(account, began, secret_bytes("newer"));
         assert_eq!(held(), None);
     }
 
     #[test]
     fn held_values_wipe() {
-        // Fails to compile once the entries held keep plain strings.
-        fn wiped(_: Option<&Zeroizing<String>>) {}
+        // Fails to compile once the entries held keep plain bytes.
+        fn wiped(_: Option<&Zeroizing<Vec<u8>>>) {}
         forget_held();
         write("test-wipe", "secret").unwrap();
         holding(|held| wiped(held["test-wipe"].1.as_ref()));
@@ -1192,21 +1403,85 @@ mod tests {
     #[ignore = "touches the OS credential store"]
     fn os_credential_store_round_trip() {
         let account = "test-round-trip";
-        keyring_store::set(account, "secret-value").unwrap();
-        assert_eq!(keyring_store::get(account).unwrap(), secret("secret-value"));
+        let get = |form| keyring_store::get(account, form).unwrap();
+        keyring_store::set(account, Kept::Text("secret-value")).unwrap();
+        assert_eq!(get(Form::Text), secret_bytes("secret-value"));
         // An unlocked store answers calls that never ask the same.
         assert_eq!(
-            keyring_store::get_quietly(account).unwrap(),
-            Quiet::Found(Zeroizing::new("secret-value".into()))
+            keyring_store::get_quietly(account, Form::Text).unwrap(),
+            Quiet::Found(secret_bytes("secret-value").unwrap())
         );
-        assert!(keyring_store::set_quietly(account, "renewed").unwrap());
-        assert_eq!(keyring_store::get(account).unwrap(), secret("renewed"));
+        assert!(keyring_store::set_quietly(account, Kept::Text("renewed")).unwrap());
+        assert_eq!(get(Form::Text), secret_bytes("renewed"));
+        // Bytes that are no text come back as they went, also quietly.
+        let bytes = [0, 0x9f, 0xff, 1];
+        keyring_store::set(account, Kept::Bytes(&bytes)).unwrap();
+        assert_eq!(
+            get(Form::Bytes).as_deref().map(Vec::as_slice),
+            Some(&bytes[..])
+        );
+        assert!(keyring_store::set_quietly(account, Kept::Bytes(&bytes[1..])).unwrap());
+        assert_eq!(
+            keyring_store::get_quietly(account, Form::Bytes).unwrap(),
+            Quiet::Found(Zeroizing::new(bytes[1..].to_vec()))
+        );
         assert!(keyring_store::delete_quietly(account).unwrap());
-        assert_eq!(keyring_store::get(account).unwrap(), None);
-        keyring_store::set(account, "secret-value").unwrap();
+        assert_eq!(get(Form::Text), None);
+        keyring_store::set(account, Kept::Text("secret-value")).unwrap();
         keyring_store::delete(account).unwrap();
-        assert_eq!(keyring_store::get(account).unwrap(), None);
+        assert_eq!(get(Form::Text), None);
         keyring_store::delete(account).unwrap();
+    }
+
+    #[test]
+    fn bytes_come_back_as_kept() {
+        // Also bytes that are no text, and quietly.
+        let account = "test-bytes";
+        let bytes = [0, 0x9f, 0xff, 1];
+        write_kept(account, Kept::Bytes(&bytes)).unwrap();
+        let back = store::get(account, Form::Bytes).unwrap();
+        assert_eq!(back.as_deref().map(Vec::as_slice), Some(&bytes[..]));
+        quietly(|| write_kept(account, Kept::Bytes(&bytes[1..]))).unwrap();
+        assert_eq!(
+            store::get_quietly(account, Form::Bytes).unwrap(),
+            Quiet::Found(Zeroizing::new(bytes[1..].to_vec()))
+        );
+        // As many as a credential of Windows holds, which text fills at half.
+        let most = vec![7_u8; 2560];
+        write_kept(account, Kept::Bytes(&most)).unwrap();
+        write_kept(account, Kept::Bytes(&[most.as_slice(), &[7]].concat())).unwrap_err();
+        write(account, &"a".repeat(1281)).unwrap_err();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn dropped_write_fails() {
+        // The store says done and keeps nothing, as Android's may.
+        forget_held();
+        store_account_session("{}").unwrap();
+        drop_writes(true);
+        let error = store_account_session("[]").unwrap_err();
+        assert!(error.to_string().contains("did not keep"), "{error}");
+        quietly(|| store_account_session("[]")).unwrap_err();
+        check_writes().unwrap_err();
+        drop_writes(false);
+        // What this run holds stays what the store kept.
+        lock_quietly(true);
+        assert_eq!(quietly(load_account_session).unwrap(), secret("{}"));
+        lock_quietly(false);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn failed_read_back_fails_write() {
+        // The write goes through, the read after it fails.
+        fail_after(1, 1, true);
+        store_pairing_key("key").unwrap_err();
+        fail_next(0, false);
+        // A write the store takes and gives back counts.
+        store_pairing_key("key").unwrap();
+        check_writes().unwrap();
+        assert_eq!(store::get(WRITE_CHECK_ACCOUNT, Form::Bytes).unwrap(), None);
     }
 
     #[test]
@@ -1304,9 +1579,10 @@ mod tests {
 
     #[test]
     fn damaged_stored_key_errors() {
-        store::set(&backup_key_account(ACCOUNT), "not base64!").unwrap();
+        store::set(&backup_key_account(ACCOUNT), Kept::Text("not base64!")).unwrap();
         assert!(find_cloud_backup_key(ACCOUNT).is_err());
-        store::set(&backup_key_account(ACCOUNT), &STANDARD.encode([1_u8; 3])).unwrap();
+        let short = STANDARD.encode([1_u8; 3]);
+        store::set(&backup_key_account(ACCOUNT), Kept::Text(&short)).unwrap();
         assert!(find_cloud_backup_key(ACCOUNT).is_err());
     }
 }

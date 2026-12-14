@@ -34,6 +34,13 @@ The cloud client and server, phone links and pairing at home. The docs of
   from 0.7, a phone's claim) carry an id only once the sign-in record
   names it ahead, as the server holds a sign-in to ids from its first
   request that carried one.
+- Every write to the credential store is read back and compared, and on
+  Android an empty commit of the store's file says whether the disk took
+  it, as the store keeps no answer of its own (`secure_storage.rs`). So a
+  sign-in a full disk dropped fails at once instead of going missing at
+  the next start. A Mac reads nothing back, as the keychain says itself
+  when a write fails and a read would ask a player who allowed Vaultime
+  only once a second time.
 - A renewal of the sign-in in the background waits for a store that takes
   the new tokens without asking (`cloud/session.rs`), and the Cloud page
   asks for Unlock.
