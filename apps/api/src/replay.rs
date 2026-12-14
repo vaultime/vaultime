@@ -28,6 +28,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::{FromRequest, FromRequestParts, Request, State};
 use axum::http::header::CONTENT_TYPE;
@@ -62,6 +63,9 @@ const SEAL_INFO: &[u8] = b"vaultime replay answer v1";
 const NONCE_BYTES: usize = 24;
 /// The kind of a stored answer that holds the route's status and body.
 const KIND_BODY: u8 = 0;
+/// The kind of a stored answer that holds the id of a new backup, whose
+/// answer a resend reads anew.
+const KIND_BACKUP: u8 = 1;
 
 /// What a request's id is claimed under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,6 +207,21 @@ impl Replay {
         };
         claim.store(tx, status, &body_answer(answer)?).await
     }
+
+    /// Stores the answer of a new backup as the backup's id, as the answer
+    /// may list every image the backup names. A resend gets the backup as
+    /// it is then, whose list of images it still waits for only shrinks.
+    pub async fn store_backup(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        backup_id: Uuid,
+    ) -> AppResult<()> {
+        let Some(claim) = &self.0 else {
+            return Ok(());
+        };
+        let plain = [&[KIND_BACKUP], backup_id.as_bytes().as_slice()].concat();
+        claim.store(tx, StatusCode::CREATED, &plain).await
+    }
 }
 
 /// `answer` as JSON behind the kind of a stored body.
@@ -304,7 +323,7 @@ async fn late_answer(
         return Ok(None);
     };
     let plain = open(&id, scope, &key_hash, &answer)?;
-    Ok(Some(replayed(status, &plain)?))
+    Ok(Some(replayed(db, status, &plain).await?))
 }
 
 /// The id a request sent, or none. One of another form, or more than one,
@@ -431,7 +450,7 @@ async fn claim(
                 ..
             }) => {
                 let plain = open(&id, &scope, &key_hash, &answer)?;
-                return Ok(Claimed::Answer(replayed(status, &plain)?));
+                return Ok(Claimed::Answer(replayed(db, status, &plain).await?));
             }
             Some(_) => return Err(AppError::InProgress),
         };
@@ -544,8 +563,9 @@ fn deadline_secs() -> i64 {
     i64::try_from(REPLAY_CLAIM_DEADLINE_SECS).unwrap_or(i64::MAX)
 }
 
-/// The stored answer with `status`, as a resend gets it.
-fn replayed(status: i16, plain: &[u8]) -> AppResult<Response> {
+/// The stored answer with `status`, as a resend gets it. A new backup's
+/// comes from a fresh read of the backup, or says that it is gone.
+async fn replayed(db: &PgPool, status: i16, plain: &[u8]) -> AppResult<Response> {
     let broken = || AppError::internal("a stored answer is not one");
     let status = u16::try_from(status)
         .ok()
@@ -559,6 +579,13 @@ fn replayed(status: i16, plain: &[u8]) -> AppResult<Response> {
             body.to_vec(),
         )
             .into_response(),
+        Some((&KIND_BACKUP, id)) => {
+            let id = Uuid::from_slice(id).map_err(|_| broken())?;
+            let created = crate::routes::created_again(db, id)
+                .await?
+                .ok_or_else(|| AppError::not_found("backup not found"))?;
+            (status, Json(created)).into_response()
+        }
         _ => return Err(broken()),
     };
     response
@@ -747,18 +774,22 @@ mod tests {
         }
     }
 
-    #[test]
-    fn stored_answer_replays_as_sent() {
-        let empty = replayed(204, &[KIND_BODY]).unwrap();
+    #[tokio::test]
+    async fn stored_answer_replays_as_sent() {
+        // Only a new backup's answer reads the database.
+        let db = PgPool::connect_lazy("postgres://localhost/none").unwrap();
+        let empty = replayed(&db, 204, &[KIND_BODY]).await.unwrap();
         assert_eq!(empty.status(), StatusCode::NO_CONTENT);
         assert_eq!(empty.headers()[REPLAYED_HEADER], "true");
         assert!(empty.headers().get(CONTENT_TYPE).is_none());
-        let json = replayed(201, &body_answer(&serde_json::json!({ "a": 1 })).unwrap()).unwrap();
+        let body = body_answer(&serde_json::json!({ "a": 1 })).unwrap();
+        let json = replayed(&db, 201, &body).await.unwrap();
         assert_eq!(json.status(), StatusCode::CREATED);
         assert_eq!(json.headers()[CONTENT_TYPE], "application/json");
-        assert!(replayed(204, &[]).is_err());
-        assert!(replayed(204, &[9]).is_err());
-        assert!(replayed(-1, &[KIND_BODY]).is_err());
+        for (status, plain) in [(204, &[][..]), (204, &[9]), (-1, &[KIND_BODY])] {
+            assert!(replayed(&db, status, plain).await.is_err());
+        }
+        assert!(replayed(&db, 201, &[KIND_BACKUP, 1]).await.is_err());
     }
 }
 

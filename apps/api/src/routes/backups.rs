@@ -15,7 +15,7 @@ use axum::response::Response;
 use futures_util::TryStreamExt;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::{AssertSqlSafe, Postgres, Transaction};
+use sqlx::{AssertSqlSafe, PgPool, Postgres, Transaction};
 use tokio::fs::{self, File};
 use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio::sync::OwnedMutexGuard;
@@ -88,6 +88,7 @@ pub async fn list_backups<A: AccountSession>(
 pub async fn create_device_backup(
     session: DeviceSession,
     State(state): State<AppState>,
+    replay: Replay,
     Json(payload): Json<CreateDeviceBackupRequest>,
 ) -> AppResult<(StatusCode, Json<CreatedBackupResponse>)> {
     let backup = NewBackup::of(&payload.backup)?;
@@ -131,9 +132,41 @@ pub async fn create_device_backup(
         Some(head),
     )
     .await?;
+    replay
+        .store_backup(&mut transaction, created.backup.id)
+        .await?;
     transaction.commit().await?;
 
     Ok((StatusCode::CREATED, Json(created)))
+}
+
+/// A new backup's answer read anew, as a resend of its creation gets it:
+/// the backup as it is now and the images it still waits for, which only
+/// get fewer. None once the backup is gone.
+pub(crate) async fn created_again(
+    db: &PgPool,
+    backup_id: Uuid,
+) -> AppResult<Option<CreatedBackupResponse>> {
+    let Some(backup) = sqlx::query_as::<_, BackupRecordResponse>(AssertSqlSafe(format!(
+        "WITH b AS (SELECT * FROM cloud_backups WHERE id = $1)
+         {BACKUP_RECORD_SELECT}"
+    )))
+    .bind(backup_id)
+    .fetch_optional(db)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let missing_blob_ids = sqlx::query_scalar::<_, String>(
+        "SELECT blob_id FROM cloud_backup_wanted_blobs WHERE backup_id = $1 ORDER BY blob_id",
+    )
+    .bind(backup_id)
+    .fetch_all(db)
+    .await?;
+    Ok(Some(CreatedBackupResponse {
+        backup,
+        missing_blob_ids,
+    }))
 }
 
 /// The fields of a new backup, checked.
@@ -309,10 +342,11 @@ pub async fn upload_backup_content(
     if !own {
         return Err(AppError::forbidden("another device made this backup"));
     }
+    // A resend of an upload whose answer got lost. Its content came whole
+    // and matched the checksum, which only this backup's content does, so
+    // the row answers and the body stays unread.
     if backup.status == "complete" {
-        return Err(AppError::conflict(
-            "backup content has already been uploaded",
-        ));
+        return Ok(Json(backup));
     }
     let wanted = still_wanted(&state, backup_id).await?;
     if wanted > 0 {
@@ -1329,7 +1363,7 @@ mod db_tests {
         MAX_DEVICES_PER_ACCOUNT, MAX_LISTED_BACKUPS, UNSTARTED_UPLOAD_SECS,
     };
     use crate::testing::{
-        NewAccount, Pc, Server, Session, error_of, held_body, refuse_deletes, tag,
+        NewAccount, Pc, Server, Session, error_of, held_body, new_id, refuse_deletes, tag,
     };
 
     fn checksum(content: &[u8]) -> String {
@@ -1368,7 +1402,8 @@ mod db_tests {
 
     #[sqlx::test]
     async fn backup_round_trips_whole(db: PgPool) {
-        // Nothing downloads before the upload, and a second upload is refused.
+        // Nothing downloads before the upload, and a second upload, unread,
+        // gets the stored backup.
         let server = Server::new(db);
         let (anna, desk) = anna(&server).await;
         let token = desk.access;
@@ -1390,8 +1425,12 @@ mod db_tests {
         assert_eq!(status, StatusCode::OK, "{uploaded}");
         assert_eq!(uploaded["status"], "complete");
         assert_eq!(uploaded["size_bytes"], content.len());
-        let (status, again) = server.upload(&token, id, content).await;
-        assert_eq!(status, StatusCode::CONFLICT, "{again}");
+        let (status, again) = server.upload(&token, id, b"never read").await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        assert_eq!(
+            (&again["id"], &again["size_bytes"]),
+            (&uploaded["id"], &uploaded["size_bytes"])
+        );
 
         let list = listed(&server, &token).await;
         assert_eq!(ids(&list), [id]);
@@ -1401,6 +1440,56 @@ mod db_tests {
             .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(downloaded, content);
+    }
+
+    #[sqlx::test]
+    async fn resent_backup_reads_anew(db: PgPool) {
+        // The stored answer is the backup's id, so a resend sees what the
+        // backup still waits for, never more than the first answer named.
+        let server = Server::new(db.clone());
+        let (anna, desk) = anna(&server).await;
+        let pc = registered(&server, &anna, &desk.access, "pc-a").await;
+        let image = "ab".repeat(32);
+        let body = pc.backup(b"history", std::slice::from_ref(&image));
+        let id = new_id();
+        let token = (Some(desk.access.as_str()), None);
+        let create = || server.request(Method::POST, "/v2/backups", token, Some(&body), Some(&id));
+        let first = create().await;
+        assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
+        assert_eq!(first.body["missing_blob_ids"], json!([image]));
+        let (status, _) = server
+            .raw(
+                Method::PUT,
+                &format!("/v2/blobs/{image}"),
+                Some(&desk.access),
+                "application/octet-stream",
+                b"art".to_vec(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let resent = create().await;
+        assert_eq!(resent.status, StatusCode::CREATED, "{}", resent.body);
+        assert!(resent.replayed());
+        assert_eq!(resent.body["id"], first.body["id"]);
+        assert_eq!(resent.body["missing_blob_ids"], json!([]));
+
+        let backup_id = first.body["id"].as_str().unwrap();
+        let (status, uploaded) = server.upload(&desk.access, backup_id, b"history").await;
+        assert_eq!(status, StatusCode::OK, "{uploaded}");
+        assert_eq!(create().await.body["status"], "complete");
+        let backups: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cloud_backups")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(backups, 1);
+
+        // Once the backup is gone, a resend says so, as a read of it would.
+        let (status, _) = server
+            .delete_signed(&anna, &desk.access, &format!("/v2/backups/{backup_id}"))
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let gone = create().await;
+        assert_eq!(gone.status, StatusCode::NOT_FOUND, "{}", gone.body);
     }
 
     #[sqlx::test]

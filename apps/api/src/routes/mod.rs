@@ -16,6 +16,7 @@ mod tags;
 mod writers;
 
 pub use account_deletion::spawn_sweep;
+pub(crate) use backups::created_again;
 pub use maintenance::spawn_maintenance;
 
 use axum::extract::DefaultBodyLimit;
@@ -138,7 +139,7 @@ pub(crate) fn router(state: AppState) -> Router {
         .route(
             "/v2/backups",
             get(backups::list_backups::<DeviceSession>)
-                .post(backups::create_device_backup)
+                .post(backups::create_device_backup.layer(device()))
                 .route_layer(body_limit(MAX_BACKUP_REQUEST_BYTES)),
         )
         // Uploads pace the bodies they stream, see `requests::paced_body`.
