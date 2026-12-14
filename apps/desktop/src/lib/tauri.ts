@@ -51,6 +51,7 @@ import type {
   NotableEvent,
   OldAccount,
   OpenedLink,
+  PendingKind,
   PendingStep,
   OpenedPairing,
   PairedDevice,
@@ -178,6 +179,11 @@ export async function cloudPending(unlock = false): Promise<PendingStep | null> 
 /** Sends the step whose answer got lost again. Returns the recovery key it made, which the page shows once. */
 export async function cloudFinish(): Promise<ShownKey | null> {
   return invoke<ShownKey | null>("cloud_finish");
+}
+
+/** Sends the step whose answer got lost again when it shows nothing once done, in the background. Returns what it finished. */
+export async function cloudFinishQuietly(): Promise<PendingKind | null> {
+  return invoke<PendingKind | null>("cloud_finish_quietly");
 }
 
 /** Makes an account and signs this PC in. Returns the recovery key, which the page shows once. */

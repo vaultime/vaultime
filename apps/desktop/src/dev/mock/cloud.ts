@@ -126,6 +126,7 @@ export function cloudIpc(cmd: string, args: Record<string, unknown>): unknown {
       return oldAccount;
     case "cloud_pending":
     case "cloud_finish":
+    case "cloud_finish_quietly":
       return null;
     case "cloud_sign_in":
       reachable();

@@ -384,7 +384,9 @@ impl Online {
     /// The sign-in, renewed first when its token is about to run out. It
     /// fails while the record names a change of the account that is not
     /// finished, as what the server holds of the account may have changed
-    /// with it, and Finish, which takes it up, uses `open_as_kept`.
+    /// with it, and Finish, which takes it up, uses `open_as_kept`. So no
+    /// renewal meanwhile can end a sign-in that holds a recovery key to
+    /// show, and no other request takes the change's answer's place.
     pub fn open() -> Result<Self> {
         end_pending_sign_outs();
         if kept_record()?.is_some_and(|kept| kept.change().is_some()) {

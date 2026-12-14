@@ -152,6 +152,19 @@ pub async fn cloud_finish(app: AppHandle) -> Result<Option<account::ShownKey>, V
     on_blocking_pool(move || account::finish(&this_device(&app)?)).await
 }
 
+/// Finishes by itself the step of the sign-in that is not finished yet when
+/// it shows nothing once done. Returns what it finished. It runs in the
+/// background, so it reads the credential store without asking.
+#[tauri::command]
+pub async fn cloud_finish_quietly(
+    app: AppHandle,
+) -> Result<Option<account::PendingKind>, VaultimeError> {
+    on_blocking_pool(move || {
+        secure_storage::quietly(|| account::finish_quietly(&this_device(&app)?))
+    })
+    .await
+}
+
 /// Saves the recovery key the page shows to a text file the player picked.
 /// Returns where it went.
 #[tauri::command]

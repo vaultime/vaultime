@@ -354,6 +354,26 @@ pub fn finish(device: &ThisDevice) -> Result<Option<ShownKey>> {
     finish_change(&Online::open_as_kept()?, change)
 }
 
+/// Finishes by itself the step the sign-in record names when it shows
+/// nothing once done, as a sign-in, a password set with the recovery key, a
+/// new password or a deletion, so a step whose answer got lost never holds
+/// backups up until the player picks Finish. A step that makes a recovery
+/// key waits for Finish, which shows it. Returns what it finished.
+pub fn finish_quietly(device: &ThisDevice) -> Result<Option<PendingKind>> {
+    let Some(kept) = session::kept_record()? else {
+        return Ok(None);
+    };
+    let Some(waiting) = kept.pending_step().or(kept.change()) else {
+        return Ok(None);
+    };
+    if waiting.key_to_show.is_some() {
+        return Ok(None);
+    }
+    let finished = PendingKind::of(&waiting.step);
+    finish(device)?;
+    Ok(Some(finished))
+}
+
 /// The recovery key `pending` makes, to show once it is done.
 fn shown_of(pending: &Pending) -> Option<ShownKey> {
     pending.key_to_show.as_ref().map(|key| ShownKey {
@@ -1896,9 +1916,11 @@ mod tests {
         let error = new_recovery_key(PASSWORD).unwrap_err();
         assert_eq!(error.kind(), "offline", "{error}");
         assert_eq!(pending_kind(), Some(PendingKind::NewRecoveryKey));
-        // Nothing else uses the account meanwhile.
+        // Nothing else uses the account meanwhile, and only Finish, which
+        // shows the key, takes it up.
         let paused = session::Online::open().err().unwrap();
         assert!(paused.to_string().contains("Finish"), "{paused}");
+        assert_eq!(finish_quietly(&device()).unwrap(), None);
         let shown = finish(&device()).unwrap().unwrap();
         assert_eq!(pending_kind(), None);
         let requests = served.join().unwrap();
@@ -1965,7 +1987,12 @@ mod tests {
     #[test]
     fn lost_deletion_finished_later() {
         let (_, served) = lost_deletion(vec![challenge("c10"), ("204 No Content", String::new())]);
-        assert_eq!(finish(&device()).unwrap(), None);
+        // Nothing to show, so the background takes it up.
+        assert!(session::Online::open().is_err());
+        assert_eq!(
+            finish_quietly(&device()).unwrap(),
+            Some(PendingKind::DeleteAccount)
+        );
         assert_eq!(session::kept_record().unwrap(), None);
         let requests = served.join().unwrap();
         assert!(requests[6].head.starts_with("DELETE /v2/account "));

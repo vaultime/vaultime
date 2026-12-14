@@ -28,6 +28,7 @@ import {
   cloudMoveOldAccount,
   cloudNewRecoveryKey,
   cloudFinish,
+  cloudFinishQuietly,
   cloudOldAccount,
   cloudOpenLink,
   cloudPending,
@@ -232,6 +233,8 @@ export class CloudStore {
     // A sign-in that finished meanwhile knows better.
     this.setFor(generation, { account, oldAccount, pending, locked });
     this.set({ bootstrapping: false });
+    // A signed-in PC's checks take up a change of its account.
+    if (pending && !account && !locked) await this.finishQuietly();
   };
 
   /** Reads the sign-in as the player asked, which lets a locked credential store ask to be unlocked. */
@@ -319,6 +322,8 @@ export class CloudStore {
   }
 
   private async runCloudCheck() {
+    // Before merges and backups, which wait for a change of the account.
+    if (this.state.pending) await this.finishQuietly();
     const generation = this.generation;
     // The Cloud page asks the player, so nothing fails meanwhile.
     if (!(await this.reachable(this.state.account?.server, false).catch(() => true))) return;
@@ -478,6 +483,28 @@ export class CloudStore {
     } catch (error) {
       await this.readAccount().catch(logFailure("reading the cloud sign-in again"));
       throw error;
+    }
+  }
+
+  /**
+   * Sends the step whose answer got lost again when it shows nothing once
+   * done, so it never holds backups up until the player picks Finish. One
+   * that makes a recovery key waits for Finish, which shows it.
+   */
+  private async finishQuietly() {
+    const server = this.state.pending?.server;
+    if (!server || !(await this.reachable(server, false).catch(() => false))) return;
+    const signedIn = this.state.account !== null;
+    try {
+      const finished = await cloudFinishQuietly();
+      if (finished === "delete_account") this.signedOut();
+      else if (finished && !signedIn) await this.signedInAnew();
+      else if (finished) await this.readAccount();
+    } catch (error) {
+      // The next check or Finish sends it again, and a step the server refused is gone.
+      if (coreErrorKind(error) === "locked") return;
+      void warn(`finishing a cloud step in the background failed: ${describeError(error)}`);
+      await this.readAccount().catch(logFailure("reading the cloud sign-in again"));
     }
   }
 

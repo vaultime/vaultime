@@ -13,6 +13,7 @@ import {
   cloudBackups,
   cloudDeleteAccount,
   cloudFinish,
+  cloudFinishQuietly,
   cloudMergeDue,
   cloudOldAccount,
   cloudPending,
@@ -42,6 +43,7 @@ vi.mock("@/lib/tauri", () => ({
   cloudBackups: vi.fn(async () => []),
   cloudDeleteAccount: vi.fn(async () => {}),
   cloudFinish: vi.fn(),
+  cloudFinishQuietly: vi.fn(async () => null),
   cloudMergeDue: vi.fn(async () => []),
   cloudMoveOldAccount: vi.fn(),
   cloudNewRecoveryKey: vi.fn(),
@@ -92,6 +94,7 @@ beforeEach(() => {
   vi.mocked(cloudAccount).mockReset().mockResolvedValue(ACCOUNT);
   vi.mocked(cloudOldAccount).mockReset().mockResolvedValue(null);
   vi.mocked(cloudPending).mockReset().mockResolvedValue(null);
+  vi.mocked(cloudFinishQuietly).mockReset().mockResolvedValue(null);
   vi.mocked(cloudBackUpIfDue).mockReset().mockResolvedValue(null);
   vi.mocked(cloudMergeDue).mockReset().mockResolvedValue([]);
 });
@@ -418,6 +421,40 @@ describe("a step whose answer got lost", () => {
     expect(seen.current?.account).toBeNull();
     expect(seen.current?.pending).toBeNull();
     expect(seen.current?.recoveryKey).toBeNull();
+  });
+
+  it("finishes a sign-in by itself", async () => {
+    vi.mocked(cloudAccount).mockResolvedValueOnce(null);
+    vi.mocked(cloudPending).mockResolvedValueOnce({ ...SIGN_UP, step: "sign_in" });
+    vi.mocked(cloudFinishQuietly).mockResolvedValueOnce("sign_in");
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitUntil(() => expect(seen.current?.account).toEqual(ACCOUNT));
+    expect(seen.current?.pending).toBeNull();
+    expect(cloudFinish).not.toHaveBeenCalled();
+  });
+
+  it("checks after a change finished", async () => {
+    // A new password whose answer got lost, finished before the merges.
+    vi.mocked(cloudPending).mockResolvedValueOnce({ ...SIGN_UP, step: "new_password" });
+    vi.mocked(cloudFinishQuietly).mockResolvedValueOnce("new_password");
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitUntil(() => expect(cloudMergeDue).toHaveBeenCalled());
+    expect(vi.mocked(cloudFinishQuietly).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(cloudMergeDue).mock.invocationCallOrder[0],
+    );
+    await waitUntil(() => expect(seen.current?.pending).toBeNull());
+  });
+
+  it("signs out after a quiet deletion", async () => {
+    vi.mocked(cloudPending).mockResolvedValueOnce({ ...SIGN_UP, step: "delete_account" });
+    vi.mocked(cloudFinishQuietly).mockResolvedValueOnce("delete_account");
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitUntil(() => expect(cloudFinishQuietly).toHaveBeenCalled());
+    await waitUntil(() => expect(seen.current?.account).toBeNull());
+    expect(seen.current?.pending).toBeNull();
   });
 });
 
