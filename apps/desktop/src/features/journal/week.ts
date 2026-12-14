@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { DAY_MS, DAYS_PER_WEEK, JOURNAL_RECORD_MIN_SESSIONS } from "@/lib/constants";
+import { countsAsPlay } from "@/lib/sessions";
 import { shareOf } from "@/lib/shares";
 import { compareTimes, parseVaultimeDate, startOfDay, startOfWeek, toDayKey } from "@/lib/time";
 import type { JournalWeekPlay, PlayRun, Session, SideBySideGroup, StripPart, WeekStatusChange } from "@/lib/types";
@@ -65,16 +66,16 @@ export function weeksBack(day: string | null): number {
 }
 
 /**
- * The finished session that ran longest among those that began in the week,
- * the earlier one on a tie, then the smaller id, as the core picks the
- * longest. Null for a week with too few to call one longest.
+ * The finished session that ran longest among those that began in the week
+ * and are play, the earlier one on a tie, then the smaller id, as the core
+ * picks the longest. Null for a week with too few to call one longest.
  */
 export function longestSession(days: JournalDay[], sessionsById: Map<string, Session>): string | null {
   const finished = days
     .flatMap((day) => day.sessionIds)
     .flatMap((id) => {
       const session = sessionsById.get(id);
-      return session?.ended_at_wall ? [session] : [];
+      return session?.ended_at_wall && countsAsPlay(session) ? [session] : [];
     });
   if (finished.length < JOURNAL_RECORD_MIN_SESSIONS) return null;
   const before = (session: Session, best: Session) => {

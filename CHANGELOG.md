@@ -304,6 +304,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A game busy before a sleep is not played after it.** Where the system tells no input, a game that used the processor up to a sleep counted as played for up to the idle time after the PC woke up on Linux and macOS, also while it stayed quiet. Only what the game does after the sleep counts now.
 - **The sync folder is the one you picked.** A folder whose path began or ended with a space was taken as the folder without the spaces, which could be another one. Such a folder is now turned away with a message, as a sync folder cannot be one.
 - **A failed cloud restore says why in its dialog.** When restoring a backup from the Cloud page failed, the dialog stayed open without a word, as the reason showed only on the page behind it. The dialog now says why.
+- **The longest session of a week counts only play.** The journal named a week's longest session once three sessions had ended, also where some of them were no play, like a launcher that stepped aside for all of its time. It now counts only sessions that are play.
 
 ## [0.7.1] - 2026-11-18
 

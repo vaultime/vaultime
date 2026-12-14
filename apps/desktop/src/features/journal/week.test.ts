@@ -89,6 +89,13 @@ describe("longestSession", () => {
     const sessions = byId(session(at(2026, 10, 5, 18), 40, { id: "a" }), session(at(2026, 10, 5, 20), 90, { id: "b" }));
     expect(longestSession([day(["a", "b"])], sessions)).toBeNull();
   });
+
+  it("counts only sessions that are play", () => {
+    // A launcher that stepped aside for all of its time is no play.
+    const launcher = session(at(2026, 10, 5, 17), 30, { id: "launcher", set_aside_ms: 30 * 60_000 });
+    const sessions = byId(launcher, session(at(2026, 10, 5, 18), 40, { id: "a" }), session(at(2026, 10, 5, 20), 90, { id: "b" }));
+    expect(longestSession([day(["launcher", "a", "b"])], sessions)).toBeNull();
+  });
 });
 
 describe("weekStart", () => {
