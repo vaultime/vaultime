@@ -80,7 +80,7 @@ pub fn set_game_status(
             "unknown game status {status}"
         )));
     }
-    db.with_conn(|conn| {
+    db.with_transaction(|conn| {
         let game_id = games::shown_id(conn, game_id)?;
         let current = counted_changes(conn)?
             .into_iter()
@@ -209,6 +209,24 @@ mod tests {
             .map(|change| change.status)
             .collect();
         assert_eq!(statuses, ["playing", "finished"]);
+    }
+
+    #[test]
+    fn status_keeps_note_of_change() {
+        let db = Database::open_in_memory().unwrap();
+        let id = game(&db);
+        // The note of the player's change fails to go in.
+        db.with_conn(|conn| {
+            conn.execute_batch(&format!(
+                "CREATE TEMP TRIGGER refuse_note BEFORE INSERT ON settings
+                     WHEN NEW.key = '{}' BEGIN SELECT RAISE(ABORT, 'refused'); END",
+                crate::constants::PLAYER_CHANGES_SETTING
+            ))?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(set_game_status(&db, &id, "playing").is_err());
+        assert!(list_status_changes(&db).unwrap().is_empty());
     }
 
     /// The status each game shows, by the last change that counts for it.
