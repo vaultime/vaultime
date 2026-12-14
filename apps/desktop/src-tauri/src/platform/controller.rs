@@ -280,9 +280,14 @@ mod imp {
     const EV_ABS: u16 = 0x03;
     const KEY_RELEASED: i32 = 0;
     const ABS_CNT: usize = 0x40;
-    /// `BTN_JOYSTICK` up to the end of the `BTN_GAMEPAD` block. Keyboards and
-    /// mice have none of these, so they are never opened.
+    /// `BTN_JOYSTICK` up to the end of the `BTN_GAMEPAD` block. Keyboards
+    /// have none of these, and neither have mice of up to 16 buttons.
     const CONTROLLER_BUTTONS: std::ops::Range<usize> = 0x120..0x140;
+    /// What tells a mouse, whose buttons past the sixteenth run into
+    /// `CONTROLLER_BUTTONS`: a left button and steps along both axes.
+    const BTN_LEFT: usize = 0x110;
+    const REL_X: usize = 0x00;
+    const REL_Y: usize = 0x01;
 
     // `_IOR` from asm-generic/ioctl.h, for `EVIOCGABS`.
     const IOC_READ: usize = 2;
@@ -402,12 +407,18 @@ mod imp {
         input
     }
 
-    /// The device behind `name`, opened when it is a controller. A failure
-    /// goes to the log only when `first`, so a try again stays quiet.
+    /// The device behind `name`, opened when it is a controller and no
+    /// mouse. A failure goes to the log only when `first`, so a try again
+    /// stays quiet.
     fn open(sysfs: &Path, dev: &Path, name: &OsStr, first: bool) -> Device {
         let device = sysfs.join(name).join("device");
-        let is_controller = fs::read_to_string(device.join("capabilities/key"))
-            .is_ok_and(|keys| CONTROLLER_BUTTONS.clone().any(|bit| has_bit(&keys, bit)));
+        let capabilities = |kind: &str| {
+            fs::read_to_string(device.join("capabilities").join(kind)).unwrap_or_default()
+        };
+        let keys = capabilities("key");
+        let rels = capabilities("rel");
+        let is_mouse = has_bit(&keys, BTN_LEFT) && has_bit(&rels, REL_X) && has_bit(&rels, REL_Y);
+        let is_controller = !is_mouse && CONTROLLER_BUTTONS.clone().any(|bit| has_bit(&keys, bit));
         if !is_controller {
             return Device::Other;
         }
@@ -766,6 +777,30 @@ mod tests {
 
             fs::remove_dir_all(sysfs.join("event7")).unwrap();
             assert!(!poll(&mut devices, &sysfs, &dev));
+            assert_eq!(count(&devices), 0);
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn many_button_mouse_is_skipped() {
+            // Its buttons past the sixteenth reach the joystick block.
+            const BTN_TRIGGER: u16 = 0x120;
+            const MOUSE_KEYS: &str = "1ffff0000 0 0 0 0";
+            // REL_X, REL_Y, REL_HWHEEL and REL_WHEEL.
+            const MOUSE_RELS: &str = "143";
+            let root = crate::test_support::scratch("controller-mouse");
+            let (sysfs, dev) = (root.join("sys"), root.join("dev"));
+            fs::create_dir_all(&dev).unwrap();
+            let press = event(TEST_EV_KEY, BTN_TRIGGER, 1);
+            device(&sysfs, &dev, "event5", MOUSE_KEYS, &[press]);
+            fs::write(sysfs.join("event5/device/capabilities/rel"), MOUSE_RELS).unwrap();
+            assert!(has_bit(MOUSE_KEYS, BTN_TRIGGER.into()));
+
+            let mut devices = BTreeMap::new();
+            assert!(
+                !poll(&mut devices, &sysfs, &dev),
+                "a mouse button is not read"
+            );
             assert_eq!(count(&devices), 0);
             fs::remove_dir_all(root).unwrap();
         }
