@@ -9,6 +9,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use tauri::{AppHandle, State};
 
+use super::on_blocking_pool;
 use crate::AppContext;
 use crate::constants::POLL_INTERVAL;
 use crate::db::connection::Database;
@@ -39,12 +40,15 @@ pub fn updates_managed_by() -> Option<String> {
 /// The version the website offers when it is newer than this one, for a
 /// build whose updates come from there. The page asks only while About is
 /// open, so the website hears nothing from an app in the background.
-#[tauri::command(async)]
-pub fn newer_release(app_context: State<'_, AppContext>) -> Result<Option<String>, VaultimeError> {
+#[tauri::command]
+pub async fn newer_release(
+    app_context: State<'_, AppContext>,
+) -> Result<Option<String>, VaultimeError> {
     if !crate::updates::from_website() {
         return Ok(None);
     }
-    crate::updates::newer_release(&app_context.app_version)
+    let current = app_context.app_version.clone();
+    on_blocking_pool(move || crate::updates::newer_release(&current)).await
 }
 
 /// Opens the folder of the app's logs in the file manager, for a report.
