@@ -150,11 +150,7 @@ impl TypedCode {
 
     /// The secret both sides take from the code for the handshake.
     pub fn psk(&self) -> Key {
-        let mut psk = [0; KEY_BYTES];
-        Hkdf::<Sha256>::new(None, self.0.as_bytes())
-            .expand(TYPED_INFO, &mut psk)
-            .expect("32 bytes is a valid length");
-        psk
+        self.derive(TYPED_INFO)
     }
 }
 

@@ -3,18 +3,18 @@
 
 //! The host's side of finding: it hears its paired guests on the ports of
 //! their pairings (`find`) and answers each with where it takes the
-//! connection. A datagram that fails its tag costs one HMAC for each
-//! pairing and epoch heard on its port and each address it may have gone
-//! to, and nothing else: no read of the credential store, no answer and no
-//! line in the log. Only a probe sent to one of the host's addresses at home
-//! or the broadcast of its network passes, and only one sent at most
-//! `PAIRING_PROBE_SKEW_SECS` before the host began to hear, as its nonces
-//! live only as long, so one recorded more than that before a restart gets
-//! no second answer. A probe that passes is answered only from home, once by
-//! its nonce, a pairing at one address once in `PAIRING_FIND_REPEAT_MS`, at
-//! most `PAIRING_FIND_ANSWERS` times in `PAIRING_FIND_WINDOW_SECS` and only
-//! from an address of the host's in a network at home, which its answer
-//! names.
+//! connection. A datagram that fails its tag costs two HMACs, the mask of
+//! its time and its tag, for each pairing and epoch heard on its port and
+//! each address it may have gone to, and nothing else: no read of the
+//! credential store, no answer and no line in the log. Only a probe sent to
+//! one of the host's addresses at home or the broadcast of its network
+//! passes, and only one sent at most `PAIRING_PROBE_SKEW_SECS` before the
+//! host began to hear, as its nonces live only as long, so one recorded more
+//! than that before a restart gets no second answer. A probe that passes is
+//! answered only from home, once by its nonce, a pairing at one address once
+//! in `PAIRING_FIND_REPEAT_MS`, at most `PAIRING_FIND_ANSWERS` times in
+//! `PAIRING_FIND_WINDOW_SECS` and only from an address of the host's in a
+//! network at home, which its answer names.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;

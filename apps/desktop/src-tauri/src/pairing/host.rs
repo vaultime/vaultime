@@ -277,8 +277,6 @@ fn serve_gated(
 /// What a pin notes of a backup it handed over that did not merge.
 pub(super) const NOT_MERGED: &str = "What it handed over did not merge here, and the log says why. A sync tries again once that may help.";
 
-/// Notes on the pin of a sync that went through how the backup it handed
-/// over fared, `merged` none when nothing came or it waits as it did.
 /// Adds to what `pin` noted of the merge why a half of the sync with it
 /// failed. A busy side is no failure of the sync.
 pub(super) fn note_failed_half(pin: &mut pins::Pin, error: &VaultimeError) {
@@ -292,6 +290,8 @@ pub(super) fn note_failed_half(pin: &mut pins::Pin, error: &VaultimeError) {
     });
 }
 
+/// Notes on the pin of a sync that went through how the backup it handed
+/// over fared, `merged` none when nothing came or it waits as it did.
 pub(super) fn note_merged(pin: &mut pins::Pin, merged: Option<&AutoMerge>, now: String) {
     pin.last_sync = Some(now);
     pin.last_error = match merged {
