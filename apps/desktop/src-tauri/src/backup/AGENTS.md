@@ -82,6 +82,14 @@ so they follow the Requests of `apps/desktop/src-tauri/src/cloud/AGENTS.md`.
   schema, and a merge checks the rows and hashes it copied against its
   plan. A restore adopts only sessions that pass this way or that this
   PC's earlier pins confirm up to their newest timing event.
+- Staging refuses a backup with a number of the logical clock that is no
+  whole number or lies past `clock::LIMIT` in any of its tables
+  (`clock::holds_out_of_range`), for a merge, a restore and a copied data
+  folder alike, as the clock counts on from the newest number the library
+  holds and one near the end of the range would stop it for good. A
+  change made here follows the wall clock no further than the year 3000
+  (`clock::next`), far below that limit, and a rescue leaves such rows of
+  the database it set aside out (`clock::in_range`).
 
 ## Copied data folders
 

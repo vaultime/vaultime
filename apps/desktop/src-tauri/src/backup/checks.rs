@@ -5,6 +5,7 @@ use super::files::sqlite_string_literal;
 use crate::assets::is_plain_name;
 use crate::db::connection::Database;
 use crate::db::migrate::{known_migrations, newer_migration};
+use crate::db::repo::clock;
 use crate::error::{Result, VaultimeError};
 use rusqlite::Connection;
 use std::fmt::Write;
@@ -15,8 +16,9 @@ use std::sync::OnceLock;
 /// every check: no parts of its own, intact, game ids that are plain names,
 /// its rows that point at nothing given stand-ins, see
 /// `db::dangling::fill_staged` as stand-ins of the backup of `source`, and
-/// then none left, the schema this version creates once migrated, and the
-/// ids of the stand-ins plain names too.
+/// then none left, the schema this version creates once migrated, numbers
+/// of the logical clock it can count on from, and the ids of the stand-ins
+/// plain names too.
 pub(crate) fn open_staged_database(path: &Path, source: &str) -> Result<Database> {
     check_plain_schema(path)?;
     check_integrity(path)?;
@@ -34,6 +36,7 @@ pub(crate) fn open_staged_database(path: &Path, source: &str) -> Result<Database
             refused
         }
     })?;
+    check_clocks(&staged)?;
     check_restored_ids(path)?;
     if filled {
         crate::db::dangling::merge_staged(&staged)?;
@@ -167,6 +170,19 @@ fn check_references(database_path: &Path) -> Result<()> {
 fn check_same_schema(staged: &Database) -> Result<()> {
     if !staged.with_conn(has_fresh_schema)? {
         return Err(VaultimeError::Refused(FOREIGN_SCHEMA.into()));
+    }
+    Ok(())
+}
+
+/// Refuses a migrated backup database with a number of the logical clock
+/// that is no whole number or lies past `clock::LIMIT`, as a merge or a
+/// restore would carry it into the library, where the clock counts on from
+/// the newest number any of its tables holds.
+fn check_clocks(staged: &Database) -> Result<()> {
+    if staged.with_conn(clock::holds_out_of_range)? {
+        return Err(VaultimeError::Refused(
+            "this backup holds dates far in the future or ones Vaultime cannot read, so it looks damaged and was not used".into(),
+        ));
     }
     Ok(())
 }

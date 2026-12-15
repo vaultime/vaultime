@@ -65,7 +65,7 @@ Changed
 - Time added to the last saved note of a session before a restart, beyond five minutes past what the ledger holds.
 - Times below zero or longer than ten years, which only a damaged or made up record holds.
 - Sessions that turn up without this PC or a trusted PC having recorded them. A PC this one has never seen is trusted on its first merge or restore.
-- Backups that are damaged or hold database parts Vaultime never writes. Those are refused before anything is merged or restored. Play of a game or device a backup holds no row for comes in under a stand-in, see [Backups](backups.md#restoring).
+- Backups that are damaged, hold database parts Vaultime never writes or date a change far in the future. Those are refused before anything is merged or restored. Play of a game or device a backup holds no row for comes in under a stand-in, see [Backups](backups.md#restoring).
 
 ## Where the checks end
 

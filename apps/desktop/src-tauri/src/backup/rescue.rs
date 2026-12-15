@@ -657,6 +657,56 @@ mod tests {
     }
 
     #[test]
+    fn far_clocks_stay_out() {
+        use crate::db::models::UpdateGame;
+        use crate::db::repo::choices::{self, Choice};
+        use crate::db::repo::clock;
+        let pc = Pc::new("desktop");
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let backup = pc.back_up();
+        let notes = [20, 10].map(|minutes| {
+            let session = pc.play(&game, minutes);
+            annotations::set_session_note(&pc.db, &session, "After the backup").unwrap();
+            session
+        });
+        games::set_favorite(&pc.db, &game, true).unwrap();
+        let input = UpdateGame {
+            title: Some("Hades II".into()),
+            executable_path: None,
+            install_folder: None,
+            launcher_source: None,
+            is_hidden: Some(true),
+        };
+        games::update_game(&pc.db, &game, &input).unwrap();
+
+        // Numbers the clock could not count on from, as damage leaves them.
+        let far = clock::LIMIT + 1;
+        let (fresh, rescued) = started_again(&pc, &backup, |damaged| {
+            let conn = Connection::open(damaged).unwrap();
+            conn.execute_batch(&format!(
+                "UPDATE session_notes SET clock = {far} WHERE session_id = '{}';
+                 UPDATE session_notes SET clock = 1.5 WHERE session_id = '{}';
+                 UPDATE game_choices SET clock = {far} WHERE choice = 'favorite';
+                 UPDATE game_choices SET clock = 1.5 WHERE choice = 'title';
+                 UPDATE game_choices SET clock = 'soon' WHERE choice = 'hidden';",
+                notes[0], notes[1]
+            ))
+            .unwrap();
+        });
+        // Their sessions come in, without those rows.
+        assert_eq!(rescued.taken, 2);
+        assert_eq!(note_of(&fresh, &notes[0]), None);
+        assert_eq!(note_of(&fresh, &notes[1]), None);
+        for choice in [Choice::Favorite, Choice::Title, Choice::Hidden] {
+            let held = fresh
+                .with_conn(|conn| choices::register(conn, &game, choice))
+                .unwrap();
+            assert_eq!(held, None);
+        }
+    }
+
+    #[test]
     fn removed_session_never_returns() {
         let pc = Pc::new("desktop");
         let game = pc.game("Hades", None);

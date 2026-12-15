@@ -8,7 +8,7 @@ use crate::assets::{AssetManager, is_plain_name};
 use crate::constants::{ASSET_CACHE_DIR, STAND_IN_PLATFORM};
 use crate::db::connection::Database;
 use crate::db::models::GameMetadata;
-use crate::db::repo::{choices, games, map_db};
+use crate::db::repo::{choices, clock, games, map_db};
 use crate::error::{Result, VaultimeError};
 use crate::integrity::{self, ledger};
 use crate::paths::file_name;
@@ -686,12 +686,15 @@ pub(super) fn copy_annotations(conn: &Connection) -> Result<()> {
 
 /// `INSERT` of the session notes of the database attached as `schema` that
 /// `filter` picks, so the newest on any device stays by the logical clock,
-/// the one with the larger text where two share a number.
+/// the one with the larger text where two share a number. None whose clock
+/// is out of range comes in, see `clock::in_range`, which only a rescue's
+/// database set aside can hold, as staging refuses a backup with one.
 pub(in crate::backup) fn copy_notes(schema: &str, filter: &str) -> String {
+    let in_range = clock::in_range("clock");
     format!(
         "INSERT INTO main.session_notes (session_id, note, updated_at, clock)
          SELECT session_id, note, updated_at, clock FROM {schema}.session_notes
-         WHERE {filter}
+         WHERE ({filter}) AND {in_range}
          ON CONFLICT(session_id) DO UPDATE SET note = excluded.note,
              updated_at = excluded.updated_at, clock = excluded.clock
          WHERE excluded.clock > main.session_notes.clock

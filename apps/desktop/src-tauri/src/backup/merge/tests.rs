@@ -7646,52 +7646,21 @@ fn broken_choices_stay_out() {
         })
         .unwrap();
     assert_eq!(held, 0);
-    // Clocks that are no whole numbers.
+    // A title of white space only, which an edit here refuses.
     let backup = laptop.back_up();
-    rewrite_as(
-        &backup,
-        |conn| {
-            conn.execute(
-                "INSERT INTO game_choices (game_id, choice, value, clock) VALUES
-                     (?1, 'hidden', '1', 'soon'), (?1, 'title', 'Fake', 1.5)",
-                [&hades],
-            )
-            .unwrap();
-        },
-        |_| {},
-    );
-    desktop.merge(&backup, &[]);
-    assert_eq!(
-        choices_of(&desktop, &hades),
-        ("Hades".to_owned(), false, false)
-    );
-    // The clock's last number, which would stop it, and a title of white
-    // space only, which an edit here refuses.
-    let backup = laptop.back_up();
-    rewrite_as(
-        &backup,
-        |conn| {
-            conn.execute(
-                "INSERT INTO game_choices (game_id, choice, value, clock) VALUES
-                     (?1, 'favorite', '1', ?2), (?1, 'title', ?3, ?4)",
-                params![hades, i64::MAX, "\u{3000}\t", clock::of_wall_ms(1)],
-            )
-            .unwrap();
-        },
-        |_| {},
-    );
-    desktop.merge(&backup, &[]);
-    assert_eq!(
-        choices_of(&desktop, &hades),
-        ("Hades".to_owned(), false, false)
-    );
-    desktop
-        .db
-        .with_conn(|conn| {
-            assert!(clock::next(conn)? < clock::LIMIT);
-            Ok(())
-        })
+    rewrite(&backup, |conn| {
+        conn.execute(
+            "INSERT INTO game_choices (game_id, choice, value, clock)
+             VALUES (?1, 'title', ?2, ?3)",
+            params![hades, "\u{3000}\t", clock::of_wall_ms(1)],
+        )
         .unwrap();
+    });
+    desktop.merge(&backup, &[]);
+    assert_eq!(
+        choices_of(&desktop, &hades),
+        ("Hades".to_owned(), false, false)
+    );
 }
 
 #[test]
@@ -7950,6 +7919,70 @@ fn preview_marks_hidden_games() {
             (demo, true),
         ])
     );
+}
+
+/// Every row of every table of `pc`'s library.
+fn library_rows(pc: &Pc) -> Vec<String> {
+    pc.db
+        .with_conn(|conn| {
+            let tables: Vec<String> = conn
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut rows = Vec::new();
+            for table in tables {
+                let mut stmt = conn.prepare(&format!("SELECT * FROM \"{table}\""))?;
+                let width = stmt.column_count();
+                let mut held: Vec<String> = stmt
+                    .query_map([], |row| {
+                        let values = (0..width)
+                            .map(|column| row.get::<_, rusqlite::types::Value>(column))
+                            .collect::<rusqlite::Result<Vec<_>>>()?;
+                        Ok(format!("{table} {values:?}"))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+                held.sort();
+                rows.extend(held);
+            }
+            Ok(rows)
+        })
+        .unwrap()
+}
+
+#[test]
+fn far_clocks_refuse_backup() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let hades = laptop.game("Hades", None);
+    let session = laptop.play(&hades, 20);
+    desktop.merge(&laptop.back_up(), &[]);
+    laptop.act();
+    annotations::set_session_note(&laptop.db, &session, "A long evening").unwrap();
+    favorite(&laptop, &hades, true);
+    // A backup made to hold a note past the clock's limit.
+    let backup = laptop.back_up();
+    rewrite(&backup, |conn| {
+        conn.execute(
+            "UPDATE session_notes SET clock = ?1",
+            [crate::db::repo::clock::LIMIT + 1],
+        )
+        .unwrap();
+    });
+    let before = library_rows(&desktop);
+    desktop.act();
+    let restored = import_local_backup(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        false,
+    );
+    let message = restored.err().unwrap().to_string();
+    assert!(message.contains("far in the future"), "{message}");
+    // A merge refuses it too.
+    let message = desktop.preview(&backup).err().unwrap().to_string();
+    assert!(message.contains("far in the future"), "{message}");
+    assert_eq!(library_rows(&desktop), before);
 }
 
 #[test]

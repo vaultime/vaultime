@@ -11,10 +11,21 @@
 //! never saw each other keep the order they had in time, as far as the
 //! clocks agree.
 
+use std::sync::LazyLock;
+
 use rusqlite::Connection;
 
 use crate::constants::{CLOCK_COUNTER_BITS, USAGE_CLOCK_LIMIT_MS};
 use crate::error::Result;
+
+/// The tables whose rows carry a number of the clock, in a column `clock`.
+pub(crate) const TABLES: [&str; 5] = [
+    "game_status_changes",
+    "session_notes",
+    "game_links",
+    "game_unlinks",
+    "game_choices",
+];
 
 /// The furthest a change made here follows the wall clock, its number at
 /// the start of the year 3000, see `USAGE_CLOCK_LIMIT_MS`, so a clock set
@@ -42,18 +53,34 @@ pub(crate) fn next(conn: &Connection) -> Result<i64> {
 
 /// `next` with the wall clock at `wall_ms` milliseconds since 1970.
 fn next_at(conn: &Connection, wall_ms: i64) -> Result<i64> {
+    static NEWEST: LazyLock<String> = LazyLock::new(|| {
+        let each = TABLES.map(|table| format!("SELECT MAX(clock) AS newest FROM {table}"));
+        format!("SELECT MAX(newest) FROM ({})", each.join(" UNION ALL "))
+    });
     let newest: Option<i64> = conn
-        .prepare_cached(
-            "SELECT MAX(newest) FROM (
-                 SELECT MAX(clock) AS newest FROM game_status_changes
-                 UNION ALL SELECT MAX(clock) FROM session_notes
-                 UNION ALL SELECT MAX(clock) FROM game_links
-                 UNION ALL SELECT MAX(clock) FROM game_unlinks
-                 UNION ALL SELECT MAX(clock) FROM game_choices)",
-        )?
+        .prepare_cached(&NEWEST)?
         .query_row([], |row| row.get(0))?;
     let now = of_wall_ms(wall_ms).min(WALL_LIMIT);
     Ok(now.max(newest.unwrap_or(0).saturating_add(1)))
+}
+
+/// A filter in SQL for the rows whose `column` holds a number the clock
+/// can count on from: a whole number no later than `LIMIT`.
+pub(crate) fn in_range(column: &str) -> String {
+    format!("(typeof({column}) = 'integer' AND {column} <= {LIMIT})")
+}
+
+/// Whether a table of `conn` holds a number the clock could not count on
+/// from, see `in_range`. One that came into the library would stop the
+/// clock for good, or make it fail.
+pub(crate) fn holds_out_of_range(conn: &Connection) -> Result<bool> {
+    let rows = TABLES.map(|table| format!("SELECT 1 FROM {table} WHERE NOT {}", in_range("clock")));
+    let held = conn.query_row(
+        &format!("SELECT EXISTS ({})", rows.join(" UNION ALL ")),
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(held)
 }
 
 #[cfg(test)]
@@ -101,6 +128,39 @@ mod tests {
             )?;
             // Changes made there count on, far below what a merge takes.
             assert_eq!(next_at(conn, i64::MAX)?, WALL_LIMIT + 1);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn every_table_checks_its_clocks() {
+        use rusqlite::types::Value;
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            conn.execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 INSERT INTO game_status_changes (id, game_id, status, changed_at)
+                     VALUES ('s', 'a', 'finished', '');
+                 INSERT INTO session_notes (session_id, note, updated_at) VALUES ('s', 'Note', '');
+                 INSERT INTO game_links (game_id, linked_game_id) VALUES ('a', 'b');
+                 INSERT INTO game_unlinks (game_id, other_game_id, clock, device_id)
+                     VALUES ('a', 'b', 0, 'laptop');
+                 INSERT INTO game_choices (game_id, choice, value, clock)
+                     VALUES ('a', 'favorite', '1', 0);",
+            )?;
+            assert!(!holds_out_of_range(conn)?);
+            for table in TABLES {
+                let set = |clock: Value| {
+                    conn.execute(&format!("UPDATE {table} SET clock = ?1"), [clock])?;
+                    holds_out_of_range(conn)
+                };
+                // Past the limit, and no whole numbers.
+                assert!(set(Value::Integer(LIMIT + 1))?, "{table}");
+                assert!(set(Value::Real(1.5))?, "{table}");
+                assert!(set(Value::Text("soon".into()))?, "{table}");
+                assert!(!set(Value::Integer(LIMIT))?, "{table}");
+            }
             Ok(())
         })
         .unwrap();
