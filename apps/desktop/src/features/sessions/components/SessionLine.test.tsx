@@ -136,7 +136,7 @@ describe("a held phone session", () => {
 
   it("promises the end elsewhere", () => {
     line(held, "desktop");
-    expect(screen.getByText(`Played on Pixel 9 up to ${until}. The phone adds the end once Vaultime opens there.`)).toBeTruthy();
+    expect(screen.getByText(`Played on Pixel 9 up to ${until}. The phone adds the end with its next sync or backup after 10 minutes without the game.`)).toBeTruthy();
     expect(screen.queryByText(/Played on Pixel 9\.$/)).toBeNull();
     expect(screen.queryByText(/now/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Correct the time" })).toBeNull();

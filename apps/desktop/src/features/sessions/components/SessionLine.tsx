@@ -43,10 +43,11 @@ function heldLine(session: Session, elsewhere: string | null): string | null {
       ? `Played on ${elsewhere} up to ${until}. A restore brought it back open there, so ${later}`
       : `Played on ${elsewhere} up to ${until}. Later play counts as a session of its own.`;
   }
+  const gap = USAGE_JOIN_GAP_MS / MINUTE_MS;
   if (!elsewhere) {
-    return `Counted up to ${until}. Vaultime adds the end once ${USAGE_JOIN_GAP_MS / MINUTE_MS} minutes pass without the game.`;
+    return `Counted up to ${until}. Vaultime adds the end once ${gap} minutes pass without the game.`;
   }
-  return `Played on ${elsewhere} up to ${until}. The phone adds the end once Vaultime opens there.`;
+  return `Played on ${elsewhere} up to ${until}. The phone adds the end with its next sync or backup after ${gap} minutes without the game.`;
 }
 
 /**
