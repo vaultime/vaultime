@@ -456,6 +456,7 @@ export function JournalPage() {
             sharesOf={sharesOf}
             copiesOf={copiesOf}
             ownCopyOf={ownCopyOf}
+            corrections={shown?.play.corrects}
             markOf={markOf}
             fillOf={fillOf}
             events={events}

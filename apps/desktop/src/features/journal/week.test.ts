@@ -38,6 +38,7 @@ const EMPTY_WEEK: JournalWeekPlay = {
   status_changes: [],
   copies: {},
   own_copies: {},
+  corrects: {},
   sessions: [],
   before: {},
   first_start: null,

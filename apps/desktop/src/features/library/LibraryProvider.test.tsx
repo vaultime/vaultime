@@ -21,7 +21,7 @@ let running: Session[] = [];
 const events = new Map<string, () => void>();
 
 async function listed(_days: number, checked: boolean) {
-  return { sessions: [] as Session[], games: [], launchers: [], unchecked: checked ? [] : unchecked, copies: {}, unshown_copies: [], own_copies: {}, before: {} };
+  return { sessions: [] as Session[], games: [], launchers: [], unchecked: checked ? [] : unchecked, copies: {}, unshown_copies: [], own_copies: {}, corrects: {}, before: {} };
 }
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -180,6 +180,7 @@ describe("the library", () => {
         copies: {},
         unshown_copies: [],
         own_copies: {},
+        corrects: {},
         before: {},
       };
     });

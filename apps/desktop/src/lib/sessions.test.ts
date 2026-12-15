@@ -47,7 +47,7 @@ describe("sessionLines", () => {
     const lost = session(at(2026, 11, 29, 18, 0), 30, { id: "lost", copy_overlap_ms: 30 * MINUTE_MS });
     const other = session(at(2026, 11, 28, 18, 0), 20, { id: "other", game_id: "game-2" });
     const own = { session_id: "copy", counts_first: true };
-    const folded = { lines: { counting: ["copy"] }, unshown: new Set(["lost"]), own: { counting: own } };
+    const folded = { lines: { counting: ["copy"] }, unshown: new Set(["lost"]), own: { counting: own }, corrects: {} };
     const { lines, copiesOf, ownCopyOf } = sessionLines(
       [copy, other, lost, counting],
       folded,

@@ -1054,10 +1054,9 @@ fn copies_page_timings(db: &Database, timed: &dyn Fn(&str, &mut dyn FnMut() -> S
 fn copies_pages(db: &Database, note: &str, timed: &dyn Fn(&str, &mut dyn FnMut() -> String)) {
     let today = Utc::now().date_naive();
     let now_ms = Utc::now().timestamp_millis();
+    // Last week, as the history ends before today.
     let monday = today
-        - TimeDelta::days(i64::from(
-            chrono::Datelike::weekday(&today).num_days_from_monday(),
-        ));
+        - TimeDelta::days(7 + i64::from(chrono::Datelike::weekday(&today).num_days_from_monday()));
     let label = |what: &str| format!("{what}{note}");
     timed(&label("journal week"), &mut || {
         let week = crate::playtime::journal::journal_week(
@@ -1069,9 +1068,21 @@ fn copies_pages(db: &Database, note: &str, timed: &dyn Fn(&str, &mut dyn FnMut()
         )
         .unwrap();
         format!(
-            "{} sessions, {} folded",
+            "{} sessions, {} lines with copies",
             week.sessions_count,
             week.copies.len()
+        )
+    });
+    timed(&label("fold every session listed"), &mut || {
+        let mut listed = sessions::list_all_sessions(db).unwrap();
+        totals::as_shown(db, &LiveSessions::default(), &mut listed, now_ms).unwrap();
+        let folded = db
+            .with_conn(|conn| crate::playtime::journal::fold_listed(conn, &listed))
+            .unwrap();
+        format!(
+            "{} lines with copies, {} corrections",
+            folded.lines.len(),
+            folded.corrects.len()
         )
     });
     timed(&label("year of stats"), &mut || {

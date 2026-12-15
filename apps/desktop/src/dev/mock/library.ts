@@ -449,9 +449,14 @@ if (scenario !== "empty") {
 /** Copies of a phone's play that count nothing, by the line they fold into, as `list_sessions` sends them. */
 export const foldedCopies: Record<string, string[]> = {};
 
+/** Of a line and the copies folded into it, each a correction wrote of another of them, with the session it corrects. */
+export const correctedCopies: Record<string, string> = {};
+
 // ?copies=1 adds a phone whose play of the last game yesterday evening was
 // read again after a restore, so its second read folds into the line of
-// the first, with the note left on it.
+// the first, with the note left on it. The evening before, a restore left
+// its read open and the player cut it short, which wrote a copy of its
+// play that counts in its place.
 if (params.get("copies") === "1" && scenario !== "empty" && scenario !== "unplayed") {
   devices.push({
     id: "pixel",
@@ -463,12 +468,12 @@ if (params.get("copies") === "1" && scenario !== "empty" && scenario !== "unplay
     merged_at: iso(now - 3 * HOUR_MS),
   });
   const start = now - DAY_MS - (now % DAY_MS) + 19.5 * HOUR_MS;
-  const read = (id: string, minutes: number): Recorded => ({
+  const read = (id: string, minutes: number, daysBefore = 0): Recorded => ({
     id,
     game_id: games[6].id,
     device_id: "pixel",
-    started_at_wall: iso(start),
-    ended_at_wall: iso(start + minutes * MINUTE_MS),
+    started_at_wall: iso(start - daysBefore * DAY_MS),
+    ended_at_wall: iso(start - daysBefore * DAY_MS + minutes * MINUTE_MS),
     elapsed_monotonic_ms: minutes * MINUTE_MS,
     record_active_ms: minutes * MINUTE_MS,
     record_idle_ms: 0,
@@ -479,9 +484,13 @@ if (params.get("copies") === "1" && scenario !== "empty" && scenario !== "unplay
   const line = read("pixel-read", 64);
   // All of its time counts in the first read, which holds more of it.
   const again = { ...read("pixel-read-again", 58), copy_overlap_ms: 58 * MINUTE_MS, copy_overlap_active_ms: 58 * MINUTE_MS };
-  allSessions.push(line, again);
+  const first = { ...read("pixel-first-read", 50, 1), copy_overlap_ms: 50 * MINUTE_MS, copy_overlap_active_ms: 50 * MINUTE_MS };
+  const corrected = { ...read("pixel-corrected", 35, 1), integrity_status: "edited" };
+  allSessions.push(line, again, first, corrected);
   allSessions.sort((a, b) => b.started_at_wall.localeCompare(a.started_at_wall));
   foldedCopies[line.id] = [again.id];
+  foldedCopies[corrected.id] = [first.id];
+  correctedCopies[corrected.id] = first.id;
 }
 
 /** Made-up screenshots of Velvet Static, for its newest finished session among those asked about. */

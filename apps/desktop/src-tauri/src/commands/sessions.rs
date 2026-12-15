@@ -47,6 +47,10 @@ pub struct SessionList {
     /// covers all the line shows, which a correction from the line
     /// corrects, see `usage::copies::CopiesRead::own_copies`.
     pub own_copies: BTreeMap<String, OwnCopy>,
+    /// Of a line and the copies folded into it, each a correction wrote of
+    /// another of them, with the session it corrects, see
+    /// `usage::copies::CopiesRead::corrections_in`.
+    pub corrects: BTreeMap<String, String>,
     /// By line, what the play of its game held before it, which its
     /// wording and the game's hour marks weigh it against, see
     /// `journal::before_lines`.
@@ -127,6 +131,7 @@ pub(crate) fn session_list(
             unshown
         },
         own_copies: folded.own,
+        corrects: folded.corrects,
         before,
     })
 }

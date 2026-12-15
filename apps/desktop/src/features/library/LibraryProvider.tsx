@@ -133,7 +133,12 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     loadedRevision.current = await api.getLibraryRevision().catch(() => null);
     const showHistory = (history: SessionList) => {
       setSessions(history.sessions);
-      setFolded({ lines: history.copies, unshown: new Set(history.unshown_copies), own: history.own_copies });
+      setFolded({
+        lines: history.copies,
+        unshown: new Set(history.unshown_copies),
+        own: history.own_copies,
+        corrects: history.corrects,
+      });
       setBefore(history.before);
       setTotals(history.games);
       setLauncherTimes(history.launchers);

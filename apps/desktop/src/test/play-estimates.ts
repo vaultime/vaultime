@@ -327,11 +327,17 @@ function statusChangesBetween(
   });
 }
 
+/** Whether `one` and `other` show on one line of `copies`, the line or a copy folded into it. */
+function sameLine(copies: Record<string, string[]>, one: string, other: string): boolean {
+  return Object.entries(copies).some(([line, folded]) => [line, ...folded].includes(one) && [line, ...folded].includes(other));
+}
+
 /**
  * What `get_journal_week` answers for the week from the local Monday `from`,
  * with the status changes among `changes`, the earlier playtime of each
  * game in `earlierMs` and the copies of a phone's play in `folded` by the
- * line they fold into, which have no line of their own.
+ * line they fold into, which have no line of their own, with the session
+ * each copy a correction wrote corrects in `corrects`.
  */
 export function estimateJournalWeek(
   sessions: Session[],
@@ -342,6 +348,7 @@ export function estimateJournalWeek(
   games: Game[] = [],
   setBackMs: Record<string, number> = {},
   folded: Record<string, string[]> = {},
+  corrects: Record<string, string> = {},
 ): JournalWeekPlay {
   const start = parseVaultimeDate(from);
   const end = startOfDay(start, DAYS_PER_WEEK);
@@ -427,6 +434,7 @@ export function estimateJournalWeek(
     ),
     copies,
     own_copies: {},
+    corrects: Object.fromEntries(Object.entries(corrects).filter(([copy, left]) => sameLine(copies, copy, left))),
     sessions: spans.map((span) => span.session),
     before: estimatePlayBefore(
       days.flatMap((day) =>

@@ -656,6 +656,27 @@ impl CopiesRead {
         }
         Ok(found)
     }
+
+    /// Of each line of `lines` and the copies of phone play folded into it,
+    /// each that a correction wrote of another of them, see `corrects`, with
+    /// the session it corrects, so the line tells corrections from reads
+    /// again: one corrected from the first read, one whose correction does
+    /// not count here, and another correction of the same read.
+    pub(crate) fn corrections_in(
+        &self,
+        lines: &BTreeMap<String, Vec<String>>,
+    ) -> BTreeMap<String, String> {
+        let mut found = BTreeMap::new();
+        for (line, folded) in lines {
+            let shown: Vec<&String> = std::iter::once(line).chain(folded).collect();
+            for copy in &shown {
+                if let Some(corrected) = shown.iter().find(|other| self.corrects(copy, other)) {
+                    found.insert((*copy).clone(), (*corrected).clone());
+                }
+            }
+        }
+        found
+    }
 }
 
 /// For each of `members`, the others that are copies of its play: of the
@@ -1486,6 +1507,46 @@ mod tests {
             },
             corrects: None,
         }
+    }
+
+    #[test]
+    fn corrections_pair_one_device() {
+        // Two corrections of the first read, the second brought back by a
+        // merge after a restore, one whose start names a read of another
+        // install, and one naming a session of another line.
+        let corrects = |id: &str, install: &str, corrected: Option<&str>| Member {
+            corrects: corrected.map(Into::into),
+            ..part(id, install, (0, 30), 0)
+        };
+        let read = CopiesRead {
+            beside: HashMap::new(),
+            read: [
+                corrects("first", "old", None),
+                corrects("copy", "old", Some("first")),
+                corrects("again", "old", Some("first")),
+                corrects("other", "new", Some("first")),
+                corrects("stray", "old", Some("elsewhere")),
+                corrects("elsewhere", "old", None),
+            ]
+            .into_iter()
+            .map(|member| (member.copy.id.clone(), member))
+            .collect(),
+        };
+        let ids = |ids: &[&str]| ids.iter().map(|&id| id.to_string()).collect::<Vec<_>>();
+        let lines = BTreeMap::from([
+            (
+                "copy".to_string(),
+                ids(&["first", "again", "other", "stray"]),
+            ),
+            ("elsewhere".to_string(), vec![]),
+        ]);
+        assert_eq!(
+            read.corrections_in(&lines),
+            BTreeMap::from([
+                ("again".to_string(), "first".to_string()),
+                ("copy".to_string(), "first".to_string()),
+            ])
+        );
     }
 
     /// What each of `members` yields to the copies of its play ranked

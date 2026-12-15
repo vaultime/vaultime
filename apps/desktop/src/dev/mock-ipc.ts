@@ -83,6 +83,7 @@ import {
   allSessions,
   addedAtStart,
   autoDiscover,
+  correctedCopies,
   devices,
   discovered,
   foldedCopies,
@@ -577,6 +578,7 @@ mockIPC((cmd, payload) => {
         copies: foldedCopies,
         unshown_copies: [],
         own_copies: {},
+        corrects: correctedCopies,
         before: estimatePlayBefore(
           sessions,
           sessions,
@@ -707,6 +709,7 @@ mockIPC((cmd, payload) => {
         allGames,
         setBackMs(),
         foldedCopies,
+        correctedCopies,
       );
     case "get_year_play":
       return estimateYearPlay(sessionsNow(), Number(args.year), Date.now(), allGames);

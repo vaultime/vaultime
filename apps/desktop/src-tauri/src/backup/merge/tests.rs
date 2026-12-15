@@ -2278,6 +2278,11 @@ fn restore_reread_set_back_once() {
     assert_eq!((preview.new_sessions, preview.copies_here), (0, 2));
     desktop.merge(&phone.back_up(), &[]);
     assert_eq!(played_that_day(&desktop, HELD_EVENING), 50 * MINUTE);
+    // Each part read again folds into the line of its first read, which
+    // corrects none of them.
+    let week = held_week(&desktop);
+    assert_eq!(week.copies.values().flatten().count(), 2);
+    assert!(week.corrects.is_empty());
     // Both copies, alike to the second, come on together in its backup.
     let laptop = Pc::new("laptop");
     let preview = laptop.preview(&desktop.back_up()).unwrap();

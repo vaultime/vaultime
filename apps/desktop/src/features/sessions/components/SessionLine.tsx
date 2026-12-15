@@ -78,6 +78,7 @@ export function SessionLine({
   amountsNote,
   copies = [],
   ownCopy,
+  corrections,
   bordered = true,
   note,
   copyNotes = [],
@@ -114,6 +115,8 @@ export function SessionLine({
   copies?: Session[];
   /** The copy among `copies` this device read that covers all the line shows, as the core finds it. */
   ownCopy?: OwnCopy;
+  /** Of this line and `copies`, each a correction wrote of another of them, with the session it corrects, as the core finds it. */
+  corrections?: Record<string, string>;
   bordered?: boolean;
   note?: string;
   /** Notes on `copies`, which show under its own and are changed nowhere, as the copies have no line. */
@@ -155,7 +158,7 @@ export function SessionLine({
   const corrects = correctable(session) ? session : own && correctable(own) ? own : undefined;
   const held = heldLine(session, elsewhere);
   const nameOf = (deviceId: string) => (deviceId === thisDeviceId ? null : pcName(devices, deviceId));
-  const copied = copiesNote(session, copies, nameOf);
+  const copied = copiesNote(session, copies, nameOf, corrections);
   const countedWithCopy = countedWithCopyNote(session, nameOf, (deviceId) =>
     devices.some((device) => device.id === deviceId && device.platform === "android"),
   );

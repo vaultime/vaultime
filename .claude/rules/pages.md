@@ -166,7 +166,7 @@ Premium and image-rich while open. Never ship stock component styling.
   or the system shows only when `CAN` allows it, and only the demo's router
   reads `DEMO`.
 - Addresses add cases to the sample data: `?copies=1` a phone that read
-  play twice.
+  play twice and corrected play a restore left open.
 - `bash ../../scripts/layout-check.sh` measures every sample page and every
   popup of `layout/popups.ts` in Edge, WebKit and as the Android app in
   Chromium, across window presets, text sizes and device sizes, and fails

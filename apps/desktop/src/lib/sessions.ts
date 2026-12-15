@@ -13,10 +13,12 @@ export interface FoldedCopies {
   unshown: ReadonlySet<string>;
   /** By line, the copy of this device a correction from the line corrects. */
   own: Record<string, OwnCopy>;
+  /** Of a line and the copies folded into it, each a correction wrote of another of them, with the session it corrects. */
+  corrects: Record<string, string>;
 }
 
 /** No copies folded, as before the first load. */
-export const NOTHING_FOLDED: FoldedCopies = { lines: {}, unshown: new Set(), own: {} };
+export const NOTHING_FOLDED: FoldedCopies = { lines: {}, unshown: new Set(), own: {}, corrects: {} };
 
 /**
  * The lines of a list of every session that `keep` takes, newest first: a

@@ -71,6 +71,27 @@ describe("a game's page", () => {
     }
   });
 
+  it("says a line corrects its copy", { timeout: 20_000 }, async () => {
+    // The newest play of the game is the copy a correction wrote of its first read.
+    type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+    const answer = internals.invoke;
+    internals.invoke = async (cmd, args) => {
+      const answered = await answer(cmd, args);
+      if (cmd !== "list_sessions") return answered;
+      const list = answered as SessionList;
+      const line = list.sessions.find((session) => session.game_id === "game-2" && session.ended_at_wall)!;
+      const first = { ...line, id: "first-read", counted_runtime_ms: 0, counted_active_ms: 0, counted_idle_ms: 0, counts_as_play: false };
+      return { ...list, sessions: [...list.sessions, first], copies: { [line.id]: [first.id] }, corrects: { [line.id]: first.id } };
+    };
+    try {
+      openApp("/library/game-2");
+      expect(await screen.findByText("Corrected from the first read of this play, counted once.", undefined, { timeout: 8000 })).toBeTruthy();
+    } finally {
+      internals.invoke = answer;
+    }
+  });
+
   it("explains a stand-in", { timeout: 20_000 }, async () => {
     openApp("/library/stand-in");
     expect(await screen.findByText(STAND_IN_HINT, undefined, { timeout: 8000 })).toBeTruthy();

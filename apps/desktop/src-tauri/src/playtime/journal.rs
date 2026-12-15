@@ -137,6 +137,10 @@ pub struct JournalWeek {
     /// covers all the line shows, which a correction from the line
     /// corrects, see `usage::copies::CopiesRead::own_copies`.
     pub own_copies: BTreeMap<String, OwnCopy>,
+    /// Of a line and the copies folded into it, each a correction wrote of
+    /// another of them, with the session it corrects, see
+    /// `usage::copies::CopiesRead::corrections_in`.
+    pub corrects: BTreeMap<String, String>,
     /// Statuses given in the week, oldest first, without cleared ones.
     pub status_changes: Vec<WeekStatusChange>,
     /// The sessions the week shows, the copies folded into a line among
@@ -400,7 +404,8 @@ fn sessions_around(conn: &Connection, (from_ms, to_ms): (i64, i64)) -> Result<Ve
 
 /// The copies of phone play among `placed` folded as `fold_copies` folds
 /// them, with the copy of this device each line corrects, see
-/// `JournalWeek::own_copies`, and the copies of the play of each that may
+/// `JournalWeek::own_copies`, the copies a correction wrote among them, see
+/// `JournalWeek::corrects`, and the copies of the play of each that may
 /// yield, see `copies_beside`, read once for the folds and the notes.
 fn fold_week(
     conn: &Connection,
@@ -411,6 +416,7 @@ fn fold_week(
     let mut folded = fold_copies(placed, &copies, week);
     let this_device = integrity::ledger::this_device()?;
     folded.own = copies.own_copies(conn, &folded.lines, &this_device)?;
+    folded.corrects = copies.corrections_in(&folded.lines);
     Ok((folded, copies.beside))
 }
 
@@ -619,6 +625,7 @@ pub(crate) fn fold_listed(conn: &Connection, sessions: &[Session]) -> Result<Fol
     }
     let this_device = integrity::ledger::this_device()?;
     folded.own = copies.own_copies(conn, &folded.lines, &this_device)?;
+    folded.corrects = copies.corrections_in(&folded.lines);
     Ok(folded)
 }
 
@@ -636,6 +643,9 @@ pub(crate) struct Folded {
     /// The copy this device read that covers each line whole, see
     /// `JournalWeek::own_copies`.
     pub(crate) own: BTreeMap<String, OwnCopy>,
+    /// The copies a correction wrote among a line and those folded into
+    /// it, see `JournalWeek::corrects`.
+    pub(crate) corrects: BTreeMap<String, String>,
 }
 
 impl Folded {
@@ -1139,6 +1149,7 @@ pub fn journal_week<Tz: TimeZone>(
         status_changes,
         copies: copies.lines,
         own_copies: copies.own,
+        corrects: copies.corrects,
         sessions,
         before,
         first_start,

@@ -427,6 +427,32 @@ describe("copiesNote", () => {
       "Also read on Tablet and again after a restore, counted once.",
     );
   });
+
+  it("tells corrections from reads", () => {
+    const copy = (id: string, device: string) => ({ ...read(device), id });
+    const [first, again, tablet] = [copy("first", "pixel-new"), copy("again", "pixel-new"), copy("tablet", "tablet")];
+    // The line is the copy a correction wrote of the first read.
+    const corrected = { [counting.id]: first.id };
+    expect(copiesNote(counting, [first], nameOf, corrected)).toBe("Corrected from the first read of this play, counted once.");
+    expect(copiesNote(counting, [first, tablet, again], nameOf, corrected)).toBe(
+      "Corrected from the first read of this play, also read on Tablet and again after a restore, counted once.",
+    );
+    expect(copiesNote(counting, [first, again], nameOf, corrected)).toBe(
+      "Corrected from the first read of this play, also read again after a restore, counted once.",
+    );
+    // A correction folded into the line of the read it corrects.
+    const correction = { [again.id]: counting.id };
+    expect(copiesNote(counting, [again], nameOf, correction)).toBe(
+      "Its correction does not count here, so this line shows the play as first read.",
+    );
+    expect(copiesNote(counting, [again, tablet], nameOf, correction)).toBe(
+      "Also read on Tablet, counted once. Its correction does not count here, so this line shows the play as first read.",
+    );
+    // Another correction of the first read, which a merge brought back after a restore.
+    expect(copiesNote(counting, [first, again], nameOf, { ...corrected, [again.id]: first.id })).toBe(
+      "Corrected from the first read of this play, counted once.",
+    );
+  });
 });
 
 describe("countedWithCopyNote", () => {

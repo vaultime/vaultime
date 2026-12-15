@@ -187,6 +187,7 @@ export const DaySection = memo(function DaySection({
   sharesOf,
   copiesOf,
   ownCopyOf,
+  corrections,
   markOf,
   fillOf,
   events,
@@ -212,6 +213,8 @@ export const DaySection = memo(function DaySection({
   copiesOf: (sessionId: string) => Session[];
   /** The copy this device read that a line corrects, see `JournalWeekPlay.own_copies`. */
   ownCopyOf: (sessionId: string) => OwnCopy | undefined;
+  /** Of a line and the copies folded into it, each a correction wrote of another of them, see `JournalWeekPlay.corrects`. */
+  corrections?: Record<string, string>;
   /** The game's color in this week. */
   markOf: (gameId: string) => string;
   /** What a game's time bars are filled with. */
@@ -510,6 +513,7 @@ export const DaySection = memo(function DaySection({
                   }
                   copies={copies}
                   ownCopy={ownCopyOf(session.id)}
+                  corrections={corrections}
                   amountsNote={
                     (earlier.length > 0 || later.length > 0) && (
                       <>

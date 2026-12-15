@@ -366,6 +366,7 @@ function GamePage({ gameId }: { gameId: string }) {
                     before={before[session.id]}
                     copies={copies}
                     ownCopy={ownCopyOf(session.id)}
+                    corrections={folded.corrects}
                     note={notes[session.id]}
                     copyNotes={foldedNotes(session, copies, notes)}
                     onSaveNote={(note) => saveNote(session.id, note)}

@@ -31,6 +31,12 @@ unshown_copies: Array<string>,
  */
 own_copies: { [key in string]: OwnCopy }, 
 /**
+ * Of a line and the copies folded into it, each a correction wrote of
+ * another of them, with the session it corrects, see
+ * `usage::copies::CopiesRead::corrections_in`.
+ */
+corrects: { [key in string]: string }, 
+/**
  * By line, what the play of its game held before it, which its
  * wording and the game's hour marks weigh it against, see
  * `journal::before_lines`.

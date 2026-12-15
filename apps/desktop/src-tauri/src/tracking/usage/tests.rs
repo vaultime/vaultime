@@ -744,17 +744,24 @@ fn left_open_correction_writes_copy() {
     assert_eq!(counted_at(&phone.db, &left.id, 60), 0);
     assert_eq!(counted_at(&phone.db, &copy.id, 60), 12 * MINUTE);
 
-    // Its line folds into the copy's, and a second correction takes more
-    // out of the copy, never time back.
-    let mut listed = all_sessions(&phone.db);
-    let live = crate::tracking::live::LiveSessions::default();
-    crate::playtime::totals::as_shown(&phone.db, &live, &mut listed, at(60)).unwrap();
-    let folded = phone
-        .db
-        .with_conn(|conn| crate::playtime::journal::fold_listed(conn, &listed))
-        .unwrap();
-    let lines = std::collections::BTreeMap::from([(copy.id.clone(), vec![left.id.clone()])]);
-    assert_eq!(folded.lines, lines);
+    // Its line folds into the copy's, which names it as corrected, in the
+    // list and in the week, and a second correction takes more out of the
+    // copy, never time back.
+    let folded = listed_folds(&phone.db);
+    let lines = BTreeMap::from([(copy.id.clone(), vec![left.id.clone()])]);
+    let corrects = BTreeMap::from([(copy.id.clone(), left.id.clone())]);
+    assert_eq!((&folded.lines, &folded.corrects), (&lines, &corrects));
+    let week = crate::playtime::journal::journal_week(
+        &phone.db,
+        &crate::tracking::live::LiveSessions::default(),
+        &chrono::Utc,
+        chrono::DateTime::from_timestamp_millis(at(0))
+            .unwrap()
+            .date_naive(),
+        at(60),
+    )
+    .unwrap();
+    assert_eq!((week.copies, week.corrects), (lines, corrects));
     assert!(corrections::trim_session(&phone.db, &left.id, &wall(20), "Later").is_err());
     let again = corrections::trim_session(&phone.db, &left.id, &wall(5), "Earlier").unwrap();
     assert_eq!(
@@ -799,6 +806,32 @@ fn read_after_copy_writes_later() {
 }
 
 #[test]
+fn failing_copy_folds_into_left() {
+    // The copy changed outside Vaultime, so the session it corrects ranks
+    // above it and holds the line.
+    let (phone, left) = left_open_after_restore();
+    phone.act();
+    let copy = corrections::trim_session(&phone.db, &left.id, &wall(12), "Put it down").unwrap();
+    phone
+        .db
+        .with_conn(|conn| {
+            Ok(conn.execute(
+                "UPDATE sessions SET runtime_ms = runtime_ms + 1 WHERE id = ?1",
+                [&copy.id],
+            )?)
+        })
+        .unwrap();
+    crate::playtime::slices::notice_outside_writes(&phone.db).unwrap();
+    assert!(crate::playtime::slices::ensure_current(&phone.db).unwrap() > 0);
+    let folded = listed_folds(&phone.db);
+    assert_eq!(
+        folded.lines,
+        BTreeMap::from([(left.id.clone(), vec![copy.id.clone()])])
+    );
+    assert_eq!(folded.corrects, BTreeMap::from([(copy.id, left.id)]));
+}
+
+#[test]
 fn all_taken_out_folds_into_copy() {
     // The copy counts nothing, and the session it corrects yields it all.
     let (phone, left) = left_open_after_restore();
@@ -822,6 +855,8 @@ fn all_taken_out_folds_into_copy() {
     let lines = BTreeMap::from([(copy.id.clone(), vec![left.id.clone()])]);
     assert_eq!(folded.lines, lines);
     assert!(folded.unshown.is_empty());
+    let corrects = BTreeMap::from([(copy.id.clone(), left.id.clone())]);
+    assert_eq!(folded.corrects, corrects);
     let week = crate::playtime::journal::journal_week(
         &phone.db,
         &crate::tracking::live::LiveSessions::default(),
@@ -835,6 +870,40 @@ fn all_taken_out_folds_into_copy() {
     assert_eq!(week.copies, lines);
     let shown: Vec<&String> = week.days.iter().flat_map(|day| &day.session_ids).collect();
     assert_eq!(shown, [&copy.id]);
+}
+
+#[test]
+fn two_corrections_pair_with_read() {
+    // The phone corrects, restores a backup from before and corrects anew,
+    // and a PC merges both of its backups.
+    let (phone, left) = left_open_after_restore();
+    let open = phone.back_up();
+    phone.act();
+    let earlier = corrections::trim_session(&phone.db, &left.id, &wall(20), "Earlier").unwrap();
+    let desktop = crate::backup::testing::Pc::new("desktop");
+    desktop.merge(&phone.back_up(), &[]);
+    restore_own(&phone, &open);
+    phone.act();
+    let later = corrections::trim_session(&phone.db, &left.id, &wall(12), "Later").unwrap();
+    desktop.merge(&phone.back_up(), &[]);
+    desktop.act();
+    // One line holds the other two, and each correction names the read.
+    let folded = listed_folds(&desktop.db);
+    let [(line, copies)]: [_; 1] = folded
+        .lines
+        .into_iter()
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    let mut shown: Vec<String> = copies.into_iter().chain([line]).collect();
+    shown.sort();
+    let mut all = [&earlier.id, &later.id, &left.id].map(String::clone);
+    all.sort();
+    assert_eq!(shown, all);
+    assert_eq!(
+        folded.corrects,
+        BTreeMap::from([(earlier.id, left.id.clone()), (later.id, left.id)])
+    );
 }
 
 #[test]

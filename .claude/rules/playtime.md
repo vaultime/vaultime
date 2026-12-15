@@ -108,8 +108,12 @@ and `tracking/usage/copies.rs` hold how each step works.
   time, into the line of a copy a correction pairs it with
   (`copies::CopiesRead::paired`). A correction of that line reaches this
   device's own copy folded into it (`copies::CopiesRead::own_copies`).
-  The folds take all of this from the one read of each app's copies
-  (`copies::CopiesRead`).
+  The fold names each copy a correction wrote among a line and those
+  folded into it, with the session it corrects
+  (`copies::CopiesRead::corrections_in`), so the line says it was
+  corrected, and says read again after a restore only of another copy its
+  device read. The folds take all of this from the one read of each app's
+  copies (`copies::CopiesRead`).
 - A read session its phone never adds to again (`copies::left_open_on`)
   is never changed, so it never parts from a longer version elsewhere. Its
   phone corrects it by a new copy of its play with the correction

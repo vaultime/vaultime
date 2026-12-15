@@ -427,19 +427,27 @@ function clockSetNote(setMs: number): string {
 
 /**
  * What the line of a session says of the copies of its play that count
- * nothing and fold into it, `copies`: where else Vaultime read that play.
- * `nameOf` names a device, null for this one.
+ * nothing and fold into it, `copies`: where else Vaultime read that play,
+ * and which of them a correction wrote of another. `corrects` names, by
+ * such a copy, the session it corrects, see `JournalWeekPlay.corrects`.
+ * `nameOf` names a device, null for this one. Another correction of the
+ * first read, as one a merge brought from before a restore, is no read and
+ * goes unnamed.
  */
 export function copiesNote(
   session: Session,
   copies: Session[],
   nameOf: (deviceId: string) => string | null,
+  corrects: Record<string, string> = {},
 ): string | null {
   if (copies.length === 0) return null;
+  const correctsCopy = copies.some((copy) => corrects[session.id] === copy.id);
+  const correctedIn = copies.some((copy) => corrects[copy.id] === session.id);
+  const reads = copies.filter((copy) => corrects[session.id] !== copy.id && corrects[copy.id] === undefined);
   const own = nameOf(session.device_id);
   const places = [
     ...new Set(
-      copies
+      reads
         .filter((copy) => copy.device_id !== session.device_id)
         .map((copy) => {
           const name = nameOf(copy.device_id);
@@ -449,9 +457,17 @@ export function copiesNote(
     ),
   ];
   const listed = places.length > 1 ? `${places.slice(0, -1).join(", ")} and ${places.at(-1)}` : places[0];
-  const again = copies.some((copy) => copy.device_id === session.device_id);
-  if (!listed) return "Read again after a restore, counted once.";
-  return `Also read ${listed}${again ? " and again after a restore" : ""}, counted once.`;
+  const again = reads.some((copy) => copy.device_id === session.device_id);
+  const alsoRead = listed ? `read ${listed}${again ? " and again after a restore" : ""}` : again ? "read again after a restore" : null;
+  const notes: string[] = [];
+  if (correctsCopy) {
+    notes.push(`Corrected from the first read of this play${alsoRead ? `, also ${alsoRead}` : ""}, counted once.`);
+  } else if (alsoRead) {
+    notes.push(`${listed ? `Also ${alsoRead}` : "Read again after a restore"}, counted once.`);
+  }
+  // A correction can rank below the read it corrects, as when it fails its check here.
+  if (correctedIn) notes.push("Its correction does not count here, so this line shows the play as first read.");
+  return notes.join(" ") || null;
 }
 
 /** Why a session is flagged or rebuilt, and time left out, in plain words. Null when all is normal. */

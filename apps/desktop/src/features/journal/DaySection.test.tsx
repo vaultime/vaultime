@@ -35,14 +35,19 @@ function running(store: RunningStore, children: ReactNode) {
 
 /**
  * The day `day` of the journal with `played`, which counts on the days of
- * `shares`, with the copies of its play folded into its line and the notes.
+ * `shares`, with the copies of its play folded into its line, the copies a
+ * correction wrote among them and the notes.
  */
 function dayOf(
   day: Date,
   played: Session,
   shares: DayShare[],
   startedHere: boolean,
-  { copies = [], notes = {} }: { copies?: Session[]; notes?: Record<string, string> } = {},
+  {
+    copies = [],
+    corrections,
+    notes = {},
+  }: { copies?: Session[]; corrections?: Record<string, string>; notes?: Record<string, string> } = {},
 ) {
   const library = { devices: [], thisDeviceId: "desktop", links: [], unchecked: new Set<string>() };
   const here = shares.find((each) => each.day === toDayKey(day));
@@ -67,6 +72,7 @@ function dayOf(
           sharesOf={() => shares}
           copiesOf={(id) => (id === played.id ? copies : [])}
           ownCopyOf={() => undefined}
+          corrections={corrections}
           markOf={() => "red"}
           fillOf={() => "red"}
           events={[]}
@@ -151,6 +157,20 @@ describe("a line with a copy folded in", () => {
     const notes = { [copy.id]: "About the other game." };
     dayOf(new Date(2026, 10, 17), played, [share("2026-11-17", 30 * MINUTE_MS, false)], true, { copies: [copy], notes });
     expect(screen.queryByText("“About the other game.”")).toBeNull();
+  });
+
+  it("tells corrections from reads", () => {
+    const played = { ...evening, ended_at_wall: new Date(2026, 10, 17, 23, 50).toISOString() };
+    const copy = { ...played, id: "first-read", counted_runtime_ms: 0, counts_as_play: false };
+    const day = (corrections: Record<string, string>) =>
+      dayOf(new Date(2026, 10, 17), played, [share("2026-11-17", 30 * MINUTE_MS, false)], true, { copies: [copy], corrections });
+    // The line is the copy a correction wrote of the first read.
+    const corrected = day({ [played.id]: copy.id });
+    expect(screen.getByText("Corrected from the first read of this play, counted once.")).toBeTruthy();
+    expect(screen.queryByText(/after a restore/)).toBeNull();
+    corrected.unmount();
+    day({});
+    expect(screen.getByText("Read again after a restore, counted once.")).toBeTruthy();
   });
 });
 
