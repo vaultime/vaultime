@@ -187,6 +187,10 @@ Apple signs only the apps of its paid program, so the first time you open Vaulti
 
 Vaultime runs once on your desktop, as two would count every game twice, and the one that runs holds a lock on its data folder. Its window opens from its icon in the tray, or the menu bar on a Mac. A Vaultime that still ends, as after you quit it or an update, lets go within a few seconds, and a start waits up to 10 seconds for it, on Linux up to 120 seconds for one that quits. A start from the login item that finds Vaultime running ends without a word.
 
+### A phone says another run of Vaultime still holds its data folder
+
+Android started Vaultime anew while it still ended the last run, which holds the data folder, and the new run waited up to 10 seconds for it. Close Vaultime in the list of recent apps, so this run ends too, wait a moment and open it again. If it still says so, restart the phone. Nothing was changed.
+
 ### Vaultime says another program is using its database
 
 A program such as a sync tool or a virus scanner holds the database file. Close it, or wait a moment, and start Vaultime again. Nothing was changed.

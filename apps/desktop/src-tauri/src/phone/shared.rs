@@ -141,8 +141,11 @@ pub(crate) struct Holder {
 #[cfg(mobile)]
 pub(crate) static CORE: Holder = Holder::new();
 
-/// What a start says that finds another process on its data folder.
-const HELD_ELSEWHERE: &str = "Another run of Vaultime still holds its data folder, as when Android has not ended the last one yet.";
+/// What a start says that finds another process on its data folder. Its
+/// process keeps the notice, so only a new one opens the folder.
+const HELD_ELSEWHERE: &str = "Another run of Vaultime still holds its data folder, as when \
+    Android has not ended the last one yet. Close Vaultime in the list of recent apps, wait a \
+    moment and open it again.";
 
 impl Holder {
     /// A holder whose opens wait `CORE_LOCK_WAIT_SECS` for another process.
