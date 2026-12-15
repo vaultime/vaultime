@@ -2115,6 +2115,15 @@ mod tests {
         );
     }
 
+    /// Lets go of the copy `ready` holds, and waits until no process holds
+    /// it, as one another test started meanwhile holds its lock until it
+    /// runs its program.
+    fn let_go(ready: Ready) {
+        let copy = ready.copy.clone();
+        drop(ready);
+        wait_until(|| use_lock(&copy, Lock::Alone).unwrap().is_some());
+    }
+
     /// Waits until `done` holds, at most `CHILD_WAIT_SECS`.
     fn wait_until(mut done: impl FnMut() -> bool) {
         let end = Instant::now() + Duration::from_secs(CHILD_WAIT_SECS);
@@ -2617,11 +2626,11 @@ mod tests {
         let library = Path::new("usr/lib/libwebkit.so.0");
         let first = prepare(&appimage, &mount, &root, "0.9.0", &mut Vec::new(), briefly).unwrap();
         let copy = first.copy.clone();
-        drop(first);
+        let_go(first);
         spoil(&copy.join(library));
         // A start after one that ended as it should reads no content.
         let again = prepare(&appimage, &mount, &root, "0.9.0", &mut Vec::new(), briefly).unwrap();
-        drop(again);
+        let_go(again);
         assert_ne!(fs::read(copy.join(library)).unwrap(), vec![7; 4096]);
         // One that crashed or was killed left its mark.
         fs::write(run_mark(&copy, 1), b"").unwrap();
@@ -2643,7 +2652,7 @@ mod tests {
         let first = prepare(&appimage, &mount, &root, "0.9.0", &mut Vec::new(), briefly).unwrap();
         let copy = first.copy.clone();
         let made = fs::metadata(&copy).unwrap().ino();
-        drop(first);
+        let_go(first);
         fs::write(run_mark(&copy, 1), b"").unwrap();
         let mut notes = Vec::new();
         prepare(&appimage, &mount, &root, "0.9.0", &mut notes, briefly).unwrap();
@@ -2802,7 +2811,7 @@ mod tests {
         let first = prepare(&appimage, &mount, &root, "0.9.0", &mut Vec::new(), briefly).unwrap();
         assert!(whole(&first.copy));
         let made = fs::metadata(&first.copy).unwrap().ino();
-        drop(first);
+        let_go(first);
         let again = prepare(&appimage, &mount, &root, "0.9.0", &mut Vec::new(), briefly).unwrap();
         assert_eq!(
             fs::metadata(&again.copy).unwrap().ino(),
@@ -2810,7 +2819,7 @@ mod tests {
             "not made again"
         );
         // The copy of the version before, which no Vaultime runs from now.
-        drop(again);
+        let_go(again);
         let mut notes = Vec::new();
         let newer = prepare(&appimage, &mount, &root, "0.9.1", &mut notes, briefly).unwrap();
         let name = newer.copy.file_name().unwrap().to_str().unwrap();
@@ -2842,7 +2851,7 @@ mod tests {
         let root = copies(&folder);
         let first = prepare(&appimage, &mount, &root, "0.9.0", &mut Vec::new(), briefly).unwrap();
         let copy = first.copy.clone();
-        drop(first);
+        let_go(first);
         fs::remove_file(copy.join(APPIMAGE_COPY_MANIFEST_FILE)).unwrap();
         let again = prepare(&appimage, &mount, &root, "0.9.0", &mut Vec::new(), briefly).unwrap();
         assert_eq!(again.copy, copy);
@@ -2852,7 +2861,7 @@ mod tests {
         let error =
             prepare(&appimage, &mount, &root, "0.9.0", &mut Vec::new(), briefly).unwrap_err();
         assert!(error.to_string().contains("no whole copy"), "{error}");
-        drop(again);
+        let_go(again);
     }
 
     #[test]
@@ -3277,14 +3286,14 @@ mod tests {
         let first = prepare(&appimage, &mount, &root, "0.9.0", &mut Vec::new(), briefly).unwrap();
         assert!(!first.again);
         let copy = first.copy.clone();
-        drop(first);
+        let_go(first);
         // A start that never got up, from a copy that reads whole.
         fs::write(run_mark(&copy, 1), b"").unwrap();
         let second = prepare(&appimage, &mount, &root, "0.9.0", &mut Vec::new(), briefly).unwrap();
         assert!(second.again);
         let mark = leave_mark(&second).unwrap();
         assert_eq!(fs::read(&mark).unwrap(), again_mark());
-        drop(second);
+        let_go(second);
         // That one never got up either.
         for _ in 0..2 {
             let error =
@@ -3298,7 +3307,7 @@ mod tests {
         assert!(notes[0].contains("which is whole"), "{notes:?}");
         assert!(retried.again);
         let mark = leave_mark(&retried).unwrap();
-        drop(retried);
+        let_go(retried);
         assert!(prepare(&appimage, &mount, &root, "0.9.0", &mut Vec::new(), briefly).is_err());
         assert!(mark.exists(), "until the AppImage changes");
         fs::write(&appimage, appimage_bytes(2)).unwrap();
