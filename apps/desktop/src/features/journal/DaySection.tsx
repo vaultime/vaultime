@@ -294,7 +294,8 @@ export const DaySection = memo(function DaySection({
       className="flex scroll-mt-6 flex-col gap-5 border-b border-rule py-7 outline-none xl:flex-row xl:gap-10"
     >
       <div className="flex shrink-0 flex-wrap items-baseline gap-x-4 gap-y-1 xl:block xl:w-[210px] 2xl:w-[240px]">
-        <h2 className={cn("font-display text-story leading-none transition-colors", flashed && "text-accent")}>
+        {/* Its letters reach past a line this tight, so the padding keeps them off the date under it at any text size. */}
+        <h2 className={cn("font-display text-story leading-none pb-[0.2em] transition-colors", flashed && "text-accent")}>
           {formatDate(day.start, { weekday: "long" })}
         </h2>
         <div className="text-xs text-faint xl:mt-1.5">
