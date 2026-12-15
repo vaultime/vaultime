@@ -484,6 +484,12 @@ export const JOURNAL_LINE_MARKS_MAX = 2;
 export const JOURNAL_DAY_MARKS_MAX = 3;
 /** The library's header shows a mark of the game in front from this many days back, today included. */
 export const HERO_MARK_RECENT_DAYS = 7;
+/** The recap of the month before shows at the top of the journal on this many first days of a month, which always hold a weekend. */
+export const MONTH_RECAP_JOURNAL_DAYS = 7;
+/** A month with less time played gets no recap at the top of the journal. */
+export const MONTH_RECAP_MIN_PLAYED_MS = HOUR_MS;
+/** Most covers a fact of the month's recap shows beside it. */
+export const MONTH_RECAP_FACT_COVERS = 2;
 /** Home tells how far the next hour mark is from this much of the way there on. */
 export const MILESTONE_NEAR_PROGRESS = 0.8;
 /** Games in the top chapter of Year in games. */

@@ -1768,6 +1768,11 @@ pub const WHATS_NEW_SEEN_SETTING: &str = "whats_new_seen";
 /// as some phones never do. Same as `SETTINGS.pauseNoticeHidden` in
 /// `lib/settings.ts`.
 pub const PAUSE_NOTICE_HIDDEN_SETTING: &str = "pause_notice_hidden";
+/// Setting with the month whose recap the player put away at the top of the
+/// journal on this device, "2026-11", so the next month's comes again and
+/// it never grows. Same as `SETTINGS.monthRecapPutAway` in
+/// `lib/settings.ts`.
+pub const MONTH_RECAP_PUT_AWAY_SETTING: &str = "month_recap_put_away";
 /// Folder in Vaultime's data folder for the background picture. Backups
 /// leave it out.
 pub const APPEARANCE_DIR: &str = "appearance";

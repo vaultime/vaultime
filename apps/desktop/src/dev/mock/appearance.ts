@@ -67,13 +67,15 @@ function drawWindowBorder(color: unknown) {
   windowBorder.style.borderColor = color;
 }
 
-// The cloud settings sit here, as set_setting below changes them.
+// The cloud settings and the month whose recap was put away sit here, as
+// set_setting below changes them.
 
 /** The server of the last sign-in, which the forms of ?signin and ?signup need. */
 export let cloudServerSetting: string | null = ["server", "signin", "signup"].some((key) => params.has(key))
   ? "https://vaultime.example.com"
   : null;
 export let cloudBackupSetting: string | null = params.has("cloudfresh") ? null : params.get("cloud") === "off" ? "false" : "true";
+export let monthRecapPutAwaySetting: string | null = null;
 
 /** Answers the appearance commands, undefined for every other command. */
 export function appearanceIpc(cmd: string, args: Record<string, unknown>): unknown {
@@ -84,6 +86,7 @@ export function appearanceIpc(cmd: string, args: Record<string, unknown>): unkno
       }
       if (args.key === "cloud_backup") cloudBackupSetting = String(args.value);
       if (args.key === "cloud_server") cloudServerSetting = String(args.value);
+      if (args.key === "month_recap_put_away") monthRecapPutAwaySetting = String(args.value);
       return true;
     case "get_background_image":
       return backgroundPicture;

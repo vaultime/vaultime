@@ -12,12 +12,15 @@ export function PageHeader({
   overline,
   title,
   aside,
+  headingRef,
   children,
 }: {
   overline: ReactNode;
   title: string;
   /** Controls on the right, like week arrows. */
   aside?: ReactNode;
+  /** The title, for a page that moves the focus to it when what had it goes. */
+  headingRef?: Ref<HTMLHeadingElement>;
   /** The sentence under the title. */
   children?: ReactNode;
 }) {
@@ -26,7 +29,14 @@ export function PageHeader({
     <header className="flex flex-wrap items-end justify-between gap-x-10 gap-y-5 border-b border-rule px-(--gutter) pt-4 pb-7">
       <div className="min-w-0 flex-1 basis-[360px]">
         <div className="label-small">{overline}</div>
-        <h1 className="font-display mt-1.5 text-title leading-[1.1]">{title}</h1>
+        <h1
+          ref={headingRef}
+          // Takes the focus from the page alone, never from Tab.
+          tabIndex={headingRef ? -1 : undefined}
+          className="font-display mt-1.5 text-title leading-[1.1] outline-none"
+        >
+          {title}
+        </h1>
         {children && (
           <p className="font-prose mt-2.5 max-w-[calc(640px*var(--body-growth))] text-lead leading-[1.45] text-pretty text-soft">
             {children}

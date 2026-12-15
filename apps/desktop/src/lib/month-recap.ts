@@ -4,10 +4,10 @@
 // The recap of a month, worked out from the stats page's month, so it counts
 // play exactly as the page does, in the voice of Year in games.
 
-import { MINUTE_MS, PERIOD_MIN_PLAYED_MS } from "@/lib/constants";
+import { MINUTE_MS, MONTH_RECAP_JOURNAL_DAYS, PERIOD_MIN_PLAYED_MS } from "@/lib/constants";
 import { habitOf, type Phrase } from "@/lib/sentences";
 import { daysOfMonthSoFar, type MonthStats } from "@/lib/stats";
-import { formatDate, formatDayAndMonth, type DayPart } from "@/lib/time";
+import { formatDate, formatDayAndMonth, parseVaultimeDate, type DayPart } from "@/lib/time";
 import type { GameStatusChange } from "@/lib/types";
 import { amountWords, capitalize, countWords, DAY_PART_WORDS, numberWords, type GameName } from "@/lib/words";
 import { finishedBetween, longestSession, type LongestSession } from "@/lib/year-story";
@@ -98,6 +98,18 @@ export function monthRecap({
     finished: finishedBetween(first, next, statusChanges, named),
     startedOn,
   };
+}
+
+/**
+ * The month the journal recaps on `today` ("2026-12-03"), the month before,
+ * January as 0, while `today` is among the first days of its month, else
+ * null.
+ */
+export function recapMonthOf(today: string): { year: number; month: number } | null {
+  const day = parseVaultimeDate(today);
+  if (day.getDate() > MONTH_RECAP_JOURNAL_DAYS) return null;
+  const before = new Date(day.getFullYear(), day.getMonth() - 1, 1);
+  return { year: before.getFullYear(), month: before.getMonth() };
 }
 
 /** "November", or "November 2025" for a month of another year than `now`'s. */

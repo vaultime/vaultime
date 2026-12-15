@@ -7,7 +7,7 @@ import { estimateMonthPlay } from "@/test/play-estimates";
 import { at, session } from "@/test/sessions";
 import type { GameStatusChange, Session } from "@/lib/types";
 import { gameName } from "@/lib/words";
-import { monthName, monthRecap, monthSentence } from "./month-recap";
+import { monthName, monthRecap, monthSentence, recapMonthOf } from "./month-recap";
 import type { Phrase } from "./sentences";
 import { monthStats } from "./stats";
 
@@ -40,6 +40,22 @@ const SEPTEMBER = [
   session(at(2026, 9, 9, 18, 0), 60, { game_id: "b" }),
   session(at(2026, 9, 12, 20, 30), 90, { game_id: "a" }),
 ];
+
+describe("recapMonthOf", () => {
+  it("recaps on first seven days", () => {
+    expect(recapMonthOf("2026-12-01")).toEqual({ year: 2026, month: 10 });
+    expect(recapMonthOf("2026-12-07")).toEqual({ year: 2026, month: 10 });
+    expect(recapMonthOf("2026-12-08")).toBeNull();
+    expect(recapMonthOf("2026-12-31")).toBeNull();
+  });
+
+  it("recaps December in January", () => {
+    expect(recapMonthOf("2027-01-03")).toEqual({ year: 2026, month: 11 });
+    // A short month before, and a day of a clock change.
+    expect(recapMonthOf("2026-03-01")).toEqual({ year: 2026, month: 1 });
+    expect(recapMonthOf("2026-03-29")).toBeNull();
+  });
+});
 
 describe("monthSentence", () => {
   it("says nothing was played", () => {

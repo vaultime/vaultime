@@ -110,7 +110,13 @@ import { cloudBackup, cloudIpc, mockCodeRequired } from "@/dev/mock/cloud";
 import { pairingIpc } from "@/dev/mock/pairing";
 import { type MockArt, mockArt, sampleArt } from "@/dev/mock/art";
 import { deletedAssets, gameAssets, pickedCovers, preferredAssets, preferredCovers, saveCover } from "@/dev/mock/covers";
-import { appearanceIpc, appearanceValues, cloudBackupSetting, cloudServerSetting } from "@/dev/mock/appearance";
+import {
+  appearanceIpc,
+  appearanceValues,
+  cloudBackupSetting,
+  cloudServerSetting,
+  monthRecapPutAwaySetting,
+} from "@/dev/mock/appearance";
 import "@/dev/mock/drivers";
 import {
   estimateGameTotals,
@@ -760,6 +766,9 @@ mockIPC((cmd, payload) => {
         { key: "whats_new_seen", value: params.has("whatsnew") ? "0.7.1" : "0.8.0", updated_at: iso(now) },
         ...(cloudBackupSetting === null ? [] : [{ key: "cloud_backup", value: cloudBackupSetting, updated_at: iso(now) }]),
         ...(cloudServerSetting === null ? [] : [{ key: "cloud_server", value: cloudServerSetting, updated_at: iso(now) }]),
+        ...(monthRecapPutAwaySetting === null
+          ? []
+          : [{ key: "month_recap_put_away", value: monthRecapPutAwaySetting, updated_at: iso(now) }]),
         ...[...appearanceValues].map(([key, value]) => ({ key, value, updated_at: iso(now) })),
       ];
     case "get_tracking_diagnostics":

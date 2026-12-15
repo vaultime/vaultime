@@ -131,6 +131,8 @@ export const SETTINGS = {
   whatsNewSeen: text("whats_new_seen"),
   /** The player hid the line on a phone that Android may pause Vaultime. */
   pauseNoticeHidden: flag("pause_notice_hidden", false),
+  /** The month whose recap the player put away at the top of the journal, "2026-11", on this device. */
+  monthRecapPutAway: text("month_recap_put_away"),
 } as const;
 
 type StoredValues = Record<string, string | undefined>;

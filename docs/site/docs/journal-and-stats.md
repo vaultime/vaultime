@@ -10,6 +10,8 @@ Before your first session, the journal and the stats say what will fill them and
 
 The journal opens on this week. **Previous week** and **Next week** move through your history, and **Go to a day** jumps to any date and scrolls to it. A sentence at the top sums up the week and names the game that took most of it, when one did. Below it the week's games stand with their covers and their part of the week's time, the game played most first, each with a bar in its color, and its longest day, which jumps to that day.
 
+On the first seven days of a month, from one hour of play in the month before, **Your November** stands above this week's games: a sentence about the month, its longest session, the games new in your journal, the games you finished and the days you played, with **Share** for a picture of the month and **See November in Stats** for the whole month. It reads the month again as new play comes in, as from a phone. The X beside it puts it away on this device until the next month's comes, and the month stays in Stats.
+
 Each day shows its total and a strip of 24 hours in the colors of the games you played, where their time counted, so a stretch the PC slept through shows as a gap. Below it every session is a sentence beside the game's cover, with its start and end time and how much of it was active and idle:
 
 > A long evening in Elden Ring
@@ -79,7 +81,7 @@ About to play away from the PC? **Start a timer** on the game's page. The live b
 
 ![The stats page with the year calendar and the hours you play](../../../assets/screenshots/stats.webp "Stats for a year: a calendar of every day and the hours you play.")
 
-The stats page shows one month or one year at a time, or **All time** for everything since your first session. **Month** opens on this month and **Year** on this year, and **Previous month** and **Next month** or **Previous year** and **Next year** move back as far as your first session, as do the brackets and the arrow keys. At the top are the hours played, the days you played, your longest streak and your longest session. A Suspicious session is never the longest, here, in Year in games, also among the sessions of one game, or under Home's recent play, as its length is in doubt.
+The stats page shows one month or one year at a time, or **All time** for everything since your first session. **Month** opens on this month and **Year** on this year, and **Previous month** and **Next month** or **Previous year** and **Next year** move back as far as your first session, as do the brackets and the arrow keys. At the top are the hours played, the days you played, your longest streak and your longest session. A Suspicious session is never the longest, here, in Year in games, in the recap of a month in the journal, also among the sessions of one game, or under Home's recent play, as its length is in doubt.
 
 A month's sentence at the top tells its hours and days and the game played most, with its part of your active time, the days you played it and the part of the day that holds most of its own time, as its page counts its hours, where one part holds most of it. A hidden game counts in the hours but is never named, so when it was played most, the sentence names no game. In the month Vaultime began counting, the sentence says so and **Days played** counts from that day.
 

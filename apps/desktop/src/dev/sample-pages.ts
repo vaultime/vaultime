@@ -30,6 +30,8 @@ export const SAMPLE_PAGES: [string, string][] = [
 export const CLOCKED_PAGES: [string, string][] = [
   // November tells of the sample data's game new in it.
   ["/stats?month=2026-11&clock=2026-12-03T20-30", "New in your journal"],
+  // The recap of November on the third day of December.
+  ["/journal?clock=2026-12-03T20-30", "^Your November$"],
 ];
 
 /** Every page the layout checks measure. */

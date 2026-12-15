@@ -16,8 +16,10 @@ import { useStepKeys } from "@/features/shell/shortcuts";
 import { DAYS_PER_WEEK, JOURNAL_LINK_FLASH_MS, LIVE_TOTALS_REFRESH_MS } from "@/lib/constants";
 import { markColors, tintForTitle } from "@/lib/game-tint";
 import { lineKey, lineMarks, type LineMark } from "@/lib/marks";
+import { recapMonthOf } from "@/lib/month-recap";
 import { weekSentence } from "@/lib/sentences";
 import { SETTINGS } from "@/lib/settings";
+import { monthKey, monthStats, parseMonthKey } from "@/lib/stats";
 import * as api from "@/lib/tauri";
 import { formatDate, isoWeekNumber, isoWeekYear, parseVaultimeDate, startOfDay, startOfWeek, toDayKey } from "@/lib/time";
 import type { FoldedCopies } from "@/lib/sessions";
@@ -27,6 +29,7 @@ import { holdInView, scrollMotion } from "@/lib/anchors";
 import { describeError } from "@/lib/utils";
 import { DaySection } from "./DaySection";
 import { ScreenshotViewer } from "./ScreenshotViewer";
+import { MonthRecapPanel, type MonthRecapRead } from "./MonthRecapPanel";
 import { WeekGames } from "./WeekGames";
 import {
   dayId,
@@ -99,12 +102,17 @@ export function JournalPage() {
   const askedDay = returned ? null : params.get("day");
   const monday = pickedWeek ?? mondayOf(null);
   const thisWeek = monday === mondayOf(null);
-  // The week on the page as the core worked it out. It stays until the next
-  // one comes, so moving between weeks does not flash an empty page.
-  const [shown, setShown] = useState<{ monday: string; play: JournalWeekPlay } | null>(null);
+  // The week on the page as the core worked it out, with the month its recap
+  // tells of. It stays until the next one comes, so moving between weeks
+  // does not flash an empty page.
+  const [shown, setShown] = useState<{ monday: string; play: JournalWeekPlay; recap: MonthRecapRead | null } | null>(
+    null,
+  );
   const [weekError, setWeekError] = useState<string | null>(null);
   const [events, setEvents] = useState<SessionEvent[]>([]);
   const dateInput = useRef<HTMLInputElement>(null);
+  // Where the focus goes once the recap of the month it was on is put away.
+  const heading = useRef<HTMLHeadingElement>(null);
   const goButton = useRef<HTMLButtonElement>(null);
   // Shown as a field to type a day in where the webview has no date picker.
   const [typingDay, setTypingDay] = useState(false);
@@ -119,13 +127,29 @@ export function JournalPage() {
   // new day, and while a game runs and this week is on the page, as its time
   // grows.
   const refreshed = useRefreshWhile(playing && thisWeek, LIVE_TOTALS_REFRESH_MS);
+  // The month before, above this week on the first days of a month until it
+  // is put away on this device. It is read with the week, so both land
+  // before a jump goes and the week never moves as the recap comes in.
+  const recapAsked = thisWeek ? recapMonthOf(today) : null;
+  const recapKey =
+    recapAsked && setting(SETTINGS.monthRecapPutAway) !== monthKey(recapAsked.year, recapAsked.month)
+      ? monthKey(recapAsked.year, recapAsked.month)
+      : null;
   useEffect(() => {
     let cancelled = false;
-    api
-      .getJournalWeek(monday)
-      .then((play) => {
+    // A month that does not read leaves the week to show, with its notice in the recap's place.
+    const asked = parseMonthKey(recapKey);
+    const recap: Promise<MonthRecapRead | null> =
+      recapKey && asked
+        ? api.getMonthPlay(asked.year, asked.month + 1).then(
+            (month) => ({ key: recapKey, stats: monthStats(asked.year, asked.month, month), now: new Date() }),
+            (error) => ({ key: recapKey, error: describeError(error) }),
+          )
+        : Promise.resolve(null);
+    Promise.all([api.getJournalWeek(monday), recap])
+      .then(([play, month]) => {
         if (cancelled) return;
-        setShown({ monday, play });
+        setShown({ monday, play, recap: month });
         setWeekError(null);
       })
       .catch((error) => {
@@ -134,7 +158,7 @@ export function JournalPage() {
     return () => {
       cancelled = true;
     };
-  }, [monday, sessions, statusChanges, today, refreshed, attempt]);
+  }, [monday, sessions, statusChanges, today, refreshed, attempt, recapKey]);
 
   const byGame = useMemo(() => new Map(summaries.map((summary) => [summary.game.id, summary])), [summaries]);
   // What each line's wording weighs it against, read with the week, so a line never compares it with another read.
@@ -433,6 +457,7 @@ export function JournalPage() {
       <PageHeader
         overline={`Journal, week ${isoWeekNumber(start)}${weekYear}`}
         title={title}
+        headingRef={heading}
         aside={
           <>
             <StepButton
@@ -515,13 +540,19 @@ export function JournalPage() {
         {failed ? (
           <div className="mt-6">{failed}</div>
         ) : earliest === null ? null : (
-          <WeekGames
-            games={play.split.filter((time) => time.runtime_ms > 0)}
-            byGame={byGame}
-            fillOf={fillOf}
-            longestDay={longestDay}
-            onDay={goToDay}
-          />
+          <>
+            {/* The month before, on the first days of a month, only above this week. */}
+            {thisWeek && shown.recap && shown.recap.key === recapKey && (
+              <MonthRecapPanel read={shown.recap} onTryAgain={readAgain} onPutAway={() => heading.current?.focus()} />
+            )}
+            <WeekGames
+              games={play.split.filter((time) => time.runtime_ms > 0)}
+              byGame={byGame}
+              fillOf={fillOf}
+              longestDay={longestDay}
+              onDay={goToDay}
+            />
+          </>
         )}
         {(failed || earliest === null ? [] : days).map((day) => (
           <DaySection
