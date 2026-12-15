@@ -6,6 +6,8 @@ import { contrastRatio } from "@/test/contrast";
 import { hexToOklch, oklchToHex, type Oklch } from "./color";
 import { ACCENT_MIN_CHROMA, GAME_ACCENT, GROUNDS, TINT_LEVELS } from "./constants";
 import { markColors } from "./game-tint";
+import { app as tauriApp } from "../../src-tauri/tauri.conf.json";
+import { app as macApp } from "../../src-tauri/tauri.macos.conf.json";
 import {
   ACCENT_SWATCH_IDS,
   DEFAULT_APPEARANCE,
@@ -235,6 +237,15 @@ describe("windowLook", () => {
     expect(contrastRatio(hexToOklch(dark.titleText)!, hexToOklch(dark.titleBar)!)).toBeGreaterThan(7);
     expect(contrastRatio(hexToOklch(light.titleText)!, hexToOklch(light.titleBar)!)).toBeGreaterThan(7);
     expect(light.border).toBe(oklchToHex(accentColor("orange", "light")));
+  });
+
+  it("window opens in default ground", () => {
+    // The window and its webview show it until the core knows the page's look.
+    const look = windowLook("dark", DEFAULT_APPEARANCE.ground, accentInUse(DEFAULT_APPEARANCE.accent, []), DEFAULT_APPEARANCE.mode);
+    expect(DEFAULT_APPEARANCE.mode).toBe("dark");
+    expect(tauriApp.windows[0].backgroundColor).toBe(look.titleBar);
+    // A Mac builds its window from a config of its own.
+    expect(macApp.windows[0].backgroundColor).toBe(look.titleBar);
   });
 
   it("title bar gets chosen mode", () => {

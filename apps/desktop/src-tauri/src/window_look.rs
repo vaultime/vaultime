@@ -9,8 +9,10 @@
 //! lets a program recolor its shortcuts and launchers alike. On Windows the
 //! title bar follows dark or light mode, and Windows 11 gives it the window
 //! tone and the window border the accent. On a Mac the title bar lies
-//! see-through over the window, which takes the window tone, and its buttons
-//! follow the mode. Linux leaves the title bar to the desktop.
+//! see-through over the window, and its buttons follow the mode. Linux
+//! leaves the title bar to the desktop. Everywhere the window and its
+//! webview take the window tone, which shows wherever the page has not
+//! drawn yet, so the window is never white before its first frame.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -59,7 +61,8 @@ pub struct WindowLook {
     /// Accent of the logo. The logo has its own dark tile, so this is the
     /// accent of dark mode in either mode.
     pub icon_accent: String,
-    /// The title bar, in the window tone around the page.
+    /// The window tone around the page, for the title bar and for the
+    /// window and the webview under the page.
     pub title_bar: String,
     /// The title, in the text color of the page.
     pub title_text: String,
@@ -157,6 +160,7 @@ pub fn redraw<R: Runtime>(app: &AppHandle<R>) {
     if let Some(look) = &look
         && drawn.look.as_ref() != Some(look)
     {
+        paint_ground(app, look);
         paint_title_bar(app, look);
         drawn.look = Some(look.clone());
     }
@@ -201,11 +205,32 @@ fn draw_svg(svg: &str, size: u32) -> Option<Vec<u8>> {
     Some(pixmap.take_demultiplied())
 }
 
+/// Paints the main window and its webview in the window tone of the page.
+/// The webview shows it until the page draws its first frame, as after a
+/// start or a reload, and the window shows it under the see-through title
+/// bar of a Mac and wherever a resize runs ahead of the page. Until the core
+/// knows a look, both keep the tone of the default look from the config.
+fn paint_ground<R: Runtime>(app: &AppHandle<R>, look: &WindowLook) {
+    let (Some(window), Some(color)) = (app.get_webview_window("main"), ground_color(look)) else {
+        return;
+    };
+    if let Err(error) = window.set_background_color(Some(color)) {
+        warn!("failed to paint the window in the page's ground: {error}");
+    }
+}
+
+/// The color the window and its webview take, the window tone of the page,
+/// opaque.
+fn ground_color(look: &WindowLook) -> Option<tauri::window::Color> {
+    let [red, green, blue] = rgb(&look.title_bar)?;
+    Some(tauri::window::Color(red, green, blue, u8::MAX))
+}
+
 /// Paints the title bar and the border of the main window. Windows and macOS
-/// let an app pick their mode, Windows 11 their colors, and a Mac the color
-/// of the window under its see-through title bar. Linux is left alone: tao
-/// has no way back to the desktop's mode once one is set, it writes GTK's
-/// dark preference off, and System mode then shows light on a dark desktop.
+/// let an app pick their mode, and Windows 11 their colors. Linux is left
+/// alone: tao has no way back to the desktop's mode once one is set, it
+/// writes GTK's dark preference off, and System mode then shows light on a
+/// dark desktop.
 fn paint_title_bar<R: Runtime>(app: &AppHandle<R>, look: &WindowLook) {
     #[cfg(any(windows, target_os = "macos"))]
     if let Some(window) = app.get_webview_window("main") {
@@ -214,8 +239,6 @@ fn paint_title_bar<R: Runtime>(app: &AppHandle<R>, look: &WindowLook) {
         }
         #[cfg(windows)]
         paint_windows_title_bar(&window, look);
-        #[cfg(target_os = "macos")]
-        paint_mac_title_bar(&window, look);
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     let _ = (app, look);
@@ -228,20 +251,6 @@ fn theme_of(theme: WindowTheme) -> Option<tauri::Theme> {
         WindowTheme::Dark => Some(tauri::Theme::Dark),
         WindowTheme::Light => Some(tauri::Theme::Light),
         WindowTheme::System => None,
-    }
-}
-
-/// Colors the window under the title bar, which `tauri.macos.conf.json` makes
-/// see-through. Only the window takes it, as the page draws its own ground.
-#[cfg(target_os = "macos")]
-fn paint_mac_title_bar<R: Runtime>(window: &tauri::WebviewWindow<R>, look: &WindowLook) {
-    let Some([red, green, blue]) = rgb(&look.title_bar) else {
-        return;
-    };
-    let webview: &tauri::Webview<R> = window.as_ref();
-    let color = tauri::window::Color(red, green, blue, u8::MAX);
-    if let Err(error) = webview.window().set_background_color(Some(color)) {
-        warn!("failed to color the title bar: {error}");
     }
 }
 
@@ -384,6 +393,26 @@ mod tests {
         let middle = size / 2;
         assert!((0..middle / 2).any(|x| drawn(x, middle)));
         assert!(drawn(middle, middle));
+    }
+
+    #[test]
+    fn ground_takes_window_tone() {
+        let look = WindowLook {
+            icon_accent: "#f08a2c".into(),
+            title_bar: "#140f0b".into(),
+            title_text: "#f3ece6".into(),
+            border: "#f08a2c".into(),
+            theme: WindowTheme::Light,
+        };
+        assert_eq!(
+            ground_color(&look),
+            Some(tauri::window::Color(0x14, 0x0f, 0x0b, u8::MAX))
+        );
+        let broken = WindowLook {
+            title_bar: "graphite".into(),
+            ..look
+        };
+        assert_eq!(ground_color(&broken), None);
     }
 
     #[test]

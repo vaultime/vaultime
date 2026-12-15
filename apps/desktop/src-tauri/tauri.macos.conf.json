@@ -11,6 +11,7 @@
         "resizable": true,
         "fullscreen": false,
         "visible": false,
+        "backgroundColor": "#080809",
         "titleBarStyle": "Transparent",
         "hiddenTitle": true
       }

@@ -9,6 +9,7 @@ paths:
   - "apps/desktop/*.{ts,js,json}"
   - "scripts/build-brand.py"
   - "assets/**"
+  - "apps/desktop/src-tauri/src/window_look.rs"
 ---
 
 # Pages
@@ -34,6 +35,13 @@ The pages, their design system, their tests and the website.
   them the arrow keys, while native radio inputs bring their own.
 - On Android, Back closes an open dialog, menu or search first
   (`useBackCloses`), and on the first page it is Android's own.
+
+## The window
+
+- The window and its webview take the window tone of the page from the
+  first frame: `backgroundColor` in the config holds the default look's,
+  which a test keeps, and `window_look` paints the look the page tells the
+  core, so no window shows white before its page drew.
 
 ## Play time on pages
 

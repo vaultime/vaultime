@@ -11,7 +11,8 @@ export type WindowLook = {
  */
 iconAccent: string, 
 /**
- * The title bar, in the window tone around the page.
+ * The window tone around the page, for the title bar and for the
+ * window and the webview under the page.
  */
 titleBar: string, 
 /**

@@ -146,7 +146,7 @@ More contrast
 : Where your system asks apps for more contrast, faint text and lines move closer to the color of the text, the panels hide the art and the art dims further.
 
 Logo and tray
-: The logo takes the accent in its frame and hands, in the app and in the tray. With the accent from your game, the window and the tray match the page you look at, and show the game of Home while Vaultime waits in the tray. The taskbar, the shortcuts and the app menu keep the Vaultime logo as installed.
+: The logo takes the accent in its frame and hands, in the app and in the tray. With the accent from your game, the window and the tray match the page you look at, and show the game of Home while Vaultime waits in the tray. The window takes the ground tone of your look from the moment it opens, so it shows no white before its page has drawn. The taskbar, the shortcuts and the app menu keep the Vaultime logo as installed.
 
 Window
 : Settings, Window picks a fixed window size, from Compact at 1024 by 640 to Extra large at 1920 by 1200, or Free for a window you resize yourself. Under a tiling window manager like i3, Sway or Hyprland, which sizes every window itself, Vaultime starts with Free.
