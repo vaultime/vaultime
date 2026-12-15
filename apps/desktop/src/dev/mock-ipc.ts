@@ -55,7 +55,14 @@
 // system or the internet.
 
 import { mockIPC } from "@tauri-apps/api/mocks";
-import { DAY_MS, DEVICE_NAME_MAX_CHARS, FOLDER_MATCH_LAUNCHERS, HOUR_MS, MINUTE_MS } from "@/lib/constants";
+import {
+  DAY_MS,
+  DEVICE_NAME_MAX_CHARS,
+  FOLDER_MATCH_LAUNCHERS,
+  HOUR_MS,
+  MINUTE_MS,
+  STAND_IN_PLATFORM,
+} from "@/lib/constants";
 import { DEMO } from "@/lib/demo";
 import { artOfImage } from "@/dev/mock-art";
 import {
@@ -336,8 +343,11 @@ mockIPC((cmd, payload) => {
     case "list_devices":
       return devices;
     case "list_shared_play":
+      // A stand-in's backups never came in, as its sessions came in another's.
       return devices.flatMap((device) =>
-        device.id !== "preview" && device.merged_at ? [{ device_id: device.id, made_at: device.merged_at }] : [],
+        device.id !== "preview" && device.merged_at && device.platform !== STAND_IN_PLATFORM
+          ? [{ device_id: device.id, made_at: device.merged_at }]
+          : [],
       );
     case "list_game_links":
       return gameLinks;

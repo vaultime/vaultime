@@ -3,9 +3,10 @@
 
 // The sample library: its games and the sessions played over more than a year.
 
-import { ANDROID_LAUNCHER, DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS } from "@/lib/constants";
+import { ANDROID_LAUNCHER, DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS, STAND_IN_PLATFORM } from "@/lib/constants";
 import { DEMO } from "@/lib/demo";
-import { MAC, PHONE } from "@/lib/platform";
+import { ANY_DEVICE, MAC, PHONE } from "@/lib/platform";
+import { capitalize } from "@/lib/words";
 import { ASSETS, iso, now, params, scenario } from "@/dev/mock/scenario";
 import type { CreateGameInput, Device, Game, GameLink, SameGame, Session, SessionScreenshots } from "@/lib/types";
 
@@ -353,6 +354,54 @@ if (params.get("pcs") === "1") {
   });
   laptopPlay(3, 22, 50, "laptop-sun-haven");
   laptopPlay(5, 20, 95, "laptop-sun-haven", "suspicious");
+  allSessions.sort((a, b) => b.started_at_wall.localeCompare(a.started_at_wall));
+}
+
+// A game and a PC whose sessions came in a backup without their records,
+// which the core keeps under stand-ins. The pictures of the store and the
+// README leave them out with ?standin=0.
+if (!DEMO && scenario !== "empty" && scenario !== "unplayed" && params.get("standin") !== "0") {
+  devices.push({
+    id: "stand-in-pc",
+    platform: STAND_IN_PLATFORM,
+    app_version: "",
+    key_id: null,
+    registered_at: iso(now - 60 * DAY_MS),
+    // The name the core gives a stand-in.
+    name: `${capitalize(ANY_DEVICE)} not in the backup`,
+    merged_at: iso(now - 60 * DAY_MS),
+  });
+  games.push({
+    id: "stand-in",
+    title: "Game not in the backup",
+    executable_path: null,
+    install_folder: null,
+    launcher_source: null,
+    metadata_json: JSON.stringify({ stand_in: true }),
+    is_hidden: false,
+    created_at: iso(now - 60 * DAY_MS),
+    updated_at: iso(now - 60 * DAY_MS),
+    origin_device_id: "stand-in-pc",
+  });
+  for (const [daysAgo, minutes] of [
+    [72, 55],
+    [70, 40],
+  ]) {
+    const start = now - daysAgo * DAY_MS - (now % DAY_MS) + 20 * HOUR_MS;
+    allSessions.push({
+      id: `stand-in-${daysAgo}`,
+      game_id: "stand-in",
+      device_id: "stand-in-pc",
+      started_at_wall: iso(start),
+      ended_at_wall: iso(start + minutes * MINUTE_MS),
+      elapsed_monotonic_ms: minutes * MINUTE_MS,
+      record_active_ms: minutes * MINUTE_MS,
+      record_idle_ms: 0,
+      record_runtime_ms: minutes * MINUTE_MS,
+      integrity_status: "local",
+      closed_cleanly: true,
+    });
+  }
   allSessions.sort((a, b) => b.started_at_wall.localeCompare(a.started_at_wall));
 }
 

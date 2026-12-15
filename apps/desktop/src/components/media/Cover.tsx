@@ -53,7 +53,8 @@ export function Cover({ title, src, variant = "card", className }: CoverProps) {
       )}
       style={{ background: tint.fill, borderColor: tint.edge, color: tint.ink }}
     >
-      <span className="line-clamp-3 text-balance">{title}</span>
+      {/* A word longer than the cover is wide breaks rather than running past it. */}
+      <span className="line-clamp-3 text-balance [overflow-wrap:anywhere]">{title}</span>
     </span>
   );
 }

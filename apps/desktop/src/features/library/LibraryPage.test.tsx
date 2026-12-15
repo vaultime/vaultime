@@ -34,4 +34,12 @@ describe("the library", () => {
       internals.invoke = answer;
     }
   });
+
+  it("marks a stand-in", { timeout: 20_000 }, async () => {
+    openApp("/library");
+    const mark = await screen.findByText("Stand-in", undefined, { timeout: 8000 });
+    expect(mark.closest("a")?.getAttribute("href")).toBe("/library/stand-in");
+    // Only the stand-in has the mark.
+    expect(screen.getAllByText("Stand-in")).toHaveLength(1);
+  });
 });

@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // The library groups games by where they came from: a launcher, the folder
-// scan, or by hand. A game counts for the launcher of every copy of it.
+// scan, by hand, or as a stand-in for a game a backup did not hold. A game
+// counts for the launcher of every copy of it.
 
-import { ANDROID_LAUNCHER } from "@/lib/constants";
+import { ANDROID_LAUNCHER, STAND_IN_LAUNCHER } from "@/lib/constants";
+import { isStandIn } from "@/lib/game-metadata";
 import { compareTitles } from "@/lib/game-sort";
 import { FOLDER_SCAN, launcherName } from "@/lib/links";
 import type { EarlierPlaytime, Game, GameLink } from "@/lib/types";
@@ -17,17 +19,19 @@ export function launcherKey(source: string | null): string {
   return source ?? BY_HAND;
 }
 
-/** "Steam", "Found in folders" or "Added by hand". */
+/** "Steam", "Found in folders", "Added by hand" or "Stand-ins". */
 export function launcherTitle(launcher: string): string {
   if (launcher === FOLDER_SCAN) return "Found in folders";
   if (launcher === BY_HAND) return "Added by hand";
+  if (launcher === STAND_IN_LAUNCHER) return "Stand-ins";
   return launcherName(launcher) ?? launcher;
 }
 
-/** "through Steam", "on Android", "in games found in folders" or "in games added by hand", for prose. */
+/** "through Steam", "on Android", "in games found in folders", "in games added by hand" or "in stand-ins", for prose. */
 export function launcherWhere(launcher: string): string {
   if (launcher === FOLDER_SCAN) return "in games found in folders";
   if (launcher === BY_HAND) return "in games added by hand";
+  if (launcher === STAND_IN_LAUNCHER) return "in stand-ins";
   if (launcher === ANDROID_LAUNCHER) return "on Android";
   return `through ${launcherTitle(launcher)}`;
 }
@@ -43,19 +47,27 @@ export function timeOnLauncher(
   return (game.launcherMs[launcher] ?? 0) + (game.earlier?.source === launcher ? game.earlier.earlier_ms : 0);
 }
 
-/** The launchers of a game and of the games that count as it, here or on another PC, each once. */
-export function launchersOfGame(game: Game, links: GameLink[]): string[] {
-  const linked = links.filter((link) => link.linked_game_id === game.id).map((link) => link.launcher_source);
-  return [...new Set([game.launcher_source, ...linked].map(launcherKey))];
+/** What a game's play counts for, as the core splits play by launcher: its launcher, or `STAND_IN_LAUNCHER` for a stand-in. */
+export function launcherOfGame(game: Game): string | null {
+  return isStandIn(game) ? STAND_IN_LAUNCHER : game.launcher_source;
 }
 
-/** Each launcher with how many games count for it, most first, with the folder scan and games added by hand last. */
+/** The launchers of a game and of the games that count as it, here or on another PC, each once. */
+export function launchersOfGame(game: Game, links: GameLink[]): string[] {
+  const linked = links
+    .filter((link) => link.linked_game_id === game.id)
+    .map((link) => (link.stand_in ? STAND_IN_LAUNCHER : link.launcher_source));
+  return [...new Set([launcherOfGame(game), ...linked].map(launcherKey))];
+}
+
+/** Each launcher with how many games count for it, most first, with the folder scan, games added by hand and stand-ins last. */
 export function launcherCounts(games: { launchers: string[] }[]): { launcher: string; count: number }[] {
   const counts = new Map<string, number>();
   for (const game of games) {
     for (const launcher of game.launchers) counts.set(launcher, (counts.get(launcher) ?? 0) + 1);
   }
-  const notALauncher = (launcher: string) => Number(launcher === FOLDER_SCAN || launcher === BY_HAND);
+  const notALauncher = (launcher: string) =>
+    Number(launcher === FOLDER_SCAN || launcher === BY_HAND || launcher === STAND_IN_LAUNCHER);
   return [...counts]
     .map(([launcher, count]) => ({ launcher, count }))
     .sort(

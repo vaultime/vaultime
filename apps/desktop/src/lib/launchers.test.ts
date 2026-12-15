@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { describe, expect, it } from "vitest";
-import { HOUR_MS } from "@/lib/constants";
+import { HOUR_MS, STAND_IN_LAUNCHER } from "@/lib/constants";
 import {
   BY_HAND,
   launcherCounts,
+  launcherOfGame,
   launchersOfGame,
   launcherTitle,
   launcherWhere,
@@ -29,6 +30,18 @@ describe("launchers", () => {
     expect(launcherTitle("android")).toBe("Android");
     expect(launcherWhere("android")).toBe("on Android");
     expect(launcherWhere(BY_HAND)).toBe("in games added by hand");
+    expect(launcherTitle(STAND_IN_LAUNCHER)).toBe("Stand-ins");
+    expect(launcherWhere(STAND_IN_LAUNCHER)).toBe("in stand-ins");
+  });
+
+  it("counts stand-ins apart", () => {
+    // A stand-in names no launcher, and no player added it.
+    const standIn = { ...game("lost", null), metadata_json: '{"stand_in":true}' };
+    expect(launcherOfGame(standIn)).toBe(STAND_IN_LAUNCHER);
+    expect(launcherOfGame(game("tetris", null))).toBeNull();
+    expect(launchersOfGame(standIn, [])).toEqual([STAND_IN_LAUNCHER]);
+    const linked = { ...link("lost", "tetris", null), stand_in: true };
+    expect(launchersOfGame(game("tetris", null), [linked])).toEqual([BY_HAND, STAND_IN_LAUNCHER]);
   });
 
   it("earlier time stays on launcher", () => {
@@ -62,6 +75,8 @@ describe("launchers", () => {
       { launchers: ["folder_scan"] },
       { launchers: ["folder_scan"] },
       { launchers: [BY_HAND] },
+      { launchers: [STAND_IN_LAUNCHER] },
+      { launchers: [STAND_IN_LAUNCHER] },
       { launchers: ["epic"] },
     ]);
     expect(counts).toEqual([
@@ -69,6 +84,7 @@ describe("launchers", () => {
       { launcher: "epic", count: 1 },
       { launcher: "gog", count: 1 },
       { launcher: "folder_scan", count: 3 },
+      { launcher: STAND_IN_LAUNCHER, count: 2 },
       { launcher: BY_HAND, count: 1 },
     ]);
   });

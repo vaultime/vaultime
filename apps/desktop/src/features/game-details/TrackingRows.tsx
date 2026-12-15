@@ -12,7 +12,7 @@ import { useLibrary } from "@/features/library/library-context";
 import { ANDROID_LAUNCHER } from "@/lib/constants";
 import { pcName } from "@/lib/devices";
 import { COUNTED_ON_ANDROID } from "@/lib/launchers";
-import { linkTargets, linkedTo, whereFrom } from "@/lib/links";
+import { linkTargets, linkedTo, ownLinkTarget, whereFrom } from "@/lib/links";
 import { percentOf } from "@/lib/shares";
 import * as api from "@/lib/tauri";
 import { formatHoursMinutes } from "@/lib/time";
@@ -104,7 +104,7 @@ export function StepsAsideRow({
 export function ForeignGameRows({ game }: { game: Game }) {
   const { games, devices } = useLibrary();
   const { link, error } = useLinkGame();
-  const ours = games.filter((candidate) => candidate.origin_device_id === null);
+  const ours = games.filter(ownLinkTarget);
   const from = pcName(devices, game.origin_device_id ?? "");
 
   return (
@@ -151,7 +151,8 @@ export function LinkedGameRows({ gameId }: { gameId: string }) {
       <p className="text-ui text-text">Also counts</p>
       <ul className="mt-1">
         {installs.map((install) => {
-          const name = `${install.title} ${whereFrom(install.launcher_source)}`;
+          // A stand-in's title says what it is.
+          const name = install.stand_in ? install.title : `${install.title} ${whereFrom(install.launcher_source)}`;
           return (
             <li key={install.game_id} className="flex items-start gap-2 border-b border-rule py-2 last:border-b-0">
               <div className="min-w-0 flex-1">

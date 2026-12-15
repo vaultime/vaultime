@@ -509,8 +509,13 @@ pub const STEAM_SOURCE: &str = "steam";
 /// package name. Same as `ANDROID_LAUNCHER` in `lib/constants.ts`.
 pub const ANDROID_SOURCE: &str = "android";
 /// Platform of a stand-in device, one that sessions name but the library
-/// lacked, see `db::dangling`, which no Vaultime runs on.
+/// lacked, see `db::dangling`, which no Vaultime runs on. Same as
+/// `STAND_IN_PLATFORM` in `lib/constants.ts`.
 pub const STAND_IN_PLATFORM: &str = "unknown";
+/// What the play of a stand-in game counts for where play is split by
+/// launcher, as it names none, see `db::dangling`. Same as
+/// `STAND_IN_LAUNCHER` in `lib/constants.ts`.
+pub const STAND_IN_LAUNCHER: &str = "stand_in";
 /// Stretches of one game in front of a phone less than this apart make one
 /// session. Same as `USAGE_JOIN_GAP_MS` in `lib/constants.ts`.
 pub const USAGE_JOIN_GAP_MS: i64 = 10 * 60 * 1000;

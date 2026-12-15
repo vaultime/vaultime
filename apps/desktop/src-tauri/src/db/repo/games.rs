@@ -104,17 +104,22 @@ pub struct GameLink {
     pub launcher_source: Option<String>,
     pub executable_path: Option<String>,
     pub install_folder: Option<String>,
+    /// Whether the linked game is a stand-in, see `db::dangling`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub stand_in: bool,
 }
 
 /// Every link, with what the linked game has of its own.
 pub fn list_game_links(db: &Database) -> Result<Vec<GameLink>> {
     db.with_conn(|conn| {
-        let mut stmt = conn.prepare(
-            "SELECT g.id, g.title, g.origin_device_id, l.linked_game_id,
-                        g.launcher_source, g.executable_path, g.install_folder
-                 FROM game_links l JOIN games g ON g.id = l.game_id
-                 ORDER BY g.title COLLATE NOCASE, g.launcher_source",
-        )?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT games.id, games.title, games.origin_device_id, l.linked_game_id,
+                        games.launcher_source, games.executable_path, games.install_folder,
+                        {STAND_IN_SQL}
+                 FROM game_links l JOIN games ON games.id = l.game_id
+                 ORDER BY games.title COLLATE NOCASE, games.launcher_source"
+        ))?;
         let rows = stmt.query_map([], |row| {
             Ok(GameLink {
                 game_id: row.get(0)?,
@@ -124,6 +129,7 @@ pub fn list_game_links(db: &Database) -> Result<Vec<GameLink>> {
                 launcher_source: row.get(4)?,
                 executable_path: row.get(5)?,
                 install_folder: row.get(6)?,
+                stand_in: row.get(7)?,
             })
         })?;
         rows.collect::<rusqlite::Result<_>>().map_err(map_db)
@@ -290,6 +296,23 @@ pub(crate) fn list_all_games_in(conn: &rusqlite::Connection) -> Result<Vec<Game>
     let rows = stmt.query_map([], row_to_game)?;
 
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(map_db)
+}
+
+/// What each game's play counts for where play is split by launcher: its
+/// launcher, none for a game added by hand, and `STAND_IN_LAUNCHER` for a
+/// stand-in, see `db::dangling`, so that play is no game added by hand.
+pub(crate) fn launchers_in(conn: &rusqlite::Connection) -> Result<HashMap<String, Option<String>>> {
+    Ok(list_all_games_in(conn)?
+        .into_iter()
+        .map(|game| {
+            let launcher = if is_stand_in(&game) {
+                Some(crate::constants::STAND_IN_LAUNCHER.to_owned())
+            } else {
+                game.launcher_source
+            };
+            (game.id, launcher)
+        })
+        .collect())
 }
 
 pub fn get_game(db: &Database, id: &str) -> Result<Game> {
@@ -850,6 +873,36 @@ mod tests {
         // Pointing it at a program makes it the player's too.
         change_metadata(&db, &game.id, |metadata| metadata.stand_in = true).unwrap();
         assert!(!is_stand_in(&update(None, Some("/games/Hades"), None)));
+    }
+
+    #[test]
+    fn stand_in_play_counts_apart() {
+        let db = test_db();
+        let added = |title: &str| {
+            let game = CreateGame {
+                title: title.into(),
+                executable_path: None,
+                install_folder: None,
+                launcher_source: None,
+            };
+            create_game(&db, &game).unwrap().id
+        };
+        let (by_hand, stand_in) = (added("Hades"), added("Game not in the backup"));
+        change_metadata(&db, &stand_in, |metadata| metadata.stand_in = true).unwrap();
+        // Its play counts for no game added by hand, also as a linked copy.
+        let launchers = db.with_conn(launchers_in).unwrap();
+        assert_eq!(launchers[&by_hand], None);
+        assert_eq!(
+            launchers[&stand_in].as_deref(),
+            Some(crate::constants::STAND_IN_LAUNCHER)
+        );
+        link_game(&db, &stand_in, Some(&by_hand)).unwrap();
+        let links = list_game_links(&db).unwrap();
+        assert!(
+            links
+                .iter()
+                .all(|link| link.stand_in == (link.game_id == stand_in))
+        );
     }
 
     #[test]

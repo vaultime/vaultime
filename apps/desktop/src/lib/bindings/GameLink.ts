@@ -4,4 +4,8 @@
  * A game linked to another game: a game of another PC, or another install
  * of a game on this PC, like a copy from a second launcher.
  */
-export type GameLink = { game_id: string, title: string, origin_device_id: string | null, linked_game_id: string, launcher_source: string | null, executable_path: string | null, install_folder: string | null, };
+export type GameLink = { game_id: string, title: string, origin_device_id: string | null, linked_game_id: string, launcher_source: string | null, executable_path: string | null, install_folder: string | null, 
+/**
+ * Whether the linked game is a stand-in, see `db::dangling`.
+ */
+stand_in?: boolean, };

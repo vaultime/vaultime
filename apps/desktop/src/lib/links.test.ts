@@ -80,8 +80,9 @@ describe("links", () => {
   });
 
   it("offers other games here", () => {
-    // Only games of this PC can be a link's target.
-    const games = [game("steam", "steam"), game("epic", "epic"), game("laptop-only", "steam", "laptop")];
+    // Only games of this PC can be a link's target, and no stand-in.
+    const standIn = { ...game("stand-in", null), metadata_json: '{"stand_in":true}' };
+    const games = [game("steam", "steam"), game("epic", "epic"), game("laptop-only", "steam", "laptop"), standIn];
     expect(linkTargets(games[0], games).map((entry) => entry.id)).toEqual(["epic"]);
   });
 

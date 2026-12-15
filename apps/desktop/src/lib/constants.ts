@@ -414,6 +414,12 @@ export const STEAM_LAUNCHER = "steam";
 /** Launcher name of the games of a phone. Same as ANDROID_SOURCE in constants.rs. */
 export const ANDROID_LAUNCHER = "android";
 
+/** Platform of a stand-in device, one whose sessions came without its record. Same as STAND_IN_PLATFORM in constants.rs. */
+export const STAND_IN_PLATFORM = "unknown";
+
+/** What the play of a stand-in game counts for, as it names no launcher. Same as STAND_IN_LAUNCHER in constants.rs. */
+export const STAND_IN_LAUNCHER = "stand_in";
+
 /** Longest session a player can add by hand, in hours. Same as MANUAL_SESSION_MAX in constants.rs. */
 export const MANUAL_SESSION_MAX_HOURS = 24;
 /** A session added by hand starts this long ago unless the player picks a time. */

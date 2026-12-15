@@ -11,6 +11,7 @@ import { ANY_DEVICE, BACKUP_FILES_TO_OPEN, CAN, DEVICE, openFile, openFileDialog
 import * as api from "@/lib/tauri";
 import { formatLongDate } from "@/lib/time";
 import type { CloudPc, GameChoice, MergePreview, MergeSummary } from "@/lib/types";
+import { isStandInPc } from "@/lib/devices";
 import { backupHint } from "@/lib/merge";
 import { countsAsPlay } from "@/lib/sessions";
 import { describeError } from "@/lib/utils";
@@ -163,7 +164,13 @@ export function OtherPcsSection() {
         <PageRow
           key={device.id}
           label={device.name ?? device.id}
-          hint={device.merged_at ? `Merged ${formatLongDate(device.merged_at)}.` : "Came with a restored backup."}
+          hint={
+            isStandInPc(device)
+              ? "Its sessions came in a backup without its record."
+              : device.merged_at
+                ? `Merged ${formatLongDate(device.merged_at)}.`
+                : "Came with a restored backup."
+          }
         >
           <span className="text-soft tabular-nums">{plural(count, "session")}</span>
         </PageRow>

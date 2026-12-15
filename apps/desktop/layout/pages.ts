@@ -181,8 +181,8 @@ const UPDATE_MAX_MS = 15_000;
 const LOAD_ROUNDS = 5;
 // The page's own scroll area is probed at this many screens at most, and a
 // page that needs more fails, so none is measured only in part. The longest,
-// Stats on a phone held across at the largest text, needs 17.
-const MAX_SCROLL_STEPS = 20;
+// Settings on the smallest phone at the largest text, needs 21.
+const MAX_SCROLL_STEPS = 24;
 // Each step scrolls by this share of a screen, so lines at the fold count.
 const SCROLL_SHARE = 0.9;
 const STILL = "*, *::before, *::after { transition: none !important; animation: none !important; caret-color: transparent !important }";

@@ -7,7 +7,8 @@ import type { LauncherGame } from "./LauncherGame";
 export type LauncherPlay = { 
 /**
  * Where the copies came from as their game names it, like `steam` or
- * `folder_scan`, none for a game added by hand.
+ * `folder_scan`, none for a game added by hand, see
+ * `games::launchers_in`.
  */
 launcher: string | null, 
 /**

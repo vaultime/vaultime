@@ -6,7 +6,7 @@
 import type { Game } from "@/lib/types";
 
 /** Whether a switch in a game's metadata is on, off when it is missing or the metadata does not read. */
-function metadataFlag(game: Game, flag: "steps_aside" | "favorite"): boolean {
+function metadataFlag(game: Game, flag: "steps_aside" | "favorite" | "stand_in"): boolean {
   try {
     const metadata: unknown = JSON.parse(game.metadata_json || "{}");
     return typeof metadata === "object" && metadata !== null && flag in metadata && (metadata as Record<string, unknown>)[flag] === true;
@@ -24,3 +24,12 @@ export function stepsAside(game: Game): boolean {
 export function isFavorite(game: Game): boolean {
   return metadataFlag(game, "favorite");
 }
+
+/** Whether a game stands in for one a backup did not hold, which the core made so the play recorded for it keeps counting. */
+export function isStandIn(game: Game): boolean {
+  return metadataFlag(game, "stand_in");
+}
+
+/** What a stand-in game is and what to do with it. */
+export const STAND_IN_HINT =
+  "A backup held play of this game without its record, so Vaultime keeps that play under a stand-in. Pick the game it is under Counts as, or remove it.";

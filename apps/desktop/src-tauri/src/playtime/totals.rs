@@ -1871,7 +1871,8 @@ pub fn play_totals<Tz: TimeZone>(
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct LauncherPlay {
     /// Where the copies came from as their game names it, like `steam` or
-    /// `folder_scan`, none for a game added by hand.
+    /// `folder_scan`, none for a game added by hand, see
+    /// `games::launchers_in`.
     pub launcher: Option<String>,
     /// Its part of the time played, which with the other launchers' parts
     /// adds up to it.
@@ -1902,10 +1903,7 @@ fn launchers_of(
     links: &HashMap<String, String>,
     cells: &BTreeMap<(String, i64), [i64; 3]>,
 ) -> Result<Vec<LauncherPlay>> {
-    let launcher_of: HashMap<String, Option<String>> = games::list_all_games_in(conn)?
-        .into_iter()
-        .map(|game| (game.id, game.launcher_source))
-        .collect();
+    let launcher_of = games::launchers_in(conn)?;
     let shown = by_shown_game(&range.slices, links);
     // What each launcher's copies of a shown game count in a quarter hour.
     let mut copies: BTreeMap<(&str, i64), BTreeMap<Option<String>, i64>> = BTreeMap::new();

@@ -16,6 +16,7 @@ import {
   SESSION_QUICK_MAX_MS,
   SESSION_SHORT_MAX_MS,
 } from "@/lib/constants";
+import { launcherOfGame } from "@/lib/launchers";
 import { countsAsPlay } from "@/lib/sessions";
 import { parseVaultimeDate, startOfDay, toDayKey, weekdayOf } from "@/lib/time";
 import type {
@@ -504,7 +505,7 @@ export function estimateAllTimePlay(sessions: Session[], now = Date.now(), games
  * started from `from` up to `to`. Close enough for sample data.
  */
 function estimateLauncherPlay(split: GameTime[], sessions: Session[], games: Game[], from: Date, to: Date): LauncherPlay[] {
-  const launcherOf = new Map(games.map((game) => [game.id, game.launcher_source]));
+  const launcherOf = new Map(games.map((game) => [game.id, launcherOfGame(game)]));
   const ran = new Map<string, Map<string | null, number>>();
   for (const session of sessions.filter(countsAsPlay)) {
     const at = parseVaultimeDate(session.started_at_wall);
@@ -641,7 +642,7 @@ function estimateSessionsBetween(
 
 /** What `list_sessions` answers for the time each launcher's copies of a game recorded. */
 export function estimateLauncherTimes(sessions: Session[], games: Game[]): LauncherTime[] {
-  const launcherOf = new Map(games.map((game) => [game.id, game.launcher_source]));
+  const launcherOf = new Map(games.map((game) => [game.id, launcherOfGame(game)]));
   const times = new Map<string, LauncherTime>();
   for (const session of sessions.filter(countsAsPlay)) {
     const launcher = launcherOf.get(session.recorded_game_id ?? session.game_id) ?? null;

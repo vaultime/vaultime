@@ -3,6 +3,7 @@
 
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { STAND_IN_HINT } from "@/lib/game-metadata";
 import { failing, loadSampleData, openApp } from "@/test/app";
 
 beforeAll(() => loadSampleData());
@@ -43,6 +44,17 @@ describe("a game's page", () => {
     } finally {
       internals.invoke = answer;
     }
+  });
+
+  it("explains a stand-in", { timeout: 20_000 }, async () => {
+    openApp("/library/stand-in");
+    expect(await screen.findByText(STAND_IN_HINT, undefined, { timeout: 8000 })).toBeTruthy();
+    // It says it is one where another game says where it came from.
+    expect(screen.getByText("Stand-in").previousElementSibling?.textContent).toBe("/");
+    expect(screen.getByText(/Came with the sessions of PC not in the backup/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Counts as: / })).toBeTruthy();
+    // It waits to be linked or removed, so no play is added to it.
+    expect(screen.queryByRole("button", { name: /Add a session/ })).toBeNull();
   });
 
   it("reads why sessions are flagged again", { timeout: 20_000 }, async () => {

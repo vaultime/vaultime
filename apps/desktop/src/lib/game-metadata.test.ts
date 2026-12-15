@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { Game } from "@/lib/types";
-import { isFavorite, stepsAside } from "./game-metadata";
+import { isFavorite, isStandIn, stepsAside } from "./game-metadata";
 
 function game(metadata: string): Game {
   return {
@@ -25,6 +25,12 @@ describe("stepsAside", () => {
     expect(stepsAside(game('{"steps_aside":true}'))).toBe(true);
     expect(stepsAside(game("{}"))).toBe(false);
     expect(stepsAside(game("not json"))).toBe(false);
+  });
+
+  it("reads stand-in from metadata", () => {
+    expect(isStandIn(game('{"stand_in":true}'))).toBe(true);
+    expect(isStandIn(game('{"favorite":true}'))).toBe(false);
+    expect(isStandIn(game("not json"))).toBe(false);
   });
 
   it("reads favorite from metadata", () => {

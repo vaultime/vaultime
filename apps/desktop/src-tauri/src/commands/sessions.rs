@@ -105,10 +105,7 @@ pub(crate) fn session_list(
             &playtime::journal::earlier_by_game(conn)?,
         );
         sessions::show_running_elsewhere_in(conn, &this_device, &mut listing.sessions)?;
-        let launcher_of: HashMap<_, _> = games::list_all_games_in(conn)?
-            .into_iter()
-            .map(|game| (game.id, game.launcher_source))
-            .collect();
+        let launcher_of = games::launchers_in(conn)?;
         Ok((listing, folded, before, launcher_of))
     })?;
     if checked {

@@ -4,19 +4,32 @@
 import { describe, expect, it } from "vitest";
 import { at, session } from "@/test/sessions";
 import type { Device } from "@/lib/types";
-import { continuesAs, isMergedPc, pcName, recordedElsewhere, setUpAgain } from "./devices";
+import { STAND_IN_PLATFORM } from "@/lib/constants";
+import { continuesAs, isMergedPc, isStandInPc, pcName, recordedElsewhere, setUpAgain } from "./devices";
 
 function device(id: string, name: string | null, mergedAt: string | null = null): Device {
   return { id, platform: "windows", app_version: "0.4.0", key_id: null, registered_at: "", name, merged_at: mergedAt };
 }
 
-const devices = [device("desktop", "Desktop"), device("laptop", "Laptop", "2026-10-03T12:00:00Z"), device("old", null)];
+const standIn: Device = { ...device("lost", null, "2026-10-03T12:00:00Z"), platform: STAND_IN_PLATFORM, app_version: "" };
+const devices = [
+  device("desktop", "Desktop"),
+  device("laptop", "Laptop", "2026-10-03T12:00:00Z"),
+  device("old", null),
+  standIn,
+];
 
 describe("devices", () => {
   it("names PC, else its id", () => {
     expect(pcName(devices, "laptop")).toBe("Laptop");
     expect(pcName(devices, "old")).toBe("old");
     expect(pcName(devices, "unknown")).toBe("unknown");
+  });
+
+  it("knows stand-in PC", () => {
+    expect(isStandInPc(standIn)).toBe(true);
+    expect(isStandInPc(devices[1])).toBe(false);
+    expect(isStandInPc(undefined)).toBe(false);
   });
 
   it("names only another PC", () => {

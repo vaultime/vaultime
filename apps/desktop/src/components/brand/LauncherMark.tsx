@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { FolderOpen, type LucideIcon, PenLine, Store } from "lucide-react";
-import { ANDROID_LAUNCHER } from "@/lib/constants";
+import { FolderOpen, type LucideIcon, PenLine, SquareDashed, Store } from "lucide-react";
+import { ANDROID_LAUNCHER, STAND_IN_LAUNCHER } from "@/lib/constants";
 import { BY_HAND } from "@/lib/launchers";
 import { FOLDER_SCAN } from "@/lib/links";
 import { ANDROID_ROBOT } from "./android-robot";
@@ -22,12 +22,13 @@ const SYMBOLS: Record<string, string[]> = LAUNCHER_SYMBOLS;
 const LINE_MARKS: Record<string, LucideIcon> = {
   [FOLDER_SCAN]: FolderOpen,
   [BY_HAND]: PenLine,
+  [STAND_IN_LAUNCHER]: SquareDashed,
 };
 
 /**
  * A launcher's mark in the current color: the Android robot for the games of
  * a phone, a symbol for a launcher without a mark, a folder for games found
- * in a folder, a pen for those added by hand.
+ * in a folder, a pen for those added by hand, a dashed square for stand-ins.
  */
 export function LauncherMark({ launcher, className }: { launcher: string; className?: string }) {
   const path = MARKS[launcher];

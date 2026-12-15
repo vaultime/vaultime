@@ -15,7 +15,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { GameLinkPicker } from "@/features/library/components/GameLinkPicker";
 import { useLibrary } from "@/features/library/library-context";
-import { launcherName, whereFrom } from "@/lib/links";
+import { launcherName, ownLinkTarget, whereFrom } from "@/lib/links";
 import { mergeChangesSomething, mergeDone, mergeHeadline, mergeNotes, sourceName } from "@/lib/merge";
 import { formatHoursMinutes } from "@/lib/time";
 import type { GameChoice, MergePreview, MergeSummary } from "@/lib/types";
@@ -42,7 +42,7 @@ export function MergeDialog({
   onMerged: (message: string) => void;
 }) {
   const { games } = useLibrary();
-  const ours = useMemo(() => games.filter((game) => game.origin_device_id === null), [games]);
+  const ours = useMemo(() => games.filter(ownLinkTarget), [games]);
   const [choices, setChoices] = useState<Record<string, string | null>>(() =>
     Object.fromEntries(preview.games.map((game) => [game.game_id, game.suggested_game_id])),
   );

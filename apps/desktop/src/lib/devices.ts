@@ -1,8 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { STAND_IN_PLATFORM } from "@/lib/constants";
 import type { Device, PcTakeover, Session } from "@/lib/types";
 import { ANY_DEVICE, DEVICE } from "@/lib/platform";
+
+/** Whether a PC stands in for one whose sessions came in a backup without its record, under the name the core gave it. */
+export function isStandInPc(device: Device | undefined): boolean {
+  return device?.platform === STAND_IN_PLATFORM;
+}
 
 /** The name a PC goes by, or its id when it has none. */
 export function pcName(devices: Device[], id: string): string {

@@ -35,6 +35,7 @@ import { useSettings } from "@/features/settings/settings-context";
 import { MINUTE_MS, TRUST_BADGE_RECENT_DAYS } from "@/lib/constants";
 import { onFind } from "@/lib/find";
 import { GAME_GROUPS, groupGames, type GameGroup } from "@/lib/game-groups";
+import { STAND_IN_HINT, isStandIn } from "@/lib/game-metadata";
 import { GAME_SORTS, sortGames, type GameSort } from "@/lib/game-sort";
 import { GAME_STATUS_LABELS, GAME_STATUSES } from "@/lib/game-status";
 import { launcherKey, launcherTitle, launcherWhere } from "@/lib/launchers";
@@ -375,6 +376,8 @@ const GameTile = memo(function GameTile({
   // A stored Recovered waits for the check, which may find the session Suspicious.
   const recentRecoveredCount = summary.checking ? 0 : summary.recentRecoveredCount;
   const { setFavorite } = useLibrary();
+  const standIn = isStandIn(game);
+  const trustBadge = recentSuspiciousCount > 0 || recentRecoveredCount > 0;
 
   return (
     <li className="group relative">
@@ -392,18 +395,30 @@ const GameTile = memo(function GameTile({
               playing && "ring-2 ring-accent ring-offset-2 ring-offset-ink",
             )}
           />
-          {(recentSuspiciousCount > 0 || recentRecoveredCount > 0) && (
-            <Badge
-              variant={recentSuspiciousCount > 0 ? "amber" : "sky"}
-              className="absolute top-3 left-3 bg-ink/85"
-              title={
-                recentSuspiciousCount > 0
-                  ? `${plural(recentSuspiciousCount, "session")} with a clock jump or a record changed outside Vaultime in the last ${TRUST_BADGE_RECENT_DAYS} days`
-                  : `${plural(recentRecoveredCount, "session")} rebuilt after an unclean exit in the last ${TRUST_BADGE_RECENT_DAYS} days`
-              }
+          {(trustBadge || standIn) && (
+            <span
+              className="absolute top-3 left-3 flex flex-col items-start gap-1.5"
+              data-layout-allow="near-miss -- the marks sit on the cover, and a line of the tile above that lines up with them does so by chance"
             >
-              {recentSuspiciousCount > 0 ? "Suspicious" : "Recovered"}
-            </Badge>
+              {trustBadge && (
+                <Badge
+                  variant={recentSuspiciousCount > 0 ? "amber" : "sky"}
+                  className="bg-ink/85"
+                  title={
+                    recentSuspiciousCount > 0
+                      ? `${plural(recentSuspiciousCount, "session")} with a clock jump or a record changed outside Vaultime in the last ${TRUST_BADGE_RECENT_DAYS} days`
+                      : `${plural(recentRecoveredCount, "session")} rebuilt after an unclean exit in the last ${TRUST_BADGE_RECENT_DAYS} days`
+                  }
+                >
+                  {recentSuspiciousCount > 0 ? "Suspicious" : "Recovered"}
+                </Badge>
+              )}
+              {standIn && (
+                <Badge variant="outline" className="bg-ink/85" title={STAND_IN_HINT}>
+                  Stand-in
+                </Badge>
+              )}
+            </span>
           )}
         </span>
         {/* A touch screen shows the options beside these lines, off the cover's art. */}

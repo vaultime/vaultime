@@ -28,7 +28,7 @@ import { COUNTED_ON_ANDROID } from "@/lib/launchers";
 import { countedBySteam, launchersOf, whereFrom } from "@/lib/links";
 import { runtimeByHour } from "@/lib/play-totals";
 import { gamePlaytime, noSessionsYet } from "@/lib/sentences";
-import { stepsAside } from "@/lib/game-metadata";
+import { STAND_IN_HINT, isStandIn, stepsAside } from "@/lib/game-metadata";
 import * as api from "@/lib/tauri";
 import { sessionLines, showAllLines } from "@/lib/sessions";
 import { formatCalendarDay, formatHoursMinutes, parseVaultimeDate, startOfDay, toDayKey } from "@/lib/time";
@@ -230,6 +230,8 @@ function GamePage({ gameId }: { gameId: string }) {
 
   // A game of another device, or one without a program, has no play this device counts.
   const countedHere = !game.origin_device_id && (game.launcher_source === ANDROID_LAUNCHER || Boolean(game.executable_path));
+  // A stand-in waits to be linked to the game it is or removed, not played.
+  const standIn = isStandIn(game);
 
   return (
     <div className="pb-16">
@@ -241,7 +243,10 @@ function GamePage({ gameId }: { gameId: string }) {
                 Library
               </Link>
               <span aria-hidden="true">/</span>
-              <span>{launchersOf(game, links, thisDeviceId) ?? capitalize(whereFrom(game.launcher_source))}</span>
+              {/* A stand-in names no launcher, as it was added by no one. */}
+              <span>
+                {standIn ? "Stand-in" : (launchersOf(game, links, thisDeviceId) ?? capitalize(whereFrom(game.launcher_source)))}
+              </span>
               {playing && (
                 <>
                   <span aria-hidden="true">/</span>
@@ -280,8 +285,9 @@ function GamePage({ gameId }: { gameId: string }) {
 
       <div className="grid grid-cols-[minmax(0,1fr)] xl:grid-cols-[minmax(0,1fr)_340px]">
         <div className="flex min-w-0 flex-col gap-10 px-(--gutter) pt-8 xl:pr-10">
-          {(game.is_hidden || actionError) && (
+          {(game.is_hidden || standIn || actionError) && (
             <div className="-mb-4 flex flex-col gap-3">
+              {standIn && <Notice>{STAND_IN_HINT}</Notice>}
               {game.is_hidden && (
                 <Notice>
                   Hidden from the library. Vaultime still tracks it, and its sessions count in the journal and your
@@ -309,7 +315,7 @@ function GamePage({ gameId }: { gameId: string }) {
                 {showAll ? "Every session" : "Recent sessions"}
               </h2>
               {/* A game of another PC gets its sessions with each merge. */}
-              {!game.origin_device_id && (
+              {!game.origin_device_id && !standIn && (
                 <div className="-mr-3.5 ml-auto flex flex-wrap items-center justify-end pointer-coarse:gap-y-4">
                   {awayTimer.timer?.game_id === game.id ? (
                     <Button variant="ghost" size="sm" className="text-accent" onClick={awayTimer.stop}>
@@ -422,6 +428,8 @@ function GamePage({ gameId }: { gameId: string }) {
               <ForeignGameRows game={game} />
             ) : game.launcher_source === ANDROID_LAUNCHER ? (
               <p className="text-ui text-faint">{COUNTED_ON_ANDROID}</p>
+            ) : standIn ? (
+              <p className="text-ui text-faint">A stand-in has no program, so Vaultime tracks nothing for it.</p>
             ) : game.executable_path ? (
               <>
                 <PathText path={game.executable_path} className="block text-xs leading-relaxed text-soft" />

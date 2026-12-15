@@ -13,6 +13,7 @@ export const SAMPLE_PAGES: [string, string][] = [
   ["/library", "Last played"],
   ["/library/game-2", "Sessions"],
   ["/library/game-6", "Sessions"],
+  ["/library/stand-in", "sessions of (PC|Device) not in the backup"],
   ["/journal", "This week"],
   ["/stats", "Longest streak"],
   ["/stats/year", "^Your \\d{4}$"],

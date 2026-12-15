@@ -7,6 +7,7 @@
 // file names them.
 
 import { ANDROID_LAUNCHER, STEAM_LAUNCHER } from "@/lib/constants";
+import { isStandIn } from "@/lib/game-metadata";
 import { ANY_DEVICE } from "@/lib/platform";
 import type { Game, GameLink, Session } from "@/lib/types";
 
@@ -89,9 +90,14 @@ export function launchersOf(game: Game, links: GameLink[], thisDeviceId: string 
   return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
 }
 
-/** Games of this PC a game can count as: every other one the library shows. */
+/** Games of this PC a game can count as: every other one the library shows but stand-ins. */
 export function linkTargets(game: Game, games: Game[]): Game[] {
-  return games.filter((candidate) => candidate.origin_device_id === null && candidate.id !== game.id);
+  return games.filter((candidate) => ownLinkTarget(candidate) && candidate.id !== game.id);
+}
+
+/** Whether a game may be the game another one counts as: one of this PC, never a stand-in, which says only that its record was missing. */
+export function ownLinkTarget(game: Game): boolean {
+  return game.origin_device_id === null && !isStandIn(game);
 }
 
 /** The programs of a game and of its other installs here, each once with its title. */
@@ -129,5 +135,6 @@ export function recordedThrough(session: Session, links: GameLink[], thisDeviceI
   if (!session.recorded_game_id) return null;
   const link = links.find((candidate) => candidate.game_id === session.recorded_game_id);
   if (!link || !isInstallHere(link, thisDeviceId)) return null;
+  if (link.stand_in) return "a stand-in";
   return launcherName(link.launcher_source) ?? (link.launcher_source === FOLDER_SCAN ? "a copy found in a folder" : "a copy added by hand");
 }

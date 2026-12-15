@@ -20,7 +20,7 @@
 # SCALE=2 ROUND=12 and made-up games: copy assets/mock-covers to
 # dist-mock/covers and assets/mock-screenshots to dist-mock/shots after the
 # build, then home, journal, stats and library/game-1, each with
-# ?mock=fictional&ground=midnight, copied there as library.webp (Home),
+# ?mock=fictional&ground=midnight&standin=0, copied there as library.webp (Home),
 # journal.webp, stats.webp and game.webp.
 set -euo pipefail
 

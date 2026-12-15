@@ -110,7 +110,8 @@ pub struct LauncherTime {
     /// The game shown, which installs linked to it count as.
     pub game_id: String,
     /// Where the copies came from as their game names it, like `steam` or
-    /// `folder_scan`, none for a game added by hand.
+    /// `folder_scan`, none for a game added by hand, see
+    /// `games::launchers_in`.
     pub launcher: Option<String>,
     /// Time that counts, a stretch two copies shared counted once.
     pub runtime_ms: i64,
