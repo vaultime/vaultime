@@ -10,11 +10,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tauri::{AppHandle, Emitter, Manager, State, Wry};
 
 use super::shared::{CORE, Opened};
+use super::side::{self, PhoneSide};
+use super::usage::Plugins;
 use super::{bars, documents, network, notices, usage};
 use crate::AppContext;
 use crate::appearance::BackgroundStore;
 use crate::boot::{self, StartNotice};
-use crate::constants::LIBRARY_CHANGED_EVENT;
+use crate::constants::{LIBRARY_CHANGED_EVENT, PAIRING_CHANGED_EVENT};
 use crate::db::connection::Database;
 use crate::discovery::auto::FoundGames;
 use crate::pairing::device::Local;
@@ -93,14 +95,19 @@ fn run(app: &AppHandle, core: &Opened) {
 }
 
 /// Hands the database, the artwork, the backgrounds, the context and the
-/// pairing to the commands.
+/// pairing to the commands. The pairing asks the plugins for the network at
+/// home and tells the pages when a merge brought play in and when a sync
+/// was noted.
 fn manage(app: &AppHandle, core: &Opened) {
-    app.manage(Local::new(
-        app,
-        Arc::clone(&core.database),
-        core.assets(),
-        core.context.clone(),
-        Arc::clone(&core.pairing),
+    let (merged, noted) = (app.clone(), app.clone());
+    app.manage(core.local(
+        Arc::new(Plugins(app.clone())),
+        Box::new(move || {
+            let _ = merged.emit(LIBRARY_CHANGED_EVENT, ());
+        }),
+        Box::new(move || {
+            let _ = noted.emit(PAIRING_CHANGED_EVENT, ());
+        }),
     ));
     app.manage(core.context.clone());
     app.manage(Arc::clone(&core.database));
@@ -115,14 +122,12 @@ fn start_reading(app: AppHandle, database: Arc<Database>, context: AppContext) {
     let spawned = std::thread::Builder::new()
         .name("vaultime-usage".into())
         .spawn(move || {
-            let Some(usage) = app.try_state::<usage::Usage>() else {
-                return;
-            };
-            match usage.access() {
+            let plugins = Plugins(app.clone());
+            match plugins.access() {
                 Ok(granted) => log::info!("usage access is {}", if granted { "on" } else { "off" }),
                 Err(error) => log::warn!("{error}"),
             }
-            match usage::read_now(&usage, &database, &context) {
+            match side::read_now(&plugins, &database, &context) {
                 Ok(read) if read.sessions > 0 => {
                     let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
                     sync_paired(&app);

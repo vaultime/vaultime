@@ -19,5 +19,6 @@ pub(crate) mod network;
 #[cfg(mobile)]
 pub(crate) mod notices;
 pub(crate) mod shared;
+pub(crate) mod side;
 #[cfg(mobile)]
 pub(crate) mod usage;

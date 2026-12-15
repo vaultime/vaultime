@@ -2,12 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The usage plugin of the Android app, whose Kotlin side reads usage
-//! access, the usage history, the apps and their icons, and the commands
-//! that read play from it.
+//! access, the usage history, the apps and their icons, the commands that
+//! read play from it, and the phone as the window asks it.
 
-use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -15,22 +13,18 @@ use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::plugin::{PluginHandle, TauriPlugin};
-use tauri::{Manager, State, Wry};
+use tauri::{AppHandle, Manager, State, Wry};
 
+use super::side::{self, Clocks, PhoneSide};
 use crate::AppContext;
 use crate::assets::AssetManager;
-use crate::constants::{
-    APP_ICON_DRAW_PX, APP_ICONS_DIR, USAGE_CLOCK_LOG_FILE, USAGE_CLOCK_LOG_POLL_MS,
-    USAGE_CLOCK_LOG_WAIT_MS, USAGE_JOURNAL_DIR,
-};
+use crate::constants::{APP_ICON_DRAW_PX, APP_ICONS_DIR};
 use crate::db::connection::Database;
 use crate::db::models::Game;
-use crate::db::repo::devices;
 use crate::error::{Result, VaultimeError};
+use crate::pairing::net::HomeNet;
 use crate::tracking::usage::games::PhoneApp;
-use crate::tracking::usage::{
-    self, ClockLog, PhoneClock, RawUsageEvent, UsageRead, games, journal,
-};
+use crate::tracking::usage::{self, PhoneClock, RawUsageEvent, UsageRead, games};
 
 /// The Kotlin side of the plugin.
 pub(crate) struct Usage(PluginHandle<Wry>);
@@ -80,17 +74,7 @@ impl Usage {
 
     /// The phone's clock, None on a phone that keeps no count of its starts.
     fn clock(&self) -> Result<Option<PhoneClock>> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Clocks {
-            boot: Option<i64>,
-            wall_ms: i64,
-            since_boot_ms: i64,
-        }
-        let clocks = self.run::<Clocks>("clock", json!({}))?;
-        Ok(clocks
-            .boot
-            .map(|boot| PhoneClock::new(boot, clocks.wall_ms, clocks.since_boot_ms)))
+        Ok(self.run::<Clocks>("clock", json!({}))?.clock())
     }
 
     /// Has the phone note its clock in the clock log, where the log lacks it.
@@ -141,82 +125,49 @@ impl Usage {
     }
 }
 
-/// The phone's clock log at `path` once it holds `clock`, the phone's clock
-/// now. A set of the clock reaches the log a moment after Android told the
-/// phone, so a read right after it waits up to `USAGE_CLOCK_LOG_WAIT_MS`,
-/// then has the phone note the clock itself, at a moment the log cannot
-/// tell, so that a later restart still finds where the clock stood.
-fn clock_log(usage: &Usage, path: &Path, clock: Option<PhoneClock>) -> ClockLog {
-    let mut log = ClockLog::read(path);
-    let Some(clock) = clock else {
-        return log;
-    };
-    let waited = Instant::now();
-    while !log.holds(clock) {
-        if waited.elapsed() >= Duration::from_millis(USAGE_CLOCK_LOG_WAIT_MS) {
-            log::warn!("the clock log lacks the phone's clock, which the phone notes now");
-            if let Err(error) = usage.note_clock() {
-                log::warn!("{error}");
-            }
-            return ClockLog::read(path);
-        }
-        std::thread::sleep(Duration::from_millis(USAGE_CLOCK_LOG_POLL_MS));
-        log = ClockLog::read(path);
+/// The phone as the window asks it, through the usage and network plugins.
+pub(crate) struct Plugins(pub(crate) AppHandle);
+
+impl Plugins {
+    fn usage(&self) -> Result<State<'_, Usage>> {
+        self.0
+            .try_state::<Usage>()
+            .ok_or_else(|| VaultimeError::Tracking("this device has no usage plugin".into()))
     }
-    log
 }
 
-/// Held through a read, so one that starts while another runs, like the
-/// read at start and the page's first, reads after it from where it
-/// stopped, instead of finding its start gone and reporting nothing held.
-static READING: Mutex<()> = Mutex::new(());
+impl PhoneSide for Plugins {
+    fn access(&self) -> Result<bool> {
+        self.usage()?.access()
+    }
 
-/// Reads the usage history since the last read, from the journal and from
-/// Android, into sessions. Without usage access Android hands over nothing,
-/// so nothing moves until the player gives it.
-pub(crate) fn read_now(usage: &Usage, db: &Database, context: &AppContext) -> Result<UsageRead> {
-    let _reading = READING.lock().unwrap_or_else(PoisonError::into_inner);
-    let packages = games::packages(db)?;
-    let journal_dir = context.app_dir.join(USAGE_JOURNAL_DIR);
-    journal::leave_packages(&journal_dir, &packages);
-    if packages.is_empty() || !usage.access()? {
-        return Ok(UsageRead {
-            sessions: 0,
-            read_until_ms: usage::read_until(db)?,
-            waiting: Vec::new(),
-            clock_guess: usage::clock_guess(db)?,
-        });
+    fn phone_id(&self) -> Result<Option<String>> {
+        self.usage()?.phone_id()
     }
-    // Without it the read still counts, its play only does not meet the
-    // play an earlier install on this phone read.
-    match usage.phone_id() {
-        Ok(Some(phone_id)) => devices::note_phone_id(db, &context.device_id, &phone_id)?,
-        Ok(None) => log::warn!("Android gives Vaultime no id of this phone"),
-        Err(error) => log::warn!("{error}"),
+
+    fn clock(&self) -> Result<Option<PhoneClock>> {
+        self.usage()?.clock()
     }
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    // Without the clock the read still counts, it only follows no clock set
-    // since the last one.
-    let clock = usage
-        .clock()
-        .inspect_err(|error| log::warn!("{error}"))
-        .ok()
-        .flatten();
-    let log = clock_log(usage, &context.app_dir.join(USAGE_CLOCK_LOG_FILE), clock);
-    let start = usage::read_start(db, clock, &log, now_ms)?;
-    let from_ms = start.fetch_from_ms();
-    let live = usage.events(from_ms, now_ms, start.packages())?;
-    let events = journal::read_before(&journal_dir, (from_ms, now_ms), live, |copied_in| {
-        start.known_moved_since(copied_in)
-    });
-    // The phone's tracker, whose pins wait while its key does.
-    let read = crate::integrity::ledger::recording(|| {
-        usage::read(db, &context.device_id, start, clock, &events, now_ms)
-    })?;
-    if let Some(read_until_ms) = read.read_until_ms {
-        journal::prune(&journal_dir, usage::reread_from(read_until_ms));
+
+    fn note_clock(&self) -> Result<()> {
+        self.usage()?.note_clock()
     }
-    Ok(read)
+
+    fn events(&self, from_ms: i64, to_ms: i64, packages: &[String]) -> Result<Vec<RawUsageEvent>> {
+        self.usage()?.events(from_ms, to_ms, packages)
+    }
+
+    fn now_ms(&self) -> i64 {
+        chrono::Utc::now().timestamp_millis()
+    }
+
+    fn home_allowed(&self) -> Result<bool> {
+        super::network::home_allowed(&self.0)
+    }
+
+    fn home_networks(&self) -> Vec<HomeNet> {
+        super::network::home_networks(&self.0)
+    }
 }
 
 /// Whether the player gave Vaultime usage access.
@@ -261,11 +212,11 @@ pub fn open_pause_settings(usage: State<'_, Usage>) -> Result<()> {
 /// Reads play from the usage history since the last read.
 #[tauri::command(async)]
 pub fn read_usage(
-    usage: State<'_, Usage>,
+    app: AppHandle,
     db: State<'_, Arc<Database>>,
     context: State<'_, AppContext>,
 ) -> Result<UsageRead> {
-    read_now(&usage, &db, &context)
+    side::read_now(&Plugins(app.clone()), &db, &context)
 }
 
 /// Takes away the line about play whose times a read guessed while it still

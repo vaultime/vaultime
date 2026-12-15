@@ -15,7 +15,6 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use crate::AppContext;
-use crate::appearance::BackgroundStore;
 use crate::assets::{self, AssetManager};
 use crate::constants::{
     APPEARANCE_DIR, ASSET_CACHE_DIR, AUTO_BACKUP_CHECK_INTERVAL, AUTO_BACKUP_INTERVAL,
@@ -47,6 +46,7 @@ impl Core {
 
     /// Hands the database, the artwork, the backgrounds, the context and
     /// the pairing to the commands.
+    #[cfg(desktop)]
     pub fn manage<R: Runtime>(self, app: &AppHandle<R>) {
         app.manage(crate::pairing::device::Local::new(
             app,
@@ -58,7 +58,7 @@ impl Core {
         app.manage(self.context);
         app.manage(self.database);
         app.manage(AssetManager::new(self.asset_cache_dir));
-        app.manage(BackgroundStore::new(self.appearance_dir));
+        app.manage(crate::appearance::BackgroundStore::new(self.appearance_dir));
     }
 }
 

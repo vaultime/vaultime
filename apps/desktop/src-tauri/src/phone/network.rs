@@ -11,10 +11,10 @@ use serde_json::json;
 use tauri::plugin::{PluginHandle, TauriPlugin};
 use tauri::{AppHandle, Manager, State, Wry};
 
+use super::side::{self, Address};
 use crate::cloud::home::{OnLink, at_home};
 use crate::commands::on_blocking_pool;
 use crate::error::{Result, VaultimeError};
-#[cfg(target_os = "android")]
 use crate::pairing::net::HomeNet;
 
 /// The Kotlin side of the plugin.
@@ -52,7 +52,6 @@ impl Network {
 
 /// Whether Vaultime may reach devices at home now, as a sync with a paired
 /// computer does, or why the phone did not say.
-#[cfg(target_os = "android")]
 pub(crate) fn home_allowed<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<bool> {
     app.try_state::<Network>()
         .ok_or_else(|| VaultimeError::Cloud("this device has no network plugin".into()))?
@@ -60,19 +59,12 @@ pub(crate) fn home_allowed<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Resu
 }
 
 /// The phone's networks at home as Android tells them: its addresses on
-/// Wi-Fi or Ethernet, never on mobile data or through a VPN. Android tells
-/// no router without the location permission, which Vaultime never asks
-/// for, so a phone knows a network by its range alone.
-#[cfg(target_os = "android")]
+/// Wi-Fi or Ethernet, never on mobile data or through a VPN, see
+/// `side::at_home`.
 pub(crate) fn home_networks<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Vec<HomeNet> {
     #[derive(Deserialize)]
     struct Found {
         networks: Vec<Address>,
-    }
-    #[derive(Deserialize)]
-    struct Address {
-        address: std::net::Ipv4Addr,
-        prefix: u8,
     }
     let Some(network) = app.try_state::<Network>() else {
         return Vec::new();
@@ -81,11 +73,7 @@ pub(crate) fn home_networks<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Vec
         .0
         .run_mobile_plugin::<Found>("homeNetworks", json!({}))
     {
-        Ok(found) => found
-            .networks
-            .into_iter()
-            .filter_map(|found| HomeNet::at_home(found.address, found.prefix, None))
-            .collect(),
+        Ok(found) => side::at_home(&found.networks),
         Err(error) => {
             log::warn!("the phone did not tell its networks: {error}");
             Vec::new()

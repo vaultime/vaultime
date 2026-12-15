@@ -15,12 +15,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use super::side::PhoneSide;
 use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::boot::{self, Core, StartNotice};
 use crate::constants::{CORE_LOCK_FILE, CORE_LOCK_POLL_MS};
 use crate::db::connection::Database;
 use crate::pairing::Pairing;
+use crate::pairing::device::Local;
 
 /// The core of the data folder, as this process opened it.
 pub(crate) struct Opened {
@@ -55,6 +57,28 @@ impl Opened {
 
     pub(crate) fn assets(&self) -> AssetManager {
         AssetManager::new(self.asset_cache_dir.clone())
+    }
+
+    /// The pairing of this core, which asks `side` for the network at home
+    /// and calls `merged` once a merge brought play in and `noted` once a
+    /// sync was noted on its pin.
+    pub(crate) fn local(
+        &self,
+        side: Arc<dyn PhoneSide>,
+        merged: Box<dyn Fn() + Send + Sync>,
+        noted: Box<dyn Fn() + Send + Sync>,
+    ) -> Arc<Local> {
+        let networks = Arc::clone(&side);
+        Arc::new(Local {
+            db: Arc::clone(&self.database),
+            assets: self.assets(),
+            app: self.context.clone(),
+            merged,
+            noted,
+            home: Box::new(move || side.home_allowed()),
+            networks: Box::new(move || networks.home_networks()),
+            pairing: Arc::clone(&self.pairing),
+        })
     }
 }
 
@@ -198,6 +222,25 @@ mod tests {
         assert!(dir.join(CORE_LOCK_FILE).is_file());
         assert_eq!(window.assets().cache_dir(), window.asset_cache_dir);
         assert!(window.appearance_dir.starts_with(&*dir));
+    }
+
+    #[test]
+    fn pairing_asks_side() {
+        let dir = crate::test_support::scratch("shared-local");
+        let holder = Holder::new();
+        let (core, _) = holder.open_asking(&dir, false).unwrap();
+        let snapshot: crate::phone::side::Snapshot = serde_json::from_value(serde_json::json!({
+            "access": true,
+            "nowMs": 1,
+            "homeNetworks": [{ "address": "192.168.1.20", "prefix": 24 }],
+            "homeAllowed": false,
+        }))
+        .unwrap();
+        let local = core.local(Arc::new(snapshot), Box::new(|| {}), Box::new(|| {}));
+        assert!(!(local.home)().unwrap());
+        assert_eq!((local.networks)().len(), 1);
+        assert!(Arc::ptr_eq(&local.pairing, &core.pairing));
+        assert!(Arc::ptr_eq(&local.db, &core.database));
     }
 
     #[test]

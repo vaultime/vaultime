@@ -27,8 +27,8 @@ use crate::assets::AssetManager;
 use crate::backup::cloud_merge::AutoMerge;
 use crate::backup::paired;
 use crate::constants::{
-    LIBRARY_CHANGED_EVENT, PAIRING_BUSY_RETRY_SECS, PAIRING_BUSY_TRIES, PAIRING_CHANGED_EVENT,
-    PAIRING_CONNECTION_SECS, PAIRING_GUEST_SYNC_SECS, PAIRING_HANDSHAKE_SECS, PAIRING_IDLE_SECS,
+    PAIRING_BUSY_RETRY_SECS, PAIRING_BUSY_TRIES, PAIRING_CONNECTION_SECS, PAIRING_GUEST_SYNC_SECS,
+    PAIRING_HANDSHAKE_SECS, PAIRING_IDLE_SECS,
 };
 use crate::db::connection::Database;
 use crate::db::repo::devices;
@@ -73,29 +73,15 @@ impl From<&Pin> for PairedDevice {
     }
 }
 
-#[cfg(target_os = "android")]
-fn home_allowed<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<bool> {
-    crate::phone::network::home_allowed(app)
-}
-
-/// Only Android asks the player for the network at home.
-#[cfg(not(target_os = "android"))]
+/// Only Android asks the player for the network at home, which a phone's
+/// pairing asks it through `phone::side`.
+#[cfg(desktop)]
 #[expect(
     clippy::unnecessary_wraps,
     reason = "Android's answer may fail, which a sync says"
 )]
-fn home_allowed<R: tauri::Runtime>(_: &tauri::AppHandle<R>) -> Result<bool> {
+fn home_allowed() -> Result<bool> {
     Ok(true)
-}
-
-#[cfg(target_os = "android")]
-fn networks<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Vec<HomeNet> {
-    crate::phone::network::home_networks(app)
-}
-
-#[cfg(not(target_os = "android"))]
-fn networks<R: tauri::Runtime>(_: &tauri::AppHandle<R>) -> Vec<HomeNet> {
-    super::net::home_networks()
 }
 
 /// The devices this one paired with, once it let go of the removals no
@@ -268,6 +254,7 @@ pub struct Local {
     pub pairing: std::sync::Arc<super::Pairing>,
 }
 
+#[cfg(desktop)]
 impl Local {
     /// The pairing of the app, `pairing`, which tells the pages when a
     /// merge brought play in and when a sync was noted.
@@ -278,19 +265,19 @@ impl Local {
         context: AppContext,
         pairing: std::sync::Arc<super::Pairing>,
     ) -> std::sync::Arc<Self> {
-        let (merged, noted, home, networks) = (app.clone(), app.clone(), app.clone(), app.clone());
+        let (merged, noted) = (app.clone(), app.clone());
         std::sync::Arc::new(Self {
             db,
             assets,
             app: context,
             merged: Box::new(move || {
-                let _ = tauri::Emitter::emit(&merged, LIBRARY_CHANGED_EVENT, ());
+                let _ = tauri::Emitter::emit(&merged, crate::constants::LIBRARY_CHANGED_EVENT, ());
             }),
             noted: Box::new(move || {
-                let _ = tauri::Emitter::emit(&noted, PAIRING_CHANGED_EVENT, ());
+                let _ = tauri::Emitter::emit(&noted, crate::constants::PAIRING_CHANGED_EVENT, ());
             }),
-            home: Box::new(move || home_allowed(&home)),
-            networks: Box::new(move || self::networks(&networks)),
+            home: Box::new(home_allowed),
+            networks: Box::new(super::net::home_networks),
             pairing,
         })
     }
