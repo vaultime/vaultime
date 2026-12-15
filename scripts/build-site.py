@@ -101,6 +101,8 @@ DOCS_NAV = [
     ]),
     ("Help", [
         ("platforms.md", "Platforms and Linux"),
+        ("steam-deck.md", "Steam Deck Game Mode"),
+        ("game-mode-plugins.md", "Game Mode for plugin authors"),
         ("troubleshooting.md", "Troubleshooting"),
     ]),
 ]
@@ -211,6 +213,8 @@ DOC_ICONS = {
     "own-server.md": "server",
     "data-and-privacy.md": "shield",
     "platforms.md": "laptop",
+    "steam-deck.md": "gamepad-2",
+    "game-mode-plugins.md": "terminal",
     "troubleshooting.md": "life-buoy",
 }
 

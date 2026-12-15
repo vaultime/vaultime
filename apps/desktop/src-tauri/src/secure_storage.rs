@@ -9,7 +9,7 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use argon2::Argon2;
 use base64::Engine;
@@ -97,9 +97,20 @@ pub fn quietly<T>(work: impl FnOnce() -> T) -> T {
     work()
 }
 
+/// Whether no call of this run may have the store ask, see `never_ask`.
+static NEVER_ASK: AtomicBool = AtomicBool::new(false);
+
+/// Keeps every call of this run from asking the player, as `quietly` keeps
+/// those of one thread, for a run without a window, like one in the Steam
+/// Deck's Game Mode, where no player is in front to answer.
+#[cfg(target_os = "linux")]
+pub fn never_ask() {
+    NEVER_ASK.store(true, Ordering::SeqCst);
+}
+
 /// Whether calls of this thread keep the store from asking.
 pub fn is_quiet() -> bool {
-    QUIET.get()
+    QUIET.get() || NEVER_ASK.load(Ordering::SeqCst)
 }
 
 /// A secret as the store gave it, wiped from memory once dropped.

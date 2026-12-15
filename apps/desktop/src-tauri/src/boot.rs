@@ -6,6 +6,7 @@
 //! them in shape.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,6 +27,26 @@ use crate::db::connection::Database;
 use crate::db::repo::devices;
 use crate::recovery::{self, Stop};
 use crate::{backup, db, integrity, playtime};
+
+/// What tells the pages that something changed, where pages run.
+pub trait Tell: Send + Sync + 'static {
+    /// Tells the pages of `event`.
+    fn tell(&self, event: &str);
+}
+
+impl<R: Runtime> Tell for AppHandle<R> {
+    fn tell(&self, event: &str) {
+        let _ = self.emit(event, ());
+    }
+}
+
+/// Tells nobody, where no pages run, as in the Steam Deck's Game Mode.
+#[derive(Debug, Clone, Copy)]
+pub struct Nobody;
+
+impl Tell for Nobody {
+    fn tell(&self, _event: &str) {}
+}
 
 /// What the start opened, for the shell that runs on top of it.
 pub struct Core {
@@ -426,6 +447,12 @@ pub fn log_panics() {
     SET.call_once(set_panic_hook);
 }
 
+/// Writes `line` to the standard error, which loses it where it is closed,
+/// as a panic there would end Vaultime with its sessions open.
+pub fn to_stderr(line: &str) {
+    let _ = writeln!(std::io::stderr(), "{line}");
+}
+
 fn set_panic_hook() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -460,7 +487,7 @@ fn set_panic_hook() {
 /// again after `PLAY_SLICES_RETRY_INTERVAL`, then after twice the wait each
 /// further time up to `PLAY_SLICES_RETRY_INTERVAL_MAX`, so one that keeps
 /// failing seldom holds the database, until one succeeds.
-pub fn start_upkeep<R: Runtime>(app: AppHandle<R>, database: Arc<Database>) {
+pub fn start_upkeep(pages: impl Tell, database: Arc<Database>) {
     let spawned = std::thread::Builder::new()
         .name("vaultime-upkeep".into())
         .spawn(move || {
@@ -468,7 +495,7 @@ pub fn start_upkeep<R: Runtime>(app: AppHandle<R>, database: Arc<Database>) {
                 Ok(0) => true,
                 Ok(count) => {
                     info!("worked out the play slices of {count} sessions");
-                    let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
+                    pages.tell(LIBRARY_CHANGED_EVENT);
                     true
                 }
                 Err(error) => {
@@ -527,14 +554,14 @@ pub(crate) fn keep_looking(
 /// store did not take it yet or play waits to be signed, on a thread of its
 /// own for as long as Vaultime runs, as a ledger that fails its check and
 /// cannot go on under a new key lets the key wait at any time.
-pub fn start_key_retries<R: Runtime>(app: AppHandle<R>, database: Arc<Database>) {
+pub fn start_key_retries(pages: impl Tell, database: Arc<Database>) {
     let spawned = std::thread::Builder::new()
         .name("vaultime-ledger-key".into())
         .spawn(move || {
             loop {
                 std::thread::sleep(LEDGER_KEY_RETRY_INTERVAL);
                 if !integrity::ledger::may_share().unwrap_or(true) {
-                    retry_key(&app, &database);
+                    retry_key(&pages, &database);
                 }
             }
         });
@@ -546,10 +573,10 @@ pub fn start_key_retries<R: Runtime>(app: AppHandle<R>, database: Arc<Database>)
 /// Reads this device's ledger key quietly once, see `read_key_again`, and
 /// tells the pages when that changed where it stands, as the sessions it
 /// signed then count again.
-pub fn retry_key<R: Runtime>(app: &AppHandle<R>, database: &Database) {
+pub fn retry_key(pages: &impl Tell, database: &Database) {
     if read_key_again(database) {
-        let _ = app.emit(LEDGER_KEY_CHANGED_EVENT, ());
-        let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
+        pages.tell(LEDGER_KEY_CHANGED_EVENT);
+        pages.tell(LIBRARY_CHANGED_EVENT);
     }
 }
 
@@ -614,12 +641,12 @@ pub fn start_automatic_backups(database: Arc<Database>, assets: AssetManager, co
 /// on a thread of its own. On a desktop, existing Steam games pick up
 /// Steam's covers without a manual scan. One after the other, so the sweep
 /// never meets a cover a backfill is still saving.
-pub fn start_backfills<R: Runtime>(
+pub fn start_backfills(
     #[cfg_attr(
         mobile,
         expect(unused_variables, reason = "phones have no launcher to read")
     )]
-    app: AppHandle<R>,
+    pages: impl Tell,
     database: Arc<Database>,
     assets: AssetManager,
 ) {
@@ -627,7 +654,7 @@ pub fn start_backfills<R: Runtime>(
         .name("vaultime-backfill".into())
         .spawn(move || {
             #[cfg(desktop)]
-            desktop_backfills(&app, &database, &assets);
+            desktop_backfills(&pages, &database, &assets);
             match assets::sweep_cache(&database, &assets) {
                 Ok(0) => {}
                 Ok(count) => info!("removed {count} cached images no game uses"),
@@ -641,12 +668,12 @@ pub fn start_backfills<R: Runtime>(
 
 /// The backfills of what PC launchers know.
 #[cfg(desktop)]
-fn desktop_backfills<R: Runtime>(app: &AppHandle<R>, database: &Database, assets: &AssetManager) {
+fn desktop_backfills(pages: &impl Tell, database: &Database, assets: &AssetManager) {
     match assets::backfill_steam_covers(database, assets) {
         Ok(0) => {}
         Ok(count) => {
             info!("scanned {count} Steam games for their covers");
-            let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
+            pages.tell(LIBRARY_CHANGED_EVENT);
         }
         Err(error) => log::warn!("artwork backfill failed: {error}"),
     }

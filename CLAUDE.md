@@ -68,10 +68,12 @@ cloud service. Its VPS only hosts the website and the downloads.
   shares the core and the pages and ships with the next release.
 - `boot` is the start every app shares. `desktop.rs` adds the tracker,
   discovery, the tray, the window and the login item, and the phone shell in
-  `phone/` runs the engine without a tracker. Code that only a desktop has,
-  like the tray, window sizes, dialogs, the updater and the login item, sits
-  behind `cfg(desktop)`, with its crates and its capability in
-  `desktop.json`.
+  `phone/` runs the engine without a tracker. On Linux `--game-mode` runs
+  the desktop's core for the Steam Deck's Game Mode without Tauri, so
+  without the window, the tray, the updater or the login item
+  (`game_mode/`). Code that only a desktop has, like the tray, window
+  sizes, dialogs, the updater and the login item, sits behind
+  `cfg(desktop)`, with its crates and its capability in `desktop.json`.
 
 ## Rules by area
 
@@ -85,7 +87,8 @@ the brief of an agent sent there.
 - `merges.md`: merges, which keys count, takeovers, links between games.
 - `sync-folder.md`: the sync folder's key, the player's steps, copies, joins.
 - `cloud-pairing.md`: the cloud client and server, phone links, pairing.
-- `tracking.md`: activity on each platform, macOS, the clock and timeline.
+- `tracking.md`: activity on each platform, macOS, Game Mode, the clock and
+  timeline.
 - `pages.md`: platforms on pages, the design system, frontend checks, site.
 - `android.md`: the Android window, its build, signing and emulator runs.
 - `schema.md`: migrations, `BACKUP_VERSION`, roles of tables and settings.

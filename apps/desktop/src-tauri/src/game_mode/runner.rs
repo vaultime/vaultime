@@ -1,0 +1,260 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The run for Game Mode, without Tauri. Tauri opens the display through
+//! GTK, and when gamescope's display goes at the end of Game Mode, Xlib or
+//! GDK end the process at once, before the quit closes the sessions and
+//! backs up. So Game Mode opens no window system: it boots the core and
+//! starts the tracker, discovery, the backups, pairing and the upkeep as
+//! the desktop's setup does, with no pages to tell, and quits as the tray's
+//! Quit does once a signal asks or gamescope's display stops answering.
+
+use std::path::PathBuf;
+use std::sync::{Arc, mpsc};
+
+use log::{info, warn};
+
+use super::Refusal;
+use crate::backup::after_play::{AfterPlay, Hands};
+use crate::boot::{self, Core, Nobody};
+use crate::pairing::device::Local;
+use crate::platform::gamescope;
+use crate::recovery::Stop;
+use crate::tracking::engine::TrackingEngine;
+use crate::tracking::live::LiveSessions;
+
+/// Why a run for Game Mode quits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Quit {
+    /// A signal asked, as at a switch of modes or a shutdown.
+    Signal,
+    /// gamescope's display stopped answering, as at the end of Game Mode.
+    DisplayGone,
+}
+
+/// Boots the core on the data folder `app_dir` and runs for Game Mode on
+/// gamescope's display `display` until it quits. Returns the exit code.
+pub(super) fn run(app_dir: PathBuf, display: &str) -> i32 {
+    match boot::boot(app_dir, |_, _| false) {
+        Ok(core) => run_core(core, display),
+        // Game Mode asks no player, so only Desktop Mode offers the restore.
+        Err(Stop::Declined) => Refusal::NeedsRestore.say(),
+        Err(Stop::Fatal(message)) => {
+            log::error!("{message}");
+            crate::boot::to_stderr(&format!("vaultime: {message}"));
+            Refusal::Failed.code()
+        }
+    }
+}
+
+/// Runs for Game Mode on `core` and gamescope's display `display` until a
+/// signal asks to quit or the display stops answering, then closes the
+/// running sessions and backs up as the tray's Quit does. Returns the exit
+/// code.
+fn run_core(core: Core, display: &str) -> i32 {
+    if let Some(note) = &core.restored {
+        info!("{note}");
+    }
+    let (quit, quits) = mpsc::channel();
+    let gone = quit.clone();
+    if let Err(error) = gamescope::watch(display, move || {
+        let _ = gone.send(Quit::DisplayGone);
+    }) {
+        log::error!("could not watch gamescope's display: {error}");
+        return Refusal::NoGamescope.say();
+    }
+    if let Err(error) = crate::platform::quit_signals::watch(move || {
+        let _ = quit.send(Quit::Signal);
+    }) {
+        warn!("a shutdown would leave the running sessions to recover: {error}");
+    }
+
+    let database = Arc::clone(&core.database);
+    let local = Local::without_pages(Arc::clone(&database), core.assets(), core.context.clone());
+    let live = Arc::new(LiveSessions::default());
+    let engine = TrackingEngine::start(
+        Arc::clone(&database),
+        Arc::clone(&live),
+        after_play(&core, &local),
+        crate::discovery::auto::look_again(),
+    );
+    boot::start_automatic_backups(Arc::clone(&database), core.assets(), core.context.clone());
+    boot::start_key_retries(Nobody, Arc::clone(&database));
+    boot::start_backfills(Nobody, Arc::clone(&database), core.assets());
+    crate::discovery::auto::start_alone(Arc::clone(&database), core.assets());
+    crate::pairing::listener::ensure(&local);
+    crate::pairing::device::start_guest_syncs(local);
+    boot::start_upkeep(Nobody, Arc::clone(&database));
+    info!("runs for Game Mode on {display}");
+
+    // Both watchers keep their sender while they run.
+    let why = quits.recv().ok();
+    info!("quits for Game Mode, as {why:?}");
+    engine.shutdown();
+    if let Err(error) =
+        crate::backup::auto::back_up_on_quit(&database, &core.assets(), &core.context)
+    {
+        warn!("automatic backup on quit failed: {error}");
+    }
+    0
+}
+
+/// What hands this PC's play over once a session ended, see `after_play`,
+/// as on the desktop but for the cloud check, which no pages run here.
+fn after_play(core: &Core, local: &Arc<Local>) -> Arc<AfterPlay> {
+    let (database, assets, context) = (
+        Arc::clone(&core.database),
+        core.assets(),
+        core.context.clone(),
+    );
+    let local = Arc::clone(local);
+    AfterPlay::new(Hands {
+        cloud: Box::new(|| {}),
+        guest: Box::new(move || {
+            if let Err(error) = crate::pairing::device::sync_all(&local) {
+                warn!("could not sync with the paired devices after play: {error}");
+            }
+        }),
+        folder: Box::new(move || {
+            match crate::backup::auto::hand_over_after_play(&database, &assets, &context) {
+                Ok(handed) => handed,
+                Err(error) => {
+                    warn!("could not hand play over to the sync folder: {error}");
+                    false
+                }
+            }
+        }),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::DirBuilderExt;
+    use std::path::Path;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::db::models::CreateGame;
+
+    /// The data folder a copy of this test runs for Game Mode on.
+    const CHILD_DATA: &str = "VAULTIME_GAME_MODE_TEST_DATA";
+    /// How long the test waits for the copy's tracker and for its quit.
+    const WAIT: Duration = Duration::from_secs(60);
+    /// How often it looks meanwhile.
+    const POLL: Duration = Duration::from_millis(200);
+
+    /// The copy: boots a data folder, plays a game, runs for Game Mode on
+    /// `DISPLAY` and ends with the run's exit code.
+    fn run_copy(app_dir: PathBuf) -> ! {
+        // Its log shows in the test's output.
+        super::super::logfile::start(&app_dir);
+        let core = boot::boot(app_dir, |_, _| false).unwrap();
+        // Threads but the test's act as the PC the tests share.
+        crate::db::repo::devices::ensure_device(&core.database, "test-pc", "linux", "0.0.0")
+            .unwrap();
+        let mut game = Command::new("sleep").arg("600").spawn().unwrap();
+        let program = std::fs::read_link(format!("/proc/{}/exe", game.id())).unwrap();
+        crate::db::repo::games::create_game(
+            &core.database,
+            &CreateGame {
+                title: "Sleep".into(),
+                executable_path: Some(program.display().to_string()),
+                install_folder: None,
+                launcher_source: None,
+            },
+        )
+        .unwrap();
+        let exit_code = run_core(core, &std::env::var("DISPLAY").unwrap());
+        let _ = game.kill();
+        let _ = game.wait();
+        std::process::exit(exit_code);
+    }
+
+    /// The sessions of the database at `path`: whether each ended, closed
+    /// cleanly, and its trust.
+    fn sessions(path: &Path) -> Vec<(bool, bool, String)> {
+        let Ok(connection) =
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        else {
+            return Vec::new();
+        };
+        let Ok(mut rows) = connection.prepare(
+            "SELECT ended_at_wall IS NOT NULL, closed_cleanly, integrity_status FROM sessions",
+        ) else {
+            return Vec::new();
+        };
+        rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .map_or_default(|rows| rows.filter_map(Result::ok).collect())
+    }
+
+    /// Waits up to `WAIT` for `done`.
+    fn wait_for(mut done: impl FnMut() -> bool) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < WAIT {
+            if done() {
+                return true;
+            }
+            std::thread::sleep(POLL);
+        }
+        false
+    }
+
+    #[test]
+    #[ignore = "needs Xvfb"]
+    fn quits_when_display_ends() {
+        if let Ok(app_dir) = std::env::var(CHILD_DATA) {
+            run_copy(PathBuf::from(app_dir));
+        }
+        let mut xvfb = crate::test_support::Xvfb::start();
+        let data = crate::test_support::scratch("game-mode-run");
+        // Nothing of the account's own: no launcher's games, no socket in
+        // its runtime folder.
+        let home = data.join("home");
+        let runtime = data.join("run");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&runtime)
+            .unwrap();
+        let name = format!("{}::quits_when_display_ends", module_path!());
+        let name = name.split_once("::").unwrap().1;
+        let mut copy = Command::new(std::env::current_exe().unwrap())
+            .args([
+                name,
+                "--exact",
+                "--nocapture",
+                "--ignored",
+                "--test-threads=1",
+            ])
+            .env(CHILD_DATA, &*data)
+            .env("DISPLAY", &xvfb.display)
+            .env("HOME", &home)
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("XDG_CACHE_HOME")
+            .env_remove("XDG_STATE_HOME")
+            .spawn()
+            .unwrap();
+        let database = data.join(crate::constants::DATABASE_FILE);
+        let played = wait_for(|| sessions(&database).iter().any(|(ended, ..)| !ended));
+        // gamescope's display ends, as at the end of Game Mode.
+        xvfb.end();
+        let ended = wait_for(|| copy.try_wait().unwrap().is_some());
+        if !ended {
+            let _ = copy.kill();
+        }
+        let status = copy.wait().unwrap();
+        assert!(played, "the copy's tracker opened a session");
+        assert!(ended, "the copy quit");
+        assert_eq!(status.code(), Some(0));
+        let closed = sessions(&database);
+        assert!(!closed.is_empty());
+        for (ended, cleanly, trust) in closed {
+            assert!(ended && cleanly, "closed by the quit");
+            assert_eq!(trust, crate::integrity::STATUS_LOCAL);
+        }
+    }
+}

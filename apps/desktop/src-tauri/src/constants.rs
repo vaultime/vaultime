@@ -401,6 +401,36 @@ pub const OPEN_SETTINGS_EVENT: &str = "open-settings";
 /// as `SHOW_FOUND_GAMES_EVENT` in `lib/constants.ts`.
 pub const SHOW_FOUND_GAMES_EVENT: &str = "show-found-games";
 
+// Game Mode, which the docs for plugin authors name in
+// docs/site/docs/game-mode-plugins.md
+
+/// What starts Vaultime for the Steam Deck's Game Mode, without its window.
+pub const GAME_MODE_ARG: &str = "--game-mode";
+/// Exit code of a Game Mode start that failed for a reason its log names.
+pub const GAME_MODE_EXIT_FAILED: i32 = 1;
+/// Exit code of a Game Mode start that found no data folder, as Vaultime
+/// never ran in Desktop Mode.
+pub const GAME_MODE_EXIT_NO_DATA_FOLDER: i32 = 10;
+/// Exit code of a Game Mode start whose database does not open, so a start
+/// in Desktop Mode has to offer a restore.
+pub const GAME_MODE_EXIT_NEEDS_RESTORE: i32 = 11;
+/// Exit code of a Game Mode start without a session bus, which keeps a
+/// second Vaultime out.
+pub const GAME_MODE_EXIT_NO_SESSION_BUS: i32 = 12;
+/// Exit code of a Game Mode start while another Vaultime runs.
+pub const GAME_MODE_EXIT_ALREADY_RUNNING: i32 = 13;
+/// Exit code of a Game Mode start whose `DISPLAY` is not gamescope's.
+pub const GAME_MODE_EXIT_NO_GAMESCOPE: i32 = 14;
+/// Folder of the log files in the data folder on Linux, where Tauri puts
+/// the app's log folder there.
+pub const GAME_MODE_LOG_FOLDER: &str = "logs";
+/// The log file of a run for Game Mode in that folder, which runs without
+/// Tauri's log plugin.
+pub const GAME_MODE_LOG_FILE: &str = "game-mode.log";
+/// Where that log moves once it grows past `LOG_MAX_FILE_BYTES`, in place
+/// of the one before.
+pub const GAME_MODE_OLD_LOG_FILE: &str = "game-mode.old.log";
+
 // Logging
 
 /// Size at which the log file is rotated.

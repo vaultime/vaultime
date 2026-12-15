@@ -4,6 +4,7 @@ paths:
   - "apps/desktop/src-tauri/src/platform/**"
   - "apps/desktop/src-tauri/src/discovery/**"
   - "apps/desktop/src-tauri/src/desktop.rs"
+  - "apps/desktop/src-tauri/src/game_mode/**"
   - "packaging/macos/**"
   - "apps/desktop/src-tauri/src/integrity/clock_steps.rs"
   - "apps/desktop/src-tauri/src/db/repo/session_events.rs"
@@ -87,6 +88,21 @@ each step works.
   gamescope focused and stays `AtMost` until a Steam Deck shows they see
   every input. Its readers take any display by name, and its tests start
   X servers of their own (Xvfb), run with `--ignored` in the Linux check.
+- `--game-mode` starts Vaultime on Linux for the Steam Deck's Game Mode
+  (`game_mode/`): the core, the tracker, discovery, backups and pairing
+  without Tauri (`game_mode/runner.rs`), so without the window, the tray,
+  the updater, the login item, a dialog or a prompt of the credential
+  store (`secure_storage::never_ask`). Tauri opens the display through
+  GTK, and Xlib or GDK end the process once gamescope's display goes,
+  before any quit, so Game Mode opens no window system at all, and the
+  core's work that tells the pages takes `boot::Nobody` there. It checks
+  the data folder and `DISPLAY` and owns the single instance plugin's name
+  on the session bus itself, and each refusal ends with its
+  `GAME_MODE_EXIT_*` code, which the docs for plugin authors list. It quits
+  as the tray's Quit does, closing the sessions and backing up, at a
+  signal and once gamescope's display stops answering
+  (`gamescope::watch`), which an ignored test proves on Xvfb. It logs to
+  the standard error and `logs/game-mode.log` (`game_mode/logfile.rs`).
 - On Linux SIGTERM, SIGHUP and SIGINT quit Vaultime as the tray's Quit
   does (`platform/quit_signals.rs`), so a logout or a shutdown closes the
   running sessions. The same signal again ends it at once. The AppImage's

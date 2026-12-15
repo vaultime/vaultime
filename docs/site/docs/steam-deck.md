@@ -1,0 +1,32 @@
+# Steam Deck Game Mode
+
+In Desktop Mode Vaultime runs on the Steam Deck as on any Linux PC. In Game Mode no desktop starts it, so a plugin for Decky Loader starts the same Vaultime without its window. Play in both modes goes into one history, as the play of one PC.
+
+## Before you play in Game Mode
+
+1. In Desktop Mode, download `Vaultime.AppImage` from the [download section](https://vaultime.org/#download) and keep it in your home folder, as in [Getting started](getting-started.md). SteamOS keeps its system folders read-only, and an update may remove what a package manager installed there, so the AppImage is the Vaultime for the Deck.
+2. Open Vaultime once in Desktop Mode. It sets up its data folder, the login item and the place of its backups there, and Game Mode tracks only after that.
+3. Install a plugin for Decky Loader that starts Vaultime in Game Mode. Vaultime has no plugin of its own: plugin authors start it as [Game Mode for plugin authors](game-mode-plugins.md) describes.
+
+## What runs in Game Mode
+
+Vaultime counts your games, keeps its ledger, finds the games your launchers installed, makes its automatic backups and syncs with the sync folder and your devices at home, as in Desktop Mode. It shows no window, no tray icon and no messages, and it neither updates itself nor changes the login item. The journal, the stats and Settings wait for Desktop Mode, where updates come in too.
+
+- **The window in front.** gamescope, which draws the screen in Game Mode, tells Vaultime which window is in front. A game counts as in front while you play it, and Steam's menu or the Quick Access menu over it count as a switch away after 15 seconds, as another window in front does on a PC.
+- **Whether you are there.** Key presses, touches and mouse moves in gamescope's windows count, and so do controllers, the Deck's own included where the system lets Vaultime read them. Without input the game's own activity decides, as on a desktop where Vaultime does not see every input.
+- **The keyring.** Game Mode never asks to unlock a keyring, as nobody is there to answer. Where your keyring keeps the key of the ledger and does not open by itself, play waits to be signed and nothing is shared until Vaultime reads the key in Desktop Mode, see [Troubleshooting](troubleshooting.md#the-ledger-waits-for-this-pcs-key).
+
+## When Vaultime ends
+
+Leaving Game Mode, switching to Desktop Mode or shutting the Deck down ends Vaultime as **Quit Vaultime** in the tray does: the running sessions close and the day's play is backed up. Vaultime also ends once gamescope does.
+
+## When it does not start
+
+The plugin shows why Vaultime did not start:
+
+| Why | What to do |
+|---|---|
+| Vaultime has no data folder yet | Open Vaultime once in Desktop Mode. |
+| Its database does not open | Open Vaultime in Desktop Mode, which offers to restore a backup. |
+| Another Vaultime runs | Wait a moment, as one that ends still backs up. |
+| Something else went wrong | Its log says why, see [Troubleshooting](troubleshooting.md#where-to-look-first). |

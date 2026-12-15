@@ -18,7 +18,9 @@
 //! so it serves a gamescope on any display.
 
 use std::collections::HashMap;
+use std::io;
 use std::sync::{Mutex, OnceLock, PoisonError};
+use std::thread;
 use std::time::Duration;
 
 use log::{info, warn};
@@ -372,6 +374,27 @@ pub(crate) fn idle() -> Option<Duration> {
         .min()
 }
 
+/// Calls `on_gone` on a thread of its own once display `name` stops
+/// answering, as once gamescope ended.
+pub(crate) fn watch(name: &str, on_gone: impl FnOnce() + Send + 'static) -> io::Result<()> {
+    let (connection, _) = x11rb::connect(Some(name)).map_err(io::Error::other)?;
+    let name = name.to_owned();
+    thread::Builder::new()
+        .name("vaultime-gamescope".into())
+        .spawn(move || {
+            loop {
+                // No events are asked for, so this returns once the
+                // connection ends.
+                if let Err(error) = connection.wait_for_event() {
+                    warn!("display {name} stopped answering: {error}");
+                    on_gone();
+                    return;
+                }
+            }
+        })?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead, BufReader};
@@ -643,5 +666,16 @@ mod tests {
             (None, false),
             "the display is gone"
         );
+    }
+
+    #[test]
+    #[ignore = "needs Xvfb"]
+    fn watch_sees_display_end() {
+        let mut xvfb = crate::test_support::Xvfb::start();
+        let (gone, ended) = std::sync::mpsc::channel();
+        watch(&xvfb.display, move || gone.send(()).unwrap()).unwrap();
+        assert!(ended.recv_timeout(Duration::from_millis(200)).is_err());
+        xvfb.end();
+        ended.recv_timeout(Duration::from_secs(10)).unwrap();
     }
 }

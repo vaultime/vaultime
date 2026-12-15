@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The desktop app on top of the core: the tracker, discovery, the tray,
-//! the window and the login item.
+//! the window and the login item. On Linux a start for the Steam Deck's
+//! Game Mode runs without any of them and without Tauri, see `game_mode`.
 
 use std::sync::Arc;
 
@@ -22,6 +23,23 @@ use crate::{discovery, tray, window_look, window_size};
 const DIALOG_TITLE: &str = "Vaultime";
 const RESTORE: &str = "Restore the backup";
 const QUIT: &str = "Quit";
+
+/// What a start does before Tauri starts, for the app with `identifier`:
+/// on Linux a start for Game Mode runs there until it ends, as Tauri would
+/// open the display, whose end at the end of Game Mode would end the
+/// process before its quit.
+pub(crate) fn before_tauri(
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(unused_variables, reason = "only Linux starts in Game Mode")
+    )]
+    identifier: &str,
+) {
+    #[cfg(target_os = "linux")]
+    if crate::game_mode::asked() {
+        crate::game_mode::run(identifier);
+    }
+}
 
 /// The app with the plugins and window events of the desktop, logging
 /// with `log` from right after the single instance check.

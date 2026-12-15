@@ -58,6 +58,8 @@ pub mod discovery;
 pub mod earlier;
 pub mod error;
 pub mod export;
+#[cfg(target_os = "linux")]
+mod game_mode;
 pub mod hex;
 pub mod integrity;
 #[cfg(target_os = "linux")]
@@ -119,8 +121,12 @@ pub struct AppContext {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     boot::log_panics();
+    let context = tauri::generate_context!();
     #[cfg(desktop)]
-    let builder = desktop::builder(log_plugin());
+    let builder = {
+        desktop::before_tauri(&context.config().identifier);
+        desktop::builder(log_plugin())
+    };
     #[cfg(mobile)]
     let builder = phone::app::builder(log_plugin());
     let app = builder
@@ -137,7 +143,7 @@ pub fn run() {
             });
         })
         .invoke_handler(command_handler())
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building Vaultime");
     #[cfg(target_os = "macos")]
     let app = desktop::launch_out_of_sight(app);

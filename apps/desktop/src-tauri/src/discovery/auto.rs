@@ -356,36 +356,53 @@ pub fn enabled(db: &Database) -> bool {
 /// `boot::keep_looking`, so a launcher whose files keep failing seldom has
 /// every launcher read again.
 pub fn start(app: AppHandle, db: Arc<Database>, assets: AssetManager) {
-    let again = look_again();
+    spawn_looks(move || keep_finding(&db, &assets, &app.state::<FoundGames>()));
+}
+
+/// The same where no window shows what it found, as in the Steam Deck's
+/// Game Mode: the games it adds wait in the library for the window.
+#[cfg(target_os = "linux")]
+pub fn start_alone(db: Arc<Database>, assets: AssetManager) {
+    spawn_looks(move || keep_finding(&db, &assets, &FoundGames::default()));
+}
+
+/// Runs `looks` on a thread of its own `AUTO_DISCOVERY_DELAY` after start.
+fn spawn_looks(looks: impl FnOnce() + Send + 'static) {
     let spawned = std::thread::Builder::new()
         .name("vaultime-auto-discovery".into())
         .spawn(move || {
             std::thread::sleep(AUTO_DISCOVERY_DELAY);
-            let found = app.state::<FoundGames>();
-            let look = || {
-                let asked = again.begin();
-                !enabled(&db) || {
-                    let (whole, added) =
-                        look_once(&db, &found, &again, &asked, find, super::steam::app_types);
-                    scan_artwork(&db, &assets, added);
-                    whole
-                }
-            };
-            let whole = look();
-            crate::boot::keep_looking(
-                whole,
-                look,
-                |wait| {
-                    again.wait(wait);
-                    true
-                },
-                LOOK_RETRY_INTERVAL,
-                LOOK_RETRY_INTERVAL_MAX,
-            );
+            looks();
         });
     if let Err(error) = spawned {
         warn!("could not start looking for new games: {error}");
     }
+}
+
+/// Looks for new games, keeping what it found in `found`, now and again
+/// each time `look_again` is asked, for as long as Vaultime runs.
+fn keep_finding(db: &Arc<Database>, assets: &AssetManager, found: &FoundGames) {
+    let again = look_again();
+    let look = || {
+        let asked = again.begin();
+        !enabled(db) || {
+            let (whole, added) =
+                look_once(db, found, &again, &asked, find, super::steam::app_types);
+            scan_artwork(db, assets, added);
+            whole
+        }
+    };
+    let whole = look();
+    crate::boot::keep_looking(
+        whole,
+        look,
+        |wait| {
+            again.wait(wait);
+            true
+        },
+        LOOK_RETRY_INTERVAL,
+        LOOK_RETRY_INTERVAL_MAX,
+    );
 }
 
 /// One look that covers the programs `asked`, with the launchers `find`

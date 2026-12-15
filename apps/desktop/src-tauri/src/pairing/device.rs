@@ -281,6 +281,27 @@ impl Local {
             pairing,
         })
     }
+
+    /// The pairing of a run without pages, as in the Steam Deck's Game
+    /// Mode, which tells nobody, with the networks at home as every
+    /// desktop has them, see `home_allowed`.
+    #[cfg(target_os = "linux")]
+    pub fn without_pages(
+        db: std::sync::Arc<Database>,
+        assets: AssetManager,
+        context: AppContext,
+    ) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            db,
+            assets,
+            app: context,
+            merged: Box::new(|| {}),
+            noted: Box::new(|| {}),
+            home: Box::new(home_allowed),
+            networks: Box::new(super::net::home_networks),
+            pairing: std::sync::Arc::default(),
+        })
+    }
 }
 
 impl Ledger for Database {

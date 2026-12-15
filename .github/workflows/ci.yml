@@ -179,7 +179,7 @@ jobs:
         run: cargo test --locked
       - name: X server tests
         if: runner.os == 'Linux'
-        run: cargo test --locked -- --ignored platform::gamescope::tests
+        run: cargo test --locked -- --ignored platform::gamescope::tests game_mode::runner::tests
       # The tests write the TypeScript types of what the core sends, which
       # have to be committed as written.
       - name: Generated types
