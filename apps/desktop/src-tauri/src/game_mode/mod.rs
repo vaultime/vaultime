@@ -7,13 +7,14 @@
 //! so without the window, the tray, the updater, the login item or a
 //! dialog, see `runner`. A plugin of the Deck's own starts it, and its exit
 //! code says why it did not run: no data folder yet, a database that needs
-//! a restore, no session bus, which keeps a second Vaultime out, another
-//! Vaultime running, or a `DISPLAY` that is not gamescope's. A refused
-//! start writes its reason to the standard error, which the system's
-//! journal keeps. It ends as a quit from the tray ends at a signal and once
-//! gamescope's display stops answering, as at the end of Game Mode. The
-//! plugin's panel reads its status from a socket, see `socket`. A start
-//! in Desktop Mode waits for the Vaultime of Game Mode to end, see
+//! a restore, no session bus, by which a start in Desktop Mode finds it,
+//! another Vaultime running, by its lock on the data folder, see
+//! `core_lock`, or its name there, or a `DISPLAY` that is not gamescope's.
+//! A refused start writes its reason to the standard error, which the
+//! system's journal keeps. It ends as a quit from the tray ends at a signal
+//! and once gamescope's display stops answering, as at the end of Game
+//! Mode. The plugin's panel reads its status from a socket, see `socket`.
+//! A start in Desktop Mode waits for the Vaultime of Game Mode to end, see
 //! `handover`, and names its own program for the plugin, see `launch`.
 
 mod handover;
@@ -29,11 +30,13 @@ use std::time::Duration;
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
 
 use crate::constants::{
-    DATABASE_FILE, GAME_MODE_ARG, GAME_MODE_EXIT_ALREADY_RUNNING, GAME_MODE_EXIT_FAILED,
-    GAME_MODE_EXIT_NEEDS_RESTORE, GAME_MODE_EXIT_NO_DATA_FOLDER, GAME_MODE_EXIT_NO_GAMESCOPE,
-    GAME_MODE_EXIT_NO_SESSION_BUS, GAME_MODE_HANDOVER_WAIT_SECS,
+    CORE_LOCK_QUIT_WAIT_SECS, CORE_LOCK_WAIT_SECS, DATABASE_FILE, GAME_MODE_ARG,
+    GAME_MODE_EXIT_ALREADY_RUNNING, GAME_MODE_EXIT_FAILED, GAME_MODE_EXIT_NEEDS_RESTORE,
+    GAME_MODE_EXIT_NO_DATA_FOLDER, GAME_MODE_EXIT_NO_GAMESCOPE, GAME_MODE_EXIT_NO_SESSION_BUS,
+    GAME_MODE_HANDOVER_WAIT_SECS,
 };
 use crate::platform::gamescope;
+pub(crate) use handover::NameOwner;
 
 /// What the single instance plugin adds to the app's identifier for the
 /// name a running Vaultime owns on the session bus.
@@ -72,7 +75,7 @@ impl Refusal {
                 "Vaultime's database does not open. Open Vaultime in Desktop Mode, which offers to restore a backup."
             }
             Self::NoSessionBus => {
-                "No session bus answers, which keeps a second Vaultime out. Start Vaultime with DBUS_SESSION_BUS_ADDRESS and XDG_RUNTIME_DIR of the account."
+                "No session bus answers, by which a start in Desktop Mode finds this Vaultime. Start Vaultime with DBUS_SESSION_BUS_ADDRESS and XDG_RUNTIME_DIR of the account."
             }
             Self::AlreadyRunning => "Another Vaultime runs for this account.",
             Self::NoGamescope => {
@@ -141,17 +144,49 @@ pub(crate) fn how_to_end(pid: u32) -> String {
     handover::how_to_end(pid)
 }
 
+/// Who owns the name of a running Vaultime of the app with `identifier` on
+/// the session bus, None without a session bus.
+pub(crate) fn name_owner(identifier: &str) -> Option<NameOwner> {
+    NameOwner::of(&bus_name(identifier))
+}
+
+/// How long a start waits for the lock on the data folder while `owner`
+/// owns the name of a running Vaultime, see `waits_for`.
+pub(crate) fn lock_wait(owner: Option<&NameOwner>) -> Duration {
+    waits_for(owner.is_some_and(|owner| owner.pid().is_none()))
+}
+
+/// How long a start waits for the lock on the data folder: longer where
+/// the name of a running Vaultime is `free`, as a Vaultime that holds the
+/// lock without it quits, as a desktop Vaultime lets go of the name first.
+fn waits_for(free: bool) -> Duration {
+    Duration::from_secs(if free {
+        CORE_LOCK_QUIT_WAIT_SECS
+    } else {
+        CORE_LOCK_WAIT_SECS
+    })
+}
+
 /// Runs for Game Mode, for the app with `identifier`, once it may, see
 /// `runner`, and ends the process with the exit code: that of the refusal
-/// when it may not, see `decide`. It owns the name of a running Vaultime on
-/// the session bus for as long as it runs. Nothing in this run asks the
-/// credential store to unlock, as no player is in front to answer.
+/// when it may not, see `decide`. It holds the lock on the data folder and
+/// owns the name of a running Vaultime on the session bus for as long as
+/// it runs. Nothing in this run asks the credential store to unlock, as no
+/// player is in front to answer.
 pub(crate) fn run(identifier: &str) -> ! {
     crate::secure_storage::never_ask();
     let data_folder = dirs::data_dir().map(|folder| folder.join(identifier));
     let decided = decide(
         data_folder.as_deref().is_some_and(has_database),
         || gamescope::session_display().is_some(),
+        || {
+            let owner = name_owner(identifier);
+            data_folder
+                .as_deref()
+                .map_or(Err(Refusal::NoDataFolder), |folder| {
+                    hold_data_folder(folder, owner.as_ref())
+                })
+        },
         || own_bus_name(&bus_name(identifier)),
     );
     if let Err(refusal) = decided {
@@ -166,6 +201,22 @@ pub(crate) fn run(identifier: &str) -> ! {
     std::process::exit(code);
 }
 
+/// Holds the lock on the data folder `folder` that every desktop start
+/// holds, see `core_lock`, waiting as long as `lock_wait` says by `owner`.
+fn hold_data_folder(folder: &Path, owner: Option<&NameOwner>) -> Result<(), Refusal> {
+    match crate::core_lock::hold(folder, |waited| waited < lock_wait(owner)) {
+        Ok(()) => Ok(()),
+        Err(crate::core_lock::Refused::Elsewhere) => Err(Refusal::AlreadyRunning),
+        Err(crate::core_lock::Refused::Failed(error)) => {
+            log::error!("could not lock the data folder: {error}");
+            crate::boot::to_stderr(&format!(
+                "vaultime: could not lock the data folder: {error}"
+            ));
+            Err(Refusal::Failed)
+        }
+    }
+}
+
 /// Whether the data folder at `folder` holds Vaultime's database, which
 /// only a start in Desktop Mode makes, with the onboarding, the login item
 /// and the place of the first backup.
@@ -174,11 +225,15 @@ fn has_database(folder: &Path) -> bool {
 }
 
 /// Whether a start runs, by whether its data folder holds a `database`,
-/// then whether `DISPLAY` is gamescope's, then what the session bus says to
-/// its name, each asked only once the one before passed.
+/// then whether `DISPLAY` is gamescope's, then whether it holds the `lock`
+/// on the data folder, then what the session bus says to its name, each
+/// asked only once the one before passed. The lock comes first, so a
+/// desktop start that holds it finds no Vaultime of Game Mode on the bus,
+/// and one that still ends after a switch of modes gets its wait.
 fn decide(
     database: bool,
     gamescope: impl FnOnce() -> bool,
+    lock: impl FnOnce() -> Result<(), Refusal>,
     bus: impl FnOnce() -> Bus,
 ) -> Result<(), Refusal> {
     if !database {
@@ -187,6 +242,7 @@ fn decide(
     if !gamescope() {
         return Err(Refusal::NoGamescope);
     }
+    lock()?;
     match bus() {
         Bus::Missing => Err(Refusal::NoSessionBus),
         Bus::Taken => Err(Refusal::AlreadyRunning),
@@ -231,20 +287,41 @@ mod tests {
     #[test]
     fn each_check_has_code() {
         assert_eq!(
-            decide(false, never, never),
+            decide(false, never, never, never),
             Err(Refusal::NoDataFolder),
             "no data folder yet"
         );
-        assert_eq!(decide(true, || false, never), Err(Refusal::NoGamescope));
         assert_eq!(
-            decide(true, || true, || Bus::Missing),
+            decide(true, || false, never, never),
+            Err(Refusal::NoGamescope)
+        );
+        assert_eq!(
+            decide(true, || true, || Err(Refusal::AlreadyRunning), never),
+            Err(Refusal::AlreadyRunning),
+            "another Vaultime holds the data folder"
+        );
+        assert_eq!(
+            decide(true, || true, || Err(Refusal::Failed), never),
+            Err(Refusal::Failed)
+        );
+        assert_eq!(
+            decide(true, || true, || Ok(()), || Bus::Missing),
             Err(Refusal::NoSessionBus)
         );
         assert_eq!(
-            decide(true, || true, || Bus::Taken),
+            decide(true, || true, || Ok(()), || Bus::Taken),
             Err(Refusal::AlreadyRunning)
         );
-        assert_eq!(decide(true, || true, || Bus::Owned), Ok(()));
+        assert_eq!(decide(true, || true, || Ok(()), || Bus::Owned), Ok(()));
+    }
+
+    #[test]
+    fn waits_longer_for_quit() {
+        assert!(waits_for(true) > waits_for(false));
+        let docs = include_str!("../../../../../docs/site/docs/game-mode-plugins.md");
+        for wait in [waits_for(true), waits_for(false)] {
+            assert!(docs.contains(&format!("up to {} seconds", wait.as_secs())));
+        }
     }
 
     #[test]

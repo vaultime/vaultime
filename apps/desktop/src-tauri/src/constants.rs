@@ -281,15 +281,6 @@ pub const ASSET_STAGING_DIR: &str = "asset-staging";
 /// Folder beside the artwork cache where a daily backup keeps what it took
 /// under the ledger lock until it is written, see `backup::taken`.
 pub const BACKUP_SNAPSHOT_DIR: &str = "backup-snapshot";
-/// File in a phone's data folder that the process holding its core keeps
-/// locked, see `phone::shared`.
-pub const CORE_LOCK_FILE: &str = "core.lock";
-/// How long a phone's start waits for another process to let go of its
-/// data folder, as when Android still ends the last one, before it opens
-/// nothing.
-pub const CORE_LOCK_WAIT_SECS: u64 = 10;
-/// How often that wait looks whether the other process let go.
-pub const CORE_LOCK_POLL_MS: u64 = 100;
 /// Folder of the log files in a phone's data folder, where Tauri puts the
 /// app's log folder on Android, so a pass in the background writes the
 /// files the window does.
@@ -313,6 +304,23 @@ pub const DEVICE_ID_FILE: &str = "device-id";
 /// Vaultime that started last in Desktop Mode on Linux, which a plugin of
 /// the Steam Deck starts in Game Mode. Backups leave it out.
 pub const LAUNCH_FILE: &str = "launch.json";
+/// File next to the database that the process running on the data folder
+/// keeps locked, so no second Vaultime counts every game twice and no two
+/// processes write one database, on a desktop and on a phone, see
+/// `core_lock`. Backups leave it out.
+pub const CORE_LOCK_FILE: &str = "core.lock";
+/// How long a start waits for another process to let go of the data
+/// folder, as one that still ends after a quit, an update, a switch of the
+/// Steam Deck's modes or while Android ends the last one, before it ends
+/// itself or a phone opens nothing.
+pub const CORE_LOCK_WAIT_SECS: u64 = 10;
+/// How long a start on Linux waits instead for a Vaultime that quits, as
+/// one that holds the lock but let go of the single instance plugin's name
+/// on the session bus does, longer than the 90 seconds systemd gives a
+/// stopping program by default.
+pub const CORE_LOCK_QUIT_WAIT_SECS: u64 = 120;
+/// How often that wait looks whether the other process let go.
+pub const CORE_LOCK_POLL_MS: u64 = 100;
 /// File next to the database that holds the key this PC signs its ledger
 /// with. Backups leave it out.
 pub const DEVICE_KEY_FILE: &str = "device-key";

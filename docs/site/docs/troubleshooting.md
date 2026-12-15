@@ -179,6 +179,10 @@ Vaultime reads backups of a newer version, from a file, a sync folder or the clo
 
 Apple signs only the apps of its paid program, so the first time you open Vaultime, macOS says it could not check it and does not open it. Open System Settings, Privacy & Security, pick **Open Anyway** where it names Vaultime and confirm with your password. macOS asks this only once, and the updates Vaultime installs open without it.
 
+### Vaultime says it runs already
+
+Vaultime runs once on your desktop, as two would count every game twice, and the one that runs holds a lock on its data folder. Its window opens from its icon in the tray, or the menu bar on a Mac. A Vaultime that still ends, as after you quit it or an update, lets go within a few seconds, and a start waits up to 10 seconds for it, on Linux up to 120 seconds for one that quits. A start from the login item that finds Vaultime running ends without a word.
+
 ### Vaultime says another program is using its database
 
 A program such as a sync tool or a virus scanner holds the database file. Close it, or wait a moment, and start Vaultime again. Nothing was changed.

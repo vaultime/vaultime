@@ -23,12 +23,18 @@ use crate::{discovery, tray, window_look, window_size};
 const DIALOG_TITLE: &str = "Vaultime";
 const RESTORE: &str = "Restore the backup";
 const QUIT: &str = "Quit";
+/// What a second start in front says.
+#[cfg(not(target_os = "macos"))]
+const RUNS_ALREADY: &str = "Vaultime runs already. Its window opens from its icon in the tray.";
+#[cfg(target_os = "macos")]
+const RUNS_ALREADY: &str = "Vaultime runs already. Its window opens from its icon in the menu bar.";
 
 /// What a start does before Tauri starts, for the app with `identifier`:
 /// on Linux a start for Game Mode runs there until it ends, as Tauri would
 /// open the display, whose end at the end of Game Mode would end the
 /// process before its quit, and a desktop start waits for a Vaultime of
-/// Game Mode to end, see `game_mode::still_runs`.
+/// Game Mode to end, see `game_mode::still_runs`, then takes the lock on
+/// the data folder, see `hold_data_folder`.
 pub(crate) fn before_tauri(
     #[cfg_attr(
         not(target_os = "linux"),
@@ -50,6 +56,24 @@ pub(crate) fn before_tauri(
             );
             crate::boot::to_stderr(&format!("vaultime: {message}"));
             fatal(&message);
+        }
+        // The single instance plugin hands a start to a desktop Vaultime,
+        // which shows its window, but fails on the name of a Vaultime of
+        // Game Mode, so any other start takes the lock first.
+        let owner = crate::game_mode::name_owner(identifier);
+        let hands_over = || {
+            owner
+                .as_ref()
+                .is_some_and(crate::game_mode::NameOwner::desktop)
+        };
+        if !hands_over()
+            && let Some(app_dir) = dirs::data_dir().map(|folder| folder.join(identifier))
+        {
+            hold_data_folder(
+                &app_dir,
+                |waited| waited < crate::game_mode::lock_wait(owner.as_ref()),
+                hands_over,
+            );
         }
     }
 }
@@ -149,6 +173,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let app_dir = app.path().app_data_dir().unwrap_or_else(|error| {
         fatal(&format!("Vaultime could not find its data folder. {error}"))
     });
+    // Before anything shows. On Linux it is mostly held already, see
+    // `before_tauri`.
+    let wait = std::time::Duration::from_secs(crate::constants::CORE_LOCK_WAIT_SECS);
+    hold_data_folder(&app_dir, |waited| waited < wait, || false);
     let core = boot::boot(app_dir, ask_to_restore).unwrap_or_else(|stop| match stop {
         Stop::Declined => std::process::exit(1),
         Stop::Fatal(message) => fatal(&message),
@@ -332,6 +360,42 @@ fn quit_on_signals(app: &tauri::AppHandle) {
     let app = app.clone();
     if let Err(error) = crate::platform::quit_signals::watch(move || app.exit(0)) {
         log::warn!("a logout or a shutdown would leave the running sessions to recover: {error}");
+    }
+}
+
+/// Holds the lock on the data folder `app_dir` while Vaultime runs, see
+/// `core_lock`, which keeps a second Vaultime out where the single instance
+/// plugin does not, as without a session bus, waiting while `waits` says so
+/// by the time waited. A second start ends: in front it says that Vaultime
+/// runs already, from the login item silently, but where it `hands_over`
+/// to a desktop Vaultime that took the plugin's name meanwhile, which the
+/// plugin then hands the start to. Before Tauri no logger runs, so its end
+/// goes to the standard error too.
+fn hold_data_folder(
+    app_dir: &std::path::Path,
+    mut waits: impl FnMut(std::time::Duration) -> bool,
+    hands_over: impl Fn() -> bool,
+) {
+    match crate::core_lock::hold(app_dir, |waited| !hands_over() && waits(waited)) {
+        Ok(()) => {}
+        Err(crate::core_lock::Refused::Elsewhere) if hands_over() => {}
+        Err(crate::core_lock::Refused::Elsewhere) => {
+            let note = "another Vaultime runs on this data folder, so this one ends";
+            info!("{note}");
+            crate::boot::to_stderr(&format!("vaultime: {note}"));
+            if !tray::started_minimized() {
+                tell(RUNS_ALREADY);
+            }
+            std::process::exit(0);
+        }
+        Err(crate::core_lock::Refused::Failed(error)) => {
+            let message = format!(
+                "Vaultime could not lock its data folder at {}. {error}",
+                app_dir.display()
+            );
+            crate::boot::to_stderr(&format!("vaultime: {message}"));
+            fatal(&message);
+        }
     }
 }
 

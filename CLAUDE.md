@@ -119,6 +119,8 @@ entities are `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device` and
 - The app reaches a cloud server only through the core, over https or plain
   http to a server on the same PC, so the window's content security policy
   names no outside address.
+- One Vaultime runs on a data folder: its process holds the lock on
+  `core.lock` there while it runs (`core_lock`), and a second start ends.
 - Never close or recover a session another PC recorded, never extend a
   merged PC's chain, and keep foreign games out of the tracker. A session
   of another PC that still runs stays open, out of the live views, and

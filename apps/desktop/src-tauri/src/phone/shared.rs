@@ -10,7 +10,7 @@
 //! still ends the first, waits `CORE_LOCK_WAIT_SECS` and then opens
 //! nothing.
 
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -20,7 +20,7 @@ use super::side::PhoneSide;
 use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::boot::{self, Core, StartNotice};
-use crate::constants::{CORE_LOCK_FILE, CORE_LOCK_POLL_MS};
+use crate::constants::CORE_LOCK_FILE;
 use crate::db::connection::Database;
 use crate::pairing::Pairing;
 use crate::pairing::device::Local;
@@ -267,36 +267,19 @@ fn settled(app_dir: &Path) -> Result<bool, String> {
 /// process holds it, waiting at most `wait`, on a file it makes with
 /// `create`.
 fn take_lock(app_dir: &Path, create: bool, wait: Duration) -> Result<File, Unopened> {
-    let path = app_dir.join(CORE_LOCK_FILE);
-    let failed = |error: std::io::Error| {
-        Unopened::Failed(format!(
+    crate::core_lock::take(app_dir, create, wait).map_err(|refused| match refused {
+        crate::core_lock::Refused::Elsewhere => Unopened::Elsewhere,
+        crate::core_lock::Refused::Failed(error) => Unopened::Failed(format!(
             "Vaultime could not lock its data folder at {}. {error}",
-            path.display()
-        ))
-    };
-    let file = File::options()
-        .create(create)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .map_err(failed)?;
-    let deadline = Instant::now() + wait;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(CORE_LOCK_POLL_MS));
-            }
-            Err(TryLockError::WouldBlock) => return Err(Unopened::Elsewhere),
-            Err(TryLockError::Error(error)) => return Err(failed(error)),
-        }
-    }
+            app_dir.join(CORE_LOCK_FILE).display()
+        )),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::constants::DATABASE_FILE;
+    use crate::constants::{CORE_LOCK_POLL_MS, DATABASE_FILE};
 
     #[test]
     fn callers_share_one_core() {

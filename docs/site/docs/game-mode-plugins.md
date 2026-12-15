@@ -31,7 +31,7 @@ systemd-run --user --unit=vaultime-game-mode --collect --wait \
 - `DISPLAY` is the display of gamescope's first Xwayland, the one Steam runs on, as `DISPLAY` in `$XDG_RUNTIME_DIR/gamescope-environment` names it. Vaultime refuses any display without gamescope's focus on its root.
 - `PartOf=graphical-session.target` stops Vaultime when Game Mode ends, as at a switch to Desktop Mode.
 - `KillMode=mixed` sends the stop's SIGTERM to Vaultime alone, so the mount of its AppImage, which another process of the unit serves, stays while Vaultime quits, and systemd ends what is left of the unit with SIGKILL once Vaultime ended. Without it the mount goes at once, and Vaultime may fail before it closed its sessions.
-- Vaultime needs the session bus, as only its name there keeps a second Vaultime from counting every game twice.
+- Vaultime needs the session bus, as a start in Desktop Mode finds the Vaultime of Game Mode by its name there and waits for it to end.
 - With `--wait`, `systemd-run` returns once Vaultime ended, with its exit code, so run it from a task of its own.
 
 ## Stopping
@@ -68,7 +68,7 @@ The socket's folder is the account's alone, as is the socket, and Vaultime close
 | 10 | No data folder yet: Vaultime never ran in Desktop Mode. |
 | 11 | Its database does not open, and only a start in Desktop Mode offers a restore. |
 | 12 | No session bus answered. |
-| 13 | Another Vaultime runs for the account, as one that still ends after a switch from Desktop Mode. Try again after a few seconds. |
+| 13 | Another Vaultime runs for the account. Vaultime waits up to 120 seconds for one that quits, as after a switch from Desktop Mode, and else up to 10 seconds. |
 | 14 | `DISPLAY` is not gamescope's first Xwayland. |
 
 Each refused start writes its reason to the standard error, which the journal keeps: `journalctl --user -u vaultime-game-mode`. While it runs, Vaultime writes its log there too and to `game-mode.log` in `~/.local/share/com.vaultime.app/logs`.

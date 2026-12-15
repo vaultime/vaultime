@@ -50,6 +50,7 @@ pub mod cloud;
 pub mod color;
 pub mod commands;
 pub mod constants;
+mod core_lock;
 pub mod credentials;
 pub mod db;
 #[cfg(desktop)]
@@ -149,6 +150,10 @@ pub fn run() {
     let app = desktop::launch_out_of_sight(app);
     app.run(|app, event| {
         if let RunEvent::Exit = event {
+            // A start from now on waits for the lock this quit holds, see
+            // `core_lock`, instead of being handed to this Vaultime as it ends.
+            #[cfg(desktop)]
+            tauri_plugin_single_instance::destroy(app);
             if let Some(engine) = app.try_state::<TrackingEngine>() {
                 engine.shutdown();
             }

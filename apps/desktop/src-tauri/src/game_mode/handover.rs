@@ -34,20 +34,13 @@ enum Handover {
 /// where it still runs. Without a session bus, or with a desktop Vaultime
 /// as the owner, the start goes on as the single instance plugin has it.
 pub(crate) fn wait(name: &str, wait: Option<Duration>) -> Option<u32> {
-    let bus = Connection::session().ok()?;
-    let proxy = DBusProxy::new(&bus).ok()?;
-    let name = WellKnownName::try_from(name).ok()?;
-    let owner = || -> Option<u32> {
-        proxy
-            .get_connection_unix_process_id(BusName::from(name.clone()))
-            .ok()
-    };
-    let pid = owner().filter(|&pid| runs_game_mode(pid))?;
+    let owner = NameOwner::of(name)?;
+    let pid = owner.pid().filter(|&pid| runs_game_mode(pid))?;
     crate::boot::to_stderr(&format!(
         "vaultime: waits for the Vaultime of Game Mode, process {pid}, to end"
     ));
     let found = wait_for_end(
-        || owner() == Some(pid),
+        || owner.pid() == Some(pid),
         Instant::now(),
         wait,
         GAME_MODE_HANDOVER_POLL,
@@ -55,6 +48,35 @@ pub(crate) fn wait(name: &str, wait: Option<Duration>) -> Option<u32> {
         Instant::now,
     );
     (found == Handover::StillRuns).then_some(pid)
+}
+
+/// Who owns a name on the session bus, asked again each time on one
+/// connection.
+pub(crate) struct NameOwner {
+    proxy: DBusProxy<'static>,
+    name: WellKnownName<'static>,
+}
+
+impl NameOwner {
+    /// The owner of `name`, None without a session bus.
+    pub(crate) fn of(name: &str) -> Option<Self> {
+        let bus = Connection::session().ok()?;
+        let proxy = DBusProxy::new(&bus).ok()?;
+        let name = WellKnownName::try_from(name).ok()?.into_owned();
+        Some(Self { proxy, name })
+    }
+
+    /// The process that owns the name now, None while none does.
+    pub(crate) fn pid(&self) -> Option<u32> {
+        self.proxy
+            .get_connection_unix_process_id(BusName::from(self.name.clone()))
+            .ok()
+    }
+
+    /// Whether a Vaultime that does not run for Game Mode owns the name.
+    pub(crate) fn desktop(&self) -> bool {
+        self.pid().is_some_and(|pid| !runs_game_mode(pid))
+    }
 }
 
 /// How the player ends the Vaultime of Game Mode with process `pid`: by

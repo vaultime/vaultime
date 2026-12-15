@@ -115,6 +115,26 @@ each step works.
   request, and `GAME_MODE_STATUS_TIMEOUT`. The answer comes from
   `status::read`, as the tray's lines do, and its types reach plugin
   authors through ts-rs (`GameModeAnswer`).
+- Every desktop start holds the lock on `core.lock` in the data folder
+  for the life of the process (`core_lock.rs`, std's `File::try_lock`),
+  which keeps a second Vaultime out where the single instance plugin does
+  not, as without a session bus. The plugin stays, as it shows the first
+  window. The setup takes the lock before anything shows, waiting
+  `CORE_LOCK_WAIT_SECS` for one that still ends, and a second start ends,
+  in front with a message, from the login item silently. On Linux a
+  desktop start takes it before Tauri builds, unless a desktop Vaultime
+  owns the bus name, as the plugin hands a start to that one but fails on
+  the name of a Vaultime of Game Mode, and one that waits for the lock
+  goes on as the plugin has it once a desktop Vaultime took the name
+  meanwhile. Game Mode takes it in `game_mode::run` before the bus name,
+  so a desktop start that holds it finds no Vaultime of Game Mode there,
+  and ends with `GAME_MODE_EXIT_ALREADY_RUNNING`. A desktop quit lets go
+  of the plugin's name first (`tauri_plugin_single_instance::destroy`),
+  so a start meanwhile waits for the lock instead of being handed to a
+  Vaultime that ends, and on Linux a start waits up to
+  `CORE_LOCK_QUIT_WAIT_SECS` while the lock is held and the name free
+  (`game_mode::lock_wait`). The phone takes the same lock through
+  `core_lock::take`.
 - A desktop start on Linux that finds the single instance name owned by a
   process started with `--game-mode` waits for it to end
   (`game_mode/handover.rs`), as the plugin would hand the start to it: one

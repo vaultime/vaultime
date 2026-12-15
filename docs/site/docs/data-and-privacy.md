@@ -40,6 +40,9 @@ Inside the data folder:
 `device-id`, `device-keys`, `device-key-binding`
 : This PC's random id, the list of keys it has signed its ledger with, and which key signs now and which ones restores replaced, with a mark of this machine made from its id that never leaves it. The keys themselves are in the system's credential store, and on a machine without one in `device-key` next to the binding. See [The ledger and integrity](ledger.md).
 
+`core.lock`
+: An empty file that the running Vaultime keeps locked, so a second one never starts beside it and counts your games twice. The system lets go of the lock once Vaultime ends. No backup carries it.
+
 `launch.json`
 : On Linux, the program and version of the Vaultime that started last in Desktop Mode, which a plugin of the Steam Deck starts in Game Mode, see [Steam Deck Game Mode](steam-deck.md). No backup carries it.
 
