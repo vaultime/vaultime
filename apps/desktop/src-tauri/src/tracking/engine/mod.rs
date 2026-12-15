@@ -523,7 +523,7 @@ impl TrackingEngine {
     }
 
     /// Closes the running sessions on this thread and holds tracking until
-    /// `resume`, as the end of the login session or a shutdown comes, which
+    /// `go_on`, as the end of the login session or a shutdown comes, which
     /// the quit follows. A game that still runs once tracking goes on gets
     /// a session of its own.
     pub fn close_sessions(&self) {
@@ -531,6 +531,15 @@ impl TrackingEngine {
             work.close();
         }
         info!("tracking holds, its sessions closed");
+    }
+
+    /// Lets tracking go on after `close_sessions`, as a shutdown did not
+    /// happen. A restore under way keeps it paused until it ends.
+    pub fn go_on(&self) {
+        if let Some(work) = &self.work {
+            work.held.store(false, Ordering::SeqCst);
+        }
+        info!("tracking goes on");
     }
 
     /// Stores a checkpoint of each running session on this thread now, with

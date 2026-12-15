@@ -7,7 +7,8 @@
 //! backs up. So Game Mode opens no window system: it boots the core and
 //! starts the tracker, discovery, the backups, pairing and the upkeep as
 //! the desktop's setup does, with no pages to tell, and quits as the tray's
-//! Quit does once a signal asks or gamescope's display stops answering.
+//! Quit does once a signal asks or gamescope's display stops answering. A
+//! shutdown waits for the running sessions to close, as on the desktop.
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, Weak, mpsc};
@@ -79,12 +80,16 @@ fn run_core(core: Core, display: &str) -> i32 {
     if let Err(error) = super::socket::serve(Arc::clone(&database), Arc::clone(&live)) {
         warn!("the status for a plugin's panel is not served: {error}");
     }
-    let engine = TrackingEngine::start(
+    let engine = Arc::new(TrackingEngine::start(
         Arc::clone(&database),
         Arc::clone(&live),
         after_play(&core, &local),
         crate::discovery::auto::look_again(),
-    );
+    ));
+    // A shutdown from Game Mode stops the account's services with SIGTERM,
+    // which the mount of an AppImage does not outlive, so logind holds it
+    // until the sessions are closed.
+    crate::platform::session_end::watch_shutdown(Arc::new(Hold(Arc::clone(&engine))));
     boot::start_automatic_backups(Arc::clone(&database), core.assets(), core.context.clone());
     boot::start_key_retries(Nobody, Arc::clone(&database));
     boot::start_backfills(Nobody, Arc::clone(&database), core.assets());
@@ -104,6 +109,20 @@ fn run_core(core: Core, display: &str) -> i32 {
         warn!("automatic backup on quit failed: {error}");
     }
     0
+}
+
+/// What a shutdown does to the tracking of Game Mode, see
+/// `session_end::watch_shutdown`.
+struct Hold(Arc<TrackingEngine>);
+
+impl crate::platform::session_end::Shutdown for Hold {
+    fn close(&self) {
+        self.0.close_sessions();
+    }
+
+    fn go_on(&self) {
+        self.0.go_on();
+    }
 }
 
 /// What hands this PC's play over once a session ended, see `after_play`,
@@ -305,6 +324,11 @@ mod tests {
             .env("DISPLAY", &xvfb.display)
             .env("HOME", &home)
             .env("XDG_RUNTIME_DIR", &runtime)
+            // No logind of the machine the test runs on.
+            .env(
+                "DBUS_SYSTEM_BUS_ADDRESS",
+                format!("unix:path={}", data.join("no-bus").display()),
+            )
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_DATA_HOME")
             .env_remove("XDG_CACHE_HOME")

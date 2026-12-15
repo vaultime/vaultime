@@ -1210,6 +1210,40 @@ fn restore_waits_for_running_games() {
 }
 
 #[test]
+fn go_on_waits_for_restore() {
+    // A shutdown called off while a restore swaps the history.
+    let (db, engine, game_id) = tracking_this_binary();
+    let (db, engine) = (&db, &engine);
+    let open = || sessions::get_active_sessions(db, ENGINE_PC).unwrap().len();
+    engine.close_sessions();
+    let (inside, restoring) = std::sync::mpsc::channel();
+    let (finish, finished) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            engine
+                .while_paused(db, || {
+                    inside.send(()).unwrap();
+                    finished.recv().unwrap();
+                    Ok(())
+                })
+                .unwrap();
+        });
+        restoring.recv().unwrap();
+        engine.go_on();
+        assert!(!engine.is_running());
+        engine.tick_once();
+        assert_eq!(open(), 0, "the restore still pauses tracking");
+        finish.send(()).unwrap();
+    });
+    assert!(engine.is_running());
+    // The game still runs and gets a session of its own.
+    engine.tick_once();
+    assert_eq!(open(), 1);
+    engine.shutdown();
+    assert_eq!(ends_of(db, &game_id), 2);
+}
+
+#[test]
 fn idle_engine_restores_never_tracks() {
     integrity::ledger::act_as(Some(&integrity::ledger::test_pc("phone")));
     let (db, _) = library_with("Phone Game");

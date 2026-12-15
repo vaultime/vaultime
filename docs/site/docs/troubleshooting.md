@@ -68,7 +68,7 @@ The reason is under the session in the journal and in the game's event log. The 
 
 ### Why is a session Recovered?
 
-Vaultime was not running when the session ended, for example after a crash, a power cut or when it was ended from the task manager. It closed the session on its next start with the time up to its last note. When the system asks Vaultime to quit, as at a logout or a shutdown, it closes its sessions first, as **Quit Vaultime** in the tray does. On GNOME, Budgie, Cinnamon, MATE, KDE Plasma and XFCE the desktop also tells Vaultime as you log out, so it closes them before the desktop goes, the AppImage's too. Elsewhere the AppImage is the exception: it runs from a mount that the system ends at the same moment, so a logout may still leave a session to close as Recovered.
+Vaultime was not running when the session ended, for example after a crash, a power cut or when it was ended from the task manager. It closed the session on its next start with the time up to its last note. When the system asks Vaultime to quit, as at a logout or a shutdown, it closes its sessions first, as **Quit Vaultime** in the tray does. On GNOME, Budgie, Cinnamon, MATE, KDE Plasma and XFCE the desktop also tells Vaultime as you log out, and a shutdown on any Linux desktop waits a moment for it, so it closes them before the desktop goes, the AppImage's too. A logout on a desktop started without a session manager, as Sway, Hyprland or niri started from a console, tells nothing and may end Vaultime with the desktop, which leaves a running session to close as Recovered. Without such a notice the AppImage is the exception too: it runs from a mount that the system ends at the same moment as it asks Vaultime to quit.
 
 ### Settings says sessions are missing
 

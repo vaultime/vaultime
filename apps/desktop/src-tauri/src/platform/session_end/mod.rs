@@ -9,6 +9,8 @@
 //! The X session management protocol tells KDE Plasma's and XFCE's, and
 //! Vaultime speaks it only where no gnome-session took it, as the older
 //! ones and Cinnamon's and MATE's speak both, and a client registers once.
+//! logind's delay lock holds every shutdown a moment until the sessions are
+//! closed, from any desktop and from Game Mode.
 //!
 //! Vaultime asks for nothing and shows nothing: it answers each notice at
 //! once and holds the end up no longer than the close takes. A desktop
@@ -20,9 +22,10 @@ use std::time::Duration;
 
 use log::{debug, info, warn};
 
-use crate::constants::SESSION_MANAGER_CALL_TIMEOUT;
+use crate::constants::{LOGIND_CALL_TIMEOUT, SESSION_MANAGER_CALL_TIMEOUT};
 
 mod gnome;
+mod logind;
 mod xsmp;
 
 /// What Vaultime does at the notices.
@@ -34,6 +37,43 @@ pub trait Ending: Send + Sync + 'static {
     fn close(&self);
     /// Quits, once the end came.
     fn quit(&self);
+}
+
+/// What Vaultime does as the system shuts down, see `watch_shutdown`.
+pub trait Shutdown: Send + Sync + 'static {
+    /// Closes the running sessions and holds tracking, as the shutdown
+    /// begins.
+    fn close(&self);
+    /// Tracking goes on, as the shutdown did not happen.
+    fn go_on(&self);
+}
+
+/// Holds each shutdown through logind on a thread of its own until the
+/// running sessions are closed through `shutdown`, while logind runs.
+pub fn watch_shutdown(shutdown: Arc<dyn Shutdown>) {
+    let started = thread::Builder::new()
+        .name("vaultime-shutdown".into())
+        .spawn(move || {
+            let bus = match zbus::blocking::connection::Builder::system()
+                .and_then(|builder| builder.method_timeout(LOGIND_CALL_TIMEOUT).build())
+            {
+                Ok(bus) => bus,
+                Err(error) => {
+                    debug!("no system bus, so no logind tells of a shutdown: {error}");
+                    return;
+                }
+            };
+            match logind::listen(&bus, &shutdown) {
+                Ok(()) => info!("logind no longer tells of a shutdown, as the system bus went"),
+                Err(logind::Refused::NotServed) => debug!("no logind tells of a shutdown"),
+                Err(logind::Refused::Failed(error)) => {
+                    warn!("logind does not tell Vaultime of a shutdown: {error}");
+                }
+            }
+        });
+    if let Err(error) = started {
+        warn!("a shutdown goes unheard: {error}");
+    }
 }
 
 /// Hears the session manager of this login session on a thread of its own,
@@ -166,6 +206,16 @@ mod tests {
 
         fn quit(&self) {
             self.note("quit");
+        }
+    }
+
+    impl Shutdown for Recorded {
+        fn close(&self) {
+            self.note("close");
+        }
+
+        fn go_on(&self) {
+            self.note("go_on");
         }
     }
 

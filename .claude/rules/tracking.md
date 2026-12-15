@@ -105,7 +105,9 @@ each step works.
   `GAME_MODE_EXIT_*` code, which the docs for plugin authors list. It quits
   as the tray's Quit does, closing the sessions and backing up, at a
   signal and once gamescope's display stops answering
-  (`gamescope::watch`), which an ignored test proves on Xvfb. It logs to
+  (`gamescope::watch`), which an ignored test proves on Xvfb, and a
+  shutdown waits for its sessions to close through logind's delay lock, as
+  on the desktop. It logs to
   the standard error and into the desktop's log files, by their name,
   lines and rotation, through the logger a phone takes (`logs/`), so a
   change there is checked for both.
@@ -167,7 +169,8 @@ each step works.
   `shutdown` is safe to call twice: `RunEvent::Exit` then finds nothing to
   close and backs up. A backup cut short costs only itself, as a backup
   counts once its manifest is in place. Game Mode's runner closes on its
-  main thread before its backup too.
+  main thread before its backup too, and holds logind's delay lock as the
+  desktop does, see below.
 - On Linux SIGTERM, SIGHUP and SIGINT quit Vaultime as the tray's Quit
   does (`platform/quit_signals.rs`), so a logout or a shutdown closes the
   running sessions. The same signal again ends it at once. The AppImage's
@@ -203,6 +206,28 @@ each step works.
   gnome-session on a `dbus-daemon` of their own, and a fake X session
   manager through libSM's own side, which an ignored test runs in the Linux
   check.
+- Every shutdown through logind, from any desktop and from Game Mode,
+  waits for the close: Vaultime holds logind's delay lock on the system
+  bus (`session_end/logind.rs`, `Inhibit("shutdown", ..., "delay")`, never
+  a block lock), closes the sessions and holds tracking at
+  `PrepareForShutdown(true)`, which comes before systemd's SIGTERM, then
+  lets go of the lock, and at `PrepareForShutdown(false)` after it, a
+  shutdown that did not happen, takes a new lock and lets go of the hold
+  (`TrackingEngine::go_on`), so tracking goes on unless a restore pauses
+  it. A logind that left the bus took its locks along, so Vaultime waits
+  for the next one and takes a new lock from it. gnome-session never
+  starts again in the same login session (its unit ends the session when
+  it fails), and an X session manager that starts again names another
+  address than the `SESSION_MANAGER` Vaultime started with, so neither is
+  waited for. logind waits up
+  to its `InhibitDelayMaxSec`, 5 seconds by default. Only a signal
+  of the owner of logind's name counts, and the tests run a fake logind on
+  a `dbus-daemon` of their own. A logout on Sway, Hyprland or niri started
+  from a console has no notice at all, so it still ends Vaultime with the
+  display, and the only answer to it would be a core that opens no
+  display, as Game Mode's runner, with the window as its client. The
+  portal's session monitor was left out, as it gives GNOME's clients about
+  60 ms and comes from KDE only after the X session protocol.
 - A Mac holds an `NSProcessInfo` activity while Vaultime runs, so App Nap
   never slows the tracker's ticks, and an observer of AppKit's activation
   reports keeps the front app for the tracker. A start from the login item
