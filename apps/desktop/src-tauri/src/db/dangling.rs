@@ -436,6 +436,8 @@ pub fn fill(db: &Database) -> Result<Filled> {
         let filled = fill_in(conn, this.as_deref())?;
         // Remembered checks go by row numbers, which removed rows give up.
         integrity::forget_checks();
+        // A stand-in shows what was chosen for its game, hidden as it was.
+        crate::db::repo::choices::show_all(conn)?;
         crate::playtime::slices::rebuild_all_in(conn)?;
         Ok(filled)
     });

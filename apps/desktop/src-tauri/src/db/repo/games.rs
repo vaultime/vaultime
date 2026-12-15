@@ -603,8 +603,10 @@ fn real_rows_in(conn: &rusqlite::Connection, ids: &[String]) -> Result<Vec<Game>
 /// as the restore keeps what this PC knows of a device, see
 /// `ledger::keep_seen`. Each keeps where the backup says it comes from, the
 /// backup's artwork, which the restore takes, and what the player chose for
-/// the stand-in, see `keep_stand_in_choices`. A program, folder or launcher
-/// comes along only from a game of this PC, `this`, or for a stand-in of
+/// the stand-in, see `keep_stand_in_choices`, and takes the choices of the
+/// game here where they are newer than the backup's, see `choices`, with
+/// its own values as its row's. A program, folder or launcher comes along
+/// only from a game of this PC, `this`, or for a stand-in of
 /// play this PC did not record, so the tracker never watches for this PC's
 /// own play what another device named.
 pub(crate) fn keep_known(conn: &rusqlite::Connection, local: &Database, this: &str) -> Result<()> {
@@ -632,17 +634,44 @@ pub(crate) fn keep_known(conn: &rusqlite::Connection, local: &Database, this: &s
             .as_deref()
             .is_none_or(|origin| origin == this);
         let program = ours || !own_play;
+        // Its own values, which its row here may hide behind a choice of a
+        // game linked to it, as the stand-in's row there may, see `choices`,
+        // and its choices, which stay by the clock as a merge's do.
+        let (mut title, mut hidden) = (game.title.clone(), game.is_hidden);
         let mut theirs = read(&game.metadata_json);
+        let held = local.with_conn(|local| {
+            choices::own_row(
+                local,
+                "main",
+                &game.id,
+                false,
+                &mut title,
+                &mut hidden,
+                &mut theirs,
+            )?;
+            choices::registers_of(local, &game.id)
+        })?;
+        choices::take_registers(conn, &game.id, &held)?;
+        let (mut standing_hidden, mut standing) =
+            (stand_in.is_hidden, read(&stand_in.metadata_json));
+        let ignored = &mut String::new();
+        choices::own_row(
+            conn,
+            "main",
+            &game.id,
+            false,
+            ignored,
+            &mut standing_hidden,
+            &mut standing,
+        )?;
+        choices::forget_own(conn, &game.id)?;
         theirs.preferred_cover_asset_id = None;
         theirs.cover_crops.clear();
         if !program {
             theirs.launcher_id = None;
         }
-        let metadata = serde_json::to_string(&keep_stand_in_choices(
-            read(&stand_in.metadata_json),
-            theirs,
-        ))
-        .map_err(|error| VaultimeError::Database(format!("invalid metadata json: {error}")))?;
+        let metadata = serde_json::to_string(&keep_stand_in_choices(standing, theirs))
+            .map_err(|error| VaultimeError::Database(format!("invalid metadata json: {error}")))?;
         let taken = |value: &Option<String>| value.clone().filter(|_| program);
         conn.execute(
             "UPDATE games SET title = ?2, executable_path = ?3, install_folder = ?4,
@@ -650,12 +679,12 @@ pub(crate) fn keep_known(conn: &rusqlite::Connection, local: &Database, this: &s
              WHERE id = ?1",
             params![
                 game.id,
-                game.title,
+                title,
                 taken(&game.executable_path),
                 taken(&game.install_folder),
                 taken(&game.launcher_source),
                 metadata,
-                stand_in.is_hidden || game.is_hidden,
+                standing_hidden || hidden,
                 game.created_at,
             ],
         )?;
@@ -754,6 +783,62 @@ mod tests {
         assert_eq!(launcher_id(&game), None);
         assert_eq!(game.title, "Tunic");
         assert_eq!((game.executable_path, game.launcher_source), (None, None));
+    }
+
+    #[test]
+    fn known_game_keeps_newer_choices() {
+        use crate::db::repo::choices::{self, Choice};
+        // The restored library holds the backup's choices for its stand-in,
+        // this PC's library before newer and older ones, and the title the
+        // game had of its own while it showed a linked game's.
+        let restored = test_db();
+        let local = test_db();
+        let at = |ms: i64| clock::of_wall_ms(ms);
+        restored
+            .with_conn(|conn| {
+                conn.execute_batch(
+                    r#"INSERT INTO games (id, title, metadata_json)
+                         VALUES ('tunic', 'Game not in the backup', '{"stand_in":true}');"#,
+                )?;
+                conn.execute(
+                    "INSERT INTO game_choices (game_id, choice, value, clock) VALUES
+                         ('tunic', 'favorite', '0', ?1), ('tunic', 'hidden', '0', ?2)",
+                    params![at(5), at(4)],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        local
+            .with_conn(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO games (id, title, metadata_json)
+                         VALUES ('tunic', 'Tunic, shown', '{}');",
+                )?;
+                conn.execute(
+                    "INSERT INTO game_choices (game_id, choice, value, clock) VALUES
+                         ('tunic', 'favorite', '1', ?1), ('tunic', 'hidden', '1', ?2),
+                         ('tunic', 'title', 'Tunic', ?3)",
+                    params![at(9), at(3), crate::constants::CHOICE_OWN_CLOCK],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        restored
+            .with_conn(|conn| {
+                keep_known(conn, &local, "desktop")?;
+                choices::show_all(conn).map(drop)
+            })
+            .unwrap();
+        let game = get_game(&restored, "tunic").unwrap();
+        assert_eq!((game.title.as_str(), game.is_hidden), ("Tunic", false));
+        let held = |choice| {
+            restored
+                .with_conn(|conn| choices::register(conn, "tunic", choice))
+                .unwrap()
+        };
+        assert_eq!(held(Choice::Favorite), Some(("1".into(), at(9))));
+        assert_eq!(held(Choice::Hidden), Some(("0".into(), at(4))));
+        assert_eq!(held(Choice::Title), None);
     }
 
     #[test]

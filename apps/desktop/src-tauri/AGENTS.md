@@ -304,9 +304,10 @@ Rules that span the core. They add to the invariants of the root.
   and the Copied data folders of
   `apps/desktop/src-tauri/src/backup/AGENTS.md`, and `recovery.rs` the
   Starts and breaks and the Keys of the first.
-- `db/repo/games.rs` and `db/repo/clock.rs` follow the Merges of
-  `apps/desktop/src-tauri/src/backup/AGENTS.md`, where a restore and a
-  merge put known rows in place of stand-ins and links travel.
+- `db/repo/games.rs`, `db/repo/choices.rs` and `db/repo/clock.rs` follow
+  the Merges of `apps/desktop/src-tauri/src/backup/AGENTS.md`, where a
+  restore and a merge put known rows in place of stand-ins and links and a
+  game's choices travel.
 - `db/repo/sessions.rs` follows `apps/desktop/src-tauri/src/playtime/AGENTS.md`,
   and `db/repo/corrections.rs` the trim in its Slices and spans and the
   Copies of a phone's play of `apps/desktop/src-tauri/src/tracking/AGENTS.md`.

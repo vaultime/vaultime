@@ -8,7 +8,7 @@ use crate::assets::{AssetManager, is_plain_name};
 use crate::constants::{ASSET_CACHE_DIR, STAND_IN_PLATFORM};
 use crate::db::connection::Database;
 use crate::db::models::GameMetadata;
-use crate::db::repo::{games, map_db};
+use crate::db::repo::{choices, games, map_db};
 use crate::error::{Result, VaultimeError};
 use crate::integrity::{self, ledger};
 use crate::paths::file_name;
@@ -248,8 +248,10 @@ pub(super) fn copy_in(
 }
 
 /// Lets `new`, which shows an app here in place of `old` from now on, show it
-/// as `old` did: under its title, hidden or not, a favorite or not, stepping
-/// aside or not, and with its cover, which goes along. Its row names the
+/// as `old` did: its row takes the own values of `old`, the title, hidden or
+/// not, a favorite or not, stepping aside or not, where no newer choice of
+/// the games linked says otherwise, see `choices`, and its cover, which goes
+/// along. Its row names the
 /// file in the folder of `new`, where a restore and a merge look for it, and
 /// the cover returned goes there once the merge committed.
 fn carry_over(
@@ -270,7 +272,19 @@ fn carry_over(
             serde_json::from_str(&metadata).unwrap_or_default(),
         ))
     };
-    let (title, hidden, before) = read(old)?;
+    let (mut title, mut hidden, mut before) = read(old)?;
+    // The row of `old` may show the choice of a game linked to it, which
+    // still counts through the links, so `new` takes the own values.
+    choices::own_row(
+        conn,
+        "main",
+        old,
+        true,
+        &mut title,
+        &mut hidden,
+        &mut before,
+    )?;
+    choices::forget_own(conn, new)?;
     let (_, _, mut metadata) = read(new)?;
     metadata.favorite = before.favorite;
     metadata.steps_aside = before.steps_aside;
@@ -387,8 +401,9 @@ fn copy_devices(conn: &Connection, devices: &str, source: &str) -> Result<()> {
     crate::db::repo::devices::clean_names(conn)
 }
 
-/// Games that come along, never tracked here, their status changes and the
-/// links the player chose.
+/// Games that come along, never tracked here, with their own values where
+/// the backup's row showed the choice of a game linked to it there, see
+/// `choices::take_own_values`, and the links the player chose.
 fn copy_games(
     conn: &Connection,
     plan: &Plan,
@@ -411,6 +426,7 @@ fn copy_games(
             .map(|planned| planned.session.game_id.as_str()),
     );
     place_games(conn, &games, source, &own_games)?;
+    choices::take_own_values(conn, SOURCE, &games)?;
     // A game here that counts as another one from now on takes the games
     // that counted as it along, and that one counts as no other, so the map
     // stays flat.
@@ -506,10 +522,42 @@ fn replace_stand_in_devices(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// The statements that put the backup's row of a stand-in's id in its
+/// place, with the metadata, the hidden flag and the title as `?2` to `?4`:
+/// for a game of another device, and for one of this PC's own play, which
+/// keeps where it comes from, its program, folder and launcher.
+fn take_row_statements(conn: &Connection) -> Result<(String, String)> {
+    let take_row = |kept: &[&str]| -> Result<String> {
+        let game_columns = table_columns(conn, "main", "games")?
+            .into_iter()
+            .filter(|column| column != "id" && !kept.contains(&column.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Ok(format!(
+            "UPDATE main.games SET ({game_columns}) =
+                 (SELECT {game_columns} FROM {SOURCE}.games AS theirs WHERE theirs.id = ?1),
+                 metadata_json = ?2, is_hidden = ?3, title = ?4
+             WHERE id = ?1"
+        ))
+    };
+    let chosen = ["metadata_json", "is_hidden", "title"];
+    let placed = [
+        "origin_device_id",
+        "executable_path",
+        "install_folder",
+        "launcher_source",
+    ];
+    Ok((
+        take_row(&chosen)?,
+        take_row(&[&chosen[..], &placed[..]].concat())?,
+    ))
+}
+
 /// Puts the rows the backup of `source` holds in place of the stand-ins
 /// here, see `db::dangling`, unless they are stand-ins there too. A device
 /// takes the backup's row of its id and stays merged. A game takes the
-/// backup's row of its id, keeps what the player chose for it here, see
+/// backup's row of its id with its own values, see `choices::own_row`,
+/// keeps what the player chose for it here, see
 /// `games::keep_stand_in_choices`, and its artwork comes along as a new
 /// game's does. One of this PC's own play stays this PC's own and takes no
 /// program, folder or launcher, as a merge never takes a backup of this PC,
@@ -523,18 +571,11 @@ pub(super) fn replace_stand_ins(
     source: &str,
     asset_manager: &AssetManager,
 ) -> Result<(Vec<String>, CopiedArt)> {
-    let columns = |table: &str, kept: &[&str]| -> Result<String> {
-        Ok(table_columns(conn, "main", table)?
-            .into_iter()
-            .filter(|column| column != "id" && !kept.contains(&column.as_str()))
-            .collect::<Vec<_>>()
-            .join(", "))
-    };
     replace_stand_in_devices(conn)?;
-    let found: Vec<(String, String, bool, String, bool)> = {
+    let found: Vec<(String, String, bool, String, bool, String)> = {
         let mut stmt = conn.prepare(&format!(
             "SELECT games.id, games.metadata_json, games.is_hidden,
-                    theirs.metadata_json, theirs.is_hidden
+                    theirs.metadata_json, theirs.is_hidden, theirs.title
              FROM main.games JOIN {SOURCE}.games AS theirs ON theirs.id = games.id
              WHERE {}",
             games::STAND_IN_SQL
@@ -546,28 +587,12 @@ pub(super) fn replace_stand_ins(
                 row.get(2)?,
                 row.get(3)?,
                 row.get(4)?,
+                row.get(5)?,
             ))
         })?;
         rows.collect::<rusqlite::Result<_>>()?
     };
-    let take_row = |kept: &[&str]| -> Result<String> {
-        let game_columns = columns("games", kept)?;
-        Ok(format!(
-            "UPDATE main.games SET ({game_columns}) =
-                 (SELECT {game_columns} FROM {SOURCE}.games AS theirs WHERE theirs.id = ?1),
-                 metadata_json = ?2, is_hidden = ?3
-             WHERE id = ?1"
-        ))
-    };
-    let take_other = take_row(&["metadata_json", "is_hidden"])?;
-    let take_own = take_row(&[
-        "metadata_json",
-        "is_hidden",
-        "origin_device_id",
-        "executable_path",
-        "install_folder",
-        "launcher_source",
-    ])?;
+    let (take_other, take_own) = take_row_statements(conn)?;
     let this = ledger::this_device()?;
     let mut own_play = conn.prepare(
         "SELECT origin_device_id IS NULL OR origin_device_id = ?2
@@ -576,7 +601,7 @@ pub(super) fn replace_stand_ins(
     )?;
     let read = |json: &str| serde_json::from_str::<GameMetadata>(json).unwrap_or_default();
     let (mut replaced, mut others) = (Vec::new(), Vec::new());
-    for (id, ours, hidden_here, theirs, hidden_there) in found {
+    for (id, ours, mut hidden_here, theirs, mut hidden_there, mut title) in found {
         let mut theirs = read(&theirs);
         if theirs.stand_in {
             continue;
@@ -585,11 +610,33 @@ pub(super) fn replace_stand_ins(
         if own {
             theirs.launcher_id = None;
         }
-        let metadata = serde_json::to_string(&games::keep_stand_in_choices(read(&ours), theirs))
+        // Each row may show the choice of a game linked to it, the backup's
+        // there and the stand-in's here, so each brings its own values.
+        let mut ours = read(&ours);
+        choices::own_row(
+            conn,
+            SOURCE,
+            &id,
+            false,
+            &mut title,
+            &mut hidden_there,
+            &mut theirs,
+        )?;
+        choices::own_row(
+            conn,
+            "main",
+            &id,
+            false,
+            &mut String::new(),
+            &mut hidden_here,
+            &mut ours,
+        )?;
+        choices::forget_own(conn, &id)?;
+        let metadata = serde_json::to_string(&games::keep_stand_in_choices(ours, theirs))
             .map_err(|error| VaultimeError::Database(format!("invalid metadata json: {error}")))?;
         conn.execute(
             if own { &take_own } else { &take_other },
-            params![id, metadata, hidden_here || hidden_there],
+            params![id, metadata, hidden_here || hidden_there, title],
         )?;
         if !own {
             others.push(id.clone());

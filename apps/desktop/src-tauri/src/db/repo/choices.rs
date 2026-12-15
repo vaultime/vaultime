@@ -20,10 +20,18 @@
 //! shows its own values, and an unlinked one shows them again. So the rows
 //! follow from the registers and the links alone, the same on every device,
 //! though each device keeps its own game as the one the other counts as.
+//!
+//! Every merge takes the registers of the backup, see `take_in`, without
+//! the flags from before of a backup made before the choices, see
+//! `forget_before`, and a restore takes the backup's in place of these. A game's own value kept
+//! while its row shows another game's choice never travels as a choice: a
+//! game that comes along takes it into its row, see `take_own_values`.
 
 use std::collections::HashMap;
+use std::path::Path;
 
-use rusqlite::{Connection, params};
+use log::warn;
+use rusqlite::{Connection, named_params, params};
 
 use crate::constants::{CHOICE_BEFORE_CLOCK, CHOICE_OWN_CLOCK};
 use crate::db::models::GameMetadata;
@@ -445,6 +453,246 @@ fn write_row(conn: &Connection, row: &Row, values: &Values) -> Result<()> {
     Ok(())
 }
 
+/// Whether the database at `path`, the staged copy of a backup before its
+/// migrations, predates the choices. Its migration then keeps the flags its
+/// own games show as choices from before the clock, which a merge does not
+/// take, see `forget_before`. A file that does not read predates nothing
+/// here, as the checks of the staged copy refuse it with their own words.
+pub(crate) fn predates(path: &Path) -> bool {
+    let held = Connection::open(path).and_then(|conn| {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE type = 'table' AND name = 'game_choices')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+    });
+    held.is_ok_and(|held| !held)
+}
+
+/// Forgets the flags from before the clock in the staged copy of a backup
+/// that predates the choices, see `predates`, before a merge takes its
+/// choices: its device may have cleared one since and before it updated,
+/// and nothing in the backup tells, so it would come back there. Such a
+/// backup's flags come in with a game's first copy, as they did, and its
+/// device's own update keeps them as choices.
+pub(crate) fn forget_before(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "DELETE FROM game_choices WHERE clock = ?1",
+        [CHOICE_BEFORE_CLOCK],
+    )?;
+    Ok(())
+}
+
+/// Whether a register of the backup attached as `theirs` follows the rules
+/// a choice made here follows, in SQL: a flag, or a title that is not blank
+/// to the player's edit, `:blank` listing the games whose title is, with a
+/// clock of a choice no later than `clock::LIMIT`, `:limit`, or a set flag
+/// from before the clock, `:before`.
+const FOLLOWS_RULES: &str = "typeof(theirs.game_id) = 'text' AND typeof(theirs.value) = 'text'
+     AND typeof(theirs.clock) = 'integer' AND theirs.clock <= :limit
+     AND ((theirs.choice = 'title' AND theirs.clock > 0
+           AND theirs.game_id NOT IN (SELECT value FROM json_each(:blank)))
+       OR (theirs.choice IN ('hidden', 'favorite', 'steps_aside')
+           AND ((theirs.value IN ('0', '1') AND theirs.clock > 0)
+             OR (theirs.value = '1' AND theirs.clock = :before))))";
+
+/// What a register that comes in does to one held here: the newer one
+/// stays, the larger value where they share a number.
+const NEWER_WINS: &str = "ON CONFLICT(game_id, choice) DO UPDATE
+     SET value = excluded.value, clock = excluded.clock
+     WHERE excluded.clock > main.game_choices.clock
+        OR (excluded.clock = main.game_choices.clock
+            AND excluded.value > main.game_choices.value)";
+
+/// Takes the registers of the backup attached as `schema`, inside the
+/// transaction of a merge, see `NEWER_WINS`, also of games not here yet,
+/// which wait for them. A game's own value never comes from another
+/// device, and a register that breaks the rules a choice made here follows
+/// stays out. The caller runs `show_all`.
+pub(crate) fn take_in(conn: &Connection, schema: &str) -> Result<()> {
+    let blank = serde_json::to_string(&blank_titles(conn, schema)?)
+        .map_err(|error| VaultimeError::Database(format!("game ids not listed: {error}")))?;
+    let left: i64 = conn.query_row(
+        &format!(
+            "SELECT COUNT(*) FROM {schema}.game_choices AS theirs
+             WHERE theirs.clock IS NOT :own AND NOT ({FOLLOWS_RULES})"
+        ),
+        named_params! {
+            ":own": CHOICE_OWN_CLOCK,
+            ":before": CHOICE_BEFORE_CLOCK,
+            ":limit": clock::LIMIT,
+            ":blank": blank,
+        },
+        |row| row.get(0),
+    )?;
+    if left > 0 {
+        warn!("{left} choices of games that came in break the rules of a choice, so they stay out");
+    }
+    conn.execute(
+        &format!(
+            "INSERT INTO main.game_choices (game_id, choice, value, clock)
+             SELECT theirs.game_id, theirs.choice, theirs.value, theirs.clock
+             FROM {schema}.game_choices AS theirs WHERE {FOLLOWS_RULES}
+             {NEWER_WINS}"
+        ),
+        named_params! {
+            ":before": CHOICE_BEFORE_CLOCK,
+            ":limit": clock::LIMIT,
+            ":blank": blank,
+        },
+    )?;
+    Ok(())
+}
+
+/// The games of the database attached as `schema` whose title register is
+/// blank as the player's edit reads it, see `choose`, which trims all white
+/// space where SQL trims spaces alone.
+fn blank_titles(conn: &Connection, schema: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT game_id, value FROM {schema}.game_choices
+         WHERE choice = 'title' AND typeof(game_id) = 'text' AND typeof(value) = 'text'"
+    ))?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut blank = Vec::new();
+    for row in rows {
+        let (game, value) = row?;
+        if value.trim().is_empty() {
+            blank.push(game);
+        }
+    }
+    Ok(blank)
+}
+
+/// A register as `registers_of` reads it: the choice, its value and clock.
+pub(crate) type Held = (String, String, i64);
+
+/// The registers of `game_id`, without the own values kept aside, which
+/// `own_row` reads.
+pub(crate) fn registers_of(conn: &Connection, game_id: &str) -> Result<Vec<Held>> {
+    let mut stmt = conn.prepare(
+        "SELECT choice, value, clock FROM main.game_choices WHERE game_id = ?1 AND clock != ?2",
+    )?;
+    let rows = stmt.query_map(params![game_id, CHOICE_OWN_CLOCK], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Takes `registers` of `game_id` that another library of this device held,
+/// see `registers_of`, the newer one staying, see `NEWER_WINS`.
+pub(crate) fn take_registers(conn: &Connection, game_id: &str, registers: &[Held]) -> Result<()> {
+    let mut stmt = conn.prepare(&format!(
+        "INSERT INTO main.game_choices (game_id, choice, value, clock)
+         VALUES (?1, ?2, ?3, ?4) {NEWER_WINS}"
+    ))?;
+    for (choice, value, clock) in registers {
+        stmt.execute(params![game_id, choice, value, clock])?;
+    }
+    Ok(())
+}
+
+/// The own values of `game_id` the database attached as `schema` keeps
+/// while its row shows the choice of a game linked to it, see `show_all`,
+/// or with `every` its every register, as its row there may hide them.
+fn own_in(
+    conn: &Connection,
+    schema: &str,
+    game_id: &str,
+    every: bool,
+) -> Result<Vec<(Choice, String)>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT choice, value FROM {schema}.game_choices
+         WHERE game_id = ?1 AND (?2 OR clock = ?3) AND typeof(value) = 'text'"
+    ))?;
+    let rows = stmt.query_map(params![game_id, every, CHOICE_OWN_CLOCK], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut own = Vec::new();
+    for row in rows {
+        let (choice, value) = row?;
+        if let Some(choice) = Choice::named(&choice) {
+            own.push((choice, value));
+        }
+    }
+    Ok(own)
+}
+
+/// Puts into `title`, `hidden` and `metadata`, the row of `game_id` as the
+/// database attached as `schema` holds it, its own values, see `own_in`. A
+/// title that is empty after trimming stays out.
+pub(crate) fn own_row(
+    conn: &Connection,
+    schema: &str,
+    game_id: &str,
+    every: bool,
+    title: &mut String,
+    hidden: &mut bool,
+    metadata: &mut GameMetadata,
+) -> Result<()> {
+    for (choice, value) in own_in(conn, schema, game_id, every)? {
+        let on = value == flag(true);
+        match choice {
+            Choice::Title if !value.trim().is_empty() => title.clone_from(&value),
+            Choice::Title => {}
+            Choice::Hidden => *hidden = on,
+            Choice::Favorite => metadata.favorite = on,
+            Choice::StepsAside => metadata.steps_aside = on,
+        }
+    }
+    Ok(())
+}
+
+/// Puts into the rows of the games `ids` here, a JSON list, that came from
+/// the backup attached as `schema` their own values, where that backup's
+/// row of a game showed the choice of a game linked to it there.
+pub(crate) fn take_own_values(conn: &Connection, schema: &str, ids: &str) -> Result<()> {
+    let games: Vec<String> = {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT DISTINCT game_id FROM {schema}.game_choices
+             WHERE clock = ?1 AND game_id IN (SELECT value FROM json_each(?2))"
+        ))?;
+        let rows = stmt.query_map(params![CHOICE_OWN_CLOCK, ids], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for game in games {
+        let (mut title, mut hidden, metadata): (String, bool, String) = conn.query_row(
+            "SELECT title, is_hidden, metadata_json FROM main.games WHERE id = ?1",
+            [&game],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let mut metadata = read_metadata(&metadata);
+        own_row(
+            conn,
+            schema,
+            &game,
+            false,
+            &mut title,
+            &mut hidden,
+            &mut metadata,
+        )?;
+        let metadata = serde_json::to_string(&metadata)
+            .map_err(|error| VaultimeError::Database(format!("invalid metadata json: {error}")))?;
+        conn.execute(
+            "UPDATE main.games SET title = ?2, is_hidden = ?3, metadata_json = ?4 WHERE id = ?1",
+            params![game, title, hidden, metadata],
+        )?;
+    }
+    Ok(())
+}
+
+/// Drops the own values here of `game_id` kept while its row showed a
+/// choice of a game linked to it, as its row takes other own values now.
+pub(crate) fn forget_own(conn: &Connection, game_id: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM main.game_choices WHERE game_id = ?1 AND clock = ?2",
+        params![game_id, CHOICE_OWN_CLOCK],
+    )?;
+    Ok(())
+}
+
 /// The register of `choice` of `game_id`, as its value and clock.
 #[cfg(test)]
 pub(crate) fn register(
@@ -743,6 +991,22 @@ mod tests {
         games::set_favorite(&db, &hades, true).unwrap();
         assert!(games::delete_game(&db, &hades).unwrap());
         assert_eq!(held(&db, &hades, Choice::Favorite), None);
+    }
+
+    #[test]
+    fn unreadable_file_predates_nothing() {
+        let dir = crate::test_support::scratch("predates");
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("old.db");
+        crate::db::migrate::apply_before(&Connection::open(&old).unwrap(), "0028").unwrap();
+        assert!(predates(&old));
+        let current = dir.join("current.db");
+        drop(Database::open(&current).unwrap());
+        assert!(!predates(&current));
+        // The checks of the staged copy refuse it with their own words.
+        let text = dir.join("text.db");
+        std::fs::write(&text, "no database, only words that run on and on").unwrap();
+        assert!(!predates(&text));
     }
 
     #[test]

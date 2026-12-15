@@ -7134,6 +7134,30 @@ fn first_added_game_shows_app() {
 }
 
 #[test]
+fn carried_app_keeps_own_values() {
+    let (old, theirs, new, ours) = two_phones();
+    // A third phone's game of the app, a heart on it there.
+    let third = Pc::phone("third-phone");
+    let hearted = third.pick(DRIFT);
+    added_at(&third, &hearted, "2026-10-03 09:00:00");
+    third.play_at(&hearted, "2026-10-07T18:00:00Z", 10);
+    favorite(&third, &hearted, true);
+    let desktop = Pc::new("desktop");
+    desktop.merge(&new.back_up(), &[]);
+    desktop.merge(&third.back_up(), &[]);
+    assert!(choices_of(&desktop, &ours).2);
+    // The game added first comes and shows the app from now on.
+    desktop.merge(&old.back_up(), &[]);
+    assert_eq!(desktop.shown(), std::slice::from_ref(&theirs));
+    assert!(choices_of(&desktop, &theirs).2);
+    // The heart was the third phone's game's, which goes its own way.
+    desktop.act();
+    games::link_game(&desktop.db, &hearted, None).unwrap();
+    assert!(!choices_of(&desktop, &theirs).2);
+    assert!(choices_of(&desktop, &hearted).2);
+}
+
+#[test]
 fn one_backup_app_games_agree() {
     // Two phones' games of one app come in one backup, kept apart there.
     let (old, theirs, new, ours) = two_phones();
@@ -7430,6 +7454,444 @@ fn foreign_link_points_here() {
     // And the removal reaches the laptop.
     laptop.merge(&desktop.back_up(), &[]);
     assert!(!one_game(&laptop, &theirs, &ours));
+}
+
+/// The title, hidden flag and favorite `pc` shows for `game`.
+fn choices_of(pc: &Pc, game: &str) -> (String, bool, bool) {
+    let game = games::get_game(&pc.db, game).unwrap();
+    let metadata: crate::db::models::GameMetadata =
+        serde_json::from_str(&game.metadata_json).unwrap_or_default();
+    (game.title, game.is_hidden, metadata.favorite)
+}
+
+fn rename_game(pc: &Pc, game: &str, title: &str) {
+    pc.act();
+    let input = crate::db::models::UpdateGame {
+        title: Some(title.into()),
+        executable_path: None,
+        install_folder: None,
+        launcher_source: None,
+        is_hidden: None,
+    };
+    games::update_game(&pc.db, game, &input).unwrap();
+}
+
+fn hide_game(pc: &Pc, game: &str) {
+    pc.act();
+    let input = crate::db::models::UpdateGame {
+        title: None,
+        executable_path: None,
+        install_folder: None,
+        launcher_source: None,
+        is_hidden: Some(true),
+    };
+    games::update_game(&pc.db, game, &input).unwrap();
+}
+
+fn favorite(pc: &Pc, game: &str, on: bool) {
+    pc.act();
+    games::set_favorite(&pc.db, game, on).unwrap();
+}
+
+#[test]
+fn choices_travel_in_any_order() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let hades = laptop.game("Hades", None);
+    let celeste = laptop.game("Celeste", None);
+    laptop.play(&hades, 20);
+    laptop.play(&celeste, 20);
+    desktop.merge(&laptop.back_up(), &[]);
+    // A week later: a heart on the desktop, then on the laptop a new name,
+    // a hidden game and a heart set and taken back.
+    favorite(&desktop, &hades, true);
+    rename_game(&laptop, &hades, "Hades (2018)");
+    hide_game(&laptop, &celeste);
+    favorite(&laptop, &hades, true);
+    favorite(&laptop, &hades, false);
+    let (desktop_backup, laptop_backup) = (desktop.back_up(), laptop.back_up());
+
+    let expected = [
+        ("Hades (2018)".to_owned(), false, false),
+        ("Celeste".to_owned(), true, false),
+    ];
+    let first = Pc::new("tablet");
+    first.merge(&desktop_backup, &[]);
+    first.merge(&laptop_backup, &[]);
+    let other_way = Pc::new("tower");
+    other_way.merge(&laptop_backup, &[]);
+    other_way.merge(&desktop_backup, &[]);
+    desktop.merge(&laptop_backup, &[]);
+    laptop.merge(&desktop_backup, &[]);
+    for pc in [&first, &other_way, &desktop, &laptop] {
+        assert_eq!([choices_of(pc, &hades), choices_of(pc, &celeste)], expected);
+    }
+}
+
+#[test]
+fn equal_clocks_take_larger_value() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let hades = laptop.game("Hades", None);
+    laptop.play(&hades, 20);
+    desktop.merge(&laptop.back_up(), &[]);
+    // Two devices that came to the same number of the clock.
+    let clock = crate::db::repo::clock::of_wall_ms(Utc::now().timestamp_millis());
+    for (pc, on, title) in [(&desktop, "1", "Alpha"), (&laptop, "0", "Beta")] {
+        pc.db
+            .with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO game_choices (game_id, choice, value, clock) VALUES
+                         (?1, 'favorite', ?2, ?4), (?1, 'title', ?3, ?4)",
+                    params![hades, on, title, clock],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    }
+    let (desktop_backup, laptop_backup) = (desktop.back_up(), laptop.back_up());
+    desktop.merge(&laptop_backup, &[]);
+    laptop.merge(&desktop_backup, &[]);
+    for pc in [&desktop, &laptop] {
+        assert_eq!(choices_of(pc, &hades), ("Beta".to_owned(), false, true));
+    }
+}
+
+#[test]
+fn old_backup_brings_no_flags() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let hades = laptop.game("Hades", None);
+    laptop.play(&hades, 20);
+    desktop.merge(&laptop.back_up(), &[]);
+    // The desktop took its heart back after the update.
+    favorite(&desktop, &hades, true);
+    favorite(&desktop, &hades, false);
+    let tunic = laptop.game("Tunic", None);
+    laptop.play(&tunic, 20);
+    // A backup the laptop made with 0.8, whose rows held a heart for both
+    // and Tunic hidden, which it took back before it updated.
+    let backup = laptop.back_up();
+    rewrite_as(
+        &backup,
+        |conn| {
+            conn.execute_batch(&format!(
+                r#"DROP TABLE game_choices;
+                   DELETE FROM _migrations WHERE name = '0028_game_choices';
+                   UPDATE games SET metadata_json = '{{"favorite":true}}'
+                       WHERE id IN ('{hades}', '{tunic}');
+                   UPDATE games SET is_hidden = 1 WHERE id = '{tunic}';"#
+            ))
+            .unwrap();
+        },
+        |manifest| {
+            manifest.backup_version = 8;
+            manifest
+                .schema_migrations
+                .retain(|name| name != "0028_game_choices");
+        },
+    );
+    desktop.merge(&backup, &[]);
+    // Hades keeps the choice made since, Tunic comes as the backup shows it.
+    assert_eq!(
+        choices_of(&desktop, &hades),
+        ("Hades".to_owned(), false, false)
+    );
+    assert_eq!(
+        choices_of(&desktop, &tunic),
+        ("Tunic".to_owned(), true, true)
+    );
+    // And none of its flags goes back to the laptop as a choice.
+    laptop.merge(&desktop.back_up(), &[]);
+    assert_eq!(
+        choices_of(&laptop, &tunic),
+        ("Tunic".to_owned(), false, false)
+    );
+}
+
+#[test]
+fn broken_choices_stay_out() {
+    use crate::db::repo::clock;
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let hades = laptop.game("Hades", None);
+    laptop.play(&hades, 20);
+    desktop.merge(&laptop.back_up(), &[]);
+    let backup = laptop.back_up();
+    // Registers no Vaultime writes for another device: an own value, a
+    // clock of none, a title or a cleared flag from before.
+    rewrite_as(
+        &backup,
+        |conn| {
+            conn.execute(
+                "INSERT INTO game_choices (game_id, choice, value, clock) VALUES
+                     (?1, 'favorite', '1', ?2), (?1, 'hidden', '1', 0),
+                     (?1, 'title', 'Old name', -1), (?1, 'steps_aside', '0', -1)",
+                params![hades, i64::MIN],
+            )
+            .unwrap();
+        },
+        |_| {},
+    );
+    desktop.merge(&backup, &[]);
+    assert_eq!(
+        choices_of(&desktop, &hades),
+        ("Hades".to_owned(), false, false)
+    );
+    let held: i64 = desktop
+        .db
+        .with_conn(|conn| {
+            conn.query_row("SELECT COUNT(*) FROM game_choices", [], |row| row.get(0))
+                .map_err(map_db)
+        })
+        .unwrap();
+    assert_eq!(held, 0);
+    // Clocks that are no whole numbers.
+    let backup = laptop.back_up();
+    rewrite_as(
+        &backup,
+        |conn| {
+            conn.execute(
+                "INSERT INTO game_choices (game_id, choice, value, clock) VALUES
+                     (?1, 'hidden', '1', 'soon'), (?1, 'title', 'Fake', 1.5)",
+                [&hades],
+            )
+            .unwrap();
+        },
+        |_| {},
+    );
+    desktop.merge(&backup, &[]);
+    assert_eq!(
+        choices_of(&desktop, &hades),
+        ("Hades".to_owned(), false, false)
+    );
+    // The clock's last number, which would stop it, and a title of white
+    // space only, which an edit here refuses.
+    let backup = laptop.back_up();
+    rewrite_as(
+        &backup,
+        |conn| {
+            conn.execute(
+                "INSERT INTO game_choices (game_id, choice, value, clock) VALUES
+                     (?1, 'favorite', '1', ?2), (?1, 'title', ?3, ?4)",
+                params![hades, i64::MAX, "\u{3000}\t", clock::of_wall_ms(1)],
+            )
+            .unwrap();
+        },
+        |_| {},
+    );
+    desktop.merge(&backup, &[]);
+    assert_eq!(
+        choices_of(&desktop, &hades),
+        ("Hades".to_owned(), false, false)
+    );
+    desktop
+        .db
+        .with_conn(|conn| {
+            assert!(clock::next(conn)? < clock::LIMIT);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn old_restore_brings_no_flags() {
+    let laptop = Pc::new("laptop");
+    let hades = laptop.game("Hades", None);
+    laptop.play(&hades, 20);
+    // A backup the laptop made with 0.8, whose row held Hades hidden.
+    let backup = laptop.back_up();
+    rewrite_as(
+        &backup,
+        |conn| {
+            conn.execute_batch(&format!(
+                "DROP TABLE game_choices;
+                 DELETE FROM _migrations WHERE name = '0028_game_choices';
+                 UPDATE games SET is_hidden = 1 WHERE id = '{hades}';"
+            ))
+            .unwrap();
+        },
+        |manifest| {
+            manifest.backup_version = 8;
+            manifest
+                .schema_migrations
+                .retain(|name| name != "0028_game_choices");
+        },
+    );
+    let desktop = Pc::new("desktop");
+    desktop.act();
+    import_local_backup(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        false,
+    )
+    .unwrap();
+    // It shows as the backup shows it, and the flag, which the laptop may
+    // have cleared since, travels no further.
+    assert!(choices_of(&desktop, &hades).1);
+    let held = desktop
+        .db
+        .with_conn(|conn| {
+            crate::db::repo::choices::register(
+                conn,
+                &hades,
+                crate::db::repo::choices::Choice::Hidden,
+            )
+        })
+        .unwrap();
+    assert_eq!(held, None);
+}
+
+#[test]
+fn linked_games_share_choices() {
+    let (desktop, laptop, theirs, ours) = linked_on_the_laptop();
+    desktop.merge(&laptop.back_up(), &[]);
+    // Each shows its own game, the other one linked to it.
+    assert_eq!(desktop.links()[&ours], theirs);
+    favorite(&desktop, &theirs, true);
+    laptop.merge(&desktop.back_up(), &[]);
+    assert_eq!(
+        choices_of(&laptop, &ours),
+        ("Hades".to_owned(), false, true)
+    );
+    rename_game(&laptop, &ours, "Hades II");
+    desktop.merge(&laptop.back_up(), &[]);
+    assert_eq!(
+        choices_of(&desktop, &theirs),
+        ("Hades II".to_owned(), false, true)
+    );
+    // The laptop's game shows its own name in the list of what counts.
+    assert_eq!(choices_of(&desktop, &ours).0, "Hades II");
+    assert_eq!(choices_of(&laptop, &theirs).0, "Hades");
+}
+
+#[test]
+fn stand_in_row_keeps_choices() {
+    let laptop = Pc::new("laptop-stand-in-choices");
+    let tunic = laptop.game("Tunic", None);
+    laptop.play(&tunic, 15);
+    let desktop = Pc::new("desktop-stand-in-choices");
+    desktop.merge(&backup_without(&laptop, &tunic), &[]);
+    favorite(&desktop, &tunic, true);
+    hide_game(&laptop, &tunic);
+    desktop.merge(&laptop.back_up(), &[]);
+    let game = games::get_game(&desktop.db, &tunic).unwrap();
+    assert!(!games::is_stand_in(&game));
+    assert_eq!(
+        choices_of(&desktop, &tunic),
+        ("Tunic".to_owned(), true, true)
+    );
+}
+
+#[test]
+fn restore_takes_backup_choices() {
+    let laptop = Pc::new("laptop");
+    let hades = laptop.game("Hades", None);
+    laptop.play(&hades, 20);
+    let spare = Pc::new("spare");
+    spare.merge(&laptop.back_up(), &[]);
+    hide_game(&spare, &hades);
+    favorite(&laptop, &hades, true);
+    rename_game(&laptop, &hades, "Hades (2018)");
+    spare.act();
+    import_local_backup(
+        &spare.db,
+        &spare.assets,
+        &spare.context,
+        &laptop.back_up(),
+        false,
+    )
+    .unwrap();
+    // The restore takes the backup's choices in place of those here.
+    assert_eq!(
+        choices_of(&spare, &hades),
+        ("Hades (2018)".to_owned(), false, true)
+    );
+    // Its registers come with it, so a later change elsewhere is newer.
+    let held = |pc: &Pc| {
+        pc.db
+            .with_conn(|conn| {
+                crate::db::repo::choices::register(
+                    conn,
+                    &hades,
+                    crate::db::repo::choices::Choice::Favorite,
+                )
+            })
+            .unwrap()
+    };
+    assert_eq!(held(&spare), held(&laptop));
+}
+
+#[test]
+fn merged_switch_counts_play() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let client = laptop.game("Client", None);
+    let duel = laptop.game("Duel", None);
+    let session = laptop.play_at(&client, "2026-09-28T16:00:00Z", 180);
+    laptop.play_at(&duel, "2026-09-28T16:30:00Z", 150);
+    desktop.merge(&laptop.back_up(), &[]);
+    let counted = |pc: &Pc| -> i64 {
+        pc.db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT COALESCE(SUM(runtime_ms), 0) FROM play_slices WHERE session_id = ?1",
+                    [&session],
+                    |row| row.get(0),
+                )
+                .map_err(map_db)
+            })
+            .unwrap()
+    };
+    assert_eq!(counted(&desktop), 180 * MINUTE);
+    laptop.act();
+    crate::library::set_steps_aside(&laptop.db, &client, true).unwrap();
+    desktop.merge(&laptop.back_up(), &[]);
+    assert_eq!(counted(&desktop), 30 * MINUTE);
+    assert_eq!(counted(&desktop), counted(&laptop));
+}
+
+#[test]
+fn game_comes_with_own_values() {
+    let (desktop, laptop, theirs, ours) = linked_on_the_laptop();
+    desktop.merge(&laptop.back_up(), &[]);
+    favorite(&laptop, &ours, true);
+    desktop.merge(&laptop.back_up(), &[]);
+    // The desktop's game shows the heart of the laptop's linked to it.
+    assert!(choices_of(&desktop, &theirs).2);
+    let tablet = Pc::new("tablet");
+    tablet.merge(&desktop.back_up(), &[]);
+    tablet.act();
+    if tablet.links().contains_key(&ours) {
+        games::link_game(&tablet.db, &ours, None).unwrap();
+    }
+    // On its own it shows its own, as on the desktop once unlinked.
+    assert!(!choices_of(&tablet, &theirs).2);
+    desktop.act();
+    games::link_game(&desktop.db, &ours, None).unwrap();
+    assert!(!choices_of(&desktop, &theirs).2);
+}
+
+#[test]
+fn stand_in_shows_game_choices() {
+    let pc = Pc::new("desktop");
+    let hades = pc.game("Hades", None);
+    pc.play(&hades, 10);
+    hide_game(&pc, &hades);
+    pc.db
+        .with_conn(|conn| {
+            conn.execute_batch(&format!(
+                "PRAGMA foreign_keys=OFF; DELETE FROM games WHERE id = '{hades}'; PRAGMA foreign_keys=ON;"
+            ))
+            .map_err(map_db)
+        })
+        .unwrap();
+    crate::db::dangling::fill(&pc.db).unwrap();
+    let stand_in = games::get_game(&pc.db, &hades).unwrap();
+    assert!(games::is_stand_in(&stand_in));
+    assert!(stand_in.is_hidden);
 }
 
 #[test]

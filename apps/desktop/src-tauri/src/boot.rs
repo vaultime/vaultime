@@ -1357,6 +1357,47 @@ mod tests {
         integrity::ledger::act_as(None);
     }
 
+    #[test]
+    fn copied_folder_keeps_choices() {
+        use crate::db::repo::choices::{self, Choice};
+        use crate::db::repo::games;
+        let dir = crate::test_support::scratch("copied-choices");
+        let first = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let old = first.context.device_id.clone();
+        let session = played_once(&first.database, &old);
+        let game: String = first
+            .database
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT game_id FROM sessions WHERE id = ?1",
+                    [&session],
+                    |row| row.get(0),
+                )
+                .map_err(db::repo::map_db)
+            })
+            .unwrap();
+        games::set_favorite(&first.database, &game, true).unwrap();
+        let held = |database: &Database| {
+            database
+                .with_conn(|conn| choices::register(conn, &game, Choice::Favorite))
+                .unwrap()
+        };
+        let before = held(&first.database);
+        drop(first);
+        integrity::ledger::act_on_machine(Some("other-machine"));
+        let copy = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        // The copy restores its own backup, choices and their clocks along.
+        assert!(
+            games::get_game(&copy.database, &game)
+                .unwrap()
+                .metadata_json
+                .contains("favorite")
+        );
+        assert_eq!(held(&copy.database), before);
+        integrity::ledger::act_on_machine(Some("test-machine"));
+        integrity::ledger::act_as(None);
+    }
+
     /// Turns the folder at `dir` of the PC `old` into a new PC as a start on
     /// another machine does, up to where it went down before the copied play
     /// came in. Returns the backup that waits.

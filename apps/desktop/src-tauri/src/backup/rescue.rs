@@ -7,7 +7,9 @@
 //! from a copy of the database set aside, each only when its events form a
 //! sound chain that this device's own keys pinned in that database's
 //! ledger, and when it passes its check again in its new place. The new
-//! ledger notes that it took them in. Sessions that ledger notes the player
+//! ledger notes that it took them in. The choices made there come by the
+//! clock, as in a merge, see `choices`, and a game the backup lacks with
+//! its own values. Sessions that ledger notes the player
 //! removed since stay removed. Everything else stays only in the database
 //! set aside, which never changes.
 
@@ -25,8 +27,8 @@ use crate::assets::is_plain_name;
 use crate::constants::DATABASE_FILE;
 use crate::db::connection::Database;
 use crate::db::models::Session;
-use crate::db::repo::map_db;
 use crate::db::repo::sessions::row_to_session;
+use crate::db::repo::{choices, map_db};
 use crate::error::{Result, VaultimeError};
 use crate::integrity::{self, ledger};
 
@@ -163,19 +165,17 @@ fn take_in_from(staged: &Database, copy: &Path, source: &str) -> Result<Rescued>
     }
     let removed = removed_since(&damaged, staged, &keys)?;
     drop(damaged);
-    if !checked.is_empty() || !removed.is_empty() {
-        staged.with_conn(|conn| {
-            conn.execute(
-                &format!("ATTACH DATABASE ?1 AS {DAMAGED}"),
-                [copy.to_string_lossy()],
-            )?;
-            let copied = copy_checked(conn, &checked, &removed, source, &mut rescued);
-            let detached = conn
-                .execute_batch(&format!("DETACH DATABASE {DAMAGED}"))
-                .map_err(map_db);
-            copied.and(detached)
-        })?;
-    }
+    staged.with_conn(|conn| {
+        conn.execute(
+            &format!("ATTACH DATABASE ?1 AS {DAMAGED}"),
+            [copy.to_string_lossy()],
+        )?;
+        let copied = copy_checked(conn, &checked, &removed, source, &mut rescued);
+        let detached = conn
+            .execute_batch(&format!("DETACH DATABASE {DAMAGED}"))
+            .map_err(map_db);
+        copied.and(detached)
+    })?;
     Ok(rescued)
 }
 
@@ -290,6 +290,9 @@ fn copy_checked(
     rescued: &mut Rescued,
 ) -> Result<()> {
     let mut transaction = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    // The choices made there after the backup, by the clock, as a merge
+    // takes them, also of the games the backup holds.
+    choices::take_in(&transaction, DAMAGED)?;
     for found in checked {
         let step = transaction.savepoint()?;
         match copy_one(&step, found, source) {
@@ -338,6 +341,10 @@ fn copy_one(conn: &Connection, found: &Checked, source: &str) -> Result<()> {
         }
         let games = copy_rows(conn, "games", "id = ?1", "")?;
         expect(conn.execute(&games, [game])?, 1)?;
+        // Its own values, where its row there showed a linked game's choice.
+        let listed = serde_json::to_string(&[game])
+            .map_err(|error| VaultimeError::Backup(format!("game id not listed: {error}")))?;
+        choices::take_own_values(conn, DAMAGED, &listed)?;
     }
     // A session that grew takes its newer row in place of the start of it.
     let columns = table_columns(conn, "main", "sessions")?;
@@ -415,7 +422,7 @@ fn remove_one(conn: &Connection, id: &str) -> Result<()> {
     )?;
     conn.execute("DELETE FROM main.sessions WHERE id = ?1", [id])?;
     ledger::record_removed(conn, id, REMOVED_THERE)?;
-    conn.execute(
+    let deleted = conn.execute(
         &format!(
             "DELETE FROM main.games WHERE id = ?1
                AND NOT EXISTS (SELECT 1 FROM main.sessions WHERE game_id = ?1)
@@ -423,6 +430,9 @@ fn remove_one(conn: &Connection, id: &str) -> Result<()> {
         ),
         [&game],
     )?;
+    if deleted > 0 {
+        choices::forget(conn, &game)?;
+    }
     Ok(())
 }
 
@@ -588,6 +598,62 @@ mod tests {
         // So an older note a merge brings from another device stays out.
         assert_eq!(note_of(&fresh, &grown), grown_held);
         assert_eq!(note_of(&fresh, &new), new_held);
+    }
+
+    #[test]
+    fn later_choices_come_in() {
+        use crate::db::models::GameMetadata;
+        use crate::db::repo::choices::{self, Choice};
+        let pc = Pc::new("desktop");
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let backup = pc.back_up();
+        // A heart after the backup, with no play since.
+        games::set_favorite(&pc.db, &game, true).unwrap();
+        let held = |db: &Database| {
+            db.with_conn(|conn| choices::register(conn, &game, Choice::Favorite))
+                .unwrap()
+        };
+        let before = held(&pc.db);
+
+        let (fresh, rescued) = started_again(&pc, &backup, |_| {});
+        assert_eq!(rescued.taken, 0);
+        assert_eq!(held(&fresh), before);
+        let shown = games::get_game(&fresh, &game).unwrap().metadata_json;
+        assert!(
+            serde_json::from_str::<GameMetadata>(&shown)
+                .unwrap()
+                .favorite
+        );
+    }
+
+    #[test]
+    fn new_game_keeps_its_choices() {
+        use crate::db::models::GameMetadata;
+        use crate::db::repo::choices::{self, Choice};
+        let pc = Pc::new("desktop");
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let backup = pc.back_up();
+        let later = pc.game("Celeste", None);
+        pc.play(&later, 20);
+        games::set_favorite(&pc.db, &later, true).unwrap();
+        let held = |db: &Database| {
+            db.with_conn(|conn| choices::register(conn, &later, Choice::Favorite))
+                .unwrap()
+        };
+        let before = held(&pc.db);
+
+        let (fresh, rescued) = started_again(&pc, &backup, |_| {});
+        assert_eq!(rescued.taken, 1);
+        // With its clock, so an older choice a merge brings stays out.
+        assert_eq!(held(&fresh), before);
+        let shown = games::get_game(&fresh, &later).unwrap().metadata_json;
+        assert!(
+            serde_json::from_str::<GameMetadata>(&shown)
+                .unwrap()
+                .favorite
+        );
     }
 
     #[test]

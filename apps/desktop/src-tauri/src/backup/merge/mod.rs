@@ -54,12 +54,12 @@ use crate::assets::AssetManager;
 use crate::constants::{ASSET_CACHE_DIR, DATABASE_FILE};
 use crate::db::connection::Database;
 use crate::db::models::Session;
-use crate::db::repo::games;
 #[cfg(test)]
 use crate::db::repo::map_db;
 #[cfg(test)]
 use crate::db::repo::sessions::row_to_session;
 use crate::db::repo::settings;
+use crate::db::repo::{choices, games};
 use crate::error::{Result, VaultimeError};
 #[cfg(test)]
 use crate::integrity;
@@ -443,10 +443,14 @@ impl Staged {
         fs::copy(staged.backup_dir.join(DATABASE_FILE), &staged.db_path).map_err(|error| {
             VaultimeError::Backup(format!("failed to stage the backup database: {error}"))
         })?;
+        let older = choices::predates(&staged.db_path);
         staged.db = Some(open_staged_database(
             &staged.db_path,
             &staged.manifest.source_device_id,
         )?);
+        if older {
+            staged.db()?.with_conn(choices::forget_before)?;
+        }
         Ok(staged)
     }
 
@@ -690,9 +694,10 @@ pub(crate) fn apply_by_itself_via(
 /// Takes in what every merge brings besides sessions: the ledgers of other
 /// devices, see `copy_relayed_ledgers`, with `stand_ins` the rows of the
 /// stand-ins here that the backup of `source` holds, see
-/// `replace_stand_ins`, and the links, see `take_links`. Returns the games
-/// whose play is worked out again, those shown for links that changed and
-/// for stand-ins replaced, and the artwork of those.
+/// `replace_stand_ins`, the links, see `take_links`, and the choices of
+/// games, see `choices::take_in`. Returns the games whose play is worked out
+/// again, those shown for links that changed, for stand-ins replaced and
+/// for games whose switch to step aside changed, and the artwork of those.
 fn take_besides_sessions(
     conn: &rusqlite::Connection,
     plan: &Plan,
@@ -709,6 +714,11 @@ fn take_besides_sessions(
     let mut changed = take_links(conn)?;
     for game in &replaced {
         changed.push(games::shown_id(conn, game)?);
+    }
+    // After the links, which the rows show the choices by.
+    choices::take_in(conn, SOURCE)?;
+    for game in choices::show_all(conn)? {
+        changed.push(games::shown_id(conn, &game)?);
     }
     changed.sort();
     changed.dedup();

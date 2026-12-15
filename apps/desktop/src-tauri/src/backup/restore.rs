@@ -11,7 +11,7 @@ use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::constants::{ASSET_CACHE_DIR, DATABASE_FILE};
 use crate::db::connection::Database;
-use crate::db::repo::{devices, games, sessions};
+use crate::db::repo::{choices, devices, games, sessions};
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
 use crate::tracking::usage;
@@ -59,6 +59,8 @@ pub(super) fn restore_from_staging(
     // Everything that can still fail runs on the staged copy, so swapping the
     // artwork and the database is the last step.
     let cache_dir = asset_manager.cache_dir();
+    // Before its migrations, see `choices::predates`.
+    let older = choices::predates(&staged_db);
     let staged = open_staged_database(&staged_db, &manifest.source_device_id)?;
     // Once the backup opened, and while this PC is still the PC it was, so
     // restoring this one undoes the restore.
@@ -86,6 +88,14 @@ pub(super) fn restore_from_staging(
         };
         if let Some(plan) = &planned {
             taking_over = Some(integrity::ledger::TakingOver::begin(plan)?);
+        }
+        // Another device's backup made before the choices says what its
+        // flags were then, which that device may have cleared since, so
+        // they stay in the rows here and travel no further, as a merge's.
+        let own =
+            taking_over.is_some() || manifest.source_device_id == integrity::ledger::this_device()?;
+        if older && !own {
+            staged.with_conn(choices::forget_before)?;
         }
         take_in_restored(
             db,
@@ -122,6 +132,10 @@ pub(super) fn restore_from_staging(
         for session in sessions::get_active_sessions(&staged, &this)? {
             sessions::recover_session(&staged, &session.id, RESTORED_OPEN_SESSION_REASON)?;
         }
+        // The rows show the backup's choices as the restored library links
+        // its games, with the games put in place of stand-ins and those the
+        // database set aside brought.
+        staged.with_transaction(|conn| choices::show_all(conn).map(drop))?;
     }
     drop(staged);
     if let Some(key) = new_key.key.as_mut() {

@@ -49,6 +49,29 @@ so they follow the Requests of `apps/desktop/src-tauri/src/cloud/AGENTS.md`.
   both ordered by the logical clock of `db/repo/clock.rs`, which also
   orders statuses and notes (`take_links`). So every device shows a linked
   game once, whatever order backups come in.
+- A game's choices travel: its title, hidden flag, favorite and switch to
+  step aside are registers of `game_choices` (`db/repo/choices.rs`),
+  ordered by the same clock, the larger value on a tie. Every merge takes
+  them after the links, newer wins, also of games not here yet, which wait
+  for them (`choices::take_in`), but none past `clock::LIMIT` and no title
+  blank as the player's edit reads it. A restore takes the backup's, and a
+  rescue takes those of the database set aside by the clock. Only
+  the player's steps make new choices, each with `clock::next` and the
+  note of a player change. A game's row holds what it shows, worked out
+  after every write, link change, merge, fill and restore
+  (`choices::show_all`): a game and those linked to it show the newest
+  choice of any of them made since the clock, or a flag set before it
+  (`CHOICE_BEFORE_CLOCK`), else the game's own, so devices that link a pair
+  the other way round show it alike. Flags from before come only from a
+  library's own games as it updates, never from a copy of another device's
+  game, and a merge, or a restore of another device's backup, takes none
+  out of a backup made before the choices (`forget_before`), as its device
+  may have cleared one since. A game's own
+  value hidden behind a linked game's choice is kept at `CHOICE_OWN_CLOCK`,
+  which no merge takes: a game that comes along, a stand-in's real row or
+  a game an app moves to takes it into its row (`take_own_values`,
+  `own_row`). A link the player makes keeps what the target showed against
+  its own device's installs (`keep_after_link`).
 
 ## Checks
 

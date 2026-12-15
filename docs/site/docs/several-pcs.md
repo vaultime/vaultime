@@ -90,6 +90,16 @@ The games of one Android app from several phones count as one game on every devi
 
 Play you added by hand counts only around active play of the same game that another device recorded at the same time, or that a phone read from its usage history, this phone too, so once you link the games, play you added here before its record came in counts as that device recorded it. Another game played at the same time counts as well, as both can be real. A game left running idle there sets nothing aside. Both sessions stay, and the time set aside comes back should the other device's session go. The merge names the sessions you added by hand that overlap what comes in.
 
+## Your choices for a game
+
+What you choose for a game travels with every merge, by the sync folder, your devices at home or your cloud server: a favorite, hiding it, its title and **Count only when no other game runs**. The change you made last wins on every device, whatever order the backups come in, as for links: a change made after another one came in by a merge counts as later, also where the clocks of your devices disagree, and where two come out even, a favorite, a hidden game or the switch turned on wins, and of two titles the one that sorts last. A game linked to another one shows the change made last on either of them, so the desktop and the laptop show it alike, though each keeps its own game as the one the other counts as. Unlinked, each shows its own again.
+
+- A game you link to another one of the same PC keeps what that game showed, so an install you hid, renamed or made a favorite while it stood on its own changes nothing of the game.
+- **Edit** of an install under **Also counts** names only the install. The game keeps the title it shows on this PC, and your other devices show that title for it too.
+- A favorite, a hidden game or the switch you set before this version on the device a game comes from reaches your other devices once that device runs this version, and holds until you change it. It wins over the same flag cleared before on another device, also where that device's game is linked to it. What you set before for a game of another device, or a title you changed before, stays as each device has it until you change it again on any of them, as nothing older tells which change came last. A backup made before this version brings these only with a game's first copy, as it did.
+- The cover you picked stays on the device you picked it on.
+- A restore takes the choices the backup holds, and your other devices' later changes come in with their next backups.
+
 ## Corrections
 
 Only the PC that recorded a session can correct it. Correct it there, then merge again, and the correction comes along. Where the journal shows phone play on the line of another device's copy and this device read a copy of all of it too, **Correct the time** on that line corrects the copy of this device, which then counts first unless a copy beside it does better on its check. A launcher [steps aside](counting.md#launchers-that-step-aside) only for games on its own PC.

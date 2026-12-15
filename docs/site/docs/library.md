@@ -49,7 +49,7 @@ The command palette finds launchers too. Type a launcher's name after ++Ctrl+K++
 
 ## Favorites
 
-The heart beside the status on a game's page makes it a favorite, and so do **Add to favorites** in the menu of its cover and the command palette on its page. A favorite shows a small heart under its cover, and the **Favorites** row in the rail opens just those games. Favorites travel with your backups.
+The heart beside the status on a game's page makes it a favorite, and so do **Add to favorites** in the menu of its cover and the command palette on its page. A favorite shows a small heart under its cover, and the **Favorites** row in the rail opens just those games. A favorite you set or take back from this version on reaches your other devices with your backups, and the change you made last wins on all of them, see [Your choices for a game](several-pcs.md#your-choices-for-a-game).
 
 ## All games
 
@@ -143,7 +143,7 @@ Ignored programs are listed under Settings, Ignored programs, where **Allow agai
 
 ## Hide a game
 
-Hiding is for privacy, not for programs that are no games. A hidden game is left out of the library, the rail and search, but Vaultime still tracks it and counts its time. While it runs, the live bar, the tray menu and the foot of the rail call it a hidden game, without its title, cover or colors. Hide it on its page under Tracking. Its page, or Settings, Hidden games, brings it back with **Show in library**.
+Hiding is for privacy, not for programs that are no games. A hidden game is left out of the library, the rail and search, but Vaultime still tracks it and counts its time. While it runs, the live bar, the tray menu and the foot of the rail call it a hidden game, without its title, cover or colors. Hide it on its page under Tracking. Its page, or Settings, Hidden games, brings it back with **Show in library**. Hiding and showing a game reach your other devices with your backups.
 
 ## Make it yours
 
