@@ -1,5 +1,15 @@
 Rules for `.github/`, CI, the release and their actions. They add to the root `AGENTS.md`.
 
+## CI
+
+- CI clippy-checks the core for `aarch64-linux-android`, also with the
+  feature `google-play`, and runs the APK in the emulator, including a
+  cloud backup against a server with a certificate of its own, and a
+  release runs its own APKs there before it publishes them
+  (`.github/actions/android-emulator`). Gradle is set up by
+  `.github/actions/gradle`, which puts Google's mirror of Maven Central
+  first for CI alone.
+
 ## Release
 
 - `server-image.yml` publishes the server image to GHCR for x86 and ARM
@@ -9,3 +19,12 @@ Rules for `.github/`, CI, the release and their actions. They add to the root `A
   keep the Mac signing certificate and a tag needs them. A manual run
   without the secrets signs with a throwaway certificate, which only that
   run's check takes.
+- A release signs Android builds with the key at
+  `VAULTIME_ANDROID_KEYSTORE`, which the release workflow takes from its
+  secrets and needs for a tag, and checks their signer against the pinned
+  digest of `packaging/AGENTS.md` before it publishes them.
+- A release builds the app bundle for Google Play beside the APKs, signed
+  with the same key, which Play App Signing keeps, so installs from Play
+  and the website update each other. It keeps it as the run's artifact
+  `google-play-bundle`, never on the website, and starts the APK Play would
+  make of it (`packaging/android/bundle-apk.sh`) in the emulator.

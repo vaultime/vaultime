@@ -90,7 +90,8 @@ edited.
 - `apps/desktop/src-tauri/AGENTS.md`: the core, its start, lock and quit,
   the Mac, the credential store, logs, migrations and stand-ins, which
   games link by themselves.
-- `apps/desktop/src-tauri/gen/android/AGENTS.md`: the Android project.
+- `apps/desktop/src-tauri/gen/android/AGENTS.md`: the Android window, its
+  manifest and build.
 - `apps/desktop/src-tauri/src/tracking/AGENTS.md`: the tracker, the clock,
   the timeline, the play a phone reads and its copies.
 - `apps/desktop/src-tauri/src/platform/AGENTS.md`: activity on each
@@ -116,7 +117,6 @@ edited.
 - `.github/AGENTS.md`: CI and the release.
 - `docs/site/AGENTS.md`: the website and the user docs.
 - `pages.md`: platforms on pages, the design system, frontend checks, site.
-- `android.md`: the Android window, its build, signing and emulator runs.
 
 ## Invariants
 
@@ -239,7 +239,8 @@ of the scripts as `scripts/*.test.mjs` for `node --test`.
   (feature `db-tests`), which a plain `cargo test` leaves out.
 - `scripts/cloud-e2e.sh`: a cloud round trip of the core against the server
   image. Run it after changes to the backup format or the backup API.
-- `scripts/android-build.sh`: the Android APK, see `android.md`.
+- `scripts/android-build.sh`: the Android APK, see
+  `apps/desktop/src-tauri/gen/android/AGENTS.md`.
 - `scripts/aur-check.sh`: builds the AUR package, writes its `.SRCINFO`,
   installs it and checks it. The package leaves updates to the AUR
   (`/usr/lib/vaultime/package-manager`).

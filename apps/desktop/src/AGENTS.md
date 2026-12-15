@@ -1,5 +1,11 @@
 Rules for `apps/desktop/src/`, the pages, their design system and the logo. They add to `apps/desktop/AGENTS.md` and the root `AGENTS.md`.
 
+## Design
+
+- On Android the page takes `--window-*` for the size without the
+  keyboard (`lib/page-environment.ts`), which picks the shell, so typing
+  never changes it.
+
 ## Cloud, pairing and sync folder
 
 - A step of the cloud account without a recovery key to show finishes by

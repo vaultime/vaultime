@@ -2,6 +2,13 @@ Rules for `apps/desktop/src-tauri/src/phone/`, the phone shell in the core and i
 
 - On Android the core checks certificates with Android's own checks and
   keeps the sign-in in a store sealed by the Keystore (`phone/android.rs`).
+- Work in the background runs in the app's process: `PhoneSyncWorker` and
+  the daily `UsageJournalWorker` copy through `JournalCopy`, and the pass
+  takes the core the window opens through `phone/shared.rs`, whose
+  `core.lock` refuses a second process. Only the window sets ndk-context,
+  once in a process, so a process the worker started has none, and nothing
+  but the window's start reads it (a test in `phone/mod.rs` finds every
+  reader). Each run of the worker hands the pass a stop flag of its own.
 
 ## Pass
 

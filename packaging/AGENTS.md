@@ -8,3 +8,15 @@ Rules for `packaging/`, build images, smoke tests and store manifests. They add 
   app signed by another for another app, so the certificate never changes
   and `check-signer.sh` refuses a Mac app signed by any other than the one
   pinned in `release-certificate-sha256.txt`.
+
+## Android
+
+- A check that ends Vaultime's process kills it through su, as Android
+  ends a cached process. `am kill` notes an end the user asked for, which
+  WorkManager takes for a force stop: the next process cancels every job
+  and schedules it anew, a job forced to start it included.
+- A new key makes players uninstall, so the release key never changes. Its
+  certificate's SHA-256 digest is pinned in
+  `packaging/android/release-certificate-sha256.txt`, and
+  `packaging/android/check-signer.sh` refuses an APK or bundle signed by
+  any other before a release publishes it.

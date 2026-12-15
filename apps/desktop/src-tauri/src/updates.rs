@@ -4,7 +4,9 @@
 //! Updates a distribution package brings itself. Such a package names what
 //! updates it in `PACKAGE_MANAGER_FILE`, and the app then never replaces the
 //! files the package manager owns. A phone, which has no updater, learns of
-//! a newer version from the website, unless an app store brings its updates.
+//! a newer version from the website, unless an app store brings its updates:
+//! the feature `google-play` names the store in `STORE`, so the app leaves
+//! its updates to it.
 
 use std::fs;
 use std::path::Path;

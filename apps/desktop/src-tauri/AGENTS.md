@@ -60,11 +60,20 @@ Rules for `apps/desktop/src-tauri/`, the core. They add to `apps/desktop/AGENTS.
 
 - macOS asks before pairing or a server at home reach the network at home,
   and `src-tauri/Info.plist` says why.
+- `tauri.android.conf.json` holds what a phone build changes. The phone app
+  is `org.vaultime.app`, which never changes once published. The desktop
+  keeps `com.vaultime.app`, the name of its data folders and keyring
+  entries.
+- A build for an app store never offers updates from the website, which
+  stores forbid.
 
 ## Logs
 
 - Game Mode logs through the logger a phone takes, with the desktop's
-  lines (`logs/`), so a change there is checked for both.
+  lines (`logs/`), so a change there is checked for both. On a phone the
+  window and the pass log through one logger of the process, which
+  whichever starts first sets (`logs::attach`), and the plugin is built
+  without a logger.
 
 ## Schema and migrations
 
