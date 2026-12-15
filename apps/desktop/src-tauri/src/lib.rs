@@ -155,7 +155,6 @@ pub fn run() {
     let app = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_process::init())
         // Cached artwork, served from the disk instead of sent as text.
         .register_asynchronous_uri_scheme_protocol(ART_SCHEME, |context, request, responder| {
             let app = context.app_handle().clone();

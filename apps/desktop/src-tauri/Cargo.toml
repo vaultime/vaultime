@@ -24,7 +24,6 @@ tauri = { version = "2.13", features = ["tray-icon"] }
 tauri-plugin-dialog = "2.9"
 tauri-plugin-log = "2.10"
 tauri-plugin-opener = "2.7"
-tauri-plugin-process = "2.4"
 # Wipes its memory blocks, which the password fills.
 argon2 = { version = "0.6", features = ["zeroize"] }
 base64 = "0.23"
