@@ -76,6 +76,11 @@ device_return_wait=30
 # How often to look again or scroll for what to tap on a page, enough to
 # go through Settings on a phone a third of the screen at a time.
 scroll_tries=24
+# How far down the screen, in percent of its height, a part has to lie for
+# a tap, below the app bar also at the largest text size. WebView gives a
+# part that scrolled under the bar the bounds it would have on screen, so
+# a tap there lands on the bar.
+tap_top_percent=30
 # How long a sign-up, with its key stretching, and a backup may take, in seconds.
 account_budget=60
 # How long a pass in the background may take in a process its worker
@@ -362,8 +367,8 @@ show_node() {
       node_y=$(((top + bottom) / 2))
       echo "looking for $1: at $left,$top $right,$bottom of $width x $height" >&2
       [ "$way" = none ] && return 0
-      ((node_y > height / 8 && node_y < height * 5 / 6)) && return 0
-      if ((node_y <= height / 8)); then scroll_page up; else scroll_page down; fi
+      ((node_y > height * tap_top_percent / 100 && node_y < height * 5 / 6)) && return 0
+      if ((node_y <= height * tap_top_percent / 100)); then scroll_page up; else scroll_page down; fi
     elif [ "$way" != none ]; then
       echo "looking for $1: not on the screen" >&2
       scroll_page "$way"
