@@ -209,9 +209,16 @@ The cloud client and server, phone links and pairing at home. The docs of
   (`anchor::another_issuer`). Like webpki it leaves the key usage of an
   intermediate aside, as only the authority's key makes one that may
   sign, and like Android for an authority its system does not list it
-  asks for no revocation. Sign-out slots keep its key whole as they keep
-  a certificate, the largest within `CREDENTIAL_MAX_BYTES` as
-  `largest_slot_fits` builds it.
+  asks for no revocation, as an authority at home publishes no list as a
+  rule. What holds is the server certificate's own dates, the authority's
+  end and the one server name, and a sign-out on the phone ends its trust
+  in the authority. Its slot keeps the authority's key whole, as it keeps
+  a certificate, only to tell the server of the sign-out, until the server
+  heard of it or `SIGN_OUT_RETRY_DAYS` past the token's end (`ran_out`),
+  the largest within `CREDENTIAL_MAX_BYTES` as `largest_slot_fits` builds
+  it. The docs say so plainly: a server key that leaks works until its
+  certificate ends, so short lifetimes are advised, and renewing often
+  keeps no certificate short-lived by itself.
 - While a QR code, a typed code or a new recovery key shows, the window is
   kept out of screenshots (`FLAG_SECURE` on Android). Where it cannot be,
   as on Linux and a Mac, the code stays hidden until the player picks Show
