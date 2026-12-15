@@ -5,7 +5,14 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CAN as Can } from "@/lib/platform";
+import { foldText } from "@/lib/search";
 import { CommandPalette } from "./CommandPalette";
+
+// Counts how often the palette folds a note.
+vi.mock("@/lib/search", async (importOriginal) => {
+  const search = await importOriginal<typeof import("@/lib/search")>();
+  return { ...search, foldText: vi.fn(search.foldText) };
+});
 
 vi.mock("@/lib/platform", async (original) => {
   const actual = await original<{ CAN: typeof Can }>();
@@ -17,14 +24,20 @@ vi.mock("@/lib/platform", async (original) => {
     CAN: { ...actual.CAN, useFiles: false, saveFiles: true },
   };
 });
-const library = vi.hoisted(() => ({ visible: [] as unknown[], sessions: [] as unknown[], notes: {} as Record<string, string> }));
+const library = vi.hoisted(() => ({
+  visible: [] as unknown[],
+  sessions: [] as unknown[],
+  notes: {} as Record<string, string>,
+  // One object, as the library keeps it between reads.
+  folded: { lines: {}, unshown: new Set(), own: {} },
+}));
 vi.mock("@/features/library/library-context", async (original) => ({
   ...(await original<object>()),
   useLibrary: () => ({
     visible: library.visible,
     summaries: library.visible,
     sessions: library.sessions,
-    folded: { lines: {}, unshown: new Set(), own: {} },
+    folded: library.folded,
     notes: library.notes,
     today: "2026-12-04",
     setStatus: vi.fn(),
@@ -68,6 +81,26 @@ describe("the command palette on a phone", () => {
     );
     const [note] = rows("old town").filter((row) => row.endsWith("Note"));
     expect(note).toMatch(/Three lanes into the old town before it jammed\.Mini Motorways, .*27.*Note$/);
+  });
+
+  it("keeps notes folded as totals move", () => {
+    const shown = (totalMs: number) => [{ game: { id: "mini", title: "Mini Motorways", is_hidden: false }, launchers: [], otherTitles: [], totalMs, cover: null }];
+    library.visible = shown(0);
+    library.sessions = [{ id: "read", game_id: "mini", started_at_wall: "2026-11-27T19:30:00Z" }];
+    library.notes = { read: "Three lanes into the old town before it jammed." };
+    const palette = () => (
+      <MemoryRouter>
+        <CommandPalette open onOpenChange={() => {}} fullScreen />
+      </MemoryRouter>
+    );
+    vi.mocked(foldText).mockClear();
+    const view = render(palette());
+    const folds = vi.mocked(foldText).mock.calls.length;
+    // The minute read while a game runs brings new totals, the same games.
+    library.visible = shown(60_000);
+    view.rerender(palette());
+    expect(rows("old town").filter((row) => row.endsWith("Note"))).toHaveLength(1);
+    expect(vi.mocked(foldText).mock.calls.length).toBe(folds);
   });
 
   it("lists launchers where no rail does", () => {

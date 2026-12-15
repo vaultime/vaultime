@@ -644,7 +644,8 @@ fn cold_journal_timings(
 
 /// The list of every session with each game's marks, which the library and
 /// a game's page read, with nothing running and with a game running in
-/// `live`, beside the list without them for the cost of the marks.
+/// `live`, beside the list without them for the cost of the marks, and the
+/// checked list the library reads again every minute while that game runs.
 fn marks_timings(
     db: &Database,
     live: &LiveSessions,
@@ -664,6 +665,11 @@ fn marks_timings(
             },
         );
     }
+    // What the library reads every minute while a game runs.
+    timed("a running game's time read again", &mut || {
+        let list = crate::commands::sessions::session_list(db, live, 7, true).unwrap();
+        format!("{} games", list.milestones.len())
+    });
 }
 
 /// A session of `game_id` that another PC left open `years` back after an

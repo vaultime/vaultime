@@ -181,6 +181,9 @@ export function CommandPalette({
   const location = useLocation();
   const { visible: summaries, summaries: everyGame, sessions, folded, notes, today, setStatus, setFavorite, refresh } =
     useLibrary();
+  // Which games show, as the totals of each move with every read while a
+  // game runs.
+  const shownKey = JSON.stringify(summaries.map((summary) => summary.game.id).sort());
   // The notes of shown games, folded once as the palette opens, so a key
   // only looks through them, by the line that shows each, the newest first.
   // A note on a copy that no line shows, or whose line is of another game,
@@ -188,7 +191,7 @@ export function CommandPalette({
   // as it shows them once.
   const searchedNotes = useMemo(() => {
     if (!open) return [];
-    const shown = new Map(summaries.map((summary) => [summary.game.id, summary]));
+    const shown = new Set(JSON.parse(shownKey) as string[]);
     const byId = new Map(sessions.map((session) => [session.id, session]));
     const lineOf = new Map(Object.entries(folded.lines).flatMap(([line, copies]) => copies.map((copy) => [copy, line])));
     const listed = new Set<string>();
@@ -196,18 +199,17 @@ export function CommandPalette({
       .flatMap((session) => {
         const note = notes[session.id];
         const line = byId.get(lineOf.get(session.id) ?? session.id);
-        const summary = shown.get(session.game_id);
-        if (!note || folded.unshown.has(session.id) || !summary || line?.game_id !== session.game_id) return [];
-        return [{ session, line, summary, note }];
+        if (!note || folded.unshown.has(session.id) || !shown.has(session.game_id) || line?.game_id !== session.game_id) return [];
+        return [{ session, line, note }];
       })
       .sort((a, b) => compareTimes(b.line.started_at_wall, a.line.started_at_wall))
-      .flatMap(({ session, line, summary, note }) => {
+      .flatMap(({ session, line, note }) => {
         const words = `${line.id} ${note}`;
         if (listed.has(words)) return [];
         listed.add(words);
-        return [{ session, line, summary, text: foldText(note) }];
+        return [{ session, line, text: foldText(note) }];
       });
-  }, [open, sessions, folded, notes, summaries]);
+  }, [open, sessions, folded, notes, shownKey]);
   const updates = useUpdates();
   const { enabled: cloudEnabled } = useCloudSession();
   // On a game's page, things to do with that game come first.
@@ -237,9 +239,11 @@ export function CommandPalette({
     const noteHits: Command[] = [];
     const words = searchWords(query);
     if (words.some((word) => [...word].length >= PALETTE_NOTES_MIN_CHARS)) {
-      for (const { session, line, summary, text } of searchedNotes) {
+      const shown = new Map(summaries.map((summary) => [summary.game.id, summary]));
+      for (const { session, line, text } of searchedNotes) {
+        const summary = shown.get(session.game_id);
         const found = findWords(text, words);
-        if (!found) continue;
+        if (!summary || !found) continue;
         noteHits.push({
           id: `note-${session.id}`,
           label: text.text,

@@ -5,9 +5,9 @@ import type { ReactNode } from "react";
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingsContext } from "@/features/settings/settings-context";
-import { ACTIVE_POLL_MS, LIBRARY_CHANGED_EVENT } from "@/lib/constants";
+import { ACTIVE_POLL_MS, LIBRARY_CHANGED_EVENT, LIVE_TOTALS_REFRESH_MS } from "@/lib/constants";
 import { listGameLinks, listGames, listSessions } from "@/lib/tauri";
-import type { Game, Session } from "@/lib/types";
+import type { Game, GameTotals, Session, SessionList } from "@/lib/types";
 import { useLibrary } from "./library-context";
 import { LibraryProvider } from "./LibraryProvider";
 import { fakeSettings } from "@/test/settings";
@@ -120,6 +120,73 @@ describe("the library", () => {
     running = [{ ...evening, counted_runtime_ms: 660_000 }];
     await wait(ACTIVE_POLL_MS);
     expect(listGames).toHaveBeenCalledTimes(loads + 1);
+  });
+
+  it("reads the time while playing", async () => {
+    running = [{ id: "evening", game_id: "hades", ended_at_wall: null, integrity_status: "local" } as Session];
+    start();
+    await wait();
+    const games = vi.mocked(listGames).mock.calls.length;
+    const checked = () => vi.mocked(listSessions).mock.calls.filter(([, withChecks]) => withChecks).length;
+    await wait(LIVE_TOTALS_REFRESH_MS - ACTIVE_POLL_MS);
+    expect(checked()).toBe(0);
+    await wait(ACTIVE_POLL_MS);
+    // The time and the marks only, the rest of the library stays.
+    expect(checked()).toBe(1);
+    expect(listGames).toHaveBeenCalledTimes(games);
+
+    // A read that hangs gets none on top of it.
+    vi.mocked(listSessions).mockImplementation(() => new Promise(() => {}));
+    await wait(LIVE_TOTALS_REFRESH_MS * 3);
+    expect(checked()).toBe(2);
+  });
+
+  it("stops reading once the game ends", async () => {
+    running = [{ id: "evening", game_id: "hades", ended_at_wall: null, integrity_status: "local" } as Session];
+    start();
+    await wait(LIVE_TOTALS_REFRESH_MS);
+    const checked = () => vi.mocked(listSessions).mock.calls.filter(([, withChecks]) => withChecks).length;
+    expect(checked()).toBe(1);
+    running = [];
+    await wait(LIVE_TOTALS_REFRESH_MS * 3);
+    expect(checked()).toBe(1);
+  });
+
+  it("drops a read a reload overtook", async () => {
+    vi.mocked(listGames).mockImplementation(async () => [{ id: "hades", title: "Hades" } as Game]);
+    running = [{ id: "evening", game_id: "hades", ended_at_wall: null, integrity_status: "local" } as Session];
+    let loadedMs = 1;
+    let finish: (list: SessionList) => void = () => {};
+    vi.mocked(listSessions).mockImplementation(async (days, checked) => {
+      const list = await listed(days, checked);
+      if (checked) return new Promise<SessionList>((resolve) => (finish = resolve));
+      return { ...list, games: [{ game_id: "hades", runtime_ms: loadedMs } as GameTotals] };
+    });
+    function Time() {
+      const { summaries } = useLibrary();
+      return <output>{summaries.map((summary) => `${summary.runtimeMs}ms`).join(",")}</output>;
+    }
+    start(<Time />);
+    await wait(LIVE_TOTALS_REFRESH_MS);
+    // A session ends while the read of the running game's time is under way.
+    loadedMs = 3;
+    revision = 2;
+    await wait(ACTIVE_POLL_MS);
+    expect(screen.getByText("3ms")).toBeTruthy();
+    const late = { ...(await listed(7, true)), games: [{ game_id: "hades", runtime_ms: 2 } as GameTotals] };
+    await act(async () => finish(late));
+    await wait();
+    expect(screen.getByText("3ms")).toBeTruthy();
+  });
+
+  it("reads nothing while hidden", async () => {
+    running = [{ id: "evening", game_id: "hades", ended_at_wall: null, integrity_status: "local" } as Session];
+    start();
+    await wait();
+    const reads = vi.mocked(listSessions).mock.calls.length;
+    setVisibility("hidden");
+    await wait(LIVE_TOTALS_REFRESH_MS * 3);
+    expect(listSessions).toHaveBeenCalledTimes(reads);
   });
 
   it("reloads when a session ends", async () => {

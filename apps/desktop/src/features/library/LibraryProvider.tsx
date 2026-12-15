@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   ACTIVE_POLL_MS,
   LIBRARY_CHANGED_EVENT,
+  LIVE_TOTALS_REFRESH_MS,
   MINUTE_MS,
   TRUST_BADGE_RECENT_DAYS,
 } from "@/lib/constants";
@@ -131,6 +132,10 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const latest = useRef<Promise<void>>(Promise.resolve());
   // How far the running games were from their next hour marks at the load.
   const markWatch = useRef<NextMarkWatch>(watchNextMarks([], {}));
+  // Reads under way and when the last began, so the time of a running game
+  // is read again with no read on top of another.
+  const reading = useRef(0);
+  const readAt = useRef(0);
 
   const loadLibrary = useCallback(async (load: number) => {
     // Read before the lists, so a change that lands meanwhile moves it again.
@@ -219,11 +224,38 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  // While a game runs here, the core works out the totals and the marks
+  // again, so the header and the totals move with its time. The sessions
+  // stay, as the pages read again when they change and run their clocks.
+  const loadLive = useCallback(async () => {
+    const load = loads.current;
+    reading.current += 1;
+    readAt.current = Date.now();
+    try {
+      const history = await api.listSessions(TRUST_BADGE_RECENT_DAYS, true);
+      // A load begun meanwhile brings everything anew.
+      if (load !== loads.current) return;
+      markWatch.current = watchNextMarks(history.sessions, history.milestones);
+      setMilestones(history.milestones);
+      setTotals(history.games);
+      setLauncherTimes(history.launchers);
+    } catch (liveError) {
+      logFailure("reading the time of a running game again")(liveError);
+    } finally {
+      reading.current -= 1;
+    }
+  }, []);
+
   // A caller waits until what it changed shows, so a load a newer one
   // overtook ends once that one did.
   const refresh = useCallback(() => {
     const load = ++loads.current;
-    const loading = loadLibrary(load).then(() => (load === loads.current ? undefined : latest.current));
+    reading.current += 1;
+    readAt.current = Date.now();
+    const read = loadLibrary(load).finally(() => {
+      reading.current -= 1;
+    });
+    const loading = read.then(() => (load === loads.current ? undefined : latest.current));
     latest.current = loading;
     return loading;
   }, [loadLibrary]);
@@ -279,6 +311,8 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
             // Once is enough until the load watches anew.
             markWatch.current = watchNextMarks([], {});
             refresh().catch(() => {});
+          } else if (next.length > 0 && reading.current === 0 && Date.now() - readAt.current >= LIVE_TOTALS_REFRESH_MS) {
+            loadLive().catch(() => {});
           }
         })
         .catch(() => {
@@ -295,7 +329,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [refresh, pageVisible, runningStore]);
+  }, [refresh, loadLive, pageVisible, runningStore]);
 
   // The core reports changes it makes on its own, like covers found at
   // startup. A poll may have loaded them already, as when a game starts.

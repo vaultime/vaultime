@@ -215,7 +215,7 @@ export const CHART_MIN_BAR_PERCENT = 3;
 /** Least room between two names under a chart's columns, in pixels, or the earlier one is left out. */
 export const AXIS_LABEL_GAP_PX = 8;
 
-/** How often charts read the totals again while a game runs. */
+/** How often the pages read again what moves while a game runs: the library's totals and marks, Home's recent play, the journal's week and a game's history. */
 export const LIVE_TOTALS_REFRESH_MS = MINUTE_MS;
 /** How often Stats reads its year again while a game runs, as a year moves little in a minute. */
 export const STATS_REFRESH_MS = 5 * MINUTE_MS;
