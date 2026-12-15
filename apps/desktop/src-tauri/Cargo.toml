@@ -110,6 +110,9 @@ zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] 
 # How long the player has been away on a Wayland desktop other than GNOME.
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+# Already in the build through wry, to load the page again once its web
+# process ended.
+webkit2gtk = { version = "3.1", features = ["v2_20"] }
 x11rb = { version = "0.14", features = ["res", "screensaver", "xinput"] }
 zbus = "5"
 

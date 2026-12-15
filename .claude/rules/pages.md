@@ -9,7 +9,7 @@ paths:
   - "apps/desktop/*.{ts,js,json}"
   - "scripts/build-brand.py"
   - "assets/**"
-  - "apps/desktop/src-tauri/src/{tray,window_look,window_paint}.rs"
+  - "apps/desktop/src-tauri/src/{tray,webview_process,window_look,window_paint}.rs"
 ---
 
 # Pages
@@ -50,6 +50,12 @@ The pages, their design system, their tests and the website.
   later still answers, and the log keeps how long it took, as a warning
   after the run's first show, which loads the page. WebKit draws nothing in
   a hidden window, so macOS and Linux show it at once.
+- A page whose process ended loads again (`webview_process`), on a Mac
+  through Tauri's `on_web_content_process_terminate`, without showing a
+  window that was in the tray. On Windows one that stopped answering does
+  when it has not run a script `PAGE_UNRESPONSIVE_RELOAD_SECS` after
+  `WebView2`'s report, which may come only once. After `PAGE_RELOADS_MAX`
+  reloads in `PAGE_RELOAD_SPAN_SECS` it waits for the next show.
 
 ## Play time on pages
 

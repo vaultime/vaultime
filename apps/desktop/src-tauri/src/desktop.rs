@@ -19,7 +19,7 @@ use crate::recovery::{self, Stop};
 use crate::tracking::engine::TrackingEngine;
 use crate::tracking::live::LiveSessions;
 use crate::updates::moved_by_macos;
-use crate::{discovery, tray, window_look, window_paint, window_size};
+use crate::{discovery, tray, webview_process, window_look, window_paint, window_size};
 
 const DIALOG_TITLE: &str = "Vaultime";
 const RESTORE: &str = "Restore the backup";
@@ -92,7 +92,8 @@ pub(crate) fn builder(log: tauri::plugin::TauriPlugin<tauri::Wry>) -> tauri::Bui
     #[cfg(target_os = "macos")]
     let builder = builder
         .menu(app_menu::build)
-        .on_menu_event(app_menu::on_event);
+        .on_menu_event(app_menu::on_event)
+        .on_web_content_process_terminate(webview_process::on_web_process_ended);
     builder
         // Must be registered first. A second instance would track every game twice.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
@@ -206,10 +207,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if !cfg!(debug_assertions) {
         crate::game_mode::write_launch(&core.context.app_dir);
     }
-    app.manage(window_look::WindowLookState::load(&database));
-    app.manage(window_paint::PaintGate::default());
-    app.manage(window_size::SavedSize::load(&database));
-    app.manage(tray::CloseToTray::load(&database));
+    manage_window_state(app, &database);
 
     let live = Arc::new(LiveSessions::default());
     let after_play = after_play(app.handle(), &core);
@@ -289,6 +287,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(tray::create(app.handle()));
     window_look::show_stored(app.handle());
     window_size::fit_main_window(app.handle(), true);
+    webview_process::watch_main(app.handle());
     if tray::started_minimized() {
         tray::start_minimized(app.handle());
     } else {
@@ -300,6 +299,16 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     crate::appimage::copy_works();
 
     Ok(())
+}
+
+/// Holds what the main window and its page need while Vaultime runs: its
+/// look, its shows, its page's reloads, its size and what closing it does.
+fn manage_window_state(app: &tauri::App, database: &crate::db::connection::Database) {
+    app.manage(window_look::WindowLookState::load(database));
+    app.manage(window_paint::PaintGate::default());
+    app.manage(webview_process::PageReloads::default());
+    app.manage(window_size::SavedSize::load(database));
+    app.manage(tray::CloseToTray::load(database));
 }
 
 /// What hands this PC's play over once a session ended, see `after_play`.

@@ -1756,6 +1756,20 @@ pub const RELAYED_SESSION_WAIT_SECS: i64 = 2 * 24 * 60 * 60;
 /// the tray paints within a few frames, so this bounds a page that loads,
 /// as at start, or one that does not answer.
 pub const WINDOW_PAINT_WAIT_MS: u64 = 1_000;
+/// How often the page may load again after its process failed within
+/// `PAGE_RELOAD_SPAN_SECS`. A page that fails again then waits until the
+/// window opens, so one that fails at once never loads in a loop.
+pub const PAGE_RELOADS_MAX: usize = 3;
+/// The span in which `PAGE_RELOADS_MAX` counts the page's reloads, in
+/// seconds.
+pub const PAGE_RELOAD_SPAN_SECS: u64 = 600;
+/// How long the page may leave a script unrun after `WebView2` reported its
+/// process unresponsive before it loads again, in seconds. `WebView2`
+/// reports that once the page left the player's input unanswered for about
+/// 15 seconds: a system busy for a moment, as while a game loads, answers
+/// within this, while a page stuck in a script does not answer again by
+/// itself.
+pub const PAGE_UNRESPONSIVE_RELOAD_SECS: u64 = 30;
 /// Size the tray icon is drawn at, the size Tauri takes from `icons/icon.ico`.
 pub const WINDOW_ICON_PX: u32 = 256;
 /// Size the menu bar glyph of a Mac is drawn at: twice the 22 points of the

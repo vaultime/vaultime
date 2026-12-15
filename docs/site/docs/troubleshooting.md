@@ -225,6 +225,10 @@ A newer version of Vaultime changed the database, and an older one would not kee
 
 Settings, Window picks a fixed size from Compact at 1024 by 640 to Extra large at 1920 by 1200. A size that does not fit the screen steps down to the next one. **Free** lets you resize and maximize the window yourself.
 
+### The window shows a blank page
+
+Vaultime's pages run in a process of the system's web view, WebView2 on Windows and WebKit on macOS and Linux. When that process crashes, runs out of memory or is ended, and on Windows also when it stopped answering and still has not answered half a minute later, Vaultime loads the page again by itself. After three reloads within ten minutes, a page that fails again waits until you next open the window. A window in the tray stays there while it does, and the log notes which process ended and why, see [Where to look first](#where-to-look-first).
+
 ### No tray icon on Linux
 
 Install `libayatana-appindicator3` for a tray. On GNOME you also need an AppIndicator extension for the icon. Without either, closing the window hides Vaultime, so it keeps counting, and starting Vaultime again shows it. To quit it then, turn off **Keep tracking when the window is closed** under Settings, In the background, and close the window. That section also says which of the two your desktop does.

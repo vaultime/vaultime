@@ -6232,6 +6232,7 @@ dependencies = [
  "walkdir 3.1.0",
  "wayland-client",
  "wayland-protocols",
+ "webkit2gtk",
  "webview2-com",
  "windows 0.101.0",
  "windows-core 0.62.2",

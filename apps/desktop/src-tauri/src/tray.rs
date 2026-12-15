@@ -389,7 +389,8 @@ fn format_hours_minutes(ms: i64) -> String {
 
 /// Brings the main window back from the tray or the taskbar: wakes its
 /// webview, so the page paints, and shows the window once it did, see
-/// `window_paint`.
+/// `window_paint`. A page that failed too often loads again now, see
+/// `webview_process`.
 pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     SHOWS.fetch_add(1, Ordering::Relaxed);
     crate::backup::guarded::note_window_shown();
@@ -406,6 +407,7 @@ pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
             let webview: &Webview<R> = window.as_ref();
             set_webview_memory(webview, false);
             let _ = webview.show();
+            crate::webview_process::reload_if_held(app);
         },
         |show| window_paint::wait_for_paint(app, show),
         || bring_main_window_to_front(app),

@@ -92,6 +92,8 @@ pub mod tracking;
 pub mod tray;
 pub mod updates;
 #[cfg(desktop)]
+mod webview_process;
+#[cfg(desktop)]
 pub mod window_look;
 #[cfg(desktop)]
 pub mod window_paint;
