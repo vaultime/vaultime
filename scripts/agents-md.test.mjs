@@ -19,11 +19,16 @@ const ROOT = join(import.meta.dirname, "..");
 const RULES = join(ROOT, ".claude", "rules");
 // Where Claude Code starts to warn for a file it loads at every start.
 const ROOT_GUIDE_MAX_CHARS = 40_000;
+// Lines the root guide keeps below, so it stays a read of a few minutes and
+// the next rule added there moves another one out first.
+const ROOT_GUIDE_MAX_LINES = 200;
 // Half of the 40,000 characters at which Claude Code cuts a file it loads
 // on demand, so an area's guide splits long before it loses its end.
 const AREA_GUIDE_MAX_CHARS = 20_000;
 // A backticked path that names a guide.
 const GUIDE_PATH = /`([^`\s]*AGENTS\.md)`/g;
+// A folder the root's layout block marks as holding an area guide.
+const MARKED_FOLDER = /([\w.\-/]+)\/ \*/g;
 // One glob a line, in double quotes, as the frontmatter of the rules has it.
 const GLOB_LINE = /^ {2}- "([^"\\]+)"$/;
 // Files that switch Claude Code from AGENTS.md to CLAUDE.md files.
@@ -86,6 +91,12 @@ function guidesAbove(guide, guides) {
   return guides.filter((other) => other !== guide && folder.startsWith(`${posix.dirname(other)}/`));
 }
 
+/** The folders the layout block of the root guide marks with `*`. */
+function markedFolders(root) {
+  const block = /## Layout and rules by area[\s\S]*?```text\r?\n([\s\S]*?)```/.exec(root)?.[1] ?? "";
+  return [...block.matchAll(MARKED_FOLDER)].map(([, folder]) => folder);
+}
+
 /** Every path to a guide that `text` names in backticks, from the repo root. */
 function namedGuides(text, guide) {
   return [...text.matchAll(GUIDE_PATH)].map(([, path]) =>
@@ -125,8 +136,11 @@ describe("path-scoped rules", () => {
 
 describe("AGENTS.md", () => {
   it("stays under the limit", () => {
-    const chars = crlfLength(readFileSync(join(ROOT, "AGENTS.md"), "utf8"));
+    const text = readFileSync(join(ROOT, "AGENTS.md"), "utf8");
+    const chars = crlfLength(text);
     assert.ok(chars < ROOT_GUIDE_MAX_CHARS, `AGENTS.md holds ${chars} characters, ${ROOT_GUIDE_MAX_CHARS} at most`);
+    const lines = text.split(/\r?\n/).length - (text.endsWith("\n") ? 1 : 0);
+    assert.ok(lines < ROOT_GUIDE_MAX_LINES, `AGENTS.md holds ${lines} lines, fewer than ${ROOT_GUIDE_MAX_LINES} please`);
   });
 
   it("no tracked CLAUDE.md", () => {
@@ -140,10 +154,16 @@ describe("area guides", () => {
   const root = readFileSync(join(ROOT, "AGENTS.md"), "utf8");
   const read = (guide) => readFileSync(join(ROOT, guide), "utf8");
 
-  it("the root names each", () => {
+  it("the root marks each", () => {
+    const marked = markedFolders(root);
+    const marks = (guide, folder) => `/${posix.dirname(guide)}`.endsWith(`/${folder}`);
     for (const guide of guides) {
-      assert.ok(root.includes(`\`${guide}\``), `AGENTS.md does not name ${guide}`);
+      assert.ok(marked.some((folder) => marks(guide, folder)), `the layout block of AGENTS.md does not mark ${guide}`);
     }
+    for (const folder of marked) {
+      assert.ok(guides.some((guide) => marks(guide, folder)), `AGENTS.md marks ${folder}, which holds no AGENTS.md`);
+    }
+    assert.equal(marked.length, guides.length, "the layout block marks a folder twice");
   });
 
   it("first line names those above", () => {

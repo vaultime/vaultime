@@ -1,11 +1,13 @@
 # Vaultime
 
-Working guide for this repo. Update it when the structure or the rules change.
+Working guide for this repo. Update it and the `AGENTS.md` of an area when
+the structure or the rules change.
 
-This file is public and read by anyone who works on the repo with an AI agent.
-Keep it free of personal or private information. Maintainer-only notes such as
-infrastructure, credentials locations, open tasks and decisions live in a local,
-gitignored `PLAN.md`. Read it first when it exists, and never commit it.
+These files are public and read by anyone who works on the repo with an AI
+agent. Keep them free of personal or private information. Maintainer-only
+notes such as infrastructure, credentials locations, open tasks and
+decisions live in a local, gitignored `PLAN.md`. Read it first when it
+exists, and never commit it.
 
 ## Product
 
@@ -45,9 +47,7 @@ cloud service. Its VPS only hosts the website and the downloads.
   values and a reason, never an overwrite without a trace. `Verified` only
   for server-backed validation.
 - No paywalls, subscriptions, tiers or billing. A player's server treats
-  every account the same, and its limits only keep one account from filling
-  it. Its operator opens sign-ups with `VAULTIME_OPEN_SIGNUPS` and may ask for
-  one shared code, `VAULTIME_SIGNUP_CODE`. No invites, roles or admins.
+  every account the same (`apps/api/AGENTS.md`).
 - Scope: local tracking, a strong UI, local artwork and backups. Defer social
   features, plugins, an iOS app (iOS lets no app read how long other apps
   ran, and it cannot ship for free) and deep launcher integrations.
@@ -59,101 +59,17 @@ cloud service. Its VPS only hosts the website and the downloads.
   TypeScript, Tailwind CSS and shadcn/ui on Base UI, SQLite through rusqlite
   (bundled). The server is Rust, Axum and PostgreSQL, run with Docker Compose.
 - Windows and Linux are first-class: every feature works on both, CI checks
-  both. macOS ships too: CI checks the core on a Mac runner, and the release
-  builds one universal app for Apple silicon and Intel Macs signed by
-  Vaultime's own certificate, starts it (`packaging/macos/smoke-test.sh`)
-  and publishes its disk image, `Vaultime.dmg` on the website, and the
-  updater's archive of it. Only a test on a real Mac shows its tracking and
-  what macOS asks, as a runner shows no prompt. The Android app
-  shares the core and the pages and ships with the next release.
-- `boot` is the start every app shares. `desktop.rs` adds the tracker,
-  discovery, the tray, the window and the login item, and the phone shell in
-  `phone/` runs the engine without a tracker. On Linux `--game-mode` runs
-  the desktop's core for the Steam Deck's Game Mode without Tauri, so
-  without the window, the tray, the updater or the login item
-  (`game_mode/`). Code that only a desktop has, like the tray, window
-  sizes, dialogs, the updater and the login item, sits behind
-  `cfg(desktop)`, with its crates and its capability in `desktop.json`.
-
-## Rules by area
-
-The rules of each area live in an `AGENTS.md` next to its code, which adds
-to this file and to those of the folders above it. Read the file of an
-area before you create or change a file there, and name it in the brief of
-an agent sent there. Claude Code loads one only when its Read tool opens a
-file in that folder or below, never on a write, a shell read or a search.
-
-- `apps/desktop/AGENTS.md`: running the app, frontend checks, the sample
-  data and the layout check.
-- `apps/desktop/src-tauri/AGENTS.md`: the core, its start, lock and quit,
-  the Mac, the credential store, the window, updates, logs, migrations and
-  stand-ins, which games link by themselves.
-- `apps/desktop/src-tauri/gen/android/AGENTS.md`: the Android window, its
-  manifest and build.
-- `apps/desktop/src-tauri/src/tracking/AGENTS.md`: the tracker, the clock,
-  the timeline, the play a phone reads and its copies.
-- `apps/desktop/src-tauri/src/platform/AGENTS.md`: activity on each
-  platform, the window in front, quit signals and the end of a session.
-- `apps/desktop/src-tauri/src/game_mode/AGENTS.md`: Game Mode.
-- `apps/desktop/src-tauri/src/appimage/AGENTS.md`: the AppImage's copies.
-- `apps/desktop/src-tauri/src/playtime/AGENTS.md`: play slices and spans,
-  what pages read.
-- `apps/desktop/src-tauri/src/integrity/AGENTS.md`: the ledger, its keys
-  and pins, starts and breaks, which keys count, clock checks, claims,
-  takeovers.
-- `apps/desktop/src-tauri/src/backup/AGENTS.md`: merges, their checks,
-  restores, copied data folders, after play, paired backups, the sync
-  folder's key, the player's steps on it, copies and ways in.
-- `apps/desktop/src-tauri/src/cloud/AGENTS.md`: the cloud client, phone
-  links.
-- `apps/desktop/src-tauri/src/pairing/AGENTS.md`: pairing at home.
-- `apps/desktop/src-tauri/src/phone/AGENTS.md`: the phone shell, its pass.
-- `apps/desktop/src/AGENTS.md`: platforms on pages, play time on pages,
-  lines and notes, the design system, the logo, new pages, the demo.
-- `apps/api/AGENTS.md`: the server.
-- `packaging/AGENTS.md`: signing pins, smoke tests and store manifests.
-- `scripts/AGENTS.md`: Docker checks, downloads and releases.
-- `.github/AGENTS.md`: CI and the release.
-- `docs/site/AGENTS.md`: the website and the user docs.
+  both. macOS ships too and CI checks the core on a Mac runner, but only a
+  test on a real Mac shows its tracking and what macOS asks, as a runner
+  shows no prompt. The Android app shares the core and the pages.
 
 ## Invariants
 
-Rules that span areas. The rules of each area add to them. The core
-entities are `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device` and
-`BackupSnapshot`.
+Rules that span areas. The rules of each area add to them.
 
-- Session events are append-only and hash-chained, written only through
-  `append_session_event`, which pins them. A session row's totals match its
-  newest timing event, and after the first closing event only corrections
-  follow. The tracker writes a checkpoint on every change between active
-  and idle and at least every `CHECKPOINT_INTERVAL`, so the time between
-  two checkpoints is all of one kind.
-- Games are linked, never merged. `game_links` maps a game to the game it
-  counts as, another install on this PC (still tracked) or a game of another
-  PC. The map stays flat: a linked game is never a target, and linking a
-  target moves its links along. Linked games show as the game they count as,
-  while launcher rules, like Steam's earlier playtime, read the game that
-  recorded a session.
-- Every edit of the player notes itself with `settings::note_player_change`,
-  as a device shares its backups by itself, to the cloud and the sync
-  folder, only once it holds something of the player's own
-  (`backup::holds_own`): play it recorded or such a change. Discovery, phone
-  app picks, automatic merges and restores add rows without it.
 - The app reaches a cloud server only through the core, over https or plain
   http to a server on the same PC, so the window's content security policy
   names no outside address.
-- One Vaultime runs on a data folder: its process holds the lock on
-  `core.lock` there while it runs (`core_lock`), and a second start ends.
-- Never close or recover a session another PC recorded, never extend a
-  merged PC's chain, and keep foreign games out of the tracker. A session
-  of another PC that still runs stays open, out of the live views, and
-  counts up to its last event until a merge brings its end.
-- Nothing is shared or merged by itself while a pin is owed or the ledger
-  key is held in memory alone (`ledger::may_share`).
-- A write that may move how a copy of phone play stands with its check
-  (`copies::trust_fingerprint`), as trust in a key by a pairing or a
-  phone's link, a merge or a ledger key read late, calls
-  `Database::ask_look`, so the upkeep builds the slices again.
 - Pages call the device they run on `DEVICE`, the core's messages
   `device!()`: a PC, a Mac or a device on Android. Devices in general or the
   other ones are `ANY_DEVICE` and `any_device!()`: a PC on a desktop, a
@@ -162,33 +78,35 @@ entities are `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device` and
   kept out of screenshots (`FLAG_SECURE` on Android). Where it cannot be,
   as on Linux and a Mac, the secret stays hidden until the player picks
   Show anyway.
-- Work in the background calls the credential store only through
-  `secure_storage::quietly`, which never lets it ask the player.
 - Every schema change is a new migration, which raises `BACKUP_VERSION` when
-  it changes a table, a column or what rows mean, and every table and
-  setting has its role in `db/roles.rs`.
-- Match games conservatively by executable path, install folder and
-  fingerprints. Expect suspend and resume, crashes and unclear process
-  exits, and keep debug visibility high, as tracking correctness is the
-  biggest product risk.
+  it adds or changes a table, a column or what rows mean, and every table
+  and setting has its role in `db/roles.rs`.
 
-## Layout
+## Layout and rules by area
+
+Each folder marked `*` keeps the rules of its area in an `AGENTS.md`, which
+adds to this file and to those of the folders above it. Read them before
+you create or change a file there, and name them in the brief of an agent
+sent there. Claude Code loads one only when its Read tool opens a file in
+that folder or below, never on a write, a shell read or a search.
 
 ```text
-apps/desktop/       Tauri app, React in src/, Rust in src-tauri/
-apps/api/           Cloud backup server that players run, with its Dockerfile
-deploy/server/      Docker Compose setup of that server, for players
-deploy/vps/         Install script of the website and downloads on our VPS
-docs/               Privacy policy, landing page and documentation (docs/site)
-packaging/          Build images, smoke tests and store manifests: linux,
-                    android, macos, windows, aur (from the deb), winget
-fastlane/           Store texts, icon and pictures of the Android app, where
-                    F-Droid looks, drawn by scripts/store-pictures.mjs
-scripts/            Checks, packaging, cloud round trip, site deploy, release,
-                    logo, UI screenshots, layout checks, social preview
-assets/             Brand assets, the README screenshots and the social preview
-LICENSES/           The text of every license in use
-REUSE.toml          Licenses of the files without SPDX lines
+apps/desktop/ *       Tauri app: React pages in src/ *, the Rust core in
+                      src-tauri/ * with the core's invariants, the Android
+                      project in src-tauri/gen/android/ *, and in the core's
+                      src/: tracking/ * (also phone play), platform/ *,
+                      game_mode/ *, appimage/ *, playtime/ *, integrity/ *
+                      (ledger, trust), backup/ * (merges, sync folder),
+                      cloud/ *, pairing/ * and phone/ *
+apps/api/ *           Cloud backup server that players run, with its Dockerfile
+deploy/server/        Its Docker Compose setup, under the rules of apps/api/
+deploy/vps/           Install script of the website and downloads on our VPS
+docs/                 Privacy policy, website and documentation (site/ *)
+packaging/ *          Build images, smoke tests and store manifests
+fastlane/             Store texts and pictures of the Android app for F-Droid
+scripts/ *            Checks, packaging, the site, the release, screenshots
+assets/               Brand assets, screenshots (logo rule: apps/desktop/src/)
+.github/ *            CI, the release and their actions
 ```
 
 ## Commands
@@ -204,53 +122,13 @@ behavior in about five words at most, like `quit_backup_in_data_folder` or
 one-line comment, never into the name. Tests live next to the code, those
 of the scripts as `scripts/*.test.mjs` for `node --test`.
 
-### Frontend, from `apps/desktop`
-
-- `npm ci`, `npm run typecheck`, `npm run lint`, `npm test`, `npm run build`,
+- Frontend, from `apps/desktop`: `npm ci`, `npm run typecheck`,
+  `npm run lint`, `npm test`, `npm run build`,
   `node --test ../../scripts/*.test.mjs`.
-- `npm run tauri dev` starts the app. A debug build keeps its cloud sign-in
-  and its pairings apart from an installed Vaultime, while both read one
-  data folder with its ledger key and sync folder key.
-
-### Rust, from `apps/desktop/src-tauri` or `apps/api`
-
-- `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.
-- In `src-tauri`, `cargo test` writes the TypeScript types of what the core
-  sends to `src/lib/bindings` (ts-rs, types marked
-  `#[cfg_attr(test, derive(ts_rs::TS), ts(export))]`), which `lib/types.ts`
-  re-exports. Commit them as written. A type the pages narrow extends the
-  generated one there.
-- `bash scripts/mac-clippy.sh`, from anywhere in the repo, runs clippy on the
-  core for macOS on Windows or Linux. It links nothing, so only CI's Mac
-  runner builds and tests the Mac code.
-- App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows,
-  `~/.local/share/com.vaultime.app/logs` on Linux.
-
-### Docker, from Windows
-
-- `scripts/linux-check.sh`: the Linux CI checks of both crates.
-- `scripts/linux-package.sh`: builds the Linux packages on Ubuntu 22.04 and
-  starts them on Debian, Ubuntu, Fedora, Arch and openSUSE. The AppImage's
-  check needs FUSE in containers, or `VAULTIME_PACKAGE_WITHOUT_FUSE=1`.
-- `scripts/api-tests.sh`: every server test, also those against PostgreSQL
-  (feature `db-tests`), which a plain `cargo test` leaves out.
-- `scripts/cloud-e2e.sh`: a cloud round trip of the core against the server
-  image. Run it after changes to the backup format or the backup API.
-- `scripts/android-build.sh`: the Android APK, see
-  `apps/desktop/src-tauri/gen/android/AGENTS.md`.
-- `scripts/aur-check.sh`: builds the AUR package, writes its `.SRCINFO`,
-  installs it and checks it. The package leaves updates to the AUR
-  (`/usr/lib/vaultime/package-manager`).
-- Build volumes, containers and networks carry a hash of the worktree's
-  path (`scripts/docker-worktree.sh`), as cargo would take another
-  worktree's build for current, and the scripts run the image they built by
-  its id. That file says how to remove the volumes of old worktrees.
-
-### Packages
-
-- `scripts/winget-manifest.sh <version>` points `packaging/winget` at a
-  published release, and `winget validate --manifest packaging/winget`
-  checks it.
+- Rust, from `apps/desktop/src-tauri` or `apps/api`: `cargo fmt`,
+  `cargo clippy --all-targets -- -D warnings`, `cargo test`.
+- Docker, from Windows: the scripts of `scripts/AGENTS.md`, like
+  `scripts/linux-check.sh` for the Linux CI checks of both crates.
 
 ## Code style
 
@@ -280,11 +158,8 @@ of the scripts as `scripts/*.test.mjs` for `node --test`.
   `AGPL-3.0-or-later` for the server (`apps/api`, `deploy/server`),
   `GPL-3.0-or-later` for everything else. Outside code needs a license that
   fits both. Files that cannot carry the lines, such as JSON, Markdown,
-  images and lock files, are listed in `REUSE.toml`, the logo files and app
-  icons as `LicenseRef-Vaultime-Brand`, as the licenses do not cover the name
-  and the logo. Files under other terms carry their own lines: the AppStream
-  metadata `CC0-1.0`, and Google's Android robot `CC-BY-3.0`, credited in the
-  third-party notices. `LICENSES/` holds every license text. CI runs
+  images and lock files, are listed in `REUSE.toml`, files under other terms
+  carry their own lines, and `LICENSES/` holds every license text. CI runs
   `reuse lint`, locally `uvx --from "reuse[charset-normalizer]" reuse lint`.
 
 ## Docs
@@ -292,13 +167,11 @@ of the scripts as `scripts/*.test.mjs` for `node --test`.
 - `README.md` is for users only and short: pitch, screenshots, features,
   download and a link to the documentation. No build steps, stack tables,
   infrastructure or internal structure.
-- The user documentation is one Markdown file per page in `docs/site/docs`
-  (sidebar `DOCS_NAV` in `scripts/build-site.py`), the launcher guides the
-  same in `docs/site/guides` (`GUIDES_NAV`). Keep both true to the code and
-  never overstate what the trust checks guarantee.
-- Developer and maintainer information goes into `PLAN.md`, or into
-  an `AGENTS.md` when it is a general rule safe to publish, which is as
-  public as the code.
+- The user documentation in `docs/site` stays true to the code and never
+  overstates what the trust checks guarantee (`docs/site/AGENTS.md`).
+- Developer and maintainer information goes into `PLAN.md`, or into an
+  `AGENTS.md` when it is a general rule safe to publish, which is as public
+  as the code. How code works goes into the doc comment of its module.
 - `CHANGELOG.md` records user-visible changes per release.
 
 ## Git
@@ -316,16 +189,9 @@ of the scripts as `scripts/*.test.mjs` for `node --test`.
   request that says what changed, why, and how it was checked. Author and
   committer are the local git identity, so merge by fast-forwarding `main`
   locally and pushing, as GitHub's merge buttons replace the committer.
-- In a release, the release commit with the version bump and the dated
-  `CHANGELOG.md` entry comes last and is re-created when fixes come in. It
-  lands on `main` through a pull request, and the tag waits for CI on `main`
-  to pass. `python scripts/release-version.py <version>` writes the version
-  everywhere and refuses one whose tag exists or that lacks its store notes
-  (`fastlane/metadata/android/en-US/changelogs/<version code>.txt`), which
-  the release workflow checks again.
 - Ask the maintainer before every `v*` tag push: a tag publishes the update to
   every installed app and the server image, and a ruleset keeps `v*` tags from
-  being moved or deleted.
+  being moved or deleted. A release follows the Releases of `scripts/AGENTS.md`.
 - Never commit generated files (`__pycache__`, build output, `.env`) or
   anything private: passwords, keys, tokens, server IPs or personal data.
   Secrets go into GitHub Actions secrets or local files outside the repo.

@@ -182,3 +182,8 @@ Premium and image-rich while open. Never ship stock component styling.
   `asking_account`), so it shows a step started before it was shown again
   and locks its buttons while one is in flight. The steps follow
   `apps/desktop/src-tauri/src/backup/AGENTS.md`.
+
+## Bindings
+
+- A type the pages narrow extends the generated one of `src/lib/bindings`
+  in `lib/types.ts`, which re-exports them.

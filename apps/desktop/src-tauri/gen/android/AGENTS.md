@@ -26,3 +26,5 @@ Rules for `apps/desktop/src-tauri/gen/android/`, the Android project. They add t
 - The core's library goes in compressed, which keeps the APK under the 30
   MB some stores take. The build runs the Kotlin tests in `app/src/test`,
   so Kotlin logic that needs no phone sits in plain functions they reach.
+- `scripts/android-build.sh` runs that build in Docker, on Windows too,
+  and its header names the targets it takes.

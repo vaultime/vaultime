@@ -20,6 +20,9 @@ version of the Mac in `apps/desktop/src-tauri/AGENTS.md`.
 
 ## User docs
 
+- The user documentation is one Markdown file per page in `docs/site/docs`
+  (sidebar `DOCS_NAV` in `scripts/build-site.py`), the launcher guides the
+  same in `docs/site/guides` (`GUIDES_NAV`).
 - The docs of backups (`backups.md`) say plainly how long a phone trusts
   the certificate of a server at home: a server key that leaks works until
   its certificate ends, so short lifetimes are advised, and renewing often

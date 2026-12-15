@@ -12,6 +12,7 @@ so they follow the Requests of `apps/desktop/src-tauri/src/cloud/AGENTS.md`.
 
 - A backup cut short costs only itself, as a backup counts once its
   manifest is in place.
+- Run `scripts/cloud-e2e.sh` after changes to the backup format.
 
 ## Merges
 

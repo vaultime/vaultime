@@ -1,8 +1,51 @@
 Rules for `apps/desktop/src-tauri/`, the core. They add to `apps/desktop/AGENTS.md` and the root `AGENTS.md`.
 
+## Shape of the core
+
+- Code that only a desktop has, like the tray, window sizes, dialogs, the
+  updater and the login item, sits behind `cfg(desktop)`, with its crates
+  and its capability in `desktop.json`.
+
 ## Invariants of the core
 
-- Only Android packages link by themselves, never a PC game or a title.
+Rules that span the core. They add to the invariants of the root.
+
+- Session events are append-only and hash-chained, written only through
+  `append_session_event`, which pins them. A session row's totals match its
+  newest timing event, and after the first closing event only corrections
+  follow. The tracker writes a checkpoint on every change between active
+  and idle and at least every `CHECKPOINT_INTERVAL`, so the time between
+  two checkpoints is all of one kind.
+- Games are linked, never merged. `game_links` maps a game to the game it
+  counts as, another install on this PC (still tracked) or a game of another
+  PC. The map stays flat: a linked game is never a target, and linking a
+  target moves its links along. Linked games show as the game they count as,
+  while launcher rules, like Steam's earlier playtime, read the game that
+  recorded a session. Only Android packages link by themselves, never a PC
+  game or a title.
+- Every edit of the player notes itself with `settings::note_player_change`,
+  as a device shares its backups by itself, to the cloud and the sync
+  folder, only once it holds something of the player's own
+  (`backup::holds_own`): play it recorded or such a change. Discovery, phone
+  app picks, automatic merges and restores add rows without it.
+- One Vaultime runs on a data folder: its process holds the lock on
+  `core.lock` there while it runs (`core_lock`), and a second start ends.
+- Never close or recover a session another PC recorded, never extend a
+  merged PC's chain, and keep foreign games out of the tracker. A session
+  of another PC that still runs stays open, out of the live views, and
+  counts up to its last event until a merge brings its end.
+- Nothing is shared or merged by itself while a pin is owed or the ledger
+  key is held in memory alone (`ledger::may_share`).
+- A write that may move how a copy of phone play stands with its check
+  (`copies::trust_fingerprint`), as trust in a key by a pairing or a
+  phone's link, a merge or a ledger key read late, calls
+  `Database::ask_look`, so the upkeep builds the slices again.
+- Work in the background calls the credential store only through
+  `secure_storage::quietly`, which never lets it ask the player.
+- Match games conservatively by executable path, install folder and
+  fingerprints. Expect suspend and resume, crashes and unclear process
+  exits, and keep debug visibility high, as tracking correctness is the
+  biggest product risk.
 
 ## Start, lock and quit
 
@@ -142,6 +185,8 @@ Rules for `apps/desktop/src-tauri/`, the core. They add to `apps/desktop/AGENTS.
   of their games and devices first, so no play goes.
 - Every foreign key needs its fix in the stand-in fill of `db::dangling`,
   which a test asks for.
+- Run `scripts/cloud-e2e.sh` after a migration that raises
+  `BACKUP_VERSION`, as it changes what a backup holds.
 
 ## Stand-ins
 
@@ -186,6 +231,18 @@ Rules for `apps/desktop/src-tauri/`, the core. They add to `apps/desktop/AGENTS.
   use (`dangling::number_stand_ins`), so several are told apart and none
   changes its name later. A merge names the stand-ins it brings the same
   way after those here.
+
+## Commands
+
+- In `src-tauri`, `cargo test` writes the TypeScript types of what the core
+  sends to `src/lib/bindings` (ts-rs, types marked
+  `#[cfg_attr(test, derive(ts_rs::TS), ts(export))]`), which `lib/types.ts`
+  re-exports. Commit them as written.
+- `bash scripts/mac-clippy.sh`, from anywhere in the repo, runs clippy on
+  the core for macOS on Windows or Linux. It links nothing, so only CI's Mac
+  runner builds and tests the Mac code.
+- App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows,
+  `~/.local/share/com.vaultime.app/logs` on Linux.
 
 ## Rules of other folders
 

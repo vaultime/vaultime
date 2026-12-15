@@ -1,5 +1,12 @@
 Rules for `apps/api/`, the cloud backup server that players run. They add to the root `AGENTS.md`.
 
+## Accounts
+
+- The server treats every account the same, and its limits only keep one
+  account from filling it. Its operator opens sign-ups with
+  `VAULTIME_OPEN_SIGNUPS` and may ask for one shared code,
+  `VAULTIME_SIGNUP_CODE`. No invites, roles or admins.
+
 ## Requests
 
 - A renewal sends the access token it replaces, expired or not, as its
@@ -24,3 +31,6 @@ Rules for `apps/api/`, the cloud backup server that players run. They add to the
 ## Commands
 
 - `docker build -t vaultime-server apps/api` builds the server image.
+- `scripts/api-tests.sh` runs every server test, also those against
+  PostgreSQL (feature `db-tests`), which a plain `cargo test` leaves out.
+- Run `scripts/cloud-e2e.sh` after changes to the backup API.

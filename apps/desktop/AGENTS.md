@@ -2,6 +2,9 @@ Rules for `apps/desktop/`, the app. They add to the root `AGENTS.md`.
 
 ## Running the app
 
+- `npm run tauri dev` starts the app. A debug build keeps its cloud sign-in
+  and its pairings apart from an installed Vaultime, while both read one
+  data folder with its ledger key and sync folder key.
 - A debug build shares the identifier, so the single instance plugin hands
   its start to an installed Vaultime that runs, and the other way round.
 

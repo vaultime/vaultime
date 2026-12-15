@@ -7,6 +7,7 @@ A claim to a device's id follows the Claims of
 
 ## Requests
 
+- Run `scripts/cloud-e2e.sh` after changes to the backup API.
 - Every change of a signed-in device carries one id for all its sends, in
   `Idempotency-Key`, and goes again after a lost answer, a failure or a
   send that still runs only to a server whose health check names replay
