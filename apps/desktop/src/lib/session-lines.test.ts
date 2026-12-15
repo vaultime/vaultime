@@ -147,18 +147,13 @@ describe("describeSession", () => {
       );
     });
 
-    it("notes the longest session yet", () => {
+    it("leaves records to rows", () => {
+      // The core finds the longest session yet, and a row under the line says it.
       const before = [21, 22, 23, 24, 25].map((day) => session(at(2026, 9, day, 20, 0), 60));
       const long = session(at(2026, 9, 29, 19, 0), 150);
-      expect(wordings(long, { gameTitle, gameSessions: [...before, long] })).toEqual(
-        new Set(["Your longest session of Hades II yet", "Two and a half hours of Hades II, your longest yet"]),
-      );
-      expect(wordings(long, { gameTitle, gameSessions: [...before.slice(1), long] })).toContain(
-        "A long evening in Hades II",
-      );
-      expect(wordings(long, { gameTitle, gameSessions: [...before, long], earlierMs: 300 * HOUR_MS })).toContain(
-        "A long evening in Hades II",
-      );
+      const said = [...wordings(long, { gameTitle, gameSessions: [...before, long] })];
+      expect(said).toContain("A long evening in Hades II");
+      expect(said.filter((each) => /longest/.test(each))).toEqual([]);
     });
 
     it("notes midnight play, another round", () => {
@@ -179,20 +174,18 @@ describe("describeSession", () => {
 
     it("words line from core alone", () => {
       // The core's read stands in for the game's other sessions.
-      const long = session(at(2026, 9, 29, 19, 0), 150);
+      const back = session(at(2026, 9, 29, 19, 0), 150);
       const read = {
         sessions_count: 5,
-        counted_ms: 5 * HOUR_MS,
-        longest_ms: HOUR_MS,
-        previous_start: at(2026, 9, 25, 20, 0),
-        previous_end: at(2026, 9, 25, 21, 0),
+        previous_start: at(2026, 9, 1, 20, 0),
+        previous_end: at(2026, 9, 1, 21, 0),
         earlier_ms: 0,
       };
-      expect(wordings(long, { gameTitle, before: read })).toEqual(
-        new Set(["Your longest session of Hades II yet", "Two and a half hours of Hades II, your longest yet"]),
+      expect(wordings(back, { gameTitle, before: read })).toEqual(
+        new Set(["Back to Hades II after three weeks", "A return to Hades II after three weeks"]),
       );
       // Without it the line words only the session.
-      expect(wordings(long, { gameTitle })).toContain("A long evening in Hades II");
+      expect(wordings(back, { gameTitle })).toContain("A long evening in Hades II");
     });
   });
 });

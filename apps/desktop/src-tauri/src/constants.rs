@@ -253,6 +253,18 @@ pub const SESSION_LONG_MAX_MS: i64 = 4 * 60 * 60 * 1_000;
 pub const MILESTONE_HOURS: [u32; 7] = [10, 25, 50, 100, 250, 500, 1000];
 /// Past the last of `MILESTONE_HOURS`, a mark every this many hours.
 pub const MILESTONE_STEP_HOURS: u32 = 1000;
+/// Earlier sessions a game needs before one can be its longest yet, see
+/// `playtime::milestones`.
+pub const SESSION_RECORD_MIN_EARLIER: usize = 5;
+/// Shortest session that can be the longest yet of its game or its year.
+pub const SESSION_RECORD_MIN_MS: i64 = 2 * 60 * 60 * 1_000;
+/// Earlier sessions of every game a year needs before one can be its
+/// longest yet.
+pub const MILESTONE_YEAR_RECORD_MIN_EARLIER: usize = 20;
+/// Playtime from before Vaultime under this counts as none, so a game with
+/// it can still have a first session and a record. Same as
+/// `EARLIER_PLAYTIME_MIN_MS` in `lib/constants.ts`.
+pub const EARLIER_PLAYTIME_MIN_MS: i64 = 60 * 1_000;
 /// Days a current streak is first looked for in. A longer one is looked for
 /// in the whole history.
 pub const STREAK_FIRST_LOOK_DAYS: i64 = 400;

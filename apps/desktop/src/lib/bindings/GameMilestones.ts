@@ -7,6 +7,7 @@ import type { NextHourMark } from "./NextHourMark";
  */
 export type GameMilestones = { 
 /**
- * Oldest first, those of the playtime from before Vaultime first of all.
+ * Oldest first, see `sort_marks`, those of the playtime from before
+ * Vaultime first of all.
  */
 reached: Array<Milestone>, next: NextHourMark, };

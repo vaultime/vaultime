@@ -17,6 +17,7 @@ game_id: string,
 session_id: string | null, 
 /**
  * The local day it fell on, "2026-07-23", for an hour mark the day its
- * session's counted time passed it, none for play before Vaultime.
+ * session's counted time passed it, none for play before Vaultime, for
+ * a record the day its session began.
  */
 day: string | null, what: MilestoneWhat, };

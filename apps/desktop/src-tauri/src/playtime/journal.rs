@@ -6,25 +6,27 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use chrono::{DateTime, NaiveDate, TimeDelta, TimeZone, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, TimeZone, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
-use crate::constants::{DAYS_PER_WEEK, SESSION_SPREAD_MAX_MS};
+use crate::constants::{DAYS_PER_WEEK, SESSION_RECORD_MIN_MS, SESSION_SPREAD_MAX_MS};
 use crate::db::connection::Database;
-use crate::db::models::Session;
+use crate::db::models::{EarlierPlaytime, Session};
 use crate::db::repo::annotations::{STATUS_NONE, counted_changes};
 use crate::db::repo::games;
-use crate::db::repo::sessions::row_to_session;
+use crate::db::repo::sessions::{check_read, row_to_session};
 use crate::earlier::shown_earlier_playtime_in;
 use crate::error::Result;
 use crate::integrity;
 use crate::playtime::extent::{Ends, play_ends};
-use crate::playtime::milestones::{Milestone, PlayRead, milestones_in};
+use crate::playtime::milestones::{
+    GameMilestones, Milestone, PlayRead, RecordRead, milestones_in, note_records, sort_marks,
+};
 use crate::playtime::slices::{Span, apportion, slice_of, span_columns, span_from, wall_ms};
 use crate::playtime::strip::{PlayRun, SideBySideGroup, StripPart, play_runs, side_by_side};
 use crate::playtime::totals::{
-    DayTotals, Sharing, counted_until, day_start_ms, day_totals_in, first_line_ms,
+    DayTotals, SharedAt, Sharing, counted_until, day_start_ms, day_totals_in, first_line_ms,
     name_holders_among, running_ids, running_spans, show_counted_in, show_linked_games,
 };
 use crate::tracking::live::LiveSessions;
@@ -170,16 +172,13 @@ pub struct JournalWeek {
 /// What the play of a session's game, as shown, held before the session
 /// began, see `before_lines`: the sessions that are play and began
 /// earlier, a first look where there are none and no playtime from before
-/// Vaultime, a record or a return. The journal's lines and the list of every
+/// Vaultime, or a return. Hour marks and records are marks of their own,
+/// see `playtime::milestones`. The journal's lines and the list of every
 /// session take it from the core.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct PlayBefore {
     pub sessions_count: usize,
-    /// What they count, added up.
-    pub counted_ms: i64,
-    /// The most one of them counts.
-    pub longest_ms: i64,
     /// When the one that began last of them began.
     pub previous_start: Option<String>,
     /// Where the play of all of them ended at the latest, an open one's up
@@ -201,7 +200,73 @@ struct WeekRead {
     sharing: Sharing,
     before: BTreeMap<String, PlayBefore>,
     first_start: Option<String>,
-    milestones: Vec<Milestone>,
+    /// None for a week without sessions.
+    milestones: Option<WeekMarks>,
+}
+
+/// The marks of a week's sessions as read in its transaction, but for the
+/// records, which wait for the checks of the sessions before them that the
+/// read did not know, run after it, see `WeekMarks::checked`.
+struct WeekMarks {
+    found: BTreeMap<String, GameMilestones>,
+    records: RecordRead,
+    /// The sessions read before the week's, counted, with their checks as
+    /// known, see `known_checks`.
+    sessions: Vec<Session>,
+    shown_as: HashMap<String, String>,
+    earlier_ms: HashMap<String, i64>,
+    shared_at: SharedAt,
+    games: BTreeSet<String>,
+    /// Those whose check was not known, the rows of those that may weigh
+    /// against a record of the week as read, and the generation of the
+    /// checks the read knew.
+    unchecked: HashSet<String>,
+    to_check: Vec<Session>,
+    generation: u64,
+    /// The week's sessions and its local days, whose marks it shows.
+    ids: HashSet<String>,
+    days: HashSet<String>,
+}
+
+impl WeekMarks {
+    /// The marks with the records, once the sessions that may weigh against
+    /// a record of the week are checked on the readers of `db`, by the local
+    /// days of `tz`, oldest first.
+    fn checked<Tz: TimeZone>(mut self, db: &Database, tz: &Tz) -> Result<Vec<Milestone>> {
+        let reasons = check_read(db, &self.to_check, self.generation)?;
+        for session in &mut self.sessions {
+            let Some(reason) = reasons.get(&session.id) else {
+                continue;
+            };
+            if reason.is_some() {
+                session.integrity_status = integrity::STATUS_SUSPICIOUS.into();
+            }
+            self.unchecked.remove(&session.id);
+        }
+        let marked: HashSet<&str> = self.ids.iter().map(String::as_str).collect();
+        let read = PlayRead {
+            sessions: &self.sessions,
+            shown_as: &self.shown_as,
+            earlier_ms: &self.earlier_ms,
+            shared_at: &self.shared_at,
+            games: Some(&self.games),
+            marked: Some(&marked),
+        };
+        note_records(&mut self.found, tz, &read, &self.records, &self.unchecked);
+        let mut milestones: Vec<Milestone> = self
+            .found
+            .into_values()
+            .flat_map(|game| game.reached)
+            .filter(|mark| {
+                mark.session_id
+                    .as_deref()
+                    .is_some_and(|id| self.ids.contains(id))
+                    && mark.day.as_ref().is_some_and(|day| self.days.contains(day))
+            })
+            .collect();
+        sort_marks(&mut milestones);
+        Ok(milestones)
+    }
 }
 
 /// A session as the journal places it.
@@ -955,11 +1020,12 @@ pub(crate) fn top_game(conn: &Connection, split: &[GameTime]) -> Result<Option<T
 }
 
 /// The status changes from `from_ms` up to `to_ms`, each with the time its
-/// game had counted by then.
+/// game had counted by then, the games `links` shows as it included, and
+/// its playtime from before Vaultime of `earlier`.
 fn status_changes_between(
     conn: &Connection,
     live: &LiveSessions,
-    links: &HashMap<String, String>,
+    (links, earlier): (&HashMap<String, String>, &HashMap<String, i64>),
     (from_ms, to_ms): (i64, i64),
     now_ms: i64,
 ) -> Result<Vec<WeekStatusChange>> {
@@ -972,10 +1038,6 @@ fn status_changes_between(
     if changes.is_empty() {
         return Ok(Vec::new());
     }
-    let earlier: HashMap<String, i64> = shown_earlier_playtime_in(conn)?
-        .into_iter()
-        .map(|entry| (entry.game_id, entry.earlier_ms))
-        .collect();
     changes
         .into_iter()
         .map(|(at, change)| {
@@ -1019,11 +1081,14 @@ fn read_week<Tz: TimeZone>(
     now_ms: i64,
 ) -> Result<WeekRead> {
     let links = games::links_in(conn)?;
+    // Read once for the status changes and the lines.
+    let before_vaultime = shown_earlier_playtime_in(conn)?;
+    let earlier = earlier_by_game(&before_vaultime);
     let week = (week_start, week_end);
     let (mut placed, sharing) = placed_between(conn, live, &links, week, now_ms)?;
     let (copies, beside) = fold_week(conn, &mut placed, week)?;
     let totals = day_totals_in(conn, live, tz, dates[0], dates[dates.len() - 1], now_ms)?;
-    let status_changes = status_changes_between(conn, live, &links, week, now_ms)?;
+    let status_changes = status_changes_between(conn, live, (&links, &earlier), week, now_ms)?;
     let top_game = top_game(conn, &split_times(&totals))?;
     let sessions = rows_of(conn, &placed, &sharing, &beside)?;
     let started: Vec<&Session> = placed
@@ -1037,7 +1102,7 @@ fn read_week<Tz: TimeZone>(
         conn,
         live,
         tz,
-        &links,
+        (&links, &before_vaultime),
         (&around, &started),
         &dates[..dates.len() - 1],
         now_ms,
@@ -1091,6 +1156,9 @@ pub fn journal_week<Tz: TimeZone>(
     } = db.with_transaction(|conn| {
         read_week(conn, live, tz, &dates, (week_start, week_end), now_ms)
     })?;
+    // The checks the read did not know come after it, so the tracker never
+    // waits for them.
+    let milestones = milestones.map_or_else(|| Ok(Vec::new()), |marks| marks.checked(db, tz))?;
     let days_played = totals.days_played();
 
     let mut days = Vec::new();
@@ -1177,31 +1245,94 @@ pub fn journal_week<Tz: TimeZone>(
     })
 }
 
+/// The sessions of `earlier` with their checks: those of the week's
+/// `placed` as the week checked them, the others as their checks are
+/// remembered. Returns those whose check is not known, which set no record
+/// and are not among the earlier sessions one needs, with the rows of those
+/// among them that may weigh against a record of the week, to check after
+/// the read: of those that began by the last of the week's sessions that
+/// may set one, the open ones, as no check of one is remembered, and those
+/// at least as long as the shortest of them, as one may be Suspicious and
+/// weigh nothing. The others are known once the list of every session
+/// checked them.
+fn known_checks(
+    conn: &Connection,
+    placed: &[&Session],
+    earlier: &mut [Session],
+) -> Result<(HashSet<String>, Vec<Session>)> {
+    let checked: HashMap<&str, &str> = placed
+        .iter()
+        .map(|line| (line.id.as_str(), line.integrity_status.as_str()))
+        .collect();
+    let mut unchecked = HashSet::new();
+    let remembered = integrity::remembered_checks(conn, earlier)?;
+    for (session, remembered) in earlier.iter_mut().zip(remembered) {
+        if let Some(status) = checked.get(session.id.as_str()) {
+            session.integrity_status = (*status).to_owned();
+        } else if let Some(failed) = remembered {
+            if failed.is_some() {
+                session.integrity_status = integrity::STATUS_SUSPICIOUS.into();
+            }
+        } else {
+            unchecked.insert(session.id.clone());
+        }
+    }
+    let candidates = || {
+        placed
+            .iter()
+            .filter(|line| line.counted_runtime_ms >= SESSION_RECORD_MIN_MS)
+    };
+    let Some(shortest) = candidates().map(|line| line.counted_runtime_ms).min() else {
+        return Ok((unchecked, Vec::new()));
+    };
+    let last_ms = candidates()
+        .filter_map(|line| wall_ms(&line.started_at_wall))
+        .max();
+    let to_check = earlier
+        .iter()
+        .filter(|session| {
+            unchecked.contains(&session.id)
+                && (session.ended_at_wall.is_none() || session.runtime_ms >= shortest)
+                && wall_ms(&session.started_at_wall)
+                    .zip(last_ms)
+                    .is_none_or(|(start, last)| start <= last)
+        })
+        .cloned()
+        .collect();
+    Ok((unchecked, to_check))
+}
+
 /// The week's lines weighed against the play before them: what the play of
 /// the game of each of `started`, as shown by `links`, held before it began,
-/// see `before_lines`, and the marks of the sessions `placed` made on the
-/// local days `days` of the week, see `JournalWeek::milestones`. The
-/// sessions of those games that began before the last of `placed` are read
-/// and counted as every page counts them, running ones up to the tracker's
-/// latest tick.
+/// see `before_lines`, and the marks of the sessions `placed`, as checked,
+/// made on the local days `days` of the week, see `JournalWeek::milestones`.
+/// The sessions of those games that began before the last of `placed` are
+/// read, and for the records of a year those of every game from 1 January
+/// of the first year a session of `placed` began in, counted as every page
+/// counts them, running ones up to the tracker's latest tick, with the
+/// playtime from before Vaultime `before_vaultime`.
 fn play_before<Tz: TimeZone>(
     conn: &Connection,
     live: &LiveSessions,
     tz: &Tz,
-    links: &HashMap<String, String>,
+    (links, before_vaultime): (&HashMap<String, String>, &[EarlierPlaytime]),
     (placed, started): (&[&Session], &[&Session]),
     days: &[NaiveDate],
     now_ms: i64,
-) -> Result<(BTreeMap<String, PlayBefore>, Vec<Milestone>)> {
+) -> Result<(BTreeMap<String, PlayBefore>, Option<WeekMarks>)> {
     let shown = |game: &str| links.get(game).map_or(game, String::as_str).to_owned();
     let games: BTreeSet<String> = placed.iter().map(|line| shown(&line.game_id)).collect();
-    let Some(last_ms) = placed
-        .iter()
-        .filter_map(|line| wall_ms(&line.started_at_wall))
-        .max()
-    else {
-        return Ok((BTreeMap::new(), Vec::new()));
+    let starts = || {
+        placed
+            .iter()
+            .filter_map(|line| wall_ms(&line.started_at_wall))
     };
+    let (Some(first_ms), Some(last_ms)) = (starts().min(), starts().max()) else {
+        return Ok((BTreeMap::new(), None));
+    };
+    let year_ms = local_day(tz, first_ms)
+        .and_then(|day| day.with_ordinal(1))
+        .map_or(first_ms, |day| day_start_ms(tz, day));
     // Read with a day to spare, as stored times may differ in form, then
     // checked on the clock.
     let margin = TimeDelta::days(1).num_milliseconds();
@@ -1214,17 +1345,22 @@ fn play_before<Tz: TimeZone>(
         .collect();
     let mut stmt = conn.prepare_cached(
         "SELECT * FROM sessions
-             WHERE game_id IN (SELECT value FROM json_each(?1)) AND started_at_wall < ?2",
+             WHERE started_at_wall < ?2
+               AND (game_id IN (SELECT value FROM json_each(?1)) OR started_at_wall >= ?3)",
     )?;
     let mut earlier = stmt
         .query_map(
             params![
                 serde_json::to_string(&recorded).unwrap_or_default(),
-                format_ms(last_ms + margin)
+                format_ms(last_ms + margin),
+                format_ms(year_ms - margin)
             ],
             row_to_session,
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let generation = integrity::check_generation();
+    let (unchecked, to_check) = known_checks(conn, placed, &mut earlier)?;
+    let records = RecordRead::read_in(conn, tz, &earlier, (before_vaultime, links), now_ms)?;
     for session in &mut earlier {
         live.apply(session);
     }
@@ -1232,10 +1368,12 @@ fn play_before<Tz: TimeZone>(
     let ends = Ends::new(conn, now_ms, Some(live))?;
     let ended = play_ends(
         conn,
-        earlier.iter().filter(|each| each.counts_as_play),
+        earlier
+            .iter()
+            .filter(|each| each.counts_as_play && games.contains(&shown(&each.game_id))),
         &ends,
     )?;
-    let earlier_ms = earlier_by_game(conn)?;
+    let earlier_ms = earlier_by_game(before_vaultime);
     let before = before_lines(started, &earlier, links, &earlier_ms, &ended);
     // Only the marks the week's sessions made on its days, as the read
     // leaves out the later play of other weeks.
@@ -1245,40 +1383,45 @@ fn play_before<Tz: TimeZone>(
         shown_as: links,
         earlier_ms: &earlier_ms,
         shared_at: &sharing.shared_at,
+        games: Some(&games),
         marked: Some(&ids),
     };
-    let days: HashSet<String> = days
-        .iter()
-        .map(|day| day.format("%Y-%m-%d").to_string())
-        .collect();
-    let mut milestones: Vec<Milestone> = milestones_in(conn, live, tz, &read, now_ms)?
-        .into_values()
-        .flat_map(|game| game.reached)
-        .filter(|mark| {
-            mark.session_id
-                .as_deref()
-                .is_some_and(|id| ids.contains(id))
-                && mark.day.as_ref().is_some_and(|day| days.contains(day))
-        })
-        .collect();
-    milestones.sort_by(|a, b| a.day.cmp(&b.day));
-    Ok((before, milestones))
+    let found = milestones_in(conn, live, tz, &read, now_ms)?;
+    let marks = WeekMarks {
+        found,
+        records,
+        shown_as: links.clone(),
+        earlier_ms,
+        shared_at: sharing.shared_at,
+        ids: ids.into_iter().map(str::to_owned).collect(),
+        sessions: earlier,
+        games,
+        unchecked,
+        to_check,
+        generation,
+        days: days
+            .iter()
+            .map(|day| day.format("%Y-%m-%d").to_string())
+            .collect(),
+    };
+    Ok((before, Some(marks)))
 }
 
-/// A game's sessions that are play in order, see `before_lines`, with what
-/// those before each count in all and at most and where their play ends at
-/// the latest, the first before none.
+/// A game's sessions that are play in order, see `before_lines`, with
+/// where the play of those before each ends at the latest, the first
+/// before none.
 struct Run<'a> {
     order: Vec<(i64, &'a Session)>,
-    sums: Vec<(i64, i64, Option<i64>)>,
+    ends: Vec<Option<i64>>,
 }
 
-/// Each game's playtime from before Vaultime, by the game it shows as.
-pub(crate) fn earlier_by_game(conn: &Connection) -> Result<HashMap<String, i64>> {
-    Ok(shown_earlier_playtime_in(conn)?
-        .into_iter()
-        .map(|entry| (entry.game_id, entry.earlier_ms))
-        .collect())
+/// Each game's playtime from before Vaultime among `before_vaultime`, as
+/// `shown_earlier_playtime_in` reads it, by the game it shows as.
+pub(crate) fn earlier_by_game(before_vaultime: &[EarlierPlaytime]) -> HashMap<String, i64> {
+    before_vaultime
+        .iter()
+        .map(|entry| (entry.game_id.clone(), entry.earlier_ms))
+        .collect()
 }
 
 /// The sessions of `counted` that are play, by the game each shows as by
@@ -1325,18 +1468,16 @@ pub(crate) fn before_lines(
     let shown = |game: &str| shown_as.get(game).map_or(game, String::as_str).to_owned();
     let mut runs: HashMap<String, Run> = HashMap::new();
     for (game, order) in play_order(counted, shown_as) {
-        let mut sums = Vec::with_capacity(order.len() + 1);
-        let (mut sum, mut longest, mut latest) = (0_i64, 0_i64, None);
-        sums.push((sum, longest, latest));
+        let mut ends = Vec::with_capacity(order.len() + 1);
+        let mut latest = None;
+        ends.push(latest);
         for (_, session) in &order {
-            sum += session.counted_runtime_ms;
-            longest = longest.max(session.counted_runtime_ms);
             // An earlier session of another device may end after the one
             // that began last.
             latest = latest.max(play_ends.get(&session.id).copied());
-            sums.push((sum, longest, latest));
+            ends.push(latest);
         }
-        runs.insert(game, Run { order, sums });
+        runs.insert(game, Run { order, ends });
     }
     let mut found = BTreeMap::new();
     for line in lines {
@@ -1348,14 +1489,12 @@ pub(crate) fn before_lines(
             earlier_ms: earlier_ms.get(&game).copied().unwrap_or(0),
             ..PlayBefore::default()
         };
-        if let Some(Run { order, sums }) = runs.get(&game) {
+        if let Some(Run { order, ends }) = runs.get(&game) {
             let at = order.partition_point(|(start_ms, other)| {
                 (*start_ms, other.id.as_str()) < (line_ms, line.id.as_str())
             });
-            let (sum, longest, latest) = sums[at];
+            let latest = ends[at];
             before.sessions_count = at;
-            before.counted_ms = sum;
-            before.longest_ms = longest;
             if let Some((_, previous)) = at.checked_sub(1).map(|index| order[index]) {
                 before.previous_start = Some(previous.started_at_wall.clone());
             }
@@ -1374,7 +1513,7 @@ mod tests {
     use super::*;
     use crate::db::repo::sessions;
     use crate::playtime::summaries::year_play;
-    use crate::playtime::testing::{MINUTE, Mark, database, game, played, recorded, utc};
+    use crate::playtime::testing::{MINUTE, Mark, database, game, played, recorded, running, utc};
     use crate::playtime::totals::{Bucket, play_totals};
     use crate::tracking::live::LiveCounters;
 
@@ -1479,10 +1618,7 @@ mod tests {
         let line = played(&db, &steam, "2026-10-06T18:00:00Z", 60);
         let week = week_of(&db, &Berlin, "2026-10-05", "2026-10-07T10:00:00Z");
         let before = &week.before[&line];
-        assert_eq!(
-            (before.sessions_count, before.counted_ms, before.longest_ms),
-            (2, 120 * MINUTE, 90 * MINUTE)
-        );
+        assert_eq!(before.sessions_count, 2);
         let previous = before.previous_start.as_deref().and_then(wall_ms);
         assert_eq!(
             previous,
@@ -1603,6 +1739,236 @@ mod tests {
         // The week the session began holds no part of the mark's day.
         let before = week_of(&db, &Berlin, "2026-09-28", "2026-10-07T10:00:00Z");
         assert!(before.milestones.is_empty());
+    }
+
+    #[test]
+    fn week_reads_year_for_records() {
+        use crate::playtime::milestones::MilestoneWhat;
+        let db = database();
+        let (old, one, other) = (game(&db, "Old"), game(&db, "One"), game(&db, "Other"));
+        // Play in 2025, so 2026 is seen whole.
+        played(&db, &old, "2025-12-01T18:00:00Z", 60);
+        let start = utc("2026-01-05T18:00:00Z");
+        for day in 0..21 {
+            let game = if day < 5 { &one } else { &other };
+            played(&db, game, &(start + TimeDelta::days(day)).to_rfc3339(), 60);
+        }
+        let long = played(&db, &one, "2026-10-06T18:00:00Z", 180);
+        checks_known(&db);
+        let week = week_of(&db, &Berlin, "2026-10-05", "2026-10-07T10:00:00Z");
+        let found: Vec<(&MilestoneWhat, Option<&str>)> = week
+            .milestones
+            .iter()
+            .map(|mark| (&mark.what, mark.session_id.as_deref()))
+            .collect();
+        // The year counts the other game's sessions, which this week holds none of.
+        let game = MilestoneWhat::LongestGame {
+            runtime_ms: 180 * MINUTE,
+            beaten_ms: 60 * MINUTE,
+        };
+        let year = MilestoneWhat::LongestYear {
+            runtime_ms: 180 * MINUTE,
+            year: 2026,
+        };
+        assert_eq!(
+            found,
+            [(&game, Some(long.as_str())), (&year, Some(long.as_str()))]
+        );
+    }
+
+    /// Remembers the checks of every session, as the list of every session
+    /// does after a start.
+    fn checks_known(db: &Database) {
+        let mut listing = db.with_conn(sessions::listed_in).unwrap();
+        sessions::check_listed(db, &mut listing).unwrap();
+    }
+
+    /// Whether `marks` hold a game's longest session yet.
+    fn game_record(marks: &[Milestone]) -> bool {
+        use crate::playtime::milestones::MilestoneWhat;
+        marks
+            .iter()
+            .any(|mark| matches!(mark.what, MilestoneWhat::LongestGame { .. }))
+    }
+
+    /// Four sessions of an hour of `game_id` in September, checked.
+    fn four_known(db: &Database, game_id: &str) {
+        let start = utc("2026-09-01T18:00:00Z");
+        for day in 0..4 {
+            played(
+                db,
+                game_id,
+                &(start + TimeDelta::days(day)).to_rfc3339(),
+                60,
+            );
+        }
+        checks_known(db);
+    }
+
+    /// Adds `delta_ms` to the stored runtime of `session_id`, as a change
+    /// outside Vaultime would.
+    fn tamper(db: &Database, session_id: &str, delta_ms: i64) {
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE sessions SET runtime_ms = runtime_ms + ?2 WHERE id = ?1",
+                params![session_id, delta_ms],
+            )
+            .map_err(crate::db::repo::map_db)
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn open_doubt_misses_record_minimum() {
+        let db = database();
+        let one = game(&db, "One");
+        four_known(&db, &one);
+        // Still open on another PC and changed outside Vaultime, so its check
+        // finds it Suspicious, though it is shorter than the week's longest.
+        let open = running(
+            &db,
+            &one,
+            "laptop",
+            "2026-09-10T18:00:00Z",
+            &[Mark::Check(30, 30, 30)],
+        );
+        tamper(&db, &open, MINUTE);
+        played(&db, &one, "2026-10-06T18:00:00Z", 180);
+        let week = week_of(&db, &Berlin, "2026-10-05", "2026-10-07T10:00:00Z");
+        // Four earlier sessions whose length is not in doubt are too few.
+        assert!(!game_record(&week.milestones));
+    }
+
+    #[test]
+    fn checked_open_session_counts() {
+        let db = database();
+        let one = game(&db, "One");
+        four_known(&db, &one);
+        // No check of an open one is remembered, so the week checks it.
+        running(
+            &db,
+            &one,
+            "laptop",
+            "2026-09-10T18:00:00Z",
+            &[Mark::Check(30, 30, 30)],
+        );
+        played(&db, &one, "2026-10-06T18:00:00Z", 180);
+        let week = week_of(&db, &Berlin, "2026-10-05", "2026-10-07T10:00:00Z");
+        assert!(game_record(&week.milestones));
+    }
+
+    #[test]
+    fn unchecked_session_delays_record() {
+        let db = database();
+        let one = game(&db, "One");
+        four_known(&db, &one);
+        // Shorter than the week's longest, so the week leaves its check to
+        // the list of every session.
+        played(&db, &one, "2026-09-10T18:00:00Z", 60);
+        played(&db, &one, "2026-10-06T18:00:00Z", 180);
+        let week = week_of(&db, &Berlin, "2026-10-05", "2026-10-07T10:00:00Z");
+        assert!(!game_record(&week.milestones));
+        checks_known(&db);
+        let week = week_of(&db, &Berlin, "2026-10-05", "2026-10-07T10:00:00Z");
+        assert!(game_record(&week.milestones));
+    }
+
+    #[test]
+    fn changed_row_sets_no_record() {
+        let db = database();
+        let one = game(&db, "One");
+        four_known(&db, &one);
+        let open = running(
+            &db,
+            &one,
+            "laptop",
+            "2026-09-10T18:00:00Z",
+            &[Mark::Check(30, 30, 30)],
+        );
+        tamper(&db, &open, MINUTE);
+        played(&db, &one, "2026-10-06T18:00:00Z", 180);
+        let monday = date("2026-10-05");
+        let dates: Vec<NaiveDate> = (0..=DAYS_PER_WEEK)
+            .map(|offset| monday + TimeDelta::days(offset))
+            .collect();
+        let bounds = (
+            day_start_ms(&Berlin, dates[0]),
+            day_start_ms(&Berlin, dates[dates.len() - 1]),
+        );
+        let now_ms = utc("2026-10-07T10:00:00Z").timestamp_millis();
+        let read = db
+            .with_transaction(|conn| {
+                read_week(
+                    conn,
+                    &LiveSessions::default(),
+                    &Berlin,
+                    &dates,
+                    bounds,
+                    now_ms,
+                )
+            })
+            .unwrap();
+        // Put back after the read: its check passes, but not for the row read.
+        tamper(&db, &open, -MINUTE);
+        let marks = read.milestones.unwrap().checked(&db, &Berlin).unwrap();
+        assert!(!game_record(&marks));
+        // Read again, the row as it is now counts.
+        let week = week_of(&db, &Berlin, "2026-10-05", "2026-10-07T10:00:00Z");
+        assert!(game_record(&week.milestones));
+    }
+
+    #[test]
+    fn checks_open_before_candidates() {
+        let db = database();
+        let session = |id: &str, start: &str, minutes: i64, open: bool| Session {
+            id: id.into(),
+            started_at_wall: start.into(),
+            ended_at_wall: (!open).then(|| start.into()),
+            runtime_ms: minutes * MINUTE,
+            counted_runtime_ms: minutes * MINUTE,
+            ..Session::default()
+        };
+        let before = session("before", "2026-10-06T12:00:00Z", 30, true);
+        let after = session("after", "2026-10-06T20:00:00Z", 30, true);
+        let short = session("short", "2026-10-05T18:00:00Z", 60, false);
+        let long = session("long", "2026-10-06T18:00:00Z", 180, false);
+        let to_check = |placed: &[&Session]| -> Vec<String> {
+            let mut earlier = vec![before.clone(), after.clone(), short.clone(), long.clone()];
+            let (_, to_check) = db
+                .with_conn(|conn| known_checks(conn, placed, &mut earlier))
+                .unwrap();
+            to_check.into_iter().map(|session| session.id).collect()
+        };
+        // Without a session that may set a record none is checked.
+        assert!(to_check(&[&short]).is_empty());
+        assert_eq!(to_check(&[&short, &long]), ["before"]);
+    }
+
+    #[test]
+    fn week_checks_longer_unknown_sessions() {
+        use crate::playtime::milestones::MilestoneWhat;
+        let db = database();
+        let one = game(&db, "One");
+        let start = utc("2026-09-01T18:00:00Z");
+        for day in 0..5 {
+            played(&db, &one, &(start + TimeDelta::days(day)).to_rfc3339(), 60);
+        }
+        checks_known(&db);
+        // Changed outside Vaultime, so its check finds it Suspicious, though
+        // no check of it is remembered yet.
+        let changed = played(&db, &one, "2026-09-10T18:00:00Z", 300);
+        tamper(&db, &changed, MINUTE);
+        let long = played(&db, &one, "2026-10-06T18:00:00Z", 180);
+        let week = week_of(&db, &Berlin, "2026-10-05", "2026-10-07T10:00:00Z");
+        let record = MilestoneWhat::LongestGame {
+            runtime_ms: 180 * MINUTE,
+            beaten_ms: 60 * MINUTE,
+        };
+        assert!(
+            week.milestones.iter().any(
+                |mark| mark.what == record && mark.session_id.as_deref() == Some(long.as_str())
+            )
+        );
     }
 
     #[test]

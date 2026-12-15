@@ -79,8 +79,17 @@ How the copies of a phone's play count is in
   (`playtime::milestones`), never stored, from play in the order the line
   words read it (`journal::play_order`). An hour mark falls on the day the
   clock showed when the session's counted time passed it, taken in the
-  order it was played (`totals::record_spans` for a stray). The pages pick
-  and word marks and never find one from counted sums.
+  order it was played (`totals::record_spans` for a stray). A record waits
+  until its session's length is settled and its check is known, and a
+  session whose check is not known yet is not among the earlier sessions
+  one needs. So the list notes records after `sessions::check_listed`, the
+  journal after checking the sessions that may weigh against them
+  (`sessions::check_read`), both after the read, and the journal takes the
+  other checks as the list remembered them. A Suspicious session neither
+  sets one, nor is weighed against one, nor counts among the earlier
+  sessions one needs. The marks of a day keep the order they
+  happened in (`sort_marks`). The pages pick and word marks and never find
+  one from counted sums.
 - `totals::show_counted_in` splits a session's record into parts that add
   up to it: the time set aside (`set_aside_*`), the time counted with
   another copy of its game (`copy_overlap_*`, `copy_overlap_device`) and

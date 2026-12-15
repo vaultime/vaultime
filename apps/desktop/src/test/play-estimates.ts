@@ -10,6 +10,7 @@
 import {
   DAY_MS,
   DAYS_PER_WEEK,
+  EARLIER_PLAYTIME_MIN_MS,
   HOUR_MS,
   SESSION_LONG_MAX_MS,
   SESSION_PLAIN_MAX_MS,
@@ -490,8 +491,6 @@ export function estimatePlayBefore(
       );
       const before: PlayBefore = {
         sessions_count: earlier.length,
-        counted_ms: earlier.reduce((sum, other) => sum + other.counted_runtime_ms, 0),
-        longest_ms: earlier.reduce((most, other) => Math.max(most, other.counted_runtime_ms), 0),
         previous_start: previous?.started_at_wall ?? null,
         previous_end: latestEnd === null ? null : new Date(latestEnd).toISOString(),
         earlier_ms: earlierMs[line.game_id] ?? 0,
@@ -516,6 +515,69 @@ function markBefore(hours: number): number {
   return at >= 0 ? (MARK_HOURS[at - 1] ?? 0) : Math.max(hours - MARK_STEP_HOURS, MARK_HOURS[MARK_HOURS.length - 1]);
 }
 
+/** Where a mark comes among those of one moment, as `MilestoneWhat::rank` in the core puts them. */
+const MARK_RANK: Record<Milestone["what"]["kind"], number> = { hours: 0, longest_game: 1, longest_year: 2 };
+
+/** Puts `marks` in the core's order, see `sort_marks`: by day, then when each happened by `at`, then by kind. */
+function sortMarks(marks: Milestone[], at: (mark: Milestone) => number): void {
+  marks.sort(
+    (a, b) => (a.day ?? "").localeCompare(b.day ?? "") || at(a) - at(b) || MARK_RANK[a.what.kind] - MARK_RANK[b.what.kind],
+  );
+}
+
+// The rules of records in `playtime::milestones`, as the core's constants hold them.
+const RECORD_MIN_EARLIER = 5;
+const YEAR_RECORD_MIN_EARLIER = 20;
+const RECORD_MIN_MS = 2 * HOUR_MS;
+
+/**
+ * The records among `play`, in the order it began, as `note_records` in the
+ * core finds them: a settled session that is not Suspicious, one that ended
+ * or that nothing adds to any more, longer than every earlier one of its
+ * game, or of every game in its year, from the year after the first session
+ * not added by hand on. A game with playtime from before Vaultime in
+ * `earlierMs` has none.
+ */
+function recordsOf(play: Session[], earlierMs: Record<string, number>): Milestone[] {
+  const doubtful = (session: Session) => session.integrity_status === "suspicious";
+  const ended = (session: Session) =>
+    (session.ended_at_wall !== null && !session.still_running_on && !session.held_on) || Boolean(session.left_open_on);
+  const settled = (session: Session) => !doubtful(session) && ended(session) && session.counted_runtime_ms >= RECORD_MIN_MS;
+  const start = (session: Session) => parseVaultimeDate(session.started_at_wall);
+  const mark = (session: Session, what: Milestone["what"]): Milestone => ({
+    game_id: session.game_id,
+    session_id: session.id,
+    day: toDayKey(start(session)),
+    what,
+  });
+  const found: Milestone[] = [];
+  const games = new Map<string, { before: number; longest: number }>();
+  const years = new Map<number, { before: number; longest: number }>();
+  const tracked = play.find((session) => session.integrity_status !== "manual");
+  const firstYear = tracked ? start(tracked).getFullYear() + 1 : Infinity;
+  for (const session of play) {
+    const runtime = session.counted_runtime_ms;
+    const game = games.get(session.game_id) ?? { before: 0, longest: 0 };
+    const year = start(session).getFullYear();
+    const inYear = years.get(year) ?? { before: 0, longest: 0 };
+    const noEarlier = (earlierMs[session.game_id] ?? 0) < EARLIER_PLAYTIME_MIN_MS;
+    if (noEarlier && game.before >= RECORD_MIN_EARLIER && runtime > game.longest && settled(session)) {
+      found.push(mark(session, { kind: "longest_game", runtime_ms: runtime, beaten_ms: game.longest }));
+    }
+    if (year >= firstYear && inYear.before >= YEAR_RECORD_MIN_EARLIER && runtime > inYear.longest && settled(session)) {
+      found.push(mark(session, { kind: "longest_year", runtime_ms: runtime, year }));
+    }
+    // Only sessions whose length is not in doubt count as earlier ones.
+    for (const sums of doubtful(session) ? [] : [game, inYear]) {
+      sums.before += 1;
+      sums.longest = Math.max(sums.longest, runtime);
+    }
+    games.set(session.game_id, game);
+    years.set(year, inYear);
+  }
+  return found;
+}
+
 /** The hour marks past `fromMs` up to `toMs`, the smallest first. */
 function marksBetween(fromMs: number, toMs: number): number[] {
   const marks: number[] = [];
@@ -529,7 +591,7 @@ function marksBetween(fromMs: number, toMs: number): number[] {
  * are play among `sessions` in the order they began, of two that began at
  * once the smaller id first, and the playtime from before Vaultime in
  * `earlierMs`. An hour mark falls on the day its session's time, spread
- * evenly over it, passed it.
+ * evenly over it, passed it, a record on the day its session began.
  */
 export function estimateMilestones(
   sessions: Session[],
@@ -538,8 +600,10 @@ export function estimateMilestones(
 ): Record<string, GameMilestones> {
   const startOf = (session: Session) => parseVaultimeDate(session.started_at_wall).getTime();
   const play = sessions.filter(countsAsPlay).sort((a, b) => startOf(a) - startOf(b) || (a.id < b.id ? -1 : 1));
+  const startOfId = new Map(play.map((session) => [session.id, startOf(session)]));
   const games = new Set([...play.map((session) => session.game_id), ...Object.keys(earlierMs).filter((game) => earlierMs[game] > 0)]);
   const found: Record<string, GameMilestones> = {};
+  const records = recordsOf(play, earlierMs);
   for (const gameId of games) {
     const earlier = earlierMs[gameId] ?? 0;
     const reached: Milestone[] = marksBetween(0, earlier).map((hours) => ({
@@ -549,17 +613,24 @@ export function estimateMilestones(
       what: { kind: "hours", hours },
     }));
     let played = earlier;
+    // Where each hour mark was passed, its session's time spread evenly over it.
+    const passedAt = new Map<Milestone, number>();
     for (const session of play.filter((each) => each.game_id === gameId)) {
       for (const hours of marksBetween(played, played + session.counted_runtime_ms)) {
-        let left = hours * HOUR_MS - played;
-        const shares = sharesOf(spanOf(session, now)).filter((share) => share.runtime_ms > 0);
+        const into = hours * HOUR_MS - played;
+        let left = into;
+        const span = spanOf(session, now);
+        const shares = sharesOf(span).filter((share) => share.runtime_ms > 0);
         const share = shares.find((each) => (left -= each.runtime_ms) <= 0) ?? shares.at(-1);
-        reached.push({ game_id: gameId, session_id: session.id, day: share?.day ?? toDayKey(new Date(startOf(session))), what: { kind: "hours", hours } });
+        const mark: Milestone = { game_id: gameId, session_id: session.id, day: share?.day ?? toDayKey(new Date(startOf(session))), what: { kind: "hours", hours } };
+        passedAt.set(mark, span.start + Math.floor(((span.end - span.start) * into) / Math.max(1, session.counted_runtime_ms)));
+        reached.push(mark);
       }
       played += session.counted_runtime_ms;
     }
     const hours = markAfter(played);
-    reached.sort((a, b) => (a.day ?? "").localeCompare(b.day ?? ""));
+    reached.push(...records.filter((record) => record.game_id === gameId));
+    sortMarks(reached, (mark) => passedAt.get(mark) ?? startOfId.get(mark.session_id ?? "") ?? Number.MIN_SAFE_INTEGER);
     found[gameId] = { reached, next: { hours, from_hours: markBefore(hours), left_ms: hours * HOUR_MS - played } };
   }
   return found;

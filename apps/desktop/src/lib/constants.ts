@@ -377,10 +377,8 @@ export const SESSION_LONG_MAX_MS = 4 * HOUR_MS;
 
 /** Time away from a game after which a session reads as a return. */
 export const SESSION_RETURN_MIN_MS = 14 * DAY_MS;
-/** Earlier sessions a game needs before one can be its longest yet. */
-export const SESSION_RECORD_MIN_EARLIER = 5;
-/** Shortest session that can be called the longest yet. */
-export const SESSION_RECORD_MIN_MS = 2 * HOUR_MS;
+/** Playtime from before Vaultime under this counts as none, so a game with it can have a first session. Same as EARLIER_PLAYTIME_MIN_MS in constants.rs. */
+export const EARLIER_PLAYTIME_MIN_MS = MINUTE_MS;
 /** Share of idle time from which a session reads as left running. */
 export const SESSION_LEFT_RUNNING_MIN_SHARE = 0.6;
 /** Shortest session that can read as left running. */

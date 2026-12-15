@@ -76,6 +76,46 @@ describe("the marks of a line", () => {
   });
 });
 
+describe("the records of a line", () => {
+  const record = (kind: "longest_game" | "longest_year", sessionId = "a"): Milestone => ({
+    game_id: "game",
+    session_id: sessionId,
+    day: "2026-10-05",
+    what: kind === "longest_game" ? { kind, runtime_ms: 0, beaten_ms: 0 } : { kind, runtime_ms: 0, year: 2026 },
+  });
+  const day = [{ dayKey: "2026-10-05", sessionIds: ["a"] }];
+  const key = lineKey("a", "2026-10-05");
+
+  it("prefers the year's record", () => {
+    const found = lineMarks([hours("a", "2026-10-05", 10), record("longest_game"), record("longest_year")], day, {
+      weekLongest: "a",
+      startDay: () => "2026-10-05",
+    });
+    expect(shown(found)).toEqual({ [key]: [10, "longest_year"] });
+    const [, both] = found.get(key)!;
+    expect(lineMarkPhrase(both, "Kessler Line")).toEqual({
+      before: "Your longest session yet, of the year and of ",
+      em: "Kessler Line",
+      after: ".",
+    });
+  });
+
+  it("puts the game's before the week's", () => {
+    const found = lineMarks([record("longest_game")], day, { weekLongest: "a", startDay: () => "2026-10-05" });
+    expect(shown(found)).toEqual({ [key]: ["longest_game"] });
+    expect(lineMarkPhrase(found.get(key)![0], "Kessler Line")).toEqual({
+      before: "Your longest session yet in ",
+      em: "Kessler Line",
+      after: ".",
+    });
+  });
+
+  it("words the year's alone", () => {
+    const [mark] = lineMarks([record("longest_year")], day).get(key)!;
+    expect(lineMarkPhrase(mark, "Kessler Line")).toEqual({ before: "Your longest session of the year yet." });
+  });
+});
+
 describe("the marks of a game's lines", () => {
   it("groups them by session", () => {
     const found = marksBySession({

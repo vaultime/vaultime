@@ -898,7 +898,7 @@ pub(crate) fn launcher_runtime_by_game_in(
     launcher: &str,
     ended_by: &str,
 ) -> Result<std::collections::HashMap<String, LauncherRuntime>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT sessions.game_id,
                  SUM(CASE WHEN manual.id IS NULL THEN COALESCE(
                      (SELECT CASE WHEN json_valid(first.payload_json)
@@ -1057,6 +1057,31 @@ pub(crate) fn check_listed(db: &Database, listing: &mut Listing) -> Result<()> {
     listing.unchecked = changed;
     listing.read.clear();
     Ok(())
+}
+
+/// Why each of the sessions `read` fails its check, None for one that
+/// passes, checked on the readers of `db` side by side after the read of a
+/// page, as of the checks of `generation` it read, see `check_chains`. One
+/// whose row changed or went meanwhile is left out, as the page shows it as
+/// read. A write the library loads moves its revision, which brings a new
+/// read, but a checkpoint of a session the tracker here runs does not, so
+/// that one stays unchecked until the page reads again.
+pub(crate) fn check_read(
+    db: &Database,
+    read: &[Session],
+    generation: u64,
+) -> Result<HashMap<String, Option<String>>> {
+    let ids: Vec<&str> = read.iter().map(|session| session.id.as_str()).collect();
+    let mut checked = check_chains(db, &ids, generation)?;
+    Ok(read
+        .iter()
+        .filter_map(|session| match checked.remove(&session.id)? {
+            Some((now, reason)) if integrity::reads_alike(session, &now) => {
+                Some((session.id.clone(), reason))
+            }
+            _ => None,
+        })
+        .collect())
 }
 
 /// Shows each of `sessions`, as stored, Suspicious where its check fails:

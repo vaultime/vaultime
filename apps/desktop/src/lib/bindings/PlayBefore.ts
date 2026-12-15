@@ -4,18 +4,11 @@
  * What the play of a session's game, as shown, held before the session
  * began, see `before_lines`: the sessions that are play and began
  * earlier, a first look where there are none and no playtime from before
- * Vaultime, a record or a return. The journal's lines and the list of every
+ * Vaultime, or a return. Hour marks and records are marks of their own,
+ * see `playtime::milestones`. The journal's lines and the list of every
  * session take it from the core.
  */
 export type PlayBefore = { sessions_count: number, 
-/**
- * What they count, added up.
- */
-counted_ms: number, 
-/**
- * The most one of them counts.
- */
-longest_ms: number, 
 /**
  * When the one that began last of them began.
  */

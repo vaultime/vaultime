@@ -7,14 +7,13 @@
 import {
   DAY_MS,
   DAYS_PER_WEEK,
+  EARLIER_PLAYTIME_MIN_MS,
   HOUR_MS,
   MINUTE_MS,
   MONTHS_PER_YEAR,
   SESSION_LEFT_RUNNING_MIN_MS,
   SESSION_LEFT_RUNNING_MIN_SHARE,
   SESSION_PAST_MIDNIGHT_MIN_MS,
-  SESSION_RECORD_MIN_EARLIER,
-  SESSION_RECORD_MIN_MS,
   SESSION_RETURN_MIN_MS,
   SESSION_WORDS_MINUTE_STEP_MS,
   WEEKDAY_NAME_DAYS,
@@ -83,8 +82,7 @@ export interface SessionContext {
   gameTitle?: string;
   /**
    * What the game's play before it holds, as the core read it with the
-   * session. It tells a first session, a return or a record from a plain
-   * one.
+   * session. It tells a first session or a return from a plain one.
    */
   before?: PlayBefore;
 }
@@ -185,7 +183,11 @@ function lineWords(session: Session): LineWords {
   };
 }
 
-/** Ways to put a session that stands out: a first one, a return, a record, a late night. Null for others. */
+/**
+ * Ways to put a session that stands out: a first one, a return, a late
+ * night. Null for others. Hour marks and records stand under the line, see
+ * `lib/marks.ts`.
+ */
 function standoutWordings(session: Session, context: SessionContext, words: LineWords): Wording[] | null {
   const { before } = context;
   if (!before) return null;
@@ -194,7 +196,7 @@ function standoutWordings(session: Session, context: SessionContext, words: Line
   const brief = shape === "quick" || shape === "short";
   const counted = session.counted_runtime_ms;
 
-  if (before.sessions_count === 0 && before.earlier_ms < MINUTE_MS) {
+  if (before.sessions_count === 0 && before.earlier_ms < EARLIER_PLAYTIME_MIN_MS) {
     return brief
       ? [
           [["A first look at ", ""], "A first look"],
@@ -219,19 +221,6 @@ function standoutWordings(session: Session, context: SessionContext, words: Line
     return brief || shape === "plain"
       ? [mostly]
       : [[["", ` stayed open through the ${words.noun}`], `Left open through the ${words.noun}`], mostly];
-  }
-
-  // Play from before Vaultime may hold a longer session, so only tracked history can set a record.
-  const record =
-    before.earlier_ms < MINUTE_MS &&
-    before.sessions_count >= SESSION_RECORD_MIN_EARLIER &&
-    counted >= SESSION_RECORD_MIN_MS &&
-    before.longest_ms < counted;
-  if (record) {
-    return [
-      [["Your longest session of ", " yet"], "Your longest session yet"],
-      [[`${capitalize(words.length)} of `, ", your longest yet"], `${capitalize(words.length)}, your longest yet`],
-    ];
   }
 
   // The wall clock end counts sleep, the runtime does not, so a session slept through is no late night.
@@ -260,8 +249,8 @@ function standoutWordings(session: Session, context: SessionContext, words: Line
 /**
  * "A long evening", "Forty minutes in the morning", "Playing now". With a
  * title, the title is the italic part: "A long evening in *Elden Ring*". With
- * the other sessions of the game it also notes a first session, a return,
- * a record or a late night. The wording varies between sessions and stays the
+ * the other sessions of the game it also notes a first session, a return
+ * or a late night. The wording varies between sessions and stays the
  * same for each one.
  */
 export function describeSession(session: Session, context: SessionContext = {}): Phrase {

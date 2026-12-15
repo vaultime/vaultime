@@ -5,6 +5,8 @@ import { Hourglass, type LucideIcon } from "lucide-react";
 import type { SealOf } from "@/lib/marks";
 
 const GLYPHS: Partial<Record<SealOf["kind"], LucideIcon>> = {
+  longest_year: Hourglass,
+  longest_game: Hourglass,
   longest_week: Hourglass,
 };
 

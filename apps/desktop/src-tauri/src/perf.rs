@@ -589,6 +589,59 @@ fn poll_timings(
     });
 }
 
+/// Sessions of three hours, longer than the longest of the week before,
+/// which a journal right after a start checks before it weighs a record.
+const LONG_SESSIONS: i64 = 300;
+
+/// The journal of the week before right after a start, before the library
+/// checked a chain, when the records of its days wait for the checks of the
+/// sessions that may weigh against them: first with sessions shorter than
+/// a record, then with `LONG_SESSIONS` earlier ones longer than the week's
+/// longest, beside the same read warm.
+fn cold_journal_timings(
+    db: &Database,
+    game_ids: &[String],
+    timed: &dyn Fn(&str, &mut dyn FnMut() -> String),
+) {
+    use crate::playtime::{journal, summaries};
+    let tz = chrono::Local;
+    let live = LiveSessions::default();
+    let now_ms = Utc::now().timestamp_millis();
+    let today = summaries::today_of(&tz, now_ms);
+    let monday = today
+        - TimeDelta::days(i64::from(
+            chrono::Datelike::weekday(&today).num_days_from_monday(),
+        ))
+        - TimeDelta::days(7);
+    let week = |what: &str| {
+        let label = format!("journal week before, {what}");
+        timed(&label, &mut || {
+            let week = journal::journal_week(db, &live, &tz, monday, now_ms).unwrap();
+            format!("{} marks", week.milestones.len())
+        });
+    };
+    integrity::forget_checks();
+    week("checks forgotten");
+    week("warm");
+    let morning = |date: chrono::NaiveDate| date.and_hms_opt(8, 0, 0).unwrap().and_utc();
+    let first = today - TimeDelta::days(365 * 9);
+    for at in 0..LONG_SESSIONS {
+        write_session(
+            db,
+            &game_ids[0],
+            morning(first + TimeDelta::days(at * 9)),
+            (180, 30),
+            None,
+            None,
+        );
+    }
+    write_session(db, &game_ids[0], morning(monday), (150, 30), None, None);
+    slices::rebuild_all(db).unwrap();
+    integrity::forget_checks();
+    week("long sessions, checks forgotten");
+    week("long sessions, warm");
+}
+
 /// The list of every session with each game's marks, which the library and
 /// a game's page read, with nothing running and with a game running in
 /// `live`, beside the list without them for the cost of the marks.
@@ -1341,6 +1394,7 @@ fn large_history() {
     poll_timings(&db, &game_ids, &live, &timed);
     let launcher = launcher_and_open_elsewhere_timings(&db, &game_ids, &live, &timed);
     stray_and_by_hand_timings(&db, &game_ids, &launcher, &timed);
+    cold_journal_timings(&db, &game_ids, &timed);
     let bytes = std::fs::metadata(&path).map_or(0, |meta| meta.len());
     println!("database file: {} MB", bytes / 1_000_000);
     drop(db);

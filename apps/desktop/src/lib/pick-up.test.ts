@@ -121,8 +121,6 @@ describe("leftOffWords", () => {
   // Three weeks away from the game before it.
   const before: PlayBefore = {
     sessions_count: 4,
-    counted_ms: 5 * HOUR_MS,
-    longest_ms: 3 * HOUR_MS,
     previous_start: new Date(Date.parse(line.started_at_wall) - 21 * DAY_MS - HOUR_MS).toISOString(),
     previous_end: new Date(Date.parse(line.started_at_wall) - 21 * DAY_MS).toISOString(),
     earlier_ms: 0,
