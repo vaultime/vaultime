@@ -80,6 +80,7 @@ const TABLES: &[Table] = &[
     table("games", Restore::Copied, Fingerprint::EveryRow, true),
     table("game_links", Restore::Copied, Fingerprint::EveryRow, true),
     table("game_unlinks", Restore::Copied, Fingerprint::EveryRow, true),
+    table("game_choices", Restore::Copied, Fingerprint::EveryRow, true),
     table(
         "earlier_playtime",
         Restore::Copied,

@@ -32,6 +32,15 @@ pub const CHECKPOINT_PIN_INTERVAL_SECS: i64 = 300;
 /// clock, which count the changes made within one millisecond. The
 /// migration that brought the clock multiplies by 65536 for the same.
 pub const CLOCK_COUNTER_BITS: u32 = 16;
+/// The clock of a flag a game showed set before the player's choices had
+/// clocks, in a library that updated or a backup of version 8 or older. It
+/// loses to every choice made since and fills in where none was. The
+/// migration that brought the choices writes -1 for the same.
+pub const CHOICE_BEFORE_CLOCK: i64 = -1;
+/// The clock of a game's own value, kept only while its row shows the
+/// choice of a game linked to it. No merge takes it and it never counts for
+/// another game.
+pub const CHOICE_OWN_CLOCK: i64 = i64::MIN;
 /// Longest note on a session, in characters. Same as `SESSION_NOTE_MAX_CHARS`
 /// in `lib/constants.ts`.
 pub const SESSION_NOTE_MAX_CHARS: usize = 280;
@@ -945,7 +954,7 @@ pub const CROP_BACKDROP_FALLBACK_RGB: [u8; 3] = [0x17, 0x18, 0x19];
 /// is refused. Raise it with every migration that adds or changes a table or
 /// a column or changes what rows mean, so an install a few migrations behind
 /// still reads backups whose newer migrations only touch indexes or clean up.
-pub const BACKUP_VERSION: u32 = 8;
+pub const BACKUP_VERSION: u32 = 9;
 /// Entries shown in the backup history.
 pub const BACKUP_HISTORY_LIMIT: usize = 8;
 /// Folder in Vaultime's data folder for automatic backups, unless the user

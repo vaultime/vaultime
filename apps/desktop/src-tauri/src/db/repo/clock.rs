@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The logical clock that orders the player's changes across devices:
-//! status changes, notes, links between games and the removals of links.
+//! status changes, notes, links between games, the removals of links and
+//! the choices of a game, see `choices`.
 //! A change takes a number above every one the library holds, so one made
 //! after another came in by a merge counts as later on every device,
 //! whatever their clocks say. Where the wall clock is ahead, the number
@@ -28,7 +29,8 @@ pub(crate) fn next(conn: &Connection) -> Result<i64> {
                  SELECT MAX(clock) AS newest FROM game_status_changes
                  UNION ALL SELECT MAX(clock) FROM session_notes
                  UNION ALL SELECT MAX(clock) FROM game_links
-                 UNION ALL SELECT MAX(clock) FROM game_unlinks)",
+                 UNION ALL SELECT MAX(clock) FROM game_unlinks
+                 UNION ALL SELECT MAX(clock) FROM game_choices)",
         )?
         .query_row([], |row| row.get(0))?;
     let now = of_wall_ms(chrono::Utc::now().timestamp_millis());
@@ -55,6 +57,13 @@ mod tests {
                 [ahead],
             )?;
             assert_eq!(next(conn)?, ahead + 1);
+            // A game's choice from that device, made later.
+            conn.execute(
+                "INSERT INTO game_choices (game_id, choice, value, clock)
+                 VALUES ('a', 'favorite', '1', ?1)",
+                [ahead + 7],
+            )?;
+            assert_eq!(next(conn)?, ahead + 8);
             Ok(())
         })
         .unwrap();

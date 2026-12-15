@@ -30,16 +30,24 @@ pub fn link_game_to_shown(db: &Database, game_id: &str, linked_game_id: &str) ->
 }
 
 fn link_in(conn: &rusqlite::Connection, game_id: &str, linked_game_id: Option<&str>) -> Result<()> {
+    // Whether the game it counted as steps aside may change with the link.
+    let before = games::shown_id(conn, game_id)?;
     games::link_by_player(conn, game_id, linked_game_id)?;
-    slices::rebuild_for_game_in(conn, &games::shown_id(conn, game_id)?)
+    let after = games::shown_id(conn, game_id)?;
+    slices::rebuild_for_game_in(conn, &after)?;
+    if before != after {
+        slices::rebuild_for_game_in(conn, &before)?;
+    }
+    Ok(())
 }
 
 /// Makes a game count only while no other game runs, like a launcher, or
-/// always again, and works out where all play fell once more.
+/// always again, and works out where all play fell once more. The switch is
+/// the game shown's.
 pub fn set_steps_aside(db: &Database, game_id: &str, steps_aside: bool) -> Result<Game> {
     db.with_transaction(|conn| {
         let game = games::set_steps_aside_in(conn, game_id, steps_aside)?;
-        slices::rebuild_for_game_in(conn, game_id)?;
+        slices::rebuild_for_game_in(conn, &game.id)?;
         Ok(game)
     })
 }
@@ -57,6 +65,8 @@ pub fn delete_game(db: &Database, asset_manager: &AssetManager, game_id: &str) -
             .into_iter()
             .filter(|id| !ids.contains(id))
             .collect();
+        // The game an install counted as loses that install's choices.
+        let around = games::shown_id(conn, game_id)?;
         let spans = slices::spans_beside_in(conn, game_id)?;
         let copies = slices::copies_beside_games(conn, &ids)?;
         let deleted = games::delete_in(conn, game_id)?;
@@ -64,6 +74,9 @@ pub fn delete_game(db: &Database, asset_manager: &AssetManager, game_id: &str) -
         slices::rebuild_aside_around_spans_in(conn, &spans)?;
         for game in &kept {
             slices::rebuild_for_game_in(conn, game)?;
+        }
+        if around != game_id {
+            slices::rebuild_for_game_in(conn, &around)?;
         }
         Ok((ids, deleted))
     })?;

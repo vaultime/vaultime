@@ -9,6 +9,7 @@ use rusqlite::{OptionalExtension, Row, params};
 
 use crate::db::connection::Database;
 use crate::db::models::{CreateGame, Game, GameMetadata, UpdateGame};
+use crate::db::repo::choices::{self, Choice};
 use crate::db::repo::{clock, map_db, settings};
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
@@ -143,25 +144,42 @@ pub fn link_game(db: &Database, game_id: &str, linked_game_id: Option<&str>) -> 
     db.with_transaction(|conn| link_by_player(conn, game_id, linked_game_id))
 }
 
-/// `link_game` on `conn`, as in a transaction of the caller.
+/// `link_game` on `conn`, as in a transaction of the caller. The game it
+/// links to keeps what it showed against the installs of its device that
+/// join it, see `choices::keep_after_link`.
 pub(crate) fn link_by_player(
     conn: &rusqlite::Connection,
     game_id: &str,
     linked_game_id: Option<&str>,
 ) -> Result<()> {
+    // A game that is not there is refused by the link with its own words.
+    let before = linked_game_id
+        .map(|linked| choices::shown_values(conn, linked).map(|shown| (linked, shown)));
     link_in(conn, game_id, linked_game_id)?;
+    if let Some(before) = before {
+        let (linked, shown) = before?;
+        choices::keep_after_link(conn, linked, &shown)?;
+    }
     settings::note_player_change(conn)
 }
 
 /// `link_game` inside its transaction. Links never chain: a game that
 /// counts as another one cannot be linked to, and games that counted as
 /// `game_id` move along to the game it now counts as. A refused link leaves
-/// the old one.
+/// the old one. The rows show the choices of the games as linked now, see
+/// `choices::show_all`.
 pub(crate) fn link_in(
     conn: &rusqlite::Connection,
     game_id: &str,
     linked_game_id: Option<&str>,
 ) -> Result<()> {
+    relink(conn, game_id, linked_game_id)?;
+    choices::show_all(conn)?;
+    Ok(())
+}
+
+/// `link_in` without the rows worked out again.
+fn relink(conn: &rusqlite::Connection, game_id: &str, linked_game_id: Option<&str>) -> Result<()> {
     use rusqlite::OptionalExtension;
     let this = integrity::ledger::this_device().ok();
     let game = |id: &str| -> Result<Option<(String, Option<String>)>> {
@@ -322,12 +340,13 @@ pub fn get_game(db: &Database, id: &str) -> Result<Game> {
     })
 }
 
-/// Only the fields set in `input` change.
+/// Only the fields set in `input` change. The title and whether the game is
+/// hidden are the player's choices, see `choices::choose`, and a title is
+/// refused when it is empty.
 pub fn update_game(db: &Database, id: &str, input: &UpdateGame) -> Result<Game> {
     db.with_transaction(|conn| {
         let current = conn.query_row("SELECT * FROM games WHERE id = ?1", [id], row_to_game)?;
 
-        let title = input.title.as_deref().unwrap_or(&current.title);
         // An empty path clears the field, a missing one keeps it.
         let path_or_keep = |given: Option<&str>, kept: Option<&str>| match given {
             Some(path) if path.trim().is_empty() => None,
@@ -346,18 +365,24 @@ pub fn update_game(db: &Database, id: &str, input: &UpdateGame) -> Result<Game> 
             .launcher_source
             .as_deref()
             .or(current.launcher_source.as_deref());
-        let hidden = input.is_hidden.unwrap_or(current.is_hidden);
 
         conn.execute(
             "UPDATE games
-             SET title = ?1, executable_path = ?2, install_folder = ?3,
-                 launcher_source = ?4, is_hidden = ?5, updated_at = datetime('now')
-             WHERE id = ?6",
-            params![title, exe, folder, launcher, hidden, id],
+             SET executable_path = ?1, install_folder = ?2, launcher_source = ?3,
+                 updated_at = datetime('now')
+             WHERE id = ?4",
+            params![exe, folder, launcher, id],
         )?;
+        let renamed = match input.title.as_deref() {
+            Some(title) => choices::choose(conn, id, Choice::Title, title.trim())?,
+            None => false,
+        };
+        if let Some(hidden) = input.is_hidden {
+            choices::choose(conn, id, Choice::Hidden, choices::flag(hidden))?;
+        }
         // A stand-in the player names or points at a program is the game
         // they know it as, which no merge replaces any more.
-        if title != current.title
+        if renamed
             || exe != current.executable_path
             || folder != current.install_folder
             || launcher != current.launcher_source.as_deref()
@@ -365,6 +390,7 @@ pub fn update_game(db: &Database, id: &str, input: &UpdateGame) -> Result<Game> 
             change_metadata_in(conn, id, |metadata| metadata.stand_in = false)?;
         }
         settings::note_player_change(conn)?;
+        choices::show_all(conn)?;
 
         conn.query_row("SELECT * FROM games WHERE id = ?1", [id], row_to_game)
             .map_err(map_db)
@@ -433,11 +459,15 @@ pub(crate) fn delete_in(conn: &rusqlite::Connection, id: &str) -> Result<bool> {
             integrity::ledger::record_removed(conn, session_id, "game_deleted")?;
         }
         deleted |= conn.execute("DELETE FROM games WHERE id = ?1", [game_id])? > 0;
+        // What the player chose for it goes with it, here.
+        choices::forget(conn, game_id)?;
     }
     // The events go with the sessions, and the row numbers of the newest
     // can come back, which remembered checks go by.
     if deleted {
         integrity::forget_checks();
+        // The game it counted as no longer shows its choices.
+        choices::show_all(conn)?;
     }
     Ok(deleted)
 }
@@ -466,35 +496,39 @@ pub fn set_steps_aside(db: &Database, id: &str, steps_aside: bool) -> Result<Gam
     db.with_transaction(|conn| set_steps_aside_in(conn, id, steps_aside))
 }
 
-/// `set_steps_aside` on `conn`, as in a transaction of the caller.
+/// `set_steps_aside` on `conn`, as in a transaction of the caller. Returns
+/// the game shown, whose switch it is.
 pub(crate) fn set_steps_aside_in(
     conn: &rusqlite::Connection,
     id: &str,
     steps_aside: bool,
 ) -> Result<Game> {
-    let game = change_metadata_in(conn, id, |metadata| metadata.steps_aside = steps_aside)?;
-    settings::note_player_change(conn)?;
-    Ok(game)
+    choose_by_player(conn, id, Choice::StepsAside, choices::flag(steps_aside))
 }
 
 /// Makes a game one of the player's favorites, or no longer. The rest of
-/// its metadata stays as it is.
+/// its metadata stays as it is. Returns the game shown, whose heart it is.
 pub fn set_favorite(db: &Database, id: &str, favorite: bool) -> Result<Game> {
-    change_by_player(db, id, |metadata| metadata.favorite = favorite)
+    db.with_transaction(|conn| {
+        choose_by_player(conn, id, Choice::Favorite, choices::flag(favorite))
+    })
 }
 
-/// `change_metadata_in` for a change the player makes, with the note of
-/// it in the same transaction.
-fn change_by_player(
-    db: &Database,
+/// `choices::choose` for a flag the player sets, with the note of the change
+/// in the same transaction. Returns the game shown, which shows the flag.
+fn choose_by_player(
+    conn: &rusqlite::Connection,
     id: &str,
-    change: impl FnOnce(&mut GameMetadata),
+    choice: Choice,
+    value: &str,
 ) -> Result<Game> {
-    db.with_transaction(|conn| {
-        let game = change_metadata_in(conn, id, change)?;
+    if choices::choose(conn, id, choice, value)? {
         settings::note_player_change(conn)?;
-        Ok(game)
-    })
+        choices::show_all(conn)?;
+    }
+    let shown = shown_id(conn, id)?;
+    conn.query_row("SELECT * FROM games WHERE id = ?1", [&shown], row_to_game)
+        .map_err(map_db)
 }
 
 /// Stores the launcher's own id for a game. The rest of its metadata stays.

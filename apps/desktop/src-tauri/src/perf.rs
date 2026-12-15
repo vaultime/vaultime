@@ -1114,6 +1114,55 @@ fn copies_pages(db: &Database, note: &str, timed: &dyn Fn(&str, &mut dyn FnMut()
     });
 }
 
+/// Times working out the rows of a large library from its choices, and a
+/// heart the player sets there:
+/// `cargo test --release -- --ignored --nocapture choice_rows`.
+#[test]
+#[ignore = "prints timings"]
+fn choice_rows() {
+    use crate::db::repo::choices;
+    const GAMES: usize = 5_000;
+    const ROUNDS: u32 = 20;
+    integrity::ledger::act_as(Some(&integrity::ledger::test_pc("device")));
+    let db = Database::open_in_memory().unwrap();
+    // Every tenth game an install of the one before, every third a heart.
+    db.with_transaction(|conn| {
+        for index in 0..GAMES {
+            conn.execute(
+                "INSERT INTO games (id, title, metadata_json) VALUES (?1, ?2, '{}')",
+                params![format!("game-{index}"), format!("Game {index}")],
+            )?;
+            if index % 10 == 1 {
+                conn.execute(
+                    "INSERT INTO game_links (game_id, linked_game_id) VALUES (?1, ?2)",
+                    params![format!("game-{index}"), format!("game-{}", index - 1)],
+                )?;
+            }
+            if index % 3 == 0 {
+                conn.execute(
+                    "INSERT INTO game_choices (game_id, choice, value, clock)
+                     VALUES (?1, 'favorite', '1', ?2)",
+                    params![format!("game-{index}"), i64::try_from(index + 1).unwrap()],
+                )?;
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    let begin = Instant::now();
+    for _ in 0..ROUNDS {
+        db.with_conn(|conn| choices::show_all(conn).map(drop))
+            .unwrap();
+    }
+    println!("rows of {GAMES} games: {:?} each", begin.elapsed() / ROUNDS);
+    let begin = Instant::now();
+    for round in 0..ROUNDS {
+        games::set_favorite(&db, "game-2", round % 2 == 0).unwrap();
+    }
+    println!("a heart: {:?} each", begin.elapsed() / ROUNDS);
+    integrity::ledger::act_as(None);
+}
+
 #[test]
 #[ignore = "builds a large history and prints timings"]
 fn large_history() {
