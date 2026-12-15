@@ -110,7 +110,7 @@ describe("describeSession", () => {
         new Set(["A first look at Hades II", "First steps in Hades II"]),
       );
       const long = session(at(2026, 9, 29, 20, 0), 150);
-      expect(wordings(long, { gameTitle, gameSessions: [long] })).toEqual(new Set(["A first evening in Hades II"]));
+      expect(wordings(long, { gameTitle, gameSessions: [long] })).toEqual(new Set(["Your first evening in Hades II"]));
       expect(wordings(first, { gameTitle, gameSessions: [first], earlierMs: 10 * HOUR_MS })).toContain(
         "A quick look at Hades II in the evening",
       );

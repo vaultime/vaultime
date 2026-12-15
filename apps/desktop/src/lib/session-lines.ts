@@ -202,7 +202,7 @@ function standoutWordings(session: Session, context: SessionContext, words: Line
           [["A first look at ", ""], "A first look"],
           [["First steps in ", ""], "First steps"],
         ]
-      : [[[`A first ${words.noun} in `, ""], `The first ${words.noun}`]];
+      : [[[`Your first ${words.noun} in `, ""], `Your first ${words.noun}`]];
   }
 
   const previousEnd = before.previous_end ? parseVaultimeDate(before.previous_end) : null;

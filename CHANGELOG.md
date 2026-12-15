@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Marks under the lines.** When a session takes a game past ten, a hundred or a thousand hours, the mark now stands under its line with a seal of its own, on the day the game's time passed it, so one passed after midnight shows under the next day's line. The week's longest session stands there too. Vaultime works marks out each time from your sessions, so a correction, a merge or a link between games moves them.
 - **Records as marks.** Your longest session yet of a game, and now of every game in a year, stands under its line as a mark once the session ended, the year's and the game's in one sentence when it is both. A Suspicious session no longer reads as a record or keeps a later session from being one, as its length is in doubt. A year has records only once Vaultime saw it from 1 January on.
 - **A game's marks on its page.** Under its history a game's page lines up its marks, the oldest first: when you first played it, the hours it passed, its longest session, each return after two months or more away and each time you finished it, with its next hour mark at the end. Each opens its day in the journal. The side column's hour marks give way to it, and so do the longest session and the first played day where the line shows them.
+- **Your first evening.** The line of a game's first session speaks to you, like "Your first evening in *Celeste*."
 
 ### Interface
 
