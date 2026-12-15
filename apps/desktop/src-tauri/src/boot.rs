@@ -543,21 +543,33 @@ pub fn start_key_retries<R: Runtime>(app: AppHandle<R>, database: Arc<Database>)
     }
 }
 
-/// Reads this device's ledger key quietly once, see
-/// `integrity::ledger::read_key`, and tells the pages when that changed
-/// where it stands, as the sessions it signed then count again.
+/// Reads this device's ledger key quietly once, see `read_key_again`, and
+/// tells the pages when that changed where it stands, as the sessions it
+/// signed then count again.
 pub fn retry_key<R: Runtime>(app: &AppHandle<R>, database: &Database) {
+    if read_key_again(database) {
+        let _ = app.emit(LEDGER_KEY_CHANGED_EVENT, ());
+        let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
+    }
+}
+
+/// Reads this device's ledger key quietly once, see
+/// `integrity::ledger::read_key`, and says whether that changed where it
+/// stands, also for a pass in the background, where no window reads it.
+pub fn read_key_again(database: &Database) -> bool {
     let before = integrity::ledger::key_state().ok();
     match crate::secure_storage::quietly(|| integrity::ledger::read_key(database, false)) {
         Ok(after) if Some(after) != before => {
             info!("the ledger key of this device is {after:?} now");
             // The pins owed went in, which copies of phone play rank by.
             database.ask_look();
-            let _ = app.emit(LEDGER_KEY_CHANGED_EVENT, ());
-            let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
+            true
         }
-        Ok(_) => {}
-        Err(error) => log::warn!("the ledger key did not read: {error}"),
+        Ok(_) => false,
+        Err(error) => {
+            log::warn!("the ledger key did not read: {error}");
+            false
+        }
     }
 }
 

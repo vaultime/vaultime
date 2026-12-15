@@ -115,7 +115,7 @@ pub fn load_key(app_dir: &Path, device_id: &str) -> Result<Folder> {
 /// left: a binding names it, kept where the next start finds it, the ledger
 /// under it began, and the folder is no copy, so a start in the background
 /// converts nothing and, but for a key the store lost, makes no key.
-#[cfg(test)]
+#[cfg(any(target_os = "android", test))]
 pub(crate) fn settled(app_dir: &Path) -> Result<bool> {
     Ok(binding::read(app_dir)?.is_some_and(|found| {
         !found.copied()

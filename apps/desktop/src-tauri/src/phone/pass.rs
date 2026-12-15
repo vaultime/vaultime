@@ -14,7 +14,6 @@
 //! player to the app.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -24,7 +23,7 @@ use crate::backup::remote::{Checked, Cloud, Floor};
 use crate::cloud::session::Online;
 use crate::constants::AUTO_BACKUP_INTERVAL;
 use crate::error::VaultimeError;
-use crate::{backup, integrity, pairing, playtime, secure_storage};
+use crate::{backup, boot, integrity, pairing, playtime, secure_storage};
 
 /// How a pass ended, as the worker hands it to `WorkManager`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,22 +38,23 @@ pub(crate) enum Outcome {
 
 /// When a pass starts no further step.
 pub(crate) struct Limits<'a> {
-    /// Set once `WorkManager` stopped the pass.
-    stop: &'a AtomicBool,
+    /// Whether `WorkManager` stopped the worker of this pass, its own flag,
+    /// so no stop of another run reaches it or gets lost to it.
+    stopped: &'a dyn Fn() -> bool,
     deadline: Instant,
 }
 
 impl<'a> Limits<'a> {
-    pub(crate) fn new(stop: &'a AtomicBool, budget: Duration) -> Self {
+    pub(crate) fn new(stopped: &'a dyn Fn() -> bool, budget: Duration) -> Self {
         Self {
-            stop,
+            stopped,
             deadline: Instant::now() + budget,
         }
     }
 
     /// Whether the pass may start `step`, which the log says where not.
     fn may(&self, step: &str) -> bool {
-        if self.stop.load(Ordering::Acquire) {
+        if (self.stopped)() {
             log::info!("the pass in the background was stopped before {step}");
             return false;
         }
@@ -119,14 +119,18 @@ fn run(holder: &Holder, app_dir: &Path, side: &Arc<dyn PhoneSide>, limits: &Limi
             return Outcome::Done;
         }
     };
+    // No window reads a key that waits since a start in the background,
+    // and a lost one stays for the app to replace.
+    if !integrity::ledger::may_share().unwrap_or(true) && limits.may("the ledger key") {
+        integrity::ledger::without_new_keys(|| boot::read_key_again(&core.database));
+    }
     if limits.may("the read") {
-        let window_runs = || core.window_runs();
-        match side::read_unless_window(side.as_ref(), &core.database, &core.context, window_runs) {
+        match side::read_in_background(side.as_ref(), &core.database, &core.context) {
             Ok(Some(read)) => log::info!(
                 "the pass read the usage history, {} sessions",
                 read.sessions
             ),
-            Ok(None) => log::info!("the window runs and reads the usage history itself"),
+            Ok(None) => log::info!("an earlier read went past the journal, so the pass reads none"),
             Err(error) => log::warn!("the pass did not read the usage history: {error}"),
         }
     }
@@ -258,6 +262,7 @@ fn upkeep(core: &Opened, limits: &Limits) {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
     use crate::constants::{
@@ -329,26 +334,59 @@ mod tests {
             .len()
     }
 
+    /// A worker that `WorkManager` never stops.
+    fn never() -> bool {
+        false
+    }
+
     fn signed_in(address: &str) {
         let key = crate::cloud::keys::AccountKey::new().unwrap();
         crate::cloud::fake::signed_in(address, "account", &key);
     }
 
     #[test]
+    fn worker_matches_entry() {
+        // The class and its constants, which build for Android only.
+        let kotlin = fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("gen/android/app/src/main/java/org/vaultime/app/PhoneSync.kt"),
+        )
+        .unwrap();
+        for (name, value) in [
+            ("DONE", crate::constants::PHONE_PASS_DONE),
+            ("OWED", crate::constants::PHONE_PASS_OWED),
+        ] {
+            assert!(
+                kotlin.contains(&format!("const val {name} = {value}")),
+                "{name}"
+            );
+        }
+        // The names the entry's functions in `worker.rs` are found by.
+        assert!(kotlin.contains("class PhoneSync {") && kotlin.contains("companion object {"));
+        let entry = "external fun pass(context: Context, dataDir: String, snapshot: String, stopped: AtomicBoolean): Int";
+        assert!(kotlin.contains(entry), "{entry}");
+        let rules = fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("gen/android/app/proguard-rules.pro"),
+        )
+        .unwrap();
+        assert!(rules.contains("class org.vaultime.app.PhoneSync$Companion"));
+    }
+
+    #[test]
     fn empty_folder_creates_nothing() {
         let root = crate::test_support::scratch("pass-empty");
-        let stop = AtomicBool::new(false);
-        let holder = Holder::waiting(Duration::ZERO);
+        let holder = Holder::new();
         fs::create_dir_all(&*root).unwrap();
         let missing = root.join("data");
         let side = snapshot(0);
         assert_eq!(
-            pass(&holder, &missing, &side, &Limits::new(&stop, BUDGET)),
+            pass(&holder, &missing, &side, &Limits::new(&never, BUDGET)),
             Outcome::Done
         );
         assert!(!missing.exists());
         assert_eq!(
-            pass(&holder, &root, &side, &Limits::new(&stop, BUDGET)),
+            pass(&holder, &root, &side, &Limits::new(&never, BUDGET)),
             Outcome::Done
         );
         assert_eq!(fs::read_dir(&*root).unwrap().count(), 0);
@@ -399,11 +437,10 @@ mod tests {
         // An install whose app did not start since this version.
         let (dir, now_ms) = settled("pass-no-lock");
         fs::remove_file(dir.join(CORE_LOCK_FILE)).unwrap();
-        let holder = Holder::waiting(Duration::ZERO);
-        let stop = AtomicBool::new(false);
+        let holder = Holder::new();
         let side = snapshot(now_ms);
         assert_eq!(
-            pass(&holder, &dir, &side, &Limits::new(&stop, BUDGET)),
+            pass(&holder, &dir, &side, &Limits::new(&never, BUDGET)),
             Outcome::Done
         );
         assert!(!dir.join(CORE_LOCK_FILE).exists());
@@ -434,11 +471,10 @@ mod tests {
             },
         );
         signed_in(&address);
-        let holder = Holder::waiting(Duration::ZERO);
-        let stop = AtomicBool::new(false);
+        let holder = Holder::new();
         let side = snapshot(now_ms);
         assert_eq!(
-            pass(&holder, &dir, &side, &Limits::new(&stop, BUDGET)),
+            pass(&holder, &dir, &side, &Limits::new(&never, BUDGET)),
             Outcome::Done
         );
         let requests = served.join().unwrap();
@@ -453,21 +489,35 @@ mod tests {
     }
 
     #[test]
-    fn stopped_pass_does_nothing() {
+    fn stop_ends_after_step() {
+        // Stopped while the upload asks the server, so no merge follows.
         let (dir, now_ms) = settled("pass-stopped");
-        let (address, served) = crate::cloud::fake::serve(Vec::new());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = Arc::clone(&stop);
+        let (address, served) = crate::cloud::fake::serve_with(
+            vec![("500 Internal Server Error", "{}".into())],
+            move |_| stopping.store(true, Ordering::Release),
+        );
         signed_in(&address);
-        let holder = Holder::waiting(Duration::ZERO);
+        let holder = Holder::new();
         let side = snapshot(now_ms);
-        let stop = AtomicBool::new(true);
+        let stopped = || stop.load(Ordering::Acquire);
         assert_eq!(
-            pass(&holder, &dir, &side, &Limits::new(&stop, BUDGET)),
+            pass(&holder, &dir, &side, &Limits::new(&stopped, BUDGET)),
             Outcome::Done
         );
-        // Nor does a pass whose budget is spent.
-        let go = AtomicBool::new(false);
+        assert_eq!(served.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn spent_budget_does_nothing() {
+        let (dir, now_ms) = settled("pass-spent");
+        let (address, served) = crate::cloud::fake::serve(Vec::new());
+        signed_in(&address);
+        let holder = Holder::new();
+        let side = snapshot(now_ms);
         assert_eq!(
-            pass(&holder, &dir, &side, &Limits::new(&go, Duration::ZERO)),
+            pass(&holder, &dir, &side, &Limits::new(&never, Duration::ZERO)),
             Outcome::Done
         );
         assert!(served.join().unwrap().is_empty());
@@ -476,17 +526,53 @@ mod tests {
     }
 
     #[test]
+    fn stop_before_start_kept() {
+        // As when WorkManager stopped the worker while it copied the journal.
+        let (dir, now_ms) = settled("pass-stopped-early");
+        let (address, served) = crate::cloud::fake::serve(Vec::new());
+        signed_in(&address);
+        let holder = Holder::new();
+        let side = snapshot(now_ms);
+        let stopped = || true;
+        assert_eq!(
+            pass(&holder, &dir, &side, &Limits::new(&stopped, BUDGET)),
+            Outcome::Done
+        );
+        assert!(served.join().unwrap().is_empty());
+        let core = holder.open_quietly(&dir).unwrap().unwrap();
+        assert_eq!(sessions_in(&core.database), 0);
+    }
+
+    #[test]
+    fn waiting_key_read_quietly() {
+        // As after a start in the background while the store was locked.
+        let (dir, now_ms) = settled("pass-key-read");
+        let (address, served) = crate::cloud::fake::serve(vec![
+            ("500 Internal Server Error", "{}".into()),
+            ("500 Internal Server Error", "{}".into()),
+        ]);
+        signed_in(&address);
+        let holder = Holder::new();
+        holder.open_quietly(&dir).unwrap().unwrap();
+        ledger::let_key_wait();
+        let side = snapshot(now_ms);
+        pass(&holder, &dir, &side, &Limits::new(&never, BUDGET));
+        assert!(ledger::may_share().unwrap());
+        assert_eq!(served.join().unwrap().len(), 2);
+    }
+
+    #[test]
     fn waiting_key_shares_nothing() {
         let (dir, now_ms) = settled("pass-waiting");
         let (address, served) = crate::cloud::fake::serve(Vec::new());
         signed_in(&address);
-        let holder = Holder::waiting(Duration::ZERO);
+        let holder = Holder::new();
         let core = holder.open_quietly(&dir).unwrap().unwrap();
         ledger::let_key_wait();
-        let stop = AtomicBool::new(false);
+        crate::secure_storage::lock_quietly(true);
         let side = snapshot(now_ms);
         assert_eq!(
-            pass(&holder, &dir, &side, &Limits::new(&stop, BUDGET)),
+            pass(&holder, &dir, &side, &Limits::new(&never, BUDGET)),
             Outcome::Done
         );
         assert!(served.join().unwrap().is_empty());
@@ -502,38 +588,61 @@ mod tests {
             .local_addr()
             .unwrap();
         signed_in(&format!("http://{closed}"));
-        let holder = Holder::waiting(Duration::ZERO);
-        let stop = AtomicBool::new(false);
+        let holder = Holder::new();
         let side = snapshot(now_ms);
         assert_eq!(
-            pass(&holder, &dir, &side, &Limits::new(&stop, BUDGET)),
+            pass(&holder, &dir, &side, &Limits::new(&never, BUDGET)),
             Outcome::Owed
         );
     }
 
     #[test]
-    fn window_reads_itself() {
-        let (dir, now_ms) = settled("pass-window");
-        let holder = Holder::waiting(Duration::ZERO);
+    fn left_window_still_reads() {
+        // The process the window ran in, which Android keeps after it left.
+        let (dir, now_ms) = settled("pass-window-left");
+        let holder = Holder::new();
         let core = holder.open_quietly(&dir).unwrap().unwrap();
         core.window.store(true, Ordering::Release);
-        let stop = AtomicBool::new(false);
         let side = snapshot(now_ms);
         assert_eq!(
-            pass(&holder, &dir, &side, &Limits::new(&stop, BUDGET)),
+            pass(&holder, &dir, &side, &Limits::new(&never, BUDGET)),
             Outcome::Done
         );
-        assert_eq!(sessions_in(&core.database), 0);
+        assert_eq!(sessions_in(&core.database), 1);
+    }
+
+    #[test]
+    fn later_read_left_alone() {
+        // The window read up to a minute after the copy the pass got.
+        let (dir, now_ms) = settled("pass-later-read");
+        let holder = Holder::new();
+        let core = holder.open_quietly(&dir).unwrap().unwrap();
+        side::read_now(
+            snapshot(now_ms + MINUTE).as_ref(),
+            &core.database,
+            &core.context,
+        )
+        .unwrap();
+        let read_until = crate::tracking::usage::read_until(&core.database).unwrap();
+        let side = snapshot(now_ms);
+        assert_eq!(
+            pass(&holder, &dir, &side, &Limits::new(&never, BUDGET)),
+            Outcome::Done
+        );
+        assert_eq!(
+            crate::tracking::usage::read_until(&core.database).unwrap(),
+            read_until
+        );
+        assert_eq!(sessions_in(&core.database), 1);
     }
 
     #[test]
     fn signed_out_pass_done() {
         let (dir, now_ms) = settled("pass-signed-out");
-        let holder = Holder::waiting(Duration::ZERO);
-        let stop = AtomicBool::new(false);
+        let holder = Holder::new();
         let side = snapshot(now_ms);
         assert_eq!(
-            pass(&holder, &dir, &side, &Limits::new(&stop, BUDGET)),
+            pass(&holder, &dir, &side, &Limits::new(&never, BUDGET)),
             Outcome::Done
         );
         let core = holder.open_quietly(&dir).unwrap().unwrap();

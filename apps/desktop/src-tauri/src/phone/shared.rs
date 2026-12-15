@@ -34,8 +34,9 @@ pub(crate) struct Opened {
     /// The pairing's turns, tickets and joins, so syncs with a paired
     /// computer take turns whoever starts them.
     pub(crate) pairing: Arc<Pairing>,
-    /// Whether the window runs on this core, with the upkeep, the
-    /// automatic backups and the reads of the ledger key it starts.
+    /// Whether the window started on this core, with the upkeep, the
+    /// automatic backups and the reads of the ledger key it starts, which
+    /// go on in the process after the window left the front.
     pub(super) window: AtomicBool,
     /// The data folder as the system names it, see `same_folder`.
     folder: PathBuf,
@@ -70,9 +71,9 @@ impl Opened {
         self.window.store(true, Ordering::Release);
     }
 
-    /// Whether the window runs on this core, whose upkeep then builds the
-    /// play slices.
-    #[cfg(test)]
+    /// Whether the window started on this core, whose upkeep then builds
+    /// the play slices, also after the window left the front.
+    #[cfg(any(target_os = "android", test))]
     pub(crate) fn window_runs(&self) -> bool {
         self.window.load(Ordering::Acquire)
     }
@@ -130,7 +131,7 @@ impl Unopened {
 pub(crate) struct Holder {
     held: Mutex<Option<Arc<Opened>>>,
     /// Held while a pass in the background runs on the core.
-    #[cfg(test)]
+    #[cfg(any(target_os = "android", test))]
     pub(crate) pass: Mutex<()>,
     /// How long an open waits for another process to let go of the folder.
     lock_wait: Duration,
@@ -156,7 +157,7 @@ impl Holder {
     pub(crate) const fn waiting(lock_wait: Duration) -> Self {
         Self {
             held: Mutex::new(None),
-            #[cfg(test)]
+            #[cfg(any(target_os = "android", test))]
             pass: Mutex::new(()),
             lock_wait,
         }
@@ -187,7 +188,7 @@ impl Holder {
     /// backup and never making a database, a device id or a ledger key, see
     /// `boot::boot_in_background`. None where a start needs any of that,
     /// which the app's start does.
-    #[cfg(test)]
+    #[cfg(any(target_os = "android", test))]
     pub(crate) fn open_quietly(&self, app_dir: &Path) -> Result<Option<Arc<Opened>>, Unopened> {
         let opened = self.take(
             app_dir,
@@ -249,7 +250,7 @@ fn same_folder(held: &Path, asked: &Path) -> bool {
 /// Whether the app's start settled the data folder `app_dir`: it made the
 /// lock's file, the database and the device id, and the ledger key goes on
 /// as it left it, see `integrity::ledger::settled`. Reads only.
-#[cfg(test)]
+#[cfg(any(target_os = "android", test))]
 fn settled(app_dir: &Path) -> Result<bool, String> {
     use crate::constants::{DATABASE_FILE, DEVICE_ID_FILE};
 

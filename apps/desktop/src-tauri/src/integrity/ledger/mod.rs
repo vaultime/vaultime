@@ -124,7 +124,7 @@ pub(crate) use lifecycle::write_takeover_files;
 pub(crate) use lifecycle::{last_named_device, named_device};
 pub(crate) use loading::begin_as_copy;
 pub(crate) use loading::note_copying;
-#[cfg(test)]
+#[cfg(any(target_os = "android", test))]
 pub(crate) use loading::settled;
 pub use loading::{Folder, load_key};
 pub(crate) use pins::StoredPin;

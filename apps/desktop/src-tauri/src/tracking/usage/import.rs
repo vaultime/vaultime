@@ -227,6 +227,10 @@ pub struct ReadStart {
     /// Where the last read stopped, moved as Android moved its history
     /// since, None for a first read.
     since: Option<i64>,
+    /// Whether the last read stopped past `now_ms`, moved the same way: a
+    /// read with a later now went further, or the clock ran ahead and came
+    /// back, which this read takes as no place, see `read_start`.
+    ahead: bool,
     /// How far Android moved its stored history since the last read.
     moved_ms: i64,
     /// The phone's clock the read counts in.
@@ -252,6 +256,11 @@ impl ReadStart {
     /// The packages whose history the read takes.
     pub fn packages(&self) -> &[String] {
         &self.packages
+    }
+
+    /// Whether the last read stopped past the now of this one.
+    pub fn ahead(&self) -> bool {
+        self.ahead
     }
 
     /// Where the history is fetched from, for the games read before and
@@ -322,9 +331,9 @@ fn read_start_in(
         _ => clock,
     };
     let moved_ms = followed.unwrap_or(0);
-    let since = read_until_in(conn)?
-        .map(|place| place.saturating_add(moved_ms))
-        .filter(|since| *since <= now_ms);
+    let place = read_until_in(conn)?.map(|place| place.saturating_add(moved_ms));
+    let since = place.filter(|since| *since <= now_ms);
+    let ahead = place.is_some() && since.is_none();
     let blind = match (since, phone, kept_read) {
         (Some(_), Some(phone), Some(kept)) => !log.follow(phone).follows(kept),
         // A place kept without the clock of its read.
@@ -354,6 +363,7 @@ fn read_start_in(
     };
     Ok(ReadStart {
         since,
+        ahead,
         moved_ms,
         clock,
         log: log.clone(),

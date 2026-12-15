@@ -21,3 +21,8 @@
 #-renamesourcefileattribute SourceFile
 # The core calls the certificate checks through JNI, which R8 cannot see.
 -keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }
+# The worker enters the core's pass in the background through JNI, which
+# finds the methods by the names of their class and their own.
+-keepclasseswithmembernames,includedescriptorclasses class org.vaultime.app.PhoneSync$Companion {
+    native <methods>;
+}

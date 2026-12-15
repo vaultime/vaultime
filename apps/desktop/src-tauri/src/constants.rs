@@ -283,6 +283,20 @@ pub const CORE_LOCK_FILE: &str = "core.lock";
 pub const CORE_LOCK_WAIT_SECS: u64 = 10;
 /// How often that wait looks whether the other process let go.
 pub const CORE_LOCK_POLL_MS: u64 = 100;
+/// Folder of the log files in a phone's data folder, where Tauri puts the
+/// app's log folder on Android, so a pass in the background writes the
+/// files the window does.
+pub const PHONE_LOGS_DIR: &str = "logs";
+/// How long a pass in the background may go on starting steps, well below
+/// the ten minutes after which Android may stop a job, as a step that runs
+/// still ends.
+pub const PHONE_PASS_BUDGET_SECS: u64 = 8 * 60;
+/// What a pass in the background hands the worker when nothing is owed.
+/// Same as `DONE` in `PhoneSync.kt`, which a test checks.
+pub const PHONE_PASS_DONE: i32 = 0;
+/// The same when work is owed, which `WorkManager` tries again. Same as
+/// `OWED` in `PhoneSync.kt`.
+pub const PHONE_PASS_OWED: i32 = 1;
 
 // Device
 

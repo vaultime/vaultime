@@ -91,10 +91,6 @@ pub(crate) fn at_home(addresses: &[Address]) -> Vec<HomeNet> {
 /// What the phone told a pass in the background once the usage journal
 /// held every event up to `now_ms`, as the copy before it just ran. Its
 /// clock went into the clock log before it was taken.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the pass in the background reads with it")
-)]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Snapshot {
@@ -183,40 +179,52 @@ pub(crate) fn read_now(
     context: &AppContext,
 ) -> Result<UsageRead> {
     let _reading = READING.lock().unwrap_or_else(PoisonError::into_inner);
-    read_held(side, db, context)
+    match read_held(side, db, context, false)? {
+        Some(read) => Ok(read),
+        // Never, as only a read in the background leaves a later place.
+        None => unread(db),
+    }
 }
 
-/// Reads as `read_now` does for a pass in the background, unless
-/// `window_runs` says, once no other read runs, that the window runs on
-/// the core, which reads what Android holds itself, later than the copy
-/// of the journal the pass took, so a read of the pass after it would
-/// read older play.
-#[cfg(test)]
-pub(crate) fn read_unless_window(
+/// Reads as `read_now` does for a pass in the background, from the journal
+/// the worker copied up to `side.now_ms()`, unless an earlier read stopped
+/// past that, as the window's, which reads what Android holds while it is
+/// in front and reads the rest itself. The reader would take such a place
+/// for a clock that ran ahead and read all Android keeps again. A window
+/// that left the front reads nothing, so after it the pass reads.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn read_in_background(
     side: &dyn PhoneSide,
     db: &Database,
     context: &AppContext,
-    window_runs: impl FnOnce() -> bool,
 ) -> Result<Option<UsageRead>> {
     let _reading = READING.lock().unwrap_or_else(PoisonError::into_inner);
-    if window_runs() {
-        return Ok(None);
-    }
-    read_held(side, db, context).map(Some)
+    read_held(side, db, context, true)
 }
 
-/// The read of `read_now`, while it holds `READING`.
-fn read_held(side: &dyn PhoneSide, db: &Database, context: &AppContext) -> Result<UsageRead> {
+/// What a read that moved nothing says.
+fn unread(db: &Database) -> Result<UsageRead> {
+    Ok(UsageRead {
+        sessions: 0,
+        read_until_ms: usage::read_until(db)?,
+        waiting: Vec::new(),
+        clock_guess: usage::clock_guess(db)?,
+    })
+}
+
+/// The read of `read_now`, while it holds `READING`, None where it runs
+/// `in_background` and an earlier read stopped past its now.
+fn read_held(
+    side: &dyn PhoneSide,
+    db: &Database,
+    context: &AppContext,
+    in_background: bool,
+) -> Result<Option<UsageRead>> {
     let packages = games::packages(db)?;
     let journal_dir = context.app_dir.join(USAGE_JOURNAL_DIR);
     journal::leave_packages(&journal_dir, &packages);
     if packages.is_empty() || !side.access()? {
-        return Ok(UsageRead {
-            sessions: 0,
-            read_until_ms: usage::read_until(db)?,
-            waiting: Vec::new(),
-            clock_guess: usage::clock_guess(db)?,
-        });
+        return unread(db).map(Some);
     }
     // Without it the read still counts, its play only does not meet the
     // play an earlier install on this phone read.
@@ -235,6 +243,9 @@ fn read_held(side: &dyn PhoneSide, db: &Database, context: &AppContext) -> Resul
         .flatten();
     let log = clock_log(side, &context.app_dir.join(USAGE_CLOCK_LOG_FILE), clock);
     let start = usage::read_start(db, clock, &log, now_ms)?;
+    if in_background && start.ahead() {
+        return Ok(None);
+    }
     let from_ms = start.fetch_from_ms();
     let live = side.events(from_ms, now_ms, start.packages())?;
     let events = journal::read_before(&journal_dir, (from_ms, now_ms), live, |copied_in| {
@@ -247,7 +258,7 @@ fn read_held(side: &dyn PhoneSide, db: &Database, context: &AppContext) -> Resul
     if let Some(read_until_ms) = read.read_until_ms {
         journal::prune(&journal_dir, usage::reread_from(read_until_ms));
     }
-    Ok(read)
+    Ok(Some(read))
 }
 
 #[cfg(test)]
