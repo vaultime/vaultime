@@ -12,7 +12,7 @@ export type Milestone = {
 game_id: string, 
 /**
  * The session that made it, none for an hour mark of the playtime from
- * before Vaultime.
+ * before Vaultime and for a status.
  */
 session_id: string | null, 
 /**

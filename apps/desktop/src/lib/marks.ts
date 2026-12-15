@@ -9,6 +9,8 @@
 import { JOURNAL_DAY_MARKS_MAX, JOURNAL_LINE_MARKS_MAX } from "@/lib/constants";
 import { markWords } from "@/lib/milestones";
 import type { Phrase } from "@/lib/sentences";
+import { awayWords } from "@/lib/session-lines";
+import { formatCalendarDay, formatHoursMinutes, formatHoursShort, parseVaultimeDate } from "@/lib/time";
 import type { GameMilestones, Milestone } from "@/lib/types";
 
 /**
@@ -22,15 +24,26 @@ export type LineMark =
   | { kind: "longest_game"; mark: Milestone }
   | { kind: "longest_week" };
 
-/** What a seal draws: the hours of an hour mark, or the kind of a record. */
-export type SealOf = { kind: "hours"; hours: number } | { kind: "longest_year" | "longest_game" | "longest_week" };
+/**
+ * What a seal draws: the hours of an hour mark, the kind of another mark,
+ * or the next hour mark with how far of the way there is done, from 0 to 1.
+ */
+export type SealOf =
+  | { kind: "hours"; hours: number }
+  | { kind: "first" | "longest_year" | "longest_game" | "longest_week" | "back" | "finished" }
+  | { kind: "next"; hours: number; progress: number };
 
 /** The seal of a line's mark. */
 export function sealOf(mark: LineMark): SealOf {
   return mark.kind === "hours" ? { kind: "hours", hours: mark.hours } : { kind: mark.kind };
 }
 
-/** A mark of the core as a line shows it, null for one no line shows. */
+/** The seal of a mark of the core. */
+export function sealOfMilestone(mark: Milestone): SealOf {
+  return mark.what.kind === "hours" ? { kind: "hours", hours: mark.what.hours } : { kind: mark.what.kind };
+}
+
+/** A mark of the core as a line shows it, null for one the line says itself or no line shows. */
 function lineMarkOf(mark: Milestone): LineMark | null {
   if (mark.what.kind === "hours") return { kind: "hours", hours: mark.what.hours, mark };
   if (mark.what.kind === "longest_year") return { kind: "longest_year", mark, alsoGame: false };
@@ -135,6 +148,38 @@ export function marksBySession(
   }
   for (const [id, own] of bySession) bySession.set(id, pickForLine(own).slice(0, JOURNAL_LINE_MARKS_MAX));
   return bySession;
+}
+
+/**
+ * The marks a game page lines up, oldest first: all but the year's records,
+ * which belong to the journal, and of the game's records only the one that
+ * stands.
+ */
+export function shelfMarks(marks: GameMilestones | undefined): Milestone[] {
+  const reached = (marks?.reached ?? []).filter((mark) => mark.what.kind !== "longest_year");
+  const standing = reached.filter((mark) => mark.what.kind === "longest_game").at(-1);
+  return reached.filter((mark) => mark.what.kind !== "longest_game" || mark === standing);
+}
+
+/** The words under a mark on a game page: what it is, and when, "Back after two months" and "3 Jul". */
+export function shelfWords(mark: Milestone, now = new Date()): { title: string; detail: string } {
+  const when = mark.day ? formatCalendarDay(mark.day, now) : "Before Vaultime";
+  const what = mark.what;
+  switch (what.kind) {
+    case "first":
+      return { title: "First played", detail: when };
+    case "hours":
+      return { title: `${what.hours.toLocaleString("en")} hours`, detail: when };
+    case "longest_game":
+    case "longest_year":
+      return { title: "Longest session", detail: `${formatHoursMinutes(what.runtime_ms)}, ${when}` };
+    case "back": {
+      const away = mark.day ? awayWords(parseVaultimeDate(what.away_since), parseVaultimeDate(mark.day)) : "a break";
+      return { title: `Back after ${away}`, detail: when };
+    }
+    case "finished":
+      return { title: "Finished", detail: `${formatHoursShort(what.played_ms)}, ${when}` };
+  }
 }
 
 /** A line's mark in the journal's voice: "You passed a hundred hours in *Hades*." */

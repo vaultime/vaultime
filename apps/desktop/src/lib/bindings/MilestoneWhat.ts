@@ -3,4 +3,4 @@
 /**
  * What a mark says.
  */
-export type MilestoneWhat = { "kind": "hours", hours: number, } | { "kind": "longest_game", runtime_ms: number, beaten_ms: number, } | { "kind": "longest_year", runtime_ms: number, year: number, };
+export type MilestoneWhat = { "kind": "first" } | { "kind": "hours", hours: number, } | { "kind": "longest_game", runtime_ms: number, beaten_ms: number, } | { "kind": "longest_year", runtime_ms: number, year: number, } | { "kind": "back", away_since: string, } | { "kind": "finished", played_ms: number, };

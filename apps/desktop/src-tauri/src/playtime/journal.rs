@@ -215,8 +215,10 @@ struct WeekMarks {
     sessions: Vec<Session>,
     shown_as: HashMap<String, String>,
     earlier_ms: HashMap<String, i64>,
+    before_vaultime: Vec<EarlierPlaytime>,
     shared_at: SharedAt,
     games: BTreeSet<String>,
+    play_ends: HashMap<String, i64>,
     /// Those whose check was not known, the rows of those that may weigh
     /// against a record of the week as read, and the generation of the
     /// checks the read knew.
@@ -248,9 +250,11 @@ impl WeekMarks {
             sessions: &self.sessions,
             shown_as: &self.shown_as,
             earlier_ms: &self.earlier_ms,
+            before_vaultime: &self.before_vaultime,
             shared_at: &self.shared_at,
             games: Some(&self.games),
             marked: Some(&marked),
+            play_ends: &self.play_ends,
         };
         note_records(&mut self.found, tz, &read, &self.records, &self.unchecked);
         let mut milestones: Vec<Milestone> = self
@@ -1382,9 +1386,11 @@ fn play_before<Tz: TimeZone>(
         sessions: &earlier,
         shown_as: links,
         earlier_ms: &earlier_ms,
+        before_vaultime,
         shared_at: &sharing.shared_at,
         games: Some(&games),
         marked: Some(&ids),
+        play_ends: &ended,
     };
     let found = milestones_in(conn, live, tz, &read, now_ms)?;
     let marks = WeekMarks {
@@ -1392,7 +1398,9 @@ fn play_before<Tz: TimeZone>(
         records,
         shown_as: links.clone(),
         earlier_ms,
+        before_vaultime: before_vaultime.to_vec(),
         shared_at: sharing.shared_at,
+        play_ends: ended,
         ids: ids.into_iter().map(str::to_owned).collect(),
         sessions: earlier,
         games,
@@ -1512,6 +1520,7 @@ mod tests {
 
     use super::*;
     use crate::db::repo::sessions;
+    use crate::playtime::milestones::MilestoneWhat;
     use crate::playtime::summaries::year_play;
     use crate::playtime::testing::{MINUTE, Mark, database, game, played, recorded, running, utc};
     use crate::playtime::totals::{Bucket, play_totals};
@@ -1729,21 +1738,23 @@ mod tests {
         played(&db, &one, "2026-10-01T08:00:00Z", 450);
         // Sunday 22:00 in Berlin to Monday 01:00, ten hours at 00:30.
         let late = played(&db, &one, "2026-10-04T20:00:00Z", 180);
+        // The hour marks of a week, each with its session and day.
+        let hours = |week: &JournalWeek| -> Vec<(Option<String>, Option<String>)> {
+            week.milestones
+                .iter()
+                .filter(|mark| matches!(mark.what, MilestoneWhat::Hours { .. }))
+                .map(|mark| (mark.session_id.clone(), mark.day.clone()))
+                .collect()
+        };
         let week = week_of(&db, &Berlin, "2026-10-05", "2026-10-07T10:00:00Z");
-        let marks: Vec<(Option<&str>, Option<&str>)> = week
-            .milestones
-            .iter()
-            .map(|mark| (mark.session_id.as_deref(), mark.day.as_deref()))
-            .collect();
-        assert_eq!(marks, [(Some(late.as_str()), Some("2026-10-05"))]);
+        assert_eq!(hours(&week), [(Some(late), Some("2026-10-05".to_owned()))]);
         // The week the session began holds no part of the mark's day.
         let before = week_of(&db, &Berlin, "2026-09-28", "2026-10-07T10:00:00Z");
-        assert!(before.milestones.is_empty());
+        assert!(hours(&before).is_empty());
     }
 
     #[test]
     fn week_reads_year_for_records() {
-        use crate::playtime::milestones::MilestoneWhat;
         let db = database();
         let (old, one, other) = (game(&db, "Old"), game(&db, "One"), game(&db, "Other"));
         // Play in 2025, so 2026 is seen whole.
@@ -1759,6 +1770,12 @@ mod tests {
         let found: Vec<(&MilestoneWhat, Option<&str>)> = week
             .milestones
             .iter()
+            .filter(|mark| {
+                matches!(
+                    mark.what,
+                    MilestoneWhat::LongestGame { .. } | MilestoneWhat::LongestYear { .. }
+                )
+            })
             .map(|mark| (&mark.what, mark.session_id.as_deref()))
             .collect();
         // The year counts the other game's sessions, which this week holds none of.
@@ -1785,7 +1802,6 @@ mod tests {
 
     /// Whether `marks` hold a game's longest session yet.
     fn game_record(marks: &[Milestone]) -> bool {
-        use crate::playtime::milestones::MilestoneWhat;
         marks
             .iter()
             .any(|mark| matches!(mark.what, MilestoneWhat::LongestGame { .. }))
@@ -1946,7 +1962,6 @@ mod tests {
 
     #[test]
     fn week_checks_longer_unknown_sessions() {
-        use crate::playtime::milestones::MilestoneWhat;
         let db = database();
         let one = game(&db, "One");
         let start = utc("2026-09-01T18:00:00Z");

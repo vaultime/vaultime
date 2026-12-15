@@ -26,7 +26,7 @@ import { SessionLine } from "@/features/sessions/components/SessionLine";
 import { MarkRows } from "@/components/marks/MarkRows";
 import { useAppearance } from "@/features/appearance/appearance-context";
 import { markColors } from "@/lib/game-tint";
-import { marksBySession } from "@/lib/marks";
+import { marksBySession, shelfMarks } from "@/lib/marks";
 import { ANDROID_LAUNCHER, GAME_RECENT_SESSIONS, MINUTE_MS } from "@/lib/constants";
 import { COUNTED_ON_ANDROID } from "@/lib/launchers";
 import { countedBySteam, launchersOf, whereFrom } from "@/lib/links";
@@ -39,7 +39,8 @@ import { formatCalendarDay, formatHoursMinutes, parseVaultimeDate, startOfDay, t
 import type { FolderMatch, Game, GameAssetView, SessionEvent } from "@/lib/types";
 import { describeError, logFailure } from "@/lib/utils";
 import { capitalize } from "@/lib/words";
-import { AsideSection, EarlierSection, HourMarksSection, TotalRow } from "./Aside";
+import { AsideSection, EarlierSection, TotalRow } from "./Aside";
+import { MarkShelf } from "./MarkShelf";
 import { CoverPicker } from "./CoverPicker";
 import { EventLog } from "./EventLog";
 import { ForeignGameRows, LinkedGameRows, SameGameRow, StepsAsideRow } from "./TrackingRows";
@@ -193,6 +194,9 @@ function GamePage({ gameId }: { gameId: string }) {
   const { game, art, tint, checking } = summary;
   // The game's color, as the journal draws it.
   const markColor = markColors([tint.colors], accentHues, mode)[0].color;
+  const shelf = gameMarks && summary.totalMs >= MINUTE_MS ? gameMarks : undefined;
+  // The totals keep a row only where the line of marks does not show it.
+  const shelved = new Set(shelfMarks(shelf).map((mark) => mark.what.kind));
   const shown = showAll ? sessions : sessions.slice(0, GAME_RECENT_SESSIONS);
 
   function onAssetsChanged(next: GameAssetView[]) {
@@ -322,6 +326,8 @@ function GamePage({ gameId }: { gameId: string }) {
 
           <GameHistory gameId={game.id} sessions={sessions} tint={tint} title={game.title} />
 
+          {shelf && <MarkShelf marks={shelf} color={markColor} />}
+
           <section aria-labelledby="sessions-title">
             <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-x-4">
               <h2 id="sessions-title" className="font-display text-lg">
@@ -415,16 +421,16 @@ function GamePage({ gameId }: { gameId: string }) {
             <TotalRow label="Sessions" value={String(summary.sessionsCount)} />
             <TotalRow label="Suspicious" value={checking ? "Checking" : String(summary.suspiciousCount)} />
             <TotalRow label="Recovered" value={checking ? "Checking" : String(summary.recoveredCount)} />
-            <TotalRow label="Longest" value={formatHoursMinutes(summary.longestSessionMs)} />
-            <TotalRow
-              label="First played"
-              value={summary.firstPlayedAt ? formatCalendarDay(summary.firstPlayedAt) : "Not yet"}
-            />
+            {!shelved.has("longest_game") && <TotalRow label="Longest" value={formatHoursMinutes(summary.longestSessionMs)} />}
+            {!shelved.has("first") && (
+              <TotalRow
+                label="First played"
+                value={summary.firstPlayedAt ? formatCalendarDay(summary.firstPlayedAt) : "Not yet"}
+              />
+            )}
           </AsideSection>
 
           {summary.earlier && <EarlierSection earlier={summary.earlier} />}
-
-          {summary.totalMs >= MINUTE_MS && milestones[gameId] && <HourMarksSection marks={milestones[gameId]} />}
 
           <CoverPicker
             gameId={gameId}

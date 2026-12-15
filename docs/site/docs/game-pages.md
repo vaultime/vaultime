@@ -16,9 +16,19 @@ The **Event log** below lists the events in the records of the game's sessions t
 
 ## Totals
 
-The totals show the game's runtime, active and idle time, the number of sessions, how many were Suspicious or Recovered, the longest session and when you first played it. A session counts only where it adds time, so a copy of phone play whose time counts in another copy is none, and the longest session is the settled one that counts the most time: one still running, here or on another device, or held open by a phone may still grow and waits until it ends, and a Suspicious one is left out as its length is in doubt. With playtime imported from Steam, **Before Vaultime** shows that part on its own.
+The totals show the game's runtime, active and idle time, the number of sessions and how many were Suspicious or Recovered, and the longest session and when you first played it where its marks do not show them. A session counts only where it adds time, so a copy of phone play whose time counts in another copy is none, and the longest session is the settled one that counts the most time: one still running, here or on another device, or held open by a phone may still grow and waits until it ends, and a Suspicious one is left out as its length is in doubt. With playtime imported from Steam, **Before Vaultime** shows that part on its own.
 
-**Hour marks** shows how far the game is from its next mark, as a ring, and lists the marks it passed with the day its time passed each one, so a mark passed after midnight takes the next day. Marks passed in playtime from before Vaultime say so. Vaultime works the marks out each time from the sessions as the totals count them, so a correction, a merge or a linked install moves a mark with the time it stands on. The marks are ten, twenty-five, fifty, a hundred, two hundred fifty, five hundred and a thousand hours, then every thousand.
+## Marks
+
+**Marks**, under the history, lines up the game's marks on one line, the oldest first, each with a seal and its day, and its next hour mark at the end with the time still to go. Click a mark to open its day in the journal. Where they do not all fit, the line opens at its newest end and scrolls.
+
+- **First played**, the day of the game's first session, for a game without playtime from before Vaultime.
+- **Hours**: ten, twenty-five, fifty, a hundred, two hundred fifty, five hundred and a thousand hours, then every thousand, on the day the game's time passed each one, so a mark passed after midnight takes the next day. Marks passed in playtime from before Vaultime say so.
+- **Longest session**, the game's longest session yet, as the journal notes it, only the one that stands.
+- **Back after** a break of two months or more, counted from where the game's play before it ended. The moment Steam last saw it played counts as play too, for the sessions after it, as play on a device without Vaultime, such as a Steam Deck, unless a session Vaultime tracked of the game began within half an hour after it or ran across it: Steam notes that moment when it starts a game, so then it is the launch of that session.
+- **Finished**, each time you set the game to Finished, with the time it had counted by then. A Finished you change again before you play the game again was taken back and leaves no mark.
+
+Vaultime works the marks out each time from the sessions as the totals count them, so a correction, a merge or a linked install moves a mark with the time it stands on.
 
 ## Status
 

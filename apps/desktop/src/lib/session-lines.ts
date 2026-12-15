@@ -151,7 +151,7 @@ function roundedLength(ms: number): string {
 }
 
 /** "two weeks", "three months", "over a year". */
-function awayWords(from: Date, to: Date): string {
+export function awayWords(from: Date, to: Date): string {
   const months =
     (to.getFullYear() - from.getFullYear()) * MONTHS_PER_YEAR +
     to.getMonth() -

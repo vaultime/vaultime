@@ -87,9 +87,15 @@ How the copies of a phone's play count is in
   (`sessions::check_read`), both after the read, and the journal takes the
   other checks as the list remembered them. A Suspicious session neither
   sets one, nor is weighed against one, nor counts among the earlier
-  sessions one needs. The marks of a day keep the order they
-  happened in (`sort_marks`). The pages pick and word marks and never find
-  one from counted sums.
+  sessions one needs. A return counts from the latest end of the game's
+  play before it (`extent::play_ends`), where the moment its launcher last
+  saw play counts as play for the sessions after it, unless a tracked
+  session of the game began at most `MILESTONE_LAUNCH_LEAD_MS` after it or
+  ran across it, as a launcher notes the launches Vaultime tracks too. A
+  finished mark counts the time up to its status as the journal's status
+  entries do. The marks of a day keep the order they happened in
+  (`sort_marks`). The pages pick and word marks and never find one from
+  counted sums.
 - `totals::show_counted_in` splits a session's record into parts that add
   up to it: the time set aside (`set_aside_*`), the time counted with
   another copy of its game (`copy_overlap_*`, `copy_overlap_device`) and

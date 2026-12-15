@@ -3,7 +3,7 @@
 
 //! Sessions: listing, correcting, notes and the export.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -22,9 +22,7 @@ use crate::integrity::ledger;
 use crate::playtime;
 use crate::playtime::games::{GameTotals, LauncherTime};
 use crate::playtime::journal::PlayBefore;
-use crate::playtime::milestones::{
-    GameMilestones, PlayRead, RecordRead, milestones_in, note_records,
-};
+use crate::playtime::milestones::{GameMilestones, ListedMarks, PlayRead};
 use crate::screenshots::{self, SessionScreenshots};
 use crate::tracking::away::{self, AwayTimer};
 use crate::tracking::live::LiveSessions;
@@ -97,80 +95,56 @@ pub(crate) fn session_list(
     let now = chrono::Utc::now();
     // One copy of the counters, so a tick meanwhile moves no part of it.
     let live = &live.snapshot();
-    let (mut listing, folded, before, mut milestones, launcher_of, records, read) = db
-        .with_transaction(|conn| {
-            let mut listing = sessions::listed_in(conn)?;
-            let sharing = playtime::totals::as_shown_in(
-                conn,
-                live,
-                &mut listing.sessions,
-                now.timestamp_millis(),
-            )?;
-            let folded = playtime::journal::fold_listed(conn, &listing.sessions)?;
-            // Weighed as the journal weighs its lines, before an open session
-            // held elsewhere ends at its last event for the pages.
-            let lines: Vec<&Session> = listing
-                .sessions
-                .iter()
-                .filter(|session| !folded.contains(&session.id))
-                .collect();
-            let ends = playtime::extent::Ends::new(conn, now.timestamp_millis(), Some(live))?;
-            let play = listing.sessions.iter().filter(|each| each.counts_as_play);
-            let shown_as = games::links_in(conn)?;
-            let before_vaultime = crate::earlier::shown_earlier_playtime_in(conn)?;
-            let earlier = playtime::journal::earlier_by_game(&before_vaultime);
-            let before = playtime::journal::before_lines(
-                &lines,
-                &listing.sessions,
-                &shown_as,
-                &earlier,
-                &playtime::extent::play_ends(conn, play, &ends)?,
-            );
-            let read = PlayRead {
-                sessions: &listing.sessions,
-                shown_as: &shown_as,
-                earlier_ms: &earlier,
-                shared_at: &sharing.shared_at,
-                games: None,
-                marked: None,
-            };
-            let milestones =
-                milestones_in(conn, live, &chrono::Local, &read, now.timestamp_millis())?;
-            let records = RecordRead::read_in(
-                conn,
-                &chrono::Local,
-                &listing.sessions,
-                (&before_vaultime, &shown_as),
-                now.timestamp_millis(),
-            )?;
-            sessions::show_running_elsewhere_in(conn, &this_device, &mut listing.sessions)?;
-            let launcher_of = games::launchers_in(conn)?;
-            let read = (shown_as, earlier, sharing.shared_at);
-            Ok((
-                listing,
-                folded,
-                before,
-                milestones,
-                launcher_of,
-                records,
-                read,
-            ))
-        })?;
+    let (mut listing, folded, before, marks, launcher_of) = db.with_transaction(|conn| {
+        let mut listing = sessions::listed_in(conn)?;
+        let sharing = playtime::totals::as_shown_in(
+            conn,
+            live,
+            &mut listing.sessions,
+            now.timestamp_millis(),
+        )?;
+        let folded = playtime::journal::fold_listed(conn, &listing.sessions)?;
+        // Weighed as the journal weighs its lines, before an open session
+        // held elsewhere ends at its last event for the pages.
+        let lines: Vec<&Session> = listing
+            .sessions
+            .iter()
+            .filter(|session| !folded.contains(&session.id))
+            .collect();
+        let ends = playtime::extent::Ends::new(conn, now.timestamp_millis(), Some(live))?;
+        let play = listing.sessions.iter().filter(|each| each.counts_as_play);
+        let shown_as = games::links_in(conn)?;
+        let before_vaultime = crate::earlier::shown_earlier_playtime_in(conn)?;
+        let earlier = playtime::journal::earlier_by_game(&before_vaultime);
+        let play_ends = playtime::extent::play_ends(conn, play, &ends)?;
+        let before = playtime::journal::before_lines(
+            &lines,
+            &listing.sessions,
+            &shown_as,
+            &earlier,
+            &play_ends,
+        );
+        let read = PlayRead {
+            sessions: &listing.sessions,
+            shown_as: &shown_as,
+            earlier_ms: &earlier,
+            before_vaultime: &before_vaultime,
+            shared_at: &sharing.shared_at,
+            games: None,
+            marked: None,
+            play_ends: &play_ends,
+        };
+        let marks =
+            ListedMarks::read_in(conn, live, &chrono::Local, &read, now.timestamp_millis())?;
+        sessions::show_running_elsewhere_in(conn, &this_device, &mut listing.sessions)?;
+        let launcher_of = games::launchers_in(conn)?;
+        Ok((listing, folded, before, marks, launcher_of))
+    })?;
     if checked {
         sessions::check_listed(db, &mut listing)?;
     }
     // Records once the chains are checked, as a Suspicious session sets none.
-    let (shown_as, earlier, shared_at) = read;
-    let read = PlayRead {
-        sessions: &listing.sessions,
-        shown_as: &shown_as,
-        earlier_ms: &earlier,
-        shared_at: &shared_at,
-        games: None,
-        marked: None,
-    };
-    let unchecked: HashSet<String> = listing.unchecked.iter().cloned().collect();
-    note_records(&mut milestones, &chrono::Local, &read, &records, &unchecked);
+    let milestones = marks.with_records(&chrono::Local, &listing.sessions, &listing.unchecked);
     let recent_since =
         now - chrono::TimeDelta::days(i64::from(recent_days.min(RECENT_PLAY_MAX_DAYS)));
     let all = listing.sessions;

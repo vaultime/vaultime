@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A game's marks: the hour marks its counted time passed, each with the
-//! session that passed it and the local day it did, its records, and its
-//! next hour mark.
+//! A game's marks: its first session, the hour marks its counted time
+//! passed, each with the session that passed it and the local day it did,
+//! its records, its returns after a long break, each time the player
+//! finished it, and its next hour mark.
 //! They are worked out at each read from the sessions that are play, counted
 //! as every page counts them, in the order of `journal::play_order`, so a
 //! line's words and the marks weigh a session against the same past, and a
@@ -27,6 +28,16 @@
 //! and a year has none unless Vaultime saw it whole, see
 //! `RecordRead::first_whole_year`.
 //!
+//! A first session falls on the day it began, for a game without playtime
+//! from before Vaultime. A return is a session after at least
+//! `MILESTONE_BACK_AWAY_MIN_MS` since the latest end of the game's play
+//! before it, where the moment its launcher last saw play counts as play
+//! for the sessions after it, as play on a device without Vaultime. A
+//! launcher notes the launches Vaultime tracks too, so that moment counts
+//! only where no tracked session began within `MILESTONE_LAUNCH_LEAD_MS`
+//! after it or ran across it, see `unseen_launches`. A finish counts the
+//! time up to the status change and falls on its day, see `note_finished`.
+//!
 //! The marks of one day come in the order they happened, see `sort_marks`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -36,18 +47,19 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::constants::{
-    EARLIER_PLAYTIME_MIN_MS, MILESTONE_HOURS, MILESTONE_STEP_HOURS,
-    MILESTONE_YEAR_RECORD_MIN_EARLIER, PLAY_SLICE_MS, SESSION_RECORD_MIN_EARLIER,
-    SESSION_RECORD_MIN_MS,
+    EARLIER_PLAYTIME_MIN_MS, MILESTONE_BACK_AWAY_MIN_MS, MILESTONE_HOURS, MILESTONE_LAUNCH_LEAD_MS,
+    MILESTONE_STEP_HOURS, MILESTONE_YEAR_RECORD_MIN_EARLIER, PLAY_SLICE_MS,
+    SESSION_RECORD_MIN_EARLIER, SESSION_RECORD_MIN_MS,
 };
 use crate::db::models::{EarlierPlaytime, Session};
+use crate::db::repo::annotations::{STATUS_FINISHED, counted_changes};
 use crate::db::repo::sessions::show_running_elsewhere_in;
 use crate::error::Result;
 use crate::integrity;
-use crate::playtime::extent::strays;
+use crate::playtime::extent::{self, Ends, strays};
 use crate::playtime::journal::{local_day, play_order};
 use crate::playtime::slices::{Span, apportion, slice_of, wall_ms};
-use crate::playtime::totals::{SharedAt, record_spans, running_ids, running_spans};
+use crate::playtime::totals::{SharedAt, counted_until, record_spans, running_ids, running_spans};
 use crate::tracking::live::LiveSessions;
 
 /// What a mark says.
@@ -55,6 +67,9 @@ use crate::tracking::live::LiveSessions;
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum MilestoneWhat {
+    /// The game's first session, of a game without playtime from before
+    /// Vaultime.
+    First,
     /// The game's counted time with its playtime from before Vaultime
     /// passed `hours`.
     Hours { hours: u32 },
@@ -64,16 +79,26 @@ pub enum MilestoneWhat {
     /// The longest session yet of every game in the local `year` it began
     /// in, which counted `runtime_ms`.
     LongestYear { runtime_ms: i64, year: i32 },
+    /// The first session after at least `MILESTONE_BACK_AWAY_MIN_MS` without
+    /// play of the game, since `away_since`, where its play before ended at
+    /// the latest or its launcher last saw play.
+    Back { away_since: String },
+    /// The player set the game finished, with `played_ms` counted by then.
+    Finished { played_ms: i64 },
 }
 
 impl MilestoneWhat {
-    /// Where a mark comes among those of one moment: the hours a session
-    /// passes before the records it sets.
+    /// Where a mark comes among those of one moment: a session's first
+    /// play or return, the hours it passes, the records it sets, then a
+    /// finish.
     fn rank(&self) -> u8 {
         match self {
-            Self::Hours { .. } => 0,
-            Self::LongestGame { .. } => 1,
-            Self::LongestYear { .. } => 2,
+            Self::First => 0,
+            Self::Back { .. } => 1,
+            Self::Hours { .. } => 2,
+            Self::LongestGame { .. } => 3,
+            Self::LongestYear { .. } => 4,
+            Self::Finished { .. } => 5,
         }
     }
 }
@@ -86,7 +111,7 @@ pub struct Milestone {
     /// The game shown.
     pub game_id: String,
     /// The session that made it, none for an hour mark of the playtime from
-    /// before Vaultime.
+    /// before Vaultime and for a status.
     pub session_id: Option<String>,
     /// The local day it fell on, "2026-07-23", for an hour mark the day its
     /// session's counted time passed it, none for play before Vaultime, for
@@ -95,7 +120,8 @@ pub struct Milestone {
     pub what: MilestoneWhat,
     /// When it happened, in Unix milliseconds, which orders the marks of one
     /// day: for an hour mark the moment its session's time passed it, for a
-    /// record its session's start, the earliest for one before Vaultime.
+    /// first session, a return or a record its session's start, for a
+    /// finish the status change, the earliest for one before Vaultime.
     #[serde(skip)]
     #[cfg_attr(test, ts(skip))]
     pub(crate) at_ms: i64,
@@ -138,6 +164,9 @@ pub(crate) struct PlayRead<'a> {
     pub(crate) shown_as: &'a HashMap<String, String>,
     /// Each game's playtime from before Vaultime, by the game it shows as.
     pub(crate) earlier_ms: &'a HashMap<String, i64>,
+    /// The entries of that playtime, as `shown_earlier_playtime_in` reads
+    /// them, with the day each launcher last saw play.
+    pub(crate) before_vaultime: &'a [EarlierPlaytime],
     /// Where the time each session counts with another copy of its game
     /// fell, as `totals::show_counted_in` found it with `sessions`.
     pub(crate) shared_at: &'a SharedAt,
@@ -146,6 +175,9 @@ pub(crate) struct PlayRead<'a> {
     /// The sessions whose hour marks are asked for, every one where none,
     /// as finding the day of a mark reads the play of its session.
     pub(crate) marked: Option<&'a HashSet<&'a str>>,
+    /// Where the play of each session of those games that is play ends at
+    /// the latest, see `extent::play_ends`.
+    pub(crate) play_ends: &'a HashMap<String, i64>,
 }
 
 /// What decides the records of a page's sessions beside the sessions
@@ -283,13 +315,34 @@ fn unseen_ends(
 }
 
 /// When the first tracked session of each of the games `shown` began, in
-/// milliseconds, the games `shown_as` maps to one of them included, see
-/// `TRACKED_SESSIONS`.
+/// milliseconds, see `tracked_by_game`.
 fn first_tracked_by_game(
     conn: &Connection,
     shown: &HashSet<&str>,
     shown_as: &HashMap<String, String>,
 ) -> Result<HashMap<String, i64>> {
+    Ok(tracked_by_game(conn, shown, shown_as)?
+        .into_iter()
+        .filter_map(|(game, tracked)| Some((game, tracked.iter().map(|each| each.start_ms).min()?)))
+        .collect())
+}
+
+/// A tracked session as stored, see `TRACKED_SESSIONS`.
+struct Tracked {
+    id: String,
+    start_ms: i64,
+    /// Where it ended as stored, none while it is open.
+    ended_at: Option<String>,
+}
+
+/// The tracked sessions of each of the games `shown`, see
+/// `TRACKED_SESSIONS`, by the game shown, those of the games `shown_as` maps
+/// to one of them included and those whose start does not read left out.
+fn tracked_by_game(
+    conn: &Connection,
+    shown: &HashSet<&str>,
+    shown_as: &HashMap<String, String>,
+) -> Result<HashMap<String, Vec<Tracked>>> {
     let recorded: Vec<&str> = shown_as
         .iter()
         .filter(|(_, target)| shown.contains(target.as_str()))
@@ -297,26 +350,82 @@ fn first_tracked_by_game(
         .chain(shown.iter().copied())
         .collect();
     let mut stmt = conn.prepare_cached(&format!(
-        "SELECT game_id, started_at_wall FROM sessions
+        "SELECT id, game_id, started_at_wall, ended_at_wall FROM sessions
              WHERE game_id IN (SELECT value FROM json_each(?1)) AND {TRACKED_SESSIONS}"
     ))?;
     let rows = stmt.query_map(
         [serde_json::to_string(&recorded).unwrap_or_default()],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        },
     )?;
-    let mut first: HashMap<String, i64> = HashMap::new();
+    let mut tracked: HashMap<String, Vec<Tracked>> = HashMap::new();
     for row in rows {
-        let (game, start) = row?;
-        let Some(start) = wall_ms(&start) else {
+        let (id, game, start, ended_at) = row?;
+        let Some(start_ms) = wall_ms(&start) else {
             continue;
         };
         let game = shown_as.get(&game).cloned().unwrap_or(game);
-        first
-            .entry(game)
-            .and_modify(|at| *at = (*at).min(start))
-            .or_insert(start);
+        tracked.entry(game).or_default().push(Tracked {
+            id,
+            start_ms,
+            ended_at,
+        });
     }
-    Ok(first)
+    Ok(tracked)
+}
+
+/// The moment each game's launcher last saw play, of `launcher_last`, where
+/// it holds play Vaultime did not see: where no tracked session of the game
+/// on any device, see `tracked_by_game`, began at most
+/// `MILESTONE_LAUNCH_LEAD_MS` after it, as a launcher notes the moment as it
+/// starts a game, or ran across it. A session's play ends where
+/// `PlayRead::play_ends` of `read` has it, else a closed one's at its
+/// stored end and an open one's where `extent::Ends` has it, with the
+/// counters of `live` at `now_ms`.
+fn unseen_launches(
+    conn: &Connection,
+    (live, now_ms): (&LiveSessions, i64),
+    launcher_last: HashMap<String, i64>,
+    read: &PlayRead,
+) -> Result<HashMap<String, i64>> {
+    if launcher_last.is_empty() {
+        return Ok(launcher_last);
+    }
+    let shown = launcher_last.keys().map(String::as_str).collect();
+    let tracked = tracked_by_game(conn, &shown, read.shown_as)?;
+    let ends = Ends::new(conn, now_ms, Some(live))?;
+    let mut unseen = HashMap::new();
+    for (game, launch_ms) in launcher_last {
+        let mut seen = false;
+        for each in tracked.get(&game).map_or(&[][..], Vec::as_slice) {
+            if each.start_ms > launch_ms {
+                seen = each.start_ms - launch_ms <= MILESTONE_LAUNCH_LEAD_MS;
+            } else {
+                let end = match (read.play_ends.get(&each.id), &each.ended_at) {
+                    (Some(end), _) => *end,
+                    (None, Some(ended)) => wall_ms(ended).unwrap_or(each.start_ms),
+                    (None, None) => match extent::session(conn, &each.id)? {
+                        Some(open) => ends.end_of(conn, &open)?,
+                        None => each.start_ms,
+                    },
+                };
+                seen = end >= launch_ms;
+            }
+            if seen {
+                break;
+            }
+        }
+        if !seen {
+            unseen.insert(game, launch_ms);
+        }
+    }
+    Ok(unseen)
 }
 
 /// The counted time of `hours`, in milliseconds.
@@ -588,6 +697,9 @@ pub(crate) fn milestones_in<Tz: TimeZone>(
         }
     }
     let parts = crossing_parts(conn, live, &crossing, read.shared_at, now_ms)?;
+    let mut launcher_last = launcher_last_played(read.before_vaultime);
+    launcher_last.retain(|game, _| asked(game));
+    let unseen = unseen_launches(conn, (live, now_ms), launcher_last, read)?;
     let format = |day: NaiveDate| day.format("%Y-%m-%d").to_string();
     let mut milestones = BTreeMap::new();
     for (game, (before, crossings, played)) in found {
@@ -628,6 +740,14 @@ pub(crate) fn milestones_in<Tz: TimeZone>(
                 at_ms: passed.map_or(start_ms, |(_, at)| at.max(start_ms)),
             });
         }
+        let play = order.get(game).map_or(&[][..], Vec::as_slice);
+        let earlier = read.earlier_ms.get(game).copied().unwrap_or(0);
+        let away = Away {
+            earlier_ms: earlier,
+            unseen_launch_ms: unseen.get(game).copied(),
+            play_ends: read.play_ends,
+        };
+        reached.extend(first_and_returns(tz, game, play, &away));
         sort_marks(&mut reached);
         let hours = mark_after(played);
         milestones.insert(
@@ -643,6 +763,239 @@ pub(crate) fn milestones_in<Tz: TimeZone>(
         );
     }
     Ok(milestones)
+}
+
+/// When each game's launcher last saw play, in milliseconds, by the game
+/// shown, of its playtime from before Vaultime among `before_vaultime` that
+/// counts as some.
+fn launcher_last_played(before_vaultime: &[EarlierPlaytime]) -> HashMap<String, i64> {
+    before_vaultime
+        .iter()
+        .filter(|entry| entry.earlier_ms >= EARLIER_PLAYTIME_MIN_MS)
+        .filter_map(|entry| {
+            Some((
+                entry.game_id.clone(),
+                wall_ms(entry.last_played_at.as_deref()?)?,
+            ))
+        })
+        .collect()
+}
+
+/// What a game's breaks are measured from, see `first_and_returns`.
+struct Away<'a> {
+    earlier_ms: i64,
+    /// The moment its launcher last saw play, where that holds play
+    /// Vaultime did not see, see `unseen_launches`.
+    unseen_launch_ms: Option<i64>,
+    play_ends: &'a HashMap<String, i64>,
+}
+
+/// The first session of a game without playtime from before Vaultime, and
+/// each session of `play`, in order, after at least
+/// `MILESTONE_BACK_AWAY_MIN_MS` since the latest end of the game's play
+/// before it, where `Away::unseen_launch_ms` counts as play too for the
+/// sessions after it, each on the local day it began.
+fn first_and_returns<Tz: TimeZone>(
+    tz: &Tz,
+    game: &str,
+    play: &[(i64, &Session)],
+    away: &Away,
+) -> Vec<Milestone> {
+    let mark = |start_ms: i64, session: &Session, what: MilestoneWhat| Milestone {
+        game_id: game.to_owned(),
+        session_id: Some(session.id.clone()),
+        day: local_day(tz, start_ms).map(|day| day.format("%Y-%m-%d").to_string()),
+        what,
+        at_ms: start_ms,
+    };
+    let mut found = Vec::new();
+    let some_earlier = away.earlier_ms >= EARLIER_PLAYTIME_MIN_MS;
+    if let (false, Some(&(start_ms, session))) = (some_earlier, play.first()) {
+        found.push(mark(start_ms, session, MilestoneWhat::First));
+    }
+    let unseen = away.unseen_launch_ms.filter(|_| some_earlier);
+    let mut latest: Option<i64> = None;
+    for &(start_ms, session) in play {
+        let since = latest
+            .into_iter()
+            .chain(unseen.filter(|at| *at < start_ms))
+            .max();
+        if let Some(since) = since.filter(|since| start_ms - since >= MILESTONE_BACK_AWAY_MIN_MS) {
+            let away_since = DateTime::<Utc>::from_timestamp_millis(since)
+                .map_or_else(String::new, integrity::format_timestamp);
+            found.push(mark(start_ms, session, MilestoneWhat::Back { away_since }));
+        }
+        let end = away.play_ends.get(&session.id).copied().unwrap_or(start_ms);
+        latest = Some(latest.map_or(end, |latest| latest.max(end)));
+    }
+    found
+}
+
+/// Notes each time the player set a game of `milestones` finished, with
+/// the time it counted by then, as the journal's status entries count it,
+/// on the local day of `tz` it was set. A finish that the game's next status
+/// change replaced before any more play was taken back and makes none.
+/// Running sessions count up to the tracker's latest tick, at `now_ms`.
+pub(crate) fn note_finished<Tz: TimeZone>(
+    conn: &Connection,
+    live: &LiveSessions,
+    tz: &Tz,
+    read: &PlayRead,
+    milestones: &mut BTreeMap<String, GameMilestones>,
+    now_ms: i64,
+) -> Result<()> {
+    let changes = counted_changes(conn)?;
+    let strays = strays(conn)?;
+    let mut play_of: HashMap<&str, Vec<&Session>> = HashMap::new();
+    for session in read
+        .sessions
+        .iter()
+        .filter(|session| session.counted_runtime_ms > 0)
+    {
+        let shown = read
+            .shown_as
+            .get(&session.game_id)
+            .unwrap_or(&session.game_id);
+        play_of.entry(shown.as_str()).or_default().push(session);
+    }
+    // Most moments fall between sessions, which the sessions tell alone.
+    let counted_at = |game: &str, moment_ms: i64| {
+        let play = play_of.get(game).map_or(&[][..], Vec::as_slice);
+        match counted_before(play, read.play_ends, &strays, moment_ms) {
+            Some(counted) => Ok(counted),
+            None => counted_until(conn, live, read.shown_as, game, moment_ms, now_ms),
+        }
+    };
+    for (at, change) in changes.iter().enumerate() {
+        if change.status != STATUS_FINISHED || !milestones.contains_key(&change.game_id) {
+            continue;
+        }
+        let Some(at_ms) = wall_ms(&change.changed_at) else {
+            continue;
+        };
+        let counted = counted_at(&change.game_id, at_ms)?;
+        let next = changes[at + 1..]
+            .iter()
+            .find(|next| next.game_id == change.game_id);
+        if let Some(next) = next {
+            let next_ms = wall_ms(&next.changed_at).map_or(at_ms, |next_ms| next_ms.max(at_ms));
+            if counted_at(&change.game_id, next_ms)? <= counted {
+                continue;
+            }
+        }
+        let Some(marks) = milestones.get_mut(&change.game_id) else {
+            continue;
+        };
+        let earlier = read.earlier_ms.get(&change.game_id).copied().unwrap_or(0);
+        marks.reached.push(Milestone {
+            game_id: change.game_id.clone(),
+            session_id: None,
+            day: local_day(tz, at_ms).map(|day| day.format("%Y-%m-%d").to_string()),
+            what: MilestoneWhat::Finished {
+                played_ms: counted + earlier,
+            },
+            at_ms,
+        });
+    }
+    for marks in milestones.values_mut() {
+        sort_marks(&mut marks.reached);
+    }
+    Ok(())
+}
+
+/// The time a game counted before `moment_ms`, as `counted_until` counts
+/// it, where `play`, its sessions with counted time and those of the games
+/// shown as it, tell it without their stretches: the time of those whose
+/// play ended by then, see `PlayRead::play_ends`. None where one ran across
+/// the moment or does not read, or where the clock went back in one of
+/// `strays`, as only its play tells.
+fn counted_before(
+    play: &[&Session],
+    play_ends: &HashMap<String, i64>,
+    strays: &HashSet<String>,
+    moment_ms: i64,
+) -> Option<i64> {
+    let mut counted = 0;
+    for session in play {
+        if strays.contains(&session.id) {
+            return None;
+        }
+        let start = wall_ms(&session.started_at_wall)?;
+        let end = play_ends.get(&session.id).copied().unwrap_or(start);
+        if end <= moment_ms {
+            counted += session.counted_runtime_ms;
+        } else if start < moment_ms {
+            return None;
+        }
+    }
+    Some(counted)
+}
+
+/// The marks of the list of every session, read in its transaction, but
+/// for the records, which wait for the chains it checks after it.
+pub(crate) struct ListedMarks {
+    milestones: BTreeMap<String, GameMilestones>,
+    records: RecordRead,
+    shown_as: HashMap<String, String>,
+    earlier_ms: HashMap<String, i64>,
+    before_vaultime: Vec<EarlierPlaytime>,
+    shared_at: SharedAt,
+    play_ends: HashMap<String, i64>,
+}
+
+impl ListedMarks {
+    /// The marks of every game of `read` with its finished statuses, by the
+    /// local days of `tz`, read from its sessions as stored and counted,
+    /// before an open one held elsewhere ends at its last event for the
+    /// pages.
+    pub(crate) fn read_in<Tz: TimeZone>(
+        conn: &Connection,
+        live: &LiveSessions,
+        tz: &Tz,
+        read: &PlayRead,
+        now_ms: i64,
+    ) -> Result<Self> {
+        let mut milestones = milestones_in(conn, live, tz, read, now_ms)?;
+        note_finished(conn, live, tz, read, &mut milestones, now_ms)?;
+        Ok(Self {
+            milestones,
+            records: RecordRead::read_in(
+                conn,
+                tz,
+                read.sessions,
+                (read.before_vaultime, read.shown_as),
+                now_ms,
+            )?,
+            shown_as: read.shown_as.clone(),
+            earlier_ms: read.earlier_ms.clone(),
+            before_vaultime: read.before_vaultime.to_vec(),
+            shared_at: read.shared_at.clone(),
+            play_ends: read.play_ends.clone(),
+        })
+    }
+
+    /// The marks with the records among `sessions` once their chains are
+    /// checked, the sessions of `unchecked` still waiting for theirs.
+    pub(crate) fn with_records<Tz: TimeZone>(
+        mut self,
+        tz: &Tz,
+        sessions: &[Session],
+        unchecked: &[String],
+    ) -> BTreeMap<String, GameMilestones> {
+        let read = PlayRead {
+            sessions,
+            shown_as: &self.shown_as,
+            earlier_ms: &self.earlier_ms,
+            before_vaultime: &self.before_vaultime,
+            shared_at: &self.shared_at,
+            games: None,
+            marked: None,
+            play_ends: &self.play_ends,
+        };
+        let unchecked: HashSet<String> = unchecked.iter().cloned().collect();
+        note_records(&mut self.milestones, tz, &read, &self.records, &unchecked);
+        self.milestones
+    }
 }
 
 /// Notes the records among the sessions of `read`, as checked, in
@@ -747,6 +1100,7 @@ mod tests {
     use crate::db::models::EarlierPlaytime;
     use crate::db::repo::{corrections, earlier_playtime, games};
     use crate::earlier::shown_earlier_playtime_in;
+    use crate::playtime::extent::{Ends, play_ends};
     use crate::playtime::journal::earlier_by_game;
     use crate::playtime::testing::{MINUTE, Mark, database, game, played, recorded, utc};
     use crate::playtime::totals::as_shown_in;
@@ -759,44 +1113,32 @@ mod tests {
     /// checked.
     fn marks_at(db: &Database, live: &LiveSessions, now: &str) -> BTreeMap<String, GameMilestones> {
         let now_ms = utc(now).timestamp_millis();
-        let (mut listing, mut found, records, links, earlier, shared_at) = db
+        let (mut listing, marks) = db
             .with_transaction(|conn| {
                 let mut listing = crate::db::repo::sessions::listed_in(conn)?;
                 let sharing = as_shown_in(conn, live, &mut listing.sessions, now_ms)?;
                 let links = games::links_in(conn)?;
                 let before_vaultime = shown_earlier_playtime_in(conn)?;
                 let earlier = earlier_by_game(&before_vaultime);
+                let ends = Ends::new(conn, now_ms, Some(live))?;
+                let play = listing.sessions.iter().filter(|each| each.counts_as_play);
+                let play_ends = play_ends(conn, play, &ends)?;
                 let read = PlayRead {
                     sessions: &listing.sessions,
                     shown_as: &links,
                     earlier_ms: &earlier,
+                    before_vaultime: &before_vaultime,
                     shared_at: &sharing.shared_at,
                     games: None,
                     marked: None,
+                    play_ends: &play_ends,
                 };
-                let found = milestones_in(conn, live, &Berlin, &read, now_ms)?;
-                let records = RecordRead::read_in(
-                    conn,
-                    &Berlin,
-                    &listing.sessions,
-                    (&before_vaultime, &links),
-                    now_ms,
-                )?;
-                Ok((listing, found, records, links, earlier, sharing.shared_at))
+                let marks = ListedMarks::read_in(conn, live, &Berlin, &read, now_ms)?;
+                Ok((listing, marks))
             })
             .unwrap();
         crate::db::repo::sessions::check_listed(db, &mut listing).unwrap();
-        let read = PlayRead {
-            sessions: &listing.sessions,
-            shown_as: &links,
-            earlier_ms: &earlier,
-            shared_at: &shared_at,
-            games: None,
-            marked: None,
-        };
-        let unchecked = listing.unchecked.iter().cloned().collect();
-        note_records(&mut found, &Berlin, &read, &records, &unchecked);
-        found
+        marks.with_records(&Berlin, &listing.sessions, &listing.unchecked)
     }
 
     /// The marks of `game_id` with nothing running.
@@ -823,7 +1165,12 @@ mod tests {
         marks
             .reached
             .iter()
-            .filter(|mark| !matches!(mark.what, MilestoneWhat::Hours { .. }))
+            .filter(|mark| {
+                matches!(
+                    mark.what,
+                    MilestoneWhat::LongestGame { .. } | MilestoneWhat::LongestYear { .. }
+                )
+            })
             .map(|mark| {
                 (
                     mark.what.clone(),
@@ -1367,6 +1714,426 @@ mod tests {
         assert!(found(&desktop).is_empty());
         let longer = desktop.play_at(&hades, "2026-03-12T18:00:00Z", 300);
         assert_eq!(found(&desktop), [(longest_game(300, 240), longer)]);
+    }
+
+    /// The first session, returns and finished statuses of `marks`, each
+    /// with its session and day.
+    fn turns(marks: &GameMilestones) -> Vec<(MilestoneWhat, Option<&str>, Option<&str>)> {
+        marks
+            .reached
+            .iter()
+            .filter(|mark| {
+                matches!(
+                    mark.what,
+                    MilestoneWhat::First
+                        | MilestoneWhat::Back { .. }
+                        | MilestoneWhat::Finished { .. }
+                )
+            })
+            .map(|mark| {
+                (
+                    mark.what.clone(),
+                    mark.session_id.as_deref(),
+                    mark.day.as_deref(),
+                )
+            })
+            .collect()
+    }
+
+    /// Playtime from Steam of `game_id`, two hours, last played at `last`.
+    fn from_steam(db: &Database, game_id: &str, last: Option<&str>) {
+        earlier_playtime::replace_earlier_playtime(
+            db,
+            &[EarlierPlaytime {
+                game_id: game_id.into(),
+                source: "steam".into(),
+                launcher_minutes: 120,
+                tracked_before_ms: 0,
+                earlier_ms: 0,
+                last_played_at: last.map(str::to_owned),
+                imported_at: "2026-01-10T00:00:00Z".into(),
+            }],
+        )
+        .unwrap();
+    }
+
+    fn back(since: &str) -> MilestoneWhat {
+        MilestoneWhat::Back {
+            away_since: crate::integrity::format_timestamp(utc(since)),
+        }
+    }
+
+    #[test]
+    fn first_needs_no_earlier_play() {
+        let db = database();
+        let (one, two) = (game(&db, "One"), game(&db, "Two"));
+        let first = played(&db, &one, "2026-03-02T18:00:00Z", 60);
+        played(&db, &one, "2026-03-03T18:00:00Z", 60);
+        played(&db, &two, "2026-03-02T18:00:00Z", 60);
+        from_steam(&db, &two, None);
+        let all = marks_at(&db, &LiveSessions::default(), "2026-12-01T10:00:00Z");
+        let found = [(
+            MilestoneWhat::First,
+            Some(first.as_str()),
+            Some("2026-03-02"),
+        )];
+        assert_eq!(turns(&all[&one]), found);
+        assert!(turns(&all[&two]).is_empty());
+    }
+
+    #[test]
+    fn back_after_two_months() {
+        let db = database();
+        let one = game(&db, "One");
+        let first = played(&db, &one, "2026-03-01T18:00:00Z", 60);
+        // Nineteen days away read as a return in the journal only.
+        played(&db, &one, "2026-03-20T18:00:00Z", 120);
+        let again = played(&db, &one, "2026-05-25T18:00:00Z", 60);
+        let found = [
+            (
+                MilestoneWhat::First,
+                Some(first.as_str()),
+                Some("2026-03-01"),
+            ),
+            (
+                back("2026-03-20T20:00:00Z"),
+                Some(again.as_str()),
+                Some("2026-05-25"),
+            ),
+        ];
+        assert_eq!(turns(&marks_of(&db, &one)), found);
+    }
+
+    #[test]
+    fn steam_launch_keeps_return() {
+        let db = database();
+        let one = game(&db, "One");
+        played(&db, &one, "2026-01-01T18:00:00Z", 60);
+        let may = played(&db, &one, "2026-05-01T18:00:04Z", 60);
+        // Steam notes the launch of the tracked return, seconds before it.
+        from_steam(&db, &one, Some("2026-05-01T18:00:00Z"));
+        let found = [(
+            back("2026-01-01T19:00:00Z"),
+            Some(may.as_str()),
+            Some("2026-05-01"),
+        )];
+        assert_eq!(turns(&marks_of(&db, &one)), found);
+    }
+
+    #[test]
+    fn back_from_launcher_date() {
+        let db = database();
+        let one = game(&db, "One");
+        from_steam(&db, &one, Some("2026-01-05T20:00:00Z"));
+        let again = played(&db, &one, "2026-04-01T18:00:00Z", 60);
+        played(&db, &one, "2026-04-02T18:00:00Z", 60);
+        let found = [(
+            back("2026-01-05T20:00:00Z"),
+            Some(again.as_str()),
+            Some("2026-04-01"),
+        )];
+        assert_eq!(turns(&marks_of(&db, &one)), found);
+    }
+
+    #[test]
+    fn late_steam_day_keeps_return() {
+        let db = database();
+        let one = game(&db, "One");
+        played(&db, &one, "2026-01-01T18:00:00Z", 60);
+        let may = played(&db, &one, "2026-05-01T18:00:00Z", 60);
+        // Steam last saw play after the May session, so it counts only
+        // for later ones and the May session still came back.
+        from_steam(&db, &one, Some("2026-06-01T20:00:00Z"));
+        let found = [(
+            back("2026-01-01T19:00:00Z"),
+            Some(may.as_str()),
+            Some("2026-05-01"),
+        )];
+        assert_eq!(turns(&marks_of(&db, &one)), found);
+    }
+
+    #[test]
+    fn tracked_play_explains_launch() {
+        let db = database();
+        let one = game(&db, "One");
+        played(&db, &one, "2026-05-01T18:00:00Z", 120);
+        let unseen = |launch: &str| {
+            let read = PlayRead {
+                sessions: &[],
+                shown_as: &HashMap::new(),
+                earlier_ms: &HashMap::new(),
+                before_vaultime: &[],
+                shared_at: &SharedAt::new(),
+                games: None,
+                marked: None,
+                play_ends: &HashMap::new(),
+            };
+            let launch_ms = utc(launch).timestamp_millis();
+            let launches = HashMap::from([(one.clone(), launch_ms)]);
+            let live = LiveSessions::default();
+            db.with_conn(|conn| unseen_launches(conn, (&live, launch_ms), launches, &read))
+                .unwrap()
+                .contains_key(&one)
+        };
+        // Up to half an hour before the session began, or while it ran.
+        assert!(!unseen("2026-05-01T17:35:00Z"));
+        assert!(!unseen("2026-05-01T19:00:00Z"));
+        assert!(unseen("2026-05-01T17:25:00Z"));
+        assert!(unseen("2026-05-01T20:30:00Z"));
+    }
+
+    #[test]
+    fn unseen_play_blocks_return() {
+        let db = database();
+        let one = game(&db, "One");
+        played(&db, &one, "2026-01-01T18:00:00Z", 60);
+        played(&db, &one, "2026-06-15T18:00:00Z", 60);
+        // Played on a Steam Deck in May, which Steam saw and Vaultime did
+        // not, so June comes six weeks after it.
+        from_steam(&db, &one, Some("2026-05-01T20:00:00Z"));
+        let marks = marks_of(&db, &one);
+        assert!(
+            !turns(&marks)
+                .iter()
+                .any(|(what, _, _)| matches!(what, MilestoneWhat::Back { .. }))
+        );
+    }
+
+    #[test]
+    fn return_comes_before_later_hours() {
+        let db = database();
+        let one = game(&db, "One");
+        played(&db, &one, "2026-01-05T18:00:00Z", 9 * 60);
+        // In Berlin a return at 10:00, then ten hours passed from 20:00.
+        let again = played(&db, &one, "2026-03-10T09:00:00Z", 30);
+        let late = played(&db, &one, "2026-03-10T19:00:00Z", 60);
+        let marks = marks_of(&db, &one);
+        let day: Vec<(&MilestoneWhat, Option<&str>)> = marks
+            .reached
+            .iter()
+            .filter(|mark| mark.day.as_deref() == Some("2026-03-10"))
+            .map(|mark| (&mark.what, mark.session_id.as_deref()))
+            .collect();
+        let since = back("2026-01-06T03:00:00Z");
+        let ten = MilestoneWhat::Hours { hours: 10 };
+        assert_eq!(
+            day,
+            [(&since, Some(again.as_str())), (&ten, Some(late.as_str()))]
+        );
+    }
+
+    #[test]
+    fn finished_counts_time_until() {
+        let db = database();
+        let one = game(&db, "One");
+        let first = played(&db, &one, "2026-03-01T18:00:00Z", 120);
+        played(&db, &one, "2026-03-05T18:00:00Z", 180);
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO game_status_changes (id, game_id, status, changed_at, clock) VALUES
+                     ('playing', ?1, 'playing', '2026-03-01T12:00:00Z', 1),
+                     ('done', ?1, 'finished', '2026-03-03T12:00:00Z', 2)",
+                [&one],
+            )
+            .map_err(crate::db::repo::map_db)
+        })
+        .unwrap();
+        let finished = MilestoneWhat::Finished {
+            played_ms: 120 * MINUTE,
+        };
+        let found = [
+            (
+                MilestoneWhat::First,
+                Some(first.as_str()),
+                Some("2026-03-01"),
+            ),
+            (finished, None, Some("2026-03-03")),
+        ];
+        assert_eq!(turns(&marks_of(&db, &one)), found);
+    }
+
+    #[test]
+    fn undone_finish_leaves_no_mark() {
+        let db = database();
+        let one = game(&db, "One");
+        played(&db, &one, "2026-03-01T18:00:00Z", 120);
+        played(&db, &one, "2026-03-05T18:00:00Z", 60);
+        // The first finish was taken back before any play, the second stood
+        // until more play came.
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO game_status_changes (id, game_id, status, changed_at, clock) VALUES
+                     ('slip', ?1, 'finished', '2026-03-02T12:00:00Z', 1),
+                     ('undo', ?1, 'playing', '2026-03-02T12:05:00Z', 2),
+                     ('done', ?1, 'finished', '2026-03-04T12:00:00Z', 3),
+                     ('again', ?1, 'playing', '2026-03-06T12:00:00Z', 4)",
+                [&one],
+            )
+            .map_err(crate::db::repo::map_db)
+        })
+        .unwrap();
+        let marks = marks_of(&db, &one);
+        let finished: Vec<_> = turns(&marks)
+            .into_iter()
+            .filter(|(what, _, _)| matches!(what, MilestoneWhat::Finished { .. }))
+            .collect();
+        let done = MilestoneWhat::Finished {
+            played_ms: 120 * MINUTE,
+        };
+        assert_eq!(finished, [(done, None, Some("2026-03-04"))]);
+    }
+
+    #[test]
+    fn finish_agrees_with_journal() {
+        let db = database();
+        let (steam, gog) = (game(&db, "Steam"), game(&db, "GOG"));
+        games::link_game(&db, &gog, Some(&steam)).unwrap();
+        // The two installs side by side count 95 minutes once, the last five
+        // in the quarter hour of the finish.
+        played(&db, &steam, "2026-10-02T16:00:00Z", 90);
+        played(&db, &gog, "2026-10-02T16:20:00Z", 75);
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO game_status_changes (id, game_id, status, changed_at, clock) VALUES
+                     ('done', ?1, 'finished', '2026-10-02T17:40:00Z', 1)",
+                [&steam],
+            )
+            .map_err(crate::db::repo::map_db)
+        })
+        .unwrap();
+        let now_ms = utc("2026-12-01T10:00:00Z").timestamp_millis();
+        let journal = db
+            .with_conn(|conn| {
+                let links = games::links_in(conn)?;
+                let at_ms = utc("2026-10-02T17:40:00Z").timestamp_millis();
+                counted_until(
+                    conn,
+                    &LiveSessions::default(),
+                    &links,
+                    &steam,
+                    at_ms,
+                    now_ms,
+                )
+            })
+            .unwrap();
+        assert_eq!(journal, 95 * MINUTE);
+        let finished = MilestoneWhat::Finished { played_ms: journal };
+        let marks = marks_of(&db, &steam);
+        assert!(turns(&marks).iter().any(|(what, _, _)| *what == finished));
+    }
+
+    #[test]
+    fn late_hours_follow_earlier_finish() {
+        let db = database();
+        let one = game(&db, "One");
+        earlier_playtime::replace_earlier_playtime(
+            &db,
+            &[EarlierPlaytime {
+                game_id: one.clone(),
+                source: "steam".into(),
+                launcher_minutes: 95 * 60 + 30,
+                tracked_before_ms: 0,
+                earlier_ms: 0,
+                last_played_at: None,
+                imported_at: "2026-01-10T00:00:00Z".into(),
+            }],
+        )
+        .unwrap();
+        // In Berlin from 18:00 to 23:00, passing a hundred hours at 22:30,
+        // and Finished set at 19:00.
+        played(&db, &one, "2026-03-10T17:00:00Z", 300);
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO game_status_changes (id, game_id, status, changed_at, clock) VALUES
+                     ('done', ?1, 'finished', '2026-03-10T18:00:00Z', 1)",
+                [&one],
+            )
+            .map_err(crate::db::repo::map_db)
+        })
+        .unwrap();
+        let marks = marks_of(&db, &one);
+        let day: Vec<&MilestoneWhat> = marks
+            .reached
+            .iter()
+            .filter(|mark| mark.day.as_deref() == Some("2026-03-10"))
+            .map(|mark| &mark.what)
+            .collect();
+        let finished = MilestoneWhat::Finished {
+            played_ms: (96 * 60 + 30) * MINUTE,
+        };
+        assert_eq!(day, [&finished, &MilestoneWhat::Hours { hours: 100 }]);
+    }
+
+    #[test]
+    fn finish_orders_within_quarter() {
+        let db = database();
+        let one = game(&db, "One");
+        earlier_playtime::replace_earlier_playtime(
+            &db,
+            &[EarlierPlaytime {
+                game_id: one.clone(),
+                source: "steam".into(),
+                launcher_minutes: 95 * 60 + 20,
+                tracked_before_ms: 0,
+                earlier_ms: 0,
+                last_played_at: None,
+                imported_at: "2026-01-10T00:00:00Z".into(),
+            }],
+        )
+        .unwrap();
+        // In Berlin Finished at 22:32, a hundred hours passed at 22:40, in
+        // the same quarter hour.
+        played(&db, &one, "2026-03-10T17:00:00Z", 300);
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO game_status_changes (id, game_id, status, changed_at, clock) VALUES
+                     ('done', ?1, 'finished', '2026-03-10T21:32:00Z', 1)",
+                [&one],
+            )
+            .map_err(crate::db::repo::map_db)
+        })
+        .unwrap();
+        let marks = marks_of(&db, &one);
+        let day: Vec<&MilestoneWhat> = marks
+            .reached
+            .iter()
+            .filter(|mark| mark.day.as_deref() == Some("2026-03-10"))
+            .map(|mark| &mark.what)
+            .collect();
+        assert!(matches!(
+            day[..],
+            [
+                MilestoneWhat::Finished { .. },
+                MilestoneWhat::Hours { hours: 100 }
+            ]
+        ));
+    }
+
+    #[test]
+    fn finish_during_play_stays() {
+        let db = database();
+        let one = game(&db, "One");
+        played(&db, &one, "2026-03-01T18:00:00Z", 120);
+        // Set and taken back while a session ran, which counted time between.
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO game_status_changes (id, game_id, status, changed_at, clock) VALUES
+                     ('done', ?1, 'finished', '2026-03-01T18:30:00Z', 1),
+                     ('again', ?1, 'playing', '2026-03-01T19:00:00Z', 2)",
+                [&one],
+            )
+            .map_err(crate::db::repo::map_db)
+        })
+        .unwrap();
+        let done = MilestoneWhat::Finished {
+            played_ms: 30 * MINUTE,
+        };
+        let marks = marks_of(&db, &one);
+        let finished: Vec<_> = turns(&marks)
+            .into_iter()
+            .filter(|(what, _, _)| matches!(what, MilestoneWhat::Finished { .. }))
+            .collect();
+        assert_eq!(finished, [(done, None, Some("2026-03-01"))]);
     }
 
     #[test]

@@ -261,6 +261,18 @@ pub const SESSION_RECORD_MIN_MS: i64 = 2 * 60 * 60 * 1_000;
 /// Earlier sessions of every game a year needs before one can be its
 /// longest yet.
 pub const MILESTONE_YEAR_RECORD_MIN_EARLIER: usize = 20;
+/// A break without play of a game of at least this long makes the session
+/// after it a return on the game's page, see `playtime::milestones`. A
+/// journal line says a return after a shorter break already.
+pub const MILESTONE_BACK_AWAY_MIN_MS: i64 = 60 * 24 * 60 * 60 * 1_000;
+/// Longest a tracked session may begin after the moment a game's launcher
+/// last saw play and still be the launch it noted, see
+/// `playtime::milestones`. Steam notes that moment when it starts a game,
+/// before its cloud sync, its first-run installers, its shader processing
+/// and a publisher's own launcher, which can take minutes before the game
+/// runs. Within it a launch Vaultime did not see moves a return by at most
+/// this much.
+pub const MILESTONE_LAUNCH_LEAD_MS: i64 = 30 * 60 * 1_000;
 /// Playtime from before Vaultime under this counts as none, so a game with
 /// it can still have a first session and a record. Same as
 /// `EARLIER_PLAYTIME_MIN_MS` in `lib/constants.ts`.

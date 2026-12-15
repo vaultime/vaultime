@@ -18,10 +18,12 @@ pub const GAME_STATUSES: &[&str] = &[
     "backlog",
     "playing",
     "on_hold",
-    "finished",
+    STATUS_FINISHED,
     "dropped",
     STATUS_NONE,
 ];
+/// The status of a game the player finished.
+pub const STATUS_FINISHED: &str = "finished";
 /// The status that clears a game's status.
 pub const STATUS_NONE: &str = "none";
 

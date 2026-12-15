@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { STAND_IN_HINT } from "@/lib/game-metadata";
-import type { SessionList, SessionNote } from "@/lib/types";
+import type { Milestone, SessionList, SessionNote } from "@/lib/types";
 import { failing, loadSampleData, openApp } from "@/test/app";
 
 beforeAll(() => loadSampleData());
@@ -87,6 +87,45 @@ describe("a game's page", () => {
     try {
       openApp("/library/game-2");
       expect(await screen.findByText("Corrected from the first read of this play, counted once.", undefined, { timeout: 8000 })).toBeTruthy();
+    } finally {
+      internals.invoke = answer;
+    }
+  });
+
+  it("keeps totals its marks lack", { timeout: 20_000 }, async () => {
+    type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+    const answer = internals.invoke;
+    const first: Milestone = { game_id: "game-1", session_id: null, day: "2025-01-04", what: { kind: "first" } };
+    const longest: Milestone = {
+      game_id: "game-1",
+      session_id: null,
+      day: "2025-03-04",
+      what: { kind: "longest_game", runtime_ms: 4 * 3_600_000, beaten_ms: 3 * 3_600_000 },
+    };
+    // The game's marks with only `kept` of those two.
+    const showing = (kept: Milestone[]) => {
+      internals.invoke = async (cmd, args) => {
+        const list = (await answer(cmd, args)) as SessionList;
+        if (cmd !== "list_sessions") return list;
+        const marks = list.milestones["game-1"];
+        const others = marks.reached.filter((mark) => mark.what.kind !== "first" && mark.what.kind !== "longest_game");
+        return { ...list, milestones: { ...list.milestones, "game-1": { ...marks, reached: [...kept, ...others] } } };
+      };
+    };
+    try {
+      showing([]);
+      const { unmount } = openApp("/library/game-1");
+      const aside = await screen.findByRole("complementary", { name: "Details" }, { timeout: 8000 });
+      expect(within(aside).getByText("First played")).toBeTruthy();
+      expect(within(aside).getByText("Longest")).toBeTruthy();
+      unmount();
+      // Where the line of marks shows them, the totals leave them out.
+      showing([first, longest]);
+      openApp("/library/game-1");
+      const again = await screen.findByRole("complementary", { name: "Details" }, { timeout: 8000 });
+      await waitFor(() => expect(within(again).queryByText("First played")).toBeNull());
+      expect(within(again).queryByText("Longest")).toBeNull();
     } finally {
       internals.invoke = answer;
     }

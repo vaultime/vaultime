@@ -589,6 +589,9 @@ mockIPC((cmd, payload) => {
         milestones: estimateMilestones(
           sessions,
           Object.fromEntries(earlierPlaytime.map((entry) => [entry.game_id, entry.earlier_ms])),
+          Date.now(),
+          statusChanges,
+          Object.fromEntries(earlierPlaytime.map((entry) => [entry.game_id, entry.last_played_at])),
         ),
       };
       // ?checking shows the first look after a start, with the chains checked seconds later.
