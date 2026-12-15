@@ -15,12 +15,12 @@ import {
   HeartOff,
   Hourglass,
   Keyboard,
+  Newspaper,
   Plus,
   RefreshCw,
   Search,
   Settings2,
   Share,
-  Sparkles,
   X,
 } from "lucide-react";
 import { ErrorLine } from "@/components/layout/ErrorLine";
@@ -111,7 +111,7 @@ const FIXED: Command[] = [
     needs: "saveFiles",
   },
   { id: "action-export-csv", icon: FileSpreadsheet, label: "Export as CSV", hint: "Every session for a spreadsheet", kind: "Action", to: "/settings?do=export-csv#export", needs: "saveFiles" },
-  { id: "action-whats-new", icon: Sparkles, label: "What's new", hint: "The changes in this version of Vaultime", kind: "Action", to: "/settings?do=whats-new#about", needs: "goOnline" },
+  { id: "action-whats-new", icon: Newspaper, label: "What's new", hint: "The changes in this version of Vaultime", kind: "Action", to: "/settings?do=whats-new#about", needs: "goOnline" },
   { id: "action-export-json", icon: FileJson, label: "Export as JSON", hint: "Sessions, games, statuses and earlier playtime", kind: "Action", to: "/settings?do=export-json#export", needs: "saveFiles" },
   { id: "setting-idle", label: "Idle time", hint: "When time stops counting as active", kind: "Setting", to: "/settings#tracking", needs: "trackLive" },
   { id: "setting-this-pc", label: `This ${DEVICE}`, hint: "Its name and the ledger of its sessions", kind: "Setting", to: `/settings#${anchorOf(`This ${DEVICE}`)}`, needs: "meetOtherPcs" },

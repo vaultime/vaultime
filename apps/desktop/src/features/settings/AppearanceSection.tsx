@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useState, type ReactNode } from "react";
-import { Check, ChevronDown, Gamepad2, ImagePlus, Images, Loader2, Pipette, X } from "lucide-react";
+import { Check, ChevronDown, ImagePlus, Images, Joystick, Loader2, Pipette, X } from "lucide-react";
 import { PageSection } from "@/components/layout/Page";
 import { Cover } from "@/components/media/Cover";
 import { Button } from "@/components/ui/button";
@@ -228,7 +228,7 @@ export function AppearanceSection() {
                 )}
                 style={{ background: formatOklch(accentColor(gameAccent, mode)) }}
               >
-                <Gamepad2 className="size-4 text-accent-ink" strokeWidth={2.2} />
+                <Joystick className="size-4 text-accent-ink" strokeWidth={2.2} />
               </button>
               {ACCENT_SWATCH_IDS.map((swatch, swatchIndex) => {
                 const index = swatchIndex + 1;
@@ -316,7 +316,7 @@ export function AppearanceSection() {
                     {picked ? (
                       <Cover title={picked.game.title} src={picked.cover} variant="tile" className="size-5 text-tick" />
                     ) : (
-                      <Gamepad2 className="size-3.5" />
+                      <Joystick className="size-3.5" />
                     )}
                     <span
                       className="max-w-[calc(240px*var(--body-growth))] truncate"
@@ -330,7 +330,7 @@ export function AppearanceSection() {
               />
               <DropdownMenuContent align="start" className="w-[calc(16rem*var(--body-growth))]">
                 <DropdownMenuItem onClick={() => change({ game: null })}>
-                  <Gamepad2 className="size-4" />
+                  <Joystick className="size-4" />
                   <span>Playing or played last</span>
                 </DropdownMenuItem>
                 {withArt.map((summary) => (

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useState } from "react";
-import { Sparkles, X } from "lucide-react";
+import { Newspaper, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useLibrary } from "@/features/library/library-context";
 import { useSettings } from "@/features/settings/settings-context";
@@ -67,7 +67,7 @@ export function WhatsNewBanner() {
           </p>
           <div className="flex items-center gap-2">
             <Button size="sm" onClick={() => setOpen(true)}>
-              <Sparkles className="size-3.5" />
+              <Newspaper className="size-3.5" />
               See what's new
             </Button>
             <button

@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
-import { ArrowUpRight, EyeOff, Gamepad2, Square, Timer } from "lucide-react";
+import { ArrowUpRight, EyeOff, Joystick, Square, Timer } from "lucide-react";
 import { Cover } from "@/components/media/Cover";
 import { Button } from "@/components/ui/button";
 import { useAwayTimer } from "@/features/away/away-timer-context";
@@ -103,7 +103,7 @@ export function LiveBar() {
       <footer aria-label="Live session" className={BAR}>
         <div className={SIDE}>
           <span className="flex h-12 w-[34px] shrink-0 items-center justify-center rounded-[5px] text-faint ring-1 ring-hairline ring-inset">
-            <Gamepad2 className="size-4" strokeWidth={1.6} />
+            <Joystick className="size-4" strokeWidth={1.6} />
           </span>
           <div className="flex min-w-0 flex-col leading-[1.35]">
             <span className="truncate text-nav font-medium">Nothing running</span>

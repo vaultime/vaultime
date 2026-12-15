@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useState } from "react";
-import { Bug, Copy, Download, ExternalLink, FolderOpen, ScrollText, Sparkles } from "lucide-react";
+import { Bug, Copy, Download, ExternalLink, FolderOpen, Newspaper, ScrollText } from "lucide-react";
 import { ErrorLine } from "@/components/layout/ErrorLine";
 import { PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
@@ -174,7 +174,7 @@ export function AboutSection({
         ))}
         {release && (
           <Button variant="outline" size="sm" onClick={() => onShowWhatsNew(true)}>
-            <Sparkles className="size-3.5" />
+            <Newspaper className="size-3.5" />
             What's new
           </Button>
         )}

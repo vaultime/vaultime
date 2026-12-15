@@ -42,7 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Interface
 
-- **Xbox, HoYoPlay and Amazon Games get symbols of their own.** The library's launchers in the rail show a gamepad for Xbox, sparkles for HoYoPlay and a parcel for Amazon Games, where all three showed the same shop before. Their owners allow no such use of their logos, so these are plain symbols.
+- **Xbox, HoYoPlay and Amazon Games get symbols of their own.** The library's launchers in the rail show a gamepad for Xbox, sparkles for HoYoPlay and a parcel for Amazon Games, where all three showed the same shop before. Their owners allow no such use of their logos, so these are plain symbols. So each symbol means one thing, the game you play now, the Playing status and the game that lights the pages show a joystick where they showed the gamepad, What's new shows a newspaper where it showed sparkles, and the Steam Deck's page of the docs a pad of arrows.
 
 ### Discovery
 

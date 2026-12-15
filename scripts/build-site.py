@@ -213,7 +213,7 @@ DOC_ICONS = {
     "own-server.md": "server",
     "data-and-privacy.md": "shield",
     "platforms.md": "laptop",
-    "steam-deck.md": "gamepad-2",
+    "steam-deck.md": "gamepad-directional",
     "game-mode-plugins.md": "terminal",
     "troubleshooting.md": "life-buoy",
 }

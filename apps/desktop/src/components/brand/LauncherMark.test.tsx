@@ -17,6 +17,10 @@ const SYMBOLS: Record<string, string[]> = LAUNCHER_SYMBOLS;
 // Wargaming and Big Fish were never in Simple Icons.
 const WITHOUT_A_MARK = ["wargaming", "bigfish"];
 
+// The Lucide icons the symbols are drawn from, which no other part of the
+// pages draws, so a symbol only ever means its launcher.
+const SYMBOL_ICONS = ["Gamepad2", "Sparkles", "Package"];
+
 /** Whether the launcher drew its filled brand mark rather than a line icon. */
 function drawsBrandMark(launcher: string) {
   const { container, unmount } = render(<LauncherMark launcher={launcher} />);
@@ -35,6 +39,24 @@ describe("LauncherMark", () => {
 
   it("draws Android robot for phones", () => {
     expect(drawsBrandMark(ANDROID_LAUNCHER)).toBe(true);
+  });
+
+  it("keeps symbols for launchers alone", () => {
+    const sources = import.meta.glob<string>(["../../**/*.{ts,tsx}", "!../../**/*.test.*"], {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    });
+    const drawn = Object.entries(sources).flatMap(([file, text]) =>
+      [...text.matchAll(/import\s*{([^}]*)}\s*from\s*"lucide-react"/g)].flatMap(([, names]) =>
+        names
+          .split(",")
+          .map((name) => name.trim())
+          .filter((name) => SYMBOL_ICONS.includes(name))
+          .map((name) => `${file}: ${name}`),
+      ),
+    );
+    expect(drawn).toEqual([]);
   });
 
   it("draws symbols for unmarked launchers", () => {
