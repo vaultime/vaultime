@@ -6,25 +6,32 @@ package org.vaultime.app
 import android.content.Context
 import android.os.SystemClock
 import android.provider.Settings
+import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
+import androidx.work.Data
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequest
 import androidx.work.PeriodicWorkRequest
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 
 /**
  * Backs up, syncs and merges while Vaultime is closed, hourly as Android
- * allows, only with a network and a battery that is not low. It copies the
- * usage journal as the daily worker does and hands the core one pass when
- * new play came or work is owed, in the app's process, on the core the
- * window shares. It shows nothing: no notification, no foreground service
+ * allows and once after Vaultime left the screen, only with a network and a
+ * battery that is not low. It copies the usage journal as the daily worker
+ * does and hands the core one pass when new play came, after Vaultime left
+ * or while work is owed, in the app's process, on the core the window
+ * shares. It shows nothing: no notification, no foreground service
  * and no expedited work, which Android below 12 shows with one.
  */
 class PhoneSyncWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
@@ -32,14 +39,15 @@ class PhoneSyncWorker(context: Context, params: WorkerParameters) : Worker(conte
    * Set once WorkManager stopped this run, which the pass looks at before
    * each step, also when the stop came before the pass began.
    */
-  private val stopped = java.util.concurrent.atomic.AtomicBoolean(false)
+  private val stopped = AtomicBoolean(false)
 
   override fun doWork(): Result {
     val context = applicationContext
     val inFront = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
     // Nothing to copy either while the page reads.
     val copied = if (inFront) null else JournalCopy.copy(context)
-    val runs = PassGate.runs(inFront, copied?.gameEvents ?: 0, retry = runAttemptCount > 0, afterClosing = false)
+    val afterClosing = inputData.getBoolean(AFTER_CLOSING, false)
+    val runs = PassGate.runs(inFront, copied?.gameEvents ?: 0, retry = runAttemptCount > 0, afterClosing = afterClosing)
     if (!runs) {
       return Result.success()
     }
@@ -57,7 +65,19 @@ class PhoneSyncWorker(context: Context, params: WorkerParameters) : Worker(conte
     // work again, doubled each time.
     const val PASS_INTERVAL_SECS = 3600L
     const val PASS_RETRY_SECS = 300L
+
+    // How long after Vaultime left the screen the pass runs once, the same
+    // as PHONE_CLOUD_BACKUP_INTERVAL_SECS in the core's constants.rs, which
+    // a test checks, as a backup just before Vaultime closed makes a pass
+    // sooner find the next one not due yet.
+    const val AFTER_CLOSING_SECS = 1200L
+
     private const val WORK_NAME = "vaultime-phone-sync"
+    private const val AFTER_CLOSING_WORK = "vaultime-phone-sync-after-closing"
+    private const val AFTER_CLOSING = "afterClosing"
+
+    /** Whether this process watches Vaultime leave the screen. */
+    private val watching = AtomicBoolean(false)
 
     /**
      * What the core reads with: the journal holds every event up to where
@@ -96,6 +116,34 @@ class PhoneSyncWorker(context: Context, params: WorkerParameters) : Worker(conte
         .build()
       WorkManager.getInstance(context)
         .enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, request)
+    }
+
+    /**
+     * Runs the pass once [AFTER_CLOSING_SECS] after Vaultime leaves the
+     * screen, from the last time it left, as the player may have just played
+     * or changed something. Watches once a process, from the main thread.
+     */
+    fun watchClosing(context: Context) {
+      if (!watching.compareAndSet(false, true)) {
+        return
+      }
+      val app = context.applicationContext
+      ProcessLifecycleOwner.get().lifecycle.addObserver(
+        object : DefaultLifecycleObserver {
+          override fun onStop(owner: LifecycleOwner) = afterClosing(app)
+        },
+      )
+    }
+
+    private fun afterClosing(context: Context) {
+      val request = OneTimeWorkRequest.Builder(PhoneSyncWorker::class.java)
+        .setInitialDelay(AFTER_CLOSING_SECS, TimeUnit.SECONDS)
+        .setConstraints(constraints())
+        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, PASS_RETRY_SECS, TimeUnit.SECONDS)
+        .setInputData(Data.Builder().putBoolean(AFTER_CLOSING, true).build())
+        .build()
+      WorkManager.getInstance(context)
+        .enqueueUniqueWork(AFTER_CLOSING_WORK, ExistingWorkPolicy.REPLACE, request)
     }
   }
 }

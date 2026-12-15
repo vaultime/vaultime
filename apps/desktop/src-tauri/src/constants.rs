@@ -822,7 +822,9 @@ pub const CLOUD_AUTO_BACKUP_INTERVAL_SECS: i64 = 24 * 60 * 60;
 pub const CLOUD_AFTER_PLAY_INTERVAL_SECS: i64 = 60 * 60;
 /// The same on a phone, which syncs through its backups: past the server's
 /// 15 minute floor between two backups of a device, with room for a clock
-/// that runs ahead. Same as `PHONE_CLOUD_BACKUP_INTERVAL_MS` in the pages.
+/// that runs ahead. Same as `PHONE_CLOUD_BACKUP_INTERVAL_MS` in the pages
+/// and `AFTER_CLOSING_SECS` in `PhoneSyncWorker.kt`, which runs a pass in
+/// the background that long after Vaultime closed, which a test checks.
 pub const PHONE_CLOUD_BACKUP_INTERVAL_SECS: i64 = 20 * 60;
 /// The longest wait for its next backup that this device takes from a
 /// server, as a server may name any.

@@ -123,14 +123,20 @@ The cloud client and server, phone links and pairing at home. The docs of
   and every 15 minutes (`PHONE_PAIRED_SYNC_MS`, `PHONE_CLOUD_CHECK_MS`),
   and backs up once something changed and its newest backup is
   `PHONE_CLOUD_BACKUP_INTERVAL_SECS` old. While it is closed,
-  `PhoneSyncWorker` hands the core a pass (`phone/pass.rs`) hourly, with a
-  network and a battery that is not low, once the journal copy found new
-  play or work is owed: the read, the upload when due, the paired syncs in
-  a network at home, the merges and the local backup, each only while
-  `PHONE_PASS_BUDGET_SECS` lasts. It takes the core the window shares
-  (`phone/shared.rs`) without asking, restoring or making a key, shares
-  nothing while `ledger::may_share` says no, never signs in, out or changes
-  the account, and renews the sign-in under `RENEWAL` as a command does.
+  `PhoneSyncWorker` hands the core a pass (`phone/pass.rs`) hourly and
+  once `PHONE_CLOUD_BACKUP_INTERVAL_SECS` after Vaultime left the screen,
+  with a network and a battery that is not low, once the journal copy
+  found new play, after closing or while work is owed: a quiet read of a
+  ledger key that waits, the read of the journal up to where the copy
+  ended, the upload when due, the paired syncs in a network at home, the
+  merges and the local backup, each only while `PHONE_PASS_BUDGET_SECS`
+  lasts and its worker was not stopped. It takes the core the window
+  shares (`phone/shared.rs`) without asking, restoring or making a key,
+  shares nothing while `ledger::may_share` says no, never signs in, out or
+  changes the account, and renews the sign-in under `RENEWAL` as a command
+  does. It leaves the read to the window only where an earlier read
+  stopped past the copy's end, which the reader would take for a clock
+  that ran ahead (`ReadStart::ahead`).
 - A phone joins an account by the QR code a signed-in PC shows after a
   click (`cloud/link.rs`), with a one-time secret the server never sees.
   Both screens show digits the player compares before the PC lets it in,

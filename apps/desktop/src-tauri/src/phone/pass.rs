@@ -374,6 +374,18 @@ mod tests {
     }
 
     #[test]
+    fn closing_waits_backup_interval() {
+        // The pass after closing finds a backup made just before it due.
+        let worker = fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("gen/android/app/src/main/java/org/vaultime/app/PhoneSyncWorker.kt"),
+        )
+        .unwrap();
+        let secs = crate::constants::PHONE_CLOUD_BACKUP_INTERVAL_SECS;
+        assert!(worker.contains(&format!("const val AFTER_CLOSING_SECS = {secs}L")));
+    }
+
+    #[test]
     fn budget_ends_before_android() {
         // Android may stop a job after ten minutes, and a step that started
         // before the budget ran out still ends.
