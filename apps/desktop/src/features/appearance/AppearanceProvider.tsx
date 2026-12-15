@@ -123,6 +123,10 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   const [appearance, setAppearance] = useState<Appearance>(() => appearanceFromSettings(values));
   // A restore onto a PC that never chose a look brings the look of the backup.
   const [seenReloads, setSeenReloads] = useState(reloads);
+  // The settings as read at start, which settling the look of an earlier
+  // version decides by, so a change made in this run is never taken for one
+  // it left.
+  const [startValues] = useState(values);
   if (reloads !== seenReloads) {
     setSeenReloads(reloads);
     setAppearance(appearanceFromSettings(values));
@@ -315,11 +319,17 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   // its dim and blur. Without one, a dim and blur set for a picture go back to
   // the defaults, as they leave the art too sharp behind the panels. A fresh
   // install saves nothing, so a restore can still bring the look of a backup.
-  // Settings that could not be read decide nothing.
+  // Settings that could not be read decide nothing. It decides by the
+  // settings as read at start, as the picture may be read after a change of
+  // this run, and a source chosen in this run stays.
   const settleEarlierBackground = useEffectEvent((picture: string | null) => {
-    if (!read || values[SETTINGS.backgroundSource.key] !== undefined) return;
+    const source = SETTINGS.backgroundSource.key;
+    if (!read || startValues[source] !== undefined || values[source] !== undefined) return;
     if (picture) change({ source: "picture" });
-    else if (values[SETTINGS.backgroundDim.key] !== undefined || values[SETTINGS.backgroundBlur.key] !== undefined) {
+    else if (
+      startValues[SETTINGS.backgroundDim.key] !== undefined ||
+      startValues[SETTINGS.backgroundBlur.key] !== undefined
+    ) {
       change({ source: "game", dim: BACKGROUND_DIM_PERCENT.default, blur: BACKGROUND_BLUR_PX.default });
     }
   });

@@ -128,6 +128,33 @@ describe("an update", () => {
     expect(api.setSetting).not.toHaveBeenCalledWith(SETTINGS.backgroundBlur.key, expect.anything());
   });
 
+  it("keeps a dim set before the read", async () => {
+    // The picture comes after the player set a dim, which an earlier
+    // version never left.
+    vi.mocked(api.listSettings).mockResolvedValueOnce([]);
+    let answer: (picture: string | null) => void = () => {};
+    vi.mocked(api.getBackgroundImage).mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    render(
+      <SettingsProvider>
+        <AppearanceProvider>
+          <DimProbe />
+        </AppearanceProvider>
+      </SettingsProvider>,
+    );
+    const set = await screen.findByRole("button", { name: "Set" });
+    vi.mocked(api.setSetting).mockClear();
+    fireEvent.click(set);
+    await waitFor(() => expect(api.setSetting).toHaveBeenCalledOnce());
+    await act(async () => answer(null));
+    expect(api.setSetting).toHaveBeenCalledOnce();
+    expect(api.setSetting).toHaveBeenCalledWith(SETTINGS.backgroundDim.key, "40");
+    expect(screen.getByRole("status", { name: "Dim" }).textContent).toBe("40");
+  });
+
   it("starts art at default dim", async () => {
     // Without a picture the earlier dim and blur give way to the defaults.
     vi.mocked(api.listSettings).mockResolvedValueOnce(EARLIER_DIM_AND_BLUR);
