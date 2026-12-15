@@ -17,10 +17,15 @@ counted_ms: number,
  */
 longest_ms: number, 
 /**
- * When the one that began last of them began and ended, no end while
- * it runs.
+ * When the one that began last of them began.
  */
-previous_start: string | null, previous_end: string | null, 
+previous_start: string | null, 
+/**
+ * Where the play of all of them ended at the latest, an open one's up
+ * to where it counts, see `extent::play_ends`, as one of another
+ * device may end after the one that began last.
+ */
+previous_end: string | null, 
 /**
  * The game's playtime from before Vaultime.
  */

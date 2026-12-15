@@ -103,11 +103,14 @@ pub(crate) fn session_list(
             .iter()
             .filter(|session| !folded.contains(&session.id))
             .collect();
+        let ends = playtime::extent::Ends::new(conn, now.timestamp_millis(), Some(live))?;
+        let play = listing.sessions.iter().filter(|each| each.counts_as_play);
         let before = playtime::journal::before_lines(
             &lines,
             &listing.sessions,
             &games::links_in(conn)?,
             &playtime::journal::earlier_by_game(conn)?,
+            &playtime::extent::play_ends(conn, play, &ends)?,
         );
         sessions::show_running_elsewhere_in(conn, &this_device, &mut listing.sessions)?;
         let launcher_of = games::launchers_in(conn)?;

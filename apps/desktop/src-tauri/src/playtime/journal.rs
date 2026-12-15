@@ -19,6 +19,7 @@ use crate::db::repo::sessions::row_to_session;
 use crate::earlier::shown_earlier_playtime_in;
 use crate::error::Result;
 use crate::integrity;
+use crate::playtime::extent::{Ends, play_ends};
 use crate::playtime::slices::{Span, apportion, slice_of, span_columns, span_from, wall_ms};
 use crate::playtime::strip::{PlayRun, SideBySideGroup, StripPart, play_runs, side_by_side};
 use crate::playtime::totals::{
@@ -174,9 +175,11 @@ pub struct PlayBefore {
     pub counted_ms: i64,
     /// The most one of them counts.
     pub longest_ms: i64,
-    /// When the one that began last of them began and ended, no end while
-    /// it runs.
+    /// When the one that began last of them began.
     pub previous_start: Option<String>,
+    /// Where the play of all of them ended at the latest, an open one's up
+    /// to where it counts, see `extent::play_ends`, as one of another
+    /// device may end after the one that began last.
     pub previous_end: Option<String>,
     /// The game's playtime from before Vaultime.
     pub earlier_ms: i64,
@@ -1203,19 +1206,27 @@ fn play_before(
         live.apply(session);
     }
     show_counted_in(conn, live, &mut earlier, now_ms)?;
+    let ends = Ends::new(conn, now_ms, Some(live))?;
+    let ended = play_ends(
+        conn,
+        earlier.iter().filter(|each| each.counts_as_play),
+        &ends,
+    )?;
     Ok(before_lines(
         started,
         &earlier,
         links,
         &earlier_by_game(conn)?,
+        &ended,
     ))
 }
 
 /// A game's sessions that are play in order, see `before_lines`, with what
-/// those before each count in all and at most, the first before none.
+/// those before each count in all and at most and where their play ends at
+/// the latest, the first before none.
 struct Run<'a> {
     order: Vec<(i64, &'a Session)>,
-    sums: Vec<(i64, i64)>,
+    sums: Vec<(i64, i64, Option<i64>)>,
 }
 
 /// Each game's playtime from before Vaultime, by the game it shows as.
@@ -1228,17 +1239,19 @@ pub(crate) fn earlier_by_game(conn: &Connection) -> Result<HashMap<String, i64>>
 
 /// What the play of the game of each of `lines`, as shown by `shown_as`,
 /// held before it began, see `PlayBefore`, by session: the sessions of `counted`
-/// that are play, counted as every page counts them, and the game's
-/// playtime from before Vaultime in `earlier_ms`. Sessions follow each
-/// other in the order they began on the clock, of two that began at once
-/// the smaller id first, so the play before each leads up to the next and
-/// no two pass the same hour mark. `counted` holds every session of those
-/// games that began before them, it may hold more.
+/// that are play, counted as every page counts them, where the play of each
+/// ends in `play_ends`, see `extent::play_ends`, and the game's playtime
+/// from before Vaultime in `earlier_ms`. Sessions follow each other in the
+/// order they began on the clock, of two that began at once the smaller id
+/// first, so the play before each leads up to the next and no two pass the
+/// same hour mark. `counted` holds every session of those games that began
+/// before them, it may hold more.
 pub(crate) fn before_lines(
     lines: &[&Session],
     counted: &[Session],
     shown_as: &HashMap<String, String>,
     earlier_ms: &HashMap<String, i64>,
+    play_ends: &HashMap<String, i64>,
 ) -> BTreeMap<String, PlayBefore> {
     let shown = |game: &str| shown_as.get(game).map_or(game, String::as_str).to_owned();
     let mut by_game: HashMap<String, Vec<(i64, &Session)>> = HashMap::new();
@@ -1254,12 +1267,15 @@ pub(crate) fn before_lines(
     for (game, mut order) in by_game {
         order.sort_by(|(a_ms, a), (b_ms, b)| (a_ms, &a.id).cmp(&(b_ms, &b.id)));
         let mut sums = Vec::with_capacity(order.len() + 1);
-        let (mut sum, mut longest) = (0_i64, 0_i64);
-        sums.push((sum, longest));
+        let (mut sum, mut longest, mut latest) = (0_i64, 0_i64, None);
+        sums.push((sum, longest, latest));
         for (_, session) in &order {
             sum += session.counted_runtime_ms;
             longest = longest.max(session.counted_runtime_ms);
-            sums.push((sum, longest));
+            // An earlier session of another device may end after the one
+            // that began last.
+            latest = latest.max(play_ends.get(&session.id).copied());
+            sums.push((sum, longest, latest));
         }
         runs.insert(game, Run { order, sums });
     }
@@ -1277,14 +1293,14 @@ pub(crate) fn before_lines(
             let at = order.partition_point(|(start_ms, other)| {
                 (*start_ms, other.id.as_str()) < (line_ms, line.id.as_str())
             });
-            let (sum, longest) = sums[at];
+            let (sum, longest, latest) = sums[at];
             before.sessions_count = at;
             before.counted_ms = sum;
             before.longest_ms = longest;
             if let Some((_, previous)) = at.checked_sub(1).map(|index| order[index]) {
                 before.previous_start = Some(previous.started_at_wall.clone());
-                before.previous_end.clone_from(&previous.ended_at_wall);
             }
+            before.previous_end = latest.map(format_ms);
         }
         found.insert(line.id.clone(), before);
     }
@@ -1463,6 +1479,52 @@ mod tests {
         let (first, second) = if one < two { (one, two) } else { (two, one) };
         assert_eq!(week.before[&first].sessions_count, 0);
         assert_eq!(week.before[&second].sessions_count, 1);
+    }
+
+    #[test]
+    fn return_counts_from_latest_end() {
+        use Mark::{Check, Gap, Step};
+        let db = database();
+        let one = game(&db, "One");
+        // The laptop played from 18:00, slept from 18:30 to 03:30 and played
+        // on to 04:00. This PC played from 19:00 to 19:30 meanwhile, so the
+        // session that began last ended first.
+        recorded(
+            &db,
+            &one,
+            "laptop",
+            "2026-09-10T18:00:00Z",
+            &[Check(30, 30, 30), Gap(570), Check(600, 60, 60)],
+        );
+        played(&db, &one, "2026-09-10T19:00:00Z", 30);
+        // Fourteen days after the short one, under fourteen after the long one.
+        let line = played(&db, &one, "2026-09-24T22:00:00Z", 30);
+        let week = week_of(&db, &Berlin, "2026-09-21", "2026-09-28T10:00:00Z");
+        let before = &week.before[&line];
+        let ms = |text: Option<&str>| text.and_then(wall_ms);
+        assert_eq!(
+            ms(before.previous_end.as_deref()),
+            Some(utc("2026-09-11T04:00:00Z").timestamp_millis())
+        );
+        assert_eq!(
+            ms(before.previous_start.as_deref()),
+            Some(utc("2026-09-10T19:00:00Z").timestamp_millis())
+        );
+        // Set back an hour after forty minutes, it ended before it began,
+        // and its play reaches past that end.
+        recorded(
+            &db,
+            &one,
+            "device",
+            "2026-09-26T21:40:00Z",
+            &[Check(40, 40, 40), Step(40, -60), Check(50, 50, 50)],
+        );
+        let later = played(&db, &one, "2026-09-27T10:00:00Z", 30);
+        let week = week_of(&db, &Berlin, "2026-09-21", "2026-09-28T10:00:00Z");
+        assert_eq!(
+            ms(week.before[&later].previous_end.as_deref()),
+            Some(utc("2026-09-26T22:20:00Z").timestamp_millis())
+        );
     }
 
     #[test]

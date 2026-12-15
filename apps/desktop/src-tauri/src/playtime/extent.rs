@@ -9,7 +9,7 @@
 //! and end, so the few that noted one, the strays, are read from their
 //! record.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension};
 
@@ -151,6 +151,34 @@ pub(crate) fn play_extent(
         first.map_or(from, |first| first.min(from)),
         last.map_or(to, |last| last.max(to)),
     )))
+}
+
+/// Where the play of each of `sessions` ends, as `play_extent` has it, by
+/// session. Only the stored stretches of a stray reach past its start and
+/// end, so the strays and the sessions the tracker here runs are read as
+/// `play_extent` reads them, every other one from its start and end. One
+/// whose start does not read has none.
+pub(crate) fn play_ends<'s>(
+    conn: &Connection,
+    sessions: impl IntoIterator<Item = &'s Session>,
+    ends: &Ends,
+) -> Result<HashMap<String, i64>> {
+    let strays = strays(conn)?;
+    let mut found = HashMap::new();
+    for session in sessions {
+        let extent = if strays.contains(&session.id) || ends.runs_here(session) {
+            play_extent(conn, session, ends)?
+        } else {
+            match (wall_ms(&session.started_at_wall), ends.end(conn, session)?) {
+                (Some(start), Some(end)) => Some((start.min(end), start.max(end))),
+                _ => None,
+            }
+        };
+        if let Some((_, end)) = extent {
+            found.insert(session.id.clone(), end);
+        }
+    }
+    Ok(found)
 }
 
 /// The stretch of the clock `session`'s record covers, from its start and

@@ -442,6 +442,7 @@ export function estimateJournalWeek(
       ),
       sessions,
       earlierMs,
+      now,
     ),
     first_start: sessions.reduce<string | null>(
       (first, session) => (!first || session.started_at_wall < first ? session.started_at_wall : first),
@@ -453,13 +454,15 @@ export function estimateJournalWeek(
 /**
  * What `before_lines` in the core sends for each of `lines`: what the play
  * of its game among `sessions` held before it, in the order sessions began,
- * of two that began at once the smaller id first, with the game's playtime
- * from before Vaultime in `earlierMs`.
+ * of two that began at once the smaller id first, where their play ended
+ * at the latest, an open one's now, and the game's playtime from before
+ * Vaultime in `earlierMs`.
  */
 export function estimatePlayBefore(
   lines: Session[],
   sessions: Session[],
   earlierMs: Record<string, number> = {},
+  now = Date.now(),
 ): Record<string, PlayBefore> {
   const startOf = (session: Session) => parseVaultimeDate(session.started_at_wall).getTime();
   const comesBefore = (a: Session, b: Session) => startOf(a) < startOf(b) || (startOf(a) === startOf(b) && a.id < b.id);
@@ -469,12 +472,16 @@ export function estimatePlayBefore(
         .filter((other) => other.game_id === line.game_id && countsAsPlay(other) && comesBefore(other, line))
         .sort((a, b) => (comesBefore(a, b) ? -1 : 1));
       const previous = earlier.at(-1);
+      const latestEnd = earlier.reduce<number | null>(
+        (latest, other) => Math.max(latest ?? -Infinity, startOf(other), spanOf(other, now).end),
+        null,
+      );
       const before: PlayBefore = {
         sessions_count: earlier.length,
         counted_ms: earlier.reduce((sum, other) => sum + other.counted_runtime_ms, 0),
         longest_ms: earlier.reduce((most, other) => Math.max(most, other.counted_runtime_ms), 0),
         previous_start: previous?.started_at_wall ?? null,
-        previous_end: previous?.ended_at_wall ?? null,
+        previous_end: latestEnd === null ? null : new Date(latestEnd).toISOString(),
         earlier_ms: earlierMs[line.game_id] ?? 0,
       };
       return [line.id, before];
