@@ -12,9 +12,13 @@ set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && { pwd -W 2>/dev/null || pwd; })"
 out="$repo/dist-linux"
 export MSYS_NO_PATHCONV=1
+# The build output has a volume for each worktree, see docker-worktree.sh.
+# shellcheck source=scripts/docker-worktree.sh
+. "$(dirname "$0")/docker-worktree.sh"
+tag=$(worktree_tag "$repo")
 
 if [ "${1:-}" != "--test" ]; then
-  docker build -q -t vaultime-linux-build "$repo/packaging/linux" >/dev/null
+  image=$(docker build -q -t vaultime-linux-build "$repo/packaging/linux")
   mkdir -p "$out"
   # What git ignores stays out of the copy, as a fresh checkout lacks it too.
   ignored=$(git -c core.quotepath=off -C "$repo" ls-files --others --ignored --exclude-standard --directory)
@@ -24,12 +28,12 @@ if [ "${1:-}" != "--test" ]; then
   docker run --rm \
     --mount "type=bind,source=$repo,target=/src,readonly" \
     --mount "type=bind,source=$out,target=/out" \
-    -v vaultime-linux-bundle-target:/build/apps/desktop/src-tauri/target \
+    -v "vaultime-linux-bundle-target-$tag:/build/apps/desktop/src-tauri/target" \
     -v vaultime-linux-registry:/opt/cargo/registry \
     -v vaultime-linux-npm:/root/.npm \
     -v vaultime-linux-bundle-rustup:/opt/rustup \
     -e IGNORED="$ignored" \
-    vaultime-linux-build bash -c '
+    "$image" bash -c '
       set -euo pipefail
       printf "%s\n" "$IGNORED" | sed "/^$/d; s#^#./#; s#/\$##" > /tmp/ignored
       tar -C /src --anchored --no-wildcards --exclude=./.git --exclude-from=/tmp/ignored \

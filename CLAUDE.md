@@ -213,6 +213,10 @@ of the scripts as `scripts/*.test.mjs` for `node --test`.
 - `scripts/aur-check.sh`: builds the AUR package, writes its `.SRCINFO`,
   installs it and checks it. The package leaves updates to the AUR
   (`/usr/lib/vaultime/package-manager`).
+- Build volumes, containers and networks carry a hash of the worktree's
+  path (`scripts/docker-worktree.sh`), as cargo would take another
+  worktree's build for current, and the scripts run the image they built by
+  its id. That file says how to remove the volumes of old worktrees.
 
 ### Packages
 

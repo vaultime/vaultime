@@ -24,8 +24,13 @@ if [ "${1:-}" = "--play" ]; then
 fi
 targets=("${@:-aarch64}")
 export MSYS_NO_PATHCONV=1
+# The build output and the files kept from it have volumes for each
+# worktree, see docker-worktree.sh.
+# shellcheck source=scripts/docker-worktree.sh
+. "$(dirname "$0")/docker-worktree.sh"
+tag=$(worktree_tag "$repo")
 
-docker build -q -t vaultime-android-build "$repo/packaging/android" >/dev/null
+image=$(docker build -q -t vaultime-android-build "$repo/packaging/android")
 mkdir -p "$out"
 # What git ignores stays out of the copy, as a fresh checkout lacks it too.
 ignored=$(git -c core.quotepath=off -C "$repo" ls-files --others --ignored --exclude-standard --directory)
@@ -40,15 +45,15 @@ ignored=$(git -c core.quotepath=off -C "$repo" ls-files --others --ignored --exc
 docker run --rm \
   --mount "type=bind,source=$repo,target=/src,readonly" \
   --mount "type=bind,source=$out,target=/out" \
-  -v vaultime-android-target:/build/apps/desktop/src-tauri/target \
-  -v vaultime-android-kept:/kept \
+  -v "vaultime-android-target-$tag:/build/apps/desktop/src-tauri/target" \
+  -v "vaultime-android-kept-$tag:/kept" \
   -v vaultime-android-registry:/opt/cargo/registry \
   -v vaultime-android-rustup:/opt/rustup \
   -v vaultime-android-npm:/root/.npm \
   -v vaultime-android-gradle:/root/.gradle \
   -v vaultime-android-debug-key:/root/.android \
   -e IGNORED="$ignored" \
-  vaultime-android-build bash -c '
+  "$image" bash -c '
     set -euo pipefail
     printf "%s\n" "$IGNORED" | sed "/^$/d; s#^#./#; s#/\$##" > /tmp/ignored
     tar -C /src --anchored --no-wildcards --exclude=./.git --exclude-from=/tmp/ignored \

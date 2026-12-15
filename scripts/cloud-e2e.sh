@@ -14,20 +14,26 @@
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
+# What a run makes in Docker carries the worktree's name, see
+# docker-worktree.sh, so one never starts or removes another's server.
+# Its servers take fixed ports, so two worktrees run it one after the other.
+# shellcheck source=scripts/docker-worktree.sh
+. "$(dirname "$0")/docker-worktree.sh"
+tag=$(worktree_tag "$repo")
 prebuilt=${VAULTIME_E2E_IMAGE:-}
-image=${prebuilt:-vaultime-e2e-server}
-network=vaultime-e2e
-db=vaultime-e2e-db
-api=vaultime-e2e-api
+image=${prebuilt:-vaultime-e2e-server-$tag}
+network=vaultime-e2e-$tag
+db=vaultime-e2e-db-$tag
+api=vaultime-e2e-api-$tag
 port=19005
 # A second API that leaves sign-ups closed, as they are by default, then
 # takes accounts only with a sign-up code.
-closed_api=vaultime-e2e-api-closed
+closed_api=vaultime-e2e-api-closed-$tag
 closed_port=19007
 signup_code=e2e-sign-up-code
 # A third API that answers over https with a certificate of its own, where
 # a phone joins an account by QR code.
-tls_api=vaultime-e2e-api-tls
+tls_api=vaultime-e2e-api-tls-$tag
 tls_port=19008
 # The port the server listens on in its image.
 api_port=8080
