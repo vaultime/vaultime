@@ -285,9 +285,18 @@ fn paint_windows_title_bar<R: Runtime>(window: &tauri::WebviewWindow<R>, look: &
     }
 }
 
-/// Puts the look of the last run on the tray icon and the title bar, before
-/// the window shows.
-pub fn show_stored<R: Runtime>(app: &AppHandle<R>) {
+/// Puts the look the window should show on a main window that shows none
+/// yet, before it shows: the look of the last run at start, and the page's
+/// on a window built again, see `window_rebuild`. Puts the tray icon in
+/// place at start too.
+pub fn paint_new_window<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(state) = app.try_state::<WindowLookState>() {
+        state
+            .drawn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .look = None;
+    }
     redraw(app);
 }
 

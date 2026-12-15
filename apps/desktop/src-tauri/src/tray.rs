@@ -10,7 +10,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use log::{debug, info, warn};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, Runtime, Webview};
+use tauri::{AppHandle, Emitter, Manager, Runtime, Webview, WebviewWindow};
 
 use crate::constants::{
     CLOSE_TO_TRAY_SETTING, LIBRARY_CHANGED_EVENT, SHOW_FOUND_GAMES_EVENT, TRAY_MIN_PLAYED_MS,
@@ -398,15 +398,18 @@ pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     // does Hide Others in any other app.
     #[cfg(target_os = "macos")]
     let _ = app.show();
+    // A window built again shows once back, and the one that goes never.
+    #[cfg(windows)]
+    if crate::window_rebuild::shows_when_back(app) {
+        return;
+    }
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
     window_paint::in_show_order(
         || window_paint::next_show(app),
         || {
-            let webview: &Webview<R> = window.as_ref();
-            set_webview_memory(webview, false);
-            let _ = webview.show();
+            wake(&window);
             crate::webview_process::reload_if_held(app);
         },
         |show| window_paint::wait_for_paint(app, show),
@@ -414,8 +417,40 @@ pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     );
 }
 
+/// Shows a main window built again where the old one stood: `minimized`
+/// when that was, else once its page painted, behind the window in use and
+/// without the focus, see `window_rebuild`.
+#[cfg(windows)]
+pub(crate) fn show_where_it_stood<R: Runtime>(app: &AppHandle<R>, minimized: bool) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    window_paint::in_show_order(
+        || window_paint::next_place(app, minimized),
+        || wake(&window),
+        |show| window_paint::wait_for_paint(app, show),
+        || crate::window_rebuild::show_in_place(app, minimized),
+    );
+}
+
+/// Wakes the webview of the main window, so its page paints.
+fn wake<R: Runtime>(window: &WebviewWindow<R>) {
+    let webview: &Webview<R> = window.as_ref();
+    set_webview_memory(webview, false);
+    let _ = webview.show();
+}
+
+/// Shows the main window the `way` a show that waited for its page asked.
+pub(crate) fn show_after_wait<R: Runtime>(app: &AppHandle<R>, way: window_paint::Way) {
+    match way {
+        window_paint::Way::Front => bring_main_window_to_front(app),
+        #[cfg(windows)]
+        window_paint::Way::InPlace => crate::window_rebuild::show_in_place(app, false),
+    }
+}
+
 /// Shows the main window in front, once its page painted.
-pub(crate) fn bring_main_window_to_front<R: Runtime>(app: &AppHandle<R>) {
+fn bring_main_window_to_front<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
@@ -500,6 +535,9 @@ pub fn start_minimized<R: Runtime>(app: &AppHandle<R>) {
 /// minimized window where it is. Starting Vaultime again shows it, as its
 /// single instance takes over the second start.
 pub fn put_main_window_away<R: Runtime>(app: &AppHandle<R>) {
+    // A window built again meanwhile comes back in the tray.
+    #[cfg(windows)]
+    crate::window_rebuild::note_away(app);
     if !hide_after_full_screen(app) {
         hide_main_window(app);
     }

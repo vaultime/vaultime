@@ -17,7 +17,10 @@
 //! a script then and loads again only when it has not run it
 //! `PAGE_UNRESPONSIVE_RELOAD_SECS` after that report. The GPU process and
 //! helper processes `WebView2` starts again by itself, and the page holds
-//! no frames of other processes, so their failures are only noted. On
+//! no frames of other processes, so their failures are only noted. The main
+//! process takes the webview along when it fails, which no reload brings
+//! back, so once `WebView2` reports it gone the window is built again, see
+//! `window_rebuild`, which counts with the reloads, see `may_rebuild`. On
 //! Linux `WebKitGTK` reports a web process that ended, and the page loads
 //! again, and so it does on a Mac, where Tauri hands on `WebKit`'s report,
 //! see `on_web_process_ended`.
@@ -199,14 +202,42 @@ fn reload_later<R: Runtime>(webview: Webview<R>) {
 /// The window opens: loads its page again when a failure left it waiting
 /// for that, see the module's doc.
 pub fn reload_if_held<R: Runtime>(app: &AppHandle<R>) {
-    let held = app
-        .try_state::<PageReloads>()
-        .is_some_and(|reloads| reloads.reloads().shown(Instant::now()));
-    if let (true, Some(window)) = (held, app.get_webview_window("main")) {
+    if let (true, Some(window)) = (window_opened(app), app.get_webview_window("main")) {
         info!("the window opens, so the page that failed loads again");
         let webview: &Webview<R> = window.as_ref();
         if let Err(error) = webview.reload() {
             warn!("the page could not load again: {error}");
+        }
+    }
+}
+
+/// The window opens, which ends a wait for that, see `Reloads::shown`.
+/// True when a failure waited.
+pub fn window_opened<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<PageReloads>()
+        .is_some_and(|reloads| reloads.reloads().shown(Instant::now()))
+}
+
+/// Whether the window is built again now after `WebView2`'s main process
+/// failed, which counts with the page's reloads, or waits until it opens,
+/// see the module's doc.
+#[cfg(windows)]
+pub fn may_rebuild<R: Runtime>(app: &AppHandle<R>) -> bool {
+    let reload = app
+        .try_state::<PageReloads>()
+        .map_or(Reload::Now, |reloads| reloads.reloads().ask(Instant::now()));
+    match reload {
+        Reload::Now => true,
+        Reload::Held { first: true } => {
+            warn!(
+                "the page came back {PAGE_RELOADS_MAX} times within {} minutes, so the window is built again once it opens",
+                PAGE_RELOAD_SPAN_SECS / 60
+            );
+            false
+        }
+        Reload::Held { first: false } => {
+            info!("the window is built again once it opens");
+            false
         }
     }
 }
@@ -229,6 +260,7 @@ mod webview2 {
     use log::{debug, info, warn};
     use tauri::{Manager, Runtime, Webview};
     use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND, COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_FAILED,
         COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
         COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
         COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
@@ -245,10 +277,12 @@ mod webview2 {
         COREWEBVIEW2_PROCESS_FAILED_REASON_PROFILE_DELETED,
         COREWEBVIEW2_PROCESS_FAILED_REASON_TERMINATED,
         COREWEBVIEW2_PROCESS_FAILED_REASON_UNEXPECTED,
-        COREWEBVIEW2_PROCESS_FAILED_REASON_UNRESPONSIVE, ICoreWebView2ProcessFailedEventArgs,
-        ICoreWebView2ProcessFailedEventArgs2,
+        COREWEBVIEW2_PROCESS_FAILED_REASON_UNRESPONSIVE, ICoreWebView2Environment5,
+        ICoreWebView2ProcessFailedEventArgs, ICoreWebView2ProcessFailedEventArgs2,
     };
-    use webview2_com::{ExecuteScriptCompletedHandler, ProcessFailedEventHandler};
+    use webview2_com::{
+        BrowserProcessExitedEventHandler, ExecuteScriptCompletedHandler, ProcessFailedEventHandler,
+    };
     // The windows-core that webview2-com builds on, which casts its interfaces.
     use windows_core::{HSTRING, Interface};
 
@@ -269,12 +303,32 @@ mod webview2 {
     }
 
     /// What the failure of a process of `kind` asks for. The main process
-    /// takes the webview along, which only a webview made anew brings back.
+    /// takes the webview along, which only a webview made anew brings back,
+    /// once the environment reported it gone, see `on_browser_exit`.
     pub(super) fn recovery(kind: COREWEBVIEW2_PROCESS_FAILED_KIND) -> Recovery {
         match kind {
             COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => Recovery::Reload,
             COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => Recovery::Wait,
             _ => Recovery::Note,
+        }
+    }
+
+    /// Builds the window again through `rebuild` once the main process
+    /// exited the way `kind` says and took the webview along: a main
+    /// process that failed. One that ended as its webviews closed, as at a
+    /// quit, took nothing that still shows, and an exit not read builds
+    /// nothing. The environment reports it once the process and its helpers
+    /// let go of the data folder, so a webview made then starts a main
+    /// process anew.
+    pub(super) fn on_browser_exit(
+        kind: Option<COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND>,
+        rebuild: impl FnOnce(),
+    ) {
+        if kind == Some(COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_FAILED) {
+            warn!(
+                "WebView2's main process failed and took the page along, so the window is built again"
+            );
+            rebuild();
         }
     }
 
@@ -323,6 +377,7 @@ mod webview2 {
     /// module's doc.
     pub(in crate::webview_process) fn watch<R: Runtime>(webview: &Webview<R>) {
         let reloads = webview.clone();
+        let app = webview.app_handle().clone();
         let watched = webview.with_webview(move |platform| {
             let handler = ProcessFailedEventHandler::create(Box::new(move |_, args| {
                 if let Some(args) = args {
@@ -341,6 +396,30 @@ mod webview2 {
             };
             if let Err(error) = added {
                 warn!("a page whose process fails would stay blank: {error}");
+            }
+            let exited = BrowserProcessExitedEventHandler::create(Box::new(move |_, args| {
+                let kind = args.and_then(|args| {
+                    let mut kind = COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND::default();
+                    // SAFETY: an out value of the type the call writes.
+                    unsafe { args.BrowserProcessExitKind(&raw mut kind) }
+                        .ok()
+                        .map(|()| kind)
+                });
+                on_browser_exit(kind, || crate::window_rebuild::start(&app));
+                Ok(())
+            }));
+            let mut token = 0;
+            // SAFETY: the environment is this webview's own, used on its thread.
+            let added = unsafe {
+                platform
+                    .environment()
+                    .cast::<ICoreWebView2Environment5>()
+                    .and_then(|environment| {
+                        environment.add_BrowserProcessExited(&exited, &raw mut token)
+                    })
+            };
+            if let Err(error) = added {
+                warn!("a window whose WebView2 fails would stay blank: {error}");
             }
         });
         if let Err(error) = watched {
@@ -629,6 +708,29 @@ mod tests {
             reason_name(COREWEBVIEW2_PROCESS_FAILED_REASON(42)),
             "reason 42"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rebuilds_after_main_process_failed() {
+        use super::webview2::on_browser_exit;
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_FAILED,
+            COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_NORMAL,
+        };
+
+        let mut rebuilds = 0;
+        on_browser_exit(Some(COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_FAILED), || {
+            rebuilds += 1;
+        });
+        assert_eq!(rebuilds, 1);
+        // Its webviews closed, as at a quit.
+        on_browser_exit(Some(COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_NORMAL), || {
+            rebuilds += 1;
+        });
+        // WebView2 did not say how it exited.
+        on_browser_exit(None, || rebuilds += 1);
+        assert_eq!(rebuilds, 1);
     }
 
     #[cfg(target_os = "linux")]

@@ -10,7 +10,9 @@
 //! then shows the window. `WebKit`, on macOS and Linux, draws nothing while
 //! its window is hidden, so there the window shows at once, in the window
 //! tone of the page, see `window_look`. A page that paints only once the
-//! wait ran out still says so, and the log keeps how long it took.
+//! wait ran out still says so, and the log keeps how long it took. A window
+//! built again on Windows waits for its page too, and then shows where the
+//! old one stood, see `window_rebuild`.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -36,12 +38,24 @@ pub(crate) enum Next {
     Waits,
 }
 
+/// How a show that waited for the page shows the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Way {
+    /// In front with the focus, as the player asked for it.
+    Front,
+    /// Where it stood, behind the window in use and without the focus, as a
+    /// window built again comes back, see `window_rebuild`.
+    #[cfg(windows)]
+    InPlace,
+}
+
 /// A show that waits for the page, or whose wait ran out before the page
 /// said it painted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Waiting {
     show: u64,
     since: Instant,
+    way: Way,
     /// Whether the wait ran out, so the window showed without the page.
     ran_out: bool,
 }
@@ -49,8 +63,9 @@ struct Waiting {
 /// What the page's answer that it painted for a show does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Painted {
-    /// The window shows now, after the show waited this long.
-    Shows(Duration),
+    /// The window shows now the way the show asked, after it waited this
+    /// long.
+    Shows(Duration, Way),
     /// The window showed already, as the wait ran out, and the page painted
     /// this long after the show was asked.
     Late(Duration),
@@ -75,19 +90,44 @@ impl Gate {
     /// nothing while hidden, else after the page painted.
     fn show(&mut self, paints_while_hidden: bool, now: Instant) -> Next {
         if self.waits() {
+            if let Some(waiting) = &mut self.waiting {
+                // The player asked for it, so it comes in front.
+                waiting.way = Way::Front;
+            }
             return Next::Waits;
         }
         if self.shown || !paints_while_hidden {
             self.shown = true;
             return Next::Show;
         }
+        Next::Wait(self.wait(now, Way::Front))
+    }
+
+    /// Takes the show of a hidden window built again that stood
+    /// `minimized`: at once when minimized, as no page shows then, else once
+    /// the page painted, which `WebView2` does in a hidden window.
+    #[cfg(windows)]
+    fn place(&mut self, minimized: bool, now: Instant) -> Next {
+        if self.waits() {
+            return Next::Waits;
+        }
+        if minimized {
+            self.shown = true;
+            return Next::Show;
+        }
+        Next::Wait(self.wait(now, Way::InPlace))
+    }
+
+    /// Starts a wait for the page that ends in a show the `way` says.
+    fn wait(&mut self, now: Instant, way: Way) -> u64 {
         self.shows += 1;
         self.waiting = Some(Waiting {
             show: self.shows,
             since: now,
+            way,
             ran_out: false,
         });
-        Next::Wait(self.shows)
+        self.shows
     }
 
     /// Whether a show waits for the page, whose wait has not run out.
@@ -118,22 +158,20 @@ impl Gate {
             return Some(Painted::Late(after));
         }
         self.shown = true;
-        Some(Painted::Shows(after))
+        Some(Painted::Shows(after, waiting.way))
     }
 
-    /// The wait of `show` ran out. True when it still waited, so the window
-    /// shows without the page, which may still answer when it painted.
-    fn ran_out(&mut self, show: u64) -> bool {
-        let Some(waiting) = self
+    /// The wait of `show` ran out. The way the window shows without the
+    /// page, which may still answer when it painted, none when it no longer
+    /// waited.
+    fn ran_out(&mut self, show: u64) -> Option<Way> {
+        let waiting = self
             .waiting
             .as_mut()
-            .filter(|waiting| waiting.show == show && !waiting.ran_out)
-        else {
-            return false;
-        };
+            .filter(|waiting| waiting.show == show && !waiting.ran_out)?;
         waiting.ran_out = true;
         self.shown = true;
-        true
+        Some(waiting.way)
     }
 }
 
@@ -180,6 +218,27 @@ pub(crate) fn next_show<R: Runtime>(app: &AppHandle<R>) -> Next {
     })
 }
 
+/// Takes the show of a main window built again where the old one stood,
+/// see `window_rebuild`.
+#[cfg(windows)]
+pub(crate) fn next_place<R: Runtime>(app: &AppHandle<R>, minimized: bool) -> Next {
+    app.try_state::<PaintGate>().map_or(Next::Show, |gate| {
+        gate.gate().place(minimized, Instant::now())
+    })
+}
+
+/// The way a show of the main window that waits for its page shows it,
+/// none while none waits.
+#[cfg(windows)]
+pub(crate) fn waiting_way<R: Runtime>(app: &AppHandle<R>) -> Option<Way> {
+    app.try_state::<PaintGate>().and_then(|gate| {
+        gate.gate()
+            .waiting
+            .filter(|waiting| !waiting.ran_out)
+            .map(|waiting| waiting.way)
+    })
+}
+
 /// Notes that the main window went out of sight.
 pub(crate) fn note_hidden<R: Runtime>(app: &AppHandle<R>) {
     if let Some(gate) = app.try_state::<PaintGate>() {
@@ -208,17 +267,17 @@ pub(crate) fn wait_for_paint<R: Runtime>(app: &AppHandle<R>, show: u64) {
 fn stop_waiting<R: Runtime>(app: &AppHandle<R>, show: u64, timed: bool) {
     let handle = app.clone();
     let went_on = app.run_on_main_thread(move || {
-        let ran_out = handle
+        let way = handle
             .try_state::<PaintGate>()
-            .is_some_and(|gate| gate.gate().ran_out(show));
-        if ran_out {
+            .and_then(|gate| gate.gate().ran_out(show));
+        if let Some(way) = way {
             if timed {
                 log!(
                     late_level(show),
                     "the page did not say it painted within {WINDOW_PAINT_WAIT_MS} ms, so the window shows without waiting for it"
                 );
             }
-            crate::tray::bring_main_window_to_front(&handle);
+            crate::tray::show_after_wait(&handle, way);
         }
     });
     if let Err(error) = went_on {
@@ -262,12 +321,12 @@ pub(crate) fn painted<R: Runtime>(app: &AppHandle<R>, show: u64) {
         .try_state::<PaintGate>()
         .and_then(|gate| gate.gate().painted(show, Instant::now()));
     match painted {
-        Some(Painted::Shows(waited)) => {
+        Some(Painted::Shows(waited, way)) => {
             info!(
                 "the page painted {} ms after the window was asked to show",
                 waited.as_millis()
             );
-            crate::tray::bring_main_window_to_front(app);
+            crate::tray::show_after_wait(app, way);
         }
         Some(Painted::Late(after)) => log!(
             late_level(show),
@@ -294,7 +353,7 @@ mod tests {
         assert_eq!(gate.show(true, now), Next::Waits);
         assert_eq!(
             gate.painted(1, now + Duration::from_millis(8)),
-            Some(Painted::Shows(Duration::from_millis(8)))
+            Some(Painted::Shows(Duration::from_millis(8), Way::Front))
         );
         // Shown now, so a click only brings it to the front.
         assert_eq!(gate.show(true, now), Next::Show);
@@ -309,13 +368,16 @@ mod tests {
         assert_eq!(gate.show(true, now), Next::Wait(1));
         gate.hidden();
         assert_eq!(gate.painted(1, now), None);
-        assert!(!gate.ran_out(1));
+        assert_eq!(gate.ran_out(1), None);
         assert_eq!(gate.show(true, now), Next::Wait(2));
         // The page painted for the show before it, as it hid and came back.
         assert_eq!(gate.painted(1, now), None);
-        assert_eq!(gate.painted(2, now), Some(Painted::Shows(Duration::ZERO)));
+        assert_eq!(
+            gate.painted(2, now),
+            Some(Painted::Shows(Duration::ZERO, Way::Front))
+        );
         // Once it showed, its own wait runs out to nothing.
-        assert!(!gate.ran_out(2));
+        assert_eq!(gate.ran_out(2), None);
     }
 
     #[test]
@@ -323,8 +385,8 @@ mod tests {
         let mut gate = Gate::default();
         let now = Instant::now();
         assert_eq!(gate.show(true, now), Next::Wait(1));
-        assert!(gate.ran_out(1));
-        assert!(!gate.ran_out(1));
+        assert_eq!(gate.ran_out(1), Some(Way::Front));
+        assert_eq!(gate.ran_out(1), None);
         // Shown, so a click only brings it to the front.
         assert_eq!(gate.show(true, now), Next::Show);
     }
@@ -334,7 +396,7 @@ mod tests {
         let mut gate = Gate::default();
         let now = Instant::now();
         assert_eq!(gate.show(true, now), Next::Wait(1));
-        assert!(gate.ran_out(1));
+        assert_eq!(gate.ran_out(1), Some(Way::Front));
         // The page still answers the show it painted for.
         assert_eq!(gate.unanswered(), Some(1));
         let late = now + Duration::from_millis(4_200);
@@ -347,7 +409,7 @@ mod tests {
         // Out of sight before it painted, so nothing is late.
         gate.hidden();
         assert_eq!(gate.show(true, now), Next::Wait(2));
-        assert!(gate.ran_out(2));
+        assert_eq!(gate.ran_out(2), Some(Way::Front));
         gate.hidden();
         assert_eq!(gate.painted(2, late), None);
     }
@@ -364,6 +426,34 @@ mod tests {
         let mut gate = Gate::default();
         assert_eq!(gate.show(false, Instant::now()), Next::Show);
         assert_eq!(gate.waiting, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn placed_window_waits_for_page() {
+        let mut gate = Gate::default();
+        let now = Instant::now();
+        assert_eq!(gate.place(false, now), Next::Wait(1));
+        assert_eq!(
+            gate.painted(1, now),
+            Some(Painted::Shows(Duration::ZERO, Way::InPlace))
+        );
+        // Shown, so a click only brings it to the front.
+        assert_eq!(gate.show(true, now), Next::Show);
+        // Minimized, it shows no page to wait for.
+        gate.hidden();
+        assert_eq!(gate.place(true, now), Next::Show);
+        assert_eq!(gate.waiting, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn click_brings_placed_window_front() {
+        let mut gate = Gate::default();
+        let now = Instant::now();
+        assert_eq!(gate.place(false, now), Next::Wait(1));
+        assert_eq!(gate.show(true, now), Next::Waits);
+        assert_eq!(gate.ran_out(1), Some(Way::Front));
     }
 
     #[test]

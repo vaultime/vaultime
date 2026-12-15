@@ -97,6 +97,8 @@ mod webview_process;
 pub mod window_look;
 #[cfg(desktop)]
 pub mod window_paint;
+#[cfg(windows)]
+mod window_rebuild;
 #[cfg(desktop)]
 pub mod window_size;
 
@@ -153,6 +155,13 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let app = desktop::launch_out_of_sight(app);
     app.run(|app, event| {
+        // The window goes to come back once its webview is gone for good.
+        #[cfg(windows)]
+        if let RunEvent::ExitRequested { code, api, .. } = &event
+            && window_rebuild::keeps_running(app, *code)
+        {
+            api.prevent_exit();
+        }
         if let RunEvent::Exit = event {
             // A start from now on waits for the lock this quit holds, see
             // `core_lock`, instead of being handed to this Vaultime as it ends.

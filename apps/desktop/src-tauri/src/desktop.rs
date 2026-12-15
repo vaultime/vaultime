@@ -19,6 +19,8 @@ use crate::recovery::{self, Stop};
 use crate::tracking::engine::TrackingEngine;
 use crate::tracking::live::LiveSessions;
 use crate::updates::moved_by_macos;
+#[cfg(windows)]
+use crate::window_rebuild;
 use crate::{discovery, tray, webview_process, window_look, window_paint, window_size};
 
 const DIALOG_TITLE: &str = "Vaultime";
@@ -122,7 +124,14 @@ pub(crate) fn builder(log: tauri::plugin::TauriPlugin<tauri::Wry>) -> tauri::Bui
                     api.prevent_close();
                     tray::put_main_window_away(window.app_handle());
                 }
+                // Closing the window quits, also while it is built again.
+                #[cfg(windows)]
+                WindowEvent::CloseRequested { .. } => {
+                    window_rebuild::note_quit(window.app_handle());
+                }
                 WindowEvent::Resized(_) => window_size::on_main_resized(window.app_handle()),
+                #[cfg(windows)]
+                WindowEvent::Destroyed => window_rebuild::on_destroyed(window.app_handle()),
                 WindowEvent::Focused(true) => crate::credentials::on_front(window.app_handle()),
                 _ => {}
             }
@@ -283,11 +292,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     // The window starts hidden and a login item leaves it out of sight.
     // Opening Vaultime again shows the window of this instance.
-    // It takes its size while still hidden, so it never shows at another one.
     app.manage(tray::create(app.handle()));
-    window_look::show_stored(app.handle());
-    window_size::fit_main_window(app.handle(), true);
-    webview_process::watch_main(app.handle());
+    prepare_main_window(app.handle());
     if tray::started_minimized() {
         tray::start_minimized(app.handle());
     } else {
@@ -302,13 +308,27 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Holds what the main window and its page need while Vaultime runs: its
-/// look, its shows, its page's reloads, its size and what closing it does.
+/// look, its shows, its page's reloads, its rebuild, its size and what
+/// closing it does.
 fn manage_window_state(app: &tauri::App, database: &crate::db::connection::Database) {
     app.manage(window_look::WindowLookState::load(database));
     app.manage(window_paint::PaintGate::default());
     app.manage(webview_process::PageReloads::default());
+    #[cfg(windows)]
+    app.manage(window_rebuild::WindowRebuild::default());
     app.manage(window_size::SavedSize::load(database));
     app.manage(tray::CloseToTray::load(database));
+}
+
+/// Readies the main window before it first shows, at start: the look of
+/// the page, the watch on its page's processes, and the default size in the
+/// middle of the screen, taken while it is still hidden, so it never shows
+/// at another one. `window_rebuild` readies a window built again the same
+/// way.
+fn prepare_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    window_look::paint_new_window(app);
+    webview_process::watch_main(app);
+    window_size::fit_main_window(app, true);
 }
 
 /// What hands this PC's play over once a session ended, see `after_play`.

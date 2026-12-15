@@ -9,7 +9,7 @@ paths:
   - "apps/desktop/*.{ts,js,json}"
   - "scripts/build-brand.py"
   - "assets/**"
-  - "apps/desktop/src-tauri/src/{tray,webview_process,window_look,window_paint}.rs"
+  - "apps/desktop/src-tauri/src/{tray,webview_process,window_look,window_paint,window_rebuild}.rs"
 ---
 
 # Pages
@@ -43,7 +43,7 @@ The pages, their design system, their tests and the website.
   which a test keeps, and `window_look` paints the look the page tells the
   core, so no window shows white before its page drew.
 - While the window waits in the tray its webview is hidden too, so the
-  page draws and polls nothing. Every show goes through
+  page draws and polls nothing. Every show the player asks for goes through
   `tray::show_main_window`, which wakes the webview first and, on Windows,
   shows the window once the page said it painted (`usePaintReport`,
   `window_paint`), at most `WINDOW_PAINT_WAIT_MS`. A page that paints
@@ -56,6 +56,23 @@ The pages, their design system, their tests and the website.
   when it has not run a script `PAGE_UNRESPONSIVE_RELOAD_SECS` after
   `WebView2`'s report, which may come only once. After `PAGE_RELOADS_MAX`
   reloads in `PAGE_RELOAD_SPAN_SECS` it waits for the next show.
+- A WebView2 whose main process failed gets the window built again
+  (`window_rebuild`, Windows only) as it stood, at its place and size: in
+  the tray, minimized, or shown once painted behind the window in use
+  without the focus (`show_in_place`), in front only when the player opened
+  it meanwhile or it was opening. A maximized one comes back maximized:
+  shown minimized without the focus first, it takes its maximized place
+  again without the focus too, where Tauri's later maximize finds it. Behind
+  a window of an app that runs as administrator, one that stays on top or
+  the desktop it goes to `HWND_TOP`, which Windows keeps behind the window
+  in use. The look is painted on the build thread, as `window_look::redraw`
+  never runs on the main thread once the page runs: a redraw the page asked
+  for holds the look while drawing the tray icon waits for that thread. One
+  build runs at a time, rebuilds count with the reloads (`may_rebuild`), a
+  failure of the old window that goes counts nothing, a new window is
+  watched as soon as it is built and goes again when it fails before it came
+  back, a show or a put-away of the player meanwhile wins, and a close that
+  quits is never held up (`note_quit`).
 
 ## Play time on pages
 

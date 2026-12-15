@@ -1770,6 +1770,11 @@ pub const PAGE_RELOAD_SPAN_SECS: u64 = 600;
 /// within this, while a page stuck in a script does not answer again by
 /// itself.
 pub const PAGE_UNRESPONSIVE_RELOAD_SECS: u64 = 30;
+/// How long a rebuild of the main window that failed while the window
+/// showed waits before it tries once more, in milliseconds, time for a
+/// `WebView2` runtime that ended or updated to start again. Later builds
+/// wait for the next show.
+pub const WINDOW_REBUILD_RETRY_MS: u64 = 5_000;
 /// Size the tray icon is drawn at, the size Tauri takes from `icons/icon.ico`.
 pub const WINDOW_ICON_PX: u32 = 256;
 /// Size the menu bar glyph of a Mac is drawn at: twice the 22 points of the
