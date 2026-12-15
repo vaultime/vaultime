@@ -80,6 +80,7 @@ export function SessionLine({
   ownCopy,
   bordered = true,
   note,
+  copyNotes = [],
   onSaveNote,
   onCorrected,
 }: {
@@ -115,6 +116,8 @@ export function SessionLine({
   ownCopy?: OwnCopy;
   bordered?: boolean;
   note?: string;
+  /** Notes on `copies`, which show under its own and are changed nowhere, as the copies have no line. */
+  copyNotes?: string[];
   /** Lets the player write a note. An empty note removes it. */
   onSaveNote?: (note: string) => Promise<void>;
   /** Lets the player correct a finished session, then reloads. */
@@ -291,6 +294,13 @@ export function SessionLine({
       ) : (
         note && <p className="font-prose mt-1.5 text-lead leading-snug text-soft italic">“{note}”</p>
       )}
+      {copyNotes
+        .filter((text) => text !== note)
+        .map((text) => (
+          <p key={text} className="font-prose mt-1.5 text-lead leading-snug text-soft italic">
+            “{text}”
+          </p>
+        ))}
       {pictures}
       {onCorrected && correcting && corrects && (
         <CorrectSessionDialog

@@ -85,6 +85,7 @@ import {
   autoDiscover,
   devices,
   discovered,
+  foldedCopies,
   foundAtStart,
   softwareAtStart,
   gameLinks,
@@ -573,7 +574,7 @@ mockIPC((cmd, payload) => {
         games: estimateGameTotals(sessions, Number(args.recentDays)),
         launchers: estimateLauncherTimes(sessions, allGames),
         unchecked: [],
-        copies: {},
+        copies: foldedCopies,
         unshown_copies: [],
         own_copies: {},
         before: estimatePlayBefore(
@@ -705,6 +706,7 @@ mockIPC((cmd, payload) => {
         Object.fromEntries(earlierPlaytime.map((entry) => [entry.game_id, entry.earlier_ms])),
         allGames,
         setBackMs(),
+        foldedCopies,
       );
     case "get_year_play":
       return estimateYearPlay(sessionsNow(), Number(args.year), Date.now(), allGames);

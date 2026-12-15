@@ -30,7 +30,7 @@ import { runtimeByHour } from "@/lib/play-totals";
 import { gamePlaytime, noSessionsYet } from "@/lib/sentences";
 import { STAND_IN_HINT, isStandIn, stepsAside } from "@/lib/game-metadata";
 import * as api from "@/lib/tauri";
-import { sessionLines, showAllLines } from "@/lib/sessions";
+import { foldedNotes, sessionLines, showAllLines } from "@/lib/sessions";
 import { formatCalendarDay, formatHoursMinutes, parseVaultimeDate, startOfDay, toDayKey } from "@/lib/time";
 import type { FolderMatch, Game, GameAssetView, SessionEvent } from "@/lib/types";
 import { describeError, logFailure } from "@/lib/utils";
@@ -356,19 +356,23 @@ function GamePage({ gameId }: { gameId: string }) {
             {sessions.length === 0 ? (
               <p className="py-3.5 text-faint">{noSessionsYet(countedHere)}</p>
             ) : (
-              shown.map((session) => (
-                <SessionLine
-                  key={session.id}
-                  session={session}
-                  events={events}
-                  before={before[session.id]}
-                  copies={copiesOf(session.id)}
-                  ownCopy={ownCopyOf(session.id)}
-                  note={notes[session.id]}
-                  onSaveNote={(note) => saveNote(session.id, note)}
-                  onCorrected={() => void refresh()}
-                />
-              ))
+              shown.map((session) => {
+                const copies = copiesOf(session.id);
+                return (
+                  <SessionLine
+                    key={session.id}
+                    session={session}
+                    events={events}
+                    before={before[session.id]}
+                    copies={copies}
+                    ownCopy={ownCopyOf(session.id)}
+                    note={notes[session.id]}
+                    copyNotes={foldedNotes(session, copies, notes)}
+                    onSaveNote={(note) => saveNote(session.id, note)}
+                    onCorrected={() => void refresh()}
+                  />
+                );
+              })
             )}
             {sessions.length > GAME_RECENT_SESSIONS && (
               <button

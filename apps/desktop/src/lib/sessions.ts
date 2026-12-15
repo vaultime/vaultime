@@ -48,6 +48,18 @@ export function sessionLines(
 }
 
 /**
+ * The notes on `copies`, folded into `line`, which that line shows, as a
+ * copy that counts nothing has no line of its own. Each text once. Copies
+ * fold by the phone's app, which may stand for two games, so a line shows
+ * only the notes of copies of its game as shown, which a game linked to it
+ * shows as.
+ */
+export function foldedNotes(line: Session, copies: Session[], notes: Record<string, string>): string[] {
+  const own = copies.filter((copy) => copy.game_id === line.game_id && notes[copy.id]);
+  return [...new Set(own.map((copy) => notes[copy.id]))];
+}
+
+/**
  * Whether a session is play, as the core tells it in `counts_as_play`: one
  * that adds time to the totals, or an open one none of whose time counts
  * with another copy, as one that just started. A copy whose time all

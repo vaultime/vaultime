@@ -446,6 +446,44 @@ if (scenario !== "empty") {
   if (besideOther) Object.assign(besideOther, { set_aside_ms: 15 * MINUTE_MS, set_aside_active_ms: 15 * MINUTE_MS });
 }
 
+/** Copies of a phone's play that count nothing, by the line they fold into, as `list_sessions` sends them. */
+export const foldedCopies: Record<string, string[]> = {};
+
+// ?copies=1 adds a phone whose play of the last game yesterday evening was
+// read again after a restore, so its second read folds into the line of
+// the first, with the note left on it.
+if (params.get("copies") === "1" && scenario !== "empty" && scenario !== "unplayed") {
+  devices.push({
+    id: "pixel",
+    platform: "android",
+    app_version: "0.9.0",
+    key_id: null,
+    registered_at: iso(now - 40 * DAY_MS),
+    name: "Pixel 9",
+    merged_at: iso(now - 3 * HOUR_MS),
+  });
+  const start = now - DAY_MS - (now % DAY_MS) + 19.5 * HOUR_MS;
+  const read = (id: string, minutes: number): Recorded => ({
+    id,
+    game_id: games[6].id,
+    device_id: "pixel",
+    started_at_wall: iso(start),
+    ended_at_wall: iso(start + minutes * MINUTE_MS),
+    elapsed_monotonic_ms: minutes * MINUTE_MS,
+    record_active_ms: minutes * MINUTE_MS,
+    record_idle_ms: 0,
+    record_runtime_ms: minutes * MINUTE_MS,
+    integrity_status: "local",
+    closed_cleanly: true,
+  });
+  const line = read("pixel-read", 64);
+  // All of its time counts in the first read, which holds more of it.
+  const again = { ...read("pixel-read-again", 58), copy_overlap_ms: 58 * MINUTE_MS, copy_overlap_active_ms: 58 * MINUTE_MS };
+  allSessions.push(line, again);
+  allSessions.sort((a, b) => b.started_at_wall.localeCompare(a.started_at_wall));
+  foldedCopies[line.id] = [again.id];
+}
+
 /** Made-up screenshots of Velvet Static, for its newest finished session among those asked about. */
 const MOCK_SCREENSHOTS = ["velvetstatic-market.jpg", "velvetstatic-rooftop.jpg", "velvetstatic-club.jpg"];
 

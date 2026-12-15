@@ -12,6 +12,7 @@ import { SessionLine } from "@/features/sessions/components/SessionLine";
 import { DAYS_PER_WEEK } from "@/lib/constants";
 import { sideBySideSentence, statusSentence } from "@/lib/sentences";
 import { afterMidnightLead, continuedAmounts, continuedPhrase, sessionAmounts, setBackLead } from "@/lib/session-lines";
+import { foldedNotes } from "@/lib/sessions";
 import {
   calendarDaysAgo,
   compareTimes,
@@ -479,6 +480,7 @@ export const DaySection = memo(function DaySection({
 
             const ended = session.ended_at_wall ? parseVaultimeDate(session.ended_at_wall) : null;
             const screenshots = screenshotsOf(session.id);
+            const copies = copiesOf(session.id);
             return (
               <div
                 key={session.id}
@@ -506,7 +508,7 @@ export const DaySection = memo(function DaySection({
                       />
                     )
                   }
-                  copies={copiesOf(session.id)}
+                  copies={copies}
                   ownCopy={ownCopyOf(session.id)}
                   amountsNote={
                     (earlier.length > 0 || later.length > 0) && (
@@ -533,6 +535,7 @@ export const DaySection = memo(function DaySection({
                   }
                   bordered={false}
                   note={notes[session.id]}
+                  copyNotes={foldedNotes(session, copies, notes)}
                   onSaveNote={(note) => onSaveNote(session.id, note)}
                   onCorrected={onCorrected}
                 />

@@ -329,8 +329,9 @@ function statusChangesBetween(
 
 /**
  * What `get_journal_week` answers for the week from the local Monday `from`,
- * with the status changes among `changes` and the earlier playtime of each
- * game in `earlierMs`.
+ * with the status changes among `changes`, the earlier playtime of each
+ * game in `earlierMs` and the copies of a phone's play in `folded` by the
+ * line they fold into, which have no line of their own.
  */
 export function estimateJournalWeek(
   sessions: Session[],
@@ -340,6 +341,7 @@ export function estimateJournalWeek(
   earlierMs: Record<string, number> = {},
   games: Game[] = [],
   setBackMs: Record<string, number> = {},
+  folded: Record<string, string[]> = {},
 ): JournalWeekPlay {
   const start = parseVaultimeDate(from);
   const end = startOfDay(start, DAYS_PER_WEEK);
@@ -348,12 +350,20 @@ export function estimateJournalWeek(
     .filter(
       (span) => touches(span, start.getTime(), end.getTime()) || (span.began >= start.getTime() && span.began < end.getTime()),
     );
+  const inWeek = new Set(spans.map((span) => span.session.id));
+  const copies = Object.fromEntries(
+    Object.entries(folded)
+      .filter(([line]) => inWeek.has(line))
+      .map(([line, ids]) => [line, ids.filter((id) => inWeek.has(id))] as const)
+      .filter(([, ids]) => ids.length > 0),
+  );
+  const inLines = new Set(Object.values(copies).flat());
   const counting = spans.filter((span) => countsAsPlay(span.session));
   const days: JournalDayPlay[] = [];
   for (let day = start; day < end; day = startOfDay(day, 1)) {
     const [from, to] = [day.getTime(), startOfDay(day, 1).getTime()];
     const sessionIds = spans
-      .filter((span) => span.began >= from && span.began < to)
+      .filter((span) => span.began >= from && span.began < to && !inLines.has(span.session.id))
       .sort((a, b) => a.session.started_at_wall.localeCompare(b.session.started_at_wall))
       .map((span) => span.session.id);
     const parts: StripPart[] = counting
@@ -415,8 +425,7 @@ export function estimateJournalWeek(
       start.getTime(),
       end.getTime(),
     ),
-    // The sample data holds no phone play read twice.
-    copies: {},
+    copies,
     own_copies: {},
     sessions: spans.map((span) => span.session),
     before: estimatePlayBefore(

@@ -6,7 +6,7 @@
 
 import { DAY_MS, HOUR_MS, MINUTE_MS } from "@/lib/constants";
 import { iso, now, scenario } from "@/dev/mock/scenario";
-import { allSessions, counted, games, type Recorded, SET_BACK_MS } from "@/dev/mock/library";
+import { allSessions, counted, foldedCopies, games, type Recorded, SET_BACK_MS } from "@/dev/mock/library";
 import type { EarlierPlaytime, MergePreview, Session, SessionEvent, SteamPlaytimePreview } from "@/lib/types";
 
 export const mergePreview: MergePreview = {
@@ -103,6 +103,8 @@ export const toEarlier = (candidate: SteamPlaytimePreview["games"][number]): Ear
 const newestPlayed = allSessions.find((session) => session.ended_at_wall);
 const NOTE = scenario === "fictional" ? "Through the club without tripping one alarm." : "Beat the boss on the third try.";
 export const sessionNotes: Record<string, string> = newestPlayed ? { [newestPlayed.id]: NOTE } : {};
+// A note on a copy that folds into another line, which shows on that line.
+for (const copy of Object.values(foldedCopies).flat()) sessionNotes[copy] = "Finished the lighthouse chapter on the train home.";
 
 // Flagged and recovered sessions explain themselves, and one skipped a sleep.
 export const events: SessionEvent[] = allSessions.flatMap((session, index) => {

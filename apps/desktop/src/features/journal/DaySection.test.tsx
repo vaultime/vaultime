@@ -33,8 +33,17 @@ function running(store: RunningStore, children: ReactNode) {
   return render(<RunningStoreContext.Provider value={store}>{children}</RunningStoreContext.Provider>);
 }
 
-/** The day `day` of the journal with `played`, which counts on the days of `shares`. */
-function dayOf(day: Date, played: Session, shares: DayShare[], startedHere: boolean) {
+/**
+ * The day `day` of the journal with `played`, which counts on the days of
+ * `shares`, with the copies of its play folded into its line and the notes.
+ */
+function dayOf(
+  day: Date,
+  played: Session,
+  shares: DayShare[],
+  startedHere: boolean,
+  { copies = [], notes = {} }: { copies?: Session[]; notes?: Record<string, string> } = {},
+) {
   const library = { devices: [], thisDeviceId: "desktop", links: [], unchecked: new Set<string>() };
   const here = shares.find((each) => each.day === toDayKey(day));
   const start = day.getTime() + 23 * HOUR_MS;
@@ -56,12 +65,12 @@ function dayOf(day: Date, played: Session, shares: DayShare[], startedHere: bool
           beforeOf={() => undefined}
           sessionsById={new Map([[played.id, played]])}
           sharesOf={() => shares}
-          copiesOf={() => []}
+          copiesOf={(id) => (id === played.id ? copies : [])}
           ownCopyOf={() => undefined}
           markOf={() => "red"}
           fillOf={() => "red"}
           events={[]}
-          notes={{}}
+          notes={notes}
           onSaveNote={async () => {}}
           onCorrected={() => {}}
           longestId={null}
@@ -112,6 +121,36 @@ describe("a session the clock was set back in", () => {
     );
     const { container } = dayOf(new Date(2026, 10, 18), back, [...apart, backShares[1]], true);
     expect(text(container)).toContain("so 25m of it counted on 4 November to 6 November, 10 November and Tuesday.");
+  });
+});
+
+describe("a line with a copy folded in", () => {
+  it("shows the copy's note", () => {
+    // The phone read the play again after a restore, and the note was left on that read.
+    const played = { ...evening, ended_at_wall: new Date(2026, 10, 17, 23, 50).toISOString() };
+    const copy = { ...played, id: "read-again", counted_runtime_ms: 0, counts_as_play: false };
+    const notes = { [played.id]: "Its own words.", [copy.id]: "Left on the copy." };
+    dayOf(new Date(2026, 10, 17), played, [share("2026-11-17", 30 * MINUTE_MS, false)], true, { copies: [copy], notes });
+    const shown = screen.getAllByText(/^“.+”$/).map((note) => note.textContent);
+    expect(shown).toEqual(["“Its own words.”", "“Left on the copy.”"]);
+  });
+
+  it("shows a note once", () => {
+    // Both reads carry the same words.
+    const played = { ...evening, ended_at_wall: new Date(2026, 10, 17, 23, 50).toISOString() };
+    const copy = { ...played, id: "read-again", counted_runtime_ms: 0, counts_as_play: false };
+    const notes = { [played.id]: "Same words.", [copy.id]: "Same words." };
+    dayOf(new Date(2026, 10, 17), played, [share("2026-11-17", 30 * MINUTE_MS, false)], true, { copies: [copy], notes });
+    expect(screen.getAllByText("“Same words.”")).toHaveLength(1);
+  });
+
+  it("skips another game's note", () => {
+    // One phone app can stand for two games, and its copy then folds into the other's line.
+    const played = { ...evening, ended_at_wall: new Date(2026, 10, 17, 23, 50).toISOString() };
+    const copy = { ...played, id: "read-again", game_id: "other-game", counted_runtime_ms: 0, counts_as_play: false };
+    const notes = { [copy.id]: "About the other game." };
+    dayOf(new Date(2026, 10, 17), played, [share("2026-11-17", 30 * MINUTE_MS, false)], true, { copies: [copy], notes });
+    expect(screen.queryByText("“About the other game.”")).toBeNull();
   });
 });
 

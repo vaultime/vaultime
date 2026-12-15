@@ -45,6 +45,8 @@ A session that ran for more than a day reads the same way, with every day it tou
 
 Point at a session and pick **Add a note** to keep a line about it, up to 280 characters. The note shows under the session in quotes.
 
+A phone's play read twice, as after a restore, or corrected by the phone once it was left open, counts once, and the copy that counts nothing has no line of its own. A note you left on that copy shows under the line of the copy that counts, or of the correction where it took out all the time, after the line's own note, in the journal and on the game's page. Such a note stays as you wrote it, as only a line's own note can be changed. Where the phone's app counts as two games you did not link, a copy of the other game keeps its note off the line.
+
 ## Steam screenshots
 
 Up to six screenshots you take with Steam during a session show under its entry, matched by the time Steam says each was taken, and the rest are counted. Click one to see it large, and step through them with the arrow keys. Vaultime reads them from Steam's folder each time you open a week and copies nothing, so a screenshot you delete goes from the journal too, and backups never hold them. Only sessions this PC recorded show them. **Show Steam screenshots** under Settings, Journal turns them off.
