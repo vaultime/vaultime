@@ -33,6 +33,21 @@ each step works.
   evdev on Linux, and GameController's extended gamepads on macOS, read on
   the main queue only (`platform/controller/`). Never open keyboards or
   mice directly.
+- On Wayland the compositor names the window in front where it can
+  (`platform/front/`), over the IPC sockets of Hyprland 0.40 and later,
+  Sway and niri. Only the pid is kept. Sockets come from
+  `$XDG_RUNTIME_DIR` only, never `/tmp`, which has to be the user's alone.
+  The compositor decides, as `_NET_ACTIVE_WINDOW` stays stale on several
+  of them, and the X server only for X11 windows whose process the
+  compositor does not name itself, as niri names xwayland-satellite.
+  `foreground_known` is true while a reader reports. Before its first
+  report the focus is unknown (`Focus::Pending`), not the X server's
+  window, which the compositor may have left, unless readers keep ending
+  without a report. Those start again after a growing wait
+  (`COMPOSITOR_RETRY_FIRST` up to `COMPOSITOR_RETRY_MAX`) while the X server
+  answers alone. The engine's rules are the same for every source. Tests run the readers against fake
+  sockets and never reach the desktop's compositor but in the one run by
+  hand (`REACH_DESKTOP`).
 - On Wayland the X server's window in front counts only where the window
   manager lists it as a client (`_NET_CLIENT_LIST`), as KWin since 6.5 and
   wlroots since 0.20 point it at a window of their own while a Wayland

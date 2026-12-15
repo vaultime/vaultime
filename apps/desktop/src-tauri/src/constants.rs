@@ -139,6 +139,20 @@ pub const SUSPEND_DETECT_MS: i64 = 2_000;
 /// player idle, in milliseconds, which is how close the idle time read from
 /// it comes.
 pub const WAYLAND_IDLE_STEP_MS: u32 = 1_000;
+/// How long a request to the IPC socket of a Wayland compositor may take
+/// to answer, as Hyprland serves it on its main thread.
+pub const COMPOSITOR_REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
+/// The longest reply or event Vaultime reads from a Wayland compositor, far
+/// above what one sends about the windows of a desktop, so one that sends
+/// without end cannot fill the memory.
+pub const COMPOSITOR_MESSAGE_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// How long Vaultime waits before it reads a Wayland compositor again once
+/// a reader ended without a report, doubled for each one in a row up to
+/// `COMPOSITOR_RETRY_MAX`, so a compositor that keeps refusing is asked
+/// rarely, while the X server answers alone.
+pub const COMPOSITOR_RETRY_FIRST: Duration = Duration::from_secs(10);
+/// The longest wait before Vaultime reads a refusing compositor again.
+pub const COMPOSITOR_RETRY_MAX: Duration = Duration::from_mins(10);
 /// How often connected controllers are read on Windows. `XInput` only reports
 /// the current state, so this has to be short enough to catch a quick press.
 pub const CONTROLLER_SAMPLE_INTERVAL: Duration = Duration::from_millis(250);

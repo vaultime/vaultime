@@ -1936,6 +1936,54 @@ fn wayland_counts_never_focused_games() {
 }
 
 #[test]
+fn known_focus_stops_unseen_game() {
+    // A compositor names the program in front, a terminal over a native
+    // Wayland game that never had the focus.
+    const TERMINAL: u32 = 4242;
+    let f = fixture();
+    let library = games::list_local_games(&f.db).unwrap();
+    let index = GameIndex::new(&library, &HashMap::new(), &mut FolderCache::default());
+    let game = RunningProcess::new(
+        std::process::id(),
+        "game.exe".into(),
+        Some("game.exe".into()),
+        None,
+    );
+    let terminal_in_front = ActivitySnapshot {
+        foreground_pid: Some(TERMINAL),
+        ..desktop(Duration::ZERO)
+    };
+    let observed = observe_games(
+        &library,
+        &index,
+        &[game],
+        &terminal_in_front,
+        &mut ProcessList::default(),
+    )[&f.game_id];
+    assert!(observed.is_running && observed.front == Front::Hidden);
+    let session = session_after(&f, Duration::from_secs(5), chrono::Duration::seconds(5));
+    let (settings, now) = (settings(), Instant::now());
+    assert!(!should_count_as_active(
+        &session,
+        observed,
+        &settings,
+        &terminal_in_front,
+        now
+    ));
+    // Seen in front a moment ago, it counts through the grace, as a quick
+    // switch away does.
+    let mut switched = session;
+    switched.last_foreground_at = now.checked_sub(Duration::from_secs(5));
+    assert!(should_count_as_active(
+        &switched,
+        observed,
+        &settings,
+        &terminal_in_front,
+        now
+    ));
+}
+
+#[test]
 fn nested_game_shows_in_front() {
     // gamescope (10) runs Steam's wrapper (20), which runs the game (30).
     // Steam (5) started gamescope.

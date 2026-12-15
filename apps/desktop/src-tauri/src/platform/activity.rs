@@ -16,8 +16,8 @@ use crate::constants::SUSPEND_DETECT_MS;
 pub struct ActivitySnapshot {
     pub foreground_pid: Option<u32>,
     pub foreground_supported: bool,
-    /// False on Wayland while no X11 window has the focus: a Wayland window
-    /// has it then, and which one cannot be told.
+    /// False on Wayland while neither the compositor nor the X server of
+    /// X11 apps tells which window has the focus, see `front_process`.
     pub foreground_known: bool,
     pub idle: IdleTime,
     /// When it was taken: after the controllers and the window in front were
@@ -63,7 +63,7 @@ pub fn capture_activity_snapshot() -> ActivitySnapshot {
     static READINGS: Mutex<IdleReadings> = Mutex::new(IdleReadings::new());
 
     let controller_idle = controller::idle_duration();
-    let foreground_pid = imp::foreground_pid();
+    let (foreground_pid, foreground_known) = imp::foreground();
     let captured_at = Instant::now();
     let desktop = if idle_detection_strategy() == HEURISTIC {
         DesktopIdle::Unsupported
@@ -77,7 +77,7 @@ pub fn capture_activity_snapshot() -> ActivitySnapshot {
     ActivitySnapshot {
         foreground_pid,
         foreground_supported: foreground_detection_strategy() != HEURISTIC,
-        foreground_known: foreground_known(foreground_pid),
+        foreground_known,
         idle: READINGS
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -208,12 +208,51 @@ impl IdleReadings {
     }
 }
 
-/// On Wayland the X server only knows the windows of X11 apps. When none of
-/// them has the focus, a Wayland window has it.
-fn foreground_known(foreground_pid: Option<u32>) -> bool {
-    foreground_pid.is_some()
-        || !cfg!(target_os = "linux")
-        || std::env::var_os("WAYLAND_DISPLAY").is_none()
+/// What a Wayland compositor reports of the window that has the focus.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Focus {
+    /// No window has it, as on an empty workspace.
+    Nothing,
+    /// A window has it, of process `pid` where the compositor names one.
+    /// `own` tells that the name is the process the window belongs to also
+    /// for an X11 window, as Hyprland and Sway ask the X server for it.
+    /// Where it may be an X11 window's own claim, or is none, the X server's
+    /// answer goes first.
+    Window { pid: Option<u32>, own: bool },
+    /// A reader runs and has not reported yet, so which window has it is not
+    /// told. No reader reports it.
+    Pending,
+}
+
+/// The process in front and whether that is known, from `x11`, the process
+/// of the X11 window in front as the X server names it, and `compositor`,
+/// what the compositor reported, None where no reader fits and while the
+/// compositor refuses one. On Wayland the X server knows the windows of X11 apps
+/// only, and some compositors leave its window in front set or point it at
+/// a window of their own once a Wayland window took the focus, so the
+/// compositor decides where it reports. `x_server` tells the process of an
+/// X server, which niri names for every X11 window, as they all reach it
+/// through one. For those the X server's answer decides, and without one
+/// the focus is unknown.
+#[cfg(any(target_os = "linux", test))]
+fn front_process(
+    x11: Option<u32>,
+    compositor: Option<Focus>,
+    wayland: bool,
+    x_server: impl Fn(u32) -> bool,
+) -> (Option<u32>, bool) {
+    match compositor {
+        // While none of the X11 windows has the focus on Wayland, a
+        // Wayland window has it, and which one cannot be told.
+        None => (x11, x11.is_some() || !wayland),
+        // The X server's window in front may be one the compositor left.
+        Some(Focus::Pending) => (None, false),
+        Some(Focus::Nothing) => (None, true),
+        Some(Focus::Window { pid: Some(pid), .. }) if x_server(pid) => (x11, x11.is_some()),
+        Some(Focus::Window { pid, own: true }) => (pid, true),
+        Some(Focus::Window { pid, own: false }) => (x11.or(pid), true),
+    }
 }
 
 /// Whether `window`, the X server's window in front on Wayland, is one of
@@ -286,7 +325,11 @@ mod imp {
         true
     }
 
-    pub fn foreground_pid() -> Option<u32> {
+    pub fn foreground() -> (Option<u32>, bool) {
+        (foreground_pid(), true)
+    }
+
+    fn foreground_pid() -> Option<u32> {
         // SAFETY: only reads window manager state.
         let window = unsafe { GetForegroundWindow() };
         if window.is_null() {
@@ -373,19 +416,21 @@ mod imp {
     use x11rb::rust_connection::RustConnection;
 
     use super::HEURISTIC;
+    use crate::platform::front;
 
     const GNOME_IDLE_MONITOR: &str = "org.gnome.Mutter.IdleMonitor";
     const GNOME_IDLE_MONITOR_PATH: &str = "/org/gnome/Mutter/IdleMonitor/Core";
 
+    /// The X server's answer, with the compositor's once a reader of it
+    /// reported, see `front`.
     pub fn foreground_strategy() -> &'static str {
-        static STRATEGY: OnceLock<&'static str> = OnceLock::new();
-        STRATEGY.get_or_init(|| {
-            if with_x11(|_| Ok(Some(()))).is_some() {
-                "x11"
-            } else {
-                HEURISTIC
-            }
-        })
+        static X11: OnceLock<bool> = OnceLock::new();
+        let x11 = *X11.get_or_init(|| with_x11(|_| Ok(Some(()))).is_some());
+        match (front::reporting(), x11) {
+            (Some(backend), x11) => backend.label(x11),
+            (None, true) => "x11",
+            (None, false) => HEURISTIC,
+        }
     }
 
     pub fn idle_strategy() -> &'static str {
@@ -409,8 +454,11 @@ mod imp {
         })
     }
 
-    pub fn foreground_pid() -> Option<u32> {
-        with_x11(X11::foreground_pid)
+    pub fn foreground() -> (Option<u32>, bool) {
+        let x11 = with_x11(X11::foreground_pid);
+        let wayland = wayland_session();
+        let compositor = if wayland { front::focus() } else { None };
+        super::front_process(x11, compositor, wayland, front::is_x_server)
     }
 
     /// Whether the idle time read sees input to every window. On Wayland
@@ -1010,7 +1058,11 @@ mod imp {
         true
     }
 
-    pub fn foreground_pid() -> Option<u32> {
+    pub fn foreground() -> (Option<u32>, bool) {
+        (foreground_pid(), true)
+    }
+
+    pub(super) fn foreground_pid() -> Option<u32> {
         // Before the watch, and in tests, which leave AppKit's own center alone.
         FRONT_APP.pid().or_else(frontmost_pid)
     }
@@ -1055,8 +1107,8 @@ mod imp {
         HEURISTIC
     }
 
-    pub fn foreground_pid() -> Option<u32> {
-        None
+    pub fn foreground() -> (Option<u32>, bool) {
+        (None, true)
     }
 
     pub fn idle_duration() -> Option<Duration> {
@@ -1077,6 +1129,12 @@ mod tests {
     #[test]
     #[ignore = "needs a desktop session"]
     fn report_activity_signals() {
+        #[cfg(target_os = "linux")]
+        crate::platform::front::REACH_DESKTOP.store(true, std::sync::atomic::Ordering::SeqCst);
+        println!("{:?}", capture_activity_snapshot());
+        // The compositor's reader, which the first snapshot starts, reports
+        // a moment later.
+        std::thread::sleep(Duration::from_secs(1));
         println!(
             "foreground {}, idle {}",
             foreground_detection_strategy(),
@@ -1102,6 +1160,59 @@ mod tests {
     }
 
     #[test]
+    fn compositor_decides_wayland_front() {
+        let no_x_server = |_: u32| false;
+        // No reader runs or it has not reported, as on GNOME.
+        assert_eq!(
+            front_process(Some(7), None, true, no_x_server),
+            (Some(7), true)
+        );
+        assert_eq!(front_process(None, None, true, no_x_server), (None, false));
+        assert_eq!(front_process(None, None, false, no_x_server), (None, true));
+        // A reader that has not reported yet leaves an X11 window in front
+        // unknown, as the compositor may have left it there.
+        assert_eq!(
+            front_process(Some(7), Some(Focus::Pending), true, no_x_server),
+            (None, false)
+        );
+        // An X11 window left in front, which the compositor knows better.
+        let stale = Some(7);
+        assert_eq!(
+            front_process(stale, Some(Focus::Nothing), true, no_x_server),
+            (None, true)
+        );
+        let wayland = Focus::Window {
+            pid: Some(42),
+            own: true,
+        };
+        assert_eq!(
+            front_process(stale, Some(wayland), true, no_x_server),
+            (Some(42), true)
+        );
+        // A name that may be an X11 window's own claim of its process.
+        let either = Focus::Window {
+            pid: Some(42),
+            own: false,
+        };
+        assert_eq!(
+            front_process(Some(7), Some(either), true, no_x_server),
+            (Some(7), true)
+        );
+        assert_eq!(
+            front_process(None, Some(either), true, no_x_server),
+            (Some(42), true)
+        );
+        let unnamed = Focus::Window {
+            pid: None,
+            own: false,
+        };
+        assert_eq!(
+            front_process(None, Some(unnamed), true, no_x_server),
+            (None, true)
+        );
+    }
+
+    #[test]
     fn own_window_is_no_client() {
         // KWin's window for no focus, which its list of clients leaves out.
         assert!(!listed_client(9, Some([3, 4])));
@@ -1109,6 +1220,26 @@ mod tests {
         assert!(
             listed_client(9, None::<[u32; 0]>),
             "a manager that lists none"
+        );
+    }
+
+    #[test]
+    fn x_server_windows_ask_x11() {
+        // niri names xwayland-satellite for every X11 window.
+        const SATELLITE: u32 = 900;
+        let x_server = |pid: u32| pid == SATELLITE;
+        let x11_window = Focus::Window {
+            pid: Some(SATELLITE),
+            own: true,
+        };
+        assert_eq!(
+            front_process(Some(9), Some(x11_window), true, x_server),
+            (Some(9), true)
+        );
+        assert_eq!(
+            front_process(None, Some(x11_window), true, x_server),
+            (None, false),
+            "without the X server's answer the X11 window is unknown"
         );
     }
 
@@ -1127,7 +1258,7 @@ mod tests {
     #[ignore = "needs a UWP app in front"]
     fn reads_uwp_app_in_front() {
         std::thread::sleep(Duration::from_secs(5));
-        let pid = imp::foreground_pid().unwrap();
+        let pid = imp::foreground().0.unwrap();
         let mut system = sysinfo::System::new().unwrap();
         system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
         let name = system

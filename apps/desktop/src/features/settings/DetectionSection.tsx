@@ -13,6 +13,25 @@ const FOREGROUND: Record<string, { title: string; description: string }> = {
   macos_system: { title: "macOS frontmost app", description: "Read straight from macOS." },
 };
 
+/** The Wayland desktops that name the program of the window in front, by the core's label. */
+const COMPOSITORS: Record<string, string> = {
+  hyprland_ipc: "Hyprland",
+  sway_ipc: "Sway",
+  niri_ipc: "niri",
+};
+
+/** The core's label of how it reads the window in front, alone or with X11 as in "x11+sway_ipc". */
+function foregroundDetection(label: string): { title: string; description: string } {
+  const plain = FOREGROUND[label];
+  if (plain) return plain;
+  const [x11, compositor] = label.startsWith("x11+") ? [true, label.slice("x11+".length)] : [false, label];
+  const name = COMPOSITORS[compositor];
+  if (!name) return FALLBACK;
+  return x11
+    ? { title: `${name} and X11`, description: `Read from ${name}, and from X11 for apps that run through XWayland.` }
+    : { title: `${name} active window`, description: `Read from ${name}.` };
+}
+
 const IDLE: Record<string, { title: string; description: string }> = {
   win32_api: { title: "Windows last input", description: "The time since the last key press or mouse move." },
   x11_input: { title: "X11 input events", description: "The time since the last key press, click or mouse move." },
@@ -64,7 +83,7 @@ export function DetectionSection({
     );
   }
 
-  const foreground = FOREGROUND[diagnostics?.foreground_detection ?? ""] ?? FALLBACK;
+  const foreground = foregroundDetection(diagnostics?.foreground_detection ?? "");
   const idle = IDLE[diagnostics?.idle_detection ?? ""] ?? FALLBACK;
   const controllers = CONTROLLERS[diagnostics?.controller_detection ?? ""];
   const pollSeconds = diagnostics?.poll_interval_seconds;

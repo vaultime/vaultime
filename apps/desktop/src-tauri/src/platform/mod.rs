@@ -7,6 +7,8 @@
 pub mod activity;
 pub mod clock;
 pub mod controller;
+#[cfg(target_os = "linux")]
+mod front;
 pub mod process;
 #[cfg(target_os = "linux")]
 pub mod quit_signals;
