@@ -5,7 +5,7 @@ paths:
   - "apps/desktop/src-tauri/src/discovery/**"
   - "apps/desktop/src-tauri/src/desktop.rs"
   - "apps/desktop/src-tauri/src/game_mode/**"
-  - "apps/desktop/src-tauri/src/appimage.rs"
+  - "apps/desktop/src-tauri/src/appimage/**"
   - "packaging/linux/**"
   - "apps/desktop/src-tauri/src/logs/**"
   - "packaging/macos/**"

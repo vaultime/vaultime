@@ -2735,7 +2735,7 @@ mod tests {
             APPIMAGE_COPY_SPARE_BYTES / MEGABYTE_BYTES
         );
         assert_eq!(APPIMAGE_COPY_SPARE_BYTES % MEGABYTE_BYTES, 0);
-        assert!(include_str!("../../../../docs/site/docs/getting-started.md").contains(&spare));
+        assert!(include_str!("../../../../../docs/site/docs/getting-started.md").contains(&spare));
     }
 
     #[test]
