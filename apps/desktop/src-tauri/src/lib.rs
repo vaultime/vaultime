@@ -94,6 +94,8 @@ pub mod updates;
 #[cfg(desktop)]
 pub mod window_look;
 #[cfg(desktop)]
+pub mod window_paint;
+#[cfg(desktop)]
 pub mod window_size;
 
 #[cfg(test)]
@@ -342,6 +344,10 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         commands::window::set_window_size,
         #[cfg(desktop)]
         commands::window::protect_window,
+        #[cfg(desktop)]
+        commands::window::window_show_waiting,
+        #[cfg(desktop)]
+        commands::window::window_painted,
         commands::discovery::discover_games,
         commands::discovery::discover_steam_games,
         commands::discovery::discover_launcher_games,

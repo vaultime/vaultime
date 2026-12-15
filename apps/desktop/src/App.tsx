@@ -5,9 +5,12 @@ import { Routes, Route, Navigate } from "react-router";
 import { AppLayout } from "@/features/shell/AppLayout";
 import { useCloudSession } from "@/features/cloud/cloud-context";
 import { ROUTES } from "@/features/shell/pages";
+import { usePaintReport } from "@/lib/window-paint";
 
 export function App() {
   const { enabled: cloudEnabled } = useCloudSession();
+  // Once the shell painted, so the window shows with it.
+  usePaintReport();
   return (
     <Routes>
       <Route element={<AppLayout />}>

@@ -1751,6 +1751,11 @@ pub const PLAYER_CHANGES_SETTING: &str = "player_changes";
 /// for that device's own backup to bring it vouched, past the day a PC
 /// waits between two cloud backups.
 pub const RELAYED_SESSION_WAIT_SECS: i64 = 2 * 24 * 60 * 60;
+/// Longest a show of the main window waits for its page to say it painted
+/// before the window shows anyway, in milliseconds. A page that wakes from
+/// the tray paints within a few frames, so this bounds a page that loads,
+/// as at start, or one that does not answer.
+pub const WINDOW_PAINT_WAIT_MS: u64 = 1_000;
 /// Size the tray icon is drawn at, the size Tauri takes from `icons/icon.ico`.
 pub const WINDOW_ICON_PX: u32 = 256;
 /// Size the menu bar glyph of a Mac is drawn at: twice the 22 points of the

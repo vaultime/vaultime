@@ -9,7 +9,7 @@ paths:
   - "apps/desktop/*.{ts,js,json}"
   - "scripts/build-brand.py"
   - "assets/**"
-  - "apps/desktop/src-tauri/src/window_look.rs"
+  - "apps/desktop/src-tauri/src/{tray,window_look,window_paint}.rs"
 ---
 
 # Pages
@@ -42,6 +42,14 @@ The pages, their design system, their tests and the website.
   first frame: `backgroundColor` in the config holds the default look's,
   which a test keeps, and `window_look` paints the look the page tells the
   core, so no window shows white before its page drew.
+- While the window waits in the tray its webview is hidden too, so the
+  page draws and polls nothing. Every show goes through
+  `tray::show_main_window`, which wakes the webview first and, on Windows,
+  shows the window once the page said it painted (`usePaintReport`,
+  `window_paint`), at most `WINDOW_PAINT_WAIT_MS`. A page that paints
+  later still answers, and the log keeps how long it took, as a warning
+  after the run's first show, which loads the page. WebKit draws nothing in
+  a hidden window, so macOS and Linux show it at once.
 
 ## Play time on pages
 

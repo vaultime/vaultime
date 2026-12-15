@@ -1113,6 +1113,16 @@ export async function setWindowSize(choice: WindowSizeChoice): Promise<WindowSiz
   return invoke<WindowSizeState>("set_window_size", { choice });
 }
 
+/** The show of the window that waits for the page to paint, none when the window waits for nothing. */
+export async function windowShowWaiting(): Promise<number | null> {
+  return invoke<number | null>("window_show_waiting");
+}
+
+/** Tells the core the page painted for a show of the window, which then shows. */
+export async function windowPainted(show: number): Promise<void> {
+  await invoke("window_painted", { show });
+}
+
 /** Whether this system shows a tray icon, so closing the window can keep tracking. */
 export async function trayStatus(): Promise<TrayStatus> {
   return invoke<TrayStatus>("tray_status");

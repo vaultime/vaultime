@@ -23,6 +23,7 @@ use crate::error::Result;
 use crate::status::{self, RunningGame};
 use crate::tracking::live::LiveSessions;
 use crate::window_look::{draw_icon, draw_menu_bar_icon};
+use crate::window_paint;
 
 /// Passed by the login item, so Vaultime starts in the tray.
 pub const MINIMIZED_ARG: &str = "--minimized";
@@ -386,7 +387,9 @@ fn format_hours_minutes(ms: i64) -> String {
     format!("{}h {minutes:02}m", time.num_hours())
 }
 
-/// Brings the main window back from the tray or the taskbar.
+/// Brings the main window back from the tray or the taskbar: wakes its
+/// webview, so the page paints, and shows the window once it did, see
+/// `window_paint`.
 pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     SHOWS.fetch_add(1, Ordering::Relaxed);
     crate::backup::guarded::note_window_shown();
@@ -394,10 +397,24 @@ pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     // does Hide Others in any other app.
     #[cfg(target_os = "macos")]
     let _ = app.show();
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    window_paint::in_show_order(
+        || window_paint::next_show(app),
+        || {
+            let webview: &Webview<R> = window.as_ref();
+            set_webview_memory(webview, false);
+            let _ = webview.show();
+        },
+        |show| window_paint::wait_for_paint(app, show),
+        || bring_main_window_to_front(app),
+    );
+}
+
+/// Shows the main window in front, once its page painted.
+pub(crate) fn bring_main_window_to_front<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
-        let webview: &Webview<R> = window.as_ref();
-        set_webview_memory(webview, false);
-        let _ = webview.show();
         let _ = window.show();
         let _ = window.unminimize();
         // The screen may have changed while the window was away.
@@ -425,6 +442,7 @@ pub fn show_icon<R: Runtime>(app: &AppHandle<R>, accent: Option<&str>) {
 /// page running as if it were seen, so the webview is hidden too. It then
 /// stops drawing and the page pauses its timers.
 pub fn hide_main_window<R: Runtime>(app: &AppHandle<R>) {
+    window_paint::note_hidden(app);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
         let webview: &Webview<R> = window.as_ref();

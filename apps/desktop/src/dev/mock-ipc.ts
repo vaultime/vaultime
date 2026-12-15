@@ -759,6 +759,11 @@ mockIPC((cmd, payload) => {
       return "on";
     case "protect_window":
       return args.protected;
+    // The sample window shows at once, so it waits for no page.
+    case "window_show_waiting":
+      return null;
+    case "window_painted":
+      return null;
     case "get_window_size":
       return mockWindowSize();
     case "set_window_size":

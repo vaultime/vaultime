@@ -1,0 +1,420 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Shows the main window once its page painted. While the window waits in
+//! the tray its webview is hidden too, so the page draws and polls nothing,
+//! and a webview made visible again shows its ground until the page drew a
+//! new frame. `WebView2` draws the page of a visible webview also while its
+//! window is still hidden, so a show makes the webview visible first, waits
+//! for the page to say it painted, at most `WINDOW_PAINT_WAIT_MS`, and only
+//! then shows the window. `WebKit`, on macOS and Linux, draws nothing while
+//! its window is hidden, so there the window shows at once, in the window
+//! tone of the page, see `window_look`. A page that paints only once the
+//! wait ran out still says so, and the log keeps how long it took.
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use log::{Level, info, log, warn};
+use tauri::{AppHandle, Manager, Runtime};
+
+use crate::constants::WINDOW_PAINT_WAIT_MS;
+
+/// Whether the webview draws its page while its window is hidden, see the
+/// module's doc.
+const PAINTS_WHILE_HIDDEN: bool = cfg!(windows);
+
+/// What a show of the main window does once it woke the webview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Next {
+    /// Shows the window now.
+    Show,
+    /// Waits for the page to paint for this show, at most
+    /// `WINDOW_PAINT_WAIT_MS`.
+    Wait(u64),
+    /// Leaves the window to a show that waits already.
+    Waits,
+}
+
+/// A show that waits for the page, or whose wait ran out before the page
+/// said it painted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Waiting {
+    show: u64,
+    since: Instant,
+    /// Whether the wait ran out, so the window showed without the page.
+    ran_out: bool,
+}
+
+/// What the page's answer that it painted for a show does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Painted {
+    /// The window shows now, after the show waited this long.
+    Shows(Duration),
+    /// The window showed already, as the wait ran out, and the page painted
+    /// this long after the show was asked.
+    Late(Duration),
+}
+
+/// Whether the window shows and which show waits for the page.
+#[derive(Debug, Default)]
+struct Gate {
+    /// Counts the shows that waited for the page, so the answer or the end
+    /// of the wait of an earlier one does nothing.
+    shows: u64,
+    /// The show that waits for the page, also once its wait ran out, until
+    /// the page answered or the window went out of sight.
+    waiting: Option<Waiting>,
+    /// Whether the window shows, so another show only brings it to the
+    /// front. A window in the taskbar counts, as its webview stays visible.
+    shown: bool,
+}
+
+impl Gate {
+    /// Takes a show: at once for a window that shows or a webview that draws
+    /// nothing while hidden, else after the page painted.
+    fn show(&mut self, paints_while_hidden: bool, now: Instant) -> Next {
+        if self.waits() {
+            return Next::Waits;
+        }
+        if self.shown || !paints_while_hidden {
+            self.shown = true;
+            return Next::Show;
+        }
+        self.shows += 1;
+        self.waiting = Some(Waiting {
+            show: self.shows,
+            since: now,
+            ran_out: false,
+        });
+        Next::Wait(self.shows)
+    }
+
+    /// Whether a show waits for the page, whose wait has not run out.
+    fn waits(&self) -> bool {
+        self.waiting.is_some_and(|waiting| !waiting.ran_out)
+    }
+
+    /// The show the page answers once it painted.
+    fn unanswered(&self) -> Option<u64> {
+        self.waiting.map(|waiting| waiting.show)
+    }
+
+    /// The window and its webview went out of sight, and a show that waits
+    /// leaves it there.
+    fn hidden(&mut self) {
+        self.shown = false;
+        self.waiting = None;
+    }
+
+    /// The page painted for `show`: the window shows now, or showed
+    /// already as the wait ran out. None when the window went out of sight
+    /// since.
+    fn painted(&mut self, show: u64, now: Instant) -> Option<Painted> {
+        let waiting = self.waiting.filter(|waiting| waiting.show == show)?;
+        self.waiting = None;
+        let after = now.saturating_duration_since(waiting.since);
+        if waiting.ran_out {
+            return Some(Painted::Late(after));
+        }
+        self.shown = true;
+        Some(Painted::Shows(after))
+    }
+
+    /// The wait of `show` ran out. True when it still waited, so the window
+    /// shows without the page, which may still answer when it painted.
+    fn ran_out(&mut self, show: u64) -> bool {
+        let Some(waiting) = self
+            .waiting
+            .as_mut()
+            .filter(|waiting| waiting.show == show && !waiting.ran_out)
+        else {
+            return false;
+        };
+        waiting.ran_out = true;
+        self.shown = true;
+        true
+    }
+}
+
+/// The main window's shows, held while Vaultime runs.
+#[derive(Debug, Default)]
+pub struct PaintGate(Mutex<Gate>);
+
+impl PaintGate {
+    fn gate(&self) -> MutexGuard<'_, Gate> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The show the page answers once it painted, also after its wait ran
+    /// out, so a late paint goes into the log.
+    pub fn waiting(&self) -> Option<u64> {
+        self.gate().unanswered()
+    }
+}
+
+/// Runs the steps of a show in their order: takes the show, wakes the
+/// webview, so its page paints for that show, then shows the window at once
+/// or waits for the page.
+pub(crate) fn in_show_order(
+    take: impl FnOnce() -> Next,
+    wake: impl FnOnce(),
+    wait: impl FnOnce(u64),
+    show: impl FnOnce(),
+) {
+    // Before the webview wakes, so the page finds the show it paints for.
+    let next = take();
+    wake();
+    match next {
+        Next::Show => show(),
+        Next::Wait(waiting) => wait(waiting),
+        Next::Waits => {}
+    }
+}
+
+/// Takes a show of the main window. Without the gate, before the setup
+/// made it, the window shows at once.
+pub(crate) fn next_show<R: Runtime>(app: &AppHandle<R>) -> Next {
+    app.try_state::<PaintGate>().map_or(Next::Show, |gate| {
+        gate.gate().show(PAINTS_WHILE_HIDDEN, Instant::now())
+    })
+}
+
+/// Notes that the main window went out of sight.
+pub(crate) fn note_hidden<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(gate) = app.try_state::<PaintGate>() {
+        gate.gate().hidden();
+    }
+}
+
+/// Shows the window once `WINDOW_PAINT_WAIT_MS` ran out and `show` still
+/// waits for the page, with a line in the log that says so.
+pub(crate) fn wait_for_paint<R: Runtime>(app: &AppHandle<R>, show: u64) {
+    let app = app.clone();
+    after_wait(
+        |job| {
+            std::thread::Builder::new()
+                .name("vaultime-window-paint".into())
+                .spawn(job)
+                .map(drop)
+        },
+        Duration::from_millis(WINDOW_PAINT_WAIT_MS),
+        move |timed| stop_waiting(&app, show, timed),
+    );
+}
+
+/// Ends the wait of `show` on the main thread and shows the window when it
+/// still waited for the page. `timed` when the wait ran its time.
+fn stop_waiting<R: Runtime>(app: &AppHandle<R>, show: u64, timed: bool) {
+    let handle = app.clone();
+    let went_on = app.run_on_main_thread(move || {
+        let ran_out = handle
+            .try_state::<PaintGate>()
+            .is_some_and(|gate| gate.gate().ran_out(show));
+        if ran_out {
+            if timed {
+                log!(
+                    late_level(show),
+                    "the page did not say it painted within {WINDOW_PAINT_WAIT_MS} ms, so the window shows without waiting for it"
+                );
+            }
+            crate::tray::bring_main_window_to_front(&handle);
+        }
+    });
+    if let Err(error) = went_on {
+        warn!("the window could not show after waiting for the page: {error}");
+    }
+}
+
+/// How the log notes that the wait of `show` ran out and that the page
+/// painted later. The run's first show loads the page, which a slow PC
+/// takes its time for, so only a later show warns.
+fn late_level(show: u64) -> Level {
+    if show == 1 { Level::Info } else { Level::Warn }
+}
+
+/// Runs `end` once `wait` passed, on a thread `spawn` starts, or at once
+/// when no thread starts, so no show waits for its page without an end.
+/// `end` learns whether the wait ran its time.
+fn after_wait<E>(
+    spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+    wait: Duration,
+    end: E,
+) where
+    E: FnOnce(bool) + Clone + Send + 'static,
+{
+    let timed = end.clone();
+    let started = spawn(Box::new(move || {
+        std::thread::sleep(wait);
+        timed(true);
+    }));
+    if let Err(error) = started {
+        warn!("could not time the wait for the page, so the window shows at once: {error}");
+        end(false);
+    }
+}
+
+/// The page painted for `show`: shows the window when that show still
+/// waits for it, and notes a page that painted only after the window
+/// showed without it.
+pub(crate) fn painted<R: Runtime>(app: &AppHandle<R>, show: u64) {
+    let painted = app
+        .try_state::<PaintGate>()
+        .and_then(|gate| gate.gate().painted(show, Instant::now()));
+    match painted {
+        Some(Painted::Shows(waited)) => {
+            info!(
+                "the page painted {} ms after the window was asked to show",
+                waited.as_millis()
+            );
+            crate::tray::bring_main_window_to_front(app);
+        }
+        Some(Painted::Late(after)) => log!(
+            late_level(show),
+            "the page painted {} ms after the window was asked to show, after the window showed without it",
+            after.as_millis()
+        ),
+        None => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    #[test]
+    fn hidden_window_waits_for_page() {
+        let mut gate = Gate::default();
+        let now = Instant::now();
+        assert_eq!(gate.show(true, now), Next::Wait(1));
+        // A second click while it waits starts no second wait.
+        assert_eq!(gate.show(true, now), Next::Waits);
+        assert_eq!(
+            gate.painted(1, now + Duration::from_millis(8)),
+            Some(Painted::Shows(Duration::from_millis(8)))
+        );
+        // Shown now, so a click only brings it to the front.
+        assert_eq!(gate.show(true, now), Next::Show);
+        gate.hidden();
+        assert_eq!(gate.show(true, now), Next::Wait(2));
+    }
+
+    #[test]
+    fn stale_answers_show_nothing() {
+        let mut gate = Gate::default();
+        let now = Instant::now();
+        assert_eq!(gate.show(true, now), Next::Wait(1));
+        gate.hidden();
+        assert_eq!(gate.painted(1, now), None);
+        assert!(!gate.ran_out(1));
+        assert_eq!(gate.show(true, now), Next::Wait(2));
+        // The page painted for the show before it, as it hid and came back.
+        assert_eq!(gate.painted(1, now), None);
+        assert_eq!(gate.painted(2, now), Some(Painted::Shows(Duration::ZERO)));
+        // Once it showed, its own wait runs out to nothing.
+        assert!(!gate.ran_out(2));
+    }
+
+    #[test]
+    fn wait_runs_out_to_show() {
+        let mut gate = Gate::default();
+        let now = Instant::now();
+        assert_eq!(gate.show(true, now), Next::Wait(1));
+        assert!(gate.ran_out(1));
+        assert!(!gate.ran_out(1));
+        // Shown, so a click only brings it to the front.
+        assert_eq!(gate.show(true, now), Next::Show);
+    }
+
+    #[test]
+    fn late_paint_keeps_its_time() {
+        let mut gate = Gate::default();
+        let now = Instant::now();
+        assert_eq!(gate.show(true, now), Next::Wait(1));
+        assert!(gate.ran_out(1));
+        // The page still answers the show it painted for.
+        assert_eq!(gate.unanswered(), Some(1));
+        let late = now + Duration::from_millis(4_200);
+        assert_eq!(
+            gate.painted(1, late),
+            Some(Painted::Late(Duration::from_millis(4_200)))
+        );
+        assert_eq!(gate.unanswered(), None);
+        assert_eq!(gate.painted(1, late), None);
+        // Out of sight before it painted, so nothing is late.
+        gate.hidden();
+        assert_eq!(gate.show(true, now), Next::Wait(2));
+        assert!(gate.ran_out(2));
+        gate.hidden();
+        assert_eq!(gate.painted(2, late), None);
+    }
+
+    #[test]
+    fn first_show_slow_without_warning() {
+        assert_eq!(late_level(1), Level::Info);
+        assert_eq!(late_level(2), Level::Warn);
+    }
+
+    #[test]
+    fn webkit_shows_at_once() {
+        // WebKit draws nothing in a hidden window, so nothing would come.
+        let mut gate = Gate::default();
+        assert_eq!(gate.show(false, Instant::now()), Next::Show);
+        assert_eq!(gate.waiting, None);
+    }
+
+    #[test]
+    fn show_wakes_page_first() {
+        let steps = RefCell::new(Vec::new());
+        let run = |next| {
+            steps.borrow_mut().clear();
+            in_show_order(
+                || {
+                    steps.borrow_mut().push("take".to_string());
+                    next
+                },
+                || steps.borrow_mut().push("wake".to_string()),
+                |show| steps.borrow_mut().push(format!("wait {show}")),
+                || steps.borrow_mut().push("show".to_string()),
+            );
+            steps.borrow().clone()
+        };
+        // The page asks which show it paints for as it wakes.
+        assert_eq!(run(Next::Wait(3)), ["take", "wake", "wait 3"]);
+        assert_eq!(run(Next::Show), ["take", "wake", "show"]);
+        assert_eq!(run(Next::Waits), ["take", "wake"]);
+    }
+
+    #[test]
+    fn wait_ends_on_its_thread() {
+        let ended = Arc::new(Mutex::new(Vec::new()));
+        let job = RefCell::new(None);
+        let seen = Arc::clone(&ended);
+        after_wait(
+            |run| {
+                *job.borrow_mut() = Some(run);
+                Ok(())
+            },
+            Duration::ZERO,
+            move |timed| seen.lock().unwrap().push(timed),
+        );
+        assert!(ended.lock().unwrap().is_empty());
+        job.take().unwrap()();
+        assert_eq!(*ended.lock().unwrap(), [true]);
+    }
+
+    #[test]
+    fn wait_without_thread_shows_now() {
+        let ended = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&ended);
+        after_wait(
+            |_| Err(std::io::Error::other("no thread")),
+            Duration::from_secs(60),
+            move |timed| seen.lock().unwrap().push(timed),
+        );
+        assert_eq!(*ended.lock().unwrap(), [false]);
+    }
+}

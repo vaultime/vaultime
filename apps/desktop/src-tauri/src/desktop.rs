@@ -19,7 +19,7 @@ use crate::recovery::{self, Stop};
 use crate::tracking::engine::TrackingEngine;
 use crate::tracking::live::LiveSessions;
 use crate::updates::moved_by_macos;
-use crate::{discovery, tray, window_look, window_size};
+use crate::{discovery, tray, window_look, window_paint, window_size};
 
 const DIALOG_TITLE: &str = "Vaultime";
 const RESTORE: &str = "Restore the backup";
@@ -207,6 +207,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         crate::game_mode::write_launch(&core.context.app_dir);
     }
     app.manage(window_look::WindowLookState::load(&database));
+    app.manage(window_paint::PaintGate::default());
     app.manage(window_size::SavedSize::load(&database));
     app.manage(tray::CloseToTray::load(&database));
 
