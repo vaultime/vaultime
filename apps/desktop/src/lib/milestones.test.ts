@@ -3,9 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { HOUR_MS } from "@/lib/constants";
-import { at, session } from "@/test/sessions";
-import { estimatePlayBefore } from "@/test/play-estimates";
-import { markAfter, markBefore, marksBetween, markWords, nextMark, reachedMarks } from "./milestones";
+import { markAfter, marksBetween, markWords, nextProgress } from "./milestones";
 
 describe("hour marks", () => {
   it("go by list, then thousands", () => {
@@ -15,10 +13,6 @@ describe("hour marks", () => {
     expect(markAfter(999)).toBe(1000);
     expect(markAfter(1000)).toBe(2000);
     expect(markAfter(2500)).toBe(3000);
-    expect(markBefore(10)).toBe(0);
-    expect(markBefore(100)).toBe(50);
-    expect(markBefore(2000)).toBe(1000);
-    expect(markBefore(3000)).toBe(2000);
   });
 
   it("finds marks a stretch passed", () => {
@@ -27,9 +21,10 @@ describe("hour marks", () => {
     expect(marksBetween(0, 10 * HOUR_MS)).toEqual([10]);
   });
 
-  it("tells distance to next mark", () => {
-    expect(nextMark(75 * HOUR_MS)).toEqual({ mark: 100, progress: 0.5, leftMs: 25 * HOUR_MS });
-    expect(nextMark(0)).toEqual({ mark: 10, progress: 0, leftMs: 10 * HOUR_MS });
+  it("measures the way to the next", () => {
+    expect(nextProgress({ hours: 100, from_hours: 50, left_ms: 25 * HOUR_MS })).toBe(0.5);
+    expect(nextProgress({ hours: 10, from_hours: 0, left_ms: 10 * HOUR_MS })).toBe(0);
+    expect(nextProgress({ hours: 2000, from_hours: 1000, left_ms: 100 * HOUR_MS })).toBe(0.9);
   });
 
   it("names marks in words", () => {
@@ -38,19 +33,5 @@ describe("hour marks", () => {
     expect(markWords(250)).toBe("two hundred fifty hours");
     expect(markWords(1000)).toBe("a thousand hours");
     expect(markWords(3000)).toBe("three thousand hours");
-  });
-});
-
-describe("reachedMarks", () => {
-  it("gives marks their passing session", () => {
-    // A mark that play before Vaultime passed has no session.
-    const first = session(at(2026, 3, 1, 20, 0), 5 * 60, { id: "first" });
-    const second = session(at(2026, 3, 2, 20, 0), 20 * 60, { id: "second" });
-    const before = estimatePlayBefore([second, first], [second, first], { [first.game_id]: 12 * HOUR_MS });
-    const reached = reachedMarks([second, first], before, 12 * HOUR_MS);
-    expect(reached.map(({ mark, session }) => [mark, session?.id ?? null])).toEqual([
-      [10, null],
-      [25, "second"],
-    ]);
   });
 });

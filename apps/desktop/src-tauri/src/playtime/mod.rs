@@ -9,6 +9,7 @@ pub mod beside;
 pub(crate) mod extent;
 pub mod games;
 pub mod journal;
+pub mod milestones;
 pub mod slices;
 pub mod strip;
 pub mod summaries;

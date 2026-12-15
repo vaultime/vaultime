@@ -10,6 +10,7 @@ import type {
   EarlierPlaytime,
   Game,
   GameLink,
+  GameMilestones,
   GameStatus,
   GameStatusChange,
   PlayBefore,
@@ -70,6 +71,8 @@ interface LibraryState {
   folded: FoldedCopies;
   /** By line, what the play of its game held before it, as the core read it with the sessions. */
   before: Record<string, PlayBefore>;
+  /** By game shown, its marks and its next hour mark, as the core read them with the sessions. */
+  milestones: Record<string, GameMilestones>;
   /** Sessions whose chain is not checked yet, as after a start. Their trust label waits for it. */
   unchecked: ReadonlySet<string>;
   /** Cover thumbnails by game. */

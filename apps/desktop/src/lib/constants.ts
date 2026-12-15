@@ -473,9 +473,9 @@ export const SHARE_FORMATS = {
 export const SHARE_TOP_GAMES = { wide: 3, square: 4, story: 5 } as const;
 /** A year with fewer days played reads as a quiet one on the card. */
 export const SHARE_QUIET_MAX_DAYS = 10;
-/** Hours of play in a game worth marking, the first ones. */
+/** Hours of play in a game worth marking, the first ones. Same as MILESTONE_HOURS in constants.rs. */
 export const MILESTONE_HOURS = [10, 25, 50, 100, 250, 500, 1000];
-/** Past the last of MILESTONE_HOURS, a mark every this many hours. */
+/** Past the last of MILESTONE_HOURS, a mark every this many hours. Same as MILESTONE_STEP_HOURS in constants.rs. */
 export const MILESTONE_STEP_HOURS = 1000;
 /** Home tells how far the next hour mark is from this much of the way there on. */
 export const MILESTONE_NEAR_PROGRESS = 0.8;

@@ -13,8 +13,8 @@ use rusqlite::params;
 use serde_json::json;
 
 use crate::db::connection::Database;
-use crate::db::models::{CreateGame, Session};
-use crate::db::repo::{devices, games, map_db, sessions};
+use crate::db::models::{CreateGame, EarlierPlaytime, Session};
+use crate::db::repo::{devices, earlier_playtime, games, map_db, sessions};
 use crate::integrity;
 use crate::playtime::{slices, totals};
 use crate::tracking::live::LiveSessions;
@@ -187,6 +187,61 @@ fn build_history(db: &Database) -> Vec<String> {
         }
     }
     game_ids
+}
+
+/// Steam playtime from before Vaultime for every fourth game, last played
+/// two years into the history, and statuses for every game spread over the
+/// years, a finish taken back among them, so the marks and the journal read
+/// what a long library holds.
+fn add_earlier_and_statuses(db: &Database, game_ids: &[String]) {
+    const STATUSES: [(&str, i64, i64); 6] = [
+        ("backlog", 0, 12),
+        ("playing", 300, 12),
+        ("finished", 1200, 12),
+        // Taken back an hour later, before any play.
+        ("playing", 1200, 13),
+        ("finished", 2400, 12),
+        ("on_hold", 3000, 12),
+    ];
+    let first = Utc::now() - TimeDelta::days(365 * 10);
+    let entries: Vec<EarlierPlaytime> = game_ids
+        .iter()
+        .step_by(4)
+        .map(|game_id| EarlierPlaytime {
+            game_id: game_id.clone(),
+            source: "steam".into(),
+            launcher_minutes: 6000,
+            tracked_before_ms: 0,
+            earlier_ms: 0,
+            last_played_at: Some(integrity::format_timestamp(first + TimeDelta::days(730))),
+            imported_at: integrity::format_timestamp(first + TimeDelta::days(900)),
+        })
+        .collect();
+    earlier_playtime::replace_earlier_playtime(db, &entries).unwrap();
+    db.with_transaction(|conn| {
+        let mut clock = 0;
+        for (index, game_id) in game_ids.iter().enumerate() {
+            for (status, days, hour) in STATUSES {
+                clock += 1;
+                let shift = i64::try_from(index * 17).unwrap_or(0);
+                let at = first + TimeDelta::days(days + shift) + TimeDelta::hours(hour);
+                conn.execute(
+                    "INSERT INTO game_status_changes (id, game_id, status, changed_at, clock)
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        format!("status-{clock}"),
+                        game_id,
+                        status,
+                        integrity::format_timestamp(at),
+                        clock
+                    ],
+                )
+                .map_err(map_db)?;
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
 }
 
 /// The session row and events of `minutes` of play from `start` with a
@@ -532,6 +587,30 @@ fn poll_timings(
         });
         format!("{} ms", counted.unwrap())
     });
+}
+
+/// The list of every session with each game's marks, which the library and
+/// a game's page read, with nothing running and with a game running in
+/// `live`, beside the list without them for the cost of the marks.
+fn marks_timings(
+    db: &Database,
+    live: &LiveSessions,
+    timed: &dyn Fn(&str, &mut dyn FnMut() -> String),
+) {
+    for (note, live) in [("", &LiveSessions::default()), (", a game running", live)] {
+        timed(
+            &format!("list sessions with their marks{note}"),
+            &mut || {
+                let list = crate::commands::sessions::session_list(db, live, 7, false).unwrap();
+                let marks: usize = list
+                    .milestones
+                    .values()
+                    .map(|game| game.reached.len())
+                    .sum();
+                format!("{} games, {marks} marks", list.milestones.len())
+            },
+        );
+    }
 }
 
 /// A session of `game_id` that another PC left open `years` back after an
@@ -1174,6 +1253,7 @@ fn large_history() {
     let db = Database::open(&path).unwrap();
     let started = Instant::now();
     let game_ids = build_history(&db);
+    add_earlier_and_statuses(&db, &game_ids);
     let events: i64 = db
         .with_conn(|conn| {
             conn.query_row("SELECT COUNT(*) FROM session_events", [], |row| row.get(0))
@@ -1257,6 +1337,7 @@ fn large_history() {
     });
     week_event_timings(&db, &timed);
     let live = page_timings(&db, &game_ids, &timed);
+    marks_timings(&db, &live, &timed);
     poll_timings(&db, &game_ids, &live, &timed);
     let launcher = launcher_and_open_elsewhere_timings(&db, &game_ids, &live, &timed);
     stray_and_by_hand_timings(&db, &game_ids, &launcher, &timed);

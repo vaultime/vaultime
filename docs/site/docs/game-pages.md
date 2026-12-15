@@ -18,7 +18,7 @@ The **Event log** below lists the events in the records of the game's sessions t
 
 The totals show the game's runtime, active and idle time, the number of sessions, how many were Suspicious or Recovered, the longest session and when you first played it. A session counts only where it adds time, so a copy of phone play whose time counts in another copy is none, and the longest session is the one that counts the most time. With playtime imported from Steam, **Before Vaultime** shows that part on its own.
 
-**Hour marks** shows how far the game is from its next mark, as a ring, and lists the marks it passed with the day of the session that took it past. Marks passed in playtime from before Vaultime say so. The marks are ten, twenty-five, fifty, a hundred, two hundred fifty, five hundred and a thousand hours, then every thousand.
+**Hour marks** shows how far the game is from its next mark, as a ring, and lists the marks it passed with the day its time passed each one, so a mark passed after midnight takes the next day. Marks passed in playtime from before Vaultime say so. Vaultime works the marks out each time from the sessions as the totals count them, so a correction, a merge or a linked install moves a mark with the time it stands on. The marks are ten, twenty-five, fifty, a hundred, two hundred fifty, five hundred and a thousand hours, then every thousand.
 
 ## Status
 

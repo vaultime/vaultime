@@ -3,7 +3,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HOUR_MS, MINUTE_MS } from "@/lib/constants";
-import type { LedgerReport } from "@/lib/types";
+import type { LedgerReport, NextHourMark } from "@/lib/types";
 import { phraseString } from "@/test/phrases";
 import {
   gamePlaytime,
@@ -16,7 +16,13 @@ import {
   statusSentence,
   weekSentence,
 } from "./sentences";
-import { nextMark } from "./milestones";
+
+/** The next hour mark of a game with `playedMs`, as the core sends it, for marks up to a hundred hours. */
+function nextOf(playedMs: number): NextHourMark {
+  const marks = [0, 10, 25, 50, 100];
+  const at = marks.findIndex((hours) => hours * HOUR_MS > playedMs);
+  return { hours: marks[at], from_hours: marks[at - 1], left_ms: marks[at] * HOUR_MS - playedMs };
+}
 
 describe("libraryPlaytime", () => {
   it("puts the week in italics", () => {
@@ -36,14 +42,14 @@ describe("libraryPlaytime", () => {
 
   it("tells distance to next mark", () => {
     // Only a mark that is close gets a line.
-    expect(libraryPlaytime(92 * HOUR_MS, 0, nextMark(92 * HOUR_MS)).before).toBe(
+    expect(libraryPlaytime(92 * HOUR_MS, 0, nextOf(92 * HOUR_MS)).before).toBe(
       "Ninety-two hours so far. A hundred hours is eight hours away.",
     );
-    expect(libraryPlaytime(92 * HOUR_MS, 4 * HOUR_MS, nextMark(92 * HOUR_MS)).after).toBe(
+    expect(libraryPlaytime(92 * HOUR_MS, 4 * HOUR_MS, nextOf(92 * HOUR_MS)).after).toBe(
       " of them this past week. A hundred hours is eight hours away.",
     );
-    expect(libraryPlaytime(88 * HOUR_MS, 0, nextMark(88 * HOUR_MS)).before).toBe("Eighty-eight hours so far.");
-    expect(libraryPlaytime(70 * HOUR_MS, 0, nextMark(70 * HOUR_MS)).before).toBe("Seventy hours so far.");
+    expect(libraryPlaytime(88 * HOUR_MS, 0, nextOf(88 * HOUR_MS)).before).toBe("Eighty-eight hours so far.");
+    expect(libraryPlaytime(70 * HOUR_MS, 0, nextOf(70 * HOUR_MS)).before).toBe("Seventy hours so far.");
   });
 });
 

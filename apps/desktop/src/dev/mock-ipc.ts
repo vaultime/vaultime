@@ -111,6 +111,7 @@ import {
   estimateGameTotals,
   estimateLauncherTimes,
   estimatePlayBefore,
+  estimateMilestones,
   estimateJournalWeek,
   estimatePlayedToday,
   estimateRecentPlay,
@@ -582,6 +583,10 @@ mockIPC((cmd, payload) => {
         corrects: correctedCopies,
         before: estimatePlayBefore(
           sessions,
+          sessions,
+          Object.fromEntries(earlierPlaytime.map((entry) => [entry.game_id, entry.earlier_ms])),
+        ),
+        milestones: estimateMilestones(
           sessions,
           Object.fromEntries(earlierPlaytime.map((entry) => [entry.game_id, entry.earlier_ms])),
         ),

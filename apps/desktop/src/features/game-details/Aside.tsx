@@ -3,9 +3,9 @@
 
 import type { ReactNode } from "react";
 import { MINUTE_MS } from "@/lib/constants";
-import { markWords, nextMark, reachedMarks } from "@/lib/milestones";
+import { markWords, nextProgress } from "@/lib/milestones";
 import { formatCalendarDay, formatHoursMinutes } from "@/lib/time";
-import type { EarlierPlaytime, PlayBefore, Session } from "@/lib/types";
+import type { EarlierPlaytime, GameMilestones } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { capitalize } from "@/lib/words";
 
@@ -41,21 +41,13 @@ export function EarlierSection({ earlier }: { earlier: EarlierPlaytime }) {
 }
 
 
-/** The next hour mark as a ring, then the marks the game passed, each with the day it fell on. */
-export function HourMarksSection({
-  totalMs,
-  sessions,
-  before,
-  earlierMs,
-}: {
-  totalMs: number;
-  sessions: Session[];
-  /** What the play before each of `sessions` held, as the core read it with them. */
-  before: Record<string, PlayBefore>;
-  earlierMs?: number;
-}) {
-  const next = nextMark(totalMs);
-  const reached = reachedMarks(sessions, before, earlierMs).reverse();
+/**
+ * The next hour mark as a ring, then the marks the game passed, the newest
+ * first, each with the day its time passed it, as the core found them.
+ */
+export function HourMarksSection({ marks }: { marks: GameMilestones }) {
+  const { next } = marks;
+  const reached = marks.reached.flatMap((mark) => (mark.what.kind === "hours" ? [{ hours: mark.what.hours, day: mark.day }] : [])).reverse();
   const radius = 19;
   const around = 2 * Math.PI * radius;
   return (
@@ -71,21 +63,19 @@ export function HourMarksSection({
             strokeWidth="4"
             strokeLinecap="round"
             strokeDasharray={around}
-            strokeDashoffset={around * (1 - next.progress)}
+            strokeDashoffset={around * (1 - nextProgress(next))}
             className="stroke-accent"
           />
         </svg>
         <div className="min-w-0">
-          <div className="text-row">{capitalize(markWords(next.mark))}</div>
-          <div className="text-ui text-faint tabular-nums">{formatHoursMinutes(next.leftMs)} to go</div>
+          <div className="text-row">{capitalize(markWords(next.hours))}</div>
+          <div className="text-ui text-faint tabular-nums">{formatHoursMinutes(next.left_ms)} to go</div>
         </div>
       </div>
-      {reached.map(({ mark, session }) => (
-        <div key={mark} className="flex items-baseline justify-between gap-4 border-b border-rule py-2.5">
-          <span className="text-sm text-soft">{capitalize(markWords(mark))}</span>
-          <span className="text-ui text-faint">
-            {session ? formatCalendarDay(session.started_at_wall) : "Before Vaultime"}
-          </span>
+      {reached.map(({ hours, day }) => (
+        <div key={hours} className="flex items-baseline justify-between gap-4 border-b border-rule py-2.5">
+          <span className="text-sm text-soft">{capitalize(markWords(hours))}</span>
+          <span className="text-ui text-faint">{day ? formatCalendarDay(day) : "Before Vaultime"}</span>
         </div>
       ))}
     </AsideSection>

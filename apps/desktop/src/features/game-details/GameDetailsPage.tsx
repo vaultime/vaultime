@@ -62,6 +62,7 @@ function GamePage({ gameId }: { gameId: string }) {
     sessions: allSessions,
     folded,
     before,
+    milestones,
     loaded,
     refresh,
     notes,
@@ -410,14 +411,7 @@ function GamePage({ gameId }: { gameId: string }) {
 
           {summary.earlier && <EarlierSection earlier={summary.earlier} />}
 
-          {summary.totalMs >= MINUTE_MS && (
-            <HourMarksSection
-              totalMs={summary.totalMs}
-              sessions={sessions}
-              before={before}
-              earlierMs={summary.earlier?.earlier_ms}
-            />
-          )}
+          {summary.totalMs >= MINUTE_MS && milestones[gameId] && <HourMarksSection marks={milestones[gameId]} />}
 
           <CoverPicker
             gameId={gameId}

@@ -22,6 +22,7 @@ use crate::integrity::ledger;
 use crate::playtime;
 use crate::playtime::games::{GameTotals, LauncherTime};
 use crate::playtime::journal::PlayBefore;
+use crate::playtime::milestones::{GameMilestones, PlayRead, milestones_in};
 use crate::screenshots::{self, SessionScreenshots};
 use crate::tracking::away::{self, AwayTimer};
 use crate::tracking::live::LiveSessions;
@@ -52,9 +53,11 @@ pub struct SessionList {
     /// `usage::copies::CopiesRead::corrections_in`.
     pub corrects: BTreeMap<String, String>,
     /// By line, what the play of its game held before it, which its
-    /// wording and the game's hour marks weigh it against, see
-    /// `journal::before_lines`.
+    /// wording weighs it against, see `journal::before_lines`.
     pub before: BTreeMap<String, PlayBefore>,
+    /// By game shown, its marks and its next hour mark, read with the
+    /// sessions, see `playtime::milestones`.
+    pub milestones: BTreeMap<String, GameMilestones>,
 }
 
 /// Every session, running ones as of the tracker's latest tick, each with
@@ -92,9 +95,14 @@ pub(crate) fn session_list(
     let now = chrono::Utc::now();
     // One copy of the counters, so a tick meanwhile moves no part of it.
     let live = &live.snapshot();
-    let (mut listing, folded, before, launcher_of) = db.with_transaction(|conn| {
+    let (mut listing, folded, before, milestones, launcher_of) = db.with_transaction(|conn| {
         let mut listing = sessions::listed_in(conn)?;
-        playtime::totals::as_shown_in(conn, live, &mut listing.sessions, now.timestamp_millis())?;
+        let sharing = playtime::totals::as_shown_in(
+            conn,
+            live,
+            &mut listing.sessions,
+            now.timestamp_millis(),
+        )?;
         let folded = playtime::journal::fold_listed(conn, &listing.sessions)?;
         // Weighed as the journal weighs its lines, before an open session
         // held elsewhere ends at its last event for the pages.
@@ -105,16 +113,25 @@ pub(crate) fn session_list(
             .collect();
         let ends = playtime::extent::Ends::new(conn, now.timestamp_millis(), Some(live))?;
         let play = listing.sessions.iter().filter(|each| each.counts_as_play);
+        let shown_as = games::links_in(conn)?;
+        let earlier = playtime::journal::earlier_by_game(conn)?;
         let before = playtime::journal::before_lines(
             &lines,
             &listing.sessions,
-            &games::links_in(conn)?,
-            &playtime::journal::earlier_by_game(conn)?,
+            &shown_as,
+            &earlier,
             &playtime::extent::play_ends(conn, play, &ends)?,
         );
+        let read = PlayRead {
+            sessions: &listing.sessions,
+            shown_as: &shown_as,
+            earlier_ms: &earlier,
+            shared_at: &sharing.shared_at,
+        };
+        let milestones = milestones_in(conn, live, &chrono::Local, &read, now.timestamp_millis())?;
         sessions::show_running_elsewhere_in(conn, &this_device, &mut listing.sessions)?;
         let launcher_of = games::launchers_in(conn)?;
-        Ok((listing, folded, before, launcher_of))
+        Ok((listing, folded, before, milestones, launcher_of))
     })?;
     if checked {
         sessions::check_listed(db, &mut listing)?;
@@ -136,6 +153,7 @@ pub(crate) fn session_list(
         own_copies: folded.own,
         corrects: folded.corrects,
         before,
+        milestones,
     })
 }
 

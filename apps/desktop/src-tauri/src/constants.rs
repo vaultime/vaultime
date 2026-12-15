@@ -248,6 +248,12 @@ pub const SESSION_PLAIN_MAX_MS: i64 = 2 * 60 * 60 * 1_000;
 /// Longest long session, longer ones are marathons. Same as
 /// `SESSION_LONG_MAX_MS` in `lib/constants.ts`.
 pub const SESSION_LONG_MAX_MS: i64 = 4 * 60 * 60 * 1_000;
+/// Hours of play in a game worth a mark, the first ones, see
+/// `playtime::milestones`. Same as `MILESTONE_HOURS` in `lib/constants.ts`.
+pub const MILESTONE_HOURS: [u32; 7] = [10, 25, 50, 100, 250, 500, 1000];
+/// Past the last of `MILESTONE_HOURS`, a mark every this many hours. Same as
+/// `MILESTONE_STEP_HOURS` in `lib/constants.ts`.
+pub const MILESTONE_STEP_HOURS: u32 = 1000;
 /// Days a current streak is first looked for in. A longer one is looked for
 /// in the whole history.
 pub const STREAK_FIRST_LOOK_DAYS: i64 = 400;

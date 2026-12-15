@@ -15,13 +15,13 @@ import { PhraseText } from "@/components/media/PhraseText";
 import { LastPlayed } from "@/features/library/components/LastPlayed";
 import type { GameSummary } from "@/features/library/library-context";
 import { BRAND_TINT } from "@/lib/game-tint";
-import { nextMark } from "@/lib/milestones";
 import { CAN, DEVICE, PHONE } from "@/lib/platform";
 import { libraryPlaytime } from "@/lib/sentences";
+import type { GameMilestones } from "@/lib/types";
 import { numberWords } from "@/lib/words";
 
 type HeroProps =
-  | { kind: "game"; summary: GameSummary; playing: Playing; weekRuntimeMs: number }
+  | { kind: "game"; summary: GameSummary; playing: Playing; weekRuntimeMs: number; marks?: GameMilestones }
   | { kind: "welcome"; onDiscover: () => void; onAdd: () => void }
   | { kind: "unplayed"; gameCount: number; onDiscover: () => void; onAdd: () => void };
 
@@ -80,7 +80,7 @@ export function LibraryHero(props: HeroProps) {
     );
   }
 
-  const { summary, playing, weekRuntimeMs } = props;
+  const { summary, playing, weekRuntimeMs, marks } = props;
   const { game, cover, art, tint } = summary;
 
   return (
@@ -93,7 +93,7 @@ export function LibraryHero(props: HeroProps) {
           </TintedOverline>
           <TintedTitle tint={tint} text={game.title} />
           <TintedSentence tint={tint}>
-            <PhraseText phrase={libraryPlaytime(summary.totalMs, weekRuntimeMs, nextMark(summary.totalMs))} />
+            <PhraseText phrase={libraryPlaytime(summary.totalMs, weekRuntimeMs, marks?.next)} />
           </TintedSentence>
           <div className="mt-7 flex flex-wrap gap-3">
             <TintedButton tint={tint} solid to={`/library/${game.id}`}>

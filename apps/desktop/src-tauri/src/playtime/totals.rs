@@ -323,6 +323,29 @@ pub(crate) fn running_spans(
     })
 }
 
+/// The stretches of a stored session in the order its record was written,
+/// as `slices::place_session` places them, up to its last event while it is
+/// open. The stored ones lie in the order of the clock, which is not the
+/// order of play once the clock was set back, see `extent::strays`. A copy
+/// of phone play never strays and time added by hand never does, so no
+/// yield or placement by hand is left out.
+pub(crate) fn record_spans(
+    conn: &rusqlite::Connection,
+    session: &Session,
+    now_ms: i64,
+) -> Result<Vec<Span>> {
+    let events = placing_events(conn, &session.id)?;
+    let until = if session.ended_at_wall.is_none() {
+        last_point(session, &events)
+    } else {
+        None
+    };
+    let stepping = stepping_games(conn)?;
+    spans_with_aside(session, &events, until, |extent| {
+        aside_stretches(conn, session, extent, now_ms, &stepping)
+    })
+}
+
 /// Where the play of a session the tracker here runs lies on the clock, in
 /// order: from its start up to its latest tick, else its last event or,
 /// without one, its start, and past the two where its clock was set back,
@@ -1162,22 +1185,24 @@ pub fn as_shown(
     sessions: &mut [Session],
     now_ms: i64,
 ) -> Result<()> {
-    db.with_transaction(|conn| as_shown_in(conn, live, sessions, now_ms))
+    db.with_transaction(|conn| as_shown_in(conn, live, sessions, now_ms).map(|_| ()))
 }
 
-/// `as_shown` on `conn`, as in the transaction of the page that asks.
+/// `as_shown` on `conn`, as in the transaction of the page that asks, with
+/// the time each session shares, see `show_counted_in`.
 pub(crate) fn as_shown_in(
     conn: &rusqlite::Connection,
     live: &LiveSessions,
     sessions: &mut [Session],
     now_ms: i64,
-) -> Result<()> {
+) -> Result<Sharing> {
     for session in sessions.iter_mut() {
         live.apply(session);
     }
     let sharing = show_counted_in(conn, live, sessions, now_ms)?;
     name_holders(conn, sessions, &sharing)?;
-    show_linked_games(conn, sessions)
+    show_linked_games(conn, sessions)?;
+    Ok(sharing)
 }
 
 /// Shows a session of a linked game, another install here or a game of

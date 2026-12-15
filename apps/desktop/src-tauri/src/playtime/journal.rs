@@ -1237,15 +1237,40 @@ pub(crate) fn earlier_by_game(conn: &Connection) -> Result<HashMap<String, i64>>
         .collect())
 }
 
+/// The sessions of `counted` that are play, by the game each shows as by
+/// `shown_as`, each with its start, in the order they began on the clock,
+/// of two that began at once the smaller id first. The words of a line and
+/// the marks read play in this order, so they never weigh a session against
+/// a different past, and no two sessions pass the same hour mark. One whose
+/// start does not read is left out.
+pub(crate) fn play_order<'a>(
+    counted: &'a [Session],
+    shown_as: &HashMap<String, String>,
+) -> HashMap<String, Vec<(i64, &'a Session)>> {
+    let mut by_game: HashMap<String, Vec<(i64, &Session)>> = HashMap::new();
+    for session in counted.iter().filter(|session| session.counts_as_play) {
+        if let Some(start_ms) = wall_ms(&session.started_at_wall) {
+            let game = shown_as.get(&session.game_id).unwrap_or(&session.game_id);
+            by_game
+                .entry(game.clone())
+                .or_default()
+                .push((start_ms, session));
+        }
+    }
+    for order in by_game.values_mut() {
+        order.sort_by(|(a_ms, a), (b_ms, b)| (a_ms, &a.id).cmp(&(b_ms, &b.id)));
+    }
+    by_game
+}
+
 /// What the play of the game of each of `lines`, as shown by `shown_as`,
 /// held before it began, see `PlayBefore`, by session: the sessions of `counted`
 /// that are play, counted as every page counts them, where the play of each
 /// ends in `play_ends`, see `extent::play_ends`, and the game's playtime
-/// from before Vaultime in `earlier_ms`. Sessions follow each other in the
-/// order they began on the clock, of two that began at once the smaller id
-/// first, so the play before each leads up to the next and no two pass the
-/// same hour mark. `counted` holds every session of those games that began
-/// before them, it may hold more.
+/// from before Vaultime in `earlier_ms`. Sessions follow each other as
+/// `play_order` has them, so the play before each leads up to the next.
+/// `counted` holds every session of those games that began before them, it
+/// may hold more.
 pub(crate) fn before_lines(
     lines: &[&Session],
     counted: &[Session],
@@ -1254,18 +1279,8 @@ pub(crate) fn before_lines(
     play_ends: &HashMap<String, i64>,
 ) -> BTreeMap<String, PlayBefore> {
     let shown = |game: &str| shown_as.get(game).map_or(game, String::as_str).to_owned();
-    let mut by_game: HashMap<String, Vec<(i64, &Session)>> = HashMap::new();
-    for session in counted.iter().filter(|session| session.counts_as_play) {
-        if let Some(start_ms) = wall_ms(&session.started_at_wall) {
-            by_game
-                .entry(shown(&session.game_id))
-                .or_default()
-                .push((start_ms, session));
-        }
-    }
     let mut runs: HashMap<String, Run> = HashMap::new();
-    for (game, mut order) in by_game {
-        order.sort_by(|(a_ms, a), (b_ms, b)| (a_ms, &a.id).cmp(&(b_ms, &b.id)));
+    for (game, order) in play_order(counted, shown_as) {
         let mut sums = Vec::with_capacity(order.len() + 1);
         let (mut sum, mut longest, mut latest) = (0_i64, 0_i64, None);
         sums.push((sum, longest, latest));

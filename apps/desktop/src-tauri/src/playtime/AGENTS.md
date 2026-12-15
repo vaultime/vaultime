@@ -75,6 +75,12 @@ How the copies of a phone's play count is in
   one rule for the journal, the list of every session and a game's page
   (`journal::before_lines`). The list of every session checks the chains it
   found unchecked after its read (`sessions::check_listed`).
+- A game's marks are worked out at each read in the same transaction
+  (`playtime::milestones`), never stored, from play in the order the line
+  words read it (`journal::play_order`). An hour mark falls on the day the
+  clock showed when the session's counted time passed it, taken in the
+  order it was played (`totals::record_spans` for a stray). The pages pick
+  and word marks and never find one from counted sums.
 - `totals::show_counted_in` splits a session's record into parts that add
   up to it: the time set aside (`set_aside_*`), the time counted with
   another copy of its game (`copy_overlap_*`, `copy_overlap_device`) and

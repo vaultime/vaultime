@@ -22,6 +22,7 @@ import { parseVaultimeDate, startOfDay, toDayKey, weekdayOf } from "@/lib/time";
 import type {
   DayShare,
   Game,
+  GameMilestones,
   GameStatusChange,
   GameTime,
   GameTotals,
@@ -29,6 +30,7 @@ import type {
   JournalWeekPlay,
   LauncherPlay,
   LauncherTime,
+  Milestone,
   PeriodPlay,
   PlayBefore,
   PlayRun,
@@ -487,6 +489,70 @@ export function estimatePlayBefore(
       return [line.id, before];
     }),
   );
+}
+
+// The hour marks of `playtime::milestones`, as the core's constants hold them.
+const MARK_HOURS = [10, 25, 50, 100, 250, 500, 1000];
+const MARK_STEP_HOURS = 1000;
+
+/** The first hour mark past `playedMs`. */
+function markAfter(playedMs: number): number {
+  return MARK_HOURS.find((hours) => hours * HOUR_MS > playedMs) ?? (Math.floor(playedMs / (MARK_STEP_HOURS * HOUR_MS)) + 1) * MARK_STEP_HOURS;
+}
+
+/** The hour mark before `hours`, 0 before the first. */
+function markBefore(hours: number): number {
+  const at = MARK_HOURS.indexOf(hours);
+  return at >= 0 ? (MARK_HOURS[at - 1] ?? 0) : Math.max(hours - MARK_STEP_HOURS, MARK_HOURS[MARK_HOURS.length - 1]);
+}
+
+/** The hour marks past `fromMs` up to `toMs`, the smallest first. */
+function marksBetween(fromMs: number, toMs: number): number[] {
+  const marks: number[] = [];
+  for (let hours = markAfter(fromMs); hours * HOUR_MS <= toMs; hours = markAfter(hours * HOUR_MS)) marks.push(hours);
+  return marks;
+}
+
+/**
+ * What `playtime::milestones` in the core sends for the list of every
+ * session: each game's marks and its next hour mark, from the sessions that
+ * are play among `sessions` in the order they began, of two that began at
+ * once the smaller id first, and the playtime from before Vaultime in
+ * `earlierMs`. An hour mark falls on the day its session's time, spread
+ * evenly over it, passed it.
+ */
+export function estimateMilestones(
+  sessions: Session[],
+  earlierMs: Record<string, number> = {},
+  now = Date.now(),
+): Record<string, GameMilestones> {
+  const startOf = (session: Session) => parseVaultimeDate(session.started_at_wall).getTime();
+  const play = sessions.filter(countsAsPlay).sort((a, b) => startOf(a) - startOf(b) || (a.id < b.id ? -1 : 1));
+  const games = new Set([...play.map((session) => session.game_id), ...Object.keys(earlierMs).filter((game) => earlierMs[game] > 0)]);
+  const found: Record<string, GameMilestones> = {};
+  for (const gameId of games) {
+    const earlier = earlierMs[gameId] ?? 0;
+    const reached: Milestone[] = marksBetween(0, earlier).map((hours) => ({
+      game_id: gameId,
+      session_id: null,
+      day: null,
+      what: { kind: "hours", hours },
+    }));
+    let played = earlier;
+    for (const session of play.filter((each) => each.game_id === gameId)) {
+      for (const hours of marksBetween(played, played + session.counted_runtime_ms)) {
+        let left = hours * HOUR_MS - played;
+        const shares = sharesOf(spanOf(session, now)).filter((share) => share.runtime_ms > 0);
+        const share = shares.find((each) => (left -= each.runtime_ms) <= 0) ?? shares.at(-1);
+        reached.push({ game_id: gameId, session_id: session.id, day: share?.day ?? toDayKey(new Date(startOf(session))), what: { kind: "hours", hours } });
+      }
+      played += session.counted_runtime_ms;
+    }
+    const hours = markAfter(played);
+    reached.sort((a, b) => (a.day ?? "").localeCompare(b.day ?? ""));
+    found[gameId] = { reached, next: { hours, from_hours: markBefore(hours), left_ms: hours * HOUR_MS - played } };
+  }
+  return found;
 }
 
 /** Days with play among `sessions`, by local day. */

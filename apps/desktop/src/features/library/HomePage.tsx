@@ -25,7 +25,7 @@ import { useLibrary, usePlaying } from "./library-context";
 
 /** The game you play now or last, the last days in numbers and the games to go back to. */
 export function HomePage() {
-  const { summaries, visible, sessions, folded, before, notes, today, loaded, error, refresh } = useLibrary();
+  const { summaries, visible, sessions, folded, before, milestones, notes, today, loaded, error, refresh } = useLibrary();
   const playing = usePlaying();
   const held = useHeldBack();
   const navigate = useNavigate();
@@ -97,6 +97,7 @@ export function HomePage() {
             playing.has(featured.game.id) ? "now" : held.some((play) => play.gameId === featured.game.id) ? "just" : null
           }
           weekRuntimeMs={recent?.games.find((game) => game.game_id === featured.game.id)?.runtime_ms ?? 0}
+          marks={milestones[featured.game.id]}
         />
       ) : (
         <LibraryHero kind="unplayed" gameCount={visible.length} onDiscover={openDiscover} onAdd={openAdd} />
