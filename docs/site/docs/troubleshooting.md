@@ -86,7 +86,7 @@ Vaultime refuses a certificate that has run out, is not valid yet or names anoth
 
 ### This server runs an older Vaultime
 
-This version of Vaultime needs a server of 0.8 or later, and until the server is updated it cannot connect, sign in or back up there. Whoever runs the server updates it, see [Your own server](own-server.md#updates). Your local history and local backups are not affected.
+This version needs a server of 0.8 or later to connect, sign in and back up, and one of 0.9 or later to create an account, set a new password or recovery key, use **Forgot your password?**, delete the account, move from 0.7 or let a phone join. Until then those steps say its owner needs to update it. Whoever runs the server updates it, see [Your own server](own-server.md#updates). Your local history and local backups are not affected.
 
 ### A paired computer does not answer
 
@@ -172,6 +172,10 @@ Once an hour the server removes the old backups your account no longer keeps and
 ### A backup comes from a newer Vaultime
 
 Vaultime reads backups of a newer version, from a file, a sync folder or the cloud, as long as that version changed nothing in what backups hold. When it did, Vaultime says so and leaves the backup alone. Update Vaultime on this PC from the [website](https://vaultime.org/#download) and try again.
+
+### A backup holds rows that point at games, sessions or devices it does not hold
+
+No Vaultime writes such rows, so the backup is damaged or was made by hand. Vaultime neither restores nor merges it, as such a row could stop a later version from opening the library, and your library stays as it was. Pick another backup. A device on an earlier version that restored such a backup holds those rows too, so its own backups are refused the same way. Update Vaultime there to 0.9 or later, which drops the rows at its next start that reads the key of its ledger, so its backups pass again. A session of a game or a device that library does not hold goes with a note in the ledger, as a session of a removed game does.
 
 ## Starting
 

@@ -10,7 +10,7 @@ Each start of Vaultime in Desktop Mode writes `~/.local/share/com.vaultime.app/l
 {"path":"/home/deck/Vaultime.AppImage","version":"0.9.0"}
 ```
 
-For the AppImage it names the AppImage itself. Start the program it names, so Game Mode runs the copy the player keeps up to date in Desktop Mode, never a second one with an older database or its own updates. Without the file, Vaultime never ran in Desktop Mode, and a start would end with code 10 anyway.
+For the AppImage it names the AppImage itself. Start the program it names, so Game Mode runs the copy the player keeps up to date in Desktop Mode, never a second one with an older database or its own updates. Without the file, no Vaultime of 0.9 or later started in Desktop Mode yet, so ask the player to open Vaultime there once.
 
 Its type for TypeScript is in [`apps/desktop/src/lib/bindings/GameModeLaunch.ts`](https://github.com/vaultime/vaultime/blob/main/apps/desktop/src/lib/bindings/GameModeLaunch.ts).
 
@@ -54,7 +54,7 @@ While it runs, Vaultime answers on a Unix socket at `$XDG_RUNTIME_DIR/vaultime/g
 - `played_today_ms` is the clock time with a game running today and `played_recent_ms` the same over the last `recent_days` days, games side by side counted once, as the journal and the tray count it. Vaultime works out every number, so show them as they come.
 - `key_waits` is true while the ledger's key waits for the keyring or play waits to be signed, so Vaultime shares nothing meanwhile. Desktop Mode settles it.
 - A request of another version or one Vaultime does not know gets `"status": null`, and the answer's `v` says which version it speaks. Send `"v": 1` until a newer version is listed here.
-- The line takes at most 35 bytes with its line end, as Python's `json.dumps` writes the request above at the highest version, and Vaultime closes a connection that sends more, or that has not sent its whole line within 2 seconds, without an answer. It answers one connection after the other.
+- The line takes at most 35 bytes with its line end, as Python's `json.dumps` writes the request above with the largest version, `"v": 4294967295`, and Vaultime closes a connection that sends more, or that has not sent its whole line within 2 seconds, without an answer. It answers one connection after the other.
 - The status changes nothing, so the socket takes no other requests. A connection that gets no answer, as while the database is busy, may ask again.
 
 The socket's folder is the account's alone, as is the socket, and Vaultime closes every connection whose peer the kernel names as another user. The types of the answer for TypeScript are in [`apps/desktop/src/lib/bindings/GameModeAnswer.ts`](https://github.com/vaultime/vaultime/blob/main/apps/desktop/src/lib/bindings/GameModeAnswer.ts) and the files it imports.

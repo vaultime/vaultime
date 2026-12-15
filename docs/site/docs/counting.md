@@ -75,7 +75,7 @@ While a game runs, Vaultime notes its time whenever it switches between active a
 
 ## On a phone
 
-A phone sees no game run. Each time Vaultime comes to the front, it reads from Android's usage history how long each of your games was in front and writes those sessions after the fact.
+A phone sees no game run. Each time Vaultime comes to the front, it reads from Android's usage history how long each of your games was in front and writes those sessions after the fact. While it is closed, it also reads about every hour once new play came, see [Android](platforms.md#android).
 
 - A game counts from when one of its screens comes to the front until none of them is there, the screen turns off or the phone shuts down. A game that crashes stops counting when Android closes its screen. In split screen it keeps counting while another app shows beside it.
 - Play goes into your journal and stats as soon as Vaultime reads it, up to that moment. Coming back to the game within ten minutes continues the same session, so the session stays open until ten minutes passed without the game, and the next read after that ends it, by itself while Vaultime stays open. Until then the journal shows it up to where it was read, Home leads with that game, and the bar at the foot of the window shows how long you played it and until when its session stays open. Your other devices take the open session in with the phone's next sync or backup and add the rest once the phone ended it, see [Several PCs](several-pcs.md#running-sessions).

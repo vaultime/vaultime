@@ -38,13 +38,14 @@ Vaultime notices when a game starts, from any launcher, and keeps the time it wa
 - **Stats for every year.** A calendar of every day, the hours you play and your games month by month, and a picture of your year to share.
 - **Your artwork, your look.** Covers from your own game folders, framed the way you like, and any accent color.
 - **Honest trust labels.** Clock jumps, crashes and most edits made outside Vaultime show up instead of hiding in a total.
-- **On your phone too.** The Android app counts your phone games from Android's usage history and shows the same library, journal and stats.
+- **Linux and the Steam Deck.** X11 and Wayland, with the window in front seen on KDE Plasma, Hyprland, Sway and niri. The Deck in Desktop Mode, and in Game Mode through a Decky Loader plugin once one is published.
+- **On your phone too.** The Android app counts your phone games from Android's usage history, shows the same library, journal and stats, and syncs and backs up new play about every hour while it is closed.
 - **Several devices, one history.** Pair a phone or another PC over your network at home, without any server, or let your devices meet through a sync folder or your own server. Each one shows the play of all of them, counted once.
 - **Backups.** Daily local backups, an encrypted sync folder for your other PCs and optional cloud backup to a Vaultime server you run yourself, on a rented server or a NAS, encrypted on your device before upload.
 
 ## Download
 
-Get the latest version from [vaultime.org](https://vaultime.org/#download) or from the [releases on GitHub](https://github.com/vaultime/vaultime/releases/latest). Vaultime updates itself on one click on Windows, macOS and Linux.
+Get the latest version from [vaultime.org](https://vaultime.org/#download) or from the [releases on GitHub](https://github.com/vaultime/vaultime/releases/latest). Vaultime updates itself with one click on Windows, macOS and Linux.
 
 | System | Package |
 |---|---|
@@ -57,7 +58,7 @@ Get the latest version from [vaultime.org](https://vaultime.org/#download) or fr
 
 ## Documentation
 
-How playtime is counted, what the trust labels mean, how the ledger and merging several PCs work, backups, where your data lives and notes for Linux and macOS are all in the **[documentation](https://vaultime.org/docs/)**.
+How playtime is counted, what the trust labels mean, how the ledger and merging several PCs work, backups, where your data lives and notes for Linux, macOS and the Steam Deck are all in the **[documentation](https://vaultime.org/docs/)**.
 
 Vaultime has no analytics and no telemetry. See the [privacy policy](docs/legal/privacy-policy.md).
 

@@ -1,16 +1,16 @@
 # Steam Deck Game Mode
 
-In Desktop Mode Vaultime runs on the Steam Deck as on any Linux PC. In Game Mode no desktop starts it, so a plugin for Decky Loader starts the same Vaultime without its window. Play in both modes goes into one history, as the play of one PC.
+In Desktop Mode Vaultime runs on the Steam Deck as on any Linux PC. In Game Mode no desktop starts it, so a plugin for Decky Loader can start the same Vaultime without its window. Play in both modes goes into one history, as the play of one PC.
 
 ## Before you play in Game Mode
 
 1. In Desktop Mode, download `Vaultime.AppImage` from the [download section](https://vaultime.org/#download) and keep it in your home folder, as in [Getting started](getting-started.md). SteamOS keeps its system folders read-only, and an update may remove what a package manager installed there, so the AppImage is the Vaultime for the Deck.
 2. Open Vaultime once in Desktop Mode. It sets up its data folder, the login item and the place of its backups there, and Game Mode tracks only after that.
-3. Install a plugin for Decky Loader that starts Vaultime in Game Mode. Vaultime has no plugin of its own: plugin authors start it as [Game Mode for plugin authors](game-mode-plugins.md) describes.
+3. Install a plugin for Decky Loader that starts Vaultime in Game Mode. Game Mode needs such a plugin, and none is published yet, as Vaultime has no plugin of its own. Plugin authors start it as [Game Mode for plugin authors](game-mode-plugins.md) describes.
 
 ## What runs in Game Mode
 
-Vaultime counts your games, keeps its ledger, finds the games your launchers installed, makes its automatic backups and syncs with the sync folder and your devices at home, as in Desktop Mode. With automatic cloud backups on, it uploads the Deck's backup after play as Desktop Mode does, once the newest is an hour old, and tries again an hour later when the server does not answer. The play of your other devices comes in at the next start in Desktop Mode, which merges it. It shows no window, no tray icon and no messages, and it neither updates itself nor changes the login item. The journal, the stats and Settings wait for Desktop Mode, where updates come in too.
+Vaultime counts your games, keeps its ledger, finds the games your launchers installed, makes its automatic backups, hands the Deck's play to the sync folder and syncs with your devices at home, as in Desktop Mode. A sync with your devices at home merges their play in Game Mode too. With automatic cloud backups on, it uploads the Deck's backup after play as Desktop Mode does, once the newest is an hour old, and tries again an hour later when the server does not answer. The newer backups of your other devices in the sync folder and on your cloud server come in at the next start in Desktop Mode, which merges them. It shows no window, no tray icon and no messages, and it neither updates itself nor changes the login item. The journal, the stats and Settings wait for Desktop Mode, where updates come in too.
 
 - **The window in front.** gamescope, which draws the screen in Game Mode, tells Vaultime which window is in front. A game counts as in front while you play it, and Steam's menu or the Quick Access menu over it count as a switch away after 15 seconds, as another window in front does on a PC.
 - **Whether you are there.** Key presses, touches and mouse moves in gamescope's windows count, and so do controllers, the Deck's own included where the system lets Vaultime read them. Without input the game's own activity decides, as on a desktop where Vaultime does not see every input.

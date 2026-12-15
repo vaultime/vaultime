@@ -306,6 +306,7 @@ pub mod game_mode {
 
             let docs = include_str!("../../../../docs/site/docs/game-mode-plugins.md");
             assert!(docs.contains(&format!("at most {} bytes", request_max_bytes())));
+            assert!(docs.contains(&format!("`\"v\": {}`", u32::MAX)));
             let timeout = GAME_MODE_STATUS_TIMEOUT.as_secs();
             assert!(docs.contains(&format!("within {timeout} seconds")));
         }
