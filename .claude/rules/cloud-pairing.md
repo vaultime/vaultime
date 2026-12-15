@@ -68,14 +68,16 @@ The cloud client and server, phone links and pairing at home. The docs of
   (`end_claimed`), as the join's agreement still opens the grant.
 - Sign-outs a server has not heard of wait in `SIGN_OUT_SLOTS` slots of
   the credential store, each a whole entry with its server, path, refresh
-  token, end and trusted certificate or authority. A new one takes the
+  token, end and trusted certificate or authority, kept as bytes, as
+  Windows keeps text as UTF-16 in twice the room. A new one takes the
   first free slot, telling deletes only its own, and the places 0.8
-  filled read as slots. A sign-out goes into its slot before the record
-  goes, and where no slot takes it the server is told first. A full outbox
-  refuses a new sign-in or join (`outbox_has_room`). A slot goes
-  `SIGN_OUT_RETRY_DAYS` past the end its server named, counted at most
-  `SIGN_OUT_END_MAX_DAYS` from when it was kept, so a server that names a
-  later end holds no slot for ever (`PendingSignOut::new`).
+  filled read as slots, also as the UTF-16 Windows kept them in. A
+  sign-out goes into its slot before the record goes, and where no slot
+  takes it the server is told first. A full outbox refuses a new sign-in
+  or join (`outbox_has_room`). A slot goes `SIGN_OUT_RETRY_DAYS` past the
+  end its server named, counted at most `SIGN_OUT_END_MAX_DAYS` from when
+  it was kept, so a server that names a later end holds no slot for ever
+  (`PendingSignOut::new`).
 - Every write to the credential store is read back and compared, and on
   Android an empty commit of the store's file says whether the disk took
   it, as the store keeps no answer of its own (`secure_storage.rs`). So a

@@ -406,12 +406,58 @@ pub fn load_account_key(account_id: &str) -> Result<Option<Secret>> {
     }))
 }
 
+/// Keeps a sign-out as bytes, so it may take a whole credential of
+/// Windows, which keeps text as UTF-16 in twice the room.
 pub fn store_pending_sign_out(place: usize, json: &str) -> Result<()> {
-    write(&format!("{PENDING_SIGN_OUT_ACCOUNT_PREFIX}{place}"), json)
+    write_kept(
+        &format!("{PENDING_SIGN_OUT_ACCOUNT_PREFIX}{place}"),
+        Kept::Bytes(json.as_bytes()),
+    )
 }
 
+/// The sign-out kept at `place`, also one 0.8 kept as text.
 pub fn load_pending_sign_out(place: usize) -> Result<Option<Secret>> {
-    read(&format!("{PENDING_SIGN_OUT_ACCOUNT_PREFIX}{place}"))
+    read_kept(
+        &format!("{PENDING_SIGN_OUT_ACCOUNT_PREFIX}{place}"),
+        Form::Bytes,
+    )?
+    .map(json_text)
+    .transpose()
+}
+
+/// Keeps a sign-out as Windows keeps text, as 0.8 did there.
+#[cfg(test)]
+pub fn store_pending_sign_out_as_utf16(place: usize, json: &str) -> Result<()> {
+    let bytes: Vec<u8> = json.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    write_kept(
+        &format!("{PENDING_SIGN_OUT_ACCOUNT_PREFIX}{place}"),
+        Kept::Bytes(&bytes),
+    )
+}
+
+/// The text of the JSON `bytes`, kept as bytes or as text, which Windows
+/// keeps as UTF-16: JSON starts with a character of ASCII, whose second
+/// byte in UTF-16 is zero, which UTF-8 never has there.
+fn json_text(bytes: SecretBytes) -> Result<Secret> {
+    if bytes.get(1) != Some(&0) {
+        return into_text(bytes);
+    }
+    let units = Zeroizing::new(
+        bytes
+            .chunks(2)
+            .map(|pair| match pair {
+                [low, high] => Some(u16::from_le_bytes([*low, *high])),
+                _ => None,
+            })
+            .collect::<Option<Vec<u16>>>(),
+    );
+    units
+        .as_deref()
+        .and_then(|units| String::from_utf16(units).ok())
+        .map(Zeroizing::new)
+        .ok_or_else(|| {
+            VaultimeError::Cloud("secure storage error: a secret that is no text".into())
+        })
 }
 
 pub fn clear_pending_sign_out(place: usize) -> Result<()> {

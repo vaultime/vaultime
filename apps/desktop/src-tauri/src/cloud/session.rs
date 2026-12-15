@@ -1883,12 +1883,25 @@ mod tests {
 
     #[test]
     fn old_places_read_as_slots() {
-        // 0.8 kept them one after another, also past the slots.
+        // 0.8 kept them one after another, also past the slots, as text,
+        // which Windows keeps as UTF-16 and the others as UTF-8.
         for place in 0..SIGN_OUT_SLOTS + 2 {
             let json = serde_json::to_string(&sign_out(&place.to_string())).unwrap();
-            secure_storage::store_pending_sign_out(place, &json).unwrap();
+            if place % 2 == 0 {
+                secure_storage::store_pending_sign_out_as_utf16(place, &json).unwrap();
+            } else {
+                secure_storage::store_pending_sign_out(place, &json).unwrap();
+            }
         }
         assert_eq!(held_sign_outs().unwrap().len(), SIGN_OUT_SLOTS + 2);
+    }
+
+    #[test]
+    fn slot_takes_whole_credential() {
+        // More than a credential of Windows holds as text.
+        let long = sign_out(&"r".repeat(crate::constants::CREDENTIAL_MAX_BYTES * 3 / 4));
+        keep_for_later(long.clone());
+        assert_eq!(held_sign_outs().unwrap(), [long]);
     }
 
     #[test]
