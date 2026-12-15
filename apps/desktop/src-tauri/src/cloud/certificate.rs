@@ -6,8 +6,9 @@
 //! player trusted by its fingerprint, or on a phone that joined through a
 //! PC, the authority the PC trusts for it. A refused certificate of an
 //! unknown issuer is kept, so the page can show its fingerprint and ask,
-//! and so is the certificate the checks let through with its chain, which
-//! a QR code passes on.
+//! as is why the checks refused one that no fingerprint lets through, so
+//! the page says what to do, and the certificate the checks let through
+//! with its chain, which a QR code passes on.
 
 use std::iter;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -28,11 +29,82 @@ use crate::backup::server::typed_address;
 use crate::error::{PinnedBy, Result, VaultimeError};
 use crate::secure_storage;
 
+/// What the page says of a certificate that ran out.
+const RAN_OUT: &str = concat!(
+    "this server's certificate has run out. Renew it on the server, or check the date and time of this ",
+    device!(),
+    "."
+);
+/// What the page says of a certificate that is not valid yet.
+const NOT_YET_VALID: &str = concat!(
+    "this server's certificate is not valid yet. Check the date and time of this ",
+    device!(),
+    "."
+);
+/// What the page says of a certificate for another name than the address.
+const NAMES_ANOTHER: &str = "this server's certificate names another server. Check the address, or give the server a certificate for it.";
+/// What the page says once the authority a phone keeps for its server ran
+/// out, which only a new code replaces.
+const AUTHORITY_RAN_OUT: &str = concat!(
+    "the authority this ",
+    device!(),
+    " trusts for this server has run out. Renew it, then sign out and scan a new code from your computer."
+);
+/// What the page says of a certificate the checks refuse for another rule.
+const BROKEN: &str = concat!(
+    "this server's certificate does not pass the checks of this ",
+    device!(),
+    ". Give the server a new certificate."
+);
+
+/// Why the checks refused a certificate that no fingerprint lets through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Problem {
+    RanOut,
+    NotYetValid,
+    NamesAnother,
+    /// The authority a phone keeps for the server ran out.
+    AuthorityRanOut,
+    /// It breaks another rule, as one that was revoked.
+    Broken,
+}
+
+impl Problem {
+    /// Why `error` refused a certificate, if it refused one.
+    fn of(error: &rustls::Error) -> Option<Self> {
+        let rustls::Error::InvalidCertificate(error) = error else {
+            return None;
+        };
+        Some(match error {
+            CertificateError::Expired | CertificateError::ExpiredContext { .. } => Self::RanOut,
+            CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => {
+                Self::NotYetValid
+            }
+            CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => {
+                Self::NamesAnother
+            }
+            _ => Self::Broken,
+        })
+    }
+
+    fn message(self) -> &'static str {
+        match self {
+            Self::RanOut => RAN_OUT,
+            Self::NotYetValid => NOT_YET_VALID,
+            Self::NamesAnother => NAMES_ANOTHER,
+            Self::AuthorityRanOut => AUTHORITY_RAN_OUT,
+            Self::Broken => BROKEN,
+        }
+    }
+}
+
 /// The certificate the checks of one client refused, for the error of the
 /// request that failed, and the one they let through last.
 #[derive(Clone, Debug, Default)]
 pub struct Refused {
     fingerprint: Arc<Mutex<Option<String>>>,
+    /// Why they refused one that no fingerprint lets through.
+    problem: Arc<Mutex<Option<Problem>>>,
     seen: Arc<Mutex<Option<Seen>>>,
     /// Where the certificate or the authority came from that the checks
     /// trusted beyond the system's, if any.
@@ -77,20 +149,33 @@ impl Refused {
             .unwrap_or_else(PoisonError::into_inner) = Some(fingerprint);
     }
 
+    fn fail(&self, problem: Option<Problem>) {
+        if problem.is_some() {
+            *self.problem.lock().unwrap_or_else(PoisonError::into_inner) = problem;
+        }
+    }
+
     /// The error for a request that failed: the certificate it refused, when
-    /// it was one of an unknown issuer, else `otherwise`.
+    /// it was one of an unknown issuer, why it refused one that no
+    /// fingerprint lets through, else `otherwise`.
     pub fn explain(&self, otherwise: VaultimeError) -> VaultimeError {
         let refused = self
             .fingerprint
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        match refused {
-            Some(fingerprint) => VaultimeError::UntrustedCertificate {
+        let problem = self
+            .problem
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        match (refused, problem) {
+            (Some(fingerprint), _) => VaultimeError::UntrustedCertificate {
                 fingerprint,
                 pinned: self.pinned,
             },
-            None => otherwise,
+            (None, Some(problem)) => VaultimeError::Cloud(problem.message().into()),
+            (None, None) => otherwise,
         }
     }
 }
@@ -326,6 +411,8 @@ impl ServerCertVerifier for Pinned {
         // keeps. An expired or misnamed one of a public server stays
         // refused.
         if !self.unknown_issuer(&checked, end_entity, now) {
+            self.refused
+                .fail(checked.as_ref().err().and_then(Problem::of));
             return checked;
         }
         // The authority a phone keeps for this server vouches for each
@@ -339,7 +426,15 @@ impl ServerCertVerifier for Pinned {
                 // One that ends in it but expired or names another server
                 // stays refused, while one of another authority, as one set
                 // up anew, asks as a changed certificate does.
-                Err(error) if !anchor::another_issuer(&error) => return Err(error),
+                Err(error) if !anchor::another_issuer(&error) => {
+                    let problem = if anchor.ran_out(now) {
+                        Some(Problem::AuthorityRanOut)
+                    } else {
+                        Problem::of(&error)
+                    };
+                    self.refused.fail(problem);
+                    return Err(error);
+                }
                 Err(_) => {}
             }
         }
@@ -399,7 +494,9 @@ mod tests {
     use super::*;
     use crate::backup::server;
     use crate::cloud::client::Server;
-    use crate::cloud::fake::serve_tls;
+    use crate::cloud::fake::{
+        TestAuthority, TestCertificate, issuer_params, serve_tls, serve_tls_for,
+    };
     use crate::cloud::keys::AccountKey;
     use crate::cloud::session::Online;
 
@@ -453,6 +550,87 @@ mod tests {
             .self_signed(&rcgen::KeyPair::generate().unwrap())
             .unwrap();
         assert!(!pinned.vouches_for_itself(&CertificateDer::from(expired.der().to_vec()), now));
+    }
+
+    /// The messages of the health check's error and of a request's at
+    /// `address`.
+    fn messages(address: &str) -> [String; 2] {
+        let check = server::check(address).unwrap_err();
+        let api = Server::new(address).unwrap();
+        let request = api
+            .send::<serde_json::Value>(api.request(Method::GET, "/healthz", None))
+            .unwrap_err();
+        [check, request].map(|error| error.user_message())
+    }
+
+    #[test]
+    fn says_why_certificate_refused() {
+        let authority = TestAuthority::new();
+        trust_authority(Some(authority.root()));
+        let dated = |from: i32, until: i32| {
+            let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()]).unwrap();
+            params.not_before = rcgen::date_time_ymd(from, 1, 1);
+            params.not_after = rcgen::date_time_ymd(until, 1, 1);
+            authority.sign(params)
+        };
+        for (certificate, says) in [
+            (dated(2019, 2020), "has run out. Renew it"),
+            (dated(2999, 3000), "is not valid yet"),
+            (authority.leaf("localhost"), "names another server"),
+        ] {
+            // The server answers nothing, as each handshake fails.
+            let (address, _) = serve_tls_for(certificate, |_| vec![health()]);
+            for message in messages(&address) {
+                assert!(message.contains(says), "{message}");
+            }
+        }
+        trust_authority(None);
+    }
+
+    #[test]
+    fn authority_says_why_refused() {
+        // A phone whose own checks know none of these authorities.
+        let provider = provider();
+        let mut roots = RootCertStore::empty();
+        roots.add(TestCertificate::signed().1).unwrap();
+        let system: Arc<dyn ServerCertVerifier> =
+            rustls::client::WebPkiServerVerifier::builder_with_provider(
+                Arc::new(roots),
+                Arc::clone(&provider),
+            )
+            .build()
+            .unwrap();
+        let message = |authority: &TestAuthority, leaf: &TestCertificate| {
+            let pinned = Pinned {
+                system: Arc::clone(&system),
+                provider: Arc::clone(&provider),
+                pin: None,
+                anchor: Some(anchor::of_root(&authority.root())),
+                refused: Refused {
+                    pinned: Some(PinnedBy::ThisDevice),
+                    ..Refused::default()
+                },
+            };
+            let (end_entity, intermediates) = leaf.chain().split_first().unwrap();
+            let name = ServerName::try_from("127.0.0.1").unwrap();
+            pinned
+                .verify_server_cert(end_entity, intermediates, &name, &[], UnixTime::now())
+                .unwrap_err();
+            let error = pinned
+                .refused
+                .explain(VaultimeError::Offline(String::new()));
+            error.user_message()
+        };
+        let current = TestAuthority::new();
+        let misnamed = message(&current, &current.leaf("localhost"));
+        assert!(misnamed.contains("names another server"), "{misnamed}");
+        let mut root = issuer_params("Test Root");
+        root.not_before = rcgen::date_time_ymd(2019, 1, 1);
+        root.not_after = rcgen::date_time_ymd(2020, 1, 1);
+        let key = rcgen::KeyPair::generate().unwrap();
+        let old = TestAuthority::of(root, key, issuer_params("Test Intermediate"));
+        let ran_out = message(&old, &old.leaf("127.0.0.1"));
+        assert!(ran_out.contains("scan a new code"), "{ran_out}");
     }
 
     #[test]

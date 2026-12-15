@@ -80,6 +80,10 @@ Sessions the ledger knows are gone from the history without a note that you remo
 
 Check the address for typing errors and that the server runs. Vaultime reaches servers over https only, so the address needs a certificate, as [Your own server](own-server.md) sets up. Plain http works only for a server on the same PC.
 
+### The server's certificate has run out or names another server
+
+Vaultime refuses a certificate that has run out, is not valid yet or names another server than the address you typed, and says which. Renew the certificate on the server, which Caddy and most authorities at home do by themselves, connect with the address the certificate names, and check the date and time of the device, as a clock that is off makes a valid certificate look out of date. A phone that joined through an authority your PC trusts says when the authority's own certificate has run out: renew the authority, then sign out on the phone and scan a new code from the PC. A certificate refused for any other reason, as one that was revoked, says that it does not pass the device's checks.
+
 ### This server runs an older Vaultime
 
 This version of Vaultime needs a server of 0.8 or later, and until the server is updated it cannot connect, sign in or back up there. Whoever runs the server updates it, see [Your own server](own-server.md#updates). Your local history and local backups are not affected.

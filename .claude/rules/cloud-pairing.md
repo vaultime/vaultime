@@ -103,7 +103,10 @@ The cloud client and server, phone links and pairing at home. The docs of
   compared its fingerprint, and then only that certificate for that
   address, kept in the credential store (`cloud/certificate.rs`). Only a
   refusal for an unknown issuer offers it, never one for an expired or
-  misnamed certificate.
+  misnamed certificate. Such a refusal says what happened and what to do
+  (`Refused::explain`): the certificate ran out, is not valid yet, names
+  another server or breaks another rule, or a phone's authority ran out,
+  never that the server could not be reached.
 - On Android the core checks certificates with Android's own checks and
   keeps the sign-in in a store sealed by the Keystore (`phone/android.rs`).
   Gradle takes the Kotlin half of the checks at the version `Cargo.lock`
