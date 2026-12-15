@@ -33,6 +33,10 @@ each step works.
   evdev on Linux, and GameController's extended gamepads on macOS, read on
   the main queue only (`platform/controller/`). Never open keyboards or
   mice directly.
+- On Wayland the X server's window in front counts only where the window
+  manager lists it as a client (`_NET_CLIENT_LIST`), as KWin since 6.5 and
+  wlroots since 0.20 point it at a window of their own while a Wayland
+  window has the focus.
 - gamescope shows the game it runs inside its own window, so its window in
   front counts for a game whose process runs below it (`observe::fronts`),
   gamescope known by its program, or by its name where file capabilities

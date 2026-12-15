@@ -216,6 +216,15 @@ fn foreground_known(foreground_pid: Option<u32>) -> bool {
         || std::env::var_os("WAYLAND_DISPLAY").is_none()
 }
 
+/// Whether `window`, the X server's window in front on Wayland, is one of
+/// the windows the window manager lists as its clients, `clients`, None
+/// where it lists none. `KWin` since Plasma 6.5 and wlroots since 0.20
+/// point it at a window of their own while a Wayland window has the focus.
+#[cfg(any(target_os = "linux", test))]
+fn listed_client(window: u32, clients: Option<impl IntoIterator<Item = u32>>) -> bool {
+    clients.is_none_or(|clients| clients.into_iter().any(|client| client == window))
+}
+
 /// The process of the UWP app in a frame that process `frame` runs, from the
 /// processes of the frame's child windows: the first one of another process.
 #[cfg(any(windows, test))]
@@ -429,6 +438,7 @@ mod imp {
         connection: RustConnection,
         root: Window,
         active_window: Atom,
+        client_list: Atom,
         window_pid: Atom,
         screensaver: bool,
         /// Whether the X server can name the process behind a window.
@@ -443,6 +453,7 @@ mod imp {
                 Some(connection.intern_atom(false, name).ok()?.reply().ok()?.atom)
             };
             let active_window = atom(b"_NET_ACTIVE_WINDOW")?;
+            let client_list = atom(b"_NET_CLIENT_LIST")?;
             let window_pid = atom(b"_NET_WM_PID")?;
             let screensaver = connection
                 .screensaver_query_version(1, 1)
@@ -461,6 +472,7 @@ mod imp {
                 connection,
                 root,
                 active_window,
+                client_list,
                 window_pid,
                 screensaver,
                 resource,
@@ -485,6 +497,7 @@ mod imp {
             let window = self.property(self.root, self.active_window, AtomEnum::WINDOW)?;
             match window {
                 None | Some(0) => Ok(None),
+                Some(window) if wayland_session() && !self.lists_client(window)? => Ok(None),
                 Some(window) => {
                     if self.resource
                         && let Some(pid) = self.client_pid(window)?
@@ -494,6 +507,22 @@ mod imp {
                     self.property(window, self.window_pid, AtomEnum::CARDINAL)
                 }
             }
+        }
+
+        /// Whether the window manager lists `window` as one of its clients.
+        fn lists_client(&self, window: Window) -> Result<bool, ReplyError> {
+            let reply = self
+                .connection
+                .get_property(
+                    false,
+                    self.root,
+                    self.client_list,
+                    AtomEnum::WINDOW,
+                    0,
+                    u32::MAX,
+                )?
+                .reply()?;
+            Ok(super::listed_client(window, reply.value32()))
         }
 
         /// The process behind `window` as the X server knows it. Unlike
@@ -1069,6 +1098,17 @@ mod tests {
         assert_eq!(
             readings.note(DesktopIdle::Unsupported, second, now, None),
             IdleTime::Unknown
+        );
+    }
+
+    #[test]
+    fn own_window_is_no_client() {
+        // KWin's window for no focus, which its list of clients leaves out.
+        assert!(!listed_client(9, Some([3, 4])));
+        assert!(listed_client(4, Some([3, 4])));
+        assert!(
+            listed_client(9, None::<[u32; 0]>),
+            "a manager that lists none"
         );
     }
 
