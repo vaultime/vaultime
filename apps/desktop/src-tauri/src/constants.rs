@@ -1221,18 +1221,19 @@ pub const MAX_LEDGER_KEYS_PER_PC: usize = 64;
 /// out there from the longest fields and `MAX_LEDGER_KEYS_PER_PC`.
 pub const LINK_REQUEST_MAX_HEX_CHARS: usize = 42_360;
 /// Bits of the largest key of RSA the TLS library checks a signature with,
-/// fixed by its algorithms.
+/// fixed by its algorithms. Same as `RSA_KEY_MAX_BITS` in the API's
+/// `constants.rs`.
 pub const RSA_KEY_MAX_BITS: usize = 8192;
 /// Bytes of the largest public exponent of RSA the TLS library takes: 33
 /// bits, or 32 with the zero byte that keeps the top one positive, fixed by
-/// it.
+/// it. Same as `RSA_EXPONENT_MAX_BYTES` in the API's `constants.rs`.
 pub const RSA_EXPONENT_MAX_BYTES: usize = 5;
 /// Bytes of the algorithm a public key info of RSA names, rsaEncryption
 /// with its empty parameters, fixed by RFC 3279.
 pub const RSA_ALGORITHM_BYTES: usize = 15;
 /// Bytes of a DER value whose contents take `length` bytes: its tag, its
 /// length in one byte below 128, else its bytes after one that counts them,
-/// and the contents.
+/// and the contents. Same as `der_bytes` in the API's `constants.rs`.
 pub const fn der_bytes(length: usize) -> usize {
     let length_bytes = if length < 0x80 {
         1
@@ -1246,7 +1247,9 @@ pub const fn der_bytes(length: usize) -> usize {
 /// public key info without its outer header, as webpki holds it, for a key
 /// of RSA of `RSA_KEY_MAX_BITS` with the largest exponent, which takes more
 /// than any key of elliptic curves. The phone's sign-in record names it by
-/// its pin, and an entry of its own keeps it whole.
+/// its pin, and an entry of its own keeps it whole. Same as
+/// `LINK_AUTHORITY_KEY_MAX_BYTES` in the API's `constants.rs`, worked out
+/// the same way there.
 pub const AUTHORITY_KEY_MAX_BYTES: usize = {
     // The modulus with the zero byte that keeps it positive and the
     // exponent, in a sequence in a bit string with its count of unused
@@ -1255,12 +1258,57 @@ pub const AUTHORITY_KEY_MAX_BYTES: usize = {
     let numbers = der_bytes(modulus) + der_bytes(RSA_EXPONENT_MAX_BYTES);
     RSA_ALGORITHM_BYTES + der_bytes(1 + der_bytes(numbers))
 };
-/// Longest grant of a PC for a phone the server takes, as hex. Same as
-/// `MAX_LINK_GRANT_HEX_CHARS` in the API's `constants.rs`, worked out there
-/// from the longest fields and `MAX_LEDGER_KEYS_PER_PC`. A grant carries
-/// the authority of its server only within it, so the answer to a claim
-/// stays within what a phone reads, also one of 0.8.
-pub const LINK_GRANT_MAX_HEX_CHARS: usize = 37_012;
+/// Characters of `bytes` in base64url without padding. Same as
+/// `base64_chars` in the API's `constants.rs`.
+pub const fn base64_chars(bytes: usize) -> usize {
+    (bytes * 4).div_ceil(3)
+}
+/// A UUID in its text form, as a ledger names its device, fixed by its
+/// format.
+pub const UUID_CHARS: usize = 36;
+/// Most digits of the end of a certificate in seconds since 1970: the end
+/// of 9999, the latest a certificate names, fixed by RFC 5280. Same as
+/// `CERTIFICATE_END_MAX_DIGITS` in the API's `constants.rs`.
+pub const CERTIFICATE_END_MAX_DIGITS: usize = 12;
+/// What sealing for a link adds to what it seals: the nonce and the tag of
+/// XChaCha20-Poly1305, fixed by the format. Same as `SEAL_OVERHEAD_BYTES`
+/// in the API's `constants.rs`.
+pub const LINK_SEAL_OVERHEAD_BYTES: usize = 24 + 16;
+/// Longest grant of a PC for a phone the server takes, as hex: the account
+/// key with the key of 0.7 beside it, the PC's ledger id, the largest
+/// authority and `MAX_LEDGER_KEYS_PER_PC` ledger keys with their proofs,
+/// sealed, as long as the largest grant `largest_grant_fits_the_server`
+/// builds. Same as `MAX_LINK_GRANT_HEX_CHARS` in the API's `constants.rs`,
+/// worked out the same way there. A PC seals one this long only for a
+/// phone of `LINK_GRANT_GROWN_SINCE` or later.
+pub const LINK_GRANT_MAX_HEX_CHARS: usize = {
+    // Both keys as hex.
+    let fixed = r#"{"account_key":"","device_id":"","ledger_keys":[],"proofs":[]}"#.len()
+        + 2 * 2 * ACCOUNT_KEY_BYTES
+        + UUID_CHARS;
+    let authority = r#","anchor":{"key":"","until":}"#.len()
+        + base64_chars(AUTHORITY_KEY_MAX_BYTES)
+        + CERTIFICATE_END_MAX_DIGITS;
+    // Each key in its list and in its proof with its signature, the last
+    // in each list without its comma.
+    let key = r#""","#.len()
+        + LEDGER_KEY_HEX_CHARS
+        + r#"{"key":"","signature":""},"#.len()
+        + LEDGER_KEY_HEX_CHARS
+        + LEDGER_SIGNATURE_HEX_CHARS;
+    let keys = MAX_LEDGER_KEYS_PER_PC * key - ",,".len();
+    2 * (fixed + authority + keys + LINK_SEAL_OVERHEAD_BYTES)
+};
+/// Longest grant a phone before `LINK_GRANT_GROWN_SINCE` reads, as hex:
+/// the most a server of 0.8 took, the longest fields and
+/// `MAX_LEDGER_KEYS_PER_PC` without an authority. A grant for such a phone
+/// carries the authority of its server only within it, so the answer to
+/// its claim stays within what it reads.
+pub const LINK_GRANT_OLD_MAX_HEX_CHARS: usize = 37_012;
+/// The first version of Vaultime, its major and minor number, whose phones
+/// read a grant up to `LINK_GRANT_MAX_HEX_CHARS`, as a phone's sealed
+/// request names it.
+pub const LINK_GRANT_GROWN_SINCE: (u64, u64) = (0, 9);
 /// The id an image goes by on the cloud server, an HMAC-SHA256 as hex,
 /// fixed by its format.
 pub const CLOUD_IMAGE_ID_HEX_CHARS: usize = 64;
@@ -1268,11 +1316,16 @@ pub const CLOUD_IMAGE_ID_HEX_CHARS: usize = 64;
 /// `MAX_BACKUP_RECORD_BYTES` in the API's `constants.rs`, worked out there
 /// from the caps of its fields.
 pub const CLOUD_BACKUP_RECORD_MAX_BYTES: usize = 11_247;
-/// Largest answer of the cloud server that lists nothing, in bytes: a
-/// phone's claim with the grant a PC sealed for it. Same as
-/// `MAX_SINGLE_ANSWER_BYTES` in the API's `constants.rs`, worked out there
+/// Largest session of a device the cloud server hands out, in bytes. Same
+/// as `MAX_SESSION_BYTES` in the API's `constants.rs`, worked out there
 /// from the caps of its fields.
-pub const CLOUD_ANSWER_MAX_BYTES: usize = 44_584;
+pub const CLOUD_SESSION_MAX_BYTES: usize = 7_549;
+/// Largest answer of the cloud server that lists nothing, in bytes: a
+/// phone's claim, with its session and the grant a PC sealed for it. Same
+/// as `MAX_SINGLE_ANSWER_BYTES` in the API's `constants.rs`, worked out the
+/// same way there.
+pub const CLOUD_ANSWER_MAX_BYTES: usize =
+    r#"{"session":,"grant":""}"#.len() + CLOUD_SESSION_MAX_BYTES + LINK_GRANT_MAX_HEX_CHARS;
 /// Largest list of an account's backups the cloud server answers, in bytes.
 /// Same as `MAX_BACKUP_LIST_BYTES` in the API's `constants.rs`, worked out
 /// there from the caps of what it holds.

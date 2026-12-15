@@ -184,10 +184,15 @@ The cloud client and server, phone links and pairing at home. The docs of
   or constraints. The phone tries each issuer a chain names as the
   authority's name, and takes a chain for the one name the PC checked. A
   root the list lacks, as it may one a Windows policy or a Mac profile
-  adds, one that ran out, a larger key, and a grant that would pass
-  `LINK_GRANT_MAX_HEX_CHARS` with it, which a phone of 0.8 reads at most,
-  leave none, so the grant's cap stays as in 0.8. `anchor::rsa_8192` keeps
-  a chain of such a key for the tests, as making one takes seconds.
+  adds, one that ran out and a larger key leave none. A grant for a phone
+  whose sealed request names a version from `LINK_GRANT_GROWN_SINCE` on
+  may take `LINK_GRANT_MAX_HEX_CHARS`, which holds the largest authority
+  beside every ledger key and which the server takes, while one for an
+  older phone, as a development build before its version is raised, keeps
+  within `LINK_GRANT_OLD_MAX_HEX_CHARS`, the most a phone of 0.8 reads, and
+  leaves the authority out where it would pass that (`grant_cap`).
+  `anchor::rsa_8192` keeps a chain of such a key for the tests, as making
+  one takes seconds.
 - A phone whose own checks refuse the claim's chain as one of an unknown
   issuer keeps the grant's authority in the record (`Trust::Anchor`) where
   it vouches for the chain of the code's certificate for the server's name

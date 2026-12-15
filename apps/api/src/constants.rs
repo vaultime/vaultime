@@ -336,6 +336,40 @@ pub const LINK_GRANT_FIXED_BYTES: usize =
     r#"{"account_key":"","device_id":"","ledger_keys":[],"proofs":[]}"#.len()
         + LINK_ACCOUNT_KEY_HEX_CHARS
         + LEDGER_DEVICE_ID_CHARS;
+/// Bits of the largest key of RSA the app's TLS library checks a signature
+/// with, fixed by its algorithms. Same as `RSA_KEY_MAX_BITS` in the desktop
+/// core's `constants.rs`.
+pub const RSA_KEY_MAX_BITS: usize = 8192;
+/// Bytes of the largest public exponent of RSA the app's TLS library
+/// takes: 33 bits, or 32 with the zero byte that keeps the top one
+/// positive, fixed by it. Same as `RSA_EXPONENT_MAX_BYTES` in the desktop
+/// core's `constants.rs`.
+pub const RSA_EXPONENT_MAX_BYTES: usize = 5;
+/// Bytes of the algorithm a public key info of RSA names, rsaEncryption
+/// with its empty parameters, fixed by RFC 3279.
+pub const RSA_ALGORITHM_BYTES: usize = 15;
+/// Most bytes of the key of the authority a PC's grant hands a phone: its
+/// public key info without its outer header, for a key of RSA of
+/// `RSA_KEY_MAX_BITS` with the largest exponent, which takes more than any
+/// key of elliptic curves. Same as `AUTHORITY_KEY_MAX_BYTES` in the desktop
+/// core's `constants.rs`, worked out the same way there.
+pub const LINK_AUTHORITY_KEY_MAX_BYTES: usize = {
+    // The modulus with the zero byte that keeps it positive and the
+    // exponent, in a sequence in a bit string with its count of unused
+    // bits, after the algorithm.
+    let modulus = RSA_KEY_MAX_BITS / u8::BITS as usize + 1;
+    let numbers = der_bytes(modulus) + der_bytes(RSA_EXPONENT_MAX_BYTES);
+    RSA_ALGORITHM_BYTES + der_bytes(1 + der_bytes(numbers))
+};
+/// Most digits of the end of a certificate in seconds since 1970: the end
+/// of 9999, the latest a certificate names, fixed by RFC 5280.
+pub const CERTIFICATE_END_MAX_DIGITS: usize = 12;
+/// Bytes the authority of the server adds to a PC's grant for a phone of
+/// 0.9 or later before sealing: its key in base64url without padding and
+/// the end of its certificate.
+pub const LINK_GRANT_AUTHORITY_BYTES: usize = r#","anchor":{"key":"","until":}"#.len()
+    + base64_chars(LINK_AUTHORITY_KEY_MAX_BYTES)
+    + CERTIFICATE_END_MAX_DIGITS;
 /// Longest sealed request of a joining phone, as hex: every field at its
 /// longest and as many ledger keys with their proofs as a PC may register,
 /// which the app sends at most, sealed. Same as `LINK_REQUEST_MAX_HEX_CHARS`
@@ -344,13 +378,18 @@ pub const MAX_LINK_REQUEST_HEX_CHARS: usize = 2
     * (LINK_REQUEST_FIXED_BYTES
         + MAX_LEDGER_KEYS_PER_PC as usize * LINK_KEY_BYTES
         + SEAL_OVERHEAD_BYTES);
-/// Longest grant a PC seals for a phone, as hex: the account key and as
-/// many ledger keys with their proofs as a PC may register, which the app
-/// sends at most, sealed. Same as `LINK_GRANT_MAX_HEX_CHARS` in the desktop
-/// core's `constants.rs`, whose test builds the largest.
+/// Longest grant a PC seals for a phone, as hex: the account key, the
+/// authority of the server and as many ledger keys with their proofs as a
+/// PC may register, the last in each of the two lists without its comma,
+/// which the app sends at most, sealed. Same as `LINK_GRANT_MAX_HEX_CHARS`
+/// in the desktop core's `constants.rs`, worked out the same way there,
+/// whose test builds a grant this long. A phone before 0.9 reads a grant
+/// without the authority at most, and the PC keeps within that for one.
 pub const MAX_LINK_GRANT_HEX_CHARS: usize = 2
     * (LINK_GRANT_FIXED_BYTES
+        + LINK_GRANT_AUTHORITY_BYTES
         + MAX_LEDGER_KEYS_PER_PC as usize * LINK_KEY_BYTES
+        - ",,".len()
         + SEAL_OVERHEAD_BYTES);
 /// How often the server removes stale uploads, unused artwork and expired
 /// sessions, in seconds.
@@ -576,6 +615,19 @@ pub const fn base64_chars(bytes: usize) -> usize {
     (bytes * 4).div_ceil(3)
 }
 
+/// Bytes of a DER value whose contents take `length` bytes: its tag, its
+/// length in one byte below 128, else its bytes after one that counts them,
+/// and the contents. Same as `der_bytes` in the desktop core's
+/// `constants.rs`.
+pub const fn der_bytes(length: usize) -> usize {
+    let length_bytes = if length < 0x80 {
+        1
+    } else {
+        1 + length.bit_width().div_ceil(u8::BITS) as usize
+    };
+    1 + length_bytes + length
+}
+
 /// Largest device a list names, every field at its longest. A device of
 /// 0.7 may still go by an id in the clear.
 pub const MAX_DEVICE_BYTES: usize = r#"{"id":"","client_device_id":"","device_name":"","platform":"","app_version":"","sealed_name":"","registered_at":"","last_seen_at":""}"#.len()
@@ -598,7 +650,8 @@ pub const ACCESS_TOKEN_MAX_CHARS: usize = base64_chars(r#"{"typ":"JWT","alg":"HS
     + ".".len()
     + base64_chars(HS256_SIGNATURE_BYTES);
 /// Largest session of a device, in bytes: its tokens and their ends, its
-/// account by a name of 0.7 at its longest, and the device.
+/// account by a name of 0.7 at its longest, and the device. Same as
+/// `CLOUD_SESSION_MAX_BYTES` in the desktop core's `constants.rs`.
 pub const MAX_SESSION_BYTES: usize = r#"{"access_token":"","refresh_token":"","expires_at":"","refresh_expires_at":"","account":{"id":"","username":""},"device":}"#.len()
     + ACCESS_TOKEN_MAX_CHARS
     + base64_chars(REFRESH_TOKEN_BYTES)

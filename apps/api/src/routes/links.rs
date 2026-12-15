@@ -412,6 +412,7 @@ mod tests {
     use sha2::{Digest, Sha256};
     use sqlx::PgPool;
 
+    use crate::constants::MAX_LINK_GRANT_HEX_CHARS;
     use crate::testing::{NewAccount, Server, Session, new_id, tag, until_held_up};
 
     /// The token of a link's QR code and the id the server knows it by.
@@ -537,6 +538,35 @@ mod tests {
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+
+    #[sqlx::test]
+    async fn largest_grant_taken(db: PgPool) {
+        // One with the largest authority beside every ledger key, and none
+        // longer.
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let pc = server.sign_up_device(&anna).await;
+        let (token, id) = token(1);
+        open(&server, &pc, &id).await;
+        assert_eq!(
+            join(&server, &token, &"ab".repeat(80)).await.0,
+            StatusCode::OK
+        );
+        let secret = "22".repeat(32);
+        let mut body = approval("phone-1", &secret);
+        body["grant"] = json!("cd".repeat(MAX_LINK_GRANT_HEX_CHARS / 2 + 1));
+        assert_eq!(
+            approve(&server, &anna, &pc, &id, &body).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        let largest = "cd".repeat(MAX_LINK_GRANT_HEX_CHARS / 2);
+        body["grant"] = json!(largest);
+        let (status, answer) = approve(&server, &anna, &pc, &id, &body).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+        let (status, answer) = claim(&server, &token, &secret).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["grant"], largest.as_str());
     }
 
     #[sqlx::test]

@@ -33,7 +33,10 @@ use super::session::{self, Online};
 use super::tags::Tags;
 use crate::assets::is_plain_name;
 use crate::backup::crypto::seal_pc_name;
-use crate::constants::{LINK_CODE_DIGITS, LINK_GRANT_MAX_HEX_CHARS, MAX_SCAN_FRAME_PIXELS};
+use crate::constants::{
+    LINK_CODE_DIGITS, LINK_GRANT_GROWN_SINCE, LINK_GRANT_MAX_HEX_CHARS,
+    LINK_GRANT_OLD_MAX_HEX_CHARS, MAX_SCAN_FRAME_PIXELS,
+};
 use crate::db::repo::devices::clean_name;
 use crate::error::{Result, VaultimeError};
 use crate::hex;
@@ -171,8 +174,9 @@ pub struct Grant {
     pub proofs: Vec<Proof>,
     /// The authority the server's chain ends in, among those this PC's
     /// system trusts, for a phone whose own checks refuse the chain. None
-    /// where the PC found none, as for a server's own certificate, and in
-    /// the grant of a PC before 0.9.
+    /// where the PC found none, as for a server's own certificate, where it
+    /// would pass the longest grant the phone reads, and in the grant of a
+    /// PC before 0.9.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<Anchor>,
 }
@@ -692,7 +696,7 @@ pub fn approve(online: &Online, own: &OwnLedger) -> Result<()> {
                 .transpose()?,
         },
         "claim_hash": request.claim_hash,
-        "grant": sealed_within(agreement, grant)?,
+        "grant": sealed_within(agreement, grant, grant_cap(&request.app_version))?,
     });
     let path = format!("/v2/links/{}/approve", link.id);
     online
@@ -701,14 +705,31 @@ pub fn approve(online: &Online, own: &OwnLedger) -> Result<()> {
     Ok(())
 }
 
+/// The longest grant a phone of `app_version` reads, as hex, as its
+/// sealed request names it: `LINK_GRANT_MAX_HEX_CHARS` from
+/// `LINK_GRANT_GROWN_SINCE` on, else, also for a version that does not
+/// read, `LINK_GRANT_OLD_MAX_HEX_CHARS`.
+fn grant_cap(app_version: &str) -> usize {
+    let mut numbers = app_version.split('.').map(str::parse::<u64>);
+    match (numbers.next(), numbers.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) if (major, minor) >= LINK_GRANT_GROWN_SINCE => {
+            LINK_GRANT_MAX_HEX_CHARS
+        }
+        _ => LINK_GRANT_OLD_MAX_HEX_CHARS,
+    }
+}
+
 /// `grant` sealed with `agreement`, without its authority where the grant
-/// would pass `LINK_GRANT_MAX_HEX_CHARS` with it, so the answer to the
-/// phone's claim stays within what a phone reads, also one of 0.8, and the
-/// phone keeps the certificate instead. Only a PC that sends nearly as many
-/// ledger keys as a server keeps for it leaves no room.
-fn sealed_within(agreement: &Agreement, grant: Grant) -> Result<String> {
+/// would pass `cap` with it, the longest grant the phone reads, so the
+/// answer to its claim stays within what it reads, and the phone keeps the
+/// certificate instead. The cap of a phone of 0.9 or later holds the
+/// largest authority beside every ledger key a PC sends, so only an older
+/// phone, as a development build names itself before the version is
+/// raised, may lose it, beside nearly as many ledger keys as a server
+/// keeps for a PC.
+fn sealed_within(agreement: &Agreement, grant: Grant, cap: usize) -> Result<String> {
     let sealed = agreement.seal_grant(&grant)?;
-    if sealed.len() <= LINK_GRANT_MAX_HEX_CHARS || grant.anchor.is_none() {
+    if sealed.len() <= cap || grant.anchor.is_none() {
         return Ok(sealed);
     }
     agreement.seal_grant(&Grant {
@@ -1629,36 +1650,80 @@ mod tests {
         );
     }
 
-    #[test]
-    fn largest_grant_fits_the_server() {
+    /// The grant of `pc`, with the first `count` ledger keys it sends and
+    /// proofs as long as real ones, the largest authority and an account key
+    /// with the key of 0.7 beside it, the longest a grant carries.
+    fn largest_grant(pc: &OwnLedger, count: usize) -> Grant {
+        let key = AccountKey::from_stored(&"7".repeat(4 * ACCOUNT_KEY_BYTES)).unwrap();
+        let ledger_keys: Vec<String> = pc.sent_keys().into_iter().take(count).collect();
+        Grant {
+            account_key: key.stored().into(),
+            proofs: full_proofs(&ledger_keys),
+            device_id: pc.device_id.clone(),
+            ledger_keys,
+            anchor: Some(anchor::largest()),
+        }
+    }
+
+    /// A phone's join of a link a PC opened.
+    fn phone_joining() -> Joining {
         let link = opened_link(
             "https://vaultime.example",
             &AccountKey::new().unwrap(),
             &any_pin(),
         );
-        let (joining, _) = joined_by(&link, &device("phone-1", "b"));
-        // A key with the key of 0.7 beside it, the longest a grant carries.
-        let key = AccountKey::from_stored(&"7".repeat(4 * ACCOUNT_KEY_BYTES)).unwrap();
+        joined_by(&link, &device("phone-1", "b")).0
+    }
+
+    #[test]
+    fn largest_grant_fits_the_server() {
+        // A phone of 0.9 gets the largest authority beside every ledger key
+        // a PC sends.
+        let joining = phone_joining();
         let pc = many_keys(&"f".repeat(64));
+        let grant = largest_grant(&pc, MAX_LEDGER_KEYS_PER_PC);
+        let sealed = sealed_within(&joining.agreement, grant, grant_cap("0.9.0")).unwrap();
+        assert_eq!(sealed.len(), LINK_GRANT_MAX_HEX_CHARS);
+        let opened = joining.agreement.open_grant(&sealed).unwrap();
+        assert_eq!(opened.anchor, Some(anchor::largest()));
+    }
+
+    #[test]
+    fn older_phone_grant_stays_short() {
         // Every ledger key a PC sends leaves no room for the largest
         // authority, and six keys fewer do.
+        let joining = phone_joining();
+        let pc = many_keys(&"f".repeat(64));
         for (count, room) in [
             (MAX_LEDGER_KEYS_PER_PC, false),
             (MAX_LEDGER_KEYS_PER_PC - 5, false),
             (MAX_LEDGER_KEYS_PER_PC - 6, true),
         ] {
-            let ledger_keys: Vec<String> = pc.sent_keys().into_iter().take(count).collect();
-            let grant = Grant {
-                account_key: key.stored().into(),
-                proofs: full_proofs(&ledger_keys),
-                device_id: pc.device_id.clone(),
-                ledger_keys,
-                anchor: Some(anchor::largest()),
-            };
-            let sealed = sealed_within(&joining.agreement, grant).unwrap();
-            assert!(sealed.len() <= LINK_GRANT_MAX_HEX_CHARS, "{}", sealed.len());
+            let grant = largest_grant(&pc, count);
+            let sealed = sealed_within(&joining.agreement, grant, grant_cap("0.8.0")).unwrap();
+            assert!(
+                sealed.len() <= LINK_GRANT_OLD_MAX_HEX_CHARS,
+                "{}",
+                sealed.len()
+            );
             let opened = joining.agreement.open_grant(&sealed).unwrap();
             assert_eq!(opened.anchor.is_some(), room);
+        }
+    }
+
+    #[test]
+    fn grant_cap_follows_version() {
+        // A version that does not read counts as one before 0.9.
+        for (version, cap) in [
+            ("0.9.0", LINK_GRANT_MAX_HEX_CHARS),
+            ("0.9.1-rc.1", LINK_GRANT_MAX_HEX_CHARS),
+            ("0.10.0", LINK_GRANT_MAX_HEX_CHARS),
+            ("1.0.0", LINK_GRANT_MAX_HEX_CHARS),
+            ("0.8.9", LINK_GRANT_OLD_MAX_HEX_CHARS),
+            ("v0.9.0", LINK_GRANT_OLD_MAX_HEX_CHARS),
+            ("", LINK_GRANT_OLD_MAX_HEX_CHARS),
+        ] {
+            assert_eq!(grant_cap(version), cap, "{version}");
         }
     }
 
