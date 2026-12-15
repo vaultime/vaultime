@@ -677,6 +677,13 @@ pub(crate) fn get_active_sessions_in(conn: &Connection, device_id: &str) -> Resu
         .collect()
 }
 
+/// The open sessions a tracker of `device_id` runs or ran, as stored and
+/// unchecked, see `get_active_sessions`, for the tracker, which looks for
+/// those it does not run each time the library changed.
+pub(crate) fn left_open(db: &Database, device_id: &str) -> Result<Vec<Session>> {
+    db.with_conn(|conn| tracked_open_in(conn, device_id))
+}
+
 /// The open sessions a tracker of `device_id` runs or ran, as stored, see
 /// `get_active_sessions`.
 fn tracked_open_in(conn: &Connection, device_id: &str) -> Result<Vec<Session>> {

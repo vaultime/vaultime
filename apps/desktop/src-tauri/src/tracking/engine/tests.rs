@@ -1299,7 +1299,7 @@ fn tracker_follows_takeover_without_restart() {
     let live = LiveSessions::default();
     let mut tracker = Tracker::default();
     tracker.tick(&db, &live);
-    assert_eq!(tracker.tracked_as.as_deref(), Some("fresh"));
+    assert_eq!(tracking_as(&tracker), Some("fresh"));
 
     // One session of the PC taken over still holds a running game open.
     let game = this_test_as_a_game(&db);
@@ -1308,7 +1308,7 @@ fn tracker_follows_takeover_without_restart() {
     integrity::ledger::act_as(Some(&integrity::ledger::test_pc("desktop")));
     tracker.tick(&db, &live);
 
-    assert_eq!(tracker.tracked_as.as_deref(), Some("desktop"));
+    assert_eq!(tracking_as(&tracker), Some("desktop"));
     let stored = db
         .with_conn(|conn| sessions::stored_session(conn, &left.id).map_err(crate::db::repo::map_db))
         .unwrap();
@@ -1355,16 +1355,65 @@ fn tracks_after_left_session_closes() {
     sql("CREATE TRIGGER refuse_closing BEFORE UPDATE ON sessions
          BEGIN SELECT RAISE(ABORT, 'refused'); END;");
     tracker.tick(&db, &live);
-    assert_eq!(tracker.tracked_as, None);
+    assert_eq!(tracking_as(&tracker), None);
     assert!(tracker.active.is_empty(), "no second session of the game");
 
     sql("DROP TRIGGER refuse_closing");
     tracker.tick(&db, &live);
-    assert_eq!(tracker.tracked_as.as_deref(), Some("pc"));
+    assert_eq!(tracking_as(&tracker), Some("pc"));
     let running = sessions::get_active_sessions(&db, "pc").unwrap();
     assert_eq!(running.len(), 1);
     assert_ne!(running[0].id, left.id);
     end_all_sessions(&db, &live, tracker.active);
+}
+
+/// The PC `tracker` tracks as, once it closed what that PC left open.
+fn tracking_as(tracker: &Tracker) -> Option<&str> {
+    tracker.tracked_as.as_ref().map(|(pc, _)| pc.as_str())
+}
+
+#[test]
+fn fill_closes_rebuilt_session() {
+    // A session of this PC whose row a restore with an earlier version
+    // lost while the game ran, which a fill after the start gives back open.
+    let pc = crate::backup::testing::Pc::new("desktop-fill-open");
+    let this = pc.context.device_id.as_str();
+    let game = this_test_as_a_game(&pc.db);
+    let live = LiveSessions::default();
+    let mut tracker = Tracker::default();
+    tracker.tick(&pc.db, &live);
+    let running = tracker.active[&game.id].session_id.clone();
+    let left = sessions::create_session(&pc.db, &game.id, this).unwrap().id;
+    pc.db
+        .with_conn(|conn| {
+            conn.execute_batch(&format!(
+                "PRAGMA foreign_keys=OFF;
+                 DELETE FROM sessions WHERE id = '{left}';
+                 PRAGMA foreign_keys=ON;"
+            ))
+            .map_err(crate::db::repo::map_db)
+        })
+        .unwrap();
+    crate::db::dangling::fill(&pc.db).unwrap();
+    assert_eq!(
+        sessions::get_active_sessions(&pc.db, this).unwrap().len(),
+        2
+    );
+
+    tracker.tick(&pc.db, &live);
+    let stored = pc
+        .db
+        .with_conn(|conn| sessions::stored_session(conn, &left).map_err(crate::db::repo::map_db))
+        .unwrap();
+    assert!(stored.ended_at_wall.is_some() && !stored.closed_cleanly);
+    assert_eq!(stored.integrity_status, integrity::STATUS_RECOVERED);
+    let open: Vec<String> = sessions::get_active_sessions(&pc.db, this)
+        .unwrap()
+        .into_iter()
+        .map(|session| session.id)
+        .collect();
+    assert_eq!(open, [running]);
+    end_all_sessions(&pc.db, &live, tracker.active);
 }
 
 #[test]

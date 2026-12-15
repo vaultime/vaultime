@@ -19,7 +19,9 @@
 //! the tracker nor discovery ever takes it for a game they find, and a
 //! stand-in device counts as merged, so only that device changes its
 //! sessions. A session whose row is gone comes back from its events where
-//! they check against a pin of it, see `rebuild_sessions`. Only rows that
+//! they check against a pin of it, see `rebuild_sessions`, and one of this
+//! PC that comes back open, which nothing tracks, is closed by the tracker
+//! as a start closes one, see `tracking::engine`. Only rows that
 //! still point at nothing go: the events, notes, slices and spans of a
 //! session that does not come back, which nothing counts, the earlier
 //! playtime of a game the library lacks, see `REFERENCES`, and the images,

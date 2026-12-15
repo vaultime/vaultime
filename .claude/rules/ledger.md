@@ -55,7 +55,10 @@ The ledger of each PC signs the pins of its sessions. The docs of
   its events where they reach and match every pin of it in an entry that
   holds and no such entry notes it removed
   (`integrity::session_from_events`), so no pinned play goes and none that
-  lost its end comes back.
+  lost its end comes back. One of this PC that comes back open, also from
+  a fill after the start, is closed as Recovered by the tracker, which
+  looks for sessions it does not run each time the library changed
+  (`Tracker::tick`), as at a start.
 - A stand-in gets its title or name when it is made, in the order of its
   first session, numbered from the second on after the highest number in
   use (`dangling::number_stand_ins`), so several are told apart and none

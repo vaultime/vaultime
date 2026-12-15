@@ -653,16 +653,20 @@ struct Tracker {
     kept: Kept,
     seen: SeenPrograms,
     /// The PC it tracks as, which a restore that takes over another PC
-    /// changes while Vaultime runs. Set once the sessions that PC left open
-    /// are closed.
-    tracked_as: Option<String>,
+    /// changes while Vaultime runs, with the revision of the library it
+    /// looked for the sessions that PC left open at. Set once those are
+    /// closed.
+    tracked_as: Option<(String, u64)>,
 }
 
 impl Tracker {
     /// One tick, as the PC the ledger names now. As a new one, at the start
-    /// and after a takeover, it first closes the sessions that PC left open.
-    /// The game of one that does not close gets no new session until it
-    /// does, so no game has two open at once, and the others are tracked.
+    /// and after a takeover, and once the library changed, as a fill of rows
+    /// that point at nothing may give a session of this PC back open, see
+    /// `db::dangling`, it first closes the sessions that PC left open and
+    /// it does not track, as a start does. The game of one that does not
+    /// close gets no new session until it does, so no game has two open at
+    /// once, and the others are tracked.
     fn tick(&mut self, db: &Database, live: &LiveSessions) {
         let device_id = match integrity::ledger::this_device() {
             Ok(device_id) => device_id,
@@ -671,8 +675,15 @@ impl Tracker {
                 return;
             }
         };
+        // Read before the look, so a change that lands meanwhile moves it
+        // past this one.
+        let revision = db.revision();
         let mut withheld = HashSet::new();
-        if self.tracked_as.as_deref() != Some(device_id.as_str()) {
+        let looked = self
+            .tracked_as
+            .as_ref()
+            .is_some_and(|(pc, at)| *pc == device_id && *at == revision);
+        if !looked {
             let closed = run_guarded("closing the sessions left open", || {
                 withheld = close_orphaned_sessions(db, &device_id, &self.active)?;
                 Ok(())
@@ -681,8 +692,10 @@ impl Tracker {
                 return;
             }
             if withheld.is_empty() {
-                info!("tracking as {device_id}");
-                self.tracked_as = Some(device_id.clone());
+                if self.tracked_as.as_ref().map(|(pc, _)| pc) != Some(&device_id) {
+                    info!("tracking as {device_id}");
+                }
+                self.tracked_as = Some((device_id.clone(), revision));
             }
         }
         let ticked = run_guarded("tracking poll", || {

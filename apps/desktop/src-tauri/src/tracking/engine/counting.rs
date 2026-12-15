@@ -800,15 +800,16 @@ pub(super) fn parse_wall_timestamp(value: &str) -> DateTime<Utc> {
 }
 
 /// Closes the sessions of this PC left open from a previous run, as after a
-/// crash, but those in `tracked` and those a phone's usage read holds open,
-/// which `get_active_sessions` leaves out. Returns the games of the ones that did not
-/// close, which get no new session until they do.
+/// crash, or given back open by a fill while it runs, but those in `tracked`
+/// and those a phone's usage read holds open, which `sessions::left_open`
+/// leaves out. Returns the games of the ones that did not close, which get
+/// no new session until they do.
 pub(super) fn close_orphaned_sessions(
     db: &Database,
     device_id: &str,
     tracked: &HashMap<String, ActiveSession>,
 ) -> crate::error::Result<HashSet<String>> {
-    let orphans: Vec<_> = sessions::get_active_sessions(db, device_id)?
+    let orphans: Vec<_> = sessions::left_open(db, device_id)?
         .into_iter()
         .filter(|open| {
             !tracked
@@ -821,7 +822,7 @@ pub(super) fn close_orphaned_sessions(
         return Ok(still_open);
     }
     warn!(
-        "found {} orphaned session(s) from previous run, closing",
+        "found {} session(s) of this PC left open that nothing tracks, closing",
         orphans.len()
     );
     for session in orphans {
