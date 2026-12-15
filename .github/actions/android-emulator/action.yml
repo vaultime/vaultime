@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Starts APKs in the emulator with packaging/android/smoke-test.sh, the
-# first of which also backs up to a Vaultime server started here, then sets
-# the clock and restarts the emulator with clock-check.sh. CI and the
+# first of which also backs up to a Vaultime server started here and runs
+# the pass in the background in a process its worker starts, then sets the
+# clock and restarts the emulator with clock-check.sh. CI and the
 # release share it. The job brings the pinned Rust, for the server, the
 # PostgreSQL service at DATABASE_URL and VAULTIME_TEST_SERVER, where the
 # phone reaches the server through adb reverse.

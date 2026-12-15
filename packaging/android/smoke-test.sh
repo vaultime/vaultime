@@ -14,7 +14,14 @@
 # answers with a certificate of its own whose fingerprint it logged as
 # VAULTIME_TEST_FINGERPRINT, it also turns cloud backup on, connects, trusts
 # the certificate once the page shows that fingerprint, creates an account
-# and backs up.
+# and backs up. For that it picks an app of the emulator as a game at the
+# start. Then it plays that game while Vaultime is closed, removes the
+# phone's backup from the server's database at DATABASE_URL, which holds
+# only the phone's account, has the server refuse the phone's access
+# token, and runs the pass in the background, which has to read the play,
+# renew the sign-in and back the play up again: twice in a process its
+# worker starts, the second time in the rare bucket, then in the process
+# the window ran in, each time opening Vaultime in that process after.
 # Saves what the screen shows at the start to the second argument, and the
 # library beside it with -home and with -large-text in its name, and the
 # Cloud page with -cloud.
@@ -49,6 +56,17 @@ change_wait=3
 look_budget=30
 # How often to look for what to tap while WebView builds its accessibility tree.
 tap_tries=5
+# How often to tap a game in the picker until its add button counts it.
+pick_tries=3
+# How long the picker may take to show its list of apps, in seconds.
+list_wait=30
+# How long the add button may take to count a picked game, in seconds.
+pick_wait=3
+# How often to fling the picker's list back to its top, and how long a
+# drag of it takes from there, in milliseconds, slow enough that the list
+# stops where the finger does.
+list_flings=3
+drag_ms=800
 # How often to run an adb call that lost the device, and the pause before
 # the first retry, which doubles after each, in seconds.
 adb_tries=4
@@ -60,6 +78,17 @@ device_return_wait=30
 scroll_tries=24
 # How long a sign-up, with its key stretching, and a backup may take, in seconds.
 account_budget=60
+# How long a pass in the background may take in a process its worker
+# started, with the core's start, in seconds.
+pass_budget=120
+# How long Android may take to end Vaultime's process, in seconds.
+end_wait=10
+# How long the test plays the game it picked, in seconds.
+play_secs=10
+# Apps the emulator may bring, by label and package, the first installed of
+# which the test picks as its game.
+test_games=("Clock com.google.android.deskclock" "Clock com.android.deskclock"
+  "Contacts com.google.android.contacts" "Contacts com.android.contacts")
 # The account the phone makes on the test server.
 test_user=phone-player
 test_password=correct-horse-battery-staple
@@ -456,9 +485,102 @@ pid=$(adb shell pidof "$package" | tr -d '\r') || true
 flags=$(adb shell dumpsys package "$package" | tr -d '\r' | grep -m1 -E "^ +flags=\[") || true
 [[ -n "$flags" && "$flags" != *ALLOW_BACKUP* ]] || { echo "Android may back Vaultime up: ${flags:-no flags}"; status=1; }
 
-# A fresh install asks for games first. Put off, it opens the library, whose
-# look colors the bars.
-tap_text "Not now" || echo "no setup to put off"
+# The label and package of the game the test picks, set by pick_game.
+game_label=
+game_package=
+
+# Picks the first app of test_games the emulator has.
+pick_game() {
+  local entry
+  for entry in "${test_games[@]}"; do
+    if adb shell pm path "${entry#* }" >/dev/null 2>&1; then
+      game_label=${entry%% *}
+      game_package=${entry#* }
+      return 0
+    fi
+  done
+  echo "the emulator has none of the apps the test plays: ${test_games[*]}"
+  return 1
+}
+
+# The top and bottom of the part of the picker's list that shows, and the
+# middle of its width, in pixels, as the element that scrolls it holds the
+# list, which the accessibility tree names right after it.
+list_frame() {
+  local frame
+  frame=$(grep -B1 -m1 'class="android.widget.ListView"' <<<"$1" | head -n 1)
+  frame=$(grep -oE 'bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' <<<"$frame") || return 1
+  read -r frame_left frame_top frame_right frame_bottom <<<"$(grep -oE '[0-9]+' <<<"$frame" | tr '\n' ' ')"
+  frame_x=$(((frame_left + frame_right) / 2))
+}
+
+# Taps the row of the picker's list that shows this text. WebView gives a
+# row that scrolled above the part of the list that shows bounds under the
+# text the page lays over it, where a tap misses, and one further off no
+# bounds at all. So the list goes back to its top, then down a drag at a
+# time, until the middle of the row lies in the part that shows.
+tap_listed() {
+  local tree row left top right bottom y
+  for _ in $(seq "$list_wait"); do
+    tree=$(screen | sed 's/></>\n</g')
+    list_frame "$tree" && break
+    sleep 1
+  done
+  list_frame "$tree" || { echo "the picker shows no list" >&2; return 1; }
+  for _ in $(seq "$list_flings"); do
+    adb shell input swipe "$frame_x" $((frame_top + 8)) "$frame_x" $((frame_bottom - 8)) 100
+  done
+  sleep "$change_wait"
+  for _ in $(seq "$scroll_tries"); do
+    tree=$(screen | sed 's/></>\n</g')
+    if ! list_frame "$tree"; then
+      sleep 1
+      continue
+    fi
+    row=$(grep -oE "$(named "$1")[^>]*bounds=\"\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]\"" <<<"$tree" | head -n 1) || true
+    read -r left top right bottom <<<"$(grep -oE '[0-9]+' <<<"${row##*bounds=}" | tr '\n' ' ')"
+    if [ -n "$row" ] && ((bottom > top)); then
+      y=$(((top + bottom) / 2))
+      if ((y > frame_top && y < frame_bottom)); then
+        echo "tapping $1 at $(((left + right) / 2)),$y in the list from $frame_top to $frame_bottom" >&2
+        adb shell input tap $(((left + right) / 2)) "$y"
+        return 0
+      fi
+    fi
+    adb shell input swipe "$frame_x" $((frame_bottom - 8)) "$frame_x" $(((frame_top + frame_bottom) / 2)) "$drag_ms"
+    sleep 1
+  done
+  echo "the picker's list shows no $1" >&2
+  return 1
+}
+
+# Taps the game in the picker and then its add button. A tap that still
+# missed taps the game again only while the button counts no game, as a
+# second tap would undo a first that took.
+add_picked_game() {
+  for _ in $(seq "$pick_tries"); do
+    tap_listed "$game_label" || return 1
+    if show_node "$(named "Add 1 game")" none "$pick_wait"; then
+      adb shell input tap "$node_x" "$node_y"
+      return 0
+    fi
+    show_node "$(named "Add 0 games")" none 1 || return 1
+  done
+  return 1
+}
+
+# A fresh install asks for games first. With the server, the test picks the
+# app it plays later, as a phone backs up only once it holds play of its
+# own. Put off, it opens the library, whose look colors the bars.
+if [ -n "${VAULTIME_TEST_SERVER:-}" ]; then
+  if ! pick_game || ! add_picked_game; then
+    echo "the game to play could not be picked"
+    describe_screen
+    status=1
+  fi
+else
+  tap_text "Not now" || echo "no setup to put off"
+fi
 painted=false
 for _ in $(seq "$look_budget"); do
   log=$(adb logcat -d)
@@ -642,6 +764,164 @@ if [ -n "${VAULTIME_TEST_SERVER:-}" ]; then
   if crashed "$log"; then
     report_crash " on the Cloud page" "$log"
     status=1
+  fi
+fi
+
+# The jobs WorkManager scheduled for Vaultime, one per line as the namespace
+# JobScheduler keeps them in and their id, with a dash for none. Android 14
+# and later show a job of WorkManager as "JOB
+# androidx.work.systemjobscheduler:u0a209/1: ac6e98f
+# @androidx.work.systemjobscheduler@org.vaultime.app/androidx.work...",
+# older versions as "JOB #u0a209/1: ac6e98f
+# org.vaultime.app/androidx.work...". WorkManager runs the hourly job only
+# once its hour came, so a forced run of it does nothing, while the one Home
+# asked for, which waits for Vaultime to stay closed a while, runs at once.
+# Both run the same worker, which only the input that it runs after closing
+# tells apart, see PassGate.
+vaultime_jobs() {
+  adb shell dumpsys jobscheduler | tr -d '\r' |
+    grep -oE "JOB #?([A-Za-z0-9._]+:)?u[0-9]+a?[0-9]*/[0-9]+: [0-9a-f]+ (@[^@ ]*@)?$package/androidx\.work" |
+    sed -E -e 's|^JOB #?([^:/]+):u[^/]*/([0-9]+):.*$|\1 \2|' -e 's|^JOB #?u[^/]*/([0-9]+):.*$|- \1|' | sort -u
+}
+
+# The complete backups the test server holds.
+server_backups() {
+  psql "$DATABASE_URL" -tAc "SELECT count(*) FROM cloud_backups WHERE status = 'complete'"
+}
+
+# The refresh tokens the test server replaced, one for each renewal.
+renewals() {
+  psql "$DATABASE_URL" -tAc "SELECT count(*) FROM cloud_refresh_tokens WHERE replaced_at IS NOT NULL"
+}
+
+# Moves the phone's live session to a family of its own on the test
+# server, which holds only the phone's account. The server then refuses
+# the access token the phone holds, which names the family it left, as one
+# that ran out, while the refresh token still renews. So the pass has to
+# renew the sign-in and keep the new one in the credential store, as after
+# Vaultime stayed closed for longer than an access token lasts.
+refuse_access() {
+  psql "$DATABASE_URL" -qc "UPDATE cloud_refresh_tokens SET family_id = gen_random_uuid() WHERE revoked_at IS NULL AND replaced_at IS NULL"
+}
+
+# Runs the pass in the background: Home, which asks for the pass after
+# closing, a play of the game while Vaultime is closed, the phone's backup
+# removed from the server, its access token refused, the bucket `bucket`
+# unless it is empty, then every job of Vaultime at once. With `cold`,
+# Vaultime's process ends first, as Android ends a cached process to free
+# memory, through su, which an emulator's image has. So a cold process
+# starts for the worker, which sets up the certificate checks and the
+# Keystore itself, without the window. With `kept`, the pass runs in the
+# process the window ran in, which Android keeps after Home. The pass logs
+# where it began and ended, reads the play, renews the sign-in and backs
+# the play up again, and nothing crashes. Then Vaultime opens in that
+# process, on the core the worker shares, and comes to the front.
+background_pass() {
+  local process=$1 bucket=${2:-} jobs log window worker opened backups renewed resumed
+  echo "== the pass in the background, $process${bucket:+, in the $bucket bucket}"
+  adb shell input keyevent KEYCODE_HOME
+  sleep "$back_wait"
+  adb shell monkey -p "$game_package" -c android.intent.category.LAUNCHER 1 >/dev/null || return 1
+  sleep "$play_secs"
+  adb shell input keyevent KEYCODE_HOME
+  sleep "$back_wait"
+  psql "$DATABASE_URL" -qc "DELETE FROM cloud_backups" || return 1
+  renewed=$(renewals) || return 1
+  refuse_access || return 1
+  [ -z "$bucket" ] || adb shell am set-standby-bucket "$package" "$bucket" || return 1
+  window=$(adb shell pidof "$package" | tr -d '\r')
+  if [ "$process" = cold ]; then
+    # Not by `am kill`, which Android notes as an end the user asked for.
+    # WorkManager takes that for a force stop, so the process the jobs
+    # start would cancel every job and schedule it anew, the forced ones
+    # included, before their worker runs.
+    [ -z "$window" ] || adb shell su 0 kill -9 "$window" || { echo "Vaultime's process did not end through su"; return 1; }
+    for _ in $(seq "$end_wait"); do
+      [ -z "$(adb shell pidof "$package" | tr -d '\r')" ] && break
+      sleep 1
+    done
+    [ -z "$(adb shell pidof "$package" | tr -d '\r')" ] || { echo "Vaultime's process did not end"; return 1; }
+  else
+    [ -n "$window" ] || { echo "Android ended the window's process before the pass"; return 1; }
+  fi
+  jobs=$(vaultime_jobs)
+  [ -n "$jobs" ] || { echo "WorkManager scheduled no job of Vaultime"; adb shell dumpsys jobscheduler | grep -F "$package" | head -n 20; return 1; }
+  adb logcat -c
+  # adb reads standard input, which would take the lines of the jobs after
+  # the first.
+  while read -r namespace id; do
+    if [ "$namespace" = - ]; then
+      adb shell cmd jobscheduler run -f "$package" "$id" </dev/null || return 1
+    else
+      adb shell cmd jobscheduler run -f -n "$namespace" "$package" "$id" </dev/null || return 1
+    fi
+  done <<<"$jobs"
+  log=""
+  for _ in $(seq "$pass_budget"); do
+    log=$(adb logcat -d)
+    grep -q "the pass in the background ended" <<<"$log" && break
+    sleep 1
+  done
+  grep -E "the pass|the core opened|certificate checks|credential store|ledger key|panicked" <<<"$log" | tail -n 30 || true
+  if ! grep -q "the pass in the background began" <<<"$log"; then
+    echo "the pass did not begin, what WorkManager and Vaultime logged:"
+    grep -E "WM-|PhoneSync|PassGate|SystemJobService|org\.vaultime\.app|[Vv]aultime|AndroidRuntime" <<<"$log" | tail -n 80
+    # A reason of 10, an end the user asked for, makes WorkManager
+    # schedule every job anew at the next start.
+    echo "how Vaultime's last processes ended:"
+    adb shell dumpsys activity exit-info "$package" | tr -d '\r' | grep -E "timestamp=|reason=" | head -n 8 || true
+    return 1
+  fi
+  grep -q "the pass in the background ended" <<<"$log" || { echo "the pass did not end within $pass_budget seconds"; return 1; }
+  if [ "$process" = cold ]; then
+    grep -q "certificate checks set up" <<<"$log" || { echo "the worker did not set the certificate checks up"; return 1; }
+    grep -q "the credential store opened" <<<"$log" || { echo "the worker did not open the credential store"; return 1; }
+  fi
+  grep -qE "the pass read the usage history, [1-9][0-9]* sessions" <<<"$log" || { echo "the pass read no play"; return 1; }
+  [ "$(renewals)" -gt "$renewed" ] || { echo "the pass did not renew the sign-in"; return 1; }
+  grep -q "the pass uploaded the cloud backup" <<<"$log" || { echo "the pass did not back the play up"; return 1; }
+  backups=$(server_backups) || return 1
+  echo "complete backups after the pass: $backups"
+  [ "$backups" -ge 1 ] || { echo "the server holds no complete backup after the pass"; return 1; }
+  if crashed "$log"; then
+    report_crash " in the pass in the background" "$log"
+    return 1
+  fi
+  worker=$(adb shell pidof "$package" | tr -d '\r')
+  [ -n "$worker" ] || { echo "the worker's process ended before Vaultime opened in it"; return 1; }
+  if [ "$process" = kept ] && [ "$worker" != "$window" ]; then
+    echo "the pass ran in process $worker, not in the window's $window"
+    return 1
+  fi
+  adb logcat -c
+  open_from_launcher || adb shell am start -W "${launcher[@]}" || return 1
+  sleep "$paint_wait"
+  log=$(adb logcat -d)
+  opened=$(adb shell pidof "$package" | tr -d '\r')
+  [ "$opened" = "$worker" ] || { echo "Vaultime opened in process $opened, not in the worker's $worker"; return 1; }
+  # A page that kept running comes back without painting anew.
+  if [ "$process" = cold ]; then
+    grep -q "page environment" <<<"$log" || { echo "the page did not paint in the worker's process"; return 1; }
+  fi
+  resumed=$(adb shell dumpsys activity activities | grep -m1 ResumedActivity | tr -d '\r') || true
+  [[ $resumed == *"$package"* ]] || { echo "Vaultime did not come to the front: $resumed"; return 1; }
+  if crashed "$log"; then
+    report_crash " opening in the worker's process" "$log"
+    return 1
+  fi
+}
+
+if [ -n "${VAULTIME_TEST_SERVER:-}" ] && [ "$status" -eq 0 ]; then
+  if [ -z "${DATABASE_URL:-}" ]; then
+    echo "the pass in the background needs the server's database at DATABASE_URL"
+    status=1
+  else
+    # The second renews with what the first kept in the store's file, and
+    # the last runs where the window opened after the second.
+    background_pass cold || status=1
+    [ "$status" -ne 0 ] || background_pass cold rare || status=1
+    [ "$status" -ne 0 ] || background_pass kept || status=1
+    adb shell am set-standby-bucket "$package" active || true
   fi
 fi
 

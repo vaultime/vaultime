@@ -71,6 +71,10 @@ The Android shell, its build and its release. The docs of `phone/`,
   publishes them (`.github/actions/android-emulator`). Gradle is set up by
   `.github/actions/gradle`, which puts Google's mirror of Maven Central
   first for CI alone.
+- A check that ends Vaultime's process kills it through su, as Android
+  ends a cached process. `am kill` notes an end the user asked for, which
+  WorkManager takes for a force stop: the next process cancels every job
+  and schedules it anew, a job forced to start it included.
 - A release signs with the key at `VAULTIME_ANDROID_KEYSTORE`, which the
   release workflow takes from its secrets and needs for a tag, and a build
   without it with the debug key. A new key makes players uninstall, so the
