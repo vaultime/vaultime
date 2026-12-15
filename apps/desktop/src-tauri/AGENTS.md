@@ -181,11 +181,13 @@ Rules that span the core. They add to the invariants of the root.
   commands that reached the core before it (`command_lane::wait_at_quit`),
   so a change still waiting for the database is stored, and from its start
   `run_waiting` answers at once and a task it posted before changes
-  nothing. A panic in a command that is not async answers it with an error
-  and the lane goes on, a command sent to a lane that ended is answered at
-  once, and `desktop_handler_takes_lane` keeps the desktop's handler on the
-  lane. Android runs the commands on the webview's thread for requests and
-  keeps the plain handler.
+  nothing. The lane answers every command that comes after that wait with
+  an error at once, so none runs beside the quit's last steps or is cut
+  off unanswered as the process ends. A panic in a command that is not
+  async answers it with an error and the lane goes on, a command sent to a
+  lane that ended is answered at once, and `desktop_handler_takes_lane`
+  keeps the desktop's handler on the lane. Android runs the commands on the
+  webview's thread for requests and keeps the plain handler.
 - `main_thread` watches the window's thread on a desktop: a probe every
   `MAIN_THREAD_PROBE_SECS` that ran past `MAIN_THREAD_STALL_WARN_MS` goes
   into the log with how long and from when, and while it lasts. A command

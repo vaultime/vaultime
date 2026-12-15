@@ -22,16 +22,19 @@
 //! sent before it, at most `COMMAND_LANE_QUIT_WAIT_SECS`, so a change still
 //! waiting for the database is stored before Vaultime ends
 //! (`wait_at_quit`), and from then on a wait for the window's thread gives
-//! up at once. A command that is not async and panics on the lane is
-//! answered with an error and the lane goes on, while a panic in an async
-//! command or on the window's thread is not caught here, and a command sent
-//! to a lane that ended is answered with an error at once, so the page
-//! never waits for an answer that cannot come. A command that held the lane
-//! past `COMMAND_LANE_WARN_MS`, and so every command after it, goes into the
-//! log by its name and time, never with its arguments or answer, which can
-//! hold keys and notes, and time the PC slept never counts. Android runs
-//! these commands on the webview's thread for requests, not on the one that
-//! draws, so the phone has no lane.
+//! up at once. The lane answers every command sent after that quit with an
+//! error, so none runs beside the quit's last steps, which a quit off the
+//! window's thread leaves the page free to send, and none is cut off
+//! unanswered as the process ends. A command that is not async and panics
+//! on the lane is answered with an error and the lane goes on, while a
+//! panic in an async command or on the window's thread is not caught here,
+//! and a command sent to a lane that ended is answered with an error at
+//! once, so the page never waits for an answer that cannot come. A command
+//! that held the lane past `COMMAND_LANE_WARN_MS`, and so every command
+//! after it, goes into the log by its name and time, never with its
+//! arguments or answer, which can hold keys and notes, and time the PC
+//! slept never counts. Android runs these commands on the webview's thread
+//! for requests, not on the one that draws, so the phone has no lane.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SendError, Sender, SyncSender};
@@ -62,12 +65,12 @@ pub(crate) trait Job: Send + 'static {
     fn fail(answer: Self::Answer, why: String);
 }
 
-/// What goes down the lane: a job, or a mark that a wait for the jobs
-/// before it holds.
+/// What goes down the lane: a job, or the mark of a quit.
 enum Item<J> {
     Job(J),
-    /// Answered once every job sent before it finished.
-    Mark(SyncSender<()>),
+    /// Answered once every job sent before it finished, after which the
+    /// lane answers every job with an error.
+    Close(SyncSender<()>),
 }
 
 /// Where jobs go to the lane. Its thread ends once this is dropped.
@@ -100,21 +103,29 @@ impl<J: Job> Lane<J> {
         }
     }
 
-    /// Waits until every job sent before finished, at most `wait`. False
-    /// when the wait ran out. A lane that ended holds nothing to wait for.
-    pub(crate) fn drain(&self, wait: Duration) -> bool {
+    /// Closes the lane to the jobs sent from now on, which it answers with
+    /// an error, and waits until every job sent before finished, at most
+    /// `wait`. False when the wait ran out. A lane that ended holds nothing
+    /// to wait for.
+    pub(crate) fn close(&self, wait: Duration) -> bool {
         let (reached, mark) = mpsc::sync_channel(1);
-        if self.items.send(Item::Mark(reached)).is_err() {
+        if self.items.send(Item::Close(reached)).is_err() {
             return true;
         }
         !matches!(mark.recv_timeout(wait), Err(RecvTimeoutError::Timeout))
     }
 }
 
-/// Runs the jobs in the order they come until no one can send more.
+/// Runs the jobs in the order they come until no one can send more, and
+/// answers those after a close with an error.
 fn work<J: Job>(taken: &Receiver<Item<J>>, mut run: impl FnMut(J) -> Result<(), String>) {
+    let mut closed = false;
     while let Ok(item) = taken.recv() {
         match item {
+            Item::Job(job) if closed => {
+                let why = format!("the command {} did not run, as Vaultime quits", job.name());
+                J::fail(job.answer(), why);
+            }
             // Whatever one job does, the lane goes on with the next.
             Item::Job(job) => {
                 let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -122,7 +133,8 @@ fn work<J: Job>(taken: &Receiver<Item<J>>, mut run: impl FnMut(J) -> Result<(), 
                 }));
             }
             // The wait may have run out and gone.
-            Item::Mark(reached) => {
+            Item::Close(reached) => {
+                closed = true;
                 let _ = reached.try_send(());
             }
         }
@@ -174,40 +186,41 @@ impl<R: Runtime> Job for Invoke<R> {
     }
 }
 
-/// Lets a quit wait for the commands sent before it, once in a run. Held
-/// while Vaultime runs.
+/// Lets a quit close the lane and wait for the commands sent before it,
+/// once in a run. Held while Vaultime runs.
 pub struct QuitWait {
-    drain: Box<dyn Fn(Duration) -> bool + Send + Sync>,
+    close: Box<dyn Fn(Duration) -> bool + Send + Sync>,
     /// Whether a quit waited already, held while one waits, so a second
     /// quit meanwhile waits for that one and no more.
     waited: Mutex<bool>,
 }
 
 impl QuitWait {
-    fn new(drain: impl Fn(Duration) -> bool + Send + Sync + 'static) -> Self {
+    fn new(close: impl Fn(Duration) -> bool + Send + Sync + 'static) -> Self {
         Self {
-            drain: Box::new(drain),
+            close: Box::new(close),
             waited: Mutex::new(false),
         }
     }
 
-    /// Drains the lane, at most `wait`, the first time only: whether it got
-    /// through then, none later.
+    /// Closes the lane and waits for it, at most `wait`, the first time
+    /// only: whether it got through then, none later.
     fn once(&self, wait: Duration) -> Option<bool> {
         let mut waited = self.waited.lock().unwrap_or_else(PoisonError::into_inner);
         if *waited {
             return None;
         }
         *waited = true;
-        Some((self.drain)(wait))
+        Some((self.close)(wait))
     }
 }
 
 /// Waits at a quit for the commands of the core sent before it, at most
 /// `COMMAND_LANE_QUIT_WAIT_SECS`, so a change still waiting for the database
-/// is stored before Vaultime ends. Every way of quitting calls it, and only
-/// the first wait counts. From the start of the quit a wait for the window's
-/// thread gives up at once, as this may wait on that thread.
+/// is stored before Vaultime ends, and answers every later one with an
+/// error. Every way of quitting calls it, and only the first wait counts.
+/// From the start of the quit a wait for the window's thread gives up at
+/// once, as this may wait on that thread.
 pub fn wait_at_quit<R: Runtime>(app: &AppHandle<R>) {
     crate::main_thread::note_quit();
     let Some(quit) = app.try_state::<QuitWait>() else {
@@ -236,8 +249,8 @@ pub fn invoke_handler<R: Runtime>(
             Err(format!("Command {command} not found"))
         }
     })?);
-    let drained = Arc::clone(&lane);
-    let quit = QuitWait::new(move |wait| drained.drain(wait));
+    let closed = Arc::clone(&lane);
+    let quit = QuitWait::new(move |wait| closed.close(wait));
     Ok((
         move |invoke| {
             lane.send(invoke);
@@ -408,11 +421,11 @@ mod tests {
             )
         );
         // Nothing is left to wait for.
-        assert!(lane.drain(Duration::ZERO));
+        assert!(lane.close(Duration::ZERO));
     }
 
     #[test]
-    fn drain_waits_for_earlier_jobs() {
+    fn close_waits_for_earlier_jobs() {
         let (lane, done, reports) = lane(|id| {
             if id == 1 {
                 std::thread::sleep(Duration::from_millis(30));
@@ -422,38 +435,41 @@ mod tests {
             id: 1,
             done: done.clone(),
         });
-        assert!(lane.drain(TEST_WAIT));
+        assert!(lane.close(TEST_WAIT));
         assert!(matches!(reports.try_recv(), Ok(Done::Ran(1, ..))));
-        // The lane goes on after the mark.
+        // A later job gets its error and never runs.
         lane.send(Step { id: 2, done });
-        assert!(matches!(next(&reports), Done::Ran(2, ..)));
+        assert_eq!(
+            next(&reports),
+            Done::Failed(2, "the command step2 did not run, as Vaultime quits".into())
+        );
     }
 
     #[test]
-    fn drain_gives_up_after_wait() {
+    fn close_gives_up_after_wait() {
         let (release, held) = mpsc::channel::<()>();
         let held = Mutex::new(held);
         let (lane, done, reports) = lane(move |_| {
             let _ = held.lock().unwrap().recv();
         });
         lane.send(Step { id: 1, done });
-        assert!(!lane.drain(Duration::from_millis(20)));
+        assert!(!lane.close(Duration::from_millis(20)));
         release.send(()).unwrap();
-        assert!(lane.drain(TEST_WAIT));
+        assert!(lane.close(TEST_WAIT));
         assert!(matches!(next(&reports), Done::Ran(1, ..)));
     }
 
     #[test]
     fn second_quit_waits_no_more() {
-        let drains = Arc::new(Mutex::new(0));
-        let counted = Arc::clone(&drains);
+        let closes = Arc::new(Mutex::new(0));
+        let counted = Arc::clone(&closes);
         let quit = QuitWait::new(move |_| {
             *counted.lock().unwrap() += 1;
             false
         });
         assert_eq!(quit.once(Duration::ZERO), Some(false));
         assert_eq!(quit.once(Duration::ZERO), None);
-        assert_eq!(*drains.lock().unwrap(), 1);
+        assert_eq!(*closes.lock().unwrap(), 1);
     }
 
     #[test]
