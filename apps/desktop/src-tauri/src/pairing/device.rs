@@ -265,17 +265,18 @@ pub struct Local {
     /// The networks at home this device is in now.
     pub networks: Box<dyn Fn() -> Vec<HomeNet> + Send + Sync>,
     /// The turns, tickets and places of this app's pairing.
-    pub pairing: super::Pairing,
+    pub pairing: std::sync::Arc<super::Pairing>,
 }
 
 impl Local {
-    /// The pairing of the app, which tells the pages when a merge brought
-    /// play in and when a sync was noted.
+    /// The pairing of the app, `pairing`, which tells the pages when a
+    /// merge brought play in and when a sync was noted.
     pub fn new<R: tauri::Runtime>(
         app: &tauri::AppHandle<R>,
         db: std::sync::Arc<Database>,
         assets: AssetManager,
         context: AppContext,
+        pairing: std::sync::Arc<super::Pairing>,
     ) -> std::sync::Arc<Self> {
         let (merged, noted, home, networks) = (app.clone(), app.clone(), app.clone(), app.clone());
         std::sync::Arc::new(Self {
@@ -290,7 +291,7 @@ impl Local {
             }),
             home: Box::new(move || home_allowed(&home)),
             networks: Box::new(move || self::networks(&networks)),
-            pairing: super::Pairing::default(),
+            pairing,
         })
     }
 }

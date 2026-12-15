@@ -555,7 +555,7 @@ pub(crate) fn test_local(pc: &crate::backup::testing::Pc) -> Arc<Local> {
         noted: Box::new(|| {}),
         home: Box::new(|| Ok(true)),
         networks: Box::new(Vec::new),
-        pairing: super::Pairing::default(),
+        pairing: Arc::default(),
     })
 }
 
@@ -1040,7 +1040,7 @@ mod tests {
             noted: Box::new(|| {}),
             home: Box::new(|| Ok(true)),
             networks: Box::new(Vec::new),
-            pairing: crate::pairing::Pairing::default(),
+            pairing: Arc::default(),
         });
         let stop = Arc::new(AtomicBool::new(false));
         let (sent, served) = mpsc::channel();

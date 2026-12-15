@@ -274,6 +274,15 @@ pub const ASSET_STAGING_DIR: &str = "asset-staging";
 /// Folder beside the artwork cache where a daily backup keeps what it took
 /// under the ledger lock until it is written, see `backup::taken`.
 pub const BACKUP_SNAPSHOT_DIR: &str = "backup-snapshot";
+/// File in a phone's data folder that the process holding its core keeps
+/// locked, see `phone::shared`.
+pub const CORE_LOCK_FILE: &str = "core.lock";
+/// How long a phone's start waits for another process to let go of its
+/// data folder, as when Android still ends the last one, before it opens
+/// nothing.
+pub const CORE_LOCK_WAIT_SECS: u64 = 10;
+/// How often that wait looks whether the other process let go.
+pub const CORE_LOCK_POLL_MS: u64 = 100;
 
 // Device
 

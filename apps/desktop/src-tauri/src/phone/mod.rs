@@ -3,165 +3,21 @@
 
 //! The phone app on top of the core. It never sees a game run but reads
 //! what was played from the usage history, and its page says what the
-//! desktop shows in message boxes.
+//! desktop shows in message boxes. The core it opens is the process's one,
+//! which tests check on every platform.
 
 #[cfg(target_os = "android")]
 pub(crate) mod android;
+#[cfg(mobile)]
+pub(crate) mod app;
+#[cfg(mobile)]
 pub(crate) mod bars;
+#[cfg(mobile)]
 pub(crate) mod documents;
+#[cfg(mobile)]
 pub(crate) mod network;
+#[cfg(mobile)]
 pub(crate) mod notices;
+pub(crate) mod shared;
+#[cfg(mobile)]
 pub(crate) mod usage;
-
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
-
-use tauri::{AppHandle, Emitter, Manager, State, Wry};
-
-use crate::AppContext;
-use crate::boot::{self, Core, StartNotice};
-use crate::constants::LIBRARY_CHANGED_EVENT;
-use crate::db::connection::Database;
-use crate::discovery::auto::FoundGames;
-use crate::pairing::device::Local;
-use crate::tracking::engine::TrackingEngine;
-use crate::tracking::live::LiveSessions;
-
-/// How the start went, until the page has told the player.
-pub(crate) struct Start {
-    app_dir: Option<PathBuf>,
-    notice: Mutex<Option<StartNotice>>,
-}
-
-pub(crate) fn builder(log: tauri::plugin::TauriPlugin<Wry>) -> tauri::Builder<Wry> {
-    tauri::Builder::default()
-        .plugin(log)
-        .plugin(bars::plugin())
-        .plugin(documents::plugin())
-        .plugin(network::plugin())
-        .plugin(notices::plugin())
-        .plugin(usage::plugin())
-        .setup(setup)
-}
-
-fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    #[cfg(target_os = "android")]
-    android::prepare();
-    documents::sweep(app.handle());
-    let start = match app.path().app_data_dir() {
-        Ok(app_dir) => Start {
-            notice: Mutex::new(open_core(app.handle(), app_dir.clone(), false)),
-            app_dir: Some(app_dir),
-        },
-        Err(error) => {
-            let message = format!("Vaultime could not find its data folder. {error}");
-            log::error!("{message}");
-            Start {
-                app_dir: None,
-                notice: Mutex::new(Some(StartNotice::Stopped { message })),
-            }
-        }
-    };
-    app.manage(start);
-    Ok(())
-}
-
-/// Opens the core and runs it, or says why it cannot.
-fn open_core(app: &AppHandle, app_dir: PathBuf, restore: bool) -> Option<StartNotice> {
-    match boot::boot_asking_in_page(app_dir, restore) {
-        Ok(core) => {
-            let note = core.restored.clone();
-            run(app, core);
-            note.map(|note| StartNotice::Restored { note })
-        }
-        Err(notice) => {
-            if let StartNotice::Stopped { message } = &notice {
-                log::error!("{message}");
-            }
-            Some(notice)
-        }
-    }
-}
-
-fn run(app: &AppHandle, core: Core) {
-    let database = Arc::clone(&core.database);
-    let context = core.context.clone();
-    boot::start_automatic_backups(Arc::clone(&database), core.assets(), core.context.clone());
-    boot::start_key_retries(app.clone(), Arc::clone(&database));
-    boot::start_backfills(app.clone(), Arc::clone(&database), core.assets());
-    // After the pairing is managed, which the read syncs with.
-    core.manage(app);
-    start_reading(app.clone(), Arc::clone(&database), context);
-    // Nothing runs live, so running and found games stay empty.
-    app.manage(TrackingEngine::idle());
-    app.manage(Arc::new(LiveSessions::default()));
-    app.manage(FoundGames::default());
-    boot::start_upkeep(app.clone(), database);
-}
-
-/// Says in the log whether usage access is on and reads the usage history
-/// once, on a thread of its own so the page shows right away. Play it wrote
-/// goes to the paired computers at once, as after every read.
-fn start_reading(app: AppHandle, database: Arc<Database>, context: AppContext) {
-    let spawned = std::thread::Builder::new()
-        .name("vaultime-usage".into())
-        .spawn(move || {
-            let Some(usage) = app.try_state::<usage::Usage>() else {
-                return;
-            };
-            match usage.access() {
-                Ok(granted) => log::info!("usage access is {}", if granted { "on" } else { "off" }),
-                Err(error) => log::warn!("{error}"),
-            }
-            match usage::read_now(&usage, &database, &context) {
-                Ok(read) if read.sessions > 0 => {
-                    let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
-                    sync_paired(&app);
-                }
-                Ok(_) => {}
-                Err(error) => log::warn!("the usage history was not read: {error}"),
-            }
-        });
-    if let Err(error) = spawned {
-        log::warn!("could not start reading the usage history: {error}");
-    }
-}
-
-/// Syncs with the computers this phone paired with, one after another.
-/// Each host takes one sync at a time, so one the page asks for meanwhile
-/// follows this one.
-fn sync_paired(app: &AppHandle) {
-    let Some(local) = app.try_state::<Arc<Local>>() else {
-        return;
-    };
-    if let Err(error) = crate::pairing::device::sync_all(&local) {
-        log::warn!("could not sync with the paired computers after the read: {error}");
-    }
-}
-
-/// What the page tells the player before it shows the library. A start from
-/// a backup is told once, a problem until it is solved. Off the main thread,
-/// as it waits while `start_from_backup` restores.
-#[tauri::command(async)]
-pub fn get_start_notice(start: State<'_, Start>) -> Option<StartNotice> {
-    let mut notice = start.notice.lock().unwrap_or_else(PoisonError::into_inner);
-    tell(&mut notice)
-}
-
-/// Starts from the newest automatic backup, once the player agreed to.
-#[tauri::command(async)]
-pub fn start_from_backup(app: AppHandle, start: State<'_, Start>) -> Option<StartNotice> {
-    let mut notice = start.notice.lock().unwrap_or_else(PoisonError::into_inner);
-    if let (Some(StartNotice::Asks { .. }), Some(app_dir)) = (&*notice, &start.app_dir) {
-        *notice = open_core(&app, app_dir.clone(), true);
-    }
-    tell(&mut notice)
-}
-
-fn tell(notice: &mut Option<StartNotice>) -> Option<StartNotice> {
-    if matches!(notice, Some(StartNotice::Restored { .. })) {
-        notice.take()
-    } else {
-        notice.clone()
-    }
-}

@@ -53,6 +53,7 @@ impl Core {
             Arc::clone(&self.database),
             self.assets(),
             self.context.clone(),
+            Arc::default(),
         ));
         app.manage(self.context);
         app.manage(self.database);

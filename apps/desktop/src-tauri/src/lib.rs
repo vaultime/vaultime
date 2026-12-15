@@ -68,7 +68,8 @@ pub mod library;
 pub mod logs;
 pub mod pairing;
 pub mod paths;
-#[cfg(mobile)]
+// The phone app, whose core is tested on every platform.
+#[cfg(any(mobile, test))]
 mod phone;
 // What the phone asks of its file picker, tested on every platform.
 #[cfg(any(mobile, test))]
@@ -121,7 +122,7 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = desktop::builder(log_plugin());
     #[cfg(mobile)]
-    let builder = phone::builder(log_plugin());
+    let builder = phone::app::builder(log_plugin());
     let app = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -391,9 +392,9 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         #[cfg(mobile)]
         phone::bars::protect_window,
         #[cfg(mobile)]
-        phone::get_start_notice,
+        phone::app::get_start_notice,
         #[cfg(mobile)]
-        phone::start_from_backup,
+        phone::app::start_from_backup,
         #[cfg(mobile)]
         phone::usage::usage_access,
         #[cfg(mobile)]

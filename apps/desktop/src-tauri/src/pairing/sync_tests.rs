@@ -63,7 +63,7 @@ impl Device {
             noted: Box::new(|| {}),
             home: Box::new(|| Ok(true)),
             networks: Box::new(Vec::new),
-            pairing: super::Pairing::default(),
+            pairing: Arc::default(),
         });
         Self {
             id: id.into(),
@@ -618,7 +618,7 @@ fn android_block_stops_dial() {
             noted: Box::new(|| {}),
             home,
             networks: Box::new(Vec::new),
-            pairing: super::Pairing::default(),
+            pairing: Arc::default(),
         };
         guest.act();
         let failed = device::sync_with(&kept_away, &host.id, Reading::Background).unwrap_err();
@@ -712,7 +712,7 @@ fn no_host_found_dials_nothing() {
             noted: Box::new(|| {}),
             home: Box::new(|| Ok(true)),
             networks: Box::new(move || networks.clone()),
-            pairing: super::Pairing::default(),
+            pairing: Arc::default(),
         };
         guest.act();
         let failed = device::sync_with(&local, &host.id, Reading::Background).unwrap_err();
@@ -739,7 +739,7 @@ fn no_host_found_dials_nothing() {
         noted: Box::new(|| {}),
         home: Box::new(|| Ok(true)),
         networks: Box::new(|| vec![look::LOOPBACK]),
-        pairing: super::Pairing::default(),
+        pairing: Arc::default(),
     };
     guest.act();
     let failed = device::sync_with(&local, &host.id, Reading::Background).unwrap_err();
