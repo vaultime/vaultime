@@ -82,6 +82,8 @@ pub mod secure_storage;
 pub mod share;
 #[cfg(windows)]
 pub mod shortcut_icon;
+#[cfg(desktop)]
+pub mod status;
 pub mod tracking;
 #[cfg(desktop)]
 pub mod tray;

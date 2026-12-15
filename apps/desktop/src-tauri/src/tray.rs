@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use chrono::{DateTime, Local, TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use log::{debug, info, warn};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -17,11 +17,10 @@ use crate::constants::{
     TRAY_RECENT_DAYS, TRAY_STATUS_INTERVAL,
 };
 use crate::db::connection::Database;
-use crate::db::repo::sessions::{self, RunningSession};
-use crate::db::repo::{map_db, settings};
+use crate::db::repo::settings;
 use crate::discovery::auto::{self, FoundGames};
 use crate::error::Result;
-use crate::playtime::{summaries, totals};
+use crate::status::{self, RunningGame};
 use crate::tracking::live::LiveSessions;
 use crate::window_look::{draw_icon, draw_menu_bar_icon};
 
@@ -292,36 +291,15 @@ pub(crate) fn status_lines(
     device_id: &str,
     now: DateTime<Utc>,
 ) -> Result<(StatusLines, Vec<String>)> {
-    let now_ms = now.timestamp_millis();
-    let today = summaries::today_of(&Local, now_ms);
-    // One copy of the counters, so a tick meanwhile moves no part of it.
-    let live = &live.snapshot();
-    // One read, so the running time and the play of the days agree.
-    let (running, played, recent) = db.with_transaction(|conn| {
-        let mut running = sessions::running_on_in(conn, device_id)?;
-        // The time the live bar shows, what counts.
-        let mut stored = running
-            .iter()
-            .map(|session| sessions::stored_session(conn, &session.session_id).map_err(map_db))
-            .collect::<Result<Vec<_>>>()?;
-        for session in &mut stored {
-            live.apply(session);
-        }
-        totals::show_counted_in(conn, live, &mut stored, now_ms)?;
-        for (shown, session) in running.iter_mut().zip(&stored) {
-            shown.runtime_ms = session.counted_runtime_ms;
-        }
-        let played = summaries::played_on(conn, live, &Local, today, now_ms)?;
-        let recent =
-            summaries::played_in_last(conn, live, &Local, TRAY_RECENT_DAYS, today, now_ms)?;
-        Ok((running, played, recent))
-    })?;
-    let mut running_ids: Vec<String> = running
-        .iter()
-        .map(|session| session.session_id.clone())
-        .collect();
-    running_ids.sort();
-    Ok((describe_status(&running, played, recent), running_ids))
+    let status = status::read(db, live, device_id, now)?;
+    Ok((
+        describe_status(
+            &status.running,
+            status.played_today_ms,
+            status.played_recent_ms,
+        ),
+        status.running_ids(),
+    ))
 }
 
 /// "Playing Elden Ring, 1h 24m", "2h 40m played today" and "17h 06m in the
@@ -329,12 +307,12 @@ pub(crate) fn status_lines(
 /// recent days as the journal and Home count it. A game the player hid
 /// shows by no title, as on the page.
 fn describe_status(
-    running: &[RunningSession],
+    running: &[RunningGame],
     played_today_ms: i64,
     played_recent_ms: i64,
 ) -> StatusLines {
     // Two linked installs of one game running at once show as one game.
-    let mut shown: Vec<&RunningSession> = Vec::new();
+    let mut shown: Vec<&RunningGame> = Vec::new();
     for span in running {
         if !shown.iter().any(|other| other.game_id == span.game_id) {
             shown.push(span);
@@ -344,7 +322,7 @@ fn describe_status(
     let mut names: Vec<String> = shown
         .iter()
         .filter(|span| !span.hidden)
-        .map(|span| span.game_title.clone())
+        .map(|span| span.title.clone())
         .collect();
     match hidden {
         0 => {}
@@ -649,18 +627,20 @@ mod tests {
 
     const MINUTE_MS: i64 = 60_000;
 
-    fn running(title: &str, minutes: i64) -> RunningSession {
-        RunningSession {
+    fn running(title: &str, minutes: i64) -> RunningGame {
+        RunningGame {
             session_id: format!("{title}-{minutes}"),
             game_id: title.into(),
-            game_title: title.into(),
+            title: title.into(),
             hidden: false,
             runtime_ms: minutes * MINUTE_MS,
+            active_ms: minutes * MINUTE_MS,
+            idle_ms: 0,
         }
     }
 
-    fn hidden(title: &str, minutes: i64) -> RunningSession {
-        RunningSession {
+    fn hidden(title: &str, minutes: i64) -> RunningGame {
+        RunningGame {
             hidden: true,
             ..running(title, minutes)
         }
@@ -719,44 +699,6 @@ mod tests {
         let spans = [running("Cyberpunk 2077", 60), running("Cyberpunk 2077", 30)];
         let lines = describe_status(&spans, 60 * MINUTE_MS, 60 * MINUTE_MS);
         assert_eq!(lines.playing, "Playing Cyberpunk 2077, 1h 00m");
-    }
-
-    #[test]
-    fn launcher_hides_set_aside_time() {
-        use crate::playtime::testing::{Mark, database, game, recorded, utc};
-        use crate::tracking::live::LiveCounters;
-
-        // The PC the tests act as.
-        let here = crate::integrity::ledger::this_device().unwrap();
-        let db = database();
-        crate::db::repo::devices::ensure_device(&db, &here, "test", "0.1.0").unwrap();
-        let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
-        crate::db::repo::games::set_steps_aside(&db, &client, true).unwrap();
-        let start = utc("2026-10-02T09:00:00Z");
-        let session = sessions::create_session_at(&db, &client, &here, start).unwrap();
-        // A match beside it for the last hour of its three.
-        recorded(
-            &db,
-            &match_game,
-            &here,
-            "2026-10-02T11:00:00Z",
-            &[Mark::Check(60, 60, 60)],
-        );
-        let live = LiveSessions::default();
-        let runtime_ms = 180 * MINUTE_MS;
-        live.update(
-            &session.id,
-            LiveCounters {
-                runtime_ms,
-                active_ms: runtime_ms,
-                idle_ms: 0,
-            },
-            start + TimeDelta::minutes(180),
-        );
-        let (lines, running) =
-            status_lines(&db, &live, &here, start + TimeDelta::minutes(180)).unwrap();
-        assert_eq!(lines.playing, "Playing Client, 2h 00m");
-        assert_eq!(running, [session.id]);
     }
 
     #[test]
