@@ -374,6 +374,14 @@ mod tests {
     }
 
     #[test]
+    fn budget_ends_before_android() {
+        // Android may stop a job after ten minutes, and a step that started
+        // before the budget ran out still ends.
+        let budget = Duration::from_secs(crate::constants::PHONE_PASS_BUDGET_SECS);
+        assert!(budget + Duration::from_mins(2) <= Duration::from_mins(10));
+    }
+
+    #[test]
     fn empty_folder_creates_nothing() {
         let root = crate::test_support::scratch("pass-empty");
         let holder = Holder::new();

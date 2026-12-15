@@ -5,12 +5,9 @@ package org.vaultime.app
 
 import android.app.Activity
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Uri
-import android.os.Build
 import android.provider.Settings
-import androidx.core.content.ContextCompat
 import app.tauri.annotation.Command
 import app.tauri.annotation.Permission
 import app.tauri.annotation.PermissionCallback
@@ -19,22 +16,14 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
-import java.net.Inet4Address
-
-private const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
-
-/** Android 17, the first to ask before an app reaches devices at home. */
-private const val ASKS_FOR_LOCAL_NETWORK = 37
 
 /**
  * Whether Vaultime may reach a server at home, which Android 17 asks the
- * player as Nearby devices. Without it a connection there only times out.
+ * player as Nearby devices, see [NearbyDevices].
  */
-@TauriPlugin(permissions = [Permission(strings = [LOCAL_NETWORK], alias = "localNetwork")])
+@TauriPlugin(permissions = [Permission(strings = [NearbyDevices.PERMISSION], alias = "localNetwork")])
 class NetworkPlugin(private val activity: Activity) : Plugin(activity) {
-  private fun granted(): Boolean =
-    Build.VERSION.SDK_INT < ASKS_FOR_LOCAL_NETWORK ||
-      ContextCompat.checkSelfPermission(activity, LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
+  private fun granted(): Boolean = NearbyDevices.granted(activity)
 
   private fun answer(invoke: Invoke) = invoke.resolve(JSObject().put("granted", granted()))
 
@@ -54,30 +43,10 @@ class NetworkPlugin(private val activity: Activity) : Plugin(activity) {
   @PermissionCallback
   fun localNetworkAnswered(invoke: Invoke) = answer(invoke)
 
-  /**
-   * The phone's networks at home: its IPv4 addresses on Wi-Fi or Ethernet with the length of
-   * their prefix, never on mobile data or through a VPN, as Android tells them without a
-   * permission.
-   */
+  /** The phone's networks at home, see [HomeNetworks]. */
   @Command
   fun homeNetworks(invoke: Invoke) {
-    val manager = activity.getSystemService(ConnectivityManager::class.java)
-    val networks = JSArray()
-    // Only this lists the networks beside the one a running VPN stands for.
-    @Suppress("DEPRECATION")
-    val all = manager.allNetworks
-    for (network in all) {
-      val capabilities = manager.getNetworkCapabilities(network) ?: continue
-      if (!HomeTransport.at(capabilities::hasTransport)) {
-        continue
-      }
-      val link = manager.getLinkProperties(network) ?: continue
-      for (address in link.linkAddresses) {
-        val ip = address.address as? Inet4Address ?: continue
-        networks.put(JSObject().put("address", ip.hostAddress).put("prefix", address.prefixLength))
-      }
-    }
-    invoke.resolve(JSObject().put("networks", networks))
+    invoke.resolve(JSObject().put("networks", HomeNetworks.of(activity)))
   }
 
   /**

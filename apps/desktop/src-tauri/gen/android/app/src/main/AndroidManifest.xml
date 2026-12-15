@@ -18,7 +18,8 @@
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
-    <!-- WorkManager asks for it, but the daily copy never runs in the foreground. -->
+    <!-- WorkManager asks for it, but no work of Vaultime runs in the
+         foreground, which would show a notification. -->
     <uses-permission
         android:name="android.permission.FOREGROUND_SERVICE"
         tools:node="remove" />

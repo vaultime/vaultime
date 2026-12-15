@@ -1,0 +1,101 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package org.vaultime.app
+
+import android.content.Context
+import android.os.SystemClock
+import android.provider.Settings
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequest
+import androidx.work.WorkManager
+import androidx.work.Worker
+import androidx.work.WorkerParameters
+import java.util.concurrent.TimeUnit
+import org.json.JSONObject
+
+/**
+ * Backs up, syncs and merges while Vaultime is closed, hourly as Android
+ * allows, only with a network and a battery that is not low. It copies the
+ * usage journal as the daily worker does and hands the core one pass when
+ * new play came or work is owed, in the app's process, on the core the
+ * window shares. It shows nothing: no notification, no foreground service
+ * and no expedited work, which Android below 12 shows with one.
+ */
+class PhoneSyncWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
+  /**
+   * Set once WorkManager stopped this run, which the pass looks at before
+   * each step, also when the stop came before the pass began.
+   */
+  private val stopped = java.util.concurrent.atomic.AtomicBoolean(false)
+
+  override fun doWork(): Result {
+    val context = applicationContext
+    val inFront = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+    // Nothing to copy either while the page reads.
+    val copied = if (inFront) null else JournalCopy.copy(context)
+    val runs = PassGate.runs(inFront, copied?.gameEvents ?: 0, retry = runAttemptCount > 0, afterClosing = false)
+    if (!runs) {
+      return Result.success()
+    }
+    val outcome = PhoneSync.pass(context, context.dataDir.absolutePath, snapshot(context, copied), stopped)
+    return PassGate.result(outcome, runAttemptCount)
+  }
+
+  override fun onStopped() {
+    stopped.set(true)
+  }
+
+  companion object {
+    // How often the pass runs, which Android stretches by how often the
+    // player opens Vaultime, and how long it waits before it tries owed
+    // work again, doubled each time.
+    const val PASS_INTERVAL_SECS = 3600L
+    const val PASS_RETRY_SECS = 300L
+    private const val WORK_NAME = "vaultime-phone-sync"
+
+    /**
+     * What the core reads with: the journal holds every event up to where
+     * [copied] ended, and the phone's clock went into the clock log first.
+     * Without a copy, as without usage access, the core reads nothing.
+     */
+    private fun snapshot(context: Context, copied: JournalCopy.Copied?): String {
+      ClockNotes.note(context, ClockLog.Heard.LOOK)
+      val wallMs = System.currentTimeMillis()
+      val clock = JSONObject().put("wallMs", wallMs).put("sinceBootMs", SystemClock.elapsedRealtime())
+      UsageHistory.bootCount(context)?.let { clock.put("boot", it) }
+      val snapshot = JSONObject()
+        .put("access", copied != null)
+        .put("nowMs", copied?.untilMs ?: wallMs)
+        .put("clock", clock)
+        .put("homeNetworks", HomeNetworks.of(context))
+        .put("homeAllowed", NearbyDevices.granted(context))
+      Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)?.let { snapshot.put("phoneId", it) }
+      return snapshot.toString()
+    }
+
+    /** What the pass needs: a network, as every step but the read uses one, and a battery that is not low. */
+    fun constraints(): Constraints =
+      Constraints.Builder()
+        .setRequiredNetworkType(NetworkType.CONNECTED)
+        .setRequiresBatteryNotLow(true)
+        .build()
+
+    /** Runs the pass hourly from now on. Asking again changes nothing. */
+    fun schedule(context: Context) {
+      // The builder itself, as the inline one of the library cannot be
+      // inlined into the app's older bytecode.
+      val request = PeriodicWorkRequest.Builder(PhoneSyncWorker::class.java, PASS_INTERVAL_SECS, TimeUnit.SECONDS)
+        .setConstraints(constraints())
+        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, PASS_RETRY_SECS, TimeUnit.SECONDS)
+        .build()
+      WorkManager.getInstance(context)
+        .enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, request)
+    }
+  }
+}

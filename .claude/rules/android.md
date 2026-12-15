@@ -26,6 +26,22 @@ The Android shell, its build and its release. The docs of `phone/`,
   `set_window_look`. `configChanges` keeps turning and text or display size
   from starting the page anew.
 
+## Work in the background
+
+- Work in the background runs in the app's process: `PhoneSyncWorker` and
+  the daily `UsageJournalWorker` copy through `JournalCopy`, and the pass
+  takes the core the window opens through `phone/shared.rs`, whose
+  `core.lock` refuses a second process. None of it uses expedited work or
+  a foreground service, so the manifest keeps removing FOREGROUND_SERVICE.
+  Only the window sets ndk-context, once in a process, so a process the
+  worker started has none, and nothing but the window's start reads it
+  (a test in `phone/mod.rs` finds every reader): `phone::android::prepare`
+  keeps the VM and the application's context, which the credential
+  store's writes check their file through, and sets up again what failed.
+  Each run of the worker hands the pass a stop flag of its own. The release
+  build reads only its own keep rules and the generated ones, so a class
+  that JNI reaches needs a rule in `proguard-rules.pro`.
+
 ## Build and release
 
 - The project is `src-tauri/gen/android`, which `tauri android init` wrote

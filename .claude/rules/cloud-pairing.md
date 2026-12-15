@@ -122,7 +122,15 @@ The cloud client and server, phone links and pairing at home. The docs of
 - A phone syncs while Vaultime is in front, at once each time it comes back
   and every 15 minutes (`PHONE_PAIRED_SYNC_MS`, `PHONE_CLOUD_CHECK_MS`),
   and backs up once something changed and its newest backup is
-  `PHONE_CLOUD_BACKUP_INTERVAL_SECS` old.
+  `PHONE_CLOUD_BACKUP_INTERVAL_SECS` old. While it is closed,
+  `PhoneSyncWorker` hands the core a pass (`phone/pass.rs`) hourly, with a
+  network and a battery that is not low, once the journal copy found new
+  play or work is owed: the read, the upload when due, the paired syncs in
+  a network at home, the merges and the local backup, each only while
+  `PHONE_PASS_BUDGET_SECS` lasts. It takes the core the window shares
+  (`phone/shared.rs`) without asking, restoring or making a key, shares
+  nothing while `ledger::may_share` says no, never signs in, out or changes
+  the account, and renews the sign-in under `RENEWAL` as a command does.
 - A phone joins an account by the QR code a signed-in PC shows after a
   click (`cloud/link.rs`), with a one-time secret the server never sees.
   Both screens show digits the player compares before the PC lets it in,

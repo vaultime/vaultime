@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Android
 
 - **Correct a session a restore left open.** On the phone that read it, **Correct the time** now works on a session a restore brought back open. The session stays as it is, so it never parts from a longer copy on another device, and the correction goes into a copy of its play, with your reason, that counts in its place on every device where it passes its check. Play the phone reads after it still counts as a session of its own. A session the phone still holds open can be corrected once the game stays away for ten minutes and the phone adds its end.
+- **Phone play reaches your other devices while Vaultime is closed.** About every hour, while the phone has a network and its battery is not low, Vaultime reads the play that came since from the usage history, backs it up to your cloud server when one is due, syncs with a paired PC while the phone is in your network at home, takes in the newer backups of your other devices and makes its daily local backup. Without new play it does nothing, and it shows nothing while it works. Android runs it less often for an app you seldom open, so play may still wait until you open Vaultime.
 
 ### Cloud backup
 
