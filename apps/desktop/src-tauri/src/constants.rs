@@ -173,6 +173,13 @@ pub const CONTROLLER_SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
 pub const CONTROLLER_AXIS_MOVE_DIVISOR: u32 = 8;
 /// Input events read from a controller in one go on Linux.
 pub const CONTROLLER_EVENTS_PER_READ: usize = 64;
+/// The longest name of the display in front that Vaultime reads from
+/// gamescope's root, in bytes, past every X display's name.
+pub const GAMESCOPE_DISPLAY_NAME_MAX_BYTES: u32 = 64;
+/// How many of gamescope's displays Vaultime reads input on at most, past
+/// the Xwaylands gamescope runs, so names written to its root by another
+/// program cannot start readers without end.
+pub const GAMESCOPE_INPUT_DISPLAYS_MAX: usize = 4;
 
 // Play slices
 

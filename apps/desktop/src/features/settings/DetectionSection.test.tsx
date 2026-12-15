@@ -5,7 +5,7 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { DetectionSection } from "./DetectionSection";
 
-function renderWith(foreground: string) {
+function renderWith(foreground: string, idle = "wayland_idle") {
   render(
     <DetectionSection
       platform="Linux"
@@ -14,7 +14,7 @@ function renderWith(foreground: string) {
         arch: "x86_64",
         running: true,
         foreground_detection: foreground,
-        idle_detection: "wayland_idle",
+        idle_detection: idle,
         controller_detection: "evdev",
         controllers_connected: 0,
         poll_interval_seconds: 5,
@@ -33,6 +33,12 @@ describe("DetectionSection", () => {
   it("names the compositor alone", () => {
     renderWith("niri_ipc");
     expect(screen.getByText("niri active window")).toBeTruthy();
+  });
+
+  it("names gamescope in Game Mode", () => {
+    renderWith("gamescope", "gamescope_input");
+    expect(screen.getByText("gamescope focus")).toBeTruthy();
+    expect(screen.getByText("gamescope input events")).toBeTruthy();
   });
 
   it("falls back for unknown labels", () => {

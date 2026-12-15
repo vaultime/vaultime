@@ -9,6 +9,10 @@ pub mod clock;
 pub mod controller;
 #[cfg(target_os = "linux")]
 mod front;
+#[cfg(target_os = "linux")]
+pub(crate) mod gamescope;
 pub mod process;
 #[cfg(target_os = "linux")]
 pub mod quit_signals;
+#[cfg(target_os = "linux")]
+mod raw_input;

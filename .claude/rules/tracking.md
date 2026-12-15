@@ -74,6 +74,19 @@ each step works.
   (`front/lock.rs`), shows nothing in front, as the window manager may
   still name the window before the lock screen. KDE Plasma's and GNOME's
   lock screens set it, those of Sway, Hyprland and niri do not.
+- Where gamescope runs the session, as in the Steam Deck's Game Mode, its
+  atoms on the root of `DISPLAY` name what has the focus
+  (`platform/gamescope.rs`): the focus window, the display it lives on and
+  the Steam app ids of the window with input focus and of the one shown.
+  The resource extension of that display names the window's process, never
+  gamescope itself. A game counts in front only while both app ids agree,
+  so Steam's menus over a game count as a switch away, and a native Wayland
+  window leaves the focus unknown. gamescope writes the display's name
+  with format 32, one item per byte, so only an X display's name up to
+  `:99` reads. Idle time comes from `XInput2` raw events on the displays
+  gamescope focused and stays `AtMost` until a Steam Deck shows they see
+  every input. Its readers take any display by name, and its tests start
+  X servers of their own (Xvfb), run with `--ignored` in the Linux check.
 - On Linux SIGTERM, SIGHUP and SIGINT quit Vaultime as the tray's Quit
   does (`platform/quit_signals.rs`), so a logout or a shutdown closes the
   running sessions. The same signal again ends it at once. The AppImage's

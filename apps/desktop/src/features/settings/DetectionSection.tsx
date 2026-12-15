@@ -11,6 +11,10 @@ const FOREGROUND: Record<string, { title: string; description: string }> = {
   win32_api: { title: "Windows foreground window", description: "Read straight from Windows." },
   x11: { title: "X11 active window", description: "Read straight from X11." },
   macos_system: { title: "macOS frontmost app", description: "Read straight from macOS." },
+  gamescope: {
+    title: "gamescope focus",
+    description: "Read from gamescope, which names the window in front, as in the Steam Deck's Game Mode.",
+  },
 };
 
 /** The Wayland desktops that name the program of the window in front, by the core's label. */
@@ -40,6 +44,10 @@ const IDLE: Record<string, { title: string; description: string }> = {
   gnome_dbus: { title: "GNOME idle monitor", description: "The time since the last input, from GNOME." },
   wayland_idle: { title: "Wayland idle reports", description: "The time since the last input, from the Wayland desktop." },
   macos_input: { title: "macOS input timer", description: "The time since the last input, from macOS." },
+  gamescope_input: {
+    title: "gamescope input events",
+    description: "Key presses, touches and mouse moves in gamescope's X11 windows, with the game's activity for the rest.",
+  },
 };
 
 const CONTROLLERS: Record<string, { title: string; description: string }> = {

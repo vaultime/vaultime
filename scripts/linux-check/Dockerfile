@@ -10,9 +10,10 @@ ENV DEBIAN_FRONTEND=noninteractive \
     RUSTUP_HOME=/opt/rustup \
     PATH=/opt/cargo/bin:$PATH
 
-# dbus-daemon runs the bus of the tests' fake KWin.
+# dbus-daemon runs the bus of the tests' fake KWin, Xvfb the X servers of
+# the tests of gamescope's reader.
 RUN apt-get update -qq \
- && apt-get install -y -qq curl ca-certificates build-essential pkg-config dbus-daemon \
+ && apt-get install -y -qq curl ca-certificates build-essential pkg-config dbus-daemon xvfb \
       libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
  && rm -rf /var/lib/apt/lists/*
 

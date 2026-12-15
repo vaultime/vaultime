@@ -63,14 +63,14 @@ pub fn capture_activity_snapshot() -> ActivitySnapshot {
     static READINGS: Mutex<IdleReadings> = Mutex::new(IdleReadings::new());
 
     let controller_idle = controller::idle_duration();
-    let (foreground_pid, foreground_known) = imp::foreground();
+    let (foreground_pid, foreground_known) = source::foreground();
     let captured_at = Instant::now();
     let desktop = if idle_detection_strategy() == HEURISTIC {
         DesktopIdle::Unsupported
     } else {
-        match imp::idle_duration() {
+        match source::idle_duration() {
             None => DesktopIdle::Failed,
-            Some(idle) if imp::idle_sees_every_window() => DesktopIdle::Read(idle),
+            Some(idle) if source::idle_sees_every_window() => DesktopIdle::Read(idle),
             Some(idle) => DesktopIdle::Bound(idle),
         }
     };
@@ -286,12 +286,12 @@ fn latest(desktop: Instant, controller: Option<Instant>) -> Instant {
 
 /// Short label for the foreground detection strategy, shown in diagnostics.
 pub fn foreground_detection_strategy() -> &'static str {
-    imp::foreground_strategy()
+    source::foreground_strategy()
 }
 
 /// Short label for the idle detection strategy, shown in diagnostics.
 pub fn idle_detection_strategy() -> &'static str {
-    imp::idle_strategy()
+    source::idle_strategy()
 }
 
 /// Lets go of what reading the window in front set up outside Vaultime,
@@ -309,6 +309,60 @@ pub fn watch_front_app() {
 }
 
 const HEURISTIC: &str = "heuristic";
+
+/// Where the window in front and the idle time come from: gamescope where it
+/// runs the session, as in the Steam Deck's Game Mode, see
+/// `platform::gamescope`, else the system's own.
+mod source {
+    use std::time::Duration;
+
+    #[cfg(target_os = "linux")]
+    use crate::platform::gamescope;
+
+    pub fn foreground_strategy() -> &'static str {
+        #[cfg(target_os = "linux")]
+        if gamescope::session_display().is_some() {
+            return gamescope::FOREGROUND_LABEL;
+        }
+        super::imp::foreground_strategy()
+    }
+
+    pub fn idle_strategy() -> &'static str {
+        #[cfg(target_os = "linux")]
+        if gamescope::session_display().is_some() {
+            return gamescope::IDLE_LABEL;
+        }
+        super::imp::idle_strategy()
+    }
+
+    pub fn foreground() -> (Option<u32>, bool) {
+        #[cfg(target_os = "linux")]
+        if let Some(display) = gamescope::session_display() {
+            return super::unless_locked(crate::platform::front::session_locked(), || {
+                gamescope::foreground_on(display)
+            });
+        }
+        super::imp::foreground()
+    }
+
+    pub fn idle_duration() -> Option<Duration> {
+        #[cfg(target_os = "linux")]
+        if gamescope::session_display().is_some() {
+            return gamescope::idle();
+        }
+        super::imp::idle_duration()
+    }
+
+    /// gamescope's displays see input to their X11 windows only, and only a
+    /// Steam Deck can show that Steam Input's pads and touch reach them.
+    pub fn idle_sees_every_window() -> bool {
+        #[cfg(target_os = "linux")]
+        if gamescope::session_display().is_some() {
+            return false;
+        }
+        super::imp::idle_sees_every_window()
+    }
+}
 
 #[cfg(windows)]
 mod imp {
@@ -414,24 +468,19 @@ mod imp {
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-    use std::thread;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use log::{info, warn};
     use x11rb::connection::Connection;
-    use x11rb::cookie::VoidCookie;
     use x11rb::errors::ReplyError;
-    use x11rb::protocol::Event;
     use x11rb::protocol::res::{ClientIdMask, ClientIdSpec, ConnectionExt as _};
     use x11rb::protocol::screensaver::ConnectionExt as _;
-    use x11rb::protocol::xinput::{ConnectionExt as _, Device, EventMask, XIEventMask};
     use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, Window};
     use x11rb::rust_connection::RustConnection;
 
     use super::HEURISTIC;
-    use crate::platform::front;
+    use crate::platform::{front, raw_input};
 
     const GNOME_IDLE_MONITOR: &str = "org.gnome.Mutter.IdleMonitor";
     const GNOME_IDLE_MONITOR_PATH: &str = "/org/gnome/Mutter/IdleMonitor/Core";
@@ -634,147 +683,9 @@ mod imp {
         }
     }
 
-    /// Keyboard and mouse input as `XInput2` raw events, on a connection of its
-    /// own. The idle counter of the screensaver extension is no help while a
-    /// game runs, because SDL resets it every 30 seconds.
-    struct RawInput {
-        connection: RustConnection,
-        root: Window,
-        last_input: Mutex<Instant>,
-        watching_motion: AtomicBool,
-        alive: AtomicBool,
-    }
-
-    impl RawInput {
-        fn connect() -> Option<Self> {
-            let (connection, screen) = x11rb::connect(None).ok()?;
-            let root = connection.setup().roots.get(screen)?.root;
-            let version = connection
-                .xinput_xi_query_version(2, 2)
-                .ok()?
-                .reply()
-                .ok()?;
-            // Raw events reach every client that asks for them since XInput 2.1.
-            if (version.major_version, version.minor_version) < (2, 1) {
-                return None;
-            }
-            // The screensaver counter is the best guess until the first event.
-            let idle = connection
-                .screensaver_query_info(root)
-                .ok()
-                .and_then(|cookie| cookie.reply().ok())
-                .map_or(Duration::ZERO, |info| {
-                    Duration::from_millis(u64::from(info.ms_since_user_input))
-                });
-            let now = Instant::now();
-            let input = Self {
-                connection,
-                root,
-                last_input: Mutex::new(now.checked_sub(idle).unwrap_or(now)),
-                watching_motion: AtomicBool::new(true),
-                alive: AtomicBool::new(true),
-            };
-            input.select(true)?.check().ok()?;
-            Some(input)
-        }
-
-        /// Connects and starts the thread that reads the events.
-        fn start() -> Option<Arc<Self>> {
-            let input = Arc::new(Self::connect()?);
-            let reader = Arc::clone(&input);
-            thread::Builder::new()
-                .name("vaultime-x11-input".into())
-                .spawn(move || reader.run())
-                .ok()?;
-            info!("reading X11 input events");
-            Some(input)
-        }
-
-        fn select(&self, motion: bool) -> Option<VoidCookie<'_, RustConnection>> {
-            let mut mask = XIEventMask::RAW_KEY_PRESS
-                | XIEventMask::RAW_BUTTON_PRESS
-                | XIEventMask::RAW_TOUCH_BEGIN;
-            if motion {
-                mask |= XIEventMask::RAW_MOTION;
-            }
-            let cookie = self
-                .connection
-                .xinput_xi_select_events(
-                    self.root,
-                    &[EventMask {
-                        deviceid: Device::ALL.into(),
-                        mask: vec![mask],
-                    }],
-                )
-                .ok()?;
-            self.connection.flush().ok()?;
-            self.watching_motion.store(motion, Ordering::Relaxed);
-            Some(cookie)
-        }
-
-        /// Notes the time of every input until the connection ends. After a
-        /// mouse move, motion is left out until the next tracking tick, so a
-        /// moving mouse does not wake this thread a thousand times a second.
-        fn run(&self) {
-            loop {
-                match self.connection.wait_for_event() {
-                    Ok(Event::XinputRawMotion(_)) => {
-                        self.note_input();
-                        // Moves already queued still arrive, so one request to stop is enough.
-                        if self.watching_motion.load(Ordering::Relaxed)
-                            && let Some(cookie) = self.select(false)
-                        {
-                            cookie.ignore_error();
-                        }
-                    }
-                    Ok(
-                        Event::XinputRawKeyPress(_)
-                        | Event::XinputRawButtonPress(_)
-                        | Event::XinputRawTouchBegin(_),
-                    ) => self.note_input(),
-                    Ok(_) => {}
-                    Err(error) => {
-                        warn!("lost the X11 input events: {error}");
-                        self.alive.store(false, Ordering::Relaxed);
-                        return;
-                    }
-                }
-            }
-        }
-
-        fn note_input(&self) {
-            *self
-                .last_input
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Instant::now();
-        }
-
-        fn idle(&self) -> Duration {
-            if !self.watching_motion.load(Ordering::Relaxed)
-                && let Some(cookie) = self.select(true)
-            {
-                cookie.ignore_error();
-            }
-            self.last_input
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .elapsed()
-        }
-    }
-
-    /// Time since the last input from the raw events. A lost connection is
-    /// opened again on a later call.
+    /// Time since the last input from the raw events.
     fn raw_input_idle() -> Option<Duration> {
-        static RAW_INPUT: Mutex<Option<Arc<RawInput>>> = Mutex::new(None);
-
-        let mut input = RAW_INPUT.lock().unwrap_or_else(PoisonError::into_inner);
-        if input
-            .as_ref()
-            .is_none_or(|input| !input.alive.load(Ordering::Relaxed))
-        {
-            *input = RawInput::start();
-        }
-        Some(input.as_ref()?.idle())
+        raw_input::idle_on(None)
     }
 
     /// Time since the last input as the Wayland desktop reports it. A lost

@@ -21,6 +21,50 @@ const REMOVE_TRIES: u32 = 5;
 /// The wait between two tries.
 const REMOVE_RETRY: std::time::Duration = std::time::Duration::from_millis(20);
 
+/// An X server of a test's own (Xvfb), ended when it drops. The tests that
+/// start one are ignored and run in the Linux check.
+#[cfg(target_os = "linux")]
+pub(crate) struct Xvfb {
+    child: std::process::Child,
+    /// Its display, as `:1`.
+    pub(crate) display: String,
+}
+
+#[cfg(target_os = "linux")]
+impl Xvfb {
+    pub(crate) fn start() -> Self {
+        use std::io::BufRead;
+
+        let mut child = std::process::Command::new("Xvfb")
+            .args(["-displayfd", "1", "-nolisten", "tcp"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("Xvfb runs");
+        let mut number = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut number)
+            .unwrap();
+        Self {
+            child,
+            display: format!(":{}", number.trim()),
+        }
+    }
+
+    /// Ends the X server, as gamescope's ends with Game Mode.
+    pub(crate) fn end(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Xvfb {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
 pub(crate) fn scratch(name: &str) -> Scratch {
     Scratch(std::env::temp_dir().join(format!("vaultime-{name}-{}", uuid::Uuid::new_v4())))
 }
