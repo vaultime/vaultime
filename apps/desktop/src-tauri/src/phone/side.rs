@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 use crate::AppContext;
+use crate::cloud::home::OnLink;
 use crate::constants::USAGE_JOURNAL_DIR;
 use crate::constants::{USAGE_CLOCK_LOG_FILE, USAGE_CLOCK_LOG_POLL_MS, USAGE_CLOCK_LOG_WAIT_MS};
 use crate::db::connection::Database;
@@ -52,6 +53,10 @@ pub(crate) trait PhoneSide: Send + Sync {
     /// The phone's networks at home: its addresses on Wi-Fi or Ethernet,
     /// never on mobile data or through a VPN.
     fn home_networks(&self) -> Vec<HomeNet>;
+
+    /// The prefixes the phone reaches directly on Wi-Fi or Ethernet, which
+    /// tell whether a server stands at home, see `cloud::home::at_home`.
+    fn on_link(&self) -> Vec<OnLink>;
 }
 
 /// The phone's clocks read together, as Android tells them.
@@ -88,6 +93,21 @@ pub(crate) fn at_home(addresses: &[Address]) -> Vec<HomeNet> {
         .collect()
 }
 
+/// A prefix the phone reaches directly, as Android writes it.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct Prefix {
+    address: String,
+    prefix: u8,
+}
+
+/// The prefixes among `found` that name a network, see `OnLink::new`.
+pub(crate) fn on_link(found: &[Prefix]) -> Vec<OnLink> {
+    found
+        .iter()
+        .filter_map(|found| OnLink::new(&found.address, found.prefix))
+        .collect()
+}
+
 /// What the phone told a pass in the background once the usage journal
 /// held every event up to `now_ms`, as the copy before it just ran. Its
 /// clock went into the clock log before it was taken.
@@ -102,6 +122,8 @@ pub(crate) struct Snapshot {
     now_ms: i64,
     #[serde(default)]
     home_networks: Vec<Address>,
+    #[serde(default)]
+    on_link: Vec<Prefix>,
     home_allowed: bool,
 }
 
@@ -137,6 +159,10 @@ impl PhoneSide for Snapshot {
 
     fn home_networks(&self) -> Vec<HomeNet> {
         at_home(&self.home_networks)
+    }
+
+    fn on_link(&self) -> Vec<OnLink> {
+        on_link(&self.on_link)
     }
 }
 
@@ -311,6 +337,9 @@ mod tests {
         fn home_networks(&self) -> Vec<HomeNet> {
             Vec::new()
         }
+        fn on_link(&self) -> Vec<OnLink> {
+            Vec::new()
+        }
     }
 
     /// A phone with one game in a data folder of its own.
@@ -407,6 +436,10 @@ mod tests {
                 { "address": "192.168.1.20", "prefix": 24 },
                 { "address": "100.64.0.2", "prefix": 10 },
             ],
+            "onLink": [
+                { "address": "2001:db8:1:0:0:0:0:0", "prefix": 64 },
+                { "address": "::", "prefix": 0 },
+            ],
             "homeAllowed": false,
         }))
         .unwrap();
@@ -424,6 +457,11 @@ mod tests {
         assert_eq!(nets.len(), 1);
         assert_eq!(nets[0].address, Ipv4Addr::new(192, 168, 1, 20));
         assert!(!snapshot.home_allowed().unwrap());
+        // A route to everywhere names no network.
+        assert_eq!(
+            snapshot.on_link(),
+            [OnLink::new("2001:db8:1::", 64).unwrap()]
+        );
         assert!(snapshot.events(0, 2_000, &[]).unwrap().is_empty());
     }
 }

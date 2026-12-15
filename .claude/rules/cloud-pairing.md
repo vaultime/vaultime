@@ -113,7 +113,9 @@ The cloud client and server, phone links and pairing at home. The docs of
   names. Android 17 lets connections into the network at home only time out
   until the player allows Nearby devices, so a phone asks on Connect for a
   server there (`cloud/home.rs`), and while it may not, its checks wait and
-  the Cloud page asks.
+  the Cloud page asks. A pass in the background then leaves the cloud alone
+  and owes nothing for it, by the same look at the prefixes the phone
+  reaches directly, which the worker hands it (`OnLinkPrefixes`).
 - A PC hands its play over once a session ended and `AFTER_PLAY_SETTLE`
   passed with none running (`backup/after_play.rs`), so nothing goes out
   while a game runs: a guest syncs with its hosts, and the cloud upload goes

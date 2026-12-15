@@ -94,6 +94,7 @@ class PhoneSyncWorker(context: Context, params: WorkerParameters) : Worker(conte
         .put("nowMs", copied?.untilMs ?: wallMs)
         .put("clock", clock)
         .put("homeNetworks", HomeNetworks.of(context))
+        .put("onLink", OnLinkPrefixes.of(context))
         .put("homeAllowed", NearbyDevices.granted(context))
       Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)?.let { snapshot.put("phoneId", it) }
       return snapshot.toString()

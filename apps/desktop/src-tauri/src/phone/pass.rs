@@ -20,7 +20,8 @@ use std::time::{Duration, Instant};
 use super::shared::{Holder, Opened, Unopened};
 use super::side::{self, PhoneSide};
 use crate::backup::remote::{Checked, Cloud, Floor};
-use crate::cloud::session::Online;
+use crate::cloud::home;
+use crate::cloud::session::{self, Online};
 use crate::constants::AUTO_BACKUP_INTERVAL;
 use crate::error::VaultimeError;
 use crate::{backup, boot, integrity, pairing, playtime, secure_storage};
@@ -136,14 +137,46 @@ fn run(holder: &Holder, app_dir: &Path, side: &Arc<dyn PhoneSide>, limits: &Limi
     }
     let mut owed = false;
     if integrity::ledger::may_share().unwrap_or(false) {
-        owed |= upload(&core, limits);
+        let cloud = cloud_reachable(side.as_ref(), limits);
+        if cloud {
+            owed |= upload(&core, limits);
+        }
         sync_paired(&core, side, limits);
-        owed |= merge(&core, limits);
+        if cloud {
+            owed |= merge(&core, limits);
+        }
     } else {
         log::info!("play stays on this device until its ledger may share, so the pass shares none");
     }
     upkeep(&core, limits);
     if owed { Outcome::Owed } else { Outcome::Done }
+}
+
+/// Whether the pass may reach the cloud server this phone is signed in to:
+/// not while it stands in the network at home, by the look the Cloud page
+/// takes, and the player did not allow Nearby devices, as Android 17 lets a
+/// connection there only time out. The Cloud page asks for it, so the pass
+/// owes nothing for the cloud meanwhile. The look at a name waits for its
+/// lookup, so it starts only while `limits` let the pass go on, as no step
+/// that reaches the cloud would start after it either.
+fn cloud_reachable(side: &dyn PhoneSide, limits: &Limits) -> bool {
+    if matches!(side.home_allowed(), Ok(true)) {
+        return true;
+    }
+    // Signed out, or a sign-in that does not read, which the steps say.
+    let Ok(Some(kept)) = session::kept() else {
+        return true;
+    };
+    if !limits.may("the look at the cloud server's address") {
+        return false;
+    }
+    if !home::at_home(&kept.server, &side.on_link()) {
+        return true;
+    }
+    log::info!(
+        "the cloud server stands in the network at home, which Android keeps Vaultime from until the player allows Nearby devices, so the pass leaves the cloud to the app"
+    );
+    false
 }
 
 /// Whether a pass soon after may get past `error`.
@@ -643,6 +676,48 @@ mod tests {
         assert!(served.join().unwrap().is_empty());
         // The read went on, its pins owed.
         assert_eq!(sessions_in(&core.database), 1);
+    }
+
+    /// What the worker hands over after the copy up to `now_ms` in a
+    /// network at home that holds the address of the fake server, with
+    /// Nearby devices `allowed` or not.
+    fn at_home(now_ms: i64, allowed: bool) -> Arc<dyn PhoneSide> {
+        Arc::new(
+            serde_json::from_value::<side::Snapshot>(serde_json::json!({
+                "access": true,
+                "nowMs": now_ms,
+                "onLink": [{"address": "127.0.0.0", "prefix": 8}],
+                "homeAllowed": allowed,
+            }))
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn home_server_waits_for_nearby() {
+        let (dir, now_ms) = settled("pass-home-server");
+        let (address, served) = crate::cloud::fake::serve(Vec::new());
+        signed_in(&address);
+        let holder = Holder::new();
+        let side = at_home(now_ms, false);
+        assert_eq!(
+            pass(&holder, &dir, &side, &Limits::new(&never, BUDGET)),
+            Outcome::Done
+        );
+        assert!(served.join().unwrap().is_empty());
+        // The read went on.
+        let core = holder.open_quietly(&dir).unwrap().unwrap();
+        assert_eq!(sessions_in(&core.database), 1);
+
+        // Once the player allowed it, the backups are listed again.
+        let (address, served) = crate::cloud::fake::serve(vec![
+            ("500 Internal Server Error", "{}".into()),
+            ("500 Internal Server Error", "{}".into()),
+        ]);
+        signed_in(&address);
+        let side = at_home(now_ms, true);
+        pass(&holder, &dir, &side, &Limits::new(&never, BUDGET));
+        assert_eq!(served.join().unwrap().len(), 2);
     }
 
     #[test]

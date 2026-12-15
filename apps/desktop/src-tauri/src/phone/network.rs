@@ -11,7 +11,7 @@ use serde_json::json;
 use tauri::plugin::{PluginHandle, TauriPlugin};
 use tauri::{AppHandle, Manager, State, Wry};
 
-use super::side::{self, Address};
+use super::side::{self, Address, Prefix};
 use crate::cloud::home::{OnLink, at_home};
 use crate::commands::on_blocking_pool;
 use crate::error::{Result, VaultimeError};
@@ -111,25 +111,16 @@ async fn reach(app: AppHandle, address: String, command: &'static str) -> Result
 /// The prefixes the phone reaches directly on Wi-Fi or Ethernet, as
 /// Android tells them without a permission, see `OnLink`. None where it
 /// does not say, so only the ranges at home count then.
-fn on_link(app: &AppHandle) -> Vec<OnLink> {
+pub(crate) fn on_link<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Vec<OnLink> {
     #[derive(Deserialize)]
     struct Found {
         prefixes: Vec<Prefix>,
-    }
-    #[derive(Deserialize)]
-    struct Prefix {
-        address: String,
-        prefix: u8,
     }
     let Some(network) = app.try_state::<Network>() else {
         return Vec::new();
     };
     match network.0.run_mobile_plugin::<Found>("onLink", json!({})) {
-        Ok(found) => found
-            .prefixes
-            .iter()
-            .filter_map(|found| OnLink::new(&found.address, found.prefix))
-            .collect(),
+        Ok(found) => side::on_link(&found.prefixes),
         Err(error) => {
             log::warn!("the phone did not tell the prefixes it reaches directly: {error}");
             Vec::new()

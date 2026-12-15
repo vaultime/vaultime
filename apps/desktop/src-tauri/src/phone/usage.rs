@@ -18,6 +18,7 @@ use tauri::{AppHandle, Manager, State, Wry};
 use super::side::{self, Clocks, PhoneSide};
 use crate::AppContext;
 use crate::assets::AssetManager;
+use crate::cloud::home::OnLink;
 use crate::constants::{APP_ICON_DRAW_PX, APP_ICONS_DIR};
 use crate::db::connection::Database;
 use crate::db::models::Game;
@@ -167,6 +168,10 @@ impl PhoneSide for Plugins {
 
     fn home_networks(&self) -> Vec<HomeNet> {
         super::network::home_networks(&self.0)
+    }
+
+    fn on_link(&self) -> Vec<OnLink> {
+        super::network::on_link(&self.0)
     }
 }
 

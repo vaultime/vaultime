@@ -41,6 +41,37 @@ object HomeNetworks {
 }
 
 /**
+ * The prefixes the phone reaches directly on Wi-Fi or Ethernet, by its routes there that need no
+ * router, as Android tells them without a permission. Android counts every address in them as at
+ * home, also a global IPv6 one beside the phone. The network plugin and the pass in the
+ * background both ask, so they decide alike whether a server stands at home.
+ */
+object OnLinkPrefixes {
+  fun of(context: Context): JSONArray {
+    val manager = context.getSystemService(ConnectivityManager::class.java)
+    val prefixes = JSONArray()
+    @Suppress("DEPRECATION")
+    val all = manager.allNetworks
+    for (network in all) {
+      val capabilities = manager.getNetworkCapabilities(network) ?: continue
+      if (!HomeTransport.at(capabilities::hasTransport)) {
+        continue
+      }
+      val link = manager.getLinkProperties(network) ?: continue
+      for (route in link.routes) {
+        if (!OnLinkRoute.direct(route.gateway)) {
+          continue
+        }
+        val destination = route.destination
+        val prefix = JSONObject().put("address", destination.address.hostAddress)
+        prefixes.put(prefix.put("prefix", destination.prefixLength))
+      }
+    }
+    return prefixes
+  }
+}
+
+/**
  * Whether Vaultime may reach devices at home, which Android 17 asks the
  * player as Nearby devices. Without it a connection there only times out.
  * Only the page can ask, the pass in the background only looks.

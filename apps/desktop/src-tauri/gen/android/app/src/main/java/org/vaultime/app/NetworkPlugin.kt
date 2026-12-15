@@ -5,7 +5,6 @@ package org.vaultime.app
 
 import android.app.Activity
 import android.content.Intent
-import android.net.ConnectivityManager
 import android.net.Uri
 import android.provider.Settings
 import app.tauri.annotation.Command
@@ -13,7 +12,6 @@ import app.tauri.annotation.Permission
 import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
-import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 
@@ -49,33 +47,10 @@ class NetworkPlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve(JSObject().put("networks", HomeNetworks.of(activity)))
   }
 
-  /**
-   * The prefixes the phone reaches directly on Wi-Fi or Ethernet, by its routes there that need
-   * no router, as Android tells them without a permission. Android counts every address in them
-   * as at home, also a global IPv6 one beside the phone.
-   */
+  /** The prefixes the phone reaches directly, see [OnLinkPrefixes]. */
   @Command
   fun onLink(invoke: Invoke) {
-    val manager = activity.getSystemService(ConnectivityManager::class.java)
-    val prefixes = JSArray()
-    @Suppress("DEPRECATION")
-    val all = manager.allNetworks
-    for (network in all) {
-      val capabilities = manager.getNetworkCapabilities(network) ?: continue
-      if (!HomeTransport.at(capabilities::hasTransport)) {
-        continue
-      }
-      val link = manager.getLinkProperties(network) ?: continue
-      for (route in link.routes) {
-        if (!OnLinkRoute.direct(route.gateway)) {
-          continue
-        }
-        val destination = route.destination
-        val prefix = JSObject().put("address", destination.address.hostAddress)
-        prefixes.put(prefix.put("prefix", destination.prefixLength))
-      }
-    }
-    invoke.resolve(JSObject().put("prefixes", prefixes))
+    invoke.resolve(JSObject().put("prefixes", OnLinkPrefixes.of(activity)))
   }
 
   /** Opens Vaultime's page in Android's settings, once the player said no too often to be asked. */
