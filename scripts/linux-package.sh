@@ -59,18 +59,23 @@ rpm=$(cd "$out" && ls -- *.rpm)
 appimage=$(cd "$out" && ls -- *.AppImage)
 status=0
 
+# Starts the package $2 on the image $1, with the other arguments for docker.
 smoke() {
-  docker run --rm \
+  docker run --rm "${@:3}" \
     --mount "type=bind,source=$out,target=/pkg,readonly" \
     --mount "type=bind,source=$repo/packaging/linux/smoke-test.sh,target=/smoke-test.sh,readonly" \
     "$1" bash /smoke-test.sh "/pkg/$2" || status=1
 }
 
+# The AppImage mounts itself through FUSE as on a desktop, so the check
+# sees its mount end at the logout while Vaultime quits from its copy.
+fuse=(--device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined)
+
 smoke debian:12 "$deb"
 smoke ubuntu:24.04 "$deb"
 smoke fedora:latest "$rpm"
-smoke archlinux:latest "$appimage"
-smoke opensuse/tumbleweed "$appimage"
+smoke archlinux:latest "$appimage" "${fuse[@]}"
+smoke opensuse/tumbleweed "$appimage" "${fuse[@]}"
 
 if [ "$status" -eq 0 ]; then echo "all Linux packages passed"; else echo "Linux package checks FAILED"; fi
 exit "$status"

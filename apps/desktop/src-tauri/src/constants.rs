@@ -464,6 +464,53 @@ pub const GAME_MODE_HANDOVER_WAIT_SECS: u64 = 30;
 /// How often that start looks whether it ended.
 pub const GAME_MODE_HANDOVER_POLL: Duration = Duration::from_millis(250);
 
+// The copy the AppImage runs from, see `appimage`
+
+/// Folder in the app's data folder that holds the copies of the `AppImage`
+/// it runs from.
+pub const APPIMAGE_COPY_FOLDER: &str = "appimage";
+/// File in that folder a start keeps locked while it makes, picks or
+/// removes copies, so two starts never work on them at once.
+pub const APPIMAGE_COPY_LOCK_FILE: &str = ".lock";
+/// What the names of the files a start writes into a copy beside the image
+/// start with, which no `AppImage` holds at its top.
+pub const APPIMAGE_COPY_OWN_PREFIX: &str = ".vaultime-copy";
+/// File in each copy that says what it holds, written last, so a copy
+/// without it or with less never counts as whole.
+pub const APPIMAGE_COPY_MANIFEST_FILE: &str = ".vaultime-copy.json";
+/// File in each copy that every Vaultime running from it keeps a shared
+/// lock on, so no start removes the copy meanwhile.
+pub const APPIMAGE_COPY_USE_FILE: &str = ".vaultime-copy.lock";
+/// Bytes of the hash in a copy's name, enough that two `AppImage` files
+/// never meet by chance.
+pub const APPIMAGE_COPY_KEY_BYTES: usize = 8;
+/// How long a start waits for another start to finish its copy, in
+/// seconds, before it runs from the `AppImage`'s mount. A copy of about
+/// 300 MB to a slow memory card takes about half a minute.
+pub const APPIMAGE_COPY_WAIT_SECS: u64 = 120;
+/// How often that wait looks whether the other start finished.
+pub const APPIMAGE_COPY_POLL_MS: u64 = 100;
+/// Space a copy leaves free on its disk at least, in bytes, so it never
+/// takes the room the database and the backups need.
+pub const APPIMAGE_COPY_SPARE_BYTES: u64 = 500_000_000;
+/// Bytes a look up of an account or a group starts with for the names it
+/// returns, doubled while they do not fit.
+pub const APPIMAGE_ACCOUNT_LOOKUP_BYTES: usize = 1024;
+/// The most bytes that look up takes.
+pub const APPIMAGE_ACCOUNT_LOOKUP_MAX_BYTES: usize = 1 << 20;
+/// The most steps on copies of other `AppImage` files a start hands to
+/// the copy it runs, which notes how many more it left out.
+pub const APPIMAGE_STEP_REMOVALS_MAX: usize = 4;
+/// The most bytes of a step a start hands to the copy it runs beside the
+/// paths in it: its words, its numbers and the system's message of an
+/// error.
+pub const APPIMAGE_STEP_TEXT_MAX_BYTES: usize = 512;
+/// The most bytes of the tables of an `AppImage`'s squashfs a start reads
+/// for the name of its copy, past which it runs from the mount. About
+/// sixty times what the image takes, some 17 kB for its 546 entries, so a
+/// start never reads much.
+pub const APPIMAGE_KEY_TABLES_MAX_BYTES: u64 = 1 << 20;
+
 // Logging
 
 /// Size at which the log file is rotated.

@@ -42,6 +42,8 @@ macro_rules! device {
 }
 
 pub mod appearance;
+#[cfg(target_os = "linux")]
+mod appimage;
 pub mod assets;
 pub mod backup;
 pub mod boot;

@@ -6,11 +6,11 @@
 //! written whole and moved in place, so the plugin starts the copy the
 //! player keeps up to date, never a second one with its own updater and an
 //! older database. An `AppImage` names itself as the file `APPIMAGE` names,
-//! as its program runs from a mount that goes when it ends, but only while
-//! the program runs from that mount, which `APPDIR` names, as a program
-//! started from any `AppImage` inherits both. Any program of the account
-//! may change the file, so a plugin that starts what it names must run as
-//! the player, never as root.
+//! as its program runs from its mount or its copy, see `appimage`, which
+//! both go, but only while the program runs from one, which `APPDIR` names,
+//! as a program started from any `AppImage` inherits both. Any program of
+//! the account may change the file, so a plugin that starts what it names
+//! must run as the player, never as root.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -40,13 +40,10 @@ pub(crate) fn write(app_dir: &Path) -> io::Result<()> {
 }
 
 /// What starts this Vaultime: the `AppImage` that `appimage` names, where
-/// it is a file at an absolute path and the running program `exe` lies in
-/// its mount `appdir`, else `exe`.
+/// the running program `exe` comes from it, see `appimage::appimage_of`,
+/// else `exe`.
 fn program(appimage: Option<PathBuf>, appdir: Option<PathBuf>, exe: PathBuf) -> PathBuf {
-    let mounted = appdir.is_some_and(|appdir| appdir.is_absolute() && exe.starts_with(appdir));
-    appimage
-        .filter(|appimage| mounted && appimage.is_absolute() && appimage.is_file())
-        .unwrap_or(exe)
+    crate::appimage::appimage_of(appimage, appdir.as_deref(), &exe).unwrap_or(exe)
 }
 
 /// Writes `launch.json` at `path` naming `program`, whole.
@@ -89,6 +86,20 @@ mod tests {
             exe
         );
         assert_eq!(program(None, appdir, exe.clone()), exe);
+    }
+
+    #[test]
+    fn copy_names_appimage() {
+        // The program runs from the AppImage's copy in the data folder.
+        let folder = crate::test_support::scratch("launch-copy");
+        std::fs::create_dir_all(&*folder).unwrap();
+        let appimage = folder.join("Vaultime.AppImage");
+        std::fs::write(&appimage, b"").unwrap();
+        let copy = PathBuf::from(
+            "/home/deck/.local/share/com.vaultime.app/appimage/0.9.0-0123456789abcdef",
+        );
+        let exe = copy.join("usr/bin/vaultime");
+        assert_eq!(program(Some(appimage.clone()), Some(copy), exe), appimage);
     }
 
     #[test]

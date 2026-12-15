@@ -30,8 +30,9 @@ const RUNS_ALREADY: &str = "Vaultime runs already. Its window opens from its ico
 const RUNS_ALREADY: &str = "Vaultime runs already. Its window opens from its icon in the menu bar.";
 
 /// What a start does before Tauri starts, for the app with `identifier`:
-/// on Linux a start for Game Mode runs there until it ends, as Tauri would
-/// open the display, whose end at the end of Game Mode would end the
+/// on Linux a start from the `AppImage`'s mount runs its copy in its place,
+/// see `appimage`, a start for Game Mode runs there until it ends, as Tauri
+/// would open the display, whose end at the end of Game Mode would end the
 /// process before its quit, and a desktop start waits for a Vaultime of
 /// Game Mode to end, see `game_mode::still_runs`, then takes the lock on
 /// the data folder, see `hold_data_folder`.
@@ -44,6 +45,8 @@ pub(crate) fn before_tauri(
 ) {
     #[cfg(target_os = "linux")]
     {
+        // First, as it replaces the process, Game Mode's too.
+        crate::appimage::run_from_copy(identifier);
         if crate::game_mode::asked() {
             crate::game_mode::run(identifier);
         }
@@ -170,6 +173,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if tray::started_minimized() {
         become_regular_app();
     }
+    #[cfg(target_os = "linux")]
+    crate::appimage::log_start();
     let app_dir = app.path().app_data_dir().unwrap_or_else(|error| {
         fatal(&format!("Vaultime could not find its data folder. {error}"))
     });

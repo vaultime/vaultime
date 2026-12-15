@@ -29,6 +29,8 @@ chmod +x Vaultime.AppImage
 ./Vaultime.AppImage
 ```
 
+The AppImage runs from a copy of itself in `~/.local/share/com.vaultime.app/appimage`, beside your library, so a logout or a shutdown never takes its files away while it closes your sessions. The copy takes about 300 MB. The first start of each version, and the first after you move the AppImage, makes it, which takes a few seconds longer, and a later start removes the copy of an earlier version once no Vaultime runs from it. Started with `APPIMAGE_EXTRACT_AND_RUN=1`, as where FUSE is missing, the AppImage runs from what it extracted, which stays until Vaultime ends, and makes no copy. Where no copy can be made, as when the disk would keep less than 500 MB free with it, or where another user than you and root could change a folder on the way to it, the AppImage runs without one and its log says why. The `.deb`, the `.rpm` and the AUR package run where they are installed and make no copy.
+
 When a package manager installed Vaultime and its package says so, Vaultime leaves updates to that package manager. Every release is installed and started on Debian, Ubuntu, Fedora, Arch and openSUSE before it is published. What works where on Linux, X11 and Wayland is on [Platforms and Linux](platforms.md).
 
 ### Updates

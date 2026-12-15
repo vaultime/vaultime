@@ -185,6 +185,7 @@ pub(crate) fn run(identifier: &str) -> ! {
         Refusal::Failed.exit();
     };
     crate::logs::attach(&folder.join(LOG_FOLDER), crate::logs::Style::Desktop);
+    crate::appimage::log_start();
     let code = runner::run(folder, display);
     log::logger().flush();
     std::process::exit(code);
