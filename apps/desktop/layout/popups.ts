@@ -145,7 +145,15 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     name: "share your year",
     path: "/stats?share=1",
     text: "Longest streak",
-    sources: ["features/stats/ShareYearDialog.tsx"],
+    sources: ["features/stats/ShareDialog.tsx"],
+    open: none,
+  },
+  {
+    name: "share your month",
+    // On a set clock, as the month's page of the sample pages.
+    path: "/stats?month=2026-11&clock=2026-12-03T20-30&share=month",
+    text: "New in your journal",
+    sources: ["features/stats/ShareDialog.tsx"],
     open: none,
   },
   { name: "notices", path: "/settings", text: "Appearance", sources: ["features/settings/NoticesDialog.tsx"], open: click(/Third-party notices/) },

@@ -27,10 +27,11 @@ import {
   type ShareGameInfo,
   type ShareOptions,
 } from "@/lib/share-card";
-import type { YearStats } from "@/lib/stats";
+import { monthName } from "@/lib/month-recap";
+import type { MonthStats, YearStats } from "@/lib/stats";
 import * as api from "@/lib/tauri";
 import type { ThemeMode } from "@/lib/theme";
-import { formatHoursShort } from "@/lib/time";
+import { formatDate, formatHoursShort } from "@/lib/time";
 import { cn, describeError } from "@/lib/utils";
 import { amountWords, plural } from "@/lib/words";
 import { drawShareCard, type CardLook } from "./share-card-draw";
@@ -77,8 +78,11 @@ async function canvasBase64(canvas: HTMLCanvasElement): Promise<string> {
   return url.slice(url.indexOf(",") + 1);
 }
 
-/** A card of the year to post, drawn on this PC. Nothing leaves it unless the player saves or copies the picture. */
-export function ShareYearDialog({
+/**
+ * A card of the year or the month to post, drawn on this PC. Nothing leaves
+ * it unless the player saves or copies the picture.
+ */
+export function ShareDialog({
   open,
   onOpenChange,
   stats,
@@ -86,12 +90,12 @@ export function ShareYearDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  stats: YearStats;
+  stats: YearStats | MonthStats;
   now: Date;
 }) {
   const { summaries, covers } = useLibrary();
-  // The year as it was when the dialog opened, so the card holds still while a game runs.
-  const [held, setHeld] = useState<{ stats: YearStats; now: Date } | null>(null);
+  // The year or month as it was when the dialog opened, so the card holds still while a game runs.
+  const [held, setHeld] = useState<{ stats: YearStats | MonthStats; now: Date } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -102,7 +106,21 @@ export function ShareYearDialog({
     setCopied(false);
   }
   if (!open && held !== null) setHeld(null);
-  const year = held ?? { stats, now };
+  const shown = held ?? { stats, now };
+  const month = "month" in shown.stats ? shown.stats.month : null;
+  // How the dialog names what it shares: "2026", "November" or "November 2025".
+  const span: Span = {
+    kind: month === null ? "year" : "month",
+    name: month === null ? String(shown.stats.year) : monthName(shown.stats.year, month, shown.now),
+    stats:
+      month === null
+        ? String(shown.stats.year)
+        : formatDate(new Date(shown.stats.year, month, 1), { month: "long", year: "numeric" }),
+    over:
+      month === null
+        ? shown.stats.year < shown.now.getFullYear()
+        : new Date(shown.stats.year, month + 1, 1) <= shown.now,
+  };
   const { appearance, mode, accentHues, accent } = useAppearance();
   // The accent the app shows, so a look lit by a game draws the game's color, not grey.
   const look = useMemo(() => ({ ground: appearance.ground, accent }), [appearance.ground, accent]);
@@ -157,7 +175,7 @@ export function ShareYearDialog({
   const card = useMemo(
     () =>
       buildShareCard({
-        stats: year.stats,
+        stats: shown.stats,
         // A game left off counts as a hidden one: in the hours, never named.
         gameInfo: (gameId) => {
           const info = gameInfo(gameId);
@@ -166,13 +184,13 @@ export function ShareYearDialog({
         pcName,
         accentHues,
         options: { showGames, showPcName, mode: cardMode },
-        now: year.now,
+        now: shown.now,
       }),
-    [year.stats, year.now, gameInfo, leftOff, pcName, accentHues, showGames, showPcName, cardMode],
+    [shown.stats, shown.now, gameInfo, leftOff, pcName, accentHues, showGames, showPcName, cardMode],
   );
   const choices = useMemo(
-    () => shareChoices(year.stats, gameInfo, SHARE_TOP_GAMES[format], leftOff),
-    [year.stats, gameInfo, format, leftOff],
+    () => shareChoices(shown.stats, gameInfo, SHARE_TOP_GAMES[format], leftOff),
+    [shown.stats, gameInfo, format, leftOff],
   );
 
   function toggleLeftOff(gameId: string) {
@@ -213,7 +231,7 @@ export function ShareYearDialog({
     reset();
     try {
       const savedTo = await saveFile(
-        { defaultPath: shareFileName(stats.year), filters: PNG_FILES },
+        { defaultPath: shareFileName(shown.stats.year, month), filters: PNG_FILES },
         async (picked) => {
           const path = /\.png$/i.test(picked) ? picked : `${picked}.png`;
           setBusy("save");
@@ -258,9 +276,9 @@ export function ShareYearDialog({
       <DialogContent className="@container h-[min(760px,calc(100dvh-2rem))] w-[min(1180px,calc(100%-2rem))] max-w-none grid-cols-1 grid-rows-[minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:max-w-none [&>[data-slot=dialog-close]]:z-20">
         {/* In a narrow window, as on a phone, the card stands over the options. */}
         <div className="grid min-h-0 grid-cols-[minmax(0,1fr)_300px] @max-2xl:grid-cols-1 @max-2xl:grid-rows-[minmax(0,2fr)_minmax(0,3fr)]">
-          <CardPreview card={card} options={options} look={look} year={stats.year} now={year.now}>
+          <CardPreview card={card} options={options} look={look} span={span}>
             <SidePanel
-              year={stats.year}
+              span={span}
               format={format}
               setFormat={setFormat}
               showGames={showGames}
@@ -301,20 +319,29 @@ export function ShareYearDialog({
   );
 }
 
+/** What the dialog shares, for its words. */
+interface Span {
+  kind: "year" | "month";
+  /** "2026", "November", or "November 2025" for a month of another year. */
+  name: string;
+  /** The year, or the month with its year, as the stats page heads it. */
+  stats: string;
+  /** Over, so it gets no more play. */
+  over: boolean;
+}
+
 /** The card at the size of its format, scaled down to fit, and the panel beside it. */
 function CardPreview({
   card,
   options,
   look,
-  year,
-  now,
+  span,
   children,
 }: {
   card: ShareCard | null;
   options: ShareOptions;
   look: CardLook;
-  year: number;
-  now: Date;
+  span: Span;
   children: ReactNode;
 }) {
   const frame = useRef<HTMLDivElement>(null);
@@ -353,7 +380,7 @@ function CardPreview({
   const { width, height } = SHARE_FORMATS[format];
   const scale = previewScale(format, box.width, box.height);
   const summary = card
-    ? `${card.year} in play: ${amountWords(card.activeMs)} of active play on ${plural(card.daysPlayed, "day")}.`
+    ? `${span.name} in play: ${amountWords(card.activeMs)} of active play on ${plural(card.daysPlayed, "day")}.`
     : "";
 
   return (
@@ -376,13 +403,13 @@ function CardPreview({
             />
           ) : (
             <div className="max-w-[420px] text-center">
-              {year < now.getFullYear() ? (
-                <p className="font-display text-2xl leading-tight">Nothing played in {year}</p>
+              {span.over ? (
+                <p className="font-display text-2xl leading-tight">Nothing played in {span.name}</p>
               ) : (
                 <>
-                  <p className="font-display text-2xl leading-tight">Nothing to share for {year} yet</p>
+                  <p className="font-display text-2xl leading-tight">Nothing to share for {span.name} yet</p>
                   <p className="font-prose mt-3 text-story-sm leading-snug text-soft">
-                    Once you play, your year fills in here, day by day.
+                    Once you play, your {span.kind} fills in here, day by day.
                   </p>
                 </>
               )}
@@ -396,7 +423,7 @@ function CardPreview({
 }
 
 function SidePanel({
-  year,
+  span,
   format,
   setFormat,
   showGames,
@@ -415,7 +442,7 @@ function SidePanel({
   message,
   error,
 }: {
-  year: number;
+  span: Span;
   format: ShareFormat;
   setFormat: (format: ShareFormat) => void;
   showGames: boolean;
@@ -440,11 +467,11 @@ function SidePanel({
       <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-5">
         {/* Stays on top, so the options scroll under it, not under the close button. */}
         <div className="sticky top-0 z-10 -mx-6 bg-surface px-6 pt-7 pb-2 short:pt-5">
-          <div className="label-small">Stats, {year}</div>
+          <div className="label-small">Stats, {span.stats}</div>
         </div>
-        <DialogTitle className="text-title">Share your year</DialogTitle>
+        <DialogTitle className="text-title">Share your {span.kind}</DialogTitle>
         <DialogDescription className="mt-2">
-          A picture of {year} in play, made on this {DEVICE}. Nothing is uploaded.
+          A picture of {span.name} in play, made on this {DEVICE}. Nothing is uploaded.
         </DialogDescription>
 
         {!empty && (
@@ -491,7 +518,7 @@ function SidePanel({
           <legend className="label-small">On the card</legend>
           <div className="mt-1.5">
             <Toggle id="share-games" label="Game titles and covers" checked={showGames} onChange={setShowGames} hint={showGames ? undefined : "Shows how many games and how the time split, no names."} />
-            <Toggle id="share-calendar" label="Calendar of the year" checked={showCalendar} onChange={setShowCalendar} />
+            <Toggle id="share-calendar" label={`Calendar of the ${span.kind}`} checked={showCalendar} onChange={setShowCalendar} />
             <Toggle
               id="share-pc"
               label={`Name of this ${DEVICE}`}

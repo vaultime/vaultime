@@ -15,7 +15,7 @@ import { cn, describeError } from "@/lib/utils";
 import { useCompactWindow } from "@/lib/window-class";
 import { amountWords, capitalize, countWords } from "@/lib/words";
 import { chapterTitle, yearStory, type YearChapter } from "@/lib/year-story";
-import { ShareYearDialog } from "./ShareYearDialog";
+import { ShareDialog } from "./ShareDialog";
 import { StoryCard } from "./YearChapters";
 import { CAN, DEVICE } from "@/lib/platform";
 
@@ -219,7 +219,7 @@ function YearStory() {
         )}
       </div>
       {told && CAN.shareImages && (
-        <ShareYearDialog open={sharing} onOpenChange={setSharing} stats={told.stats} now={told.now} />
+        <ShareDialog open={sharing} onOpenChange={setSharing} stats={told.stats} now={told.now} />
       )}
     </div>
   );

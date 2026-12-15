@@ -6,10 +6,10 @@ import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppearanceContext } from "@/features/appearance/appearance-context";
 import { LibraryContext } from "@/features/library/library-context";
-import type { YearStats } from "@/lib/stats";
+import type { MonthStats, YearStats } from "@/lib/stats";
 import { buildShareCard } from "@/lib/share-card";
 import { getCoverDataUrls, getThisPc, saveShareImage } from "@/lib/tauri";
-import { ShareYearDialog } from "./ShareYearDialog";
+import { ShareDialog } from "./ShareDialog";
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn(async () => "C:/cards/year.png") }));
 vi.mock("@/lib/tauri", () => ({
@@ -46,13 +46,15 @@ vi.mock("@/lib/platform", async (original) => {
   };
 });
 
-function show(year = 2026) {
+/** The dialog for `year`, or for its `month`, January as 0, as of 18 November 2026. */
+function show(year = 2026, month: number | null = null) {
+  const stats = month === null ? ({ year } as YearStats) : ({ year, month } as MonthStats);
   const dialog = (open: boolean) => (
     <AppearanceContext.Provider
       value={{ appearance: { ground: "graphite" }, mode: "dark", accentHues: [], accent: "#d1d1d1" } as never}
     >
       <LibraryContext.Provider value={{ summaries: [], covers: {} } as never}>
-        <ShareYearDialog open={open} onOpenChange={() => {}} stats={{ year } as YearStats} now={new Date(2026, 10, 18)} />
+        <ShareDialog open={open} onOpenChange={() => {}} stats={stats} now={new Date(2026, 10, 18)} />
       </LibraryContext.Provider>
     </AppearanceContext.Provider>
   );
@@ -139,6 +141,30 @@ describe("the card of a year", () => {
     show();
     expect(screen.queryByRole("button", { name: /Save as PNG/ })).toBeNull();
     expect([...document.querySelectorAll("[role=dialog] div")].filter((box) => box.className.includes("border-t") && !box.textContent)).toEqual([]);
+  });
+});
+
+describe("the card of a month", () => {
+  it("names the month", async () => {
+    show(2026, 9);
+    expect(screen.getByRole("heading", { name: "Share your month" })).toBeTruthy();
+    expect(screen.getByText("Stats, October 2026")).toBeTruthy();
+    expect(screen.getByText(/^A picture of October in play, made on this /)).toBeTruthy();
+    expect(screen.getByText("Calendar of the month")).toBeTruthy();
+    expect(await screen.findByRole("img", { name: "October in play: forty minutes of active play on 1 day." })).toBeTruthy();
+  });
+
+  it("saves under the month", async () => {
+    show(2025, 10);
+    await save(1);
+    expect(saveDialog).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: "vaultime-2025-11.png" }));
+  });
+
+  it("tells this month waits for play", () => {
+    sample.played = false;
+    show(2026, 10);
+    expect(screen.getByText("Nothing to share for November yet")).toBeTruthy();
+    expect(screen.getByText("Once you play, your month fills in here, day by day.")).toBeTruthy();
   });
 });
 

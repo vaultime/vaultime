@@ -19,7 +19,7 @@ import {
 import type { Phrase } from "@/lib/sentences";
 import {
   barParts,
-  calendarGrid,
+  cardCalendarGrid,
   gamesFor,
   stackBlocks,
   topGameNote,
@@ -215,9 +215,9 @@ const drawWide: Layout = (p, card, options, games, covers, width, height) => {
   const leftWidth = inner - rightWidth - s.gap * 3;
   const right = s.pad + inner - rightWidth;
   const left: Block[] = [
-    p.yearBlock(card.year, s.pad),
+    p.titleBlock(card.title, s.pad, leftWidth),
     p.sentenceBlock(card.sentence, s.pad, leftWidth, 2, emGame(card, games)),
-    p.statsBlock([activeStat(card), daysStat(card), streakStat(card), monthStat(card, true)], s.pad, leftWidth),
+    p.statsBlock([activeStat(card), daysStat(card), streakStat(card), lastStat(card, true)], s.pad, leftWidth),
     p.smallPrintBlock(smallPrint(card, false), s.pad, leftWidth),
   ];
   const gamesBlock = p.gamesBlock(card, games, covers, right, rightWidth, "row");
@@ -241,9 +241,9 @@ const drawSquare: Layout = (p, card, options, games, covers, width, height) => {
   const inner = width - 2 * s.pad;
   p.header(card, s.pad, s.pad, inner);
   const blocks: Block[] = [
-    p.yearBlock(card.year, s.pad),
+    p.titleBlock(card.title, s.pad, inner),
     p.sentenceBlock(card.sentence, s.pad, inner, 2, emGame(card, games)),
-    p.statsBlock([activeStat(card), daysStat(card), streakStat(card), monthStat(card, false)], s.pad, inner),
+    p.statsBlock([activeStat(card), daysStat(card), streakStat(card), lastStat(card, false)], s.pad, inner),
     p.gamesBlock(card, games, covers, s.pad, inner, "row"),
   ];
   if (options.showCalendar) blocks.push(p.calendarBlock(card, s.pad, inner));
@@ -256,10 +256,10 @@ const drawStory: Layout = (p, card, options, games, covers, width, height) => {
   const inner = width - 2 * s.pad;
   p.header(card, s.pad, s.pad, inner);
   const blocks: Block[] = [
-    p.yearBlock(card.year, s.pad),
+    p.titleBlock(card.title, s.pad, inner),
     p.sentenceBlock(card.sentence, s.pad, inner, 3, emGame(card, games)),
     p.heroBlock(card, s.pad, inner),
-    p.statsBlock([daysStat(card), streakStat(card), monthStat(card, false)], s.pad, inner),
+    p.statsBlock([daysStat(card), streakStat(card), lastStat(card, false)], s.pad, inner),
     p.gamesBlock(card, games, covers, s.pad, inner, "list"),
   ];
   if (options.showCalendar) blocks.push(p.calendarBlock(card, s.pad, inner));
@@ -290,7 +290,7 @@ function activeStat(card: ShareCard): Stat {
 }
 
 function daysStat(card: ShareCard): Stat {
-  return { label: "Days played", value: String(card.daysPlayed), unit: `of ${card.daysOfYear}` };
+  return { label: "Days played", value: String(card.daysPlayed), unit: `of ${card.daysOfPeriod}` };
 }
 
 function streakStat(card: ShareCard): Stat {
@@ -298,7 +298,12 @@ function streakStat(card: ShareCard): Stat {
   return { label: "Longest streak", value: String(days), unit: days === 1 ? "day" : "days" };
 }
 
-function monthStat(card: ShareCard, short: boolean): Stat {
+/** The busiest month of a year, or the longest session of a month, which has no months to compare. */
+function lastStat(card: ShareCard, short: boolean): Stat {
+  if (card.month !== null) {
+    const longest = card.longestSession;
+    return { label: "Longest session", value: longest ? formatHoursMinutes(longest.runtimeMs) : "None" };
+  }
   const month = card.busiestMonth;
   const name = month
     ? formatDate(new Date(card.year, month.month, 1), { month: short ? "short" : "long" })
@@ -306,11 +311,14 @@ function monthStat(card: ShareCard, short: boolean): Stat {
   return { label: "Busiest month", value: name };
 }
 
-/** "212h with a game running, 30h idle. Longest session 6h 12m in Elden Ring." */
+/**
+ * "212h with a game running, 30h idle. Longest session 6h 12m in Elden
+ * Ring." A month's card names its longest session among its figures.
+ */
 function smallPrint(card: ShareCard, withSession: boolean): string {
   const running = `${formatHoursShort(card.playedMs)} with a game running, ${formatHoursShort(card.idleMs)} idle.`;
   const longest = card.longestSession;
-  if (!withSession || !longest) return running;
+  if (!withSession || !longest || card.month !== null) return running;
   const where = longest.title ? ` in ${longest.title}` : "";
   return `${running} Longest session ${formatHoursMinutes(longest.runtimeMs)}${where}.`;
 }
@@ -386,7 +394,8 @@ class Painter {
 
   header(card: ShareCard, x: number, y: number, width: number) {
     const { ctx, colors, scale } = this;
-    const label = [card.current ? "Year in play so far" : "Year in play", card.pcName].filter(Boolean).join("  ·  ");
+    const span = card.month === null ? "Year" : "Month";
+    const label = [card.current ? `${span} in play so far` : `${span} in play`, card.pcName].filter(Boolean).join("  ·  ");
     this.font(GEIST, scale.header * 1.1, 500);
     ctx.fillStyle = colors.faint;
     ctx.textBaseline = "middle";
@@ -409,17 +418,20 @@ class Painter {
     drawLogoMark(ctx, markLeft, middle - size / 2, size, colors.accent, colors.text);
   }
 
-  yearBlock(year: number, x: number): Block {
+  /** The year, or a month's name, in the year's size or smaller where it would not fit `width`. */
+  titleBlock(title: string, x: number, width: number): Block {
     const { ctx, colors, scale } = this;
     this.font(MONA, scale.year, 500, { stretch: true, tracking: -0.015 });
-    const metrics = ctx.measureText(String(year));
-    const height = metrics.actualBoundingBoxAscent || scale.year * 0.72;
+    const size = Math.min(scale.year, (scale.year * width) / Math.max(1, ctx.measureText(title).width));
+    this.font(MONA, size, 500, { stretch: true, tracking: -0.015 });
+    const metrics = ctx.measureText(title);
+    const height = metrics.actualBoundingBoxAscent || size * 0.72;
     return {
       height,
       draw: (top) => {
-        this.font(MONA, scale.year, 500, { stretch: true, tracking: -0.015 });
+        this.font(MONA, size, 500, { stretch: true, tracking: -0.015 });
         ctx.fillStyle = colors.text;
-        ctx.fillText(String(year), x, top + height);
+        ctx.fillText(title, x, top + height);
       },
     };
   }
@@ -574,24 +586,21 @@ class Painter {
     };
   }
 
-  calendarHeight(year: number, width: number): number {
-    return calendarGrid(year, width).height + this.scale.small * 1.6;
+  calendarHeight(card: ShareCard, width: number): number {
+    return cardCalendarGrid(card, width).height + this.scale.small * 1.6;
   }
 
   calendarBlock(card: ShareCard, x: number, width: number): Block {
-    return { height: this.calendarHeight(card.year, width), draw: (top) => this.calendar(card, x, top, width) };
+    return { height: this.calendarHeight(card, width), draw: (top) => this.calendar(card, x, top, width) };
   }
 
   calendar(card: ShareCard, x: number, top: number, width: number) {
     const { ctx, colors, scale } = this;
-    const grid = calendarGrid(card.year, width);
+    const grid = cardCalendarGrid(card, width);
     const labelSize = scale.small * 0.85;
     this.font(GEIST, labelSize, 400);
     ctx.fillStyle = colors.faint;
-    grid.monthColumns.forEach((column, month) => {
-      const name = formatDate(new Date(card.year, month, 1), { month: "short" });
-      ctx.fillText(name, x + column * grid.pitch, top + labelSize);
-    });
+    for (const label of grid.labels) ctx.fillText(label.text, x + label.column * grid.pitch, top + labelSize);
     const gridTop = top + scale.small * 1.6;
     const radius = grid.cell * 0.18;
     card.days.forEach((level, index) => {

@@ -160,6 +160,34 @@ describe("stats sentences", () => {
     expect(phraseString(shareSentence(idle))).toBe("A year so far of ninety days across two games.");
   });
 
+  it("words a month for card", () => {
+    // The same month always reads the same, and months read apart.
+    const clock = Array.from({ length: 7 }, () => Array<number>(24).fill(0));
+    clock[5][14] = 2 * HOUR_MS;
+    const base = { year: 2026, current: false, topTitle: "Elden Ring", topShare: 0.6, gamesCount: 4, daysPlayed: 12, weekClock: clock };
+    const lines = new Set(Array.from({ length: 12 }, (_, month) => phraseString(shareSentence({ ...base, month }))));
+    expect(lines.size).toBeGreaterThan(1);
+    for (const line of lines) expect(line).not.toMatch(/year/);
+    expect(phraseString(shareSentence({ ...base, month: 10, gamesCount: 1 }))).toBe(
+      "A month of weekend afternoons, all of it in Elden Ring.",
+    );
+    expect(shareSentence({ ...base, month: 10 })).toEqual(shareSentence({ ...base, month: 10 }));
+  });
+
+  it("quiet month under four days", () => {
+    const clock = Array.from({ length: 7 }, () => Array<number>(24).fill(0));
+    clock[5][14] = 2 * HOUR_MS;
+    const base = { year: 2026, month: 10, current: false, topTitle: null, topShare: 0, gamesCount: 2, weekClock: clock };
+    expect(phraseString(shareSentence({ ...base, daysPlayed: 3 }))).toBe("A quiet month of three days across two games.");
+    // A month still running is a month so far.
+    expect(phraseString(shareSentence({ ...base, current: true, daysPlayed: 3 }))).toBe(
+      "A month so far of three days across two games.",
+    );
+    expect(phraseString(shareSentence({ ...base, daysPlayed: 4 }))).not.toMatch(/quiet/);
+    // A year of four days is still a quiet one.
+    expect(phraseString(shareSentence({ ...base, month: null, daysPlayed: 4 }))).toMatch(/^A quiet year/);
+  });
+
   it("says mostly in past half", () => {
     const clock = Array.from({ length: 7 }, () => Array<number>(24).fill(0));
     clock[5][14] = 2 * HOUR_MS;

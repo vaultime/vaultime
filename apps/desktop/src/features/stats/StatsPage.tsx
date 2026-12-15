@@ -19,8 +19,8 @@ import { useLibrary, usePlaying, type GameSummary } from "@/features/library/lib
 import { useHistoryState } from "@/features/shell/history";
 import { useStepKeys } from "@/features/shell/shortcuts";
 import {
-  MINUTE_MS,
   MONTHS_PER_YEAR,
+  PERIOD_MIN_PLAYED_MS,
   SESSION_LONG_MAX_MS,
   SESSION_PLAIN_MAX_MS,
   SESSION_QUICK_MAX_MS,
@@ -75,7 +75,7 @@ import {
   streakSentence,
   yearSentence,
 } from "@/lib/year-sentences";
-import { ShareYearDialog } from "./ShareYearDialog";
+import { ShareDialog } from "./ShareDialog";
 
 const SHAPES: Record<SessionShape, { label: string; range: string }> = {
   quick: { label: "Quick looks", range: `under ${formatHoursShort(SESSION_QUICK_MAX_MS)}` },
@@ -128,15 +128,18 @@ export function StatsPage() {
   const { accentHues, mode } = useAppearance();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  // Opened from the button or the command palette, which also shows the year.
-  const sharing = params.get("share") === "1";
-  const setSharing = (open: boolean) => setParams(open ? { share: "1" } : {}, { replace: true });
+  // Opened from the buttons, or from the command palette, which shares the
+  // year: `?share=1` shows the year and `?share=month` the month.
+  const share = params.get("share");
+  const sharing = share === "1" || share === "month";
+  const setSharing = (open: boolean, what: View = "year") =>
+    setParams(open ? { share: what === "month" ? "month" : "1" } : {}, { replace: true });
   // `?month=2026-11` opens a month, as the journal's recap asks for. One
   // still to come, or a key of no month, opens this month.
   const monthParam = parseMonthKey(params.get("month"));
   // The view, the year and the month asked for, which back and forward return to.
   const [chosenView, setView] = useHistoryState<View>("stats-view", () => (params.has("month") ? "month" : "year"));
-  const view: View = sharing ? "year" : chosenView;
+  const view: View = share === "1" ? "year" : share === "month" ? "month" : chosenView;
   const thisYear = new Date().getFullYear();
   // Null for this year, so a page left open moves on with a new year.
   const [pickedYear, setPickedYear] = useHistoryState<number | null>("stats-year", () => null);
@@ -257,8 +260,11 @@ export function StatsPage() {
   };
   useStepKeys((by) => (view === "month" ? stepMonth(by) : stepYear(by)));
 
-  // A year without a minute of play has no picture, so a share the palette asked for goes again.
-  const nothingToShare = sharing && play?.key === key && shown?.year != null && shown.year.playedMs < MINUTE_MS;
+  // A year or month without a minute of play has no picture, so a share the palette asked for goes again.
+  const shared = shown?.year ?? shown?.month ?? null;
+  // The play read for the view on the page, never the last view's while the next is read.
+  const fresh = play?.key === key;
+  const nothingToShare = sharing && fresh && shared !== null && shared.playedMs < PERIOD_MIN_PLAYED_MS;
   useEffect(() => {
     if (nothingToShare) setSharing(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once it turns true, setSharing is new each render
@@ -324,7 +330,8 @@ export function StatsPage() {
         current,
       });
   // A year without a minute of play has nothing to tell or share, as its sentence says.
-  const played = stats.playedMs >= MINUTE_MS;
+  const played = stats.playedMs >= PERIOD_MIN_PLAYED_MS;
+  const shares = fresh && played && CAN.shareImages;
   const streak = stats.longestStreak;
   const longest = stats.longest;
   const rhythm = rhythmSentence(stats.weekClock);
@@ -386,15 +393,23 @@ export function StatsPage() {
               ))}
             </div>
             {view === "month" && (
-              // The two steps wrap as a pair.
-              <span className="flex gap-2.5">
-                <StepButton label="Previous month" disabled={!canStepMonth(-1)} onClick={() => stepMonth(-1)}>
-                  <ChevronLeft className="size-[18px]" strokeWidth={1.8} />
-                </StepButton>
-                <StepButton label="Next month" disabled={!canStepMonth(1)} onClick={() => stepMonth(1)}>
-                  <ChevronRight className="size-[18px]" strokeWidth={1.8} />
-                </StepButton>
-              </span>
+              <>
+                {shares && (
+                  <Button variant="outline" className="mr-1" onClick={() => setSharing(true, "month")}>
+                    <Share strokeWidth={1.8} />
+                    Share your month
+                  </Button>
+                )}
+                {/* The two steps wrap as a pair. */}
+                <span className="flex gap-2.5">
+                  <StepButton label="Previous month" disabled={!canStepMonth(-1)} onClick={() => stepMonth(-1)}>
+                    <ChevronLeft className="size-[18px]" strokeWidth={1.8} />
+                  </StepButton>
+                  <StepButton label="Next month" disabled={!canStepMonth(1)} onClick={() => stepMonth(1)}>
+                    <ChevronRight className="size-[18px]" strokeWidth={1.8} />
+                  </StepButton>
+                </span>
+              </>
             )}
             {view === "year" && (
               <>
@@ -404,7 +419,7 @@ export function StatsPage() {
                     Year in games
                   </Button>
                 )}
-                {played && CAN.shareImages && (
+                {shares && (
                   <Button variant="outline" className="mr-1" onClick={() => setSharing(true)}>
                     <Share strokeWidth={1.8} />
                     Share your year
@@ -435,8 +450,8 @@ export function StatsPage() {
         {!failed && <PhraseText phrase={sentence} />}
       </PageHeader>
 
-      {yearShown && played && CAN.shareImages && (
-        <ShareYearDialog open={sharing} onOpenChange={setSharing} stats={yearShown} now={shownAt} />
+      {shared && shares && (
+        <ShareDialog open={sharing} onOpenChange={(open) => setSharing(open)} stats={shared} now={shownAt} />
       )}
 
       {failed && <div className="px-(--gutter) pt-6">{failed}</div>}

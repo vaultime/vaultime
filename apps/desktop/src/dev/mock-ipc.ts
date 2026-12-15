@@ -30,8 +30,9 @@
 // holds back its play, so Home's header shows another game and its marks.
 // ?update=1 offers a new version. ?ignored=1 lists an ignored program.
 // ?posters=1 draws a poster for every game, for screenshots of the README.
-// /stats?share=1 opens the year card, ?shareformat=square|story picks a
-// format and ?sharegames=0 leaves titles and covers off. ?quiet=1 leaves a
+// /stats?share=1 opens the year card, /stats?month=2026-11&share=month the
+// card of that month, ?shareformat=square|story picks a format and
+// ?sharegames=0 leaves titles and covers off. ?quiet=1 leaves a
 // year with little play. /stats/year?chapter=<n> shows the n-th chapter of
 // Year in games.
 // ?autodiscover=1 offers games the first look found, and ?autodiscover=added

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { HOUR_MS, MONTHS_PER_YEAR } from "@/lib/constants";
 import { monthName } from "@/lib/month-recap";
 import { tookPercent } from "@/lib/shares";
@@ -11,6 +11,9 @@ import { formatDayAndMonth } from "@/lib/time";
 import type { Game, MonthPlay, YearPlay } from "@/lib/types";
 import { failing, loadSampleData, openApp } from "@/test/app";
 import { settle } from "@/test/waits";
+
+// A test page draws no card.
+vi.mock("./share-card-draw", () => ({ drawShareCard: vi.fn(async () => {}) }));
 
 beforeAll(() => loadSampleData());
 
@@ -132,6 +135,40 @@ describe("the month view", () => {
     )[new Date().getMonth()];
     fireEvent.click(within(bar).getByRole("button", { name: /\. Enter opens this month$/ }));
     await heading("This month");
+  });
+
+  it("shares the month", { timeout: 20_000 }, async () => {
+    const now = new Date();
+    const { at } = openApp(`/stats?month=${monthKey(now.getFullYear(), now.getMonth() - 1)}`);
+    await heading("Last month");
+    fireEvent.click(await screen.findByRole("button", { name: "Share your month" }));
+    expect(await screen.findByRole("heading", { name: "Share your month" })).toBeTruthy();
+    expect(at()).toBe("/stats?share=month");
+    // The page under the dialog stays on the month.
+    expect(screen.getByRole("heading", { level: 1, name: "Last month", hidden: true })).toBeTruthy();
+  });
+
+  it("shares only the read shown", { timeout: 20_000 }, async () => {
+    // The month waits for its read, so the year's play is still on the page.
+    type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+    const answer = internals.invoke;
+    let answerMonth = () => {};
+    internals.invoke = (cmd, args) =>
+      cmd === "get_month_play"
+        ? new Promise((resolve) => (answerMonth = () => resolve(answer(cmd, args))))
+        : answer(cmd, args);
+    try {
+      await openStats();
+      expect(await screen.findByRole("button", { name: "Share your year" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Month" }));
+      await settle();
+      expect(screen.queryByRole("button", { name: /^Share your / })).toBeNull();
+      act(() => answerMonth());
+      expect(await screen.findByRole("button", { name: "Share your month" })).toBeTruthy();
+    } finally {
+      internals.invoke = answer;
+    }
   });
 
   it("says nothing was played", { timeout: 20_000 }, async () => {

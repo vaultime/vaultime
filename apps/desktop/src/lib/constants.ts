@@ -476,6 +476,8 @@ export const SHARE_FORMATS = {
 export const SHARE_TOP_GAMES = { wide: 3, square: 4, story: 5 } as const;
 /** A year with fewer days played reads as a quiet one on the card. */
 export const SHARE_QUIET_MAX_DAYS = 10;
+/** A month with fewer days played reads as a quiet one on the card. */
+export const SHARE_QUIET_MONTH_MAX_DAYS = 4;
 /** The most marks under one line of the journal or a game's page. */
 export const JOURNAL_LINE_MARKS_MAX = 2;
 /** The most marks under the lines of one day of the journal, its first lines first. */

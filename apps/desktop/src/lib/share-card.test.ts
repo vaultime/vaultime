@@ -4,8 +4,8 @@
 import { describe, expect, it } from "vitest";
 import { HOUR_MS, MINUTE_MS, SHARE_FORMATS, SHARE_TOP_GAMES } from "@/lib/constants";
 import { phraseString } from "@/test/phrases";
-import { yearStats } from "@/lib/stats";
-import { estimateYearPlay } from "@/test/play-estimates";
+import { monthStats, yearStats } from "@/lib/stats";
+import { estimateMonthPlay, estimateYearPlay } from "@/test/play-estimates";
 import { at, session } from "@/test/sessions";
 import type { Session } from "@/lib/types";
 import { markColors, tintForTitle } from "@/lib/game-tint";
@@ -14,6 +14,7 @@ import {
   barParts,
   buildShareCard,
   calendarGrid,
+  cardCalendarGrid,
   gamesFor,
   previewScale,
   SHARE_FORMAT_IDS,
@@ -287,7 +288,85 @@ describe("buildShareCard", () => {
     // Today, 30 September, is day 273 and counts. 1 October is still to come.
     expect(card.days[272]).toBe(0);
     expect(card.days[273]).toBe(-1);
-    expect(card.daysOfYear).toBe(273);
+    expect(card.daysOfPeriod).toBe(273);
+  });
+});
+
+describe("a month's card", () => {
+  /** The card of `month` of 2026, January as 0, as of `at`, 30 September, 21:00 unless given. */
+  function monthCard(sessions: Session[], month = 8, at = now) {
+    return buildShareCard({
+      stats: monthStats(2026, month, estimateMonthPlay(sessions, 2026, month + 1, at.getTime())),
+      gameInfo: (gameId) => GAMES[gameId],
+      pcName: null,
+      accentHues: [293],
+      options: { showGames: true, showPcName: false, mode: "dark" },
+      now: at,
+    });
+  }
+  const SEPTEMBER = [
+    session(at(2026, 8, 20, 20), 60, { id: "august", game_id: "a" }),
+    session(at(2026, 9, 1, 20), 120, { id: "first", game_id: "a" }),
+    session(at(2026, 9, 7, 19), 200, { id: "long", game_id: "b" }),
+    session(at(2026, 9, 29, 20), 30, { id: "late", game_id: "a" }),
+  ];
+
+  it("names the month so far", () => {
+    const card = monthCard(SEPTEMBER)!;
+    expect([card.title, card.month, card.current]).toEqual(["September", 8, true]);
+    expect(card.daysOfPeriod).toBe(30);
+    expect(card.busiestMonth).toBeNull();
+    expect(card.longestSession?.runtimeMs).toBe(200 * MINUTE_MS);
+    // August, the first month of the history, counts from its first day with play, the 20th.
+    expect(monthCard(SEPTEMBER, 7)!).toMatchObject({ title: "August", current: false, daysOfPeriod: 12 });
+    // A month of another year names it.
+    expect(monthCard(SEPTEMBER, 8, new Date(2027, 0, 5))!.title).toBe("September 2026");
+  });
+
+  it("lights each day of month", () => {
+    // A row of days from the first, today the last of them.
+    const september = monthCard(SEPTEMBER)!;
+    expect(september.days).toHaveLength(30);
+    expect(september.days[0]).toBeGreaterThan(0);
+    expect(september.days[1]).toBe(0);
+    expect(september.days.every((level) => level >= 0)).toBe(true);
+    expect(monthCard([session(at(2026, 8, 20, 20), 60, { id: "august", game_id: "a" })], 9)).toBeNull();
+  });
+
+  it("labels the month's Mondays", () => {
+    // 1 September 2026 is a Tuesday, so its Mondays are the 7th, 14th, 21st and 28th.
+    const grid = cardCalendarGrid({ year: 2026, month: 8 }, 600);
+    expect(grid.columns).toBe(30);
+    expect(grid.pitch).toBeCloseTo(20);
+    expect(grid.height).toBe(grid.cell);
+    expect(grid.places[29]).toEqual({ column: 29, row: 0 });
+    expect(grid.labels).toEqual([
+      { column: 6, text: "7" },
+      { column: 13, text: "14" },
+      { column: 20, text: "21" },
+      { column: 27, text: "28" },
+    ]);
+    expect(cardCalendarGrid({ year: 2026, month: null }, 1060).labels).toHaveLength(12);
+  });
+
+  it("names no hidden top game", () => {
+    const card = monthCard([
+      session(at(2026, 8, 20, 20), 60, { id: "august", game_id: "a" }),
+      session(at(2026, 9, 2, 20), 300, { id: "secret", game_id: "d" }),
+      session(at(2026, 9, 3, 20), 60, { id: "seen", game_id: "a" }),
+    ])!;
+    expect(card.topShare).toBeNull();
+    expect(phraseString(card.sentence)).not.toContain("Secret Game");
+    expect(card.games.map((game) => game.title)).toEqual(["Elden Ring"]);
+  });
+
+  it("counts first month from start", () => {
+    // The history begins on 19 September, so the days before it are blank, as days to come are.
+    const card = monthCard([session(at(2026, 9, 19, 20), 60, { id: "first", game_id: "a" })])!;
+    expect(card.daysOfPeriod).toBe(12);
+    expect(card.days.slice(0, 18)).toEqual(Array(18).fill(-1));
+    expect(card.days[18]).toBeGreaterThan(0);
+    expect(card.days.slice(19, 30)).toEqual(Array(11).fill(0));
   });
 });
 
@@ -301,8 +380,8 @@ describe("card layout", () => {
     expect(grid.cell).toBeLessThan(grid.pitch);
     expect(grid.places[0]).toEqual({ column: 0, row: 3 });
     expect(grid.places[364]).toEqual({ column: 52, row: 3 });
-    expect(grid.monthColumns).toHaveLength(12);
-    expect(grid.monthColumns[0]).toBe(0);
+    expect(grid.labels).toHaveLength(12);
+    expect(grid.labels[0]).toEqual({ column: 0, text: "Jan" });
     // A leap year has a day more.
     expect(calendarGrid(2024, 1060).places).toHaveLength(366);
   });
@@ -342,5 +421,6 @@ describe("card layout", () => {
 
   it("names the file after the year", () => {
     expect(shareFileName(2026)).toBe("vaultime-2026.png");
+    expect(shareFileName(2026, 10)).toBe("vaultime-2026-11.png");
   });
 });

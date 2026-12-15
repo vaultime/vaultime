@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppearanceContext } from "@/features/appearance/appearance-context";
 import { LibraryContext } from "@/features/library/library-context";
 import type { YearStats } from "@/lib/stats";
-import { ShareYearDialog } from "./ShareYearDialog";
+import { ShareDialog } from "./ShareDialog";
 
 const STAGED = "/data/cache/documents/1/vaultime-2026.png";
 
@@ -57,7 +57,7 @@ describe("the card of the year on a phone", () => {
         value={{ appearance: { ground: "graphite" }, mode: "dark", accentHues: [], accent: "#d1d1d1" } as never}
       >
         <LibraryContext.Provider value={{ summaries: [], covers: {} } as never}>
-          <ShareYearDialog open onOpenChange={() => {}} stats={{ year: 2026 } as YearStats} now={new Date(2026, 10, 18)} />
+          <ShareDialog open onOpenChange={() => {}} stats={{ year: 2026 } as YearStats} now={new Date(2026, 10, 18)} />
         </LibraryContext.Provider>
       </AppearanceContext.Provider>,
     );

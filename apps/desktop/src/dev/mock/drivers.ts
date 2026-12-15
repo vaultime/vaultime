@@ -134,9 +134,10 @@ if (params.get("palette") === "1") {
   }
 }
 
-// Picks a format and switches of the year card once it is open.
+// Picks a format and switches of the card of a year or a month once it is open.
 const shareFormat = params.get("shareformat");
-if (params.get("share") === "1" && (shareFormat || params.get("sharegames") === "0")) {
+const sharing = params.get("share") === "1" || params.get("share") === "month";
+if (sharing && (shareFormat || params.get("sharegames") === "0")) {
   setTimeout(() => {
     const dialog = document.querySelector("[role=dialog]");
     const radio = [...(dialog?.querySelectorAll<HTMLElement>("[role=radio]") ?? [])].find(

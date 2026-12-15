@@ -116,15 +116,15 @@ Left running
 
 Like the stats page, it counts every PC whose sessions you merged, the time each launcher's copy of a game recorded and play while offline. Hidden games count in the hours but never show. Vaultime works it out on your PC from your journal and uploads nothing.
 
-### Share your year
+### Share your year or month
 
-**Share your year**, at the top of the stats page for a year with play or in the command palette, makes a picture of the year to post. It shows your hours of active play, the days you played, your longest streak, the busiest month, the year calendar, your most played games with their covers and colors, and a line about the year.
+**Share your year**, at the top of the stats page for a year with play or in the command palette, makes a picture of the year to post, and **Share your month**, at the top of a month with play, one of the month. It shows your hours of active play, the days you played, your longest streak, the busiest month, the year calendar, your most played games with their covers and colors, and a line about the year. A month's card shows the month's name in large type, with its year for a month of another year, its longest session in place of the busiest month, its days in one row named on their Mondays and a line about the month, which calls a month that is over with fewer than four days played a quiet one, and one still running a month so far. It is saved as `vaultime-2026-11.png`.
 
 Format
 : **Wide** at 1200 by 675 for X, Discord and Mastodon, **Square** at 1080 by 1080 for feeds, **Story** at 1080 by 1920.
 
 On the card
-: **Game titles and covers**, **Calendar of the year** and **Name of this PC** can each be switched off. Without titles the card shows how many games you played and how the time split. Hidden games never appear.
+: **Game titles and covers**, **Calendar of the year** or **Calendar of the month** and **Name of this PC** can each be switched off. Without titles the card shows how many games you played and how the time split. Hidden games never appear.
 
 Games on the card
 : The games the card names, each with an eye to leave it off. The next game moves up in its place, and a game left off still counts in the hours.

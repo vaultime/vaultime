@@ -11,6 +11,7 @@ import {
   SESSION_QUICK_MAX_MS,
   SESSION_SHORT_MAX_MS,
   SHARE_QUIET_MAX_DAYS,
+  SHARE_QUIET_MONTH_MAX_DAYS,
   WEEKEND_DAYS_PER_WEEK,
   WORKING_DAYS_PER_WEEK,
 } from "@/lib/constants";
@@ -137,13 +138,14 @@ function rhythmOf(weekClock: number[][]): string | null {
 }
 
 /**
- * One line for the year card: "Weekend evenings, mostly in *Elden Ring*." or,
- * without game titles, "A year of *weekend evenings* across seven games." A
- * year with few days reads as a quiet one. The wording varies between years
- * and stays the same for each one.
+ * One line for the card of a year or a month: "Weekend evenings, mostly in
+ * *Elden Ring*." or, without game titles, "A year of *weekend evenings*
+ * across seven games." One with few days reads as a quiet one. The wording
+ * varies between years and months and stays the same for each one.
  */
 export function shareSentence({
   year,
+  month = null,
   current,
   topTitle,
   topShare,
@@ -152,11 +154,13 @@ export function shareSentence({
   weekClock,
 }: {
   year: number;
-  /** This year, which may still get more play, so its few days are a year so far and not yet a quiet one. */
+  /** The month of a month's card, January as 0, null for a year's. */
+  month?: number | null;
+  /** This year or month, which may still get more play, so its few days are a span so far and not yet a quiet one. */
   current: boolean;
   /** The game played most, null when titles stay off the card. */
   topTitle: string | null;
-  /** Its part of the year's active time, from 0 to 1. */
+  /** Its part of the active time, from 0 to 1. */
   topShare: number;
   gamesCount: number;
   daysPlayed: number;
@@ -165,23 +169,25 @@ export function shareSentence({
   const days = countWords(daysPlayed, "day");
   const games = countWords(gamesCount, "game");
   const rhythm = rhythmOf(weekClock);
-  if (daysPlayed < SHARE_QUIET_MAX_DAYS || !rhythm) {
-    const opening = current ? `A year so far of ${days}` : `A quiet year of ${days}`;
+  const span = month === null ? "year" : "month";
+  const quiet = month === null ? SHARE_QUIET_MAX_DAYS : SHARE_QUIET_MONTH_MAX_DAYS;
+  if (daysPlayed < quiet || !rhythm) {
+    const opening = current ? `A ${span} so far of ${days}` : `A quiet ${span} of ${days}`;
     if (!topTitle) return { before: `${opening} across ${games}.` };
     if (gamesCount === 1) return { before: `${opening}, all of it in `, em: topTitle, after: "." };
     if (mostlyIn(topShare, 1)) return { before: `${opening}, most of it in `, em: topTitle, after: "." };
     return { before: `${opening} across ${games}, led by `, em: topTitle, after: "." };
   }
-  const pick = stableHash(String(year));
+  const pick = stableHash(month === null ? String(year) : `${year}-${month}`);
   if (!topTitle) {
     return pick % 2 === 0
-      ? { before: "A year of ", em: rhythm, after: ` across ${games}.` }
+      ? { before: `A ${span} of `, em: rhythm, after: ` across ${games}.` }
       : { before: `${capitalize(games)} on ${days}, most often on `, em: rhythm, after: "." };
   }
-  if (gamesCount === 1) return { before: `A year of ${rhythm}, all of it in `, em: topTitle, after: "." };
+  if (gamesCount === 1) return { before: `A ${span} of ${rhythm}, all of it in `, em: topTitle, after: "." };
   const led: Phrase[] = [
-    { before: "", em: topTitle, after: ` led a year of ${rhythm}.` },
-    { before: `A year of ${rhythm} across ${games}, led by `, em: topTitle, after: "." },
+    { before: "", em: topTitle, after: ` led a ${span} of ${rhythm}.` },
+    { before: `A ${span} of ${rhythm} across ${games}, led by `, em: topTitle, after: "." },
   ];
   const wordings: Phrase[] = mostlyIn(topShare, 1)
     ? [{ before: `${capitalize(rhythm)}, mostly in `, em: topTitle, after: "." }, ...led]
