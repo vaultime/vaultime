@@ -26,8 +26,8 @@ noted_slack_ms=10000
 idle_budget=120
 # How long the emulator may take to start again, in seconds.
 boot_budget=300
-# How often to ask Android to end Vaultime in the background.
-kill_tries=10
+# How long Vaultime's process may take to end once killed, in seconds.
+end_wait_secs=10
 # How often to ask adbd to answer as root, about a second apart.
 root_tries=30
 # How long one wait for the device or its answer may take, in seconds.
@@ -121,11 +121,14 @@ opened=$(lines)
 grep -qE "^(start|seen|set) $boot " <<<"$opened" || { echo "opening Vaultime noted no line of this start: $opened"; exit 1; }
 
 # Home, then end the process in the background as Android does to free
-# memory, which leaves Vaultime able to hear Android.
+# memory, which leaves Vaultime able to hear Android. By a kill as root,
+# as adbd is now, not by `am kill`, which Android notes as an end the user
+# asked for and WorkManager takes for a force stop.
 adb shell input keyevent KEYCODE_HOME
+pid=$(adb shell pidof "$package" | tr -d '\r')
+[ -z "$pid" ] || adb shell kill -9 "$pid" || { echo "Vaultime's process did not end through a kill"; exit 1; }
 closed=false
-for _ in $(seq "$kill_tries"); do
-  adb shell am kill "$package" || true
+for _ in $(seq "$end_wait_secs"); do
   if [ -z "$(adb shell pidof "$package" | tr -d '\r')" ]; then
     closed=true
     break
