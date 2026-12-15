@@ -96,6 +96,17 @@ describe("stats sentences", () => {
     expect(streakSentence(null, 0, false)).toBe("No days played that year.");
   });
 
+  it("current streak from last year", () => {
+    // On 3 January twenty days in a row reach back into December.
+    const january = { days: 3, start: new Date(2026, 0, 1), end: new Date(2026, 0, 3) };
+    const alone = "Right now you are on twenty days in a row, reaching back before this year.";
+    expect(streakSentence(january, 20, true)).toBe(alone);
+    expect(streakSentence({ days: 1, start: new Date(2026, 0, 1), end: new Date(2026, 0, 1) }, 20, true)).toBe(alone);
+    // Nothing played yet on 1 January, while the streak counts up to yesterday.
+    expect(streakSentence(null, 20, true)).toBe(alone);
+    expect(streakSentence(january, 3, true)).toBe("Your longest streak was three days, 1 to 3 January. Right now you are on three days in a row.");
+  });
+
   it("compares weekdays and weekends per day", () => {
     const clock = Array.from({ length: 7 }, () => Array<number>(24).fill(0));
     // Five weekday evenings of an hour against two weekend afternoons of two hours.

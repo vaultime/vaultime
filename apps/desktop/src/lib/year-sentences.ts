@@ -84,9 +84,14 @@ export function allTimeSentence({
 
 /**
  * "Your longest streak was twelve days, 3 to 14 March. Right now you are on
- * four days in a row." `showCurrent` is false for a year that is over.
+ * four days in a row." `showCurrent` is false for a year that is over. The
+ * year's streaks end with it while the current one counts on, so one longer
+ * than all of them reaches back before the year and is said alone.
  */
 export function streakSentence(longest: Streak | null, current: number, showCurrent: boolean): string {
+  if (showCurrent && current > 1 && current > (longest?.days ?? 0)) {
+    return `Right now you are on ${numberWords(current)} days in a row, reaching back before this year.`;
+  }
   const yet = showCurrent ? "yet" : "that year";
   if (!longest) return `No days played ${yet}.`;
   const now = showCurrent && current > 1 ? ` Right now you are on ${numberWords(current)} days in a row.` : "";
