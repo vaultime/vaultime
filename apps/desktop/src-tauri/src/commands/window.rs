@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The window, the tray and the login item of the desktop app.
+//! The window, the tray and the login item of the desktop app. These
+//! commands run on the command lane, see `command_lane`, and one that
+//! changes the window, or reads it as a change left it, does that on the
+//! main thread and waits for it there (`run_waiting`).
 
 use std::sync::Arc;
 
@@ -11,6 +14,7 @@ use crate::constants::WINDOW_SIZE_SETTING;
 use crate::db::connection::Database;
 use crate::db::repo::settings;
 use crate::error::VaultimeError;
+use crate::main_thread::run_waiting;
 use crate::window_paint::{PaintGate, WindowWait};
 use crate::window_size::{self, SavedSize, WindowSizeState};
 
@@ -28,12 +32,16 @@ pub fn login_item(app: AppHandle) -> crate::desktop::LoginItem {
 }
 
 /// Opens System Settings at the login items, where only the player lets
-/// Vaultime start again.
+/// Vaultime start again. On the main thread, as Apple does not say that it
+/// may run on another.
 #[cfg(target_os = "macos")]
 #[tauri::command]
-pub fn open_login_items() {
-    // SAFETY: takes nothing and only opens System Settings.
-    unsafe { objc2_service_management::SMAppService::openSystemSettingsLoginItems() };
+pub fn open_login_items(app: AppHandle) -> Result<(), VaultimeError> {
+    run_waiting(&app, || {
+        // SAFETY: takes nothing and only opens System Settings.
+        unsafe { objc2_service_management::SMAppService::openSystemSettingsLoginItems() };
+        Ok(())
+    })
 }
 
 fn main_window(app: &AppHandle) -> Result<tauri::WebviewWindow, VaultimeError> {
@@ -49,41 +57,59 @@ const KEEPS_WINDOW_OUT_OF_CAPTURE: bool = cfg!(target_os = "windows");
 /// Keeps the window out of screenshots, recordings and shared screens while
 /// it shows something secret, like the code a phone joins the account with.
 /// Says whether the window is kept out of them now, which only Windows
-/// does.
+/// does. Waits for the main thread to protect it, as the page shows the
+/// secret once this answers.
 #[tauri::command]
 pub fn protect_window(app: AppHandle, protected: bool) -> Result<bool, VaultimeError> {
-    main_window(&app)?
-        .set_content_protected(protected)
-        .map_err(|error| {
-            VaultimeError::Invalid(format!("the window could not be protected: {error}"))
-        })?;
+    let handle = app.clone();
+    run_waiting(&app, move || {
+        main_window(&handle)?
+            .set_content_protected(protected)
+            .map_err(|error| {
+                VaultimeError::Invalid(format!("the window could not be protected: {error}"))
+            })
+    })?;
     Ok(protected && KEEPS_WINDOW_OUT_OF_CAPTURE)
 }
 
 /// The show of the window that waits for the page to paint, which the page
-/// answers with `window_painted` once it did, see `window_paint`.
+/// answers with `window_painted` once it did, see `window_paint`. The main
+/// thread takes a show before it wakes the webview, so a page that asks
+/// once it woke finds it.
 #[tauri::command]
 pub fn window_show_waiting(gate: State<'_, PaintGate>) -> Option<WindowWait> {
     gate.waiting()
 }
 
 /// The page painted for `show`, so the window shows if that show still
-/// waits for it. Runs on the main thread, as the shows do.
+/// waits for it. Waits for the main thread, which runs the shows.
 #[tauri::command]
-pub fn window_painted(app: AppHandle, show: u64) {
-    crate::window_paint::painted(&app, show);
+pub fn window_painted(app: AppHandle, show: u64) -> Result<(), VaultimeError> {
+    let handle = app.clone();
+    run_waiting(&app, move || {
+        crate::window_paint::painted(&handle, show);
+        Ok(())
+    })
 }
 
-/// The window size picked on this PC and which presets fit its screen.
+/// The window size picked on this PC and which presets fit its screen, read
+/// on the main thread, which makes every change of the window.
 #[tauri::command]
 pub fn get_window_size(
     app: AppHandle,
     saved: State<'_, SavedSize>,
 ) -> Result<WindowSizeState, VaultimeError> {
-    Ok(window_size::state(&main_window(&app)?, saved.choice()))
+    let choice = saved.choice();
+    let handle = app.clone();
+    run_waiting(&app, move || {
+        Ok(window_size::state(&main_window(&handle)?, choice))
+    })
 }
 
-/// Saves a window size for this PC and gives the window that size right away.
+/// Saves a window size for this PC and gives the window that size right
+/// away, on the main thread, where nothing comes between what `apply` reads
+/// of the window and what it changes, and waits for it, so the answer comes
+/// once the window took it.
 #[tauri::command]
 pub fn set_window_size(
     app: AppHandle,
@@ -98,5 +124,8 @@ pub fn set_window_size(
     }
     settings::set_setting(&db, WINDOW_SIZE_SETTING, &choice)?;
     saved.keep(&choice);
-    Ok(window_size::apply(&main_window(&app)?, &choice, false))
+    let handle = app.clone();
+    run_waiting(&app, move || {
+        Ok(window_size::apply(&main_window(&handle)?, &choice, false))
+    })
 }

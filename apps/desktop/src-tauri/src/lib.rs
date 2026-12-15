@@ -50,6 +50,8 @@ pub mod boot;
 mod check_symbols;
 pub mod cloud;
 pub mod color;
+#[cfg(desktop)]
+mod command_lane;
 pub mod commands;
 pub mod constants;
 mod core_lock;
@@ -138,10 +140,15 @@ pub fn run() {
     };
     #[cfg(mobile)]
     let builder = phone::app::builder(logs::plugin());
-    // Android runs the commands that are not async on the webview's own
-    // thread, which the timing would name wrongly.
+    // Off the window's thread, where Tauri would run every command that is
+    // not async. Android runs those on the webview's thread for requests.
     #[cfg(desktop)]
-    let commands = main_thread::timed(command_handler());
+    let (commands, quit_wait) =
+        command_lane::invoke_handler(command_handler()).unwrap_or_else(|error| {
+            desktop::fatal(&format!(
+                "Vaultime could not start the thread that runs what its window asks for. {error}"
+            ))
+        });
     #[cfg(mobile)]
     let commands = command_handler();
     let app = builder
@@ -160,6 +167,8 @@ pub fn run() {
         .invoke_handler(commands)
         .build(context)
         .expect("error while building Vaultime");
+    #[cfg(desktop)]
+    app.manage(quit_wait);
     #[cfg(target_os = "macos")]
     let app = desktop::launch_out_of_sight(app);
     app.run(|app, event| {
@@ -173,15 +182,17 @@ pub fn run() {
         if let RunEvent::Exit = event {
             // A start from now on waits for the lock this quit holds, see
             // `core_lock`, instead of being handed to this Vaultime as it ends.
+            // Then the changes the page sent before the quit are stored.
             #[cfg(desktop)]
             {
                 core_lock::mark_quit();
                 tauri_plugin_single_instance::destroy(app);
+                command_lane::wait_at_quit(app);
             }
-            // A notice to quit did both already, see `desktop::quit`,
+            // A notice to quit did all three already, see `desktop::quit`,
             // which leaves them nothing to do, as a second `destroy` finds
-            // no name, but the window's last close and a restart come here
-            // first.
+            // no name and the lane is waited for once, but the window's last
+            // close and a restart come here first.
             if let Some(engine) = app.try_state::<TrackingEngine>() {
                 engine.shutdown();
             }

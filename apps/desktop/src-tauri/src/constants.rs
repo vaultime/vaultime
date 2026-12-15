@@ -1792,10 +1792,17 @@ pub const MAIN_THREAD_PROBE_SECS: u64 = 5;
 /// thread was held up, in milliseconds. A window and a tray that answer
 /// nothing for two seconds are ones a person notices.
 pub const MAIN_THREAD_STALL_WARN_MS: u64 = 2_000;
-/// How long a command of the page may hold the window's thread before the
-/// log names it, in milliseconds. A window that stops for half a second
-/// feels stuck.
-pub const MAIN_THREAD_COMMAND_WARN_MS: u64 = 500;
+/// How often a command that waits for the window's thread looks whether a
+/// quit began, in milliseconds, as the quit may wait on that thread for the
+/// command lane. Short against `COMMAND_LANE_QUIT_WAIT_SECS`.
+pub const MAIN_THREAD_QUIT_LOOK_MS: u64 = 50;
+/// How long a quit waits for the commands of the core sent before it, in
+/// seconds, as a change among them may wait for a merge, a restore or a
+/// backup that holds the database for seconds, ten or more on a slow PC
+/// with a long history. Well inside the `CORE_LOCK_QUIT_WAIT_SECS` a new
+/// start gives a quitting Vaultime and the 90 seconds systemd gives a
+/// stopping program, with room left to close the sessions and back up.
+pub const COMMAND_LANE_QUIT_WAIT_SECS: u64 = 30;
 /// Size the tray icon is drawn at, the size Tauri takes from `icons/icon.ico`.
 pub const WINDOW_ICON_PX: u32 = 256;
 /// Size the menu bar glyph of a Mac is drawn at: twice the 22 points of the

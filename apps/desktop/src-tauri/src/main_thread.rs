@@ -1,28 +1,29 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Notes in the log when the window's thread was held up. That thread runs
-//! the window, the tray and the commands of the page that are not async,
-//! so while something holds it the window shows what it last drew and
-//! answers nothing. A thread of its own runs a probe there every
-//! `MAIN_THREAD_PROBE_SECS` and notes one that ran past
+//! The window's thread on a desktop, which runs the window and the tray, so
+//! while something holds it the window shows what it last drew and answers
+//! nothing. The core's commands run on a thread of their own, see
+//! `command_lane`, and one whose answer says that the window changed makes
+//! the change here and waits for it (`run_waiting`), until a quit began,
+//! which may wait here for those commands (`note_quit`). A watch notes in the
+//! log when the thread was held up: a thread of its own runs a probe there
+//! every `MAIN_THREAD_PROBE_SECS` and notes one that ran past
 //! `MAIN_THREAD_STALL_WARN_MS`, with how long and from when, and one that
-//! has not run by then says so while it waits. Each command that held the
-//! thread past `MAIN_THREAD_COMMAND_WARN_MS` goes into the log by its name
-//! and time, never with its arguments or answer, which can hold keys and
-//! notes. Time the PC slept never counts. Only a desktop runs those
-//! commands on the window's thread, so the phone has no watch.
+//! has not run by then says so while it waits. Time the PC slept never
+//! counts.
 
-use std::sync::mpsc::RecvTimeoutError;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use log::warn;
 use tauri::Runtime;
-use tauri::ipc::Invoke;
 
 use crate::constants::{
-    MAIN_THREAD_COMMAND_WARN_MS, MAIN_THREAD_PROBE_SECS, MAIN_THREAD_STALL_WARN_MS,
+    MAIN_THREAD_PROBE_SECS, MAIN_THREAD_QUIT_LOOK_MS, MAIN_THREAD_STALL_WARN_MS,
 };
+use crate::error::VaultimeError;
 use crate::platform::clock;
 
 /// A reading of the clocks a hold is measured by.
@@ -114,21 +115,65 @@ fn probe<R: Runtime>(app: &tauri::AppHandle<R>) -> bool {
     true
 }
 
-/// Times each command of the page that `handler` runs and notes one that
-/// held the window's thread past `MAIN_THREAD_COMMAND_WARN_MS`, by its name
-/// and time only. An async command returns from the handler at once, so
-/// only those that run on the window's thread show.
-pub fn timed<R: Runtime>(
-    handler: impl Fn(Invoke<R>) -> bool + Send + Sync + 'static,
-) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
-    move |invoke| {
-        let command = invoke.message.command().to_owned();
-        let start = Reading::now();
-        let known = handler(invoke);
-        if let Some(took) = past(start.until(&Reading::now()), MAIN_THREAD_COMMAND_WARN_MS) {
-            warn!("the command {command} held the window's thread for {took} ms");
+/// Set once a quit began, see `note_quit`.
+static QUITTING: AtomicBool = AtomicBool::new(false);
+
+/// Notes that a quit began, which may wait on the window's thread for the
+/// command lane, see `command_lane::wait_at_quit`. From then on
+/// `run_waiting` answers at once, and a task it posted before changes
+/// nothing, so neither waits for the other.
+pub(crate) fn note_quit() {
+    QUITTING.store(true, Ordering::SeqCst);
+}
+
+fn quitting() -> bool {
+    QUITTING.load(Ordering::SeqCst)
+}
+
+/// What a command that would change the window says once Vaultime quits.
+fn quits() -> VaultimeError {
+    VaultimeError::Invalid("Vaultime quits, so its window changes no more".into())
+}
+
+/// Runs `job` on the window's thread and waits for its answer, for a
+/// command whose answer says that a change of the window took effect, as
+/// Tauri only posts a change of the window asked for on another thread.
+/// Only the window's thread bounds the wait, and a quit, see `note_quit`.
+/// Called from the command lane, never on the window's thread, where the
+/// task would have to wait for the call that waits for it to end, as
+/// posted tasks do. That tauri-runtime-wry runs one posted there at once
+/// is a detail of its own. Never called while holding what that thread may
+/// wait for, like the database's connection, which a quit there takes.
+pub(crate) fn run_waiting<R: Runtime, T: Send + 'static>(
+    app: &tauri::AppHandle<R>,
+    job: impl FnOnce() -> Result<T, VaultimeError> + Send + 'static,
+) -> Result<T, VaultimeError> {
+    if quitting() {
+        return Err(quits());
+    }
+    let (reply, answer) = std::sync::mpsc::sync_channel(1);
+    app.run_on_main_thread(move || {
+        if !quitting() {
+            let _ = reply.send(job());
         }
-        known
+    })
+    .map_err(|_| quits())?;
+    wait_for(&answer, quitting)
+}
+
+/// Waits for the answer of a task on the window's thread, and gives up once
+/// `quitting` says that a quit began, which may wait on that thread.
+fn wait_for<T>(
+    answer: &Receiver<Result<T, VaultimeError>>,
+    quitting: impl Fn() -> bool,
+) -> Result<T, VaultimeError> {
+    loop {
+        match answer.recv_timeout(Duration::from_millis(MAIN_THREAD_QUIT_LOOK_MS)) {
+            Ok(answered) => return answered,
+            Err(RecvTimeoutError::Timeout) if !quitting() => {}
+            // A task the thread drops unrun drops the reply too.
+            Err(_) => return Err(quits()),
+        }
     }
 }
 
@@ -159,6 +204,20 @@ mod tests {
         assert_eq!(before.until(&unknown), 90_000);
         // A clock that went back counts nothing.
         assert_eq!(after.until(&before), 0);
+    }
+
+    #[test]
+    fn quit_ends_wait_for_window() {
+        // The window's thread never answers, as a quit waits there.
+        let (_reply, answer) = std::sync::mpsc::sync_channel::<Result<(), VaultimeError>>(1);
+        assert!(wait_for(&answer, || true).is_err());
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        reply.send(Ok(7)).unwrap();
+        assert_eq!(wait_for(&answer, || false).unwrap(), 7);
+        // A task dropped unrun ends the wait too.
+        let (reply, answer) = std::sync::mpsc::sync_channel::<Result<(), VaultimeError>>(1);
+        drop(reply);
+        assert!(wait_for(&answer, || false).is_err());
     }
 
     #[test]

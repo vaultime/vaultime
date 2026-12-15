@@ -428,16 +428,19 @@ fn keep_out_of_app_nap() {
 /// signal: marks the quit and lets go of the single instance name first,
 /// so a start from then on waits for the lock this quit holds, see
 /// `core_lock`, instead of being handed to this Vaultime as it ends or
-/// taking it for one that runs, closes the running sessions there,
-/// then hands the quit to GTK's main loop, whose `RunEvent::Exit` in
+/// taking it for one that runs, waits for the commands the page sent
+/// before, see `command_lane::wait_at_quit`, closes the running sessions
+/// there, then hands the quit to GTK's main loop, whose `RunEvent::Exit` in
 /// `lib.rs` backs up. A process that ends before that loop gets there, as
-/// when the display goes at a logout, still leaves its sessions closed.
-/// The setup hands the tracker to the app as it starts it, before a signal
-/// reaches this, see `setup`, and before the tray, whose Quit comes here.
+/// when the display goes at a logout, still leaves its sessions closed and
+/// the page's changes stored. The setup hands the tracker to the app as it
+/// starts it, before a signal reaches this, see `setup`, and before the
+/// tray, whose Quit comes here.
 pub(crate) fn quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     in_quit_order(
         crate::core_lock::mark_quit,
         || tauri_plugin_single_instance::destroy(app),
+        || crate::command_lane::wait_at_quit(app),
         || {
             if let Some(engine) = app.try_state::<TrackingEngine>() {
                 engine.shutdown();
@@ -451,11 +454,13 @@ pub(crate) fn quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 fn in_quit_order(
     mark: impl FnOnce(),
     let_go: impl FnOnce(),
+    wait: impl FnOnce(),
     close: impl FnOnce(),
     exit: impl FnOnce(),
 ) {
     mark();
     let_go();
+    wait();
     close();
     exit();
 }
@@ -579,7 +584,7 @@ fn ends_beside(beside: &Beside) -> (&'static str, &'static str) {
 
 /// Says why Vaultime cannot start and quits. Nothing runs yet at this point,
 /// so quitting leaves nothing half done.
-fn fatal(message: &str) -> ! {
+pub(crate) fn fatal(message: &str) -> ! {
     log::error!("{message}");
     // An error it shows, which says nothing of its copy.
     #[cfg(target_os = "linux")]
@@ -758,10 +763,14 @@ mod tests {
         in_quit_order(
             || steps.borrow_mut().push("mark"),
             || steps.borrow_mut().push("let go"),
+            || steps.borrow_mut().push("wait"),
             || steps.borrow_mut().push("close"),
             || steps.borrow_mut().push("exit"),
         );
-        assert_eq!(steps.into_inner(), ["mark", "let go", "close", "exit"]);
+        assert_eq!(
+            steps.into_inner(),
+            ["mark", "let go", "wait", "close", "exit"]
+        );
     }
 
     #[test]

@@ -157,13 +157,35 @@ Rules that span the core. They add to the invariants of the root.
   watched as soon as it is built and goes again when it fails before it came
   back, a show or a put-away of the player meanwhile wins, and a close that
   quits is never held up (`note_quit`).
-- On a desktop the window's thread runs the window, the tray and every
-  command that is not async, so `main_thread` watches it there, as Android
-  runs such commands on the webview's thread: a probe every
+- On a desktop every command of the core, which the app's own handler
+  takes, runs on the command lane (`command_lane`), a thread of its own,
+  in the order the commands reach the core, while the commands of plugins
+  go to their own handlers: the invoke handler, which Tauri calls on the
+  window's thread, only hands each over, a command that is not async runs
+  on the lane and an async one starts from it. So a command sent once
+  another answered, or in a later event of the page, never overtakes it,
+  and one that comes after a command that is not async starts once that
+  one finished. Calls sent together may reach the core in either order, so
+  the page chains those whose order matters. Never mark such a command
+  async to get it off the window's thread, as that lets calls swap. A
+  command whose answer says that the window changed, or that reads the
+  window as a change left it, does that part through
+  `main_thread::run_waiting` and waits, never while it holds the
+  database's connection or a lock the window's thread may wait for.
+  Nothing on the window's thread waits for the lane but a quit: every way
+  of quitting waits once, at most `COMMAND_LANE_QUIT_WAIT_SECS`, for the
+  commands that reached the core before it (`command_lane::wait_at_quit`),
+  so a change still waiting for the database is stored, and from its start
+  `run_waiting` answers at once and a task it posted before changes
+  nothing. A panic in a command that is not async answers it with an error
+  and the lane goes on, a command sent to a lane that ended is answered at
+  once, and `desktop_handler_takes_lane` keeps the desktop's handler on the
+  lane. Android runs the commands on the webview's thread for requests and
+  keeps the plain handler.
+- `main_thread` watches the window's thread on a desktop: a probe every
   `MAIN_THREAD_PROBE_SECS` that ran past `MAIN_THREAD_STALL_WARN_MS` goes
-  into the log with how long and from when, and while it lasts, and a
-  command that held it past `MAIN_THREAD_COMMAND_WARN_MS` by its name and
-  time, never its arguments or answer. Both leave out time the PC slept.
+  into the log with how long and from when, and while it lasts. It leaves
+  out time the PC slept.
 
 ## Logs
 

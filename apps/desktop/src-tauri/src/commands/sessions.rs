@@ -241,7 +241,8 @@ pub fn export_sessions(
 
 /// Counts a closed session only up to `ended_at`, with a reason, in the
 /// stretch of its clock at `offset_ms` where its clock showed that moment
-/// twice. It waits for a restore or a merge, so it runs off the main thread.
+/// twice. It may wait for a restore or a merge, so it runs on the blocking
+/// pool, where its wait holds up no later command.
 #[tauri::command]
 pub async fn trim_session(
     db: State<'_, Arc<Database>>,

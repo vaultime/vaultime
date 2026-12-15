@@ -231,7 +231,7 @@ Vaultime opens its window when you ask for it: from the tray, from the menu bar 
 
 ### The window does not answer for a while
 
-When the window and the tray answer nothing for several seconds, the log notes from when, while it lasts, and for how long once it ended, and names what the page asked of Vaultime that held them up for more than half a second, see [Where to look first](#where-to-look-first).
+When the window and the tray answer nothing for several seconds, the log notes from when, while it lasts, and for how long once it ended, see [Where to look first](#where-to-look-first).
 
 ### The window shows a blank page
 
