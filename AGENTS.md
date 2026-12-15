@@ -78,18 +78,16 @@ cloud service. Its VPS only hosts the website and the downloads.
 ## Rules by area
 
 The rules of each area live in an `AGENTS.md` next to its code, which adds
-to this file and to those of the folders above it, or, for an area not
-moved there yet, in `.claude/rules/`. Read the file of an area before you
-create or change a file there, and name it in the brief of an agent sent
-there. Claude Code loads an `AGENTS.md` only when its Read tool opens a
-file in that folder or below, never on a write, a shell read or a search,
-and a file of `.claude/rules/` once a file its `paths` name is read or
-edited.
+to this file and to those of the folders above it. Read the file of an
+area before you create or change a file there, and name it in the brief of
+an agent sent there. Claude Code loads one only when its Read tool opens a
+file in that folder or below, never on a write, a shell read or a search.
 
-- `apps/desktop/AGENTS.md`: running the app.
+- `apps/desktop/AGENTS.md`: running the app, frontend checks, the sample
+  data and the layout check.
 - `apps/desktop/src-tauri/AGENTS.md`: the core, its start, lock and quit,
-  the Mac, the credential store, logs, migrations and stand-ins, which
-  games link by themselves.
+  the Mac, the credential store, the window, updates, logs, migrations and
+  stand-ins, which games link by themselves.
 - `apps/desktop/src-tauri/gen/android/AGENTS.md`: the Android window, its
   manifest and build.
 - `apps/desktop/src-tauri/src/tracking/AGENTS.md`: the tracker, the clock,
@@ -110,13 +108,13 @@ edited.
   links.
 - `apps/desktop/src-tauri/src/pairing/AGENTS.md`: pairing at home.
 - `apps/desktop/src-tauri/src/phone/AGENTS.md`: the phone shell, its pass.
-- `apps/desktop/src/AGENTS.md`: the pages.
+- `apps/desktop/src/AGENTS.md`: platforms on pages, play time on pages,
+  lines and notes, the design system, the logo, new pages, the demo.
 - `apps/api/AGENTS.md`: the server.
 - `packaging/AGENTS.md`: signing pins, smoke tests and store manifests.
 - `scripts/AGENTS.md`: Docker checks, downloads and releases.
 - `.github/AGENTS.md`: CI and the release.
 - `docs/site/AGENTS.md`: the website and the user docs.
-- `pages.md`: platforms on pages, the design system, frontend checks, site.
 
 ## Invariants
 
@@ -191,7 +189,6 @@ scripts/            Checks, packaging, cloud round trip, site deploy, release,
 assets/             Brand assets, the README screenshots and the social preview
 LICENSES/           The text of every license in use
 REUSE.toml          Licenses of the files without SPDX lines
-.claude/rules/      The rules of each area, see Rules by area
 ```
 
 ## Commands
@@ -300,8 +297,8 @@ of the scripts as `scripts/*.test.mjs` for `node --test`.
   same in `docs/site/guides` (`GUIDES_NAV`). Keep both true to the code and
   never overstate what the trust checks guarantee.
 - Developer and maintainer information goes into `PLAN.md`, or into
-  an `AGENTS.md` or a file of `.claude/rules/` when it is a general rule
-  safe to publish. Both are as public as the code.
+  an `AGENTS.md` when it is a general rule safe to publish, which is as
+  public as the code.
 - `CHANGELOG.md` records user-visible changes per release.
 
 ## Git

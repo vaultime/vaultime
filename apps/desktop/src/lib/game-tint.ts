@@ -26,7 +26,11 @@ export type { ArtColor, ArtTint };
 
 // Tints are CSS colors whose lightness is a token, so they follow dark and
 // light mode without being worked out again. The theme in lib/theme.ts sets
-// the tokens. Marks are worked out for the mode.
+// the tokens. Marks are worked out for the mode. Each game gets a journal
+// mark in its art's main color, grey for black, white or grey art, both
+// colors for art with two strong ones. A game whose first color looks like
+// another of the week or the accent takes its second, and a color shifts
+// only when neither fits.
 
 export interface GameTint {
   /**

@@ -45,7 +45,12 @@ function GameInFrontReporter() {
  * upright, has the narrow rail beside the top bar. A compact window has an
  * app bar over the page and tabs at its foot. The page and its scroller keep
  * their place in each, so a window that crosses a line keeps the page, its
- * scroll and what was typed in it.
+ * scroll and what was typed in it. The rail lists Home, Journal and Stats,
+ * the library, the games played last, and Cloud and Settings at its foot,
+ * and a bar over the page holds back, forward and the search that opens the
+ * Ctrl+K palette. A phone sees no game run, so its read status says up to
+ * when the usage history is counted, and its live bar only times play away
+ * (`CompactTimerBar`).
  */
 export function AppLayout() {
   const [paletteOpen, setPaletteOpen] = useState(false);

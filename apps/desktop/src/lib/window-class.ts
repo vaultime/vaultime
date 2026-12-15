@@ -1,6 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// The window class follows the window, never the device. Compact, narrower
+// than COMPACT_WIDTH_PX or lower than COMPACT_HEIGHT_PX CSS pixels
+// (useCompactWindow), has tabs for Home, Journal, Stats and Library (TABS in
+// places.ts, useTabPlaces, useTabLink) and an app bar. Medium, from
+// COMPACT_WIDTH_PX up to below EXPANDED_WIDTH_PX wide (useWindowClass), has
+// the narrow rail.
+
 import { useSyncExternalStore } from "react";
 import { COMPACT_HEIGHT_PX, COMPACT_WIDTH_PX, EXPANDED_WIDTH_PX } from "./constants";
 import { subscribeEnvironment, windowSize } from "./page-environment";

@@ -5,7 +5,9 @@
  * What the pages ask of the system around them: file dialogs, links, the
  * log, events from the core, restarts, updates and the login item. Pages
  * take these from here and never from Tauri, which the lint checks, so the
- * demo and a phone can answer them their own way.
+ * demo and a phone can answer them their own way. A phone picks no folders
+ * or programs (`CAN.useFiles`) but saves and opens single files through
+ * Android's picker (`CAN.saveFiles`, `saveFile` and `openFile`).
  */
 
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";

@@ -1,5 +1,23 @@
 Rules for `docs/site/`, the website and the user documentation. They add to the root `AGENTS.md`.
 
+The launcher symbols the website draws and the demo it carries follow the
+Design and the Demo of `apps/desktop/src/AGENTS.md`. The docs for plugin authors
+(`game-mode-plugins.md`) list each `GAME_MODE_EXIT_*` code and forbid a
+plugin that runs as root, as `apps/desktop/src-tauri/src/game_mode/AGENTS.md`
+says, and a test keeps the platforms page (`platforms.md`) at the macOS
+version of the Mac in `apps/desktop/src-tauri/AGENTS.md`.
+
+## Website
+
+- **The website** (`docs/site`) uses the app's fonts, graphite tokens and
+  class names and is lit by Velvet Static, the made-up game of its
+  screenshots, whose cover gives its accent by the app's rule. A guide
+  takes the color of its picture the same way.
+- Pictures that explain the app, like the bar of the three kinds of time,
+  are built once by `scripts/build-site.py` for the landing page and the
+  docs alike. Its line icons come from `docs/site/icons.json`, which
+  `scripts/site-icons.mjs` writes from the app's icon set.
+
 ## User docs
 
 - The docs of backups (`backups.md`) say plainly how long a phone trusts

@@ -66,6 +66,61 @@ Rules for `apps/desktop/src-tauri/`, the core. They add to `apps/desktop/AGENTS.
   entries.
 - A build for an app store never offers updates from the website, which
   stores forbid.
+- The tray icon takes the window's accent, and the window's own icon stays
+  the bundled logo.
+- The window and its webview take the window tone of the page from the
+  first frame: `backgroundColor` in the config holds the default look's,
+  which a test keeps, and `window_look` paints the look the page tells the
+  core, so no window shows white before its page drew.
+- While the window waits in the tray its webview is hidden too, so the page
+  draws and polls nothing. Every show the player asks for goes through
+  `tray::show_main_window` with its `ShowCause`, which the log names, so a
+  window that opened by itself says what opened it. It wakes the webview
+  first and, on Windows, shows the window once the page said it painted
+  (`usePaintReport`, `window_paint`), at most `WINDOW_PAINT_WAIT_MS`. A page
+  that paints later still answers, and the log keeps how long it took, as a
+  warning after the run's first show, which loads the page. WebKit draws
+  nothing in a hidden window, so macOS and Linux show it at once.
+- A window that starts out of sight on Windows, at a start in the tray or
+  built again there, keeps its webview awake at the normal memory target
+  until the page said it painted its first frame, at most
+  `START_PAINT_WAIT_SECS`, and only then rests
+  (`tray::rest_after_first_paint`, `Way::Away`), so a show after a page that
+  drew in that time never waits for the first frame of a run, which a busy
+  login holds up. One that did not rests without it, and the next show waits
+  for that frame as ever. The log says how long the first frame took or that
+  the wait ran out. How the page holds itself out of sight meanwhile is in
+  The window of `apps/desktop/src/AGENTS.md`.
+- A page whose process ended loads again (`webview_process`), on a Mac
+  through Tauri's `on_web_content_process_terminate`, without showing a
+  window that was in the tray. On Windows one that stopped answering does
+  when it has not run a script `PAGE_UNRESPONSIVE_RELOAD_SECS` after
+  `WebView2`'s report, which may come only once. After `PAGE_RELOADS_MAX`
+  reloads in `PAGE_RELOAD_SPAN_SECS` it waits for the next show.
+- A WebView2 whose main process failed gets the window built again
+  (`window_rebuild`, Windows only) as it stood, at its place and size: in
+  the tray, minimized, or shown once painted behind the window in use
+  without the focus (`show_in_place`), in front only when the player opened
+  it meanwhile or it was opening. A maximized one comes back maximized:
+  shown minimized without the focus first, it takes its maximized place
+  again without the focus too, where Tauri's later maximize finds it. Behind
+  a window of an app that runs as administrator, one that stays on top or
+  the desktop it goes to `HWND_TOP`, which Windows keeps behind the window
+  in use. The look is painted on the build thread, as `window_look::redraw`
+  never runs on the main thread once the page runs: a redraw the page asked
+  for holds the look while drawing the tray icon waits for that thread. One
+  build runs at a time, rebuilds count with the reloads (`may_rebuild`), a
+  failure of the old window that goes counts nothing, a new window is
+  watched as soon as it is built and goes again when it fails before it came
+  back, a show or a put-away of the player meanwhile wins, and a close that
+  quits is never held up (`note_quit`).
+- On a desktop the window's thread runs the window, the tray and every
+  command that is not async, so `main_thread` watches it there, as Android
+  runs such commands on the webview's thread: a probe every
+  `MAIN_THREAD_PROBE_SECS` that ran past `MAIN_THREAD_STALL_WARN_MS` goes
+  into the log with how long and from when, and while it lasts, and a
+  command that held it past `MAIN_THREAD_COMMAND_WARN_MS` by its name and
+  time, never its arguments or answer. Both leave out time the PC slept.
 
 ## Logs
 

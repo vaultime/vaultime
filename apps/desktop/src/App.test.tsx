@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// Opens every route on the sample data of dev/mock-ipc.ts and fails on a
+// logged error or a route that the list of sample pages leaves out.
+
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { matchPath } from "react-router";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";

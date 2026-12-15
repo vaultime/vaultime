@@ -11,6 +11,8 @@ Needs `npm ci` in apps/desktop first for the font files and the demo. The
 fonts are served with the site, so visitors make no requests to font services.
 The demo in /demo is the app's frontend with its sample data, built with
 VITE_DEMO, which leaves out what needs files, other PCs or the internet.
+The landing page draws the launcher marks of launcher-marks.json like the
+app's rail.
 
 The documentation lives in docs/site/docs, one Markdown file per page. Its
 sidebar, page order and groups come from DOCS_NAV below, so a new page is a

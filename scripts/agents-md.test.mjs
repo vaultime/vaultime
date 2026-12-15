@@ -29,8 +29,9 @@ const GLOB_LINE = /^ {2}- "([^"\\]+)"$/;
 // Files that switch Claude Code from AGENTS.md to CLAUDE.md files.
 const CLAUDE_FILES = new Set(["CLAUDE.md", "CLAUDE.local.md"]);
 
-/** The rules files, as paths below RULES with forward slashes. */
+/** The rules files, as paths below RULES with forward slashes, none once the folder is gone. */
 function rulesFiles() {
+  if (!existsSync(RULES)) return [];
   return readdirSync(RULES, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
     .map((entry) => relative(RULES, join(entry.parentPath, entry.name)).replaceAll("\\", "/"))
@@ -95,10 +96,6 @@ function namedGuides(text, guide) {
 describe("path-scoped rules", () => {
   const files = rulesFiles();
   const read = (file) => readFileSync(join(RULES, file), "utf8");
-
-  it("finds the rules files", () => {
-    assert.ok(files.length > 0, "no file in .claude/rules");
-  });
 
   it("frontmatter parses with paths", () => {
     for (const file of files) {
