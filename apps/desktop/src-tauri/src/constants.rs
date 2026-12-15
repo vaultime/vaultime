@@ -1220,21 +1220,41 @@ pub const MAX_LEDGER_KEYS_PER_PC: usize = 64;
 /// Same as `MAX_LINK_REQUEST_HEX_CHARS` in the API's `constants.rs`, worked
 /// out there from the longest fields and `MAX_LEDGER_KEYS_PER_PC`.
 pub const LINK_REQUEST_MAX_HEX_CHARS: usize = 42_360;
-/// Characters of `bytes` in base64url without padding. Same as
-/// `base64_chars` in the API's `constants.rs`.
-pub const fn base64_chars(bytes: usize) -> usize {
-    (bytes * 4).div_ceil(3)
+/// Bits of the largest key of RSA the TLS library checks a signature with,
+/// fixed by its algorithms.
+pub const RSA_KEY_MAX_BITS: usize = 8192;
+/// Bytes of the largest public exponent of RSA the TLS library takes: 33
+/// bits, or 32 with the zero byte that keeps the top one positive, fixed by
+/// it.
+pub const RSA_EXPONENT_MAX_BYTES: usize = 5;
+/// Bytes of the algorithm a public key info of RSA names, rsaEncryption
+/// with its empty parameters, fixed by RFC 3279.
+pub const RSA_ALGORITHM_BYTES: usize = 15;
+/// Bytes of a DER value whose contents take `length` bytes: its tag, its
+/// length in one byte below 128, else its bytes after one that counts them,
+/// and the contents.
+pub const fn der_bytes(length: usize) -> usize {
+    let length_bytes = if length < 0x80 {
+        1
+    } else {
+        1 + length.bit_width().div_ceil(u8::BITS) as usize
+    };
+    1 + length_bytes + length
 }
-/// Bytes of the public key info of a P-384 key, without its outer header
-/// as webpki holds it, fixed by its format.
-pub const P384_KEY_INFO_BYTES: usize = 118;
-/// Most characters of the key of the authority a PC hands a phone and the
-/// phone keeps for its server, the one its server's certificate ends in:
-/// its public key info in base64url without padding, written beside the
-/// end of the authority's own certificate. As many as a P-384 key takes,
-/// the room the sign-in record leaves for both with its other parts at
-/// their longest, as `largest_steps_fit` builds it.
-pub const LINK_ANCHOR_MAX_CHARS: usize = base64_chars(P384_KEY_INFO_BYTES);
+/// Most bytes of the key of the authority a PC hands a phone and the phone
+/// keeps for its server, the one its server's certificate ends in: its
+/// public key info without its outer header, as webpki holds it, for a key
+/// of RSA of `RSA_KEY_MAX_BITS` with the largest exponent, which takes more
+/// than any key of elliptic curves. The phone's sign-in record names it by
+/// its pin, and an entry of its own keeps it whole.
+pub const AUTHORITY_KEY_MAX_BYTES: usize = {
+    // The modulus with the zero byte that keeps it positive and the
+    // exponent, in a sequence in a bit string with its count of unused
+    // bits, after the algorithm.
+    let modulus = RSA_KEY_MAX_BITS / u8::BITS as usize + 1;
+    let numbers = der_bytes(modulus) + der_bytes(RSA_EXPONENT_MAX_BYTES);
+    RSA_ALGORITHM_BYTES + der_bytes(1 + der_bytes(numbers))
+};
 /// Longest grant of a PC for a phone the server takes, as hex. Same as
 /// `MAX_LINK_GRANT_HEX_CHARS` in the API's `constants.rs`, worked out there
 /// from the longest fields and `MAX_LEDGER_KEYS_PER_PC`. A grant carries

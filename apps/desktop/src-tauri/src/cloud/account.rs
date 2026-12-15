@@ -2161,97 +2161,105 @@ mod tests {
 
     #[test]
     fn largest_steps_fit() {
-        // Every part at its longest, the letters of four bytes each.
+        // Every part at its longest, the letters of four bytes each. Only
+        // a new account's key keeps no key of 0.7 beside it.
         let wide = |count: usize| "\u{1F600}".repeat(count);
         let device = ThisDevice {
             client_device_id: "install-1".into(),
             name: Some(wide(crate::constants::DEVICE_NAME_MAX_CHARS)),
         };
-        let account = NewAccount::new(PASSWORD, None).unwrap();
-        let username = "a".repeat(64);
-        let code = wide(SIGNUP_CODE_MAX_BYTES / 4);
-        let body = SignUp {
-            keys: account.body(&device).unwrap(),
-            username: &username,
-            signup_code: Some(&code),
-        };
-        let pending = account.pending(Step::SignUp, &body).unwrap();
-        let sign_up = Record::pending(
-            &record::longest_address(),
-            record::longest_trust(),
-            &username,
-            &account.key,
-            pending,
-        );
-        let old_name = wide(254);
-        // The older Vaultime set no longest password.
-        let old_password = wide(64);
-        let body = Upgrade {
-            keys: account.body(&device).unwrap(),
-            old_password: &old_password,
-        };
-        let step = Step::Move {
-            old_account_id: "0".repeat(36),
-        };
-        let pending = account.pending(step, &body).unwrap();
-        let moving = Record::pending(
-            &record::longest_address(),
-            record::longest_trust(),
-            "",
-            &account.key,
-            pending,
-        );
-        let recovery = RecoveryKey::new().unwrap();
-        let proof = Proof {
-            current_login_key: SecretHex::of(&[0; 32]),
-            key_id: account.key.key_id(),
-        };
-        let body = Proven {
-            change: NewRecovery {
-                recovery_login_key: SecretHex::of(&*recovery.login_key()),
-                recovery_wrap: account.key.wrap_with_recovery(&recovery).unwrap(),
-            },
-            proof,
-        };
-        let change = Pending {
-            request_id: RequestId::new().unwrap(),
-            step: Step::NewRecoveryKey,
-            body: json_text(&body).unwrap(),
-            key_to_show: Some(SecretText::from(recovery.display())),
-        };
-        // A name of 0.7 as long as a mail address can be, 254 bytes.
-        let name = format!("{}@a", wide(63));
-        let moved = moved_register(&account, &device, &name);
-        let changing =
-            record::largest_signed_in(name.clone(), &account.key).with_change(Some(change));
-        let (new_body, _, _) = NewPassword::with_keys(NEW_PASSWORD, &account.key, true).unwrap();
-        let body = Proven {
-            change: new_body,
-            proof: Proof {
+        let new = NewAccount::new(PASSWORD, None).unwrap();
+        let account = NewAccount::new(PASSWORD, Some(&[0xA5; BACKUP_KEY_BYTES])).unwrap();
+        let records = |trust: record::Trust| -> Vec<Record> {
+            let username = "a".repeat(64);
+            let code = wide(SIGNUP_CODE_MAX_BYTES / 4);
+            let body = SignUp {
+                keys: new.body(&device).unwrap(),
+                username: &username,
+                signup_code: Some(&code),
+            };
+            let pending = new.pending(Step::SignUp, &body).unwrap();
+            let sign_up = Record::pending(
+                &record::longest_address(),
+                trust.clone(),
+                &username,
+                &new.key,
+                pending,
+            );
+            let old_name = wide(254);
+            // The older Vaultime set no longest password.
+            let old_password = wide(64);
+            let body = Upgrade {
+                keys: account.body(&device).unwrap(),
+                old_password: &old_password,
+            };
+            let step = Step::Move {
+                old_account_id: "0".repeat(36),
+            };
+            let pending = account.pending(step, &body).unwrap();
+            let moving = Record::pending(
+                &record::longest_address(),
+                trust.clone(),
+                "",
+                &account.key,
+                pending,
+            );
+            let recovery = RecoveryKey::new().unwrap();
+            let proof = Proof {
                 current_login_key: SecretHex::of(&[0; 32]),
                 key_id: account.key.key_id(),
-            },
+            };
+            let body = Proven {
+                change: NewRecovery {
+                    recovery_login_key: SecretHex::of(&*recovery.login_key()),
+                    recovery_wrap: account.key.wrap_with_recovery(&recovery).unwrap(),
+                },
+                proof,
+            };
+            let change = Pending {
+                request_id: RequestId::new().unwrap(),
+                step: Step::NewRecoveryKey,
+                body: json_text(&body).unwrap(),
+                key_to_show: Some(SecretText::from(recovery.display())),
+            };
+            // A name of 0.7 as long as a mail address can be, 254 bytes.
+            let name = format!("{}@a", wide(63));
+            let moved = moved_register(&account, &device, &name, trust.clone());
+            let changing = record::largest_signed_in(name.clone(), &account.key, trust.clone())
+                .with_change(Some(change));
+            let (new_body, _, _) =
+                NewPassword::with_keys(NEW_PASSWORD, &account.key, true).unwrap();
+            let body = Proven {
+                change: new_body,
+                proof: Proof {
+                    current_login_key: SecretHex::of(&[0; 32]),
+                    key_id: account.key.key_id(),
+                },
+            };
+            let change = Pending {
+                request_id: RequestId::new().unwrap(),
+                step: Step::NewPassword,
+                body: json_text(&body).unwrap(),
+                key_to_show: None,
+            };
+            let new_password = record::largest_signed_in(name, &account.key, trust.clone())
+                .with_change(Some(change));
+            // A deletion fits beside any name of 0.7.
+            let proof = Proof {
+                current_login_key: SecretHex::of(&[0; 32]),
+                key_id: account.key.key_id(),
+            };
+            let change = Pending {
+                request_id: RequestId::new().unwrap(),
+                step: Step::DeleteAccount,
+                body: json_text(&proof).unwrap(),
+                key_to_show: None,
+            };
+            let deleting =
+                record::largest_signed_in(old_name, &account.key, trust).with_change(Some(change));
+            vec![sign_up, moving, moved, changing, new_password, deleting]
         };
-        let change = Pending {
-            request_id: RequestId::new().unwrap(),
-            step: Step::NewPassword,
-            body: json_text(&body).unwrap(),
-            key_to_show: None,
-        };
-        let new_password = record::largest_signed_in(name, &account.key).with_change(Some(change));
-        // A deletion fits beside any name of 0.7.
-        let proof = Proof {
-            current_login_key: SecretHex::of(&[0; 32]),
-            key_id: account.key.key_id(),
-        };
-        let change = Pending {
-            request_id: RequestId::new().unwrap(),
-            step: Step::DeleteAccount,
-            body: json_text(&proof).unwrap(),
-            key_to_show: None,
-        };
-        let deleting = record::largest_signed_in(old_name, &account.key).with_change(Some(change));
-        for record in [sign_up, moving, moved, changing, new_password, deleting] {
+        for record in record::longest_trusts().into_iter().flat_map(records) {
             record::write(&record::writing(), &record).unwrap();
             assert_eq!(session::kept_record().unwrap(), Some(record));
         }
@@ -2259,7 +2267,12 @@ mod tests {
 
     /// The register a move of `account` turns into, as `device`, named
     /// `name`, at its longest.
-    fn moved_register(account: &NewAccount, device: &ThisDevice, name: &str) -> Record {
+    fn moved_register(
+        account: &NewAccount,
+        device: &ThisDevice,
+        name: &str,
+        trust: record::Trust,
+    ) -> Record {
         let register = Pending {
             request_id: RequestId::new().unwrap(),
             step: Step::Register {
@@ -2270,7 +2283,7 @@ mod tests {
         };
         Record::pending(
             &record::longest_address(),
-            record::longest_trust(),
+            trust,
             name,
             &account.key,
             register,

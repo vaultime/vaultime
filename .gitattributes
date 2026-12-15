@@ -14,6 +14,8 @@ packaging/winget/*.yaml text eol=lf
 .SRCINFO text eol=lf
 # The desktop migrations too, so every build stores the same statements.
 apps/desktop/src-tauri/migrations/*.sql text eol=lf
+# Certificates the tests read, byte for byte.
+*.der binary
 # ts-rs writes LF, so a test run on Windows leaves the checkout as it was.
 apps/desktop/src/lib/bindings/**/*.ts text eol=lf
 

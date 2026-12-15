@@ -1074,8 +1074,8 @@ pub fn claim(
 /// What the sign-in of a claim through `server` trusts beyond this phone's
 /// own checks. Where they refused the certificate the code named, that is
 /// the authority `anchor` of the grant where it vouches for the chain the
-/// server showed with it, for the server's name and with room in the
-/// record, so the phone follows the certificates it renews, else that
+/// server showed with it, for the server's name and with a key a phone
+/// keeps, so the phone follows the certificates it renews, else that
 /// certificate.
 fn trust_of(server: &Server, anchor: Option<&Anchor>) -> record::Trust {
     let trust = server.trust();
@@ -1641,10 +1641,11 @@ mod tests {
         let key = AccountKey::from_stored(&"7".repeat(4 * ACCOUNT_KEY_BYTES)).unwrap();
         let pc = many_keys(&"f".repeat(64));
         // Every ledger key a PC sends leaves no room for the largest
-        // authority, and one key fewer does.
+        // authority, and six keys fewer do.
         for (count, room) in [
             (MAX_LEDGER_KEYS_PER_PC, false),
-            (MAX_LEDGER_KEYS_PER_PC - 1, true),
+            (MAX_LEDGER_KEYS_PER_PC - 5, false),
+            (MAX_LEDGER_KEYS_PER_PC - 6, true),
         ] {
             let ledger_keys: Vec<String> = pc.sent_keys().into_iter().take(count).collect();
             let grant = Grant {
@@ -2561,20 +2562,67 @@ mod tests {
     }
 
     #[test]
-    fn phone_keeps_leaf_without_authority() {
-        // A grant without one, one of another authority, and one larger
-        // than the record has room for, as of RSA.
+    fn phone_keeps_rsa_authority() {
+        // Its key waits beside the sign-in, and the phone takes the
+        // certificates it renews.
         let _turn = turn();
-        let authority = TestAuthority::new();
         let rsa = TestAuthority::with_key(
             rcgen::KeyPair::generate_rsa_for(&rcgen::PKCS_RSA_SHA256, rcgen::RsaKeySize::_2048)
                 .unwrap(),
         );
+        let found = anchor::of_root(&rsa.root());
+        phone_checks();
+        let (_, claimed, _) = claimed(
+            rsa.leaf("127.0.0.1"),
+            &nobody,
+            (false, false, false),
+            handing(found.clone()),
+        );
+        assert_eq!(claimed.unwrap(), ClaimStatus::Joined);
+        assert_eq!(
+            session::kept_record().unwrap().unwrap().trust,
+            RecordTrust::Anchor(found)
+        );
+        health_at(rsa.leaf("127.0.0.1")).unwrap();
+        certificate::trust_authority(None);
+    }
+
+    #[test]
+    fn lost_authority_key_asks_as_changed() {
+        // The phone trusts no authority then, and each certificate the
+        // authority renews asks as a changed one does.
+        let _turn = turn();
+        let authority = TestAuthority::new();
+        phone_checks();
+        let (_, claimed, _) = claimed(
+            authority.leaf("127.0.0.1"),
+            &nobody,
+            (false, false, false),
+            handing(anchor::of_root(&authority.root())),
+        );
+        claimed.unwrap();
+        secure_storage::clear_sign_in_authority().unwrap();
+        let renewed = authority.leaf("127.0.0.1");
+        let changed = renewed.fingerprint.clone();
+        match health_at(renewed) {
+            Err(VaultimeError::UntrustedCertificate {
+                fingerprint,
+                pinned: Some(PinnedBy::ThisDevice),
+            }) => assert_eq!(fingerprint, changed),
+            other => panic!("expected a changed certificate, got {other:?}"),
+        }
+        certificate::trust_authority(None);
+    }
+
+    #[test]
+    fn phone_keeps_leaf_without_authority() {
+        // A grant without one, and one of another authority.
+        let _turn = turn();
+        let authority = TestAuthority::new();
         let other = anchor::of_root(&TestAuthority::new().root());
         let cases = [
             (authority.leaf("127.0.0.1"), None),
             (authority.leaf("127.0.0.1"), Some(other)),
-            (rsa.leaf("127.0.0.1"), Some(anchor::of_root(&rsa.root()))),
         ];
         phone_checks();
         for (certificate, handed) in cases {

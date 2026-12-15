@@ -304,7 +304,12 @@ fn failed(error: &rustls::Error) -> VaultimeError {
 /// SHA-256 of a certificate, as pairs of hex digits between colons. Same as
 /// `fingerprint` in the server's `tls.rs`, which logs it.
 pub fn fingerprint(cert: &CertificateDer<'_>) -> String {
-    Sha256::digest(cert.as_ref())
+    colons(&Sha256::digest(cert.as_ref()))
+}
+
+/// The digest `digest` as a fingerprint writes it.
+pub fn colons(digest: &[u8]) -> String {
+    digest
         .iter()
         .map(|byte| format!("{byte:02X}"))
         .collect::<Vec<_>>()

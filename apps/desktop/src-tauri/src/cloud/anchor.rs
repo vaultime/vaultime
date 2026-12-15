@@ -8,12 +8,12 @@
 //! let the chain through, and hands it to the phone with the account key.
 //! The phone keeps it where its own checks refuse the chain and it vouches
 //! for the chain the PC saw, and trusts it for that server alone. Only its
-//! key and the end of its own certificate go along, as the phone's sign-in
-//! record has no room for more: a chain names the authority as one of its
-//! issuers, and only a signature by the authority's key gets it through.
-//! The limits a root sets on names stay with the PC, which checks the
-//! server's name against them, as the phone takes a chain for that one
-//! name alone.
+//! key and the end of its own certificate go along: a chain names the
+//! authority as one of its issuers, and only a signature by the authority's
+//! key gets it through. The phone's sign-in record names the key by its
+//! pin, and an entry of its own keeps it. The limits a root sets on names
+//! stay with the PC, which checks the server's name against them, as the
+//! phone takes a chain for that one name alone.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,8 +28,13 @@ use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, Der, ServerName, TrustAnchor, UnixTime};
 use rustls::{CertificateError, RootCertStore};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
-use crate::constants::{LINK_ANCHOR_MAX_CHARS, base64_chars};
+use crate::constants::AUTHORITY_KEY_MAX_BYTES;
+
+/// Bytes of the pin of an authority's key, a SHA-256 digest, fixed by its
+/// format.
+pub const PIN_BYTES: usize = 32;
 
 /// An authority as a phone keeps it: the public key info its certificates
 /// are signed with, as webpki holds it, and the end of its own certificate.
@@ -86,15 +91,38 @@ impl Anchor {
         Some((trusted, anchor))
     }
 
-    /// Characters its key takes as a grant and the sign-in record write it.
-    pub fn chars(&self) -> usize {
-        base64_chars(self.key.len())
+    /// The authority of the public key info `der`, whole as DER writes it,
+    /// whose own certificate is valid until `until`, if `der` reads as one
+    /// such value and nothing more.
+    pub fn of_der(der: &[u8], until: u64) -> Option<Self> {
+        let (key, rest) = tagged(der, SEQUENCE)?;
+        rest.is_empty().then(|| Self {
+            key: key.to_vec(),
+            until,
+        })
     }
 
-    /// Whether a phone's sign-in record has room for it, so a PC hands it
-    /// over.
+    /// Its public key info whole as DER writes it, as the entry of the
+    /// credential store beside a phone's sign-in record keeps it.
+    pub fn der(&self) -> Vec<u8> {
+        [header(SEQUENCE, self.key.len()), self.key.clone()].concat()
+    }
+
+    /// SHA-256 of its whole public key info, which names it in a phone's
+    /// sign-in record.
+    pub fn pin(&self) -> [u8; PIN_BYTES] {
+        Sha256::digest(self.der()).into()
+    }
+
+    /// The last second its certificate is valid, since 1970.
+    pub fn until(&self) -> u64 {
+        self.until
+    }
+
+    /// Whether its key is one a phone keeps, as large as one of RSA of
+    /// 8192 bits at most, so a PC hands it over.
     pub fn fits(&self) -> bool {
-        self.chars() <= LINK_ANCHOR_MAX_CHARS
+        self.key.len() <= AUTHORITY_KEY_MAX_BYTES
     }
 
     /// Whether its own certificate ran out by `now`.
@@ -233,8 +261,8 @@ fn server_name(address: &str) -> Option<ServerName<'static>> {
 /// The authority among the roots of this PC's system that vouches for
 /// `chain`, the certificates the server at `address` showed, its own first,
 /// once the checks of this PC let them through. Each root is tried alone,
-/// with the limits it sets on names, and one that ran out or that a
-/// phone's record has no room for stays out. None where no root does, as
+/// with the limits it sets on names, and one that ran out or whose key is
+/// larger than a phone keeps stays out. None where no root does, as
 /// for a server's own certificate, or where the list of the system's roots
 /// lacks it, as it may one a Windows policy or a Mac profile adds.
 pub fn find(address: &str, chain: &[CertificateDer<'_>]) -> Option<Anchor> {
@@ -357,6 +385,22 @@ fn tagged(input: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
     (found == tag).then_some((contents, rest))
 }
 
+/// The tag and the length DER writes before contents of `length` bytes:
+/// the length in one byte below `LONG_LENGTH`, else its bytes after one
+/// that counts them.
+fn header(tag: u8, length: usize) -> Vec<u8> {
+    let bytes = length.to_be_bytes();
+    let significant = &bytes[bytes.iter().take_while(|byte| **byte == 0).count()..];
+    match significant {
+        [] => vec![tag, 0],
+        [short] if *short < LONG_LENGTH => vec![tag, *short],
+        long => {
+            let count = u8::try_from(long.len()).expect("the bytes of a usize");
+            [&[tag, LONG_LENGTH | count], long].concat()
+        }
+    }
+}
+
 /// Seconds since 1970 of `time`, a DER time of `tag` as RFC 5280 writes it
 /// in a certificate: in UTC and to the second.
 fn seconds(tag: u8, time: &[u8]) -> Option<u64> {
@@ -395,9 +439,26 @@ pub fn largest() -> Anchor {
         .and_then(|day| day.and_hms_opt(23, 59, 59))
         .unwrap();
     Anchor {
-        key: vec![0xA5; LINK_ANCHOR_MAX_CHARS * 3 / 4],
+        key: vec![0xA5; AUTHORITY_KEY_MAX_BYTES],
         until: u64::try_from(latest.and_utc().timestamp()).unwrap(),
     }
+}
+
+/// An authority whose root has a key of RSA of 8192 bits, the largest the
+/// checks take, with its intermediate of P-256 and a certificate for
+/// 127.0.0.1, all valid until the end of 9999: the root, and the chain a
+/// server shows. They are kept as made once, as making such a key takes
+/// seconds.
+#[cfg(test)]
+pub fn rsa_8192() -> (CertificateDer<'static>, Vec<CertificateDer<'static>>) {
+    let der = |bytes: &'static [u8]| CertificateDer::from(bytes);
+    (
+        der(include_bytes!("testdata/rsa-8192-root.der")),
+        vec![
+            der(include_bytes!("testdata/rsa-8192-leaf.der")),
+            der(include_bytes!("testdata/rsa-8192-intermediate.der")),
+        ],
+    )
 }
 
 #[cfg(test)]
@@ -446,22 +507,63 @@ mod tests {
 
     #[test]
     fn root_found_only_if_fits() {
-        // A P-384 key fills the room, a key of RSA takes too much.
-        let p384 = TestAuthority::with_key(
-            rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap(),
-        );
-        let anchor = of_root(&p384.root());
-        assert_eq!(anchor.chars(), LINK_ANCHOR_MAX_CHARS);
-        assert_eq!(
-            found(p384.leaf("127.0.0.1").chain(), &[p384.root()]),
-            Some(anchor)
-        );
-        let rsa = TestAuthority::with_key(
+        // Keys of P-384, of RSA of 2048 bits and of 8192, the largest.
+        let p384 = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+        let rsa =
             rcgen::KeyPair::generate_rsa_for(&rcgen::PKCS_RSA_SHA256, rcgen::RsaKeySize::_2048)
-                .unwrap(),
-        );
-        assert!(!of_root(&rsa.root()).fits());
-        assert_eq!(found(rsa.leaf("127.0.0.1").chain(), &[rsa.root()]), None);
+                .unwrap();
+        for key in [p384, rsa] {
+            let authority = TestAuthority::with_key(key);
+            let anchor = of_root(&authority.root());
+            assert!(anchor.fits());
+            assert_eq!(
+                found(authority.leaf("127.0.0.1").chain(), &[authority.root()]),
+                Some(anchor)
+            );
+        }
+        let (root, chain) = rsa_8192();
+        let anchor = of_root(&root);
+        // Its exponent, 65537, takes two bytes fewer than the largest.
+        assert_eq!(anchor.key.len(), AUTHORITY_KEY_MAX_BYTES - 2);
+        assert_eq!(found(&chain, &[root]), Some(anchor));
+        // Only a key past the largest stays out.
+        let past = Anchor {
+            key: vec![0xA5; AUTHORITY_KEY_MAX_BYTES + 1],
+            ..largest()
+        };
+        assert!(largest().fits());
+        assert!(!past.fits());
+    }
+
+    #[test]
+    fn key_info_written_whole() {
+        use rcgen::PublicKeyData;
+
+        // A length in one byte, as of P-256, and in more, as of RSA.
+        let p256 = rcgen::KeyPair::generate().unwrap();
+        let rsa =
+            rcgen::KeyPair::generate_rsa_for(&rcgen::PKCS_RSA_SHA256, rcgen::RsaKeySize::_2048)
+                .unwrap();
+        for key in [p256, rsa] {
+            let whole = key.subject_public_key_info();
+            let anchor = of_root(&TestAuthority::with_key(key).root());
+            assert_eq!(anchor.der(), whole);
+            assert_eq!(
+                anchor.pin(),
+                <[u8; PIN_BYTES]>::from(Sha256::digest(&whole))
+            );
+            assert_eq!(Anchor::of_der(&whole, anchor.until), Some(anchor));
+            // Cut short, or with more after it.
+            assert_eq!(Anchor::of_der(&whole[..whole.len() - 1], 0), None);
+            assert_eq!(Anchor::of_der(&[whole.as_slice(), &[0]].concat(), 0), None);
+        }
+        for length in [0, 1, 127, 128, 255, 256, AUTHORITY_KEY_MAX_BYTES] {
+            let written = [header(SEQUENCE, length), vec![0; length]].concat();
+            assert_eq!(
+                tagged(&written, SEQUENCE),
+                Some((&written[written.len() - length..], &[][..]))
+            );
+        }
     }
 
     #[test]
@@ -536,7 +638,7 @@ mod tests {
 
     #[test]
     fn largest_takes_whole_room() {
-        assert_eq!(largest().chars(), LINK_ANCHOR_MAX_CHARS);
+        assert_eq!(largest().key.len(), AUTHORITY_KEY_MAX_BYTES);
         let written = serde_json::to_string(&largest()).unwrap();
         assert_eq!(serde_json::from_str::<Anchor>(&written).unwrap(), largest());
     }

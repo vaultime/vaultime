@@ -10,15 +10,26 @@
 //! write puts the whole record and counts once the store gave it back, so
 //! no step leaves part of a sign-in behind. The sign-in of 0.8, kept in two
 //! entries, moves into it once.
+//!
+//! The authority a phone trusts takes more room than the record has, as a
+//! key of RSA does, so the record names it by the pin of its key, and the
+//! key waits in an entry of its own, `cloud-sign-in-authority`, written and
+//! read back before the record. A read takes the key only where it matches
+//! the pin. Only one sign-in is kept at a time, and a renewal keeps its
+//! authority, so a crash between the two writes leaves only a key no record
+//! names, which the next write replaces and a sign-out deletes.
 
 use std::io;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use super::anchor::Anchor;
+use super::anchor::{Anchor, PIN_BYTES};
+use super::certificate::colons;
 use super::client::RequestId;
 use super::keys::AccountKey;
 use super::session::{self, Stored};
@@ -53,9 +64,9 @@ pub fn writing() -> Writing {
     }
 }
 
-/// What a sign-in trusts on its server beyond the system's checks.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// What a sign-in trusts on its server beyond the system's checks. The
+/// record writes it as `Written`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Trust {
     /// The system's checks alone.
     #[default]
@@ -87,15 +98,75 @@ impl Trust {
     }
 }
 
-/// The sign-in as the record keeps it.
+/// What a sign-in trusts as its record writes it.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Written {
+    None,
+    Leaf(String),
+    Anchor(WrittenAnchor),
+}
+
+/// An authority as the record writes it.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum WrittenAnchor {
+    /// The pin of its key, whose entry keeps the key, and the last second
+    /// its certificate is valid.
+    Pinned { pin: Pin, until: u64 },
+    /// Its key itself, as development builds wrote it before the pin.
+    Whole(Anchor),
+}
+
+/// The pin of an authority's key, written in base64url without padding.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+struct Pin([u8; PIN_BYTES]);
+
+impl TryFrom<String> for Pin {
+    type Error = String;
+
+    fn try_from(text: String) -> std::result::Result<Self, Self::Error> {
+        URL_SAFE_NO_PAD
+            .decode(text)
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(Self)
+            .ok_or_else(|| "an authority's pin that does not read".to_owned())
+    }
+}
+
+impl From<Pin> for String {
+    fn from(pin: Pin) -> Self {
+        URL_SAFE_NO_PAD.encode(pin.0)
+    }
+}
+
+/// The sign-in as the record keeps it, in memory with what it trusts as
+/// `Trust`, and in the store as `Written`, so no authority's key goes into
+/// it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Record {
+pub struct Record<T = Trust> {
     version: u32,
     pub server: String,
-    pub trust: Trust,
+    pub trust: T,
     pub username: String,
     account_key: SecretText,
     state: State,
+}
+
+impl<T> Record<T> {
+    /// The same record trusting `trust`.
+    fn with_trust<U>(self, trust: U) -> Record<U> {
+        Record {
+            version: self.version,
+            server: self.server,
+            trust,
+            username: self.username,
+            account_key: self.account_key,
+            state: self.state,
+        }
+    }
 }
 
 /// Where the sign-in stands.
@@ -345,7 +416,7 @@ impl Record {
 /// is kept.
 pub fn read(writing: &Writing) -> Result<Option<Record>> {
     match secure_storage::load_sign_in()?.map(|bytes| parse(&bytes)) {
-        Some(Parsed::Reads(record)) => Ok(Some(*record)),
+        Some(Parsed::Reads(record)) => trusting(*record).map(Some),
         Some(Parsed::Newer) => Err(VaultimeError::Cloud(NEWER.into())),
         Some(Parsed::Damaged(error)) => Err(VaultimeError::Cloud(format!(
             "the kept sign-in is damaged: {error}"
@@ -365,9 +436,38 @@ pub fn reads(writing: &Writing) -> Result<bool> {
     }
 }
 
+/// `written` with what it trusts: an authority by the key its entry keeps
+/// where that matches the pin. Only a store that does not read fails it.
+fn trusting(written: Record<Written>) -> Result<Record> {
+    let trust = match &written.trust {
+        Written::None => Trust::None,
+        Written::Leaf(fingerprint) => Trust::Leaf(fingerprint.clone()),
+        Written::Anchor(WrittenAnchor::Whole(anchor)) => Trust::Anchor(anchor.clone()),
+        Written::Anchor(WrittenAnchor::Pinned { pin, until }) => pinned(&pin.0, *until)?,
+    };
+    Ok(written.with_trust(trust))
+}
+
+/// The authority of `pin` whose certificate is valid until `until`, by the
+/// key its entry keeps. An entry that is missing or keeps another key
+/// leaves the sign-in no authority: it trusts the pin in place of a
+/// certificate's fingerprint, which no certificate has, as the pin hashes
+/// a key, so a phone trusts nothing beyond its own checks and asks as for
+/// a changed certificate, also once the record is written again.
+fn pinned(pin: &[u8; PIN_BYTES], until: u64) -> Result<Trust> {
+    let kept = secure_storage::load_sign_in_authority()?
+        .and_then(|key| Anchor::of_der(&key, until))
+        .filter(|anchor| anchor.pin() == *pin);
+    if let Some(anchor) = kept {
+        return Ok(Trust::Anchor(anchor));
+    }
+    log::warn!("the key of the authority the sign-in trusts is gone, so it trusts none");
+    Ok(Trust::Leaf(colons(pin)))
+}
+
 /// What the bytes of a record read as.
 enum Parsed {
-    Reads(Box<Record>),
+    Reads(Box<Record<Written>>),
     /// A record in a layout of a newer Vaultime.
     Newer,
     Damaged(serde_json::Error),
@@ -406,25 +506,50 @@ impl io::Write for Bounded {
     }
 }
 
-/// Writes `record` whole. One that would not fit one credential fails
-/// before the store hears of it.
+/// Writes `record` whole, after the key of the authority it trusts, if
+/// any. One that would not fit one credential fails before the store hears
+/// of it.
 pub fn write(_: &Writing, record: &Record) -> Result<()> {
+    let trust = match &record.trust {
+        Trust::None => Written::None,
+        Trust::Leaf(fingerprint) => Written::Leaf(fingerprint.clone()),
+        Trust::Anchor(anchor) => Written::Anchor(WrittenAnchor::Pinned {
+            pin: Pin(anchor.pin()),
+            until: anchor.until(),
+        }),
+    };
     let mut bytes = Bounded(Zeroizing::new(Vec::with_capacity(CREDENTIAL_MAX_BYTES)));
-    serde_json::to_writer(&mut bytes, record).map_err(|error| {
+    serde_json::to_writer(&mut bytes, &record.clone().with_trust(trust)).map_err(|error| {
         if error.is_io() {
             VaultimeError::Invalid(TOO_LONG.into())
         } else {
             VaultimeError::Cloud(format!("failed to keep the sign-in: {error}"))
         }
     })?;
+    if let Some(anchor) = record.trust.anchor() {
+        keep_key(anchor)?;
+    }
     secure_storage::store_sign_in(&bytes.0)
 }
 
-/// Deletes the record and what 0.8 kept of a sign-in, which would move in
-/// again otherwise.
+/// Puts the key of `anchor` in its entry, unless the entry holds it, as
+/// each renewal writes the record again with the same authority.
+fn keep_key(anchor: &Anchor) -> Result<()> {
+    let key = anchor.der();
+    if secure_storage::load_sign_in_authority()?.is_some_and(|kept| *kept == key) {
+        return Ok(());
+    }
+    secure_storage::store_sign_in_authority(&key)
+}
+
+/// Deletes the record, what 0.8 kept of a sign-in, which would move in
+/// again otherwise, and the key of the record's authority, which no record
+/// names then. The secrets go first, so a delete that fails leaves at most
+/// a public key.
 pub fn clear(_: &Writing) -> Result<()> {
     secure_storage::clear_sign_in()?;
-    forget_old()
+    forget_old()?;
+    secure_storage::clear_sign_in_authority()
 }
 
 /// Deletes what 0.8 kept of a sign-in.
@@ -499,17 +624,29 @@ pub fn longest_address() -> String {
     )
 }
 
-/// Trust at its longest: an authority as large as a phone keeps, which
-/// takes more room than a certificate's fingerprint.
+/// Each kind of trust at its longest: a certificate's fingerprint, which
+/// the record writes longest, and an authority as large as a phone keeps,
+/// whose key waits in its entry.
 #[cfg(test)]
-pub fn longest_trust() -> Trust {
-    Trust::Anchor(super::anchor::largest())
+pub fn longest_trusts() -> [Trust; 2] {
+    [
+        // A SHA-256 as pairs of hex digits between colons.
+        Trust::Leaf(vec!["AB"; 32].join(":")),
+        Trust::Anchor(super::anchor::largest()),
+    ]
 }
 
-/// A sign-in with every part at its longest, with `key`, and its account
-/// named by `username`.
+/// A key of an account moved from 0.7, which keeps the key of 0.7 beside
+/// its own and so takes the most room.
 #[cfg(test)]
-pub fn largest_signed_in(username: String, key: &AccountKey) -> Record {
+pub fn largest_key() -> AccountKey {
+    AccountKey::keeping(&[0xA5; crate::constants::ACCOUNT_KEY_BYTES]).unwrap()
+}
+
+/// A sign-in with every part at its longest, with `key`, trusting `trust`,
+/// and its account named by `username`.
+#[cfg(test)]
+pub fn largest_signed_in(username: String, key: &AccountKey, trust: Trust) -> Record {
     let stored = Stored {
         server: longest_address(),
         account_id: "0".repeat(36),
@@ -521,30 +658,140 @@ pub fn largest_signed_in(username: String, key: &AccountKey) -> Record {
         expires_at: DateTime::<Utc>::MAX_UTC,
         refresh_expires_at: DateTime::<Utc>::MAX_UTC,
     };
-    Record::signed_in(&stored, key, longest_trust()).renewing(RequestId::new().unwrap())
+    Record::signed_in(&stored, key, trust).renewing(RequestId::new().unwrap())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    use crate::cloud::anchor;
+    use crate::cloud::fake::TestAuthority;
+
     fn signed_in_as(username: String) -> Record {
-        largest_signed_in(username, &AccountKey::new().unwrap())
+        let [leaf, _] = longest_trusts();
+        largest_signed_in(username, &largest_key(), leaf)
+    }
+
+    /// A sign-in trusting the authority of `anchor`.
+    fn trusting_authority(anchor: &Anchor) -> Record {
+        largest_signed_in("anna".into(), &largest_key(), Trust::Anchor(anchor.clone()))
     }
 
     #[test]
     fn largest_record_fits() {
-        // A name of 0.7 at its longest, 254 letters of four bytes each.
-        let largest = signed_in_as("\u{1F600}".repeat(254));
-        write(&writing(), &largest).unwrap();
-        assert_eq!(read(&writing()).unwrap(), Some(largest));
+        // A name of 0.7 at its longest, 254 letters of four bytes each,
+        // beside each trust, the largest authority's key in its entry.
+        for trust in longest_trusts() {
+            let largest = largest_signed_in("\u{1F600}".repeat(254), &largest_key(), trust);
+            write(&writing(), &largest).unwrap();
+            assert_eq!(read(&writing()).unwrap(), Some(largest));
+        }
     }
 
     #[test]
-    fn authority_is_longest_trust() {
-        let length = |trust: &Trust| serde_json::to_vec(trust).unwrap().len();
-        let leaf = Trust::Leaf(vec!["AB"; 32].join(":"));
-        assert!(length(&longest_trust()) > length(&leaf));
+    fn leaf_writes_longest_trust() {
+        let written = |trust: &Trust| {
+            let record = largest_signed_in("anna".into(), &largest_key(), trust.clone());
+            write(&writing(), &record).unwrap();
+            secure_storage::load_sign_in().unwrap().unwrap().len()
+        };
+        let [leaf, authority] = longest_trusts();
+        assert!(written(&leaf) > written(&authority));
+    }
+
+    #[test]
+    fn authority_key_kept_beside() {
+        // The record names it by its pin, and a read takes it back whole.
+        let anchor = anchor::of_root(&TestAuthority::new().root());
+        let record = trusting_authority(&anchor);
+        write(&writing(), &record).unwrap();
+        let kept = secure_storage::load_sign_in().unwrap().unwrap();
+        let written: serde_json::Value = serde_json::from_slice(&kept).unwrap();
+        assert_eq!(
+            written["trust"]["anchor"]["pin"],
+            URL_SAFE_NO_PAD.encode(anchor.pin())
+        );
+        assert!(written["trust"]["anchor"].get("key").is_none(), "{written}");
+        assert_eq!(
+            *secure_storage::load_sign_in_authority().unwrap().unwrap(),
+            anchor.der()
+        );
+        assert_eq!(read(&writing()).unwrap(), Some(record));
+        // A sign-out deletes it with the record.
+        clear(&writing()).unwrap();
+        assert_eq!(secure_storage::load_sign_in_authority().unwrap(), None);
+    }
+
+    #[test]
+    fn clear_deletes_public_key_last() {
+        // A store that stops at the authority's key has deleted the
+        // record and the sign-in of 0.8 with its key.
+        let anchor = anchor::of_root(&TestAuthority::new().root());
+        write(&writing(), &trusting_authority(&anchor)).unwrap();
+        secure_storage::store_account_session("{}").unwrap();
+        secure_storage::store_account_key("account-1", "key").unwrap();
+        secure_storage::fail_after(3, 1, false);
+        clear(&writing()).unwrap_err();
+        secure_storage::fail_next(0, false);
+        assert_eq!(secure_storage::load_sign_in().unwrap(), None);
+        assert!(secure_storage::load_account_session().unwrap().is_none());
+        assert!(
+            secure_storage::load_account_key("account-1")
+                .unwrap()
+                .is_none()
+        );
+        assert!(secure_storage::load_sign_in_authority().unwrap().is_some());
+    }
+
+    #[test]
+    fn missing_authority_key_trusts_none() {
+        // Gone, or another authority's: the pin as a fingerprint no
+        // certificate has, also once the record is written again.
+        let anchor = anchor::of_root(&TestAuthority::new().root());
+        let lost = Trust::Leaf(colons(&anchor.pin()));
+        let other = anchor::of_root(&TestAuthority::new().root());
+        for replace in [None, Some(other.der())] {
+            write(&writing(), &trusting_authority(&anchor)).unwrap();
+            match &replace {
+                Some(key) => secure_storage::store_sign_in_authority(key).unwrap(),
+                None => secure_storage::clear_sign_in_authority().unwrap(),
+            }
+            let kept = read(&writing()).unwrap().unwrap();
+            assert_eq!(kept.trust, lost);
+            write(&writing(), &kept).unwrap();
+            assert_eq!(read(&writing()).unwrap().unwrap().trust, lost);
+        }
+    }
+
+    #[test]
+    fn renewal_keeps_authority_key() {
+        // Writes after the first leave the entry alone, so the second
+        // write the store takes is the record's.
+        let anchor = anchor::of_root(&TestAuthority::new().root());
+        let record = trusting_authority(&anchor);
+        write(&writing(), &record).unwrap();
+        secure_storage::fail_after(1, 1, false);
+        let renewed = record.renewing(RequestId::new().unwrap());
+        write(&writing(), &renewed).unwrap();
+        secure_storage::fail_next(0, false);
+        assert_eq!(read(&writing()).unwrap(), Some(renewed));
+    }
+
+    #[test]
+    fn whole_authority_still_reads() {
+        // As development builds wrote it before the pin, with no entry.
+        let anchor = anchor::of_root(&TestAuthority::new().root());
+        write(&writing(), &trusting_authority(&anchor)).unwrap();
+        let mut written: serde_json::Value =
+            serde_json::from_slice(&secure_storage::load_sign_in().unwrap().unwrap()).unwrap();
+        written["trust"]["anchor"] = serde_json::to_value(&anchor).unwrap();
+        secure_storage::store_sign_in(&serde_json::to_vec(&written).unwrap()).unwrap();
+        secure_storage::clear_sign_in_authority().unwrap();
+        assert_eq!(
+            read(&writing()).unwrap().unwrap().trust,
+            Trust::Anchor(anchor)
+        );
     }
 
     #[test]

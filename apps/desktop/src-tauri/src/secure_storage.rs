@@ -33,6 +33,10 @@ const CLOUD_BACKUP_KEY_ACCOUNT_PREFIX: &str = "cloud-backup-key:";
 /// The sign-in from 0.9 on, one record of all its parts, see
 /// `cloud::record`.
 const SIGN_IN_ACCOUNT: &str = "cloud-sign-in";
+/// The key of the authority a phone's sign-in trusts for its server, its
+/// whole public key info, which the record names by its pin, as a key of
+/// RSA takes more room than the record has.
+const SIGN_IN_AUTHORITY_ACCOUNT: &str = "cloud-sign-in-authority";
 /// The sign-in of 0.8, which moves into the record.
 const ACCOUNT_SESSION_ACCOUNT: &str = "cloud-account";
 /// The account key of the sign-in of 0.8 with the id of its account.
@@ -371,6 +375,20 @@ pub fn load_sign_in() -> Result<Option<SecretBytes>> {
 
 pub fn clear_sign_in() -> Result<()> {
     remove(SIGN_IN_ACCOUNT)
+}
+
+/// Keeps the key of the authority a phone's sign-in trusts, whose pin the
+/// record names, as the bytes it is.
+pub fn store_sign_in_authority(key: &[u8]) -> Result<()> {
+    write_kept(SIGN_IN_AUTHORITY_ACCOUNT, Kept::Bytes(key))
+}
+
+pub fn load_sign_in_authority() -> Result<Option<SecretBytes>> {
+    read_kept(SIGN_IN_AUTHORITY_ACCOUNT, Form::Bytes)
+}
+
+pub fn clear_sign_in_authority() -> Result<()> {
+    remove(SIGN_IN_AUTHORITY_ACCOUNT)
 }
 
 /// Keeps a sign-in as 0.8 did, for tests of its move.

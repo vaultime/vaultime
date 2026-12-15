@@ -58,14 +58,15 @@ The cloud client and server, phone links and pairing at home. The docs of
   which opens the account only where the step came through. A phone's
   claim carries one id for its join in memory, so overlapping and resent
   claims get the same sign-in, keeps it with the certificate the code
-  named or the authority the grant names in one record write, and records
-  the PC's ledger keys after it, noted in `cloud_link_trust` before the
-  write, so a start records what a claim left (`trust_noted`), and only
-  while a sign-in is kept. Sign-outs go through the certificate or the
-  authority the record or the server trusts (`end_through`,
-  `forget_and_end`), and that of a claim whose keep failed or that came
-  for a code the player let go of through what the claim would have kept
-  (`end_claimed`), as the join's agreement still opens the grant.
+  named in one record write or with the authority the grant names in two,
+  its key in its entry before the record, and records the PC's ledger keys
+  after it, noted in `cloud_link_trust` before the writes, so a start
+  records what a claim left (`trust_noted`), and only while a sign-in is
+  kept. Sign-outs go through the certificate or the authority the record
+  or the server trusts (`end_through`, `forget_and_end`), and that of a
+  claim whose keep failed or that came for a code the player let go of
+  through what the claim would have kept (`end_claimed`), as the join's
+  agreement still opens the grant.
 - Sign-outs a server has not heard of wait in `SIGN_OUT_SLOTS` slots of
   the credential store, each a whole entry with its server, path, refresh
   token, end and trusted certificate or authority, kept as bytes, as
@@ -91,8 +92,22 @@ The cloud client and server, phone links and pairing at home. The docs of
   through a PC, the authority its server is trusted by, `Server::trusting`
   reaches the server by it, and the address entry serves Connect. It
   keeps to one credential of Windows (`CREDENTIAL_MAX_BYTES`) on every
-  system, and `largest_record_fits` builds it with every part at its
-  longest. The sign-in of 0.8 moves into it once, on a Mac only in front.
+  system, and `largest_record_fits` and `largest_steps_fit` build it with
+  every part at its longest, the key of 0.7 beside the account's but for a
+  sign-up, and each trust. The sign-in of 0.8 moves into it once, on a Mac
+  only in front.
+- The record names an authority by its pin, SHA-256 of its whole public
+  key info, and its key waits in `cloud-sign-in-authority`, written and
+  read back before the record unless it holds that key already, so a
+  renewal leaves it alone. A read takes the key only where it matches the
+  pin. A missing or other key leaves the sign-in the pin in place of a
+  certificate's fingerprint, which no certificate has, so the phone trusts
+  nothing beyond its own checks and asks as for a changed certificate, also
+  once the record is written again. One sign-in is kept at a time and a
+  renewal keeps its authority, so a crash between the two writes leaves
+  only a key no record names, which the next write replaces and `clear`
+  deletes after the record. A record of a development build that holds the
+  key whole still reads.
 - A renewal of the sign-in in the background waits for a store that takes
   the new tokens without asking (`cloud/session.rs`), and the Cloud page
   asks for Unlock.
@@ -160,14 +175,16 @@ The cloud client and server, phone links and pairing at home. The docs of
   root it ends in among those of its system (`cloud/anchor.rs`, through
   rustls-native-certs on a desktop only), each tried alone with webpki for
   the server's name and the root's name constraints, and the grant hands
-  the phone that authority's key, at most `LINK_ANCHOR_MAX_CHARS`, and the
+  the phone that authority's key, at most `AUTHORITY_KEY_MAX_BYTES`, worked
+  out from a key of RSA of 8192 bits, the largest the checks take, and the
   end of its certificate, read from its DER (`not_after`), never its name
   or constraints. The phone tries each issuer a chain names as the
   authority's name, and takes a chain for the one name the PC checked. A
   root the list lacks, as it may one a Windows policy or a Mac profile
-  adds, one that ran out, a larger key, as of RSA, and a grant that would
-  pass `LINK_GRANT_MAX_HEX_CHARS` with it, which a phone of 0.8 reads at
-  most, leave none, so the grant's cap stays as in 0.8.
+  adds, one that ran out, a larger key, and a grant that would pass
+  `LINK_GRANT_MAX_HEX_CHARS` with it, which a phone of 0.8 reads at most,
+  leave none, so the grant's cap stays as in 0.8. `anchor::rsa_8192` keeps
+  a chain of such a key for the tests, as making one takes seconds.
 - A phone whose own checks refuse the claim's chain as one of an unknown
   issuer keeps the grant's authority in the record (`Trust::Anchor`) where
   it vouches for the chain of the code's certificate for the server's name
@@ -184,9 +201,9 @@ The cloud client and server, phone links and pairing at home. The docs of
   (`anchor::another_issuer`). Like webpki it leaves the key usage of an
   intermediate aside, as only the authority's key makes one that may
   sign, and like Android for an authority its system does not list it
-  asks for no revocation. Sign-out slots keep it as they keep a
-  certificate. The record keeps to `CREDENTIAL_MAX_BYTES` with the largest
-  one, which `longest_trust` builds.
+  asks for no revocation. Sign-out slots keep its key whole as they keep
+  a certificate, the largest within `CREDENTIAL_MAX_BYTES` as
+  `largest_slot_fits` builds it.
 - While a QR code, a typed code or a new recovery key shows, the window is
   kept out of screenshots (`FLAG_SECURE` on Android). Where it cannot be,
   as on Linux and a Mac, the code stays hidden until the player picks Show

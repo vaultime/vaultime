@@ -1317,12 +1317,11 @@ mod tests {
     /// The refresh token the credential store holds.
     fn stored_refresh_token() -> String {
         let bytes = secure_storage::load_sign_in().unwrap().unwrap();
-        serde_json::from_slice::<Record>(&bytes)
+        let record: Value = serde_json::from_slice(&bytes).unwrap();
+        record["state"]["signed_in"]["refresh_token"]
+            .as_str()
             .unwrap()
-            .stored()
-            .unwrap()
-            .refresh_token
-            .to_string()
+            .to_owned()
     }
 
     /// The renewal the record names ahead.
@@ -1894,6 +1893,22 @@ mod tests {
             }
         }
         assert_eq!(held_sign_outs().unwrap().len(), SIGN_OUT_SLOTS + 2);
+    }
+
+    #[test]
+    fn largest_slot_fits() {
+        // Every part at its longest, with the largest authority.
+        let largest = PendingSignOut {
+            server: record::longest_address(),
+            path: "/v2/auth/logout".into(),
+            // 32 random bytes in base64url.
+            refresh_token: "r".repeat(43),
+            until: DateTime::<Utc>::MAX_UTC,
+            pin: None,
+            anchor: Some(super::super::anchor::largest()),
+        };
+        keep_for_later(largest.clone());
+        assert_eq!(held_sign_outs().unwrap(), [largest]);
     }
 
     #[test]
