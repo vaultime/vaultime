@@ -424,18 +424,35 @@ fn keep_out_of_app_nap() {
 }
 
 /// Quits from the thread that got the notice, as the tray's Quit or a
-/// signal: marks the quit and lets go of the single instance name first,
-/// so a start from then on waits for the lock this quit holds, see
-/// `core_lock`, instead of being handed to this Vaultime as it ends or
-/// taking it for one that runs, waits for the commands the page sent
-/// before, see `command_lane::wait_at_quit`, closes the running sessions
-/// there, then hands the quit to GTK's main loop, whose `RunEvent::Exit` in
-/// `lib.rs` backs up. A process that ends before that loop gets there, as
-/// when the display goes at a logout, still leaves its sessions closed and
-/// the page's changes stored. The setup hands the tracker to the app as it
+/// signal: runs the steps of a quit there, see `wind_down`, then hands the
+/// quit to the event loop, whose `RunEvent::Exit` in `lib.rs` backs up, see
+/// `before_end`. A process that ends before that loop gets there, as when
+/// the display goes at a logout on Linux, still leaves its sessions closed
+/// and the page's changes stored. The setup hands the tracker to the app as it
 /// starts it, before a signal reaches this, see `setup`, and before the
 /// tray, whose Quit comes here.
 pub(crate) fn quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    wind_down(app, || app.exit(0));
+}
+
+/// The steps of a quit with the backup on quit last, for a process that
+/// ends right after: at `RunEvent::Exit` in `lib.rs`, where a notice to
+/// quit left only the backup, see `quit`, while the window's last close and
+/// a restart come there first.
+pub(crate) fn before_end<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    wind_down(app, || boot::back_up_on_quit(app));
+}
+
+/// The steps every quit takes, on the thread it runs on: marks the quit and
+/// lets go of the single instance name first, so a start from then on
+/// waits for the lock this quit holds, see `core_lock`, instead of being
+/// handed to this Vaultime as it ends or taking it for one that runs, waits
+/// for the commands the page sent before, see `command_lane::wait_at_quit`,
+/// closes the running sessions, then runs `end`. Each step does its part
+/// once, as a second `destroy` finds no name, the lane is waited for once
+/// and `shutdown` finds nothing more to close, so a quit after another one
+/// only adds its `end`.
+fn wind_down<R: tauri::Runtime>(app: &tauri::AppHandle<R>, end: impl FnOnce()) {
     in_quit_order(
         crate::core_lock::mark_quit,
         || tauri_plugin_single_instance::destroy(app),
@@ -445,23 +462,23 @@ pub(crate) fn quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
                 engine.shutdown();
             }
         },
-        || app.exit(0),
+        end,
     );
 }
 
-/// Runs the steps of `quit` in their order.
+/// Runs the steps of `wind_down` in their order.
 fn in_quit_order(
     mark: impl FnOnce(),
     let_go: impl FnOnce(),
     wait: impl FnOnce(),
     close: impl FnOnce(),
-    exit: impl FnOnce(),
+    end: impl FnOnce(),
 ) {
     mark();
     let_go();
     wait();
     close();
-    exit();
+    end();
 }
 
 /// What the notices of the login session's end and of a shutdown do on a
@@ -765,11 +782,11 @@ mod tests {
             || steps.borrow_mut().push("let go"),
             || steps.borrow_mut().push("wait"),
             || steps.borrow_mut().push("close"),
-            || steps.borrow_mut().push("exit"),
+            || steps.borrow_mut().push("end"),
         );
         assert_eq!(
             steps.into_inner(),
-            ["mark", "let go", "wait", "close", "exit"]
+            ["mark", "let go", "wait", "close", "end"]
         );
     }
 

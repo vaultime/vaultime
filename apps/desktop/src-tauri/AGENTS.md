@@ -60,16 +60,20 @@ Rules that span the core. They add to the invariants of the root.
   Vaultime that quits and ends at once beside one that runs, in front with
   a message that says which, from the login item silently. The setup takes
   the lock before anything shows.
-- A notice to quit, the tray's Quit or a signal, first marks the quit and
-  lets go of the single instance name, as `RunEvent::Exit` does, so a
-  start meanwhile waits for the lock instead of being handed to the
-  Vaultime that quits (`in_quit_order` and its test hold the order). Then
-  it closes the running sessions on the thread that got the notice, each
-  end with its pin in one write, before the quit goes to GTK's main loop
-  (`desktop::quit`), which may never get to it, as GTK ends the process
-  once the display goes. The tracker's state sits behind the lock every
-  tick holds, so any thread closes, and `shutdown` is safe to call twice:
-  `RunEvent::Exit` then finds nothing to close and backs up.
+- Every quit runs one set of steps (`desktop::wind_down`, whose order
+  `in_quit_order` and its test hold), never a copy of them: it marks the
+  quit and lets go of the single instance name first, so a start
+  meanwhile waits for the lock instead of being handed to the Vaultime
+  that quits, waits for the command lane, closes the running sessions,
+  each end with its pin in one write, and then takes its own last step. A
+  notice to quit, the tray's Quit or a signal, runs them on the thread
+  that got the notice and then hands the quit to the event loop
+  (`desktop::quit`), which on Linux may never get to it, as GTK ends the
+  process once the display goes. `RunEvent::Exit` runs them with the
+  backup on quit last (`desktop::before_end`). The tracker's state sits
+  behind the lock every tick holds, so any thread closes, and each step
+  does its part once, so `RunEvent::Exit` after a notice finds nothing to
+  close and backs up.
 - Quit signals on Linux follow the Quit and session end of
   `apps/desktop/src-tauri/src/platform/AGENTS.md`, Game Mode's start and
   quit `apps/desktop/src-tauri/src/game_mode/AGENTS.md`.

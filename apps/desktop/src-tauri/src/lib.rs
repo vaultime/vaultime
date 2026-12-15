@@ -117,7 +117,6 @@ use tauri::{Manager, RunEvent};
 
 use assets::AssetManager;
 use constants::ART_SCHEME;
-use tracking::engine::TrackingEngine;
 
 #[derive(Debug, Clone)]
 pub struct AppContext {
@@ -180,22 +179,11 @@ pub fn run() {
             api.prevent_exit();
         }
         if let RunEvent::Exit = event {
-            // A start from now on waits for the lock this quit holds, see
-            // `core_lock`, instead of being handed to this Vaultime as it ends.
-            // Then the changes the page sent before the quit are stored.
             #[cfg(desktop)]
-            {
-                core_lock::mark_quit();
-                tauri_plugin_single_instance::destroy(app);
-                command_lane::wait_at_quit(app);
-            }
-            // A notice to quit did all three already, see `desktop::quit`,
-            // which leaves them nothing to do, as a second `destroy` finds
-            // no name and the lane is waited for once, but the window's last
-            // close and a restart come here first.
-            if let Some(engine) = app.try_state::<TrackingEngine>() {
-                engine.shutdown();
-            }
+            desktop::before_end(app);
+            // A phone's engine runs no tracker, see `phone::app`, and it
+            // holds no quit mark, single instance name or command lane.
+            #[cfg(mobile)]
             boot::back_up_on_quit(app);
         }
         // The Dock icon, or opening Vaultime again in the Finder, asks
