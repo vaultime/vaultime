@@ -99,7 +99,7 @@ The pages, their design system, their tests and the website.
 
 ## Play time on pages
 
-- The core works out every time a page shows (`playtime.md`). Every count
+- The core works out every time a page shows (`apps/desktop/src-tauri/src/playtime/AGENTS.md`). Every count
   of sessions, in the journal, the stats and the library, takes those that
   are play (`countsAsPlay` reads the flag), and pages sum, pick, count and
   size by counted time. No page sums `record_*`. A line shows its counted

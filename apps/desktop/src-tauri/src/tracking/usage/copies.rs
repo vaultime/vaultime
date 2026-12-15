@@ -10,6 +10,9 @@
 //! one that held it, and another device may keep a longer copy of the held
 //! one than the phone. Each moment of the play counts in one copy only: in
 //! the one that ranks highest of those that hold it, see `Rank` and `cut`.
+//! Two such sessions are copies where they overlap on the timeline by more
+//! than `USAGE_TIMELINE_SLACK_MS`, or by half the shorter one where that is
+//! less, see `PlayCopy`.
 //! Parts of one play, which a read ends where the phone's clock changed,
 //! follow one another on the timeline, also where a set back made what the
 //! clock showed overlap, and so do separate plays a set made show at one

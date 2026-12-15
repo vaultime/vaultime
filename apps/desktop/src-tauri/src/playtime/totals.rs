@@ -3,7 +3,11 @@
 
 //! Play time per day, month, year or hour of the week, added up from the
 //! slices, and clock time with a game running, from the stretches beside
-//! them.
+//! them. A session's record splits into parts that add up to it, see
+//! `show_counted_in`: the time set aside (`set_aside_*`), the time counted
+//! with another copy of its game (`copy_overlap_*`, `copy_overlap_device`)
+//! and the time counted (`counted_*`), with whether it is play
+//! (`counts_as_play`). The record reaches the pages as `record_*`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 

@@ -88,13 +88,15 @@ edited.
 
 - `apps/desktop/src-tauri/AGENTS.md`: the core, its migrations and
   stand-ins, which games link by themselves.
-- `apps/desktop/src-tauri/src/tracking/AGENTS.md`: the play a phone reads.
+- `apps/desktop/src-tauri/src/tracking/AGENTS.md`: the play a phone reads
+  and its copies.
+- `apps/desktop/src-tauri/src/playtime/AGENTS.md`: play slices and spans,
+  what pages read.
 - `apps/desktop/src-tauri/src/integrity/AGENTS.md`: the ledger, its keys
   and pins, starts and breaks, which keys count, takeovers.
 - `apps/desktop/src-tauri/src/backup/AGENTS.md`: merges, their checks,
   restores and copied data folders.
 - `apps/api/AGENTS.md`: the server, its migrations.
-- `playtime.md`: play slices and spans, what pages read, copies of phone play.
 - `sync-folder.md`: the sync folder's key, the player's steps, copies, joins.
 - `cloud-pairing.md`: the cloud client and server, phone links, pairing.
 - `tracking.md`: activity on each platform, macOS, Game Mode, the clock and

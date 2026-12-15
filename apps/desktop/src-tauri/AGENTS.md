@@ -71,3 +71,6 @@ Rules for `apps/desktop/src-tauri/`, the core. They add to the root `AGENTS.md`.
 - `db/repo/games.rs` and `db/repo/clock.rs` follow the Merges of
   `apps/desktop/src-tauri/src/backup/AGENTS.md`, where a restore and a
   merge put known rows in place of stand-ins and links travel.
+- `db/repo/sessions.rs` follows `apps/desktop/src-tauri/src/playtime/AGENTS.md`,
+  and `db/repo/corrections.rs` the trim in its Slices and spans and the
+  Copies of a phone's play of `apps/desktop/src-tauri/src/tracking/AGENTS.md`.
