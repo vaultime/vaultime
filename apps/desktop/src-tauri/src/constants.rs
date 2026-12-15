@@ -384,6 +384,9 @@ pub const SHOW_FOUND_GAMES_EVENT: &str = "show-found-games";
 
 /// Size at which the log file is rotated.
 pub const LOG_MAX_FILE_BYTES: u128 = 2_000_000;
+/// The name of the log file without its extension, as the log plugin names
+/// it after the app.
+pub const LOG_FILE_STEM: &str = "Vaultime";
 /// Rotated log files kept on disk.
 pub const LOG_FILES_KEPT: usize = 3;
 

@@ -403,8 +403,14 @@ pub fn boot_asking_in_page(app_dir: PathBuf, restore: bool) -> Result<Core, Star
 
 /// Writes panics to the log file as well. Release builds on Windows have no
 /// console, where the default hook prints them. Set first, so it hears a
-/// panic in the start of Android's activity too.
+/// panic in the start of Android's activity too, and once in a process, as
+/// a phone's work in the background may have set it before the window.
 pub fn log_panics() {
+    static SET: std::sync::Once = std::sync::Once::new();
+    SET.call_once(set_panic_hook);
+}
+
+fn set_panic_hook() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();

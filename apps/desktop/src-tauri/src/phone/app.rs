@@ -31,6 +31,7 @@ pub(crate) struct Start {
 
 pub(crate) fn builder(log: tauri::plugin::TauriPlugin<Wry>) -> tauri::Builder<Wry> {
     tauri::Builder::default()
+        .plugin(logger())
         .plugin(log)
         .plugin(bars::plugin())
         .plugin(documents::plugin())
@@ -40,9 +41,28 @@ pub(crate) fn builder(log: tauri::plugin::TauriPlugin<Wry>) -> tauri::Builder<Wr
         .setup(setup)
 }
 
+/// Sets the process's logger up before the other plugins, see
+/// `logs::attach`.
+fn logger() -> tauri::plugin::TauriPlugin<Wry> {
+    tauri::plugin::Builder::new("phone-log")
+        .setup(|app, _| {
+            crate::logs::attach(&app.path().app_log_dir()?);
+            Ok(())
+        })
+        .build()
+}
+
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    // The window put the app's context into ndk-context, which work in the
+    // background in the same process never touches.
     #[cfg(target_os = "android")]
-    super::android::prepare();
+    {
+        let context = ndk_context::android_context();
+        // SAFETY: the window put the process's own VM and a global
+        // reference to the application into ndk-context, which hold for as
+        // long as the process runs.
+        unsafe { super::android::prepare(context.vm(), context.context()) };
+    }
     documents::sweep(app.handle());
     let start = match app.path().app_data_dir() {
         Ok(app_dir) => Start {

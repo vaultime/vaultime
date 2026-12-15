@@ -968,8 +968,7 @@ mod keyring_store {
     /// behind memory, and says whether the file holds what memory does.
     #[cfg(target_os = "android")]
     mod android {
-        use jni::objects::{JObject, JValue};
-        use jni::vm::JavaVM;
+        use jni::objects::JValue;
         use jni::{jni_sig, jni_str};
 
         use crate::error::{Result, VaultimeError};
@@ -978,21 +977,15 @@ mod keyring_store {
         const MODE_PRIVATE: i32 = 0;
 
         /// Fails unless the store's file holds what its last write put in
-        /// memory.
+        /// memory. It reaches the file through the application's context
+        /// that `phone::android::prepare` kept, which also a process the
+        /// worker started has, where ndk-context stays empty.
         pub fn written() -> Result<()> {
-            let context = ndk_context::android_context();
-            // SAFETY: the window put the process's own VM and a global
-            // reference to the application into ndk-context, which hold for
-            // as long as it runs, as `phone::android` says.
-            let vm = unsafe { JavaVM::from_raw(context.vm().cast()) };
-            let took = vm.attach_current_thread(|env| -> jni::errors::Result<bool> {
-                // SAFETY: a global reference JNI takes as a local one, lent
-                // to this call alone, as in `phone::android`.
-                let app = unsafe { JObject::from_raw(env, context.context().cast()) };
+            let took = crate::phone::android::with_app(|env, app| {
                 let name = env.new_string(super::super::ANDROID_STORE_FILE)?;
                 let file = env
                     .call_method(
-                        &app,
+                        app,
                         jni_str!("getSharedPreferences"),
                         jni_sig!("(Ljava/lang/String;I)Landroid/content/SharedPreferences;"),
                         &[JValue::Object(&name), JValue::Int(MODE_PRIVATE)],
@@ -1010,14 +1003,17 @@ mod keyring_store {
                     .z()
             });
             match took {
-                Ok(true) => Ok(()),
-                Ok(false) => {
+                Some(Ok(true)) => Ok(()),
+                Some(Ok(false)) => {
                     log::warn!("the file of the credential store did not take a write");
                     Err(VaultimeError::Cloud(super::super::NOT_KEPT.into()))
                 }
-                Err(error) => Err(VaultimeError::Cloud(format!(
+                Some(Err(error)) => Err(VaultimeError::Cloud(format!(
                     "secure storage error: {error}"
                 ))),
+                // Never with the store open, as it opens only once the
+                // context is kept.
+                None => Err(VaultimeError::Cloud(super::super::NOT_KEPT.into())),
             }
         }
     }

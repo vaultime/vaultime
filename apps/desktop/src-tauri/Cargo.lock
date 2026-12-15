@@ -6181,6 +6181,7 @@ dependencies = [
  "hmac",
  "hostname",
  "image",
+ "jni 0.21.1",
  "jni 0.22.4",
  "keyring",
  "keyring-core",

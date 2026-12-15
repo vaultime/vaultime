@@ -86,16 +86,17 @@ rfd = { version = "0.18", default-features = false, features = ["gtk3", "common-
 rustls-native-certs = "0.8"
 
 # The cloud backup's certificate checks and credential store, which Android
-# hands the core through the app's context, and logcat for a panic before the
-# log plugin is up, already in the build through it, and through libc the
-# clock that runs through sleep and the errors of a folder that cannot be
-# synced to the disk.
+# hands the core through the app's context, the store's through the older
+# jni it takes, already in the build through it, logcat for the log, already
+# in the build through the log plugin, and through libc the clock that runs
+# through sleep and the errors of a folder that cannot be synced to the disk.
 [target.'cfg(target_os = "android")'.dependencies]
 android-native-keyring-store = "2"
 android_logger = { version = "0.15", default-features = false }
 jni = "0.22"
 libc = "0.2"
 ndk-context = "0.1"
+store-jni = { package = "jni", version = "0.21" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
