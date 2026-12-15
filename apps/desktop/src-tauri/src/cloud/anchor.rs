@@ -6,9 +6,14 @@
 //! follows the certificates the authority renews, as one at home may every
 //! few hours. The PC finds it among its system's roots once its own checks
 //! let the chain through, and hands it to the phone with the account key.
-//! Its name stays out, as the phone's sign-in record has no room for it:
-//! each chain names it as the issuer of its last certificate, and only a
-//! signature by the authority's key gets a chain through.
+//! The phone keeps it where its own checks refuse the chain and it vouches
+//! for the chain the PC saw, and trusts it for that server alone. Only its
+//! key and the end of its own certificate go along, as the phone's sign-in
+//! record has no room for more: a chain names the authority as one of its
+//! issuers, and only a signature by the authority's key gets it through.
+//! The limits a root sets on names stay with the PC, which checks the
+//! server's name against them, as the phone takes a chain for that one
+//! name alone.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -102,10 +107,12 @@ impl Anchor {
     /// one, as webpki checks a chain with the roots of a system, until its
     /// own certificate runs out. Each issuer the chain names is tried in
     /// turn as the authority's name, as a server may send a copy of the
-    /// root that another authority signed along. Like webpki it leaves the
-    /// key usage of an intermediate aside, as only the authority's key
-    /// makes one that may sign, and like Android's checks for an authority
-    /// their system does not list it asks for no revocation.
+    /// root that another authority signed along, and a chain that reaches
+    /// its key but breaks a rule is refused for that rule, never as one of
+    /// another issuer. Like webpki it leaves the key usage of an
+    /// intermediate aside, as only the authority's key makes one that may
+    /// sign, and like Android's checks for an authority their system does
+    /// not list it asks for no revocation.
     pub fn check(
         &self,
         end_entity: &CertificateDer<'_>,
@@ -130,13 +137,48 @@ impl Anchor {
             };
             match verify(anchor, end_entity, intermediates, name, now, provider) {
                 Ok(verified) => return Ok(verified),
+                // A refusal for a rule the chain breaks says more than one
+                // as a chain of another authority.
                 Err(error) => {
-                    refused.get_or_insert(error);
+                    let says_more =
+                        |kept: &rustls::Error| another_issuer(kept) && !another_issuer(&error);
+                    if refused.as_ref().is_none_or(says_more) {
+                        refused = Some(error);
+                    }
                 }
             }
         }
         Err(refused.unwrap_or_else(|| CertificateError::UnknownIssuer.into()))
     }
+
+    /// Whether it vouches now for `chain`, the certificates the server at
+    /// `address` showed, its own first.
+    pub fn vouches(&self, address: &str, chain: &[CertificateDer<'_>]) -> bool {
+        let (Some(name), Some((end_entity, intermediates))) =
+            (server_name(address), chain.split_first())
+        else {
+            return false;
+        };
+        let provider = super::certificate::provider();
+        self.check(end_entity, intermediates, &name, UnixTime::now(), &provider)
+            .is_ok()
+    }
+}
+
+/// Whether `error` refused a chain as one that does not end in the
+/// authority, as one of an authority set up anew, which asks as a changed
+/// certificate does, unlike one that ends there but expired or names
+/// another server.
+pub fn another_issuer(error: &rustls::Error) -> bool {
+    matches!(
+        error,
+        rustls::Error::InvalidCertificate(
+            CertificateError::UnknownIssuer
+                | CertificateError::BadSignature
+                | CertificateError::UnsupportedSignatureAlgorithmContext { .. }
+                | CertificateError::UnsupportedSignatureAlgorithmForPublicKeyContext { .. }
+        )
+    )
 }
 
 /// Each issuer the certificates of a chain name, the server's own first,
@@ -420,6 +462,76 @@ mod tests {
         );
         assert!(!of_root(&rsa.root()).fits());
         assert_eq!(found(rsa.leaf("127.0.0.1").chain(), &[rsa.root()]), None);
+    }
+
+    #[test]
+    fn checks_chain_by_authority() {
+        let authority = TestAuthority::new();
+        let anchor = of_root(&authority.root());
+        let name = server_name(ADDRESS).unwrap();
+        let provider = super::super::certificate::provider();
+        let check = |leaf: &TestCertificate| {
+            let (end_entity, intermediates) = leaf.chain().split_first().unwrap();
+            anchor.check(end_entity, intermediates, &name, UnixTime::now(), &provider)
+        };
+        // Each certificate it renews, with a key of its own.
+        check(&authority.leaf("127.0.0.1")).unwrap();
+        check(&authority.leaf("127.0.0.1")).unwrap();
+        // One of an authority set up anew under the same names, and a
+        // server's own, ask as a changed certificate does.
+        for other in [
+            TestAuthority::new().leaf("127.0.0.1"),
+            TestCertificate::own(),
+        ] {
+            let error = check(&other).unwrap_err();
+            assert!(another_issuer(&error), "{error:?}");
+        }
+        // One for another name, and one that expired, stay refused.
+        let mut expired = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()]).unwrap();
+        expired.not_before = rcgen::date_time_ymd(2019, 1, 1);
+        expired.not_after = rcgen::date_time_ymd(2020, 1, 1);
+        for wrong in [authority.leaf("localhost"), authority.sign(expired)] {
+            let error = check(&wrong).unwrap_err();
+            assert!(!another_issuer(&error), "{error:?}");
+        }
+    }
+
+    /// An authority whose intermediate has `intermediate`.
+    fn below(intermediate: rcgen::CertificateParams) -> TestAuthority {
+        TestAuthority::of(
+            issuer_params("Test Root"),
+            rcgen::KeyPair::generate().unwrap(),
+            intermediate,
+        )
+    }
+
+    #[test]
+    fn broken_rule_not_another_issuer() {
+        // A chain that reaches the authority past an intermediate that
+        // allows no other below it, or only addresses of 10.0.0.0/8.
+        let mut short = issuer_params("Test Intermediate");
+        short.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+        let short = below(short);
+        let too_deep = short.sign_below(
+            issuer_params("Test Below"),
+            rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()]).unwrap(),
+        );
+        let mut narrow = issuer_params("Test Intermediate");
+        narrow.name_constraints = Some(rcgen::NameConstraints {
+            permitted_subtrees: vec![rcgen::GeneralSubtree::IpAddress(
+                rcgen::CidrSubnet::from_v4_prefix([10, 0, 0, 0], 8),
+            )],
+            excluded_subtrees: Vec::new(),
+        });
+        let narrow = below(narrow);
+        let outside = narrow.leaf("127.0.0.1");
+        for (authority, leaf) in [(&short, &too_deep), (&narrow, &outside)] {
+            let error = checked(authority, leaf).unwrap_err();
+            assert!(!another_issuer(&error), "{error:?}");
+        }
+        // The authority still vouches for a chain within those addresses.
+        let anchor = of_root(&narrow.root());
+        assert!(anchor.vouches("https://10.1.2.3:8443", narrow.leaf("10.1.2.3").chain()));
     }
 
     #[test]

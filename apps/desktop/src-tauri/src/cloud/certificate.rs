@@ -3,10 +3,11 @@
 
 //! The checks of a cloud server's certificate: the system's own, and for a
 //! server at home with a certificate of its own, the one certificate the
-//! player trusted by its fingerprint. A refused certificate of an unknown
-//! issuer is kept, so the page can show its fingerprint and ask, and so is
-//! the certificate the checks let through with its chain, which a QR code
-//! passes on.
+//! player trusted by its fingerprint, or on a phone that joined through a
+//! PC, the authority the PC trusts for it. A refused certificate of an
+//! unknown issuer is kept, so the page can show its fingerprint and ask,
+//! and so is the certificate the checks let through with its chain, which
+//! a QR code passes on.
 
 use std::iter;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -21,6 +22,7 @@ use rustls::{
 };
 use sha2::{Digest, Sha256};
 
+use super::anchor::{self, Anchor};
 use crate::backup::remote::checked_base_url;
 use crate::backup::server::typed_address;
 use crate::error::{PinnedBy, Result, VaultimeError};
@@ -32,8 +34,8 @@ use crate::secure_storage;
 pub struct Refused {
     fingerprint: Arc<Mutex<Option<String>>>,
     seen: Arc<Mutex<Option<Seen>>>,
-    /// Where the certificate came from that the checks trusted by its
-    /// fingerprint, if any.
+    /// Where the certificate or the authority came from that the checks
+    /// trusted beyond the system's, if any.
     pinned: Option<PinnedBy>,
 }
 
@@ -41,11 +43,13 @@ pub struct Refused {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Seen {
     pub fingerprint: String,
-    /// Whether it counts by its fingerprint alone, as no authority the
-    /// system knows vouches for it, as for a server's own certificate.
+    /// Whether no authority the system knows vouches for it, so it counts
+    /// by its fingerprint alone, as a server's own certificate, or by the
+    /// authority a phone keeps.
     pub own: bool,
     /// The chain the server showed, the certificate first, in which a PC
-    /// finds the authority it ends in.
+    /// finds the authority it ends in and a phone checks the one its grant
+    /// names.
     pub chain: Vec<CertificateDer<'static>>,
 }
 
@@ -95,7 +99,7 @@ impl Refused {
 /// certificate of `pin`, as a QR code passes it on before the player trusts
 /// it for good, else the one the player trusted for the address, if any.
 pub fn tls_for(address: &str, pin: Option<String>) -> Result<(ClientConfig, Refused)> {
-    tls_with(pin_for(address, pin)?)
+    tls_with(pin_for(address, pin)?, None)
 }
 
 /// The certificate the checks for `address` trust by its fingerprint, with
@@ -169,8 +173,12 @@ fn system() -> Result<System> {
 }
 
 /// TLS with the system's checks and, if any, the certificate of `pin`, with
-/// where it came from.
-pub fn tls_with(pin: Option<(String, PinnedBy)>) -> Result<(ClientConfig, Refused)> {
+/// where it came from, or the authority `anchor` a phone keeps for the
+/// server.
+pub fn tls_with(
+    pin: Option<(String, PinnedBy)>,
+    anchor: Option<&Anchor>,
+) -> Result<(ClientConfig, Refused)> {
     #[cfg(target_os = "android")]
     if !crate::phone::android::certificate_checks_ready() {
         return Err(VaultimeError::Cloud(
@@ -179,13 +187,17 @@ pub fn tls_with(pin: Option<(String, PinnedBy)>) -> Result<(ClientConfig, Refuse
     }
     let (provider, system) = system()?;
     let refused = Refused {
-        pinned: pin.as_ref().map(|(_, by)| *by),
+        pinned: pin
+            .as_ref()
+            .map(|(_, by)| *by)
+            .or(anchor.map(|_| PinnedBy::ThisDevice)),
         ..Refused::default()
     };
     let verifier = Pinned {
         system,
         provider: Arc::clone(&provider),
         pin: pin.map(|(pin, _)| pin),
+        anchor: anchor.cloned(),
         refused: refused.clone(),
     };
     let mut config = ClientConfig::builder_with_provider(provider)
@@ -219,6 +231,7 @@ struct Pinned {
     system: Arc<dyn ServerCertVerifier>,
     provider: Arc<CryptoProvider>,
     pin: Option<String>,
+    anchor: Option<Anchor>,
     refused: Refused,
 }
 
@@ -304,14 +317,33 @@ impl ServerCertVerifier for Pinned {
             ));
         }
         let checked = system();
-        // Only a certificate no authority vouches for, as a server's own
-        // is, may be trusted by its fingerprint. An expired or misnamed one
-        // of a public server stays refused.
         if checked.is_ok() {
             self.refused.saw(print, false, chain());
-        } else if self.unknown_issuer(&checked, end_entity, now) {
-            self.refused.refuse(print);
+            return checked;
         }
+        // Only a certificate no authority vouches for, as a server's own
+        // is, may be trusted by its fingerprint or by the authority a phone
+        // keeps. An expired or misnamed one of a public server stays
+        // refused.
+        if !self.unknown_issuer(&checked, end_entity, now) {
+            return checked;
+        }
+        // The authority a phone keeps for this server vouches for each
+        // certificate it renews for the server's name.
+        if let Some(anchor) = &self.anchor {
+            match anchor.check(end_entity, intermediates, server_name, now, &self.provider) {
+                Ok(verified) => {
+                    self.refused.saw(print, true, chain());
+                    return Ok(verified);
+                }
+                // One that ends in it but expired or names another server
+                // stays refused, while one of another authority, as one set
+                // up anew, asks as a changed certificate does.
+                Err(error) if !anchor::another_issuer(&error) => return Err(error),
+                Err(_) => {}
+            }
+        }
+        self.refused.refuse(print);
         checked
     }
 
@@ -407,6 +439,7 @@ mod tests {
             ),
             provider,
             pin: None,
+            anchor: None,
             refused: Refused::default(),
         };
         let now = UnixTime::now();

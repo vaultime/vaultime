@@ -28,6 +28,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::backup::remote::{USER_AGENT, checked_base_url};
+use crate::cloud::anchor::Anchor;
 use crate::cloud::certificate::{self, Refused, Seen};
 use crate::cloud::record::Trust;
 use crate::constants::{
@@ -72,6 +73,7 @@ const KEY_REUSED: &str = "the server refused this change, as Vaultime sent anoth
 struct Reused {
     address: String,
     pin: Option<(String, PinnedBy)>,
+    anchor: Option<Anchor>,
     http: Client,
     refused: Refused,
 }
@@ -88,6 +90,9 @@ pub struct Server {
     /// The certificate these requests trust by its fingerprint, if any,
     /// with where it came from.
     pin: Option<(String, PinnedBy)>,
+    /// The authority a phone keeps for the server, which these requests
+    /// trust beyond the system's, if any.
+    anchor: Option<Anchor>,
 }
 
 /// The server's error envelope.
@@ -403,7 +408,7 @@ impl Server {
     pub fn with_pin(address: &str, pin: Option<String>) -> Result<Self> {
         let address = checked_base_url(address)?;
         let trusted = certificate::pin_for(&address, pin.clone())?;
-        Self::pinned(address, pin, trusted)
+        Self::pinned(address, pin, trusted, None)
     }
 
     /// The server at `address` of a sign-in that trusts `trust` there,
@@ -412,18 +417,24 @@ impl Server {
         let pin = trust
             .leaf()
             .map(|fingerprint| (fingerprint.to_owned(), PinnedBy::ThisDevice));
-        Self::pinned(checked_base_url(address)?, None, pin)
+        Self::pinned(
+            checked_base_url(address)?,
+            None,
+            pin,
+            trust.anchor().cloned(),
+        )
     }
 
     fn pinned(
         address: String,
         code_pin: Option<String>,
         pin: Option<(String, PinnedBy)>,
+        anchor: Option<Anchor>,
     ) -> Result<Self> {
         let mut last = REUSED.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(kept) = last
             .as_ref()
-            .filter(|kept| kept.address == address && kept.pin == pin)
+            .filter(|kept| kept.address == address && kept.pin == pin && kept.anchor == anchor)
         {
             return Ok(Self {
                 http: kept.http.clone(),
@@ -431,16 +442,18 @@ impl Server {
                 address,
                 code_pin,
                 pin,
+                anchor,
             });
         }
-        let (tls, refused) = certificate::tls_with(pin.clone())?;
+        let (tls, refused) = certificate::tls_with(pin.clone(), anchor.as_ref())?;
         let server = Self {
             code_pin,
-            ..Self::with_tls(address, tls, refused, pin.clone())?
+            ..Self::with_tls(address, tls, refused, pin.clone(), anchor.clone())?
         };
         let before = last.replace(Reused {
             address: server.address.clone(),
             pin,
+            anchor,
             http: server.http.clone(),
             refused: server.refused.clone(),
         });
@@ -456,14 +469,20 @@ impl Server {
     /// certificate the server shows now, not one an open connection still
     /// holds.
     pub fn unshared(&self) -> Result<Self> {
-        let (tls, refused) = certificate::tls_with(self.pin.clone())?;
-        Self::with_tls(self.address.clone(), tls, refused, self.pin.clone())
+        let (tls, refused) = certificate::tls_with(self.pin.clone(), self.anchor.as_ref())?;
+        Self::with_tls(
+            self.address.clone(),
+            tls,
+            refused,
+            self.pin.clone(),
+            self.anchor.clone(),
+        )
     }
 
     /// What a sign-in through these requests trusts on the server beyond
-    /// the system's checks: the certificate the player trusted for it, or
-    /// a code's where the system's checks refuse it, as no authority
-    /// vouches for it.
+    /// the system's checks: the certificate the player trusted for it, a
+    /// code's where the system's checks refuse it, as no authority they
+    /// know vouches for it, or the authority a phone keeps for it.
     pub fn trust(&self) -> Trust {
         match &self.pin {
             Some((fingerprint, PinnedBy::ThisDevice)) => Trust::Leaf(fingerprint.clone()),
@@ -471,7 +490,7 @@ impl Server {
                 .seen()
                 .filter(|seen| seen.own)
                 .map_or(Trust::None, |seen| Trust::Leaf(seen.fingerprint)),
-            None => Trust::None,
+            None => self.anchor.clone().map_or(Trust::None, Trust::Anchor),
         }
     }
 
@@ -485,6 +504,7 @@ impl Server {
         tls: rustls::ClientConfig,
         refused: Refused,
         pin: Option<(String, PinnedBy)>,
+        anchor: Option<Anchor>,
     ) -> Result<Self> {
         let http = Client::builder()
             .tls_backend_preconfigured(tls)
@@ -504,6 +524,7 @@ impl Server {
             address,
             code_pin: None,
             pin,
+            anchor,
         })
     }
 

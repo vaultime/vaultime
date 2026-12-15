@@ -18,6 +18,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use super::anchor::Anchor;
 use super::client::RequestId;
 use super::keys::AccountKey;
 use super::session::{self, Stored};
@@ -62,14 +63,26 @@ pub enum Trust {
     /// The one certificate of this fingerprint, as the player compared it
     /// or a code passed it on, for a server whose own no authority signs.
     Leaf(String),
+    /// The authority the server's chain ended in as a phone joined through
+    /// a PC that trusts it, which the phone's own checks did not know, for
+    /// the certificates it renews, each checked for the server's name.
+    Anchor(Anchor),
 }
 
 impl Trust {
     /// The fingerprint of the certificate trusted, if one is.
     pub fn leaf(&self) -> Option<&str> {
         match self {
-            Self::None => None,
             Self::Leaf(fingerprint) => Some(fingerprint),
+            Self::None | Self::Anchor(_) => None,
+        }
+    }
+
+    /// The authority trusted, if one is.
+    pub fn anchor(&self) -> Option<&Anchor> {
+        match self {
+            Self::Anchor(anchor) => Some(anchor),
+            Self::None | Self::Leaf(_) => None,
         }
     }
 }
@@ -486,10 +499,11 @@ pub fn longest_address() -> String {
     )
 }
 
-/// Trust in a certificate, at its longest.
+/// Trust at its longest: an authority as large as a phone keeps, which
+/// takes more room than a certificate's fingerprint.
 #[cfg(test)]
 pub fn longest_trust() -> Trust {
-    Trust::Leaf(vec!["AB"; 32].join(":"))
+    Trust::Anchor(super::anchor::largest())
 }
 
 /// A sign-in with every part at its longest, with `key`, and its account
@@ -524,6 +538,13 @@ mod tests {
         let largest = signed_in_as("\u{1F600}".repeat(254));
         write(&writing(), &largest).unwrap();
         assert_eq!(read(&writing()).unwrap(), Some(largest));
+    }
+
+    #[test]
+    fn authority_is_longest_trust() {
+        let length = |trust: &Trust| serde_json::to_vec(trust).unwrap().len();
+        let leaf = Trust::Leaf(vec!["AB"; 32].join(":"));
+        assert!(length(&longest_trust()) > length(&leaf));
     }
 
     #[test]

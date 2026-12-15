@@ -17,6 +17,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::anchor::Anchor;
 use super::client::{
     Answer, Change, Once, Refusal, RequestId, SERVER_OUTDATED, Server, answer_wait, json_body,
     read, read_answer, read_answer_within, replayed,
@@ -279,8 +280,12 @@ pub fn unlock() -> Result<bool> {
         log::warn!("could not read the sign-outs to tell the servers: {error}");
         Vec::new()
     });
-    // Sign-outs whose certificate a code pinned need no read of it.
-    for pending in pending.into_iter().filter(|pending| pending.pin.is_none()) {
+    // Sign-outs whose certificate a code pinned, or whose authority a phone
+    // kept, need no read of the address's.
+    for pending in pending
+        .into_iter()
+        .filter(|pending| pending.pin.is_none() && pending.anchor.is_none())
+    {
         let Ok(address) = checked_base_url(&pending.server) else {
             continue;
         };
@@ -315,14 +320,15 @@ pub fn forget_and_end() -> Result<()> {
     let Some((ended, trust)) = kept else {
         return forget_kept(&record::writing()).1;
     };
-    // Through the certificate the record trusted, which this device may
-    // keep nowhere else, as one a phone's code named.
+    // Through the certificate or the authority the record trusted, which
+    // this device may keep nowhere else, as what a phone's code named.
     let pending = PendingSignOut {
         server: ended.server.clone(),
         path: "/v2/auth/logout".to_owned(),
         refresh_token: ended.refresh_token.to_string(),
         until: ended.refresh_expires_at,
         pin: trust.leaf().map(str::to_owned),
+        anchor: trust.anchor().cloned(),
     };
     let slot = {
         let _outbox = sign_outs();
@@ -714,6 +720,10 @@ struct PendingSignOut {
     /// nowhere else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pin: Option<String>,
+    /// The authority the sign-in trusted for the server instead, as a
+    /// phone keeps it, which this device keeps nowhere else either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    anchor: Option<Anchor>,
 }
 
 impl PendingSignOut {
@@ -810,6 +820,7 @@ pub(super) fn end_on_server(address: &str, path: &str, refresh_token: &str, unti
         refresh_token: refresh_token.to_owned(),
         until,
         pin: None,
+        anchor: None,
     };
     if told(&pending) {
         return;
@@ -854,12 +865,14 @@ pub(super) fn end_through(server: &Server, refresh_token: &str, until: DateTime<
     // Kept for a later call, as a second try at once finds the server as
     // the first did.
     if !heard {
+        let trust = server.trust();
         keep_for_later(PendingSignOut {
             server: server.address().to_owned(),
             path: "/v2/auth/logout".to_owned(),
             refresh_token: refresh_token.to_owned(),
             until,
-            pin: server.trust().leaf().map(str::to_owned),
+            pin: trust.leaf().map(str::to_owned),
+            anchor: trust.anchor().cloned(),
         });
     }
 }
@@ -968,7 +981,11 @@ fn told(pending: &PendingSignOut) -> bool {
     }
     // A credential store that does not read the server's certificate now
     // may read it at a later call.
-    let server = match Server::with_pin(&pending.server, pending.pin.clone()) {
+    let server = match &pending.anchor {
+        Some(anchor) => Server::trusting(&pending.server, &Trust::Anchor(anchor.clone())),
+        None => Server::with_pin(&pending.server, pending.pin.clone()),
+    };
+    let server = match server {
         Ok(server) => server,
         Err(error) => {
             log::warn!("the server could not be told of a sign-out yet: {error}");
@@ -1796,6 +1813,7 @@ mod tests {
                 refresh_token: token.into(),
                 until: Utc::now() + TimeDelta::days(1),
                 pin: None,
+                anchor: None,
             });
         }
         // The record, the deletes of what 0.8 kept, every slot and the place
@@ -1813,6 +1831,7 @@ mod tests {
             refresh_token: token.into(),
             until: Utc::now() + TimeDelta::days(1),
             pin: None,
+            anchor: None,
         }
     }
 
@@ -1879,6 +1898,7 @@ mod tests {
             refresh_token: "old".into(),
             until: old_sign_out_until(),
             pin: None,
+            anchor: None,
         };
         let life = TimeDelta::days(SIGN_OUT_RETRY_DAYS);
         let minute = TimeDelta::minutes(1);
@@ -1915,6 +1935,7 @@ mod tests {
             refresh_token: "early".into(),
             until: Utc::now() - TimeDelta::hours(1),
             pin: None,
+            anchor: None,
         });
         end_pending_sign_outs();
         assert!(pending_sign_outs().unwrap().is_empty());

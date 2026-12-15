@@ -58,18 +58,19 @@ The cloud client and server, phone links and pairing at home. The docs of
   which opens the account only where the step came through. A phone's
   claim carries one id for its join in memory, so overlapping and resent
   claims get the same sign-in, keeps it with the certificate the code
-  named in one record write, and records the PC's ledger keys after it,
-  noted in `cloud_link_trust` before the write, so a start records what a
-  claim left (`trust_noted`), and only while a sign-in is kept. Sign-outs
-  go through the certificate the record or the server trusts
-  (`end_through`, `forget_and_end`).
+  named or the authority the grant names in one record write, and records
+  the PC's ledger keys after it, noted in `cloud_link_trust` before the
+  write, so a start records what a claim left (`trust_noted`), and only
+  while a sign-in is kept. Sign-outs go through the certificate or the
+  authority the record or the server trusts (`end_through`,
+  `forget_and_end`).
 - Sign-outs a server has not heard of wait in `SIGN_OUT_SLOTS` slots of
   the credential store, each a whole entry with its server, path, refresh
-  token, end and trusted certificate. A new one takes the first free slot,
-  telling deletes only its own, and the places 0.8 filled read as slots. A
-  sign-out goes into its slot before the record goes, and where no slot
-  takes it the server is told first. A full outbox refuses a new sign-in or
-  join (`outbox_has_room`).
+  token, end and trusted certificate or authority. A new one takes the
+  first free slot, telling deletes only its own, and the places 0.8
+  filled read as slots. A sign-out goes into its slot before the record
+  goes, and where no slot takes it the server is told first. A full outbox
+  refuses a new sign-in or join (`outbox_has_room`).
 - Every write to the credential store is read back and compared, and on
   Android an empty commit of the store's file says whether the disk took
   it, as the store keeps no answer of its own (`secure_storage.rs`). So a
@@ -79,12 +80,12 @@ The cloud client and server, phone links and pairing at home. The docs of
   only once a second time.
 - The sign-in is one record, `cloud-sign-in` (`cloud/record.rs`): server,
   trust, account, key and tokens, written whole under `record::writing`.
-  While signed in it holds the certificate its server is trusted by, and
-  `Server::trusting` reaches the server by it, while the address entry
-  serves Connect. It keeps to one credential of Windows
-  (`CREDENTIAL_MAX_BYTES`) on every system, and `largest_record_fits`
-  builds it with every part at its longest. The sign-in of 0.8 moves into
-  it once, on a Mac only in front.
+  While signed in it holds the certificate or, on a phone that joined
+  through a PC, the authority its server is trusted by, `Server::trusting`
+  reaches the server by it, and the address entry serves Connect. It
+  keeps to one credential of Windows (`CREDENTIAL_MAX_BYTES`) on every
+  system, and `largest_record_fits` builds it with every part at its
+  longest. The sign-in of 0.8 moves into it once, on a Mac only in front.
 - A renewal of the sign-in in the background waits for a store that takes
   the new tokens without asking (`cloud/session.rs`), and the Cloud page
   asks for Unlock.
@@ -136,6 +137,25 @@ The cloud client and server, phone links and pairing at home. The docs of
   adds, one that ran out, a larger key, as of RSA, and a grant that would
   pass `LINK_GRANT_MAX_HEX_CHARS` with it, which a phone of 0.8 reads at
   most, leave none, so the grant's cap stays as in 0.8.
+- A phone whose own checks refuse the claim's chain as one of an unknown
+  issuer keeps the grant's authority in the record (`Trust::Anchor`) where
+  it vouches for the chain of the code's certificate for the server's name
+  and fits, else that certificate. Its checks then take a chain to that
+  authority, by webpki for the connection's name and dates, for the
+  record's server alone, until the authority's own certificate runs out,
+  and only where Android's own checks refuse it as one of an unknown
+  issuer, so a chain they refuse for another reason stays refused. Each
+  issuer the chain names is tried alone as the authority's name
+  (`Anchor::check`), so a copy of the root another authority signed, sent
+  along, still leads to it. One that reaches its key but expired, names
+  another server or breaks a rule of an intermediate stays refused, and
+  one of another authority asks as a changed certificate does
+  (`anchor::another_issuer`). Like webpki it leaves the key usage of an
+  intermediate aside, as only the authority's key makes one that may
+  sign, and like Android for an authority its system does not list it
+  asks for no revocation. Sign-out slots keep it as they keep a
+  certificate. The record keeps to `CREDENTIAL_MAX_BYTES` with the largest
+  one, which `longest_trust` builds.
 - While a QR code, a typed code or a new recovery key shows, the window is
   kept out of screenshots (`FLAG_SECURE` on Android). Where it cannot be,
   as on Linux and a Mac, the code stays hidden until the player picks Show

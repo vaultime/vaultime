@@ -273,6 +273,31 @@ impl TestAuthority {
             .clone()
     }
 
+    /// A new certificate of `params` below another intermediate of `below`,
+    /// which the intermediate signed, sent with both.
+    pub fn sign_below(
+        &self,
+        below: rcgen::CertificateParams,
+        params: rcgen::CertificateParams,
+    ) -> TestCertificate {
+        let below = rcgen::CertifiedIssuer::signed_by(
+            below,
+            rcgen::KeyPair::generate().unwrap(),
+            &self.intermediate,
+        )
+        .unwrap();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = params.signed_by(&key, &below).unwrap();
+        TestCertificate {
+            chain: vec![
+                cert.der().clone(),
+                below.der().clone(),
+                self.intermediate.der().clone(),
+            ],
+            ..TestCertificate::of(&cert, &key)
+        }
+    }
+
     /// A new certificate for `name` with a key of its own, as the authority
     /// renews them.
     pub fn leaf(&self, name: &str) -> TestCertificate {

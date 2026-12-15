@@ -84,7 +84,7 @@ struct Manifest {
 
 /// The version the website offers, when it is newer than `current`.
 pub fn newer_release(current: &str) -> Result<Option<String>> {
-    let (tls, _) = certificate::tls_with(None)?;
+    let (tls, _) = certificate::tls_with(None, None)?;
     let failed = |error: reqwest::Error| {
         VaultimeError::Offline(format!("the website did not answer: {error}"))
     };

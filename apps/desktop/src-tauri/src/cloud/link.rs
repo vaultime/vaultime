@@ -28,6 +28,7 @@ use super::account::{SessionReply, plain_label_for, stored_of};
 use super::anchor::{self, Anchor};
 use super::client::{Once, Refusal, RequestId, Server, read as read_json};
 use super::keys::AccountKey;
+use super::record;
 use super::session::{self, Online};
 use super::tags::Tags;
 use crate::assets::is_plain_name;
@@ -1012,33 +1013,44 @@ pub fn claim(
     // that got the same answer keeps it too instead of ending it.
     drop(guard);
     let stored = stored_of(&server, claimed.session);
-    let kept = taken
-        .and_then(|taken| taken)
-        .and_then(|(key, grant, stands)| {
-            // The keys of a computer that only says it is one known here count
-            // once the player confirms them, as for a backup that brings them.
-            let keys: HashSet<String> = grant.ledger_keys.iter().cloned().collect();
-            let to_trust = stands.trusts().then_some((grant.device_id, keys));
-            if let Some((device, keys)) = &to_trust {
-                note(Some((device, keys)))?;
-            }
-            // Only a certificate this device's own checks refuse as no
-            // authority vouches for it, as a server's own, goes into the record.
-            session::keep(&stored, &key, server.trust())
-                .inspect_err(|_| {
-                    if to_trust.is_some()
-                        && let Err(error) = note(None)
-                    {
-                        log::warn!("could not let go of the keys of a claim that failed: {error}");
-                    }
-                })
-                .map(|_| to_trust)
-        });
+    let taken = taken.and_then(|taken| taken);
+    // Only what vouches for a certificate this device's own checks refuse
+    // as no authority they know vouches for it, as a server's own, goes
+    // into the record.
+    let trusted = match &taken {
+        Ok((_, grant, _)) => trust_of(&server, grant.anchor.as_ref()),
+        Err(_) => server.trust(),
+    };
+    let kept = taken.and_then(|(key, grant, stands)| {
+        // The keys of a computer that only says it is one known here count
+        // once the player confirms them, as for a backup that brings them.
+        let keys: HashSet<String> = grant.ledger_keys.iter().cloned().collect();
+        let to_trust = stands.trusts().then_some((grant.device_id, keys));
+        if let Some((device, keys)) = &to_trust {
+            note(Some((device, keys)))?;
+        }
+        session::keep(&stored, &key, trusted.clone())
+            .inspect_err(|_| {
+                if to_trust.is_some()
+                    && let Err(error) = note(None)
+                {
+                    log::warn!("could not let go of the keys of a claim that failed: {error}");
+                }
+            })
+            .map(|_| to_trust)
+    });
     forget_code(&request);
     let to_trust = match kept {
         Ok(to_trust) => to_trust,
         Err(error) => {
-            session::end_through(&server, &stored.refresh_token, stored.refresh_expires_at);
+            // Through the authority the sign-in would have kept, so a
+            // sign-out left for later still reaches the server once the
+            // authority renewed its certificate.
+            let through = trusted
+                .anchor()
+                .and_then(|_| Server::trusting(server.address(), &trusted).ok());
+            let through = through.as_ref().unwrap_or(&server);
+            session::end_through(through, &stored.refresh_token, stored.refresh_expires_at);
             return Err(error);
         }
     };
@@ -1055,6 +1067,24 @@ pub fn claim(
         }
     }
     Ok(ClaimStatus::Joined)
+}
+
+/// What the sign-in of a claim through `server` trusts beyond this phone's
+/// own checks. Where they refused the certificate the code named, that is
+/// the authority `anchor` of the grant where it vouches for the chain the
+/// server showed with it, for the server's name and with room in the
+/// record, so the phone follows the certificates it renews, else that
+/// certificate.
+fn trust_of(server: &Server, anchor: Option<&Anchor>) -> record::Trust {
+    let trust = server.trust();
+    let vouched = anchor.filter(|anchor| {
+        trust.leaf().is_some()
+            && anchor.fits()
+            && server
+                .seen()
+                .is_some_and(|seen| anchor.vouches(server.address(), &seen.chain))
+    });
+    vouched.map_or(trust, |anchor| record::Trust::Anchor(anchor.clone()))
 }
 
 /// Lets go of the code of the join that sent `request`, which its claim
@@ -2400,14 +2430,12 @@ mod tests {
     fn phone_keeps_only_own_certificate() {
         let _turn = turn();
         let (certificate, authority) = TestCertificate::signed();
-        // The phone's system trusts the authority, as the PC's did.
+        let found = anchor::of_root(&authority);
+        // The phone's system trusts the authority, as the PC's did, so it
+        // keeps neither it nor the certificate.
         certificate::trust_authority(Some(authority));
-        let (address, claimed, _) = claimed(
-            certificate,
-            &nobody,
-            (false, false, false),
-            |agreement, grant, session| claim_answer(agreement, &grant, &session),
-        );
+        let (address, claimed, _) =
+            claimed(certificate, &nobody, (false, false, false), handing(found));
         certificate::trust_authority(None);
         assert_eq!(claimed.unwrap(), ClaimStatus::Joined);
         assert_eq!(
@@ -2418,6 +2446,228 @@ mod tests {
             session::kept_record().unwrap().unwrap().trust,
             RecordTrust::None
         );
+    }
+
+    /// Makes the phone's own checks trust an authority of other names than
+    /// the server's, as Android's know authorities, but none at home, and
+    /// refuse its chain as one of an unknown issuer.
+    fn phone_checks() {
+        certificate::trust_authority(Some(TestCertificate::signed().1));
+    }
+
+    /// The answer to a claim whose grant hands the phone `anchor`.
+    fn handing(anchor: Anchor) -> impl FnOnce(&Agreement, Grant, Value) -> String {
+        move |agreement, grant, session| {
+            let grant = Grant {
+                anchor: Some(anchor),
+                ..grant
+            };
+            claim_answer(agreement, &grant, &session)
+        }
+    }
+
+    /// Moves the sign-in kept, with what it trusts, to the server at
+    /// `address`, as the same server on another port.
+    fn keep_at(address: &str) {
+        let kept = session::kept_record().unwrap().unwrap();
+        let stored = session::Stored {
+            server: address.to_owned(),
+            ..kept.stored().unwrap()
+        };
+        session::forget().unwrap();
+        session::keep(&stored, &kept.key().unwrap(), kept.trust).unwrap();
+    }
+
+    /// How a request of the sign-in kept goes at a server that shows
+    /// `certificate`. Once this device refused it, a client that trusts it
+    /// asks once more, so the server ends.
+    fn health_at(certificate: TestCertificate) -> Result<Value> {
+        let pin = certificate.fingerprint.clone();
+        let health = json!({ "service": "vaultime-api" }).to_string();
+        let (address, served) = serve_tls_for(certificate, |_| vec![("200 OK", health)]);
+        keep_at(&address);
+        let online = Online::open().unwrap();
+        let answer = online.call::<Value>(Method::GET, "/healthz", None::<&()>);
+        if answer.is_err() {
+            let api = Server::with_pin(&address, Some(pin)).unwrap();
+            api.send::<Value>(api.request(Method::GET, "/healthz", None))
+                .unwrap()
+                .unwrap();
+        }
+        assert_eq!(served.join().unwrap().len(), 1);
+        answer
+    }
+
+    #[test]
+    fn phone_follows_authority_renewals() {
+        let _turn = turn();
+        let authority = TestAuthority::new();
+        let found = anchor::of_root(&authority.root());
+        phone_checks();
+        let (_, claimed, _) = claimed(
+            authority.leaf("127.0.0.1"),
+            &nobody,
+            (false, false, false),
+            handing(found.clone()),
+        );
+        assert_eq!(claimed.unwrap(), ClaimStatus::Joined);
+        assert_eq!(
+            session::kept_record().unwrap().unwrap().trust,
+            RecordTrust::Anchor(found)
+        );
+        // Each certificate it renews for the server, with a key of its own.
+        for _ in 0..2 {
+            health_at(authority.leaf("127.0.0.1")).unwrap();
+        }
+        // One of an authority set up anew asks as a changed certificate.
+        let other = TestAuthority::new().leaf("127.0.0.1");
+        let changed = other.fingerprint.clone();
+        match health_at(other) {
+            Err(VaultimeError::UntrustedCertificate {
+                fingerprint,
+                pinned: Some(PinnedBy::ThisDevice),
+            }) => assert_eq!(fingerprint, changed),
+            other => panic!("expected a changed certificate, got {other:?}"),
+        }
+        // One for another name stays refused without asking.
+        let error = health_at(authority.leaf("localhost")).unwrap_err();
+        assert!(
+            !matches!(error, VaultimeError::UntrustedCertificate { .. }),
+            "{error:?}"
+        );
+        certificate::trust_authority(None);
+    }
+
+    #[test]
+    fn phone_keeps_leaf_without_authority() {
+        // A grant without one, one of another authority, and one larger
+        // than the record has room for, as of RSA.
+        let _turn = turn();
+        let authority = TestAuthority::new();
+        let rsa = TestAuthority::with_key(
+            rcgen::KeyPair::generate_rsa_for(&rcgen::PKCS_RSA_SHA256, rcgen::RsaKeySize::_2048)
+                .unwrap(),
+        );
+        let other = anchor::of_root(&TestAuthority::new().root());
+        let cases = [
+            (authority.leaf("127.0.0.1"), None),
+            (authority.leaf("127.0.0.1"), Some(other)),
+            (rsa.leaf("127.0.0.1"), Some(anchor::of_root(&rsa.root()))),
+        ];
+        phone_checks();
+        for (certificate, handed) in cases {
+            let pin = certificate.fingerprint.clone();
+            let (_, claimed, _) = claimed(
+                certificate,
+                &nobody,
+                (false, false, false),
+                move |agreement, grant, session| {
+                    let grant = Grant {
+                        anchor: handed,
+                        ..grant
+                    };
+                    claim_answer(agreement, &grant, &session)
+                },
+            );
+            assert_eq!(claimed.unwrap(), ClaimStatus::Joined);
+            assert_eq!(
+                session::kept_record().unwrap().unwrap().trust,
+                RecordTrust::Leaf(pin)
+            );
+            session::forget().unwrap();
+        }
+        certificate::trust_authority(None);
+    }
+
+    #[test]
+    fn sign_out_through_kept_authority() {
+        // At a certificate the authority renewed, from its slot once the
+        // server failed it.
+        let _turn = turn();
+        let authority = TestAuthority::new();
+        let found = anchor::of_root(&authority.root());
+        phone_checks();
+        let (_, claimed, _) = claimed(
+            authority.leaf("127.0.0.1"),
+            &nobody,
+            (false, false, false),
+            handing(found),
+        );
+        claimed.unwrap();
+        let failed = r#"{"error":{"message":"busy"}}"#.to_owned();
+        let (address, served) = serve_tls_for(authority.leaf("127.0.0.1"), |_| {
+            vec![
+                ("503 Service Unavailable", failed),
+                ("200 OK", r#"{"success":true}"#.into()),
+            ]
+        });
+        keep_at(&address);
+        session::forget_and_end().unwrap();
+        assert_eq!(session::kept().unwrap(), None);
+        session::end_pending_sign_outs();
+        certificate::trust_authority(None);
+        let requests = served.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        for sent in requests {
+            assert!(
+                sent.head.starts_with("POST /v2/auth/logout "),
+                "{}",
+                sent.head
+            );
+            assert_eq!(sent.json()["refresh_token"], "refresh");
+        }
+    }
+
+    #[test]
+    fn failed_keep_ends_through_authority() {
+        // A sign-out the server did not hear of keeps the authority.
+        let _turn = turn();
+        let authority = TestAuthority::new();
+        let found = anchor::of_root(&authority.root());
+        phone_checks();
+        let certificate = authority.leaf("127.0.0.1");
+        let pin = certificate.fingerprint.clone();
+        let (phone, pc, key) = (
+            device("phone-1", "b"),
+            signing("pc-1", "a"),
+            AccountKey::new().unwrap(),
+        );
+        let (_, served) = serve_tls_for(certificate, |address| {
+            let link = opened_link(address, &key, &pin);
+            let (started, request) = joined_by(&link, &phone);
+            let (_, agreement, _) = read_request(&link, Some(&request), &pc, &nobody)
+                .unwrap()
+                .unwrap();
+            *joining() = Some(PhoneLink::Joined(Box::new(started)));
+            let grant = Grant {
+                account_key: key.stored().into(),
+                device_id: pc.device_id.clone(),
+                ledger_keys: pc.sent_keys(),
+                proofs: Vec::new(),
+                anchor: Some(found.clone()),
+            };
+            vec![
+                (
+                    "200 OK",
+                    claim_answer(&agreement, &grant, &handed_out(&key)),
+                ),
+                (super::super::fake::NO_ANSWER, String::new()),
+                ("200 OK", r#"{"success":true}"#.into()),
+            ]
+        });
+        // The store takes no record, then the sign-out's slot.
+        secure_storage::fail_next(1, false);
+        claim(&phone, &nobody, &mut |_| Ok(()), &mut |_, _| Ok(())).unwrap_err();
+        let slot: Value =
+            serde_json::from_str(&secure_storage::load_pending_sign_out(0).unwrap().unwrap())
+                .unwrap();
+        assert_eq!(slot["anchor"], serde_json::to_value(&found).unwrap());
+        assert!(slot.get("pin").is_none(), "{slot}");
+        session::end_pending_sign_outs();
+        certificate::trust_authority(None);
+        let requests = served.join().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[2].head.starts_with("POST /v2/auth/logout "));
     }
 
     #[test]
