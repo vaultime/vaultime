@@ -401,6 +401,22 @@ pub fn boot_asking_in_page(app_dir: PathBuf, restore: bool) -> Result<Core, Star
     })
 }
 
+/// Starts as `boot` does for work in the background, on a data folder the
+/// app's start settled, see `integrity::ledger::settled`: it never lets the
+/// credential store ask, never starts from a backup and makes no ledger
+/// key. None where the database does not open, as the app's start asks
+/// the player then.
+pub fn boot_in_background(app_dir: PathBuf) -> Result<Option<Core>, String> {
+    let started = integrity::ledger::without_new_keys(|| {
+        crate::secure_storage::quietly(|| boot(app_dir, |_, _| false))
+    });
+    match started {
+        Ok(core) => Ok(Some(core)),
+        Err(Stop::Declined) => Ok(None),
+        Err(Stop::Fatal(message)) => Err(message),
+    }
+}
+
 /// Writes panics to the log file as well. Release builds on Windows have no
 /// console, where the default hook prints them. Set first, so it hears a
 /// panic in the start of Android's activity too, and once in a process, as

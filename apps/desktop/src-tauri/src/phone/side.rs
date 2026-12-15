@@ -183,6 +183,30 @@ pub(crate) fn read_now(
     context: &AppContext,
 ) -> Result<UsageRead> {
     let _reading = READING.lock().unwrap_or_else(PoisonError::into_inner);
+    read_held(side, db, context)
+}
+
+/// Reads as `read_now` does for a pass in the background, unless
+/// `window_runs` says, once no other read runs, that the window runs on
+/// the core, which reads what Android holds itself, later than the copy
+/// of the journal the pass took, so a read of the pass after it would
+/// read older play.
+#[cfg(test)]
+pub(crate) fn read_unless_window(
+    side: &dyn PhoneSide,
+    db: &Database,
+    context: &AppContext,
+    window_runs: impl FnOnce() -> bool,
+) -> Result<Option<UsageRead>> {
+    let _reading = READING.lock().unwrap_or_else(PoisonError::into_inner);
+    if window_runs() {
+        return Ok(None);
+    }
+    read_held(side, db, context).map(Some)
+}
+
+/// The read of `read_now`, while it holds `READING`.
+fn read_held(side: &dyn PhoneSide, db: &Database, context: &AppContext) -> Result<UsageRead> {
     let packages = games::packages(db)?;
     let journal_dir = context.app_dir.join(USAGE_JOURNAL_DIR);
     journal::leave_packages(&journal_dir, &packages);

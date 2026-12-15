@@ -92,6 +92,7 @@ use identity::switch_identity;
 #[cfg(test)]
 pub(crate) use identity::test_pc;
 pub use identity::this_device;
+pub(crate) use identity::without_new_keys;
 pub use lifecycle::Begun;
 pub(crate) use lifecycle::Head;
 pub use lifecycle::Takeover;
@@ -123,6 +124,8 @@ pub(crate) use lifecycle::write_takeover_files;
 pub(crate) use lifecycle::{last_named_device, named_device};
 pub(crate) use loading::begin_as_copy;
 pub(crate) use loading::note_copying;
+#[cfg(test)]
+pub(crate) use loading::settled;
 pub use loading::{Folder, load_key};
 pub(crate) use pins::StoredPin;
 pub(crate) use pins::adopt;

@@ -12,6 +12,7 @@
 
 use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -33,6 +34,9 @@ pub(crate) struct Opened {
     /// The pairing's turns, tickets and joins, so syncs with a paired
     /// computer take turns whoever starts them.
     pub(crate) pairing: Arc<Pairing>,
+    /// Whether the window runs on this core, with the upkeep, the
+    /// automatic backups and the reads of the ledger key it starts.
+    pub(super) window: AtomicBool,
     /// The data folder as the system names it, see `same_folder`.
     folder: PathBuf,
     /// Locked for as long as the process runs. The system lets it go when
@@ -50,6 +54,7 @@ impl Opened {
             asset_cache_dir: core.asset_cache_dir,
             appearance_dir: core.appearance_dir,
             pairing: Arc::default(),
+            window: AtomicBool::new(false),
             folder,
             _lock: lock,
         }
@@ -57,6 +62,19 @@ impl Opened {
 
     pub(crate) fn assets(&self) -> AssetManager {
         AssetManager::new(self.asset_cache_dir.clone())
+    }
+
+    /// Notes that the window runs on this core from now on.
+    #[cfg(mobile)]
+    pub(crate) fn note_window(&self) {
+        self.window.store(true, Ordering::Release);
+    }
+
+    /// Whether the window runs on this core, whose upkeep then builds the
+    /// play slices.
+    #[cfg(test)]
+    pub(crate) fn window_runs(&self) -> bool {
+        self.window.load(Ordering::Acquire)
     }
 
     /// The pairing of this core, which asks `side` for the network at home
@@ -89,9 +107,31 @@ pub(crate) type Taken = (Arc<Opened>, Option<String>);
 /// Takes the lock on the data folder for an open, once it is ready to.
 type TakeLock<'a, E> = &'a dyn Fn() -> Result<File, E>;
 
+/// Why a holder opened no core.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Unopened {
+    /// Another process holds the data folder, as while Android ends the
+    /// last one.
+    Elsewhere,
+    /// The data folder did not open, for this reason.
+    Failed(String),
+}
+
+impl Unopened {
+    fn message(self) -> String {
+        match self {
+            Self::Elsewhere => HELD_ELSEWHERE.into(),
+            Self::Failed(message) => message,
+        }
+    }
+}
+
 /// Holds the core of one data folder once it opened.
 pub(crate) struct Holder {
     held: Mutex<Option<Arc<Opened>>>,
+    /// Held while a pass in the background runs on the core.
+    #[cfg(test)]
+    pub(crate) pass: Mutex<()>,
     /// How long an open waits for another process to let go of the folder.
     lock_wait: Duration,
 }
@@ -116,6 +156,8 @@ impl Holder {
     pub(crate) const fn waiting(lock_wait: Duration) -> Self {
         Self {
             held: Mutex::new(None),
+            #[cfg(test)]
+            pass: Mutex::new(()),
             lock_wait,
         }
     }
@@ -125,7 +167,8 @@ impl Holder {
     /// the player after a start from a backup.
     pub(crate) fn open_asking(&self, app_dir: &Path, restore: bool) -> Result<Taken, StartNotice> {
         let stopped = |message| StartNotice::Stopped { message };
-        let opened = self.take(app_dir, stopped, |lock| {
+        let refused = |unopened: Unopened| stopped(unopened.message());
+        let opened = self.take(app_dir, true, refused, |lock| {
             fs::create_dir_all(app_dir).map_err(|error| {
                 stopped(format!(
                     "Vaultime could not create its data folder {}. {error}",
@@ -138,26 +181,53 @@ impl Holder {
         opened.ok_or_else(|| stopped("Vaultime did not open its data folder.".into()))
     }
 
+    /// The core open on `app_dir`, opened as a pass in the background opens
+    /// it where none is: only on a data folder that the app's start settled,
+    /// see `settled`, never letting the credential store ask, never from a
+    /// backup and never making a database, a device id or a ledger key, see
+    /// `boot::boot_in_background`. None where a start needs any of that,
+    /// which the app's start does.
+    #[cfg(test)]
+    pub(crate) fn open_quietly(&self, app_dir: &Path) -> Result<Option<Arc<Opened>>, Unopened> {
+        let opened = self.take(
+            app_dir,
+            false,
+            |unopened| unopened,
+            |lock| {
+                if !settled(app_dir).map_err(Unopened::Failed)? {
+                    return Ok(None);
+                }
+                let lock = lock()?;
+                let core =
+                    boot::boot_in_background(app_dir.to_owned()).map_err(Unopened::Failed)?;
+                Ok(core.map(|core| (core, lock)))
+            },
+        )?;
+        Ok(opened.map(|(core, _)| core))
+    }
+
     /// The core open on `app_dir`, or the one `open` opens with the lock
-    /// it takes from its first argument. An open that fails or opens
-    /// nothing leaves nothing held and lets go of the lock.
+    /// it takes from its first argument, whose file it makes with
+    /// `create_lock`. An open that fails or opens nothing leaves nothing
+    /// held and lets go of the lock.
     fn take<E>(
         &self,
         app_dir: &Path,
-        refused: impl Fn(String) -> E,
+        create_lock: bool,
+        refused: impl Fn(Unopened) -> E,
         open: impl FnOnce(TakeLock<'_, E>) -> Result<Option<(Core, File)>, E>,
     ) -> Result<Option<Taken>, E> {
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(core) = held.as_ref() {
             if !same_folder(&core.folder, app_dir) {
-                return Err(refused(format!(
+                return Err(refused(Unopened::Failed(format!(
                     "Vaultime opened {} in this run and opens no other data folder.",
                     core.context.app_dir.display()
-                )));
+                ))));
             }
             return Ok(Some((Arc::clone(core), None)));
         }
-        let lock = || take_lock(app_dir, self.lock_wait).map_err(&refused);
+        let lock = || take_lock(app_dir, create_lock, self.lock_wait).map_err(&refused);
         let began = Instant::now();
         let Some((core, lock)) = open(&lock)? else {
             return Ok(None);
@@ -176,18 +246,35 @@ fn same_folder(held: &Path, asked: &Path) -> bool {
     held == asked || fs::canonicalize(asked).is_ok_and(|asked| asked == held)
 }
 
+/// Whether the app's start settled the data folder `app_dir`: it made the
+/// lock's file, the database and the device id, and the ledger key goes on
+/// as it left it, see `integrity::ledger::settled`. Reads only.
+#[cfg(test)]
+fn settled(app_dir: &Path) -> Result<bool, String> {
+    use crate::constants::{DATABASE_FILE, DEVICE_ID_FILE};
+
+    let made = [CORE_LOCK_FILE, DATABASE_FILE, DEVICE_ID_FILE]
+        .iter()
+        .all(|name| app_dir.join(name).is_file());
+    if !made {
+        return Ok(false);
+    }
+    crate::integrity::ledger::settled(app_dir).map_err(|error| error.user_message())
+}
+
 /// The lock on the core of the data folder `app_dir`, once no other
-/// process holds it, waiting at most `wait`.
-fn take_lock(app_dir: &Path, wait: Duration) -> Result<File, String> {
+/// process holds it, waiting at most `wait`, on a file it makes with
+/// `create`.
+fn take_lock(app_dir: &Path, create: bool, wait: Duration) -> Result<File, Unopened> {
     let path = app_dir.join(CORE_LOCK_FILE);
     let failed = |error: std::io::Error| {
-        format!(
+        Unopened::Failed(format!(
             "Vaultime could not lock its data folder at {}. {error}",
             path.display()
-        )
+        ))
     };
     let file = File::options()
-        .create(true)
+        .create(create)
         .truncate(false)
         .write(true)
         .open(&path)
@@ -199,7 +286,7 @@ fn take_lock(app_dir: &Path, wait: Duration) -> Result<File, String> {
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(CORE_LOCK_POLL_MS));
             }
-            Err(TryLockError::WouldBlock) => return Err(HELD_ELSEWHERE.into()),
+            Err(TryLockError::WouldBlock) => return Err(Unopened::Elsewhere),
             Err(TryLockError::Error(error)) => return Err(failed(error)),
         }
     }

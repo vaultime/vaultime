@@ -18,6 +18,8 @@ pub(crate) mod documents;
 pub(crate) mod network;
 #[cfg(mobile)]
 pub(crate) mod notices;
+#[cfg(test)]
+pub(crate) mod pass;
 pub(crate) mod shared;
 pub(crate) mod side;
 #[cfg(mobile)]

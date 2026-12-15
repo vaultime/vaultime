@@ -252,13 +252,15 @@ fn discard(app_context: &AppContext, backup_id: &str) -> Result<()> {
 }
 
 /// Merges the newest backup of every PC merged here before that has a newer
-/// one, as far as it needs no choice of the player. Returns what it did,
-/// with the backups that still wait for the player.
+/// one, as far as it needs no choice of the player, each while `more` says
+/// so, as a pass in the background has a budget. Returns what it did, with
+/// the backups that still wait for the player.
 pub fn merge_due_cloud_backups(
     db: &Database,
     asset_manager: &AssetManager,
     app_context: &AppContext,
     cloud: &Cloud,
+    more: &dyn Fn() -> bool,
 ) -> Result<Vec<AutoMerge>> {
     // Before anything downloads, as none of it could come in.
     ledger::ensure_shareable()?;
@@ -288,7 +290,8 @@ pub fn merge_due_cloud_backups(
     }
     if !due.is_empty() {
         let registered = remote::registered_keys(cloud)?;
-        for pc in due {
+        // One left out stays due for the next check.
+        for pc in due.into_iter().take_while(|_| more()) {
             if let Some((merge, retry)) = merge_one(
                 db,
                 asset_manager,
@@ -819,7 +822,7 @@ mod tests {
 
         fn merge_due(&self, cloud: &Cloud) -> Vec<AutoMerge> {
             self.act();
-            merge_due_cloud_backups(&self.db, &self.assets, &self.context, cloud).unwrap()
+            merge_due_cloud_backups(&self.db, &self.assets, &self.context, cloud, &|| true).unwrap()
         }
     }
 
@@ -1293,6 +1296,7 @@ mod tests {
             &desktop.assets,
             &desktop.context,
             &Cloud(&online),
+            &|| true,
         )
         .unwrap()
     }
@@ -1314,6 +1318,7 @@ mod tests {
             &desktop.assets,
             &desktop.context,
             &Cloud(&online),
+            &|| true,
         );
         assert_eq!(refused.unwrap_err().kind(), "locked");
     }

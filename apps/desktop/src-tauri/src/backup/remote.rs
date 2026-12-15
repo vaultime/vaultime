@@ -694,6 +694,21 @@ struct Uploaded {
     fingerprint: String,
 }
 
+/// Adds an upload to the history of backups, whichever started it. A
+/// failure here fails no upload.
+pub(crate) fn note_upload(db: &Database, result: &RemoteBackupUploadResult) {
+    let summary = &result.payload_summary;
+    if let Err(error) = crate::db::repo::backup_snapshots::create_snapshot(
+        db,
+        Some(&summary.source_device_id),
+        &summary.overall_checksum,
+        Some(&result.backup.storage_key),
+        Some("Cloud backup"),
+    ) {
+        warn!("failed to record backup snapshot: {error}");
+    }
+}
+
 fn remember_upload(db: &Database, backup_id: &str, fingerprint: &str) {
     let uploaded = Uploaded {
         backup_id: backup_id.to_owned(),

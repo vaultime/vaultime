@@ -315,7 +315,36 @@ pub(super) fn add_own_keys(keys: &HashSet<String>) -> Result<()> {
     }
 }
 
+thread_local! {
+    /// Whether this thread leaves a new key of this PC to the app's start.
+    static NO_NEW_KEYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `work` making no new key of this PC on this thread, as a start in
+/// the background leaves one to the app's start: what would make one fails
+/// before it writes anything.
+pub(crate) fn without_new_keys<T>(work: impl FnOnce() -> T) -> T {
+    struct Back(bool);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            NO_NEW_KEYS.set(self.0);
+        }
+    }
+    let _back = Back(NO_NEW_KEYS.replace(true));
+    work()
+}
+
 pub(super) fn random_seed() -> Result<[u8; 32]> {
+    if NO_NEW_KEYS.get() {
+        return Err(VaultimeError::Integrity(
+            concat!(
+                "a new key of this ",
+                device!(),
+                " waits for the app's start"
+            )
+            .into(),
+        ));
+    }
     let mut seed = [0; 32];
     getrandom::fill(&mut seed)
         .map_err(|error| VaultimeError::Integrity(format!("no randomness for a key: {error}")))?;

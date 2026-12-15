@@ -100,6 +100,7 @@ fn open_core(app: &AppHandle, app_dir: &Path, restore: bool) -> Option<StartNoti
 }
 
 fn run(app: &AppHandle, core: &Opened) {
+    core.note_window();
     let database = Arc::clone(&core.database);
     boot::start_automatic_backups(Arc::clone(&database), core.assets(), core.context.clone());
     boot::start_key_retries(app.clone(), Arc::clone(&database));

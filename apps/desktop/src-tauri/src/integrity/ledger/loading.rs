@@ -111,6 +111,20 @@ pub fn load_key(app_dir: &Path, device_id: &str) -> Result<Folder> {
     Ok(Folder::Own)
 }
 
+/// Whether a start in `app_dir` would go on with the key a start before
+/// left: a binding names it, kept where the next start finds it, the ledger
+/// under it began, and the folder is no copy, so a start in the background
+/// converts nothing and, but for a key the store lost, makes no key.
+#[cfg(test)]
+pub(crate) fn settled(app_dir: &Path) -> Result<bool> {
+    Ok(binding::read(app_dir)?.is_some_and(|found| {
+        !found.copied()
+            && found.copied_from.is_none()
+            && !found.unbegun
+            && found.kept != Kept::Memory
+    }))
+}
+
 /// Makes this PC the one `loaded` says, as `device_id`.
 fn install_loaded(app_dir: &Path, device_id: &str, loaded: Loaded) -> Result<()> {
     // A key whose ledger did not begin is listed once it did.

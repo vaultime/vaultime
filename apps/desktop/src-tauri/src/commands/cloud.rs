@@ -190,7 +190,7 @@ pub async fn cloud_back_up_if_due(
             }
             match checked? {
                 Checked::Uploaded(result) => {
-                    note_upload(&db, &result);
+                    backup::remote::note_upload(&db, &result);
                     Ok(Some(*result))
                 }
                 Checked::Unneeded | Checked::Later(_) => Ok(None),
@@ -268,7 +268,8 @@ fn merge(
 fn merge_due(app: &AppHandle, cloud: &Cloud) -> Result<Vec<AutoMerge>, VaultimeError> {
     let (db, assets) = (app.state::<Arc<Database>>(), app.state::<AssetManager>());
     let context = app.state::<AppContext>();
-    let done = backup::cloud_merge::merge_due_cloud_backups(&db, &assets, &context, cloud)?;
+    let done =
+        backup::cloud_merge::merge_due_cloud_backups(&db, &assets, &context, cloud, &|| true)?;
     // After the merges, so images that fail again never hold them up.
     let filled = backup::remote::fill_in_artwork(&db, &assets, &context.app_dir, cloud);
     if filled > 0
@@ -289,19 +290,8 @@ fn upload(app: &AppHandle, cloud: &Cloud) -> Result<RemoteBackupUploadResult, Va
         &app.state::<AppContext>(),
         cloud,
     )?;
-    note_upload(&db, &result);
+    backup::remote::note_upload(&db, &result);
     Ok(result)
-}
-
-/// Adds an upload to the history of backups.
-fn note_upload(db: &Database, result: &RemoteBackupUploadResult) {
-    record_snapshot(
-        db,
-        &result.payload_summary.source_device_id,
-        &result.payload_summary.overall_checksum,
-        &result.backup.storage_key,
-        "Cloud backup",
-    );
 }
 
 fn restore(
