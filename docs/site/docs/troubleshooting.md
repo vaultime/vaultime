@@ -68,7 +68,7 @@ The reason is under the session in the journal and in the game's event log. The 
 
 ### Why is a session Recovered?
 
-Vaultime was not running when the session ended, for example after a crash, a power cut or when it was ended from the task manager. It closed the session on its next start with the time up to its last note.
+Vaultime was not running when the session ended, for example after a crash, a power cut or when it was ended from the task manager. It closed the session on its next start with the time up to its last note. When the system asks Vaultime to quit, as at a logout or a shutdown, it closes its sessions first, as **Quit Vaultime** in the tray does. The AppImage is the exception: it runs from a mount that the system ends at the same moment, so a logout may still leave a session to close as Recovered.
 
 ### Settings says sessions are missing
 

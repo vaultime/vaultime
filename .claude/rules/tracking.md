@@ -33,6 +33,12 @@ each step works.
   evdev on Linux, and GameController's extended gamepads on macOS, read on
   the main queue only (`platform/controller/`). Never open keyboards or
   mice directly.
+- On Linux SIGTERM, SIGHUP and SIGINT quit Vaultime as the tray's Quit
+  does (`platform/quit_signals.rs`), so a logout or a shutdown closes the
+  running sessions. The same signal again ends it at once. The AppImage's
+  runtime unmounts its squashfs on the same SIGTERM, which systemd sends
+  to the whole scope, so there a quit may fault on code not yet read in.
+  Accepted and said in the docs: only the runtime could keep the mount.
 - A Mac holds an `NSProcessInfo` activity while Vaultime runs, so App Nap
   never slows the tracker's ticks, and an observer of AppKit's activation
   reports keeps the front app for the tracker. A start from the login item

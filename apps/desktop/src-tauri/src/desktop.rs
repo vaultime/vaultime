@@ -133,6 +133,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let live = Arc::new(LiveSessions::default());
     let after_play = after_play(app.handle(), &core);
     app.manage(Arc::clone(&after_play));
+    #[cfg(target_os = "linux")]
+    quit_on_signals(app.handle());
     let engine = TrackingEngine::start(
         Arc::clone(&database),
         Arc::clone(&live),
@@ -282,6 +284,18 @@ fn keep_out_of_app_nap() {
         std::mem::forget(activity);
     });
     info!("kept out of App Nap while Vaultime runs");
+}
+
+/// Quits as the tray's Quit does once Linux asks Vaultime to end, as at a
+/// logout or a shutdown, so the running sessions close as they do then.
+/// Before the tracker starts, so it covers its first session, as the quit
+/// waits for the setup, which hands the tracker to the app.
+#[cfg(target_os = "linux")]
+fn quit_on_signals(app: &tauri::AppHandle) {
+    let app = app.clone();
+    if let Err(error) = crate::platform::quit_signals::watch(move || app.exit(0)) {
+        log::warn!("a logout or a shutdown would leave the running sessions to recover: {error}");
+    }
 }
 
 /// Says why Vaultime cannot start and quits. Nothing runs yet at this point,
