@@ -39,6 +39,10 @@ For whether you are there:
 
 When Vaultime cannot tell which window is in front or whether you are there, it falls back to the game's own activity: a game counts as active while it uses the processor or while input came in recently. That keeps the totals close, but a game that keeps working in a menu while you are away can count as active.
 
+## Locked screen on Linux
+
+While the lock screen of KDE Plasma or GNOME is up, on X11 and on Wayland, no game counts as in front, whatever window the desktop still names. These lock screens tell the system that they are up. Those of Sway, Hyprland and niri do not, so there the game behind the lock screen stays in front for Vaultime, and only input decides.
+
 ## Controllers on Linux
 
 Vaultime reads every device the system reports as a gamepad or joystick under `/dev/input`. It never opens keyboards or mice. Most desktops give the person at the PC access to game controllers. A controller that does not open at first, as before the desktop gave access to it, is tried again at every check. If yours never gives access, controller input is not seen and the log file says so.

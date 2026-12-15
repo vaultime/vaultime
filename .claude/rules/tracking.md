@@ -70,6 +70,10 @@ each step works.
   hide the program. A launcher or another game below the same gamescope
   leaves the focus inside it unknown (`Front::Unknown`), so input decides
   as without a known focus. Launchers start games too and never count so.
+- On Linux a session whose lock screen is up, by logind's `LockedHint`
+  (`front/lock.rs`), shows nothing in front, as the window manager may
+  still name the window before the lock screen. KDE Plasma's and GNOME's
+  lock screens set it, those of Sway, Hyprland and niri do not.
 - On Linux SIGTERM, SIGHUP and SIGINT quit Vaultime as the tray's Quit
   does (`platform/quit_signals.rs`), so a logout or a shutdown closes the
   running sessions. The same signal again ends it at once. The AppImage's

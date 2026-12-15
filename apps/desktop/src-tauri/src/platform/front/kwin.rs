@@ -393,14 +393,12 @@ fn failed(error: impl std::error::Error + Send + Sync + 'static) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufRead, BufReader};
     use std::os::unix::fs::PermissionsExt;
-    use std::process::{Child, Command, Stdio};
 
     use super::*;
     use crate::platform::front::Backend;
-    use crate::platform::front::tests::wait_for;
-    use crate::test_support::{Scratch, scratch};
+    use crate::platform::front::tests::{Bus, wait_for};
+    use crate::test_support::scratch;
 
     /// The plugin name of the tests.
     const TEST_PLUGIN: &str = "vaultime-front-test";
@@ -429,54 +427,6 @@ mod tests {
         assert!(script.contains(r#"var target = ":1.42";"#));
         assert!(script.contains(&format!(r#""{CALLBACK_PATH}", "{CALLBACK_INTERFACE}""#)));
         assert!(!script.contains('@'));
-    }
-
-    /// A bus of the test's own, as the session's would let the test reach
-    /// the `KWin` of the desktop it runs on.
-    struct Bus {
-        daemon: Child,
-        address: String,
-        _folder: Scratch,
-    }
-
-    impl Bus {
-        fn start() -> Self {
-            let folder = scratch("bus");
-            fs::create_dir_all(&folder).unwrap();
-            let mut daemon = Command::new("dbus-daemon")
-                .args(["--session", "--nofork", "--print-address=1"])
-                .arg(format!(
-                    "--address=unix:path={}",
-                    folder.join("bus").display()
-                ))
-                .stdout(Stdio::piped())
-                .spawn()
-                .expect("dbus-daemon runs the fake KWin's bus");
-            let mut address = String::new();
-            BufReader::new(daemon.stdout.take().unwrap())
-                .read_line(&mut address)
-                .unwrap();
-            Self {
-                daemon,
-                address: address.trim().to_owned(),
-                _folder: folder,
-            }
-        }
-
-        fn connect(&self) -> Connection {
-            zbus::blocking::connection::Builder::address(self.address.as_str())
-                .unwrap()
-                .method_timeout(KWIN_CALL_TIMEOUT)
-                .build()
-                .unwrap()
-        }
-    }
-
-    impl Drop for Bus {
-        fn drop(&mut self) {
-            let _ = self.daemon.kill();
-            let _ = self.daemon.wait();
-        }
     }
 
     /// Where the fake `KWin` serves a script it loaded.
@@ -608,7 +558,7 @@ mod tests {
             paths,
             ran,
         };
-        let kwin = zbus::blocking::connection::Builder::address(bus.address.as_str())
+        let kwin = zbus::blocking::connection::Builder::address(bus.address())
             .unwrap()
             .name(KWIN)
             .unwrap()

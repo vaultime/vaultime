@@ -255,6 +255,14 @@ fn front_process(
     }
 }
 
+/// The process in front and whether that is known, by `front`, unless the
+/// session's lock screen is up, `locked`, which then has the focus, whatever
+/// window the window manager still names.
+#[cfg(any(target_os = "linux", test))]
+fn unless_locked(locked: bool, front: impl FnOnce() -> (Option<u32>, bool)) -> (Option<u32>, bool) {
+    if locked { (None, true) } else { front() }
+}
+
 /// Whether `window`, the X server's window in front on Wayland, is one of
 /// the windows the window manager lists as its clients, `clients`, None
 /// where it lists none. `KWin` since Plasma 6.5 and wlroots since 0.20
@@ -462,10 +470,12 @@ mod imp {
     }
 
     pub fn foreground() -> (Option<u32>, bool) {
-        let x11 = with_x11(X11::foreground_pid);
-        let wayland = wayland_session();
-        let compositor = if wayland { front::focus() } else { None };
-        super::front_process(x11, compositor, wayland, front::is_x_server)
+        super::unless_locked(front::session_locked(), || {
+            let x11 = with_x11(X11::foreground_pid);
+            let wayland = wayland_session();
+            let compositor = if wayland { front::focus() } else { None };
+            super::front_process(x11, compositor, wayland, front::is_x_server)
+        })
     }
 
     /// Whether the idle time read sees input to every window. On Wayland
@@ -1217,6 +1227,13 @@ mod tests {
             front_process(None, Some(unnamed), true, no_x_server),
             (None, true)
         );
+    }
+
+    #[test]
+    fn locked_session_shows_nothing() {
+        assert_eq!(unless_locked(true, || (Some(7), true)), (None, true));
+        assert_eq!(unless_locked(false, || (Some(7), true)), (Some(7), true));
+        assert_eq!(unless_locked(false, || (None, false)), (None, false));
     }
 
     #[test]

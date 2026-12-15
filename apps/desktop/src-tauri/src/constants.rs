@@ -162,6 +162,9 @@ pub const KWIN_START_TIMEOUT: Duration = Duration::from_secs(5);
 /// The wait between two tries to load the script while `KWin` still unloads
 /// the one before, which it does on its next turn.
 pub const KWIN_UNLOAD_POLL: Duration = Duration::from_millis(50);
+/// How long a call to logind over the system bus may take, as the tracker
+/// asks it at every tick whether the session's lock screen is up.
+pub const LOGIND_CALL_TIMEOUT: Duration = Duration::from_secs(1);
 /// How often connected controllers are read on Windows. `XInput` only reports
 /// the current state, so this has to be short enough to catch a quick press.
 pub const CONTROLLER_SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
