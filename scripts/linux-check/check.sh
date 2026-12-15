@@ -18,8 +18,8 @@ rustup toolchain install >/dev/null
 run cargo fmt --check
 run cargo clippy --locked --all-targets -q -- -D warnings
 run cargo test --locked -q
-# The tests that start X servers of their own.
-run cargo test --locked -q -- --ignored platform::gamescope::tests game_mode::runner::tests
+# The tests that start X servers and an X session manager of their own.
+run cargo test --locked -q -- --ignored platform::gamescope::tests game_mode::runner::tests platform::session_end::xsmp::tests
 
 cd /src/apps/api || exit 1
 run cargo fmt --check

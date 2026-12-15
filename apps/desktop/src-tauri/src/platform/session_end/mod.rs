@@ -6,6 +6,9 @@
 //! once the display goes, and an `AppImage`'s mount goes with the session's
 //! SIGTERM. gnome-session's client interface on the session bus tells
 //! GNOME's end, and Budgie's, Cinnamon's and MATE's, which serve it too.
+//! The X session management protocol tells KDE Plasma's and XFCE's, and
+//! Vaultime speaks it only where no gnome-session took it, as the older
+//! ones and Cinnamon's and MATE's speak both, and a client registers once.
 //!
 //! Vaultime asks for nothing and shows nothing: it answers each notice at
 //! once and holds the end up no longer than the close takes. A desktop
@@ -20,6 +23,7 @@ use log::{debug, info, warn};
 use crate::constants::SESSION_MANAGER_CALL_TIMEOUT;
 
 mod gnome;
+mod xsmp;
 
 /// What Vaultime does at the notices.
 pub trait Ending: Send + Sync + 'static {
@@ -39,27 +43,50 @@ pub fn watch(app_id: &str, ending: Arc<dyn Ending>) {
     let started = thread::Builder::new()
         .name("vaultime-session-end".into())
         .spawn(move || {
-            let bus = match zbus::blocking::connection::Builder::session()
-                .and_then(|builder| builder.method_timeout(SESSION_MANAGER_CALL_TIMEOUT).build())
-            {
-                Ok(bus) => bus,
-                Err(error) => {
-                    debug!("no session bus tells of the session's end: {error}");
-                    return;
+            if registered_with_gnome(&app_id, &ending) {
+                return;
+            }
+            match xsmp::listen(&ending) {
+                Ok(why) => {
+                    info!("the X session manager no longer tells of the session's end: {why}");
                 }
-            };
-            match gnome::listen(&bus, &app_id, &ending) {
-                Ok(why) => info!("gnome-session no longer tells of the session's end: {why}"),
-                Err(gnome::Refused::NotServed) => {
-                    debug!("no session manager tells of the session's end");
+                Err(xsmp::Refused::NotServed(why)) => {
+                    debug!("{why}, so no session manager tells of the session's end");
                 }
-                Err(gnome::Refused::Failed(error)) => {
-                    warn!("gnome-session does not tell Vaultime of the session's end: {error}");
+                Err(xsmp::Refused::Failed(why)) => {
+                    warn!(
+                        "the X session manager does not tell Vaultime of the session's end: {why}"
+                    );
                 }
             }
         });
     if let Err(error) = started {
         warn!("the end of the login session goes unheard: {error}");
+    }
+}
+
+/// Hears gnome-session as the app `app_id` until it leaves or the session
+/// ends. Returns whether it took Vaultime as a client.
+fn registered_with_gnome(app_id: &str, ending: &Arc<dyn Ending>) -> bool {
+    let bus = match zbus::blocking::connection::Builder::session()
+        .and_then(|builder| builder.method_timeout(SESSION_MANAGER_CALL_TIMEOUT).build())
+    {
+        Ok(bus) => bus,
+        Err(error) => {
+            debug!("no session bus, so no gnome-session tells of the session's end: {error}");
+            return false;
+        }
+    };
+    match gnome::listen(&bus, app_id, ending) {
+        Ok(why) => {
+            info!("gnome-session no longer tells of the session's end: {why}");
+            true
+        }
+        Err(gnome::Refused::NotServed) => false,
+        Err(gnome::Refused::Failed(error)) => {
+            warn!("gnome-session does not tell Vaultime of the session's end: {error}");
+            false
+        }
     }
 }
 

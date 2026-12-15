@@ -174,8 +174,12 @@ pub const SESSION_MANAGER_CALL_TIMEOUT: Duration = Duration::from_secs(2);
 pub const SESSION_END_CHECKPOINT_WAIT: Duration = Duration::from_millis(500);
 /// How long the end of the login session waits for the running sessions to
 /// close before Vaultime answers anyway, below the 10 seconds gnome-session
-/// waits for the answer.
+/// waits for the answer, and the 7 and 10 seconds xfce4-session and
+/// ksmserver wait for their clients to leave after `Die`.
 pub const SESSION_END_CLOSE_WAIT: Duration = Duration::from_secs(5);
+/// How many bytes libSM may write of why it did not connect to the X
+/// session manager, which the log shows.
+pub const XSMP_ERROR_BYTES: usize = 256;
 /// How often connected controllers are read on Windows. `XInput` only reports
 /// the current state, so this has to be short enough to catch a quick press.
 pub const CONTROLLER_SAMPLE_INTERVAL: Duration = Duration::from_millis(250);

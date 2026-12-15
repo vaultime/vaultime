@@ -11,9 +11,10 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PATH=/opt/cargo/bin:$PATH
 
 # dbus-daemon runs the bus of the tests' fake KWin, Xvfb the X servers of
-# the tests of gamescope's reader.
+# the tests of gamescope's reader, libSM and libICE the X session manager of
+# the test of Vaultime's client.
 RUN apt-get update -qq \
- && apt-get install -y -qq curl ca-certificates build-essential pkg-config dbus-daemon xvfb \
+ && apt-get install -y -qq curl ca-certificates build-essential pkg-config dbus-daemon xvfb libsm6 libice6 \
       libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
  && rm -rf /var/lib/apt/lists/*
 

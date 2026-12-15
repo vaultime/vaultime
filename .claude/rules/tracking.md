@@ -186,10 +186,23 @@ each step works.
   that ends after, so no tick opens a session before the quit, answers within
   `SESSION_END_CLOSE_WAIT` and quits. Only a notice of the owner of
   gnome-session's name counts, on the client's path, MATE's sent to the
-  client's name alone. tao leaves GtkApplication's `register-session` off
-  and GTK 3 speaks no X session protocol, so nothing registers on the
-  app's behalf. The tests run a fake gnome-session on a `dbus-daemon` of
-  their own.
+  client's name alone. Where no gnome-session takes Vaultime, the X
+  session management protocol of `SESSION_MANAGER`, which ksmserver of KDE
+  Plasma speaks on X11 and Wayland and xfce4-session too, through libSM and
+  libICE loaded at runtime (`dlopen`, no link dependency): `SaveYourself`
+  of a logout gets the checkpoint and `SaveYourselfDone` at once, `Die`
+  closes the sessions, leaves the manager and quits, nothing ever asks to
+  interact, and the restart style hint is `SmRestartNever`, so a restored
+  session never starts a second Vaultime. The older gnome-session, Cinnamon
+  and MATE speak both, and a client registers once. libICE and libSM end
+  the process on a failed connection or an error of the protocol unless a
+  handler of the app's own takes their place, which Vaultime sets before
+  it connects, and only one thread uses them. tao leaves GtkApplication's
+  `register-session` off and GTK 3 speaks no X session protocol, so
+  nothing registers on the app's behalf. The tests run a fake
+  gnome-session on a `dbus-daemon` of their own, and a fake X session
+  manager through libSM's own side, which an ignored test runs in the Linux
+  check.
 - A Mac holds an `NSProcessInfo` activity while Vaultime runs, so App Nap
   never slows the tracker's ticks, and an observer of AppKit's activation
   reports keeps the front app for the tracker. A start from the login item
