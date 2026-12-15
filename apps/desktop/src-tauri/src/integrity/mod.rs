@@ -959,6 +959,98 @@ fn wall_in_payload(event: &SessionEvent, key: &str) -> Option<String> {
         .and_then(|payload| payload_str(&payload, key).map(str::to_owned))
 }
 
+/// The row of the session `session_id`, which is gone, as its events give
+/// it: its start, game and device from its first event, its end from its
+/// closing event, its time from its newest timing event and its status from
+/// its newest status event, so it passes `chain_problem`. Only events that
+/// check against a pin of the session in a ledger entry that holds give
+/// one, as `pins_confirm` asks of a restored session, so no events without
+/// a pin make up play, and none of a session such an entry notes removed,
+/// see `ledger::held_session_pins`. The chain has to reach every pin, as
+/// one that lost its tail could lack its end or a correction that took
+/// time away. Its trust label is what the checks give it.
+pub(crate) fn session_from_events(conn: &Connection, session_id: &str) -> Result<Option<Session>> {
+    let events = load_session_events(conn, session_id)?;
+    let Some(session) = row_of(session_id, &events) else {
+        return Ok(None);
+    };
+    if chain_problem(&session, &events).is_some() {
+        return Ok(None);
+    }
+    let pins = ledger::held_session_pins(conn, session_id)?;
+    let reached = pins.iter().all(|pin| {
+        parse_payload(&pin.2)
+            .and_then(|payload| ledger::pin_point(&payload).map(|(sequence, _)| sequence))
+            .is_none_or(|sequence| usize::try_from(sequence).is_ok_and(|n| n <= events.len()))
+    });
+    Ok((reached && pins_confirm(&pins, &session, &events)).then_some(session))
+}
+
+/// The row `events`, in order, give the session `id`, see
+/// `session_from_events`, if they name all of it.
+fn row_of(id: &str, events: &[SessionEvent]) -> Option<Session> {
+    let first = events.first()?;
+    let started_at_wall = match first.event_type.as_str() {
+        "started" => first.event_time_wall.clone(),
+        "added_manually" => wall_in_payload(first, "started_at_wall")?,
+        _ => return None,
+    };
+    let newest = |kinds: &[&str]| {
+        events
+            .iter()
+            .rev()
+            .find(|event| kinds.contains(&event.event_type.as_str()))
+    };
+    let last = events.last()?;
+    let ended_at_wall = if TERMINAL_EVENTS.contains(&last.event_type.as_str()) {
+        Some(end_given_by(last)?)
+    } else {
+        None
+    };
+    let timing = newest(&TIMING_EVENTS)?;
+    let [runtime_ms, active_ms, idle_ms] = if timing.event_type == "started" {
+        [0; 3]
+    } else {
+        let payload = parse_payload(&timing.payload_json)?;
+        [
+            payload_i64(&payload, "runtime_ms")?,
+            payload_i64(&payload, "active_ms")?,
+            payload_i64(&payload, "idle_ms")?,
+        ]
+    };
+    let status = newest(&STATUS_EVENTS)?;
+    let (integrity_status, closed_cleanly) = match status.event_type.as_str() {
+        "started" => (STATUS_LOCAL.to_owned(), false),
+        "integrity_flagged" => (STATUS_SUSPICIOUS.to_owned(), false),
+        kind => {
+            let payload = parse_payload(&status.payload_json)?;
+            let closed_cleanly = if TERMINAL_EVENTS.contains(&kind) {
+                payload_bool(&payload, "closed_cleanly")?
+            } else {
+                false
+            };
+            (
+                payload_str(&payload, "integrity_status")?.to_owned(),
+                closed_cleanly,
+            )
+        }
+    };
+    Some(Session {
+        id: id.to_owned(),
+        game_id: wall_in_payload(first, "game_id")?,
+        device_id: wall_in_payload(first, "device_id")?,
+        started_at_wall,
+        ended_at_wall,
+        elapsed_monotonic_ms: runtime_ms,
+        active_ms,
+        idle_ms,
+        runtime_ms,
+        integrity_status,
+        closed_cleanly,
+        ..Session::default()
+    })
+}
+
 /// The events of a session, oldest first.
 pub(crate) fn load_session_events(
     conn: &Connection,

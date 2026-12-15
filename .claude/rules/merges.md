@@ -44,17 +44,21 @@ how each step works.
   database's schema, and a merge checks the rows and hashes it copied
   against its plan. A restore adopts only sessions that pass this way or
   that this PC's earlier pins confirm up to their newest timing event.
-- A library that took in rows pointing at nothing before that check
-  drops them once it holds the ledger key, at a start or as a key that
-  waited reads (`ledger::waiting`), and shares nothing before, as
-  `may_share` waits for it, while its automatic and saved backups and
-  the merges the player starts wait too (`dangling::ensure_none`), as no
-  restore takes their backups. Only the backup before a restore goes, as
-  the restore is the way out. A session whose game or device is gone goes
-  with a `removed` entry, as its check reads neither, so it may be
-  pinned. The rows of a gone session or game go without one, and the
-  history of backups names no device the library lacks. Every foreign key
-  needs its fix there, which a test asks for.
+- A library that took in rows pointing at nothing before that check gives
+  them stand-ins at every start, without the ledger key (`db::dangling`):
+  a game for each game id that sessions name, with the same id, a fixed
+  title, no program, folder or launcher and `stand_in` in its metadata,
+  and a device for each device id that sessions name, of the platform
+  `unknown` and merged. A session's check reads neither row, so its hashes
+  and pins stay, and nothing is signed, removed or noted as the player's.
+  Only rows that still point at nothing go, unsigned: the events, notes,
+  slices and spans of a session not rebuilt and the images, statuses and
+  links of a game nothing names, and the history of backups names no
+  device the library lacks. While a fill fails, `may_share` waits, and so
+  do its automatic and saved backups and the merges the player starts
+  (`dangling::ensure_none`). Only the backup before a restore goes, as the
+  restore is the way out. Every foreign key needs its fix there, which a
+  test asks for.
 - Each merge record keeps `made_at` (`merged::made_after`), which Home
   shows for each other device, and nothing decides by it.
 - A fresh install (`ledger::fresh_install`) that restores another PC's

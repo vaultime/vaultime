@@ -1228,7 +1228,7 @@ fn waiting_key_noted_on_row() {
 }
 
 #[test]
-fn owed_repair_noted_on_row() {
+fn owed_fill_noted_on_row() {
     let (host, guest, listener) = paired([41; 32]);
     guest.act();
     // A row a restore of an older version left, whose removal fails, as on
@@ -1264,7 +1264,7 @@ fn owed_repair_noted_on_row() {
     });
     assert_eq!(refused.user_message(), owed);
     assert!(noted(&guest).contains(owed), "{}", noted(&guest));
-    // Once the repair went through, the row says so no more.
+    // Once the fill went through, the row says so no more.
     execute("DROP TRIGGER refused");
     crate::integrity::ledger::read_key(&guest.local.db, false).unwrap();
     assert!(crate::integrity::ledger::may_share().unwrap());

@@ -394,7 +394,8 @@ pub(crate) fn mark_same_games_in(
         }
     }
     let mut by_title: HashMap<String, Vec<&Game>> = HashMap::new();
-    for game in &library {
+    // A stand-in's title says only that its row was missing.
+    for game in library.iter().filter(|game| !games::is_stand_in(game)) {
         let key = normalize(&game.title);
         if !key.is_empty() {
             by_title.entry(key).or_default().push(game);

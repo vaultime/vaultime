@@ -332,6 +332,15 @@ pub fn update_game(db: &Database, id: &str, input: &UpdateGame) -> Result<Game> 
              WHERE id = ?6",
             params![title, exe, folder, launcher, hidden, id],
         )?;
+        // A stand-in the player names or points at a program is the game
+        // they know it as, which no merge replaces any more.
+        if title != current.title
+            || exe != current.executable_path
+            || folder != current.install_folder
+            || launcher != current.launcher_source.as_deref()
+        {
+            change_metadata_in(conn, id, |metadata| metadata.stand_in = false)?;
+        }
         settings::note_player_change(conn)?;
 
         conn.query_row("SELECT * FROM games WHERE id = ?1", [id], row_to_game)
@@ -487,6 +496,17 @@ pub(crate) fn clear_launcher_id(db: &Database, id: &str) -> Result<Game> {
     db.with_transaction(|conn| change_metadata_in(conn, id, |metadata| metadata.launcher_id = None))
 }
 
+/// Whether a game stands in for one the library lacked, see `db::dangling`.
+pub(crate) fn is_stand_in(game: &Game) -> bool {
+    serde_json::from_str::<GameMetadata>(&game.metadata_json)
+        .is_ok_and(|metadata| metadata.stand_in)
+}
+
+/// Whether the row of `games` in a query is a stand-in, as `is_stand_in`
+/// reads it, in SQL. Metadata that does not read is none.
+pub(crate) const STAND_IN_SQL: &str = "COALESCE(CASE WHEN json_valid(games.metadata_json)
+     THEN json_extract(games.metadata_json, '$.stand_in') END, 0) = 1";
+
 /// The launcher's own id for a game, when it was imported from a launcher.
 pub fn launcher_id(game: &Game) -> Option<String> {
     serde_json::from_str::<GameMetadata>(&game.metadata_json)
@@ -632,6 +652,63 @@ mod tests {
 
         assert_eq!(updated.title, "Renamed");
         assert_eq!(updated.executable_path.as_deref(), Some("/bin/orig"));
+    }
+
+    #[test]
+    fn editing_clears_stand_in() {
+        let db = test_db();
+        let game = create_game(
+            &db,
+            &CreateGame {
+                title: crate::db::dangling::STAND_IN_TITLE.into(),
+                executable_path: None,
+                install_folder: None,
+                launcher_source: None,
+            },
+        )
+        .unwrap();
+        change_metadata(&db, &game.id, |metadata| {
+            metadata.stand_in = true;
+            metadata.favorite = true;
+        })
+        .unwrap();
+        let in_sql = || {
+            db.with_conn(|conn| {
+                conn.query_row(
+                    &format!("SELECT {STAND_IN_SQL} FROM games WHERE id = ?1"),
+                    [&game.id],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(map_db)
+            })
+            .unwrap()
+        };
+        assert!(in_sql());
+        let update = |title: Option<&str>, exe: Option<&str>, hidden: Option<bool>| {
+            let input = UpdateGame {
+                title: title.map(Into::into),
+                executable_path: exe.map(Into::into),
+                install_folder: None,
+                launcher_source: None,
+                is_hidden: hidden,
+            };
+            update_game(&db, &game.id, &input).unwrap()
+        };
+        // Hiding it, or saving it as it is, keeps it a stand-in.
+        assert!(is_stand_in(&update(None, None, Some(true))));
+        assert!(is_stand_in(&update(
+            Some(crate::db::dangling::STAND_IN_TITLE),
+            Some(""),
+            None
+        )));
+        let renamed = update(Some("Hades"), None, None);
+        assert!(!is_stand_in(&renamed));
+        assert!(!in_sql());
+        let metadata: GameMetadata = serde_json::from_str(&renamed.metadata_json).unwrap();
+        assert!(metadata.favorite);
+        // Pointing it at a program makes it the player's too.
+        change_metadata(&db, &game.id, |metadata| metadata.stand_in = true).unwrap();
+        assert!(!is_stand_in(&update(None, Some("/games/Hades"), None)));
     }
 
     #[test]

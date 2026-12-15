@@ -508,6 +508,9 @@ pub const STEAM_SOURCE: &str = "steam";
 /// Launcher source of the games of a phone, whose launcher id is the app's
 /// package name. Same as `ANDROID_LAUNCHER` in `lib/constants.ts`.
 pub const ANDROID_SOURCE: &str = "android";
+/// Platform of a stand-in device, one that sessions name but the library
+/// lacked, see `db::dangling`, which no Vaultime runs on.
+pub const STAND_IN_PLATFORM: &str = "unknown";
 /// Stretches of one game in front of a phone less than this apart make one
 /// session. Same as `USAGE_JOIN_GAP_MS` in `lib/constants.ts`.
 pub const USAGE_JOIN_GAP_MS: i64 = 10 * 60 * 1000;

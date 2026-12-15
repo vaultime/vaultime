@@ -68,8 +68,9 @@ pub(crate) fn note_player_change(conn: &Connection) -> Result<()> {
 /// Notes a library from before the note of the player's changes as changed
 /// on `device` when it holds a status, a note, a cover the player picked or
 /// a game added by hand, which only the player makes, else as changed on
-/// none. Runs at each start for this device and in each restore for the
-/// backup's, and changes only a library without the note.
+/// none. A stand-in, see `db::dangling`, is no game added by hand. Runs at
+/// each start for this device and in each restore for the backup's, and
+/// changes only a library without the note.
 pub(crate) fn note_changes_from_before(conn: &Connection, device: &str) -> Result<()> {
     let noted: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM settings WHERE key = ?1)",
@@ -80,11 +81,15 @@ pub(crate) fn note_changes_from_before(conn: &Connection, device: &str) -> Resul
         return Ok(());
     }
     let changed: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM game_status_changes)
-             OR EXISTS(SELECT 1 FROM session_notes WHERE note != '')
-             OR EXISTS(SELECT 1 FROM game_assets WHERE source = ?1)
-             OR EXISTS(SELECT 1 FROM games
-                       WHERE launcher_source IS NULL AND origin_device_id IS NULL)",
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM game_status_changes)
+                 OR EXISTS(SELECT 1 FROM session_notes WHERE note != '')
+                 OR EXISTS(SELECT 1 FROM game_assets WHERE source = ?1)
+                 OR EXISTS(SELECT 1 FROM games
+                           WHERE launcher_source IS NULL AND origin_device_id IS NULL
+                             AND NOT {})",
+            crate::db::repo::games::STAND_IN_SQL
+        ),
         [PLAYER_ARTWORK_SOURCE],
         |row| row.get(0),
     )?;

@@ -78,6 +78,11 @@ pub struct GameMetadata {
     /// game can be told apart on another PC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launcher_id: Option<String>,
+    /// Stands in for a game that sessions name but the
+    /// library lacked, see `db::dangling`, until the player renames it or
+    /// points it at a program.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stand_in: bool,
     /// Fields this version does not know, as a newer one wrote them, kept so
     /// that a write here does not drop them.
     #[serde(flatten)]
@@ -244,7 +249,8 @@ pub struct Device {
     /// The public key the PC signs its ledger with, in hex.
     pub key_id: Option<String>,
     pub registered_at: String,
-    /// What the player calls the PC. It starts as the PC's own name.
+    /// What the player calls the PC. It starts as the PC's own name, or for
+    /// a stand-in, see `db::dangling`, as the one Vaultime gave it.
     pub name: Option<String>,
     /// When sessions of this PC were last merged here. Such sessions can
     /// only be corrected there.

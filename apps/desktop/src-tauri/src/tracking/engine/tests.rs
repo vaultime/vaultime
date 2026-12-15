@@ -175,6 +175,41 @@ fn games_match_one_by_one() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn stand_in_never_tracked() {
+    // A stand-in for a game of this PC's own play, which the library lacked.
+    let pc = crate::backup::testing::Pc::new("desktop-stand-in");
+    let game = pc.game("Hades", None);
+    pc.play(&game, 10);
+    pc.db
+        .with_conn(|conn| {
+            conn.execute_batch(&format!(
+                "PRAGMA foreign_keys=OFF; DELETE FROM games WHERE id = '{game}'; PRAGMA foreign_keys=ON;"
+            ))
+            .map_err(crate::db::repo::map_db)
+        })
+        .unwrap();
+    crate::db::dangling::fill(&pc.db).unwrap();
+    let library = games::list_local_games(&pc.db).unwrap();
+    let position = library.iter().position(|each| each.id == game).unwrap();
+    assert!(games::is_stand_in(&library[position]));
+    // Not by its title, by a program without a name, or by a program the
+    // game it stands in for ran.
+    let processes = [
+        RunningProcess::new(
+            1,
+            format!("{}.exe", crate::db::dangling::STAND_IN_TITLE),
+            None,
+            None,
+        ),
+        RunningProcess::new(2, String::new(), None, None),
+        RunningProcess::new(3, "Hades.exe".into(), Some("/games/Hades.exe".into()), None),
+    ];
+    let index = GameIndex::new(&library, &HashMap::new(), &mut FolderCache::default());
+    assert!(index.processes_of(&processes)[position].is_empty());
+    assert!(processes.iter().all(|process| !index.claims(process)));
+}
+
 #[cfg(unix)]
 #[test]
 fn wine_game_counts_by_folder() {

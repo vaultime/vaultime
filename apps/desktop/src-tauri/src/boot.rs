@@ -290,10 +290,10 @@ fn begin_ledger(database: &Database, restored: Option<&str>) -> Result<(), Stop>
         }
     }
     // What an earlier run that waited for the key left to sign goes in
-    // before anything is shared, and so do the removals of rows that point
-    // at nothing, see `db::dangling`, before the player's changes and the
+    // before anything is shared, and rows that point at nothing get their
+    // stand-ins, see `db::dangling`, before the player's changes and the
     // slices are read from them. Should it fail, the key waits again and
-    // the next try signs it.
+    // the next try signs and fills it.
     if let Err(error) =
         crate::secure_storage::quietly(|| integrity::ledger::settle_at_start(database))
     {
@@ -548,7 +548,7 @@ pub(crate) fn keep_looking(
 
 /// Reads this device's ledger key again quietly every
 /// `LEDGER_KEY_RETRY_INTERVAL` while it waits for the credential store, the
-/// store did not take it yet, play waits to be signed or the removal of
+/// store did not take it yet, play waits to be signed or the stand-ins of
 /// rows that point at nothing failed, see `integrity::ledger::may_share`,
 /// on a thread of its own for as long as Vaultime runs, as a ledger that
 /// fails its check and cannot go on under a new key lets the key wait at
@@ -581,7 +581,7 @@ pub fn retry_key(pages: &impl Tell, database: &Database) {
 
 /// Reads this device's ledger key quietly once, see
 /// `integrity::ledger::read_key`, and says whether that changed where it
-/// stands or whether it shares, as a repair that failed before may go
+/// stands or whether it shares, as a fill that failed before may go
 /// through, also for a pass in the background, where no window reads it.
 pub fn read_key_again(database: &Database) -> bool {
     let stands = || {
@@ -1747,18 +1747,36 @@ mod tests {
         (dir, session)
     }
 
+    /// Whether the game of `session` in `database` stands in for one the
+    /// library lacked.
+    fn stood_in(database: &Database, session: &str) -> bool {
+        let game: String = database
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT game_id FROM sessions WHERE id = ?1",
+                    [session],
+                    |row| row.get(0),
+                )
+                .map_err(db::repo::map_db)
+            })
+            .unwrap();
+        db::repo::games::get_game(database, &game)
+            .is_ok_and(|game| db::repo::games::is_stand_in(&game))
+    }
+
     #[test]
-    fn start_drops_dangling_session() {
+    fn start_fills_dangling_session() {
         let (dir, session) = orphaned_folder("dangling-start");
-        // A start whose store keeps the key locked leaves it.
+        // A start whose store keeps the key locked fills it all the same.
         crate::secure_storage::lock_quietly(true);
         let locked = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
         crate::secure_storage::lock_quietly(false);
-        assert!(owner_of(&locked.database, &session).is_some());
+        assert!(stood_in(&locked.database, &session));
+        assert_eq!(problem_of(&locked.database, &session), None);
         drop(locked);
 
         let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
-        assert_eq!(owner_of(&started.database, &session), None);
+        assert!(stood_in(&started.database, &session));
         let report = started
             .database
             .with_conn(integrity::ledger::report)
@@ -1768,17 +1786,18 @@ mod tests {
     }
 
     #[test]
-    fn late_key_drops_dangling_session() {
+    fn late_key_shares_filled_library() {
         let (dir, session) = orphaned_folder("dangling-late-key");
         crate::secure_storage::lock_quietly(true);
         let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
-        assert!(owner_of(&started.database, &session).is_some());
+        assert!(stood_in(&started.database, &session));
         assert!(!integrity::ledger::may_share().unwrap());
         // The store opens while Vaultime runs, and a retry reads the key.
         crate::secure_storage::lock_quietly(false);
         assert!(read_key_again(&started.database));
-        assert_eq!(owner_of(&started.database, &session), None);
+        assert!(stood_in(&started.database, &session));
         assert!(integrity::ledger::may_share().unwrap());
+        assert!(!binding_owes(&dir));
         let report = started
             .database
             .with_conn(integrity::ledger::report)
@@ -1795,29 +1814,31 @@ mod tests {
     }
 
     #[test]
-    fn upgrade_drops_dangling_session() {
+    fn upgrade_fills_dangling_session() {
         // The key reads at the start, and the binding owes nothing.
         let (dir, session) = orphaned_folder("dangling-upgrade");
         assert!(!binding_owes(&dir));
         let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
-        assert_eq!(owner_of(&started.database, &session), None);
+        assert!(stood_in(&started.database, &session));
+        assert_eq!(problem_of(&started.database, &session), None);
         assert!(integrity::ledger::may_share().unwrap());
         assert!(!binding_owes(&dir));
         integrity::ledger::act_as(None);
     }
 
     #[test]
-    fn failed_repair_tried_at_start() {
-        let (dir, session) = orphaned_folder("dangling-repair-fails");
-        // The removal fails, as on a failing disk.
+    fn failed_fill_tried_at_start() {
+        let (dir, session) = orphaned_folder("dangling-fill-fails");
+        // The stand-in cannot go in, as on a failing disk.
         rusqlite::Connection::open(dir.join(DATABASE_FILE))
             .unwrap()
             .execute_batch(
-                "CREATE TRIGGER refused BEFORE DELETE ON sessions
+                "CREATE TRIGGER refused BEFORE INSERT ON games
                  BEGIN SELECT RAISE(ABORT, 'refused'); END;",
             )
             .unwrap();
         let failed = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert!(!stood_in(&failed.database, &session));
         assert!(owner_of(&failed.database, &session).is_some());
         assert!(!integrity::ledger::may_share().unwrap());
         assert!(binding_owes(&dir));
@@ -1826,7 +1847,7 @@ mod tests {
         crate::secure_storage::forget_held();
 
         let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
-        assert_eq!(owner_of(&started.database, &session), None);
+        assert!(stood_in(&started.database, &session));
         assert!(integrity::ledger::may_share().unwrap());
         assert!(!binding_owes(&dir));
         integrity::ledger::act_as(None);

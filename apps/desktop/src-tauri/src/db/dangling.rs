@@ -5,52 +5,73 @@
 //! hold. Vaultime writes none, as it keeps foreign keys on, but a restore
 //! copies tables with them off, and before backups were checked for such
 //! rows, a restore of a damaged or made-up backup could leave some. Every
-//! backup of such a library is refused, see `backup::checks`, and a
-//! migration that rebuilds their table could not carry them over, so they
-//! go once this device holds its ledger key, see `repair`: at a start, or as
-//! soon as a key that waited reads, while Vaultime runs, see
-//! `ledger::waiting`, and nothing is shared before. Backups and the merges
-//! the player starts wait meanwhile, see `ensure_none`, as no restore would
-//! take their backups.
+//! backup check refuses them, see `backup::checks`, and a migration that
+//! rebuilds their table could not carry them over, so each row gets what it
+//! names in its place, see `fill`: a stand-in game for each game that
+//! sessions name, and a stand-in device for each device that sessions name,
+//! each with the id they name. Several stand-ins are told apart by a
+//! number, see `number_stand_ins`.
 //!
-//! A session whose game or device is gone goes with a `removed` entry, as
-//! its check reads neither, so this PC may have pinned or adopted it, and
-//! the entry explains its absence as for a game the player removed. That
-//! entry is why the repair waits for the key. The rows of a session or a
-//! game that is gone hold no play and go without one: a session that went
-//! before stays missing in the ledger, which an entry now would hide. All
-//! of it goes in one transaction, so a library is never half repaired.
+//! The check of a session compares the ids in its start event with its row
+//! and reads neither its game nor its device, so every session keeps its
+//! events, its pins and its trust label, and nothing is signed or noted as
+//! the player's. A stand-in has no program, folder or launcher, so neither
+//! the tracker nor discovery ever takes it for a game they find, and a
+//! stand-in device counts as merged, so only that device changes its
+//! sessions. A session whose row is gone comes back from its events where
+//! they check against a pin of it, see `rebuild_sessions`. Only rows that
+//! still point at nothing go: the events, notes, slices and spans of a
+//! session that does not come back, which nothing counts, the earlier
+//! playtime of a game the library lacks, see `REFERENCES`, and the images,
+//! statuses and links of a game nothing else names. The history of backups
+//! names no device the library lacks.
+//!
+//! The library is filled at every start, before anything reads or shares
+//! it, see `ledger::settle_at_start`, without waiting for the ledger key. A
+//! fill that fails is tried again with each read of the key and at the next
+//! start, and nothing is shared, backed up or merged meanwhile, see
+//! `ensure_none`. All of it goes in one transaction, so a library is never
+//! half filled.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use log::warn;
-use rusqlite::Connection;
+use rusqlite::{Connection, ToSql, params};
 
+use crate::constants::STAND_IN_PLATFORM;
 use crate::db::connection::Database;
-use crate::db::repo::settings;
+use crate::db::models::GameMetadata;
 use crate::error::{Result, VaultimeError};
 use crate::integrity::{self, ledger};
 
-/// Why the ledger notes a session removed whose game the library lacks.
-const REMOVED_GAME_MISSING: &str = "game_missing";
+/// The title of a stand-in game, which says why it has no other.
+pub(crate) const STAND_IN_TITLE: &str = "Game not in the backup";
 
-/// Why the ledger notes a session removed whose device the library lacks.
-const REMOVED_DEVICE_MISSING: &str = "device_missing";
+/// The app version of a stand-in device, which nothing tells.
+const STAND_IN_APP_VERSION: &str = "";
 
-/// What the repair does with a row whose key names nothing.
+/// The name of a stand-in device, see `stand_in_device_name`.
+const STAND_IN_DEVICE_NAME: &str = concat!(any_device!(), " not in the backup");
+
+/// What the fill does with a row whose key names nothing.
 #[derive(Clone, Copy)]
 enum Fix {
-    /// Removes the session with its events, note, slices and spans, noted
-    /// in the ledger with this reason.
-    Session(&'static str),
-    /// Removes the row.
+    /// Gives a session the rows name its row back from them where they
+    /// check, see `rebuild_sessions`, and removes the rest, which holds
+    /// nothing that counts.
+    Rebuild,
+    /// Gives the key a stand-in game, see `insert_games`.
+    Game,
+    /// Gives the key a stand-in device, see `insert_devices`.
+    Device,
+    /// Removes the row, which holds nothing that counts.
     Remove,
     /// Clears the key, as the row says more than whom it names.
     Clear,
 }
 
 /// A foreign key of the schema: the table and column that hold it, the
-/// table whose `id` it names, and what the repair does where it names none.
+/// table whose `id` it names, and what the fill does where it names none.
 struct Reference {
     table: &'static str,
     column: &'static str,
@@ -72,26 +93,22 @@ const fn reference(
     }
 }
 
-/// Every foreign key, sessions first, so the rows they hold go with them.
+/// Every foreign key, the stand-ins first, so the rows that name what they
+/// stand in for stay. Earlier playtime is a launcher's total that its next
+/// import brings again, so the time of a game the library lacks goes before
+/// any stand-in, also one for the sessions given back from their events,
+/// as a stand-in's would never be read again and would count beside the
+/// real game once that comes. The sessions given back come next, so the
+/// stand-ins of their games and devices come with them.
 const REFERENCES: &[Reference] = &[
-    reference(
-        "sessions",
-        "game_id",
-        "games",
-        Fix::Session(REMOVED_GAME_MISSING),
-    ),
-    reference(
-        "sessions",
-        "device_id",
-        "devices",
-        Fix::Session(REMOVED_DEVICE_MISSING),
-    ),
-    reference("session_events", "session_id", "sessions", Fix::Remove),
+    reference("earlier_playtime", "game_id", "games", Fix::Remove),
+    reference("session_events", "session_id", "sessions", Fix::Rebuild),
+    reference("sessions", "game_id", "games", Fix::Game),
+    reference("sessions", "device_id", "devices", Fix::Device),
     reference("session_notes", "session_id", "sessions", Fix::Remove),
     reference("play_slices", "session_id", "sessions", Fix::Remove),
     reference("play_spans", "session_id", "sessions", Fix::Remove),
     reference("game_assets", "game_id", "games", Fix::Remove),
-    reference("earlier_playtime", "game_id", "games", Fix::Remove),
     reference("game_status_changes", "game_id", "games", Fix::Remove),
     reference("game_links", "game_id", "games", Fix::Remove),
     reference("game_links", "linked_game_id", "games", Fix::Remove),
@@ -119,6 +136,12 @@ impl Reference {
         )
     }
 
+    /// Whether the table holds the column, which a backup of an older
+    /// version may lack with its table.
+    fn present(&self, conn: &Connection) -> Result<bool> {
+        Ok(columns_of(conn, self.table)?.contains(self.column))
+    }
+
     /// Whether a row of the table names nothing. It steps from key to key
     /// along the index on the column, so a long history costs a lookup per
     /// key, as per session for the events, not one per row as SQLite's own
@@ -141,185 +164,435 @@ impl Reference {
         );
         Ok(conn.query_row(&sql, [], |row| row.get(0))?)
     }
+
+    /// Applies the fix to every row of the table whose key names nothing,
+    /// noting the stand-ins it adds in `added`. Returns how many rows it
+    /// added, removed or cleared.
+    fn fix(&self, conn: &Connection, this: Option<&str>, added: &mut Added) -> Result<usize> {
+        let (table, column, dangling) = (self.table, self.column, self.dangling());
+        Ok(match self.fix {
+            Fix::Rebuild => {
+                let rebuilt = rebuild_sessions(conn, this, added)?;
+                added.sessions += rebuilt;
+                conn.execute(&format!("DELETE FROM {table} WHERE {dangling}"), [])?
+            }
+            Fix::Game => {
+                let ids = missing(conn, self)?;
+                insert_games(conn, &ids)?;
+                place_games(conn, &ids, this)?;
+                added.games.extend_from_slice(&ids);
+                ids.len()
+            }
+            Fix::Device => {
+                let ids = missing(conn, self)?;
+                insert_devices(conn, &ids, this)?;
+                added.devices.extend_from_slice(&ids);
+                ids.len()
+            }
+            Fix::Remove => conn.execute(&format!("DELETE FROM {table} WHERE {dangling}"), [])?,
+            Fix::Clear => conn.execute(
+                &format!("UPDATE {table} SET {column} = NULL WHERE {dangling}"),
+                [],
+            )?,
+        })
+    }
+
+    /// The table whose rows the fix adds, removes or changes.
+    fn fixed_table(&self) -> &'static str {
+        match self.fix {
+            Fix::Game | Fix::Device => self.parent,
+            Fix::Rebuild | Fix::Remove | Fix::Clear => self.table,
+        }
+    }
+}
+
+/// The columns of `table` in `conn`, none for a table it lacks.
+fn columns_of(conn: &Connection, table: &str) -> Result<HashSet<String>> {
+    let mut stmt = conn.prepare_cached("SELECT name FROM pragma_table_info(?1)")?;
+    let columns = stmt.query_map([table], |row| row.get(0))?;
+    Ok(columns.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The metadata of a stand-in game.
+fn stand_in_metadata() -> Result<String> {
+    let metadata = GameMetadata {
+        stand_in: true,
+        ..GameMetadata::default()
+    };
+    serde_json::to_string(&metadata)
+        .map_err(|error| VaultimeError::Database(format!("invalid metadata json: {error}")))
+}
+
+/// The name of the first stand-in device, which the others add their
+/// number to, see `number_stand_ins`.
+pub(crate) fn stand_in_device_name() -> String {
+    let mut name = STAND_IN_DEVICE_NAME.to_owned();
+    if let Some(first) = name.get(..1).map(str::to_uppercase) {
+        name.replace_range(..1, &first);
+    }
+    name
+}
+
+/// What `number_stand_ins` names: the stand-in games by their title, or the
+/// stand-in devices by their name.
+#[derive(Clone, Copy)]
+pub(crate) enum Numbered {
+    Games,
+    Devices,
+}
+
+impl Numbered {
+    /// The table, the column that names its rows, and the column of the
+    /// sessions that names them.
+    fn columns(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Games => ("games", "title", "game_id"),
+            Self::Devices => ("devices", "name", "device_id"),
+        }
+    }
+
+    /// The name of the first stand-in.
+    fn first(self) -> String {
+        match self {
+            Self::Games => STAND_IN_TITLE.to_owned(),
+            Self::Devices => stand_in_device_name(),
+        }
+    }
+}
+
+/// `first`, and from the second stand-in on with its `number` after it.
+fn numbered(first: &str, number: u64) -> String {
+    if number > 1 {
+        format!("{first} {number}")
+    } else {
+        first.to_owned()
+    }
+}
+
+/// The number `numbered` gave `name`, if it is one of its names.
+fn number_of(name: &str, first: &str) -> Option<u64> {
+    if name == first {
+        return Some(1);
+    }
+    let number: u64 = name.strip_prefix(first)?.strip_prefix(' ')?.parse().ok()?;
+    (number > 1).then_some(number)
+}
+
+/// Names the new stand-ins `ids` of `kind` in the order of their first
+/// session, those without one last: each with the number after the highest
+/// one the other rows of its table use, so several stand-ins are told apart
+/// and the name of one never changes once it has it.
+pub(crate) fn number_stand_ins(conn: &Connection, kind: Numbered, ids: &[String]) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let (table, column, by) = kind.columns();
+    let first = kind.first();
+    let listed = serde_json::to_string(ids)
+        .map_err(|error| VaultimeError::Database(format!("invalid id list: {error}")))?;
+    let in_use: Vec<String> = {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {column} FROM {table}
+             WHERE substr({column}, 1, length(?2)) = ?2
+               AND id NOT IN (SELECT value FROM json_each(?1))"
+        ))?;
+        let rows = stmt.query_map(params![listed, first], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut number = in_use
+        .iter()
+        .filter_map(|name| number_of(name, &first))
+        .max()
+        .unwrap_or(0);
+    let ordered: Vec<String> = {
+        let mut stmt = conn.prepare(&format!(
+            "WITH firsts AS (
+                 SELECT ids.value AS id,
+                        (SELECT rowid FROM sessions WHERE {by} = ids.value
+                         ORDER BY started_at_wall, rowid LIMIT 1) AS session
+                 FROM json_each(?1) AS ids)
+             SELECT firsts.id FROM firsts LEFT JOIN sessions ON sessions.rowid = firsts.session
+             ORDER BY firsts.session IS NULL, sessions.started_at_wall, sessions.rowid, firsts.id"
+        ))?;
+        let rows = stmt.query_map([&listed], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut name = conn.prepare(&format!("UPDATE {table} SET {column} = ?1 WHERE id = ?2"))?;
+    for id in ordered {
+        number += 1;
+        name.execute(params![numbered(&first, number), id])?;
+    }
+    Ok(())
+}
+
+/// The ids the rows of `reference` name but its parent table lacks.
+fn missing(conn: &Connection, reference: &Reference) -> Result<Vec<String>> {
+    let Reference { table, column, .. } = reference;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT DISTINCT {table}.{column} FROM {table} WHERE {}",
+        reference.dangling()
+    ))?;
+    let rows = stmt.query_map([], |row| row.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The stand-ins a fill adds, so it names them all at once, see
+/// `number_stand_ins`, and how many sessions it gave back.
+#[derive(Default)]
+struct Added {
+    games: Vec<String>,
+    devices: Vec<String>,
+    sessions: usize,
+}
+
+/// Adds a stand-in game with each of the ids `ids`: the title
+/// `STAND_IN_TITLE`, which `number_stand_ins` numbers, no program, folder or
+/// launcher, and the flag in its metadata. `place_games` says where it
+/// comes from once its sessions are in.
+fn insert_games(conn: &Connection, ids: &[String]) -> Result<()> {
+    let metadata = stand_in_metadata()?;
+    let mut insert =
+        conn.prepare("INSERT INTO games (id, title, metadata_json) VALUES (?1, ?2, ?3)")?;
+    for id in ids {
+        insert.execute(params![id, STAND_IN_TITLE, metadata])?;
+    }
+    Ok(())
+}
+
+/// Sets where the stand-in games `ids` come from: the device of their first
+/// session, as a game that came with a merge does, but this device, `this`,
+/// where that played them, as its own games do.
+fn place_games(conn: &Connection, ids: &[String], this: Option<&str>) -> Result<()> {
+    // A backup of a version before games kept where they came from.
+    if ids.is_empty() || !columns_of(conn, "games")?.contains("origin_device_id") {
+        return Ok(());
+    }
+    let listed = serde_json::to_string(ids)
+        .map_err(|error| VaultimeError::Database(format!("invalid id list: {error}")))?;
+    conn.execute(
+        "UPDATE games SET origin_device_id = CASE
+             WHEN EXISTS (SELECT 1 FROM sessions WHERE game_id = games.id AND device_id IS ?2)
+                 THEN NULL
+             ELSE (SELECT device_id FROM sessions WHERE game_id = games.id
+                   ORDER BY started_at_wall, rowid LIMIT 1) END
+         WHERE id IN (SELECT value FROM json_each(?1))",
+        params![listed, this],
+    )?;
+    Ok(())
+}
+
+/// Adds a stand-in device with each of the ids `ids`: the platform
+/// `STAND_IN_PLATFORM`, a name `number_stand_ins` gives it, and merged now,
+/// so only that device changes its sessions. This device, `this`, is never
+/// merged, as it changes its own.
+fn insert_devices(conn: &Connection, ids: &[String], this: Option<&str>) -> Result<()> {
+    // A backup of a version before devices were merged.
+    let merged = columns_of(conn, "devices")?.contains("merged_at");
+    let sql = if merged {
+        "INSERT INTO devices (id, platform, app_version, merged_at) VALUES (?1, ?2, ?3, ?4)"
+    } else {
+        "INSERT INTO devices (id, platform, app_version) VALUES (?1, ?2, ?3)"
+    };
+    let now = integrity::now_timestamp();
+    let mut insert = conn.prepare(sql)?;
+    for id in ids {
+        let merged_at = (this != Some(id.as_str())).then_some(&now);
+        let mut values: Vec<&dyn ToSql> = vec![id, &STAND_IN_PLATFORM, &STAND_IN_APP_VERSION];
+        if merged {
+            values.push(&merged_at);
+        }
+        insert.execute(values.as_slice())?;
+    }
+    Ok(())
 }
 
 /// What a look for rows that point at nothing found and did.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Repair {
+pub enum Filled {
     /// None was there.
     Clean,
-    /// Some are there, and this device's ledger key waits, so all stay.
-    Waits,
-    /// Removed them: by table, the rows it removed, or for the history of
-    /// backups the rows that name no device any more.
+    /// Filled them: by table, the stand-ins it added to `games` and
+    /// `devices`, the rows it removed, and for the history of backups the
+    /// rows that name no device any more.
     Done(BTreeMap<&'static str, usize>),
 }
 
-/// Removes every row that points at nothing, see the module docs, in one
-/// transaction with the slices built again for what is left, as removed
-/// sessions and links change what counts beside them. A clean library pays
-/// one look along the index of each foreign key. The removals are signed,
-/// so while this device's ledger key waits, nothing changes until it reads,
-/// whose read runs this again, see `ledger::waiting`.
-pub fn repair(db: &Database) -> Result<Repair> {
+/// Gives every row of the library that points at nothing what it names,
+/// see the module docs, in one transaction with the slices built again, as
+/// links that went change what counts beside them. A clean library pays one
+/// look along the index of each foreign key. Nothing is signed, so it needs
+/// no ledger key.
+pub fn fill(db: &Database) -> Result<Filled> {
     if !db.with_conn(points_at_nothing)? {
-        return Ok(Repair::Clean);
+        return Ok(Filled::Clean);
     }
-    if !ledger::holds_key()? {
-        warn!(
-            "rows that point at a game, a session or a device the library lacks wait for the ledger key"
-        );
-        return Ok(Repair::Waits);
-    }
-    // The removals are signed with this device's key, which a restore swaps.
-    let _ledger = crate::backup::ledger_moves(db);
-    let removed = db.with_transaction(remove_dangling);
-    // Remembered checks go by row numbers, which removed rows give up, also
-    // where the slices read them before a rollback.
+    let this = ledger::this_device().ok();
+    let filled = db.with_transaction(|conn| {
+        let filled = fill_in(conn, this.as_deref())?;
+        // Remembered checks go by row numbers, which removed rows give up.
+        integrity::forget_checks();
+        crate::playtime::slices::rebuild_all_in(conn)?;
+        Ok(filled)
+    });
+    // Again, as the slices may have remembered checks of rows that rolled
+    // back.
     integrity::forget_checks();
-    let removed = removed?;
-    let listed: Vec<String> = removed
+    let filled = filled?;
+    let listed: Vec<String> = filled
         .iter()
         .map(|(table, count)| format!("{table} {count}"))
         .collect();
     warn!(
-        "removed rows that pointed at a game, a session or a device the library lacks: {}",
+        "gave rows that pointed at a game, a session or a device the library lacks stand-ins and removed what still pointed at nothing: {}",
         listed.join(", ")
     );
-    Ok(Repair::Done(removed))
+    Ok(Filled::Done(filled))
 }
 
-/// Whether a row of `conn` points at nothing, by every foreign key.
+/// Whether a row of `conn` points at nothing, by every foreign key its
+/// tables hold.
 fn points_at_nothing(conn: &Connection) -> Result<bool> {
     for reference in REFERENCES {
-        if reference.names_nothing(conn)? {
+        if reference.present(conn)? && reference.names_nothing(conn)? {
             return Ok(true);
         }
     }
     Ok(false)
 }
 
-/// What a backup says while rows point at nothing.
-const BACKUP_WAITS: &str = "The library holds rows that point at a game, a session or a device it lacks, which no restore takes, so backups wait until they go.";
-
-/// How they go while this device's ledger key waits.
-const GO_WITH_KEY: &str = concat!(
-    "They go once this ",
-    device!(),
-    "'s ledger key reads. Unlock it under Settings, This ",
-    device!(),
-    "."
-);
-
-/// Fails while a row of the library points at nothing, as every check
-/// refuses a backup that holds one, this device's own restore included.
-/// So the automatic backups, those the player saves and the merges the
-/// player starts, whose backup before undoes them, wait for `repair`
-/// instead of making backups that never restore. It pays the look a start
-/// pays. The backup before a restore goes without it, as a restore is the
-/// way out of a repair that keeps failing.
+/// Fails while a row of the library points at nothing, which only a fill
+/// that failed leaves, see `fill`, after it tried that fill again, see
+/// `ledger::fill_owed`. So the automatic backups, those the player saves
+/// and the merges the player starts, whose backup before undoes them, each
+/// try again and wait for it, and no other device gets such a row from
+/// here. It pays the look a start pays. The backup before a restore goes
+/// without it, as a restore is the way out of a fill that keeps failing.
 pub(crate) fn ensure_none(db: &Database) -> Result<()> {
-    if !db.with_conn(points_at_nothing)? {
-        return Ok(());
+    if db.with_conn(points_at_nothing)? {
+        ledger::fill_owed(db)?;
+        if db.with_conn(points_at_nothing)? {
+            return Err(VaultimeError::Integrity(ledger::REPAIR_OWED.into()));
+        }
     }
-    if ledger::holds_key()? {
-        // Its removal failed, which is why the key still owes it.
-        return Err(VaultimeError::Integrity(ledger::REPAIR_OWED.into()));
-    }
-    Err(VaultimeError::Locked(format!(
-        "{BACKUP_WAITS} {GO_WITH_KEY}"
-    )))
+    Ok(())
 }
 
-/// Reads this device's ledger key as the player asked while it waits and
-/// rows that point at nothing wait for it, so a backup the player saves
-/// goes on once the read removed them. Fails as `ensure_none` does while
-/// the key still waits. A store that would ask is asked only then, as a
-/// clean library needs no key for a backup.
-pub(crate) fn repair_as_player(db: &Database) -> Result<()> {
-    if ledger::holds_key()? {
-        return Ok(());
-    }
-    match ensure_none(db) {
-        Err(waits) if waits.kind() == "locked" => match ledger::read_key(db, true)? {
-            ledger::KeyState::Waiting => Err(waits),
-            _ => Ok(()),
-        },
-        checked => checked,
-    }
-}
-
-/// Whether `message`, as the page shows an error, is one of `ensure_none`'s,
-/// which say themselves how the rows go.
+/// Whether `message`, as the page shows an error, is `ensure_none`'s,
+/// which says itself what to do.
 pub(crate) fn waits_for_repair(message: &str) -> bool {
-    message.starts_with(BACKUP_WAITS) || message == ledger::REPAIR_OWED
+    message == ledger::REPAIR_OWED
 }
 
 /// Whether SQLite's own check finds a row of `conn` that points at nothing,
-/// which reads every row and so looks only after a repair.
+/// which reads every row and so looks only after a fill.
 fn sqlite_finds_any(conn: &Connection) -> Result<bool> {
     Ok(conn.prepare("PRAGMA foreign_key_check")?.exists([])?)
 }
 
-/// `repair` in the caller's transaction. Fails, which takes it all back,
-/// where a row still points at nothing.
-fn remove_dangling(conn: &Connection) -> Result<BTreeMap<&'static str, usize>> {
-    let mut removed = BTreeMap::new();
-    for reference in REFERENCES {
-        let (table, column, dangling) = (reference.table, reference.column, reference.dangling());
-        let count = match reference.fix {
-            Fix::Session(reason) => remove_sessions(conn, &dangling, reason)?,
-            Fix::Remove => conn.execute(&format!("DELETE FROM {table} WHERE {dangling}"), [])?,
-            Fix::Clear => conn.execute(
-                &format!("UPDATE {table} SET {column} = NULL WHERE {dangling}"),
-                [],
-            )?,
-        };
-        if count > 0 {
-            *removed.entry(table).or_default() += count;
+/// Gives the sessions whose events stay but whose row is gone their rows
+/// back, where the events check against a pin of the session, see
+/// `integrity::session_from_events`, so no pinned play goes, with stand-ins
+/// for the games and devices they name but the library lacks, noted in
+/// `added`. The events of the others go with the rows that point at
+/// nothing. Returns how many it gave back.
+fn rebuild_sessions(conn: &Connection, this: Option<&str>, added: &mut Added) -> Result<usize> {
+    let gone: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT session_id FROM session_events
+             WHERE NOT EXISTS (SELECT 1 FROM sessions WHERE sessions.id = session_events.session_id)",
+        )?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut rebuilt = Vec::new();
+    for id in gone {
+        rebuilt.extend(integrity::session_from_events(conn, &id)?);
+    }
+    let absent = |table: &str, ids: Vec<&String>| -> Result<Vec<String>> {
+        let mut found = conn.prepare(&format!(
+            "SELECT EXISTS(SELECT 1 FROM {table} WHERE id = ?1)"
+        ))?;
+        let mut absent = Vec::new();
+        for id in ids {
+            if !absent.contains(id) && !found.query_row([id], |row| row.get::<_, bool>(0))? {
+                absent.push(id.clone());
+            }
         }
+        Ok(absent)
+    };
+    // Their keys hold before they go in, as foreign keys are on.
+    let games = absent(
+        "games",
+        rebuilt.iter().map(|session| &session.game_id).collect(),
+    )?;
+    let devices = absent(
+        "devices",
+        rebuilt.iter().map(|session| &session.device_id).collect(),
+    )?;
+    insert_games(conn, &games)?;
+    insert_devices(conn, &devices, this)?;
+    for session in &rebuilt {
+        conn.execute(
+            "INSERT INTO sessions (id, game_id, device_id, started_at_wall, ended_at_wall,
+                 elapsed_monotonic_ms, active_ms, idle_ms, runtime_ms, integrity_status,
+                 closed_cleanly)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                session.id,
+                session.game_id,
+                session.device_id,
+                session.started_at_wall,
+                session.ended_at_wall,
+                session.elapsed_monotonic_ms,
+                session.active_ms,
+                session.idle_ms,
+                session.runtime_ms,
+                session.integrity_status,
+                session.closed_cleanly,
+            ],
+        )?;
+    }
+    place_games(conn, &games, this)?;
+    added.games.extend(games);
+    added.devices.extend(devices);
+    Ok(rebuilt.len())
+}
+
+/// `fill` in the caller's transaction, on the tables `conn` holds, with
+/// `this` the device whose own games stand-ins of its play are. Fails,
+/// which takes it all back, where a row still points at nothing.
+fn fill_in(conn: &Connection, this: Option<&str>) -> Result<BTreeMap<&'static str, usize>> {
+    let mut filled = BTreeMap::new();
+    let mut added = Added::default();
+    for reference in REFERENCES {
+        if !reference.present(conn)? {
+            continue;
+        }
+        let count = reference.fix(conn, this, &mut added)?;
+        if count > 0 {
+            *filled.entry(reference.fixed_table()).or_default() += count;
+        }
+    }
+    for (table, count) in [
+        ("games", added.games.len()),
+        ("devices", added.devices.len()),
+        ("sessions", added.sessions),
+    ] {
+        if count > 0 {
+            filled.insert(table, count);
+        }
+    }
+    number_stand_ins(conn, Numbered::Games, &added.games)?;
+    // A backup of a version before devices had names.
+    if columns_of(conn, "devices")?.contains("name") {
+        number_stand_ins(conn, Numbered::Devices, &added.devices)?;
     }
     if sqlite_finds_any(conn)? {
         return Err(VaultimeError::Database(
-            "rows that point at nothing are left after the repair".into(),
+            "rows that point at nothing are left after the fill".into(),
         ));
     }
-    if !removed.is_empty() {
-        integrity::forget_checks();
-        crate::playtime::slices::rebuild_all_in(conn)?;
-    }
-    Ok(removed)
-}
-
-/// Removes the sessions `dangling` picks, each noted in the ledger with
-/// `reason`, and their rows with them. Returns how many went.
-fn remove_sessions(conn: &Connection, dangling: &str, reason: &str) -> Result<usize> {
-    let found: Vec<(i64, Option<String>, Option<String>)> = {
-        let mut stmt = conn.prepare(&format!(
-            "SELECT rowid, id, device_id FROM sessions WHERE {dangling}
-             ORDER BY started_at_wall, rowid"
-        ))?;
-        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
-    let this = ledger::this_device()?;
-    for (rowid, id, _) in &found {
-        // A session without an id carries no pin to explain.
-        if let Some(id) = id {
-            ledger::record_removed(conn, id, reason)?;
-        }
-        conn.execute("DELETE FROM sessions WHERE rowid = ?1", [rowid])?;
-    }
-    // Play this device recorded keeps its backups worth sharing, as when the
-    // player removes a game, so the next one takes the place of those that
-    // every device refuses.
-    if found
-        .iter()
-        .any(|(_, _, device)| device.as_deref() == Some(this.as_str()))
-    {
-        settings::note_player_change(conn)?;
-    }
-    Ok(found.len())
+    Ok(filled)
 }
 
 #[cfg(test)]
@@ -329,7 +602,8 @@ mod tests {
     use super::*;
     use crate::backup::testing::Pc;
     use crate::constants::DATABASE_FILE;
-    use crate::db::repo::{games, map_db};
+    use crate::db::models::Game;
+    use crate::db::repo::{games, map_db, settings};
 
     fn execute(db: &Database, sql: &str) {
         db.with_conn(|conn| conn.execute_batch(sql).map_err(map_db))
@@ -355,42 +629,62 @@ mod tests {
         .unwrap()
     }
 
-    /// The reasons of the `removed` entries of `session`.
-    fn removals(pc: &Pc, session: &str) -> Vec<String> {
+    /// The game `id` of `pc`, with whether it is a stand-in.
+    fn game(pc: &Pc, id: &str) -> (Game, bool) {
+        let game = games::get_game(&pc.db, id).unwrap();
+        let stand_in = games::is_stand_in(&game);
+        (game, stand_in)
+    }
+
+    /// The platform, app version and whether it counts as merged, of the
+    /// device `id` of `pc`.
+    fn device(pc: &Pc, id: &str) -> (String, String, bool) {
         pc.db
             .with_conn(|conn| {
-                let mut stmt = conn.prepare(
-                    "SELECT json_extract(payload_json, '$.reason') FROM ledger_entries
-                     WHERE session_id = ?1 AND entry_type = 'removed'",
-                )?;
-                let rows = stmt.query_map([session], |row| row.get(0))?;
-                rows.collect::<rusqlite::Result<_>>().map_err(map_db)
+                conn.query_row(
+                    "SELECT platform, app_version, merged_at IS NOT NULL FROM devices WHERE id = ?1",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .map_err(map_db)
             })
             .unwrap()
     }
 
-    #[test]
-    fn every_kind_goes() {
-        let laptop = Pc::new("laptop-dangling");
-        let theirs = laptop.game("Tunic", None);
-        let foreign = laptop.play(&theirs, 15);
-        let pc = Pc::new("desktop-dangling");
-        pc.merge(&laptop.back_up(), &[]);
-        let hades = pc.game("Hades", None);
-        let kept = pc.play(&hades, 30);
-        let celeste = pc.game("Celeste", None);
-        let own = pc.play(&celeste, 20);
-        let vanished = pc.play(&hades, 10);
-        let inscryption = pc.game("Inscryption", None);
-        let kept_before = stored(&pc.db, &kept);
-        // As a restore of an older version copied them, with foreign keys
-        // off: a game, a device and a session gone without what points at
-        // them, and rows of a game, a session and a device never there.
+    /// Which device the library notes the player's changes on.
+    fn noted_changes(pc: &Pc) -> Option<String> {
+        pc.db
+            .with_conn(|conn| {
+                use rusqlite::OptionalExtension;
+                conn.query_row(
+                    "SELECT value FROM settings WHERE key = ?1",
+                    [crate::constants::PLAYER_CHANGES_SETTING],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(map_db)
+            })
+            .unwrap()
+    }
+
+    /// Leaves rows in `db` that point at nothing, as a restore of an older
+    /// version copied them, with foreign keys off: the `games`, the laptop
+    /// and the session `vanished` gone without what points at them, and
+    /// rows of a game, a session and a device never there, one of them a
+    /// link from `inscryption` and one to `hades`.
+    fn left_by_old_restore(
+        db: &Database,
+        games: [&str; 2],
+        vanished: &str,
+        hades: &str,
+        inscryption: &str,
+    ) {
+        let [first, second] = games;
         execute(
-            &pc.db,
+            db,
             &format!(
                 "PRAGMA foreign_keys=OFF;
-                 DELETE FROM games WHERE id = '{celeste}';
+                 DELETE FROM games WHERE id IN ('{first}', '{second}');
                  DELETE FROM devices WHERE id = 'laptop-dangling';
                  DELETE FROM sessions WHERE id = '{vanished}';
                  INSERT INTO session_events (id, session_id, sequence, event_type, event_time_wall)
@@ -405,7 +699,7 @@ mod tests {
                      VALUES ('asset', 'gone', 'cover', 'local_import', 'cover.png');
                  INSERT INTO earlier_playtime
                      (game_id, source, launcher_minutes, tracked_before_ms, imported_at)
-                     VALUES ('gone', 'steam', 60, 0, '2026-12-01T20:00:00.000Z');
+                     VALUES ('earlier', 'steam', 60, 0, '2026-12-01T20:00:00.000Z');
                  INSERT INTO game_status_changes (id, game_id, status, changed_at)
                      VALUES ('status', 'gone', 'playing', '2026-12-01T20:00:00.000Z');
                  INSERT INTO game_links (game_id, linked_game_id) VALUES ('gone', '{hades}');
@@ -415,6 +709,47 @@ mod tests {
                  PRAGMA foreign_keys=ON;"
             ),
         );
+    }
+
+    /// Checks that `id` of `pc` is a stand-in from `origin` called `title`,
+    /// which nothing the tracker or discovery reads could match.
+    fn stands_in(pc: &Pc, id: &str, origin: Option<&str>, title: &str) {
+        let (stand_in, flagged) = game(pc, id);
+        assert!(flagged, "{id}");
+        assert_eq!(stand_in.title, title);
+        assert_eq!(stand_in.origin_device_id.as_deref(), origin, "{id}");
+        assert_eq!(games::launcher_id(&stand_in), None);
+        assert_eq!(
+            (
+                stand_in.executable_path,
+                stand_in.install_folder,
+                stand_in.launcher_source
+            ),
+            (None, None, None)
+        );
+    }
+
+    #[test]
+    fn every_kind_filled() {
+        let laptop = Pc::new("laptop-dangling");
+        let tunic = laptop.game("Tunic", None);
+        let foreign = laptop.play(&tunic, 15);
+        let pc = Pc::new("desktop-dangling");
+        pc.merge(&laptop.back_up(), &[]);
+        let hades = pc.game("Hades", None);
+        let kept = pc.play(&hades, 30);
+        let celeste = pc.game("Celeste", None);
+        let own = pc.play(&celeste, 20);
+        let vanished = pc.play(&hades, 10);
+        let inscryption = pc.game("Inscryption", None);
+        let before: Vec<serde_json::Value> = [&kept, &own, &foreign, &vanished]
+            .iter()
+            .map(|id| stored(&pc.db, id))
+            .collect();
+        let entries = "SELECT COUNT(*) FROM ledger_entries";
+        let entries_before = count(&pc.db, entries);
+        let noted_before = noted_changes(&pc);
+        left_by_old_restore(&pc.db, [&celeste, &tunic], &vanished, &hades, &inscryption);
         let report = || pc.db.with_conn(ledger::report).unwrap();
         assert_eq!(report().missing_sessions, 1);
         // Each look finds its kind.
@@ -422,7 +757,7 @@ mod tests {
             let found = pc.db.with_conn(|conn| reference.names_nothing(conn));
             assert!(found.unwrap(), "{}.{}", reference.table, reference.column);
         }
-        // A copy of it is refused, so the player saves none.
+        // A copy of it is refused.
         let exports = pc.context.app_dir.join("copies");
         std::fs::create_dir_all(&exports).unwrap();
         let copy = crate::backup::export_backup_to(
@@ -438,38 +773,66 @@ mod tests {
         let copy = std::path::Path::new(&copy.backup_path).join(DATABASE_FILE);
         let refused = crate::backup::open_staged_database(&copy);
         assert!(refused.err().unwrap().to_string().contains("point at"));
-        let saved = crate::backup::export_local_backup(&pc.db, &pc.assets, &pc.context, &exports);
-        assert_eq!(saved.unwrap_err().user_message(), ledger::REPAIR_OWED);
 
         pc.act();
-        let Repair::Done(removed) = repair(&pc.db).unwrap() else {
+        let Filled::Done(filled) = fill(&pc.db).unwrap() else {
             panic!("rows point at nothing");
         };
-        assert_eq!(removed.get("sessions"), Some(&2));
-        let tables: BTreeSet<&str> = REFERENCES.iter().map(|each| each.table).collect();
-        assert_eq!(removed.keys().copied().collect::<BTreeSet<_>>(), tables);
+        // Stand-ins for the games of the sessions and for the laptop, the
+        // pinned session back, and the earlier playtime of a game the
+        // library lacks gone.
+        assert_eq!(filled.get("games"), Some(&2));
+        assert_eq!(filled.get("devices"), Some(&1));
+        assert_eq!(filled.get("sessions"), Some(&1));
+        assert_eq!(filled.get("earlier_playtime"), Some(&1));
+        let mut tables: BTreeSet<&str> = REFERENCES.iter().map(Reference::fixed_table).collect();
+        tables.insert("sessions");
+        assert_eq!(filled.keys().copied().collect::<BTreeSet<_>>(), tables);
         assert!(!pc.db.with_conn(points_at_nothing).unwrap());
         assert!(!pc.db.with_conn(sqlite_finds_any).unwrap());
-        // Byte for byte, and still counted.
-        assert_eq!(stored(&pc.db, &kept), kept_before);
-        assert_eq!(pc.status(&kept), integrity::STATUS_LOCAL);
-        let slices = format!("SELECT SUM(runtime_ms) FROM play_slices WHERE session_id = '{kept}'");
-        assert_eq!(count(&pc.db, &slices), 30 * crate::test_support::MINUTE);
-        // The ledger explains what went, and a session that went before
-        // stays missing.
-        assert_eq!(pc.status(&own), "missing");
-        assert_eq!(pc.status(&foreign), "missing");
-        assert_eq!(removals(&pc, &own), [REMOVED_GAME_MISSING]);
-        assert_eq!(removals(&pc, &foreign), [REMOVED_DEVICE_MISSING]);
-        assert!(removals(&pc, &vanished).is_empty());
-        assert_eq!(report().missing_sessions, 1);
+        // Every session stays or comes back byte for byte, and counts as
+        // before, with nothing signed and nothing noted as the player's.
+        for (id, before) in [&kept, &own, &foreign, &vanished].iter().zip(&before) {
+            assert_eq!(stored(&pc.db, id), *before);
+            assert_eq!(pc.status(id), integrity::STATUS_LOCAL);
+        }
+        assert_eq!(count(&pc.db, entries), entries_before);
+        assert_eq!(noted_changes(&pc), noted_before);
+        let slices = |session: &str| {
+            count(
+                &pc.db,
+                &format!("SELECT SUM(runtime_ms) FROM play_slices WHERE session_id = '{session}'"),
+            )
+        };
+        assert_eq!(slices(&kept), 30 * crate::test_support::MINUTE);
+        assert_eq!(slices(&own), 20 * crate::test_support::MINUTE);
+        assert_eq!(slices(&foreign), 15 * crate::test_support::MINUTE);
+        assert_eq!(slices(&vanished), 10 * crate::test_support::MINUTE);
+        assert_eq!(report().missing_sessions, 0);
+        // The stand-ins: of this PC's play its own, of the laptop's the
+        // laptop's, numbered as they were first played.
+        stands_in(&pc, &tunic, Some("laptop-dangling"), STAND_IN_TITLE);
+        stands_in(&pc, &celeste, None, &format!("{STAND_IN_TITLE} 2"));
+        assert!(games::get_game(&pc.db, "earlier").is_err());
+        assert!(!game(&pc, &hades).1);
+        assert_eq!(
+            device(&pc, "laptop-dangling"),
+            (STAND_IN_PLATFORM.to_owned(), String::new(), true)
+        );
+        // Only the laptop corrects its session.
+        let refused = crate::db::repo::corrections::discard_session(&pc.db, &foreign, "No play");
+        let refused = refused.unwrap_err().to_string();
+        assert!(
+            refused.contains("not in the backup. Correct it there"),
+            "{refused}"
+        );
         // The game shows as itself, and the history of backups keeps its row.
         assert!(games::links(&pc.db).unwrap().is_empty());
         let snapshot = "SELECT COUNT(*) FROM backup_snapshots
                         WHERE id = 'snapshot' AND source_device_id IS NULL";
         assert_eq!(count(&pc.db, snapshot), 1);
         crate::backup::open_staged_database(&pc.back_up().join(DATABASE_FILE)).unwrap();
-        assert_eq!(repair(&pc.db).unwrap(), Repair::Clean);
+        assert_eq!(fill(&pc.db).unwrap(), Filled::Clean);
     }
 
     #[test]
@@ -478,9 +841,301 @@ mod tests {
         let game = pc.game("Hades", None);
         pc.play(&game, 10);
         let (takes, revision) = (pc.db.takes(), pc.db.revision());
-        assert_eq!(repair(&pc.db).unwrap(), Repair::Clean);
+        assert_eq!(fill(&pc.db).unwrap(), Filled::Clean);
         assert_eq!(pc.db.takes(), takes + 1);
         assert_eq!(pc.db.revision(), revision);
+    }
+
+    #[test]
+    fn pinned_play_rebuilt() {
+        let pc = Pc::new("desktop-rebuilt");
+        let hades = pc.game("Hades", None);
+        let kept = pc.play(&hades, 25);
+        let changed = pc.play(&hades, 15);
+        let before = stored(&pc.db, &kept);
+        // Both rows gone, as a restore of an older version left them, with
+        // the game and its earlier playtime, and the newest event of one
+        // changed outside Vaultime and hashed anew, so its chain holds but
+        // no longer matches its pins.
+        execute(
+            &pc.db,
+            &format!(
+                "PRAGMA foreign_keys=OFF;
+                 DELETE FROM sessions WHERE id IN ('{kept}', '{changed}');
+                 DELETE FROM games WHERE id = '{hades}';
+                 INSERT INTO earlier_playtime
+                     (game_id, source, launcher_minutes, tracked_before_ms, imported_at)
+                     VALUES ('{hades}', 'steam', 60, 0, '2026-12-01T20:00:00.000Z');
+                 PRAGMA foreign_keys=ON;"
+            ),
+        );
+        rehash_newest(&pc, &changed, "900000", "9000000");
+        let entries = count(&pc.db, "SELECT COUNT(*) FROM ledger_entries");
+        let Filled::Done(filled) = fill(&pc.db).unwrap() else {
+            panic!("rows point at nothing");
+        };
+        assert_eq!(filled.get("sessions"), Some(&1));
+        // The pinned one comes back as it was, under a stand-in of its game,
+        // and counts as before, with nothing signed.
+        assert_eq!(stored(&pc.db, &kept), before);
+        assert_eq!(pc.status(&kept), integrity::STATUS_LOCAL);
+        assert!(stand_in_of(&pc, &kept));
+        assert_eq!(
+            count(&pc.db, "SELECT COUNT(*) FROM ledger_entries"),
+            entries
+        );
+        // The one that does not check against its pins goes, unsigned, so
+        // the ledger misses it.
+        let events = format!("SELECT COUNT(*) FROM session_events WHERE session_id = '{changed}'");
+        assert_eq!(count(&pc.db, &events), 0);
+        assert_eq!(pc.db.with_conn(ledger::report).unwrap().missing_sessions, 1);
+        // The stand-in takes no earlier playtime, which the launcher's next
+        // import brings again.
+        assert_eq!(count(&pc.db, "SELECT COUNT(*) FROM earlier_playtime"), 0);
+    }
+
+    /// Changes `from` to `to` in the newest event of `session` of `pc`, in
+    /// its payload and its time, and hashes it anew, as one who knew the
+    /// chain could, so the chain holds.
+    fn rehash_newest(pc: &Pc, session: &str, from: &str, to: &str) {
+        pc.db
+            .with_conn(|conn| {
+                let (sequence, kind, wall, monotonic, payload, previous): (
+                    i64,
+                    String,
+                    String,
+                    Option<i64>,
+                    String,
+                    Option<String>,
+                ) = conn.query_row(
+                    "SELECT sequence, event_type, event_time_wall, event_time_monotonic,
+                            payload_json, hash_prev
+                     FROM session_events WHERE session_id = ?1 ORDER BY sequence DESC LIMIT 1",
+                    [session],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                        ))
+                    },
+                )?;
+                let payload = payload.replace(from, to);
+                let monotonic = monotonic.map(|ms| {
+                    if ms.to_string() == from {
+                        to.parse().unwrap()
+                    } else {
+                        ms
+                    }
+                });
+                let hash = integrity::compute_event_hash(
+                    session,
+                    sequence,
+                    &kind,
+                    &wall,
+                    monotonic,
+                    &payload,
+                    previous.as_deref(),
+                );
+                conn.execute(
+                    "UPDATE session_events
+                     SET payload_json = ?3, event_time_monotonic = ?4, hash_self = ?5
+                     WHERE session_id = ?1 AND sequence = ?2",
+                    rusqlite::params![session, sequence, payload, monotonic, hash],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn lost_tail_rebuilds_nothing() {
+        let pc = Pc::new("desktop-lost-tail");
+        let hades = pc.game("Hades", None);
+        let session = pc.play(&hades, 25);
+        // The row gone and the pinned end of its chain too, so what is left
+        // would come back open or with time its end took away.
+        execute(
+            &pc.db,
+            &format!(
+                "PRAGMA foreign_keys=OFF;
+                 DELETE FROM sessions WHERE id = '{session}';
+                 DELETE FROM session_events WHERE session_id = '{session}'
+                   AND sequence = (SELECT MAX(sequence) FROM session_events
+                                   WHERE session_id = '{session}');
+                 PRAGMA foreign_keys=ON;"
+            ),
+        );
+        fill(&pc.db).unwrap();
+        let events = format!("SELECT COUNT(*) FROM session_events WHERE session_id = '{session}'");
+        assert_eq!(count(&pc.db, &events), 0);
+        assert_eq!(count(&pc.db, "SELECT COUNT(*) FROM sessions"), 0);
+    }
+
+    #[test]
+    fn manual_play_rebuilt() {
+        let pc = Pc::new("desktop-manual");
+        let hades = pc.game("Hades", None);
+        pc.act();
+        let added = crate::db::repo::corrections::add_manual_session_here(
+            &pc.db,
+            &hades,
+            "2026-12-01T20:00:00.000Z",
+            30 * crate::test_support::MINUTE,
+            "Played offline",
+            None,
+        )
+        .unwrap();
+        let before = stored(&pc.db, &added.id);
+        execute(
+            &pc.db,
+            &format!(
+                "PRAGMA foreign_keys=OFF;
+                 DELETE FROM sessions WHERE id = '{}';
+                 PRAGMA foreign_keys=ON;",
+                added.id
+            ),
+        );
+        fill(&pc.db).unwrap();
+        assert_eq!(stored(&pc.db, &added.id), before);
+    }
+
+    #[test]
+    fn own_device_stays_unmerged() {
+        let pc = Pc::new("desktop-own-row");
+        let hades = pc.game("Hades", None);
+        let session = pc.play(&hades, 25);
+        // This PC's own row gone, as a restore of an older version left it.
+        execute(
+            &pc.db,
+            "PRAGMA foreign_keys=OFF;
+             DELETE FROM devices WHERE id = 'desktop-own-row';
+             PRAGMA foreign_keys=ON;",
+        );
+        fill(&pc.db).unwrap();
+        // Its stand-in is no merged PC, so this PC still corrects its play.
+        assert!(!device(&pc, "desktop-own-row").2);
+        pc.act();
+        crate::db::repo::corrections::discard_session(&pc.db, &session, "No play").unwrap();
+    }
+
+    #[test]
+    fn removed_session_stays_gone() {
+        let pc = Pc::new("desktop-removed");
+        let hades = pc.game("Hades", None);
+        let session = pc.play(&hades, 25);
+        // The ledger notes it removed, but its events stayed without its row.
+        pc.act();
+        pc.db
+            .with_conn(|conn| ledger::record_removed(conn, &session, "game_deleted"))
+            .unwrap();
+        execute(
+            &pc.db,
+            &format!(
+                "PRAGMA foreign_keys=OFF;
+                 DELETE FROM sessions WHERE id = '{session}';
+                 PRAGMA foreign_keys=ON;"
+            ),
+        );
+        fill(&pc.db).unwrap();
+        let events = format!("SELECT COUNT(*) FROM session_events WHERE session_id = '{session}'");
+        assert_eq!(count(&pc.db, &events), 0);
+        assert_eq!(count(&pc.db, "SELECT COUNT(*) FROM sessions"), 0);
+    }
+
+    #[test]
+    fn unheld_pin_rebuilds_nothing() {
+        let pc = Pc::new("desktop-unheld");
+        let hades = pc.game("Hades", None);
+        let session = pc.play(&hades, 25);
+        // The row gone and its pins changed outside Vaultime, so they no
+        // longer hold.
+        execute(
+            &pc.db,
+            &format!(
+                "PRAGMA foreign_keys=OFF;
+                 DELETE FROM sessions WHERE id = '{session}';
+                 UPDATE ledger_entries SET payload_json = payload_json || ' '
+                 WHERE session_id = '{session}';
+                 PRAGMA foreign_keys=ON;"
+            ),
+        );
+        fill(&pc.db).unwrap();
+        let events = format!("SELECT COUNT(*) FROM session_events WHERE session_id = '{session}'");
+        assert_eq!(count(&pc.db, &events), 0);
+        assert_eq!(count(&pc.db, "SELECT COUNT(*) FROM sessions"), 0);
+    }
+
+    /// Sessions of `pc` whose games and devices are gone, each as
+    /// `(session, game, device, start)`.
+    fn played_without_rows(pc: &Pc, sessions: &[(&str, &str, &str, &str)]) {
+        let rows: Vec<String> = sessions
+            .iter()
+            .map(|(id, game, device, start)| format!("('{id}', '{game}', '{device}', '{start}')"))
+            .collect();
+        execute(
+            &pc.db,
+            &format!(
+                "PRAGMA foreign_keys=OFF;
+                 INSERT INTO sessions (id, game_id, device_id, started_at_wall) VALUES {};
+                 PRAGMA foreign_keys=ON;",
+                rows.join(", ")
+            ),
+        );
+    }
+
+    #[test]
+    fn stand_ins_numbered() {
+        let pc = Pc::new("desktop-numbered");
+        played_without_rows(
+            &pc,
+            &[
+                ("late", "game-late", "pc-late", "2026-12-03T20:00:00.000Z"),
+                (
+                    "early",
+                    "game-early",
+                    "pc-early",
+                    "2026-12-01T20:00:00.000Z",
+                ),
+                (
+                    "middle",
+                    "game-middle",
+                    "pc-early",
+                    "2026-12-02T20:00:00.000Z",
+                ),
+            ],
+        );
+        fill(&pc.db).unwrap();
+        let title = |id: &str| game(&pc, id).0.title;
+        let named = |id: &str| -> String {
+            pc.db
+                .with_conn(|conn| crate::db::repo::devices::name_of(conn, id))
+                .unwrap()
+                .unwrap()
+        };
+        let second = |first: &str, number: u64| format!("{first} {number}");
+        // In the order they were first played.
+        assert_eq!(title("game-early"), STAND_IN_TITLE);
+        assert_eq!(title("game-middle"), second(STAND_IN_TITLE, 2));
+        assert_eq!(title("game-late"), second(STAND_IN_TITLE, 3));
+        let first_pc = stand_in_device_name();
+        assert_eq!(named("pc-early"), first_pc);
+        assert_eq!(named("pc-late"), second(&first_pc, 2));
+
+        // A later fill goes on after the highest number in use, even for
+        // play from before, and leaves the names there as they are.
+        played_without_rows(
+            &pc,
+            &[("next", "game-next", "pc-next", "2026-11-01T20:00:00.000Z")],
+        );
+        fill(&pc.db).unwrap();
+        assert_eq!(title("game-next"), second(STAND_IN_TITLE, 4));
+        assert_eq!(named("pc-next"), second(&first_pc, 3));
+        assert_eq!(title("game-early"), STAND_IN_TITLE);
+        assert_eq!(named("pc-early"), first_pc);
     }
 
     /// A PC named `name` whose only session lost its game, as a restore of
@@ -500,30 +1155,54 @@ mod tests {
         (pc, session)
     }
 
+    /// The stand-in of the game the session `id` of `pc` was played in, if
+    /// it has one.
+    fn stand_in_of(pc: &Pc, id: &str) -> bool {
+        let game: String = pc
+            .db
+            .with_conn(|conn| {
+                conn.query_row("SELECT game_id FROM sessions WHERE id = ?1", [id], |row| {
+                    row.get(0)
+                })
+                .map_err(map_db)
+            })
+            .unwrap();
+        games::get_game(&pc.db, &game).is_ok_and(|game| games::is_stand_in(&game))
+    }
+
+    /// Makes every insert of a game in the library of `pc` fail, as on a
+    /// failing disk, until `writes_again`.
+    fn refuse_games(pc: &Pc) {
+        execute(
+            &pc.db,
+            "CREATE TRIGGER refused BEFORE INSERT ON games
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        );
+    }
+
+    fn writes_again(pc: &Pc) {
+        execute(&pc.db, "DROP TRIGGER refused");
+    }
+
     #[test]
-    fn waiting_key_changes_nothing() {
+    fn waiting_key_still_fills() {
         let (pc, session) = orphaned("desktop-waits");
         let entries = "SELECT COUNT(*) FROM ledger_entries";
         let before = count(&pc.db, entries);
         ledger::let_key_wait();
-        assert_eq!(repair(&pc.db).unwrap(), Repair::Waits);
+        assert!(matches!(fill(&pc.db).unwrap(), Filled::Done(_)));
+        assert!(stand_in_of(&pc, &session));
         assert_eq!(count(&pc.db, entries), before);
-        assert!(pc.db.with_conn(points_at_nothing).unwrap());
-        // No backup takes them meanwhile.
-        let waits = ensure_none(&pc.db).unwrap_err();
-        assert_eq!(waits.kind(), "locked");
-        assert!(waits.to_string().contains(GO_WITH_KEY), "{waits}");
-        // The read of the key removes them, and the backups of a device
-        // whose only play went stay worth sharing.
-        ledger::read_key(&pc.db, false).unwrap();
-        assert_eq!(repair(&pc.db).unwrap(), Repair::Clean);
-        assert_eq!(removals(&pc, &session), [REMOVED_GAME_MISSING]);
-        assert!(crate::backup::holds_own(&pc.db).unwrap());
         ensure_none(&pc.db).unwrap();
+        // The key still owes its pins, so nothing is shared until it reads.
+        assert!(!ledger::may_share().unwrap());
+        ledger::read_key(&pc.db, false).unwrap();
+        assert!(ledger::may_share().unwrap());
+        assert_eq!(fill(&pc.db).unwrap(), Filled::Clean);
     }
 
     #[test]
-    fn every_late_read_repairs() {
+    fn every_late_read_fills() {
         type Read = fn(&Database) -> Result<ledger::KeyState>;
         let reads: [(&str, Read); 3] = [
             // The quiet retries, the window in front and a phone's pass.
@@ -535,24 +1214,23 @@ mod tests {
         ];
         for (read, run) in reads {
             let (pc, session) = orphaned(&format!("desktop-read-{read}"));
+            // A start whose store kept the key locked, and whose fill failed.
             ledger::let_key_wait();
-            assert!(!ledger::may_share().unwrap(), "{read}");
+            refuse_games(&pc);
+            ledger::settle_at_start(&pc.db).unwrap();
+            assert!(!stand_in_of(&pc, &session), "{read}");
+            writes_again(&pc);
             assert_eq!(run(&pc.db).unwrap(), ledger::KeyState::Ready, "{read}");
-            assert_eq!(removals(&pc, &session), [REMOVED_GAME_MISSING], "{read}");
-            assert!(!pc.db.with_conn(points_at_nothing).unwrap(), "{read}");
+            assert!(stand_in_of(&pc, &session), "{read}");
             assert!(ledger::may_share().unwrap(), "{read}");
         }
     }
 
     #[test]
-    fn failed_repair_shares_nothing() {
-        let (pc, session) = orphaned("desktop-repair-fails");
+    fn failed_fill_shares_nothing() {
+        let (pc, session) = orphaned("desktop-fill-fails");
         ledger::let_key_wait();
-        execute(
-            &pc.db,
-            "CREATE TRIGGER refused BEFORE DELETE ON sessions
-             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
-        );
+        refuse_games(&pc);
         // The key reads and its pins go in, while the rows stay.
         let read = ledger::read_key(&pc.db, false).unwrap();
         assert_eq!(read, ledger::KeyState::Ready);
@@ -565,26 +1243,22 @@ mod tests {
         assert!(waits_for_repair(&waits.user_message()));
 
         // The next quiet read tries again, which the pages hear of.
-        execute(&pc.db, "DROP TRIGGER refused");
+        writes_again(&pc);
         assert!(crate::boot::read_key_again(&pc.db));
-        assert_eq!(removals(&pc, &session), [REMOVED_GAME_MISSING]);
+        assert!(stand_in_of(&pc, &session));
         assert!(ledger::may_share().unwrap());
     }
 
     #[test]
-    fn failed_repair_refuses_merges() {
+    fn failed_fill_refuses_merges() {
         let laptop = Pc::new("laptop-merge-refused");
         let tunic = laptop.game("Tunic", None);
         laptop.play(&tunic, 15);
         let theirs = laptop.back_up();
         let (pc, _) = orphaned("desktop-merge-refused");
         ledger::let_key_wait();
-        execute(
-            &pc.db,
-            "CREATE TRIGGER refused BEFORE DELETE ON sessions
-             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
-        );
-        // The player's merge reads the key, whose repair fails again.
+        refuse_games(&pc);
+        // The player's merge reads the key, whose fill fails again.
         ledger::read_key_for_player(&pc.db).unwrap();
         let merged =
             crate::backup::merge::apply(&pc.db, &pc.assets, &pc.context, &theirs, &[], false);
@@ -598,13 +1272,14 @@ mod tests {
                     .count()
             })
         };
-        // It left no backup to undo it, which no restore would take.
+        // It left no backup to undo it, which holds rows no other device
+        // should get.
         assert_eq!(saved("vaultime-"), 0);
 
         // A restore stays the way out while the rows wait, and keeps what it
-        // replaces, once what failed the removal, which would fail the
-        // restore too, is gone.
-        execute(&pc.db, "DROP TRIGGER refused");
+        // replaces, once what failed the fill, which would fail the restore
+        // too, is gone.
+        writes_again(&pc);
         assert!(pc.db.with_conn(points_at_nothing).unwrap());
         crate::backup::import_local_backup(&pc.db, &pc.assets, &pc.context, &theirs, false)
             .unwrap();
@@ -615,34 +1290,10 @@ mod tests {
     }
 
     #[test]
-    fn saving_reads_key_first() {
-        // A clean library needs no key, so the store is not asked.
-        let clean = Pc::new("desktop-save-clean");
-        ledger::let_key_wait();
-        repair_as_player(&clean.db).unwrap();
-        assert_eq!(ledger::key_state().unwrap(), ledger::KeyState::Waiting);
-
-        let (pc, session) = orphaned("desktop-save-reads");
-        ledger::let_key_wait();
-        // A keyring that answers the player alone.
-        crate::secure_storage::lock_quietly(true);
-        let exports = pc.context.app_dir.join("saved");
-        std::fs::create_dir_all(&exports).unwrap();
-        let save = || crate::backup::export_local_backup(&pc.db, &pc.assets, &pc.context, &exports);
-        assert_eq!(save().unwrap_err().kind(), "locked");
-        // Save backup reads it as the player, which removes them first.
-        repair_as_player(&pc.db).unwrap();
-        crate::secure_storage::lock_quietly(false);
-        assert_eq!(removals(&pc, &session), [REMOVED_GAME_MISSING]);
-        let saved = save().unwrap();
-        let saved = std::path::Path::new(&saved.backup_path).join(DATABASE_FILE);
-        crate::backup::open_staged_database(&saved).unwrap();
-    }
-
-    #[test]
-    fn backups_wait_for_repair() {
+    fn backups_wait_for_fill() {
         let (pc, _) = orphaned("desktop-backup-waits");
-        ledger::let_key_wait();
+        refuse_games(&pc);
+        assert!(fill(&pc.db).is_err());
         let backup = || {
             crate::backup::auto::back_up_if_due(
                 &pc.db,
@@ -652,18 +1303,120 @@ mod tests {
             )
         };
         let waits = backup().unwrap_err();
-        assert!(waits.to_string().contains(BACKUP_WAITS), "{waits}");
-        // The history says how they go, and no other folder helps.
+        assert_eq!(waits.user_message(), ledger::REPAIR_OWED);
+        // The history says what to do, and no other folder helps.
         let failed = crate::backup::auto::failed_check(&pc.db, &pc.context.app_dir);
         let shown = failed.unwrap().restore_point_label.unwrap();
-        assert!(shown.ends_with(GO_WITH_KEY), "{shown}");
+        assert!(shown.ends_with(ledger::REPAIR_OWED), "{shown}");
         let folder = pc.context.app_dir.join(crate::constants::AUTO_BACKUP_DIR);
         let written = || std::fs::read_dir(&folder).map_or(0, Iterator::count);
         assert_eq!(written(), 0);
-        ledger::read_key(&pc.db, false).unwrap();
+        let exports = pc.context.app_dir.join("copies");
+        std::fs::create_dir_all(&exports).unwrap();
+        let save = || crate::backup::export_local_backup(&pc.db, &pc.assets, &pc.context, &exports);
+        assert_eq!(save().unwrap_err().user_message(), ledger::REPAIR_OWED);
+        // Once the fill can go through, a save of the player tries it again
+        // first, as every step that waits for it does.
+        writes_again(&pc);
+        save().unwrap();
+        assert_eq!(fill(&pc.db).unwrap(), Filled::Clean);
         let made = backup().unwrap().unwrap();
         let made = std::path::Path::new(&made.backup_path).join(DATABASE_FILE);
         crate::backup::open_staged_database(&made).unwrap();
+    }
+
+    #[test]
+    fn fill_notes_no_player_change() {
+        // A PC that holds only the play of another, from before the note of
+        // the player's changes, as a copied data folder may.
+        let laptop = Pc::new("laptop-unchanged");
+        let tunic = laptop.game("Tunic", None);
+        laptop.play(&tunic, 15);
+        let pc = Pc::new("desktop-unchanged");
+        pc.merge(&laptop.back_up(), &[]);
+        execute(
+            &pc.db,
+            &format!(
+                "PRAGMA foreign_keys=OFF;
+                 DELETE FROM games WHERE id = '{tunic}';
+                 INSERT INTO earlier_playtime
+                     (game_id, source, launcher_minutes, tracked_before_ms, imported_at)
+                     VALUES ('earlier', 'steam', 60, 0, '2026-12-01T20:00:00.000Z');
+                 PRAGMA foreign_keys=ON;
+                 DELETE FROM settings WHERE key = '{}';",
+                crate::constants::PLAYER_CHANGES_SETTING
+            ),
+        );
+        fill(&pc.db).unwrap();
+        // A stand-in is no game the player added by hand.
+        pc.db
+            .with_conn(|conn| settings::note_changes_from_before(conn, "desktop-unchanged"))
+            .unwrap();
+        assert_eq!(noted_changes(&pc).as_deref(), Some(""));
+        assert!(!crate::backup::holds_own(&pc.db).unwrap());
+    }
+
+    #[test]
+    fn foreign_session_survives_fill() {
+        let laptop = Pc::new("laptop-survives");
+        let tunic = laptop.game("Tunic", None);
+        let first = laptop.play(&tunic, 15);
+        let pc = Pc::new("desktop-survives");
+        pc.merge(&laptop.back_up(), &[]);
+        execute(
+            &pc.db,
+            &format!(
+                "PRAGMA foreign_keys=OFF;
+                 DELETE FROM games WHERE id = '{tunic}';
+                 PRAGMA foreign_keys=ON;"
+            ),
+        );
+        fill(&pc.db).unwrap();
+        // The laptop's next backup brings its new play beside the old,
+        // which this PC never noted as removed.
+        let later = laptop.play(&tunic, 25);
+        let backup = laptop.back_up();
+        let preview = pc.preview(&backup).unwrap();
+        assert_eq!(preview.removed_here, 0);
+        assert_eq!(preview.new_sessions, 1);
+        pc.merge(&backup, &[]);
+        for session in [&first, &later] {
+            assert_eq!(pc.status(session), integrity::STATUS_LOCAL);
+        }
+        let (stand_in, _) = game(&pc, &tunic);
+        assert_eq!(
+            stand_in.origin_device_id.as_deref(),
+            Some("laptop-survives")
+        );
+    }
+
+    #[test]
+    fn stand_in_never_discovered() {
+        let (pc, session) = orphaned("desktop-discovers");
+        fill(&pc.db).unwrap();
+        assert!(stand_in_of(&pc, &session));
+        // Discovery finds a program of the same title, which is no other
+        // install of it, and adds it as a game of its own.
+        let found = crate::discovery::DiscoveredGame {
+            title: STAND_IN_TITLE.into(),
+            executable_path: "/games/stand-in/run.exe".into(),
+            install_folder: Some("/games/stand-in".into()),
+            source: "folder_scan".into(),
+            source_id: None,
+            already_added: false,
+            same_game: None,
+        };
+        let marked = crate::discovery::mark_same_games(&pc.db, vec![found.clone()]).unwrap();
+        assert!(!marked[0].already_added);
+        assert_eq!(marked[0].same_game, None);
+        let created = pc
+            .db
+            .with_transaction(|conn| {
+                crate::discovery::create_in(conn, std::slice::from_ref(&found))
+                    .map(|created| created.len())
+            })
+            .unwrap();
+        assert_eq!(created, 1);
     }
 
     #[test]
@@ -678,7 +1431,7 @@ mod tests {
                 )?;
                 let rows = stmt.query_map([], |row| {
                     let to: String = row.get(3)?;
-                    assert_eq!(to, "id", "a repair names the parent's id");
+                    assert_eq!(to, "id", "a fill names the parent's id");
                     Ok((row.get(0)?, row.get(1)?, row.get(2)?))
                 })?;
                 rows.collect::<rusqlite::Result<_>>().map_err(map_db)

@@ -130,6 +130,7 @@ pub use loading::{Folder, load_key};
 pub(crate) use pins::StoredPin;
 pub(crate) use pins::adopt;
 pub(crate) use pins::devices_of;
+pub(crate) use pins::held_session_pins;
 pub(crate) use pins::own_tail_limit;
 pub(crate) use pins::pin;
 pub(crate) use pins::pin_matches;
@@ -164,6 +165,7 @@ pub(crate) use trust::trusted_devices;
 pub(crate) use waiting::confirm_owed;
 pub(crate) use waiting::drop_vouching_notes;
 pub(crate) use waiting::ensure_shareable;
+pub(crate) use waiting::fill_owed;
 pub(crate) use waiting::hold_key_as_player;
 pub(crate) use waiting::holds_key;
 #[cfg(test)]

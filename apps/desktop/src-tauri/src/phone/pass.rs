@@ -615,7 +615,7 @@ mod tests {
     }
 
     #[test]
-    fn waiting_key_repairs_first() {
+    fn waiting_key_fills_first() {
         let (dir, now_ms) = settled("pass-repairs");
         let db_path = dir.join(DATABASE_FILE);
         let stray = "SELECT COUNT(*) FROM game_assets WHERE id = 'stray'";
@@ -632,7 +632,7 @@ mod tests {
                     )
                     .unwrap();
                     let left: i64 = read.query_row(stray, [], |row| row.get(0)).unwrap();
-                    assert_eq!(left, 0, "the repair came first");
+                    assert_eq!(left, 0, "the fill came first");
                 }
             },
         );
@@ -640,7 +640,7 @@ mod tests {
         let holder = Holder::new();
         let core = holder.open_quietly(&dir).unwrap().unwrap();
         // An image of a game the library lacks, as a restore of an older
-        // version left it, which no device takes.
+        // version left it, which the fill removes before anything goes out.
         core.database
             .with_conn(|conn| {
                 conn.execute_batch(

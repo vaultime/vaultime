@@ -1147,7 +1147,7 @@ fn large_history() {
     });
     // What every start pays for a library without such rows.
     timed("look for rows that point at nothing", &mut || {
-        format!("{:?}", crate::db::dangling::repair(&db).unwrap())
+        format!("{:?}", crate::db::dangling::fill(&db).unwrap())
     });
     let listed = listing_timings(&db, &timed);
     timed("backup fingerprint", &mut || {

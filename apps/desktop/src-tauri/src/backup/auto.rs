@@ -253,7 +253,7 @@ pub fn failed_check(db: &Database, app_dir: &Path) -> Option<BackupSnapshot> {
         .cloned()?;
     let next = if crate::db::dangling::waits_for_repair(&problem) {
         // Another folder takes no backup of rows that point at nothing, and
-        // the problem says itself how they go.
+        // the problem says itself what to do.
         ""
     } else if cfg!(desktop) {
         " Vaultime tries again within the hour, or pick another folder with Change."
@@ -816,7 +816,7 @@ pub fn back_up_before_merge(
 /// as it may be the backup the restore restores. A database without games
 /// and sessions, like a new one, has nothing to keep. Rows that point at
 /// nothing do not stop it, see `db::dangling::ensure_none`, as the restore
-/// is the way out of a repair that keeps failing. No restore takes it then,
+/// is the way out of a fill that keeps failing. No restore takes it then,
 /// but it still keeps what the restore replaces. The restore holds the
 /// ledger lock already.
 pub(crate) fn back_up_before_restore(

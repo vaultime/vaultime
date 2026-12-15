@@ -6,7 +6,8 @@ export type Device = { id: string, platform: string, app_version: string,
  */
 key_id: string | null, registered_at: string, 
 /**
- * What the player calls the PC. It starts as the PC's own name.
+ * What the player calls the PC. It starts as the PC's own name, or for
+ * a stand-in, see `db::dangling`, as the one Vaultime gave it.
  */
 name: string | null, 
 /**

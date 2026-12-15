@@ -244,6 +244,46 @@ pub(crate) fn pins_vouch_for_time(
         .is_none_or(|limit| !limit.exceeded_by(counters))
 }
 
+/// The pins of the session `session_id` in ledger entries that hold on
+/// their own, see `checks::entry_holds`, whatever key wrote them. None
+/// where such an entry notes the session removed, as it stays gone, and
+/// none in a database from before ledgers.
+pub(crate) fn held_session_pins(conn: &Connection, session_id: &str) -> Result<Vec<StoredPin>> {
+    let ledgers: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ledger_entries')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(ledger_error)?;
+    if !ledgers {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn
+        .prepare_cached(&format!(
+            "SELECT {} FROM ledger_entries
+             WHERE session_id = ?1
+               AND entry_type IN ('pinned', 'pinned_late', 'carried', 'adopted', 'removed')",
+            super::checks::ENTRY_COLUMNS
+        ))
+        .map_err(ledger_error)?;
+    let rows = stmt
+        .query_map([session_id], super::checks::ledger_row)
+        .map_err(ledger_error)?;
+    let mut pins = Vec::new();
+    for row in rows {
+        let row = row.map_err(ledger_error)?;
+        if !super::checks::entry_holds(&row) {
+            continue;
+        }
+        if row.entry_type == ENTRY_REMOVED {
+            return Ok(Vec::new());
+        }
+        pins.push((row.key_id, row.entry_type, row.payload_json));
+    }
+    Ok(pins)
+}
+
 /// The pins of a session as stored.
 pub(super) fn session_pins(conn: &Connection, session_id: &str) -> Result<Vec<StoredPin>> {
     let mut stmt = conn

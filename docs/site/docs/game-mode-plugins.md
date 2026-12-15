@@ -52,7 +52,7 @@ While it runs, Vaultime answers on a Unix socket at `$XDG_RUNTIME_DIR/vaultime/g
 
 - `running` lists the games running now, oldest first, with the runtime, active and idle time of their session as the journal counts them. A game the player hid has `null` as its title.
 - `played_today_ms` is the clock time with a game running today and `played_recent_ms` the same over the last `recent_days` days, games side by side counted once, as the journal and the tray count it. Vaultime works out every number, so show them as they come.
-- `key_waits` is true while the ledger's key waits for the keyring, play waits to be signed or rows a restore left wait to be removed, so Vaultime shares nothing meanwhile. Desktop Mode settles it.
+- `key_waits` is true while the ledger's key waits for the keyring, play waits to be signed or the stand-ins for rows a restore left could not go in yet, so Vaultime shares nothing meanwhile. Desktop Mode settles a key that waits, and Vaultime tries the stand-ins again by itself.
 - A request of another version or one Vaultime does not know gets `"status": null`, and the answer's `v` says which version it speaks. Send `"v": 1` until a newer version is listed here.
 - The line takes at most 35 bytes with its line end, as Python's `json.dumps` writes the request above with the largest version, `"v": 4294967295`, and Vaultime closes a connection that sends more, or that has not sent its whole line within 2 seconds, without an answer. It answers one connection after the other.
 - The status changes nothing, so the socket takes no other requests. A connection that gets no answer, as while the database is busy, may ask again.

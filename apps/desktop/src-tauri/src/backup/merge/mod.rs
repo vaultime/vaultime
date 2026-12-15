@@ -601,8 +601,8 @@ pub(crate) fn apply_via(
     via: Via,
 ) -> Result<MergeSummary> {
     // Its backup before, which undoes it, would hold rows that point at
-    // nothing, which no restore takes. The player's step read the key
-    // first, which tried to remove them.
+    // nothing. The player's step read the key first, which tried to fill
+    // them again.
     crate::db::dangling::ensure_none(db)?;
     // A restore swaps the database, which a merge must not plan on before
     // and copy into after.

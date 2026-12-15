@@ -211,7 +211,7 @@ struct BackupFileEntry {
 }
 
 /// Saves a backup the player asked for into `destination_dir`, unless rows
-/// of the library point at nothing, which no restore would take.
+/// of the library point at nothing, see `db::dangling::ensure_none`.
 pub fn export_local_backup(
     db: &Database,
     asset_manager: &AssetManager,

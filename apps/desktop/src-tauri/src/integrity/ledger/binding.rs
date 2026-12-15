@@ -67,8 +67,9 @@ pub(super) struct Binding {
     pub(super) unbegun: bool,
     /// Whether a run waited for the key and may have left sessions whose
     /// pins it owed, which the first run that holds the key signs late, or
-    /// the removal of rows that point at nothing failed, which every read
-    /// of the key tries again, see `waiting::repair_owed`.
+    /// the stand-ins of rows that point at nothing failed to go in, which
+    /// every read of the key and the next start try again, see
+    /// `waiting::fill_owed`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) owes: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
