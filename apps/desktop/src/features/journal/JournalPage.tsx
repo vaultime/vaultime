@@ -23,7 +23,7 @@ import { formatDate, isoWeekNumber, isoWeekYear, parseVaultimeDate, startOfDay, 
 import type { FoldedCopies } from "@/lib/sessions";
 import type { DayShare, JournalWeekPlay, Session, SessionEvent, SessionScreenshots } from "@/lib/types";
 import { useRefreshWhile } from "@/lib/use-refresh-while";
-import { scrollMotion } from "@/lib/anchors";
+import { holdInView, scrollMotion } from "@/lib/anchors";
 import { describeError } from "@/lib/utils";
 import { DaySection } from "./DaySection";
 import { ScreenshotViewer } from "./ScreenshotViewer";
@@ -166,6 +166,8 @@ export function JournalPage() {
   // is on the page, which knows the line a copy of phone play folded into.
   const jumpLine = useRef<{ sessionId: string; dayKey: string } | null>(null);
   const flashTimer = useRef<number | undefined>(undefined);
+  // Ends the hold of the last jump on its line or day.
+  const releaseJump = useRef<() => void>(() => {});
   // The day whose name is marked for a moment after a jump to it.
   const [flashedDay, setFlashedDay] = useState<string | null>(askedDay);
   const dayFlashTimer = useRef<number | undefined>(undefined);
@@ -245,12 +247,17 @@ export function JournalPage() {
     // A day without play has no section, so the week stays at its top.
     if (!target) return;
     target.focus({ preventScroll: true });
-    target.scrollIntoView({ block: day ? "start" : "center", behavior: scrollMotion() });
+    const place: ScrollIntoViewOptions = { block: day ? "start" : "center", behavior: scrollMotion() };
+    target.scrollIntoView(place);
+    // Screenshots are read after the week and can still grow the days above it.
+    releaseJump.current();
+    releaseJump.current = holdInView(target, place);
   });
   useEffect(
     () => () => {
       window.clearTimeout(flashTimer.current);
       window.clearTimeout(dayFlashTimer.current);
+      releaseJump.current();
     },
     [],
   );

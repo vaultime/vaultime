@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { DAY_MS } from "@/lib/constants";
 import { parseVaultimeDate, toDayKey } from "@/lib/time";
-import type { JournalWeekPlay, Session, SessionList } from "@/lib/types";
+import type { JournalWeekPlay, Session, SessionList, SessionScreenshots } from "@/lib/types";
+import { PAGE_ID } from "@/lib/anchors";
 import { failing, loadSampleData, openApp } from "@/test/app";
 import { settle } from "@/test/waits";
 import { entryId } from "./week";
@@ -273,6 +274,57 @@ describe("the journal", () => {
       await focusedOn(line.id, day);
     } finally {
       internals().invoke = answer;
+    }
+  });
+
+  it("holds jump while strips load", { timeout: 20_000 }, async () => {
+    // Screenshots of a session above the line come in after the jump and grow the day they sit in.
+    const { session, day } = await oldLine();
+    const resized: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        private readonly report: () => void;
+        constructor(report: () => void) {
+          this.report = report;
+        }
+        observe() {
+          resized.push(this.report);
+        }
+        disconnect() {
+          resized.splice(0, resized.length);
+        }
+      },
+    );
+    const scrolled = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+    let answerShots: (found: SessionScreenshots[]) => void = () => {};
+    const answer = internals().invoke;
+    internals().invoke = async (cmd, args) => {
+      if (cmd !== "session_screenshots") return answer(cmd, args);
+      const [first] = args?.sessionIds as string[];
+      const shot = { app_id: "1", file: "a.jpg", taken_at_ms: 0, width: 16, height: 9, thumbnail: null };
+      return new Promise((resolve) => (answerShots = () => resolve([{ session_id: first, total: 1, shots: [shot] }])));
+    };
+    try {
+      openApp(`/journal?session=${session.id}`);
+      await focusedOn(session.id, day);
+      const target = document.getElementById(entryId(session.id, day))!;
+      const onTarget = () => scrolled.mock.contexts.filter((element) => element === target).length;
+      expect(onTarget()).toBe(1);
+      act(() => answerShots([]));
+      await screen.findByRole("list", { name: "Screenshots from this session" });
+      act(() => resized.forEach((report) => report()));
+      expect(onTarget()).toBeGreaterThan(1);
+      expect(scrolled.mock.lastCall?.[0]).toMatchObject({ block: "center" });
+      // Once the player scrolls, the page stays where they took it.
+      const held = onTarget();
+      fireEvent.wheel(document.getElementById(PAGE_ID)!);
+      act(() => resized.forEach((report) => report()));
+      expect(onTarget()).toBe(held);
+    } finally {
+      internals().invoke = answer;
+      scrolled.mockRestore();
+      vi.unstubAllGlobals();
     }
   });
 

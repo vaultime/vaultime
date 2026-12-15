@@ -93,6 +93,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An update on Windows keeps a running game's session.** **Update and restart** on Windows ended Vaultime without its quit, so a game you were playing came back as Recovered at the next start and a change still on its way to the library could go missing. Vaultime now stores your last changes, closes your sessions and backs up before the installer starts, as a quit from the tray does. Settings shows how far the download is.
 - **An update installs only the version it was signed for.** Vaultime refused an update without the right signature, but took a signature that names no version for any version. It now requires the signature to name the version it installs, so a server that answers for the website cannot pass an old signed release off as a new one.
 - **A return counts from where your play last ended.** A line like "Back to *Hades* after three weeks" measured the break from the end of the session that began last before it, so an earlier session on another device that ended later made the break look longer than it was. It now counts from where the game's play last ended, on any device.
+- **A jump stays on its session.** A jump to a session or a day in the journal could end up lower on the page when the Steam screenshots of the week came in above it a moment later. The line now stays where the jump put it until you scroll.
 
 ## [0.8.0] - 2026-12-14
 
