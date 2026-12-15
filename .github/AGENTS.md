@@ -9,6 +9,11 @@ Rules for `.github/`, CI, the release and their actions. They add to the root `A
   (`.github/actions/android-emulator`). Gradle is set up by
   `.github/actions/gradle`, which puts Google's mirror of Maven Central
   first for CI alone.
+- A pull request's run is keyed by its number, never by its ref. Work
+  lands by a local fast-forward right after its pull request opens, so
+  that run often starts once its merge ref is gone, on main's ref, where
+  it would cancel main's own run. Its jobs skip there, as main's push run
+  checks the commit and the branch passed its dispatched run before.
 
 ## Release
 
