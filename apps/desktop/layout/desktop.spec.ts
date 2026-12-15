@@ -72,6 +72,13 @@ test("journal with a mark", async ({ page }, info) => {
   await checkPage(page, info, withState(path, DESKTOP_STATES[0]), "You passed", sizes, { phone: false, gate: true });
 });
 
+// Home's header with the game in front finished a day ago, its seal on
+// the capitals of the line beside it, at every window size and the largest text.
+test("home with a mark", async ({ page }, info) => {
+  const sizes = [...DESKTOP_SIZES, DESKTOP_WORST_TEXT];
+  await checkPage(page, info, withState("/home?live=2", DESKTOP_STATES[0]), "Finished", sizes, { phone: false, gate: true });
+});
+
 // The bar while only the timer for play away runs, which a running session
 // takes the place of in the sample library, in the smallest window at each text size.
 test("timer for play away", async ({ page }, info) => {

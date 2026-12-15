@@ -261,9 +261,11 @@ if (recentJump) {
 }
 
 const liveRuntime = 84 * MINUTE_MS + 10 * SECOND_MS;
+// ?live=<n> runs the n-th game, from 1, in place of the first, or on a phone holds back its play.
+export const liveGame = games[Number(params.get("live") ?? 1) - 1] ?? games[0];
 const live: Recorded = {
   id: "session-live",
-  game_id: games[0].id,
+  game_id: liveGame.id,
   device_id: "preview",
   started_at_wall: iso(now - liveRuntime),
   ended_at_wall: null,

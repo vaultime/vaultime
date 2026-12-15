@@ -26,6 +26,8 @@
 // ?cover=add|adjust opens the cover crop dialog on a game page. ?sidebyside=1
 // fills the three days before today with games that ran side by side.
 // ?midnight=1 fills the week with sessions that run past midnight.
+// ?live=<n> runs the n-th game, from 1, in place of the first, or on a phone
+// holds back its play, so Home's header shows another game and its marks.
 // ?update=1 offers a new version. ?ignored=1 lists an ignored program.
 // ?posters=1 draws a poster for every game, for screenshots of the README.
 // /stats?share=1 opens the year card, ?shareformat=square|story picks a

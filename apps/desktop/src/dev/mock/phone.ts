@@ -4,7 +4,7 @@
 // The phone of the preview: usage access, its apps and the games picked from them.
 
 import { ANDROID_LAUNCHER, DAY_MS } from "@/lib/constants";
-import { addGame, allGames } from "@/dev/mock/library";
+import { addGame, allGames, liveGame } from "@/dev/mock/library";
 import { now, params } from "@/dev/mock/scenario";
 import type { Game, PhoneApp, UsageRead } from "@/lib/types";
 
@@ -56,12 +56,13 @@ export const mockPhone = {
       return game;
     });
   },
-  // Holds back a few minutes of the first phone game, as a read does right after play, so the layout
-  // checks measure the bar about it. `waiting=0` holds nothing back, as the store pictures ask. It also
-  // names two days of play whose times were a guess, until hidden, which `clockguess=0` leaves out.
+  // Holds back a few minutes of the first phone game, or of the game `live` names, as a read does right
+  // after play, so the layout checks measure the bar about it. `waiting=0` holds nothing back, as the
+  // store pictures ask. It also names two days of play whose times were a guess, until hidden, which
+  // `clockguess=0` leaves out.
   read(): UsageRead {
     const counting = access && phoneGames().length > 0;
-    const first = phoneGames()[0];
+    const first = params.has("live") ? liveGame : phoneGames()[0];
     const waiting =
       counting && first && params.get("waiting") !== "0"
         ? [{ game_id: first.id, from_ms: now - 6 * 60_000, until_ms: now - 60_000, in_front_ms: 5 * 60_000 }]

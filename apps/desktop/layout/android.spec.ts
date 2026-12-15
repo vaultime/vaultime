@@ -40,6 +40,12 @@ for (const pass of ANDROID_PASSES) {
       const sizes = withTextScales(pass, 0);
       await checkPage(page, info, withState(path, PHONE_STATES[0]), "You passed", sizes, { phone: pass.touch, gate: pass.gate });
     });
+    // Home's header with the game in front finished a day ago.
+    test("home with a mark", async ({ page }, info) => {
+      const sizes = withTextScales(pass, 0);
+      const path = withState("/home?live=2", PHONE_STATES[0]);
+      await checkPage(page, info, path, "Finished", sizes, { phone: pass.touch, gate: pass.gate });
+    });
   });
 }
 

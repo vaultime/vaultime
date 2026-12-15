@@ -10,15 +10,21 @@ import {
   TintedSentence,
   TintedTitle,
 } from "@/components/layout/Tinted";
+import { MarkSeal } from "@/components/marks/MarkSeal";
+import { SealLine } from "@/components/marks/SealLine";
 import { Cover } from "@/components/media/Cover";
 import { PhraseText } from "@/components/media/PhraseText";
 import { LastPlayed } from "@/features/library/components/LastPlayed";
 import type { GameSummary } from "@/features/library/library-context";
 import { BRAND_TINT } from "@/lib/game-tint";
+import { heroMark } from "@/lib/marks";
 import { CAN, DEVICE, PHONE } from "@/lib/platform";
 import { libraryPlaytime } from "@/lib/sentences";
 import type { GameMilestones } from "@/lib/types";
 import { numberWords } from "@/lib/words";
+
+/** The seal beside the header's mark, a little larger than those under the journal's lines, as its words are. */
+const HERO_SEAL_PX = 34;
 
 type HeroProps =
   | { kind: "game"; summary: GameSummary; playing: Playing; weekRuntimeMs: number; marks?: GameMilestones }
@@ -82,6 +88,7 @@ export function LibraryHero(props: HeroProps) {
 
   const { summary, playing, weekRuntimeMs, marks } = props;
   const { game, cover, art, tint } = summary;
+  const mark = heroMark(marks);
 
   return (
     <TintedHeader tint={tint} backdrop={cover}>
@@ -93,8 +100,18 @@ export function LibraryHero(props: HeroProps) {
           </TintedOverline>
           <TintedTitle tint={tint} text={game.title} />
           <TintedSentence tint={tint}>
-            <PhraseText phrase={libraryPlaytime(summary.totalMs, weekRuntimeMs, marks?.next)} />
+            <PhraseText phrase={libraryPlaytime(summary.totalMs, weekRuntimeMs)} />
           </TintedSentence>
+          {mark && (
+            <SealLine
+              sealPx={HERO_SEAL_PX}
+              seal={<MarkSeal of={mark.seal} color={tint.ink} size={HERO_SEAL_PX} />}
+              className="mt-4 max-w-[calc(560px*var(--body-growth))] gap-3 font-prose text-lead leading-snug text-pretty"
+              style={{ color: tint.soft }}
+            >
+              {mark.text}
+            </SealLine>
+          )}
           <div className="mt-7 flex flex-wrap gap-3">
             <TintedButton tint={tint} solid to={`/library/${game.id}`}>
               Open game

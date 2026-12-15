@@ -6,12 +6,26 @@
 // `playtime::milestones`. The pages only pick and word them, and call them
 // marks, while a game's mark is its color in the journal.
 
-import { JOURNAL_DAY_MARKS_MAX, JOURNAL_LINE_MARKS_MAX } from "@/lib/constants";
-import { markWords } from "@/lib/milestones";
+import {
+  HERO_MARK_RECENT_DAYS,
+  JOURNAL_DAY_MARKS_MAX,
+  JOURNAL_LINE_MARKS_MAX,
+  MILESTONE_NEAR_PROGRESS,
+  MINUTE_MS,
+} from "@/lib/constants";
+import { markWords, nextProgress } from "@/lib/milestones";
 import type { Phrase } from "@/lib/sentences";
 import { awayWords } from "@/lib/session-lines";
-import { formatCalendarDay, formatHoursMinutes, formatHoursShort, parseVaultimeDate } from "@/lib/time";
+import {
+  calendarDaysAgo,
+  formatCalendarDay,
+  formatDate,
+  formatHoursMinutes,
+  formatHoursShort,
+  parseVaultimeDate,
+} from "@/lib/time";
 import type { GameMilestones, Milestone } from "@/lib/types";
+import { amountWords, capitalize } from "@/lib/words";
 
 /**
  * What a line shows under it: an hour mark or a record the core found, or
@@ -180,6 +194,74 @@ export function shelfWords(mark: Milestone, now = new Date()): { title: string; 
     case "finished":
       return { title: "Finished", detail: `${formatHoursShort(what.played_ms)}, ${when}` };
   }
+}
+
+/** "today", "yesterday" or "on Thursday", of a day of the last week. */
+function onDay(day: string, now: Date): string {
+  const ago = calendarDaysAgo(parseVaultimeDate(day), now);
+  if (ago === 0) return "today";
+  if (ago === 1) return "yesterday";
+  return `on ${formatDate(parseVaultimeDate(day), { weekday: "long" })}`;
+}
+
+/**
+ * A mark of the game in front in the header's words, null for a first
+ * session, which only the journal and the game page tell.
+ */
+function heroWords(mark: Milestone, day: string, now: Date): string | null {
+  const when = onDay(day, now);
+  const what = mark.what;
+  switch (what.kind) {
+    case "first":
+      return null;
+    case "hours":
+      return `You passed ${markWords(what.hours)} ${when}.`;
+    case "longest_year":
+      return `Your longest session of the year yet, ${when}.`;
+    case "longest_game":
+      return `Your longest session of it yet, ${when}.`;
+    case "back":
+      return `Back after ${awayWords(parseVaultimeDate(what.away_since), parseVaultimeDate(day))}, ${when}.`;
+    case "finished":
+      return `Finished ${when}, after ${amountWords(what.played_ms)}.`;
+  }
+}
+
+/** What the library's header says of the marks of the game in front, and the seal beside it. */
+export interface HeroMark {
+  seal: SealOf;
+  text: string;
+}
+
+/** The kinds of marks the header names. A first session says so on its own line. */
+const HERO_KINDS = new Set<Milestone["what"]["kind"]>(["finished", "longest_year", "longest_game", "back", "hours"]);
+
+/**
+ * The newest mark of the game in front from the last
+ * `HERO_MARK_RECENT_DAYS` days, as of `now`, of `HERO_KINDS`, or else its
+ * next hour mark once it is near. Null for neither, so the header stays as
+ * it was.
+ */
+export function heroMark(marks: GameMilestones | undefined, now = new Date()): HeroMark | null {
+  if (!marks) return null;
+  const recent = marks.reached.flatMap((mark, index) => {
+    if (!mark.day || !HERO_KINDS.has(mark.what.kind)) return [];
+    const ago = calendarDaysAgo(parseVaultimeDate(mark.day), now);
+    return ago >= 0 && ago < HERO_MARK_RECENT_DAYS ? [{ mark, day: mark.day, index }] : [];
+  });
+  // The core lists them in the order they happened, so the newest is last.
+  recent.sort((a, b) => b.index - a.index);
+  for (const { mark, day } of recent) {
+    const text = heroWords(mark, day, now);
+    if (text) return { seal: sealOfMilestone(mark), text };
+  }
+  const { next } = marks;
+  const progress = nextProgress(next);
+  if (progress < MILESTONE_NEAR_PROGRESS || next.left_ms < MINUTE_MS) return null;
+  return {
+    seal: { kind: "next", hours: next.hours, progress },
+    text: `${capitalize(markWords(next.hours))} is ${amountWords(next.left_ms)} away.`,
+  };
 }
 
 /** A line's mark in the journal's voice: "You passed a hundred hours in *Hades*." */
