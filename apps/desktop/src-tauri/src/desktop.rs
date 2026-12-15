@@ -11,7 +11,7 @@ use log::info;
 use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use tauri::{Manager, WindowEvent};
 
-use crate::backup::after_play::{AfterPlay, Hands};
+use crate::backup::after_play::{AfterPlay, CloudHand, Hands};
 use crate::boot;
 use crate::constants::AFTER_PLAY_EVENT;
 use crate::recovery::{self, Stop};
@@ -229,11 +229,11 @@ fn after_play(app: &tauri::AppHandle, core: &boot::Core) -> Arc<AfterPlay> {
         core.context.clone(),
     );
     AfterPlay::new(Hands {
-        cloud: Box::new(move || {
+        cloud: CloudHand::Pages(Box::new(move || {
             if let Err(error) = tauri::Emitter::emit(&cloud, AFTER_PLAY_EVENT, ()) {
                 log::warn!("could not ask the pages for the cloud check after play: {error}");
             }
-        }),
+        })),
         guest: Box::new(move || {
             // The setup makes it right after the tracker starts.
             let Some(local) = guest.try_state::<Arc<crate::pairing::device::Local>>() else {

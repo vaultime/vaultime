@@ -118,7 +118,12 @@ The cloud client and server, phone links and pairing at home. The docs of
   passed with none running (`backup/after_play.rs`), so nothing goes out
   while a game runs: a guest syncs with its hosts, and the cloud upload goes
   once the newest cloud backup is `CLOUD_AFTER_PLAY_INTERVAL_SECS` old. A
-  start counts as play that ended.
+  start counts as play that ended. The pages run that check where they run
+  (`AFTER_PLAY_EVENT`), merges first. Where none run, as in Game Mode, the
+  core runs the upload alone (`after_play::CloudHand::Core`, through the
+  same `commands::cloud::back_up_if_due`, after the quiet finish of an
+  account step as the pages run it), one at a time, again after
+  `CLOUD_CORE_CHECK_RETRY` once one failed, so no upload goes twice.
 - A phone syncs while Vaultime is in front, at once each time it comes back
   and every 15 minutes (`PHONE_PAIRED_SYNC_MS`, `PHONE_CLOUD_CHECK_MS`),
   and backs up once something changed and its newest backup is

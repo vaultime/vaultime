@@ -164,45 +164,53 @@ pub async fn cloud_back_up_if_due(
     app: AppHandle,
 ) -> Result<Option<RemoteBackupUploadResult>, VaultimeError> {
     on_blocking_pool(move || {
-        secure_storage::quietly(|| {
-            let db = app.state::<Arc<Database>>();
-            // A phone hands nothing over after play.
-            let after_play = app.try_state::<Arc<AfterPlay>>();
-            let owed = after_play
-                .as_ref()
-                .map(|after_play| after_play.cloud_owed());
-            let floor = if owed.is_some_and(|owed| owed.due) {
-                Floor::AfterPlay
-            } else {
-                Floor::Usual
-            };
-            let checked = Online::open().and_then(|online| {
-                backup::remote::back_up_if_due(
-                    &db,
-                    &app.state::<AssetManager>(),
-                    &app.state::<AppContext>(),
-                    &online,
-                    floor,
-                )
-            });
-            if let (Some(after_play), Some(owed)) = (&after_play, owed) {
-                after_play.cloud_checked(owed, cloud_check(&checked));
-            }
-            match checked? {
-                Checked::Uploaded(result) => {
-                    backup::remote::note_upload(&db, &result);
-                    Ok(Some(*result))
-                }
-                Checked::Unneeded | Checked::Later(_) => Ok(None),
-            }
-        })
+        // A phone hands nothing over after play.
+        let after_play = app.try_state::<Arc<AfterPlay>>();
+        back_up_if_due(
+            &app.state::<Arc<Database>>(),
+            &app.state::<AssetManager>(),
+            &app.state::<AppContext>(),
+            after_play.as_deref().map(Arc::as_ref),
+        )
     })
     .await
 }
 
+/// The look of `cloud_back_up_if_due`, quietly, with the play `after_play`
+/// says this PC owes the cloud, which the core also runs after play where
+/// no pages run, see `after_play::CloudHand`.
+pub(crate) fn back_up_if_due(
+    db: &Database,
+    assets: &AssetManager,
+    context: &AppContext,
+    after_play: Option<&AfterPlay>,
+) -> Result<Option<RemoteBackupUploadResult>, VaultimeError> {
+    secure_storage::quietly(|| {
+        let owed = after_play.map(AfterPlay::cloud_owed);
+        let floor = if owed.is_some_and(|owed| owed.due) {
+            Floor::AfterPlay
+        } else {
+            Floor::Usual
+        };
+        let checked = Online::open()
+            .and_then(|online| backup::remote::back_up_if_due(db, assets, context, &online, floor));
+        if let (Some(after_play), Some(owed)) = (after_play, owed) {
+            after_play.cloud_checked(owed, cloud_check(&checked));
+        }
+        match checked? {
+            Checked::Uploaded(result) => {
+                backup::remote::note_upload(db, &result);
+                Ok(Some(*result))
+            }
+            Checked::Unneeded | Checked::Later(_) => Ok(None),
+        }
+    })
+}
+
 /// What a look at the automatic cloud backup came to for the play this PC
 /// owes the cloud: carried by an upload or by none being needed, held for a
-/// wait it names, or left to the pages' next check.
+/// wait it names, or left to the next check. Play after signing out stays
+/// owed, so the next sign-in uploads it after play.
 fn cloud_check(checked: &Result<Checked, VaultimeError>) -> CloudCheck {
     match checked {
         Ok(Checked::Uploaded(_) | Checked::Unneeded) => CloudCheck::Carried,
@@ -362,6 +370,10 @@ mod tests {
             (Ok(Checked::Later(None)), CloudCheck::Failed),
             (
                 Err(VaultimeError::Backup("unreachable".into())),
+                CloudCheck::Failed,
+            ),
+            (
+                Err(VaultimeError::SignedOut("no sign-in".into())),
                 CloudCheck::Failed,
             ),
         ];

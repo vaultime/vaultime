@@ -159,10 +159,14 @@ pub async fn cloud_finish(app: AppHandle) -> Result<Option<account::ShownKey>, V
 pub async fn cloud_finish_quietly(
     app: AppHandle,
 ) -> Result<Option<account::PendingKind>, VaultimeError> {
-    on_blocking_pool(move || {
-        secure_storage::quietly(|| account::finish_quietly(&this_device(&app)?))
-    })
-    .await
+    on_blocking_pool(move || finish_quietly(&app.state::<Arc<Database>>())).await
+}
+
+/// The quiet finish of `cloud_finish_quietly`, which the core also runs
+/// before its own upload after play where no pages run, see
+/// `game_mode::runner`.
+pub(crate) fn finish_quietly(db: &Database) -> Result<Option<account::PendingKind>, VaultimeError> {
+    secure_storage::quietly(|| account::finish_quietly(&this_device_of(db)?))
 }
 
 /// Saves the recovery key the page shows to a text file the player picked.
@@ -223,8 +227,13 @@ pub async fn cloud_sign_out() -> Result<(), VaultimeError> {
 /// This device as it names itself to the server: the PC its backups name,
 /// with the name the player gave it.
 fn this_device(app: &AppHandle) -> Result<account::ThisDevice, VaultimeError> {
+    this_device_of(&app.state::<Arc<Database>>())
+}
+
+/// This device as the account knows it, by its name in `db`.
+fn this_device_of(db: &Database) -> Result<account::ThisDevice, VaultimeError> {
     let id = ledger::this_device()?;
-    let name = devices::get_device(&app.state::<Arc<Database>>(), &id)
+    let name = devices::get_device(db, &id)
         .ok()
         .and_then(|device| device.name);
     Ok(account::ThisDevice {

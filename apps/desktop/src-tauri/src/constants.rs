@@ -955,6 +955,10 @@ pub const AFTER_PLAY_SETTLE: Duration = Duration::from_mins(2);
 /// after the PC slept through it, the play waits for the next hour, so the
 /// times its files change show the hour, never the minute.
 pub const AFTER_PLAY_HOUR_GRACE: Duration = Duration::from_mins(5);
+/// How long the core's own cloud check after play waits after one that
+/// failed before it tries again, where no pages check every hour, as in
+/// Game Mode. The pages' `CLOUD_AUTO_BACKUP_CHECK_MS` in `lib/constants.ts`.
+pub const CLOUD_CORE_CHECK_RETRY: Duration = Duration::from_hours(1);
 /// Setting with the folder the player picked to keep backups in sync between
 /// PCs. A restore keeps this PC's own, and only a command that checks the
 /// folder sets it.

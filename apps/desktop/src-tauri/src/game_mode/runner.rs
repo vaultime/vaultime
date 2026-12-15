@@ -10,13 +10,16 @@
 //! Quit does once a signal asks or gamescope's display stops answering.
 
 use std::path::PathBuf;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, OnceLock, Weak, mpsc};
 
 use log::{info, warn};
 
 use super::Refusal;
-use crate::backup::after_play::{AfterPlay, Hands};
+use crate::AppContext;
+use crate::assets::AssetManager;
+use crate::backup::after_play::{AfterPlay, CloudHand, Hands};
 use crate::boot::{self, Core, Nobody};
+use crate::db::connection::Database;
 use crate::pairing::device::Local;
 use crate::platform::gamescope;
 use crate::recovery::Stop;
@@ -100,16 +103,31 @@ fn run_core(core: Core, display: &str) -> i32 {
 }
 
 /// What hands this PC's play over once a session ended, see `after_play`,
-/// as on the desktop but for the cloud check, which no pages run here.
+/// as on the desktop but for the cloud check, which the core runs here, as
+/// no pages run, see `CloudHand::Core`.
 fn after_play(core: &Core, local: &Arc<Local>) -> Arc<AfterPlay> {
     let (database, assets, context) = (
         Arc::clone(&core.database),
         core.assets(),
         core.context.clone(),
     );
+    // The cloud check reports to the hand-over it belongs to.
+    let owner: Arc<OnceLock<Weak<AfterPlay>>> = Arc::default();
+    let cloud = {
+        let (owner, database, assets, context) = (
+            Arc::clone(&owner),
+            Arc::clone(&database),
+            core.assets(),
+            core.context.clone(),
+        );
+        CloudHand::Core(Box::new(move || {
+            let after_play = owner.get().and_then(Weak::upgrade);
+            check_cloud(&database, &assets, &context, after_play.as_deref());
+        }))
+    };
     let local = Arc::clone(local);
-    AfterPlay::new(Hands {
-        cloud: Box::new(|| {}),
+    let after_play = AfterPlay::new(Hands {
+        cloud,
         guest: Box::new(move || {
             if let Err(error) = crate::pairing::device::sync_all(&local) {
                 warn!("could not sync with the paired devices after play: {error}");
@@ -124,7 +142,43 @@ fn after_play(core: &Core, local: &Arc<Local>) -> Arc<AfterPlay> {
                 }
             }
         }),
-    })
+    });
+    let _ = owner.set(Arc::downgrade(&after_play));
+    after_play
+}
+
+/// The cloud check after play where no pages run: with automatic cloud
+/// backups on, it finishes a step of the account that finishes by itself,
+/// as the pages do first, since a waiting step keeps every request out,
+/// then uploads the automatic cloud backup when it is due, as the pages'
+/// check does, see `commands::cloud::back_up_if_due`.
+fn check_cloud(
+    database: &Database,
+    assets: &AssetManager,
+    context: &AppContext,
+    after_play: Option<&AfterPlay>,
+) {
+    in_order(
+        crate::credentials::cloud_backup_on(database),
+        || match crate::commands::account::finish_quietly(database) {
+            Ok(Some(step)) => info!("finished the account's step {step:?} before the upload"),
+            Ok(None) => {}
+            Err(error) => warn!("the account's step did not finish: {error}"),
+        },
+        || match crate::commands::cloud::back_up_if_due(database, assets, context, after_play) {
+            Ok(Some(_)) => info!("automatic cloud backup uploaded after play"),
+            Ok(None) => {}
+            Err(error) => warn!("the cloud backup after play did not go: {error}"),
+        },
+    );
+}
+
+/// Runs `finish` and then `upload` where cloud backups are `on`.
+fn in_order(on: bool, finish: impl FnOnce(), upload: impl FnOnce()) {
+    if on {
+        finish();
+        upload();
+    }
 }
 
 #[cfg(test)]
@@ -186,6 +240,18 @@ mod tests {
         };
         rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
             .map_or_default(|rows| rows.filter_map(Result::ok).collect())
+    }
+
+    #[test]
+    fn finishes_step_before_upload() {
+        let done = std::cell::RefCell::new(Vec::new());
+        in_order(
+            true,
+            || done.borrow_mut().push("finish"),
+            || done.borrow_mut().push("upload"),
+        );
+        assert_eq!(*done.borrow(), ["finish", "upload"]);
+        in_order(false, || panic!("off"), || panic!("off"));
     }
 
     /// Waits up to `WAIT` for `done`.

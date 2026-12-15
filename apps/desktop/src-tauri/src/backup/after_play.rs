@@ -9,6 +9,8 @@
 //! a guest get a sync, and the pages run their cloud check, whose upload
 //! goes once this PC's newest cloud backup is `CLOUD_AFTER_PLAY_INTERVAL_SECS`
 //! old, and when it is younger the pages look again once it is that old.
+//! Where no pages run, as in the Steam Deck's Game Mode, the core runs that
+//! upload itself, see `CloudHand`.
 //! The sync folder gets the play at the start of the next hour, by this PC's
 //! clock, so the times its files change, which a sync service sees, show at
 //! most the hour play ended, never the minute. Two sessions within an hour
@@ -29,18 +31,31 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Local, TimeDelta, TimeZone, Timelike, Utc};
 use log::warn;
 
-use crate::constants::{AFTER_PLAY_HOUR_GRACE, AFTER_PLAY_SETTLE};
+use crate::constants::{AFTER_PLAY_HOUR_GRACE, AFTER_PLAY_SETTLE, CLOUD_CORE_CHECK_RETRY};
 
 /// What hands this PC's play over once it settled.
 pub struct Hands {
-    /// Asks the pages for their cloud check, which they run as they are.
-    pub cloud: Box<dyn Fn() + Send + Sync>,
+    /// Runs the cloud check.
+    pub cloud: CloudHand,
     /// Syncs with the hosts this PC paired with as a guest, on a thread of
     /// its own, as it may wait for the network.
     pub guest: Box<dyn Fn() + Send + Sync>,
     /// Hands the play over to the sync folder, on a thread of its own, and
     /// says whether it got there.
     pub folder: Box<dyn Fn() -> bool + Send + Sync>,
+}
+
+/// Who runs the cloud check after play.
+pub enum CloudHand {
+    /// The pages, which this asks for their check and which run it as they
+    /// are, merges first.
+    Pages(Box<dyn Fn() + Send + Sync>),
+    /// The core, where no pages run, as in Game Mode: this uploads the
+    /// automatic cloud backup through `cloud_owed` and `cloud_checked` as
+    /// the pages' check does, on a thread of its own, one at a time. A check
+    /// that failed goes again after `CLOUD_CORE_CHECK_RETRY`, as no pages
+    /// check every hour.
+    Core(Box<dyn Fn() + Send + Sync>),
 }
 
 /// Where the play of this run stands, see the module. Without `Hands`, as in
@@ -73,6 +88,8 @@ struct State {
     folder_running: bool,
     /// The sync with the hosts.
     guest: Work,
+    /// The core's own cloud check, see `CloudHand::Core`.
+    cloud: Work,
 }
 
 impl Default for State {
@@ -87,6 +104,7 @@ impl Default for State {
             folder_at: None,
             folder_running: false,
             guest: Work::default(),
+            cloud: Work::default(),
         }
     }
 }
@@ -138,7 +156,8 @@ pub enum CloudCheck {
     /// The upload waits this long, for the hourly floor or the server.
     Later(Duration),
     /// It failed, or waits for a time it cannot tell, so the next check of
-    /// the pages tries again.
+    /// the pages tries again, or the core's own after
+    /// `CLOUD_CORE_CHECK_RETRY`.
     Failed,
 }
 
@@ -162,7 +181,17 @@ impl AfterPlay {
         if due.cloud
             && let Some(hands) = &self.hands
         {
-            (hands.cloud)();
+            match &hands.cloud {
+                CloudHand::Pages(ask) => ask(),
+                CloudHand::Core(_) => self.run(
+                    |state| &mut state.cloud,
+                    |hands| {
+                        if let CloudHand::Core(check) = &hands.cloud {
+                            check();
+                        }
+                    },
+                ),
+            }
         }
         if due.guest {
             self.run(|state| &mut state.guest, |hands| (hands.guest)());
@@ -301,11 +330,18 @@ impl AfterPlay {
     }
 
     fn cloud_checked_at(&self, owed: Owed, check: CloudCheck, now: Instant) {
+        let core = self
+            .hands
+            .as_ref()
+            .is_some_and(|hands| matches!(hands.cloud, CloudHand::Core(_)));
         let mut state = self.lock();
         if owed.due {
             match check {
                 CloudCheck::Carried => state.carried = state.carried.max(owed.settled),
                 CloudCheck::Later(wait) => state.cloud_again = now.checked_add(wait),
+                CloudCheck::Failed if core => {
+                    state.cloud_again = now.checked_add(CLOUD_CORE_CHECK_RETRY);
+                }
                 CloudCheck::Failed => {}
             }
         }
@@ -401,9 +437,9 @@ mod tests {
         let (handed, folders) = mpsc::channel();
         let (cloud, synced, handed) = (Mutex::new(cloud), Mutex::new(synced), Mutex::new(handed));
         let after_play = AfterPlay::new(Hands {
-            cloud: Box::new(move || {
+            cloud: CloudHand::Pages(Box::new(move || {
                 let _ = cloud.lock().unwrap().send(());
-            }),
+            })),
             guest: Box::new(move || {
                 let _ = synced.lock().unwrap().send(());
             }),
@@ -513,7 +549,7 @@ mod tests {
         let (synced, syncs) = mpsc::channel();
         let (released, synced) = (Mutex::new(released), Mutex::new(synced));
         let after_play = AfterPlay::new(Hands {
-            cloud: Box::new(|| {}),
+            cloud: CloudHand::Pages(Box::new(|| {})),
             guest: Box::new(move || {
                 let _ = synced.lock().unwrap().send(());
                 let _ = released.lock().unwrap().recv();
@@ -537,6 +573,63 @@ mod tests {
         syncs.recv_timeout(Duration::from_secs(5)).unwrap();
         release.send(()).unwrap();
         assert!(syncs.recv_timeout(Duration::from_millis(100)).is_err());
+    }
+
+    /// Play handed over where the core runs the cloud check, with each
+    /// check it ran, which waits for `release` before it ends.
+    fn core_checks() -> (Arc<AfterPlay>, mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (release, released) = mpsc::channel::<()>();
+        let (checked, checks) = mpsc::channel();
+        let (released, checked) = (Mutex::new(released), Mutex::new(checked));
+        let after_play = AfterPlay::new(Hands {
+            cloud: CloudHand::Core(Box::new(move || {
+                let _ = checked.lock().unwrap().send(());
+                let _ = released.lock().unwrap().recv();
+            })),
+            guest: Box::new(|| {}),
+            folder: Box::new(|| true),
+        });
+        (after_play, checks, release)
+    }
+
+    #[test]
+    fn core_checks_one_at_a_time() {
+        let (after_play, checks, release) = core_checks();
+        let start = Instant::now();
+        // A start counts as play that settled.
+        after_play.tick_at(false, start);
+        checks.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Play settled twice more while the first check ran.
+        for from in [start + AFTER_PLAY_SETTLE, start + AFTER_PLAY_SETTLE * 3] {
+            after_play.tick_at(true, from);
+            after_play.tick_at(false, from);
+            after_play.tick_at(false, from + AFTER_PLAY_SETTLE);
+        }
+        assert!(checks.recv_timeout(Duration::from_millis(100)).is_err());
+        release.send(()).unwrap();
+        // One more check reads what it owes then.
+        checks.recv_timeout(Duration::from_secs(5)).unwrap();
+        release.send(()).unwrap();
+        assert!(checks.recv_timeout(Duration::from_millis(100)).is_err());
+    }
+
+    #[test]
+    fn failed_core_check_tries_later() {
+        let (after_play, checks, release) = core_checks();
+        let start = Instant::now();
+        after_play.tick_at(false, start);
+        checks.recv_timeout(Duration::from_secs(5)).unwrap();
+        let owed = after_play.cloud_owed();
+        after_play.cloud_checked_at(owed, CloudCheck::Failed, start);
+        release.send(()).unwrap();
+        while after_play.lock().cloud.running {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        after_play.tick_at(false, start + CLOUD_CORE_CHECK_RETRY / 2);
+        assert!(checks.recv_timeout(Duration::from_millis(100)).is_err());
+        after_play.tick_at(false, start + CLOUD_CORE_CHECK_RETRY);
+        checks.recv_timeout(Duration::from_secs(5)).unwrap();
+        release.send(()).unwrap();
     }
 
     #[test]
