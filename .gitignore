@@ -49,7 +49,5 @@ dist-deploy/
 dist-site/
 
 # Local Claude Code settings and agent worktrees. The rules of each area
-# are as public as CLAUDE.md, and git takes them back only when the folder
-# itself is not ignored.
+# live in the AGENTS.md next to its code.
 **/.claude/*
-!/.claude/rules/
