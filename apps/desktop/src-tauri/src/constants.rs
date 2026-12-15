@@ -153,6 +153,15 @@ pub const COMPOSITOR_MESSAGE_MAX_BYTES: usize = 4 * 1024 * 1024;
 pub const COMPOSITOR_RETRY_FIRST: Duration = Duration::from_secs(10);
 /// The longest wait before Vaultime reads a refusing compositor again.
 pub const COMPOSITOR_RETRY_MAX: Duration = Duration::from_mins(10);
+/// How long a call to `KWin` over D-Bus may take, as when Vaultime loads its
+/// script there or unloads it as it quits.
+pub const KWIN_CALL_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long the script Vaultime loads into `KWin` may take to report the
+/// window in front once `KWin` ran it, which it does as it starts.
+pub const KWIN_START_TIMEOUT: Duration = Duration::from_secs(5);
+/// The wait between two tries to load the script while `KWin` still unloads
+/// the one before, which it does on its next turn.
+pub const KWIN_UNLOAD_POLL: Duration = Duration::from_millis(50);
 /// How often connected controllers are read on Windows. `XInput` only reports
 /// the current state, so this has to be short enough to catch a quick press.
 pub const CONTROLLER_SAMPLE_INTERVAL: Duration = Duration::from_millis(250);

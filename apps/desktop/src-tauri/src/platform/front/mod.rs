@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The window in front as a Wayland compositor reports it, where one names
-//! the process of a window: Hyprland, Sway and niri over their IPC sockets.
-//! One thread keeps what the compositor last reported, the process alone
-//! and never a title. GNOME, COSMIC, river and labwc name no process of a
-//! window to an app, so there the X server of X11 apps answers alone, see
-//! `activity`.
+//! the process of a window: `KWin` through a script it runs for Vaultime, and
+//! Hyprland, Sway and niri over their IPC sockets. One thread keeps what the
+//! compositor last reported, the process alone and never a title.
+//! GNOME, COSMIC, river and labwc name no process of a window to an app, so
+//! there the X server of X11 apps answers alone, see `activity`.
 
 mod hyprland;
+mod kwin;
 mod lines;
 mod niri;
 mod sway;
@@ -38,6 +39,7 @@ const OTHERS_MODE: u32 = 0o077;
 /// A compositor that names the process of the window in front.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Backend {
+    KWin,
     Hyprland,
     Sway,
     Niri,
@@ -46,7 +48,7 @@ pub(crate) enum Backend {
 impl Backend {
     /// The compositor of this Wayland session, by the socket it named in the
     /// environment where that answers, as the environment may hold one of an
-    /// earlier session.
+    /// earlier session, else `KWin` where it owns its name on the session bus.
     fn of_session() -> Option<Self> {
         std::env::var_os("WAYLAND_DISPLAY")?;
         let answers = |socket: io::Result<PathBuf>| {
@@ -58,6 +60,8 @@ impl Backend {
             Some(Self::Sway)
         } else if answers(socket_in_runtime_dir(niri::SOCKET_VAR)) {
             Some(Self::Niri)
+        } else if kwin::runs() {
+            Some(Self::KWin)
         } else {
             None
         }
@@ -67,6 +71,8 @@ impl Backend {
     /// for X11 windows besides.
     pub(crate) fn label(self, x11: bool) -> &'static str {
         match (self, x11) {
+            (Self::KWin, true) => "x11+kwin_script",
+            (Self::KWin, false) => "kwin_script",
             (Self::Hyprland, true) => "x11+hyprland_ipc",
             (Self::Hyprland, false) => "hyprland_ipc",
             (Self::Sway, true) => "x11+sway_ipc",
@@ -80,6 +86,7 @@ impl Backend {
     /// to it ends.
     fn read(self, shared: &Arc<Shared>) -> io::Result<()> {
         match self {
+            Self::KWin => kwin::read(shared),
             Self::Hyprland => hyprland::read(&hyprland::folder()?, shared),
             Self::Sway => sway::read(&socket_in_runtime_dir(sway::SOCKET_VAR)?, shared),
             Self::Niri => niri::read(&socket_in_runtime_dir(niri::SOCKET_VAR)?, shared),
@@ -90,6 +97,7 @@ impl Backend {
 impl std::fmt::Display for Backend {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::KWin => "KWin",
             Self::Hyprland => "Hyprland",
             Self::Sway => "Sway",
             Self::Niri => "niri",
@@ -108,6 +116,8 @@ pub(super) struct Shared {
     focus: Mutex<Option<Focus>>,
     /// False once the thread ended.
     running: AtomicBool,
+    /// Undoes what the reader set up in the compositor, once Vaultime quits.
+    undo: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Shared {
@@ -118,6 +128,7 @@ impl Shared {
             ended_at: OnceLock::new(),
             focus: Mutex::new(None),
             running: AtomicBool::new(true),
+            undo: Mutex::new(None),
         }
     }
 
@@ -172,6 +183,11 @@ impl Shared {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .is_some()
+    }
+
+    /// Keeps `undo` for when Vaultime quits.
+    pub(super) fn undo_on_quit(&self, undo: impl FnOnce() + Send + 'static) {
+        *self.undo.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(undo));
     }
 
     /// Notes that the thread ended.
@@ -239,6 +255,21 @@ fn retry_wait(failed: u32) -> Duration {
 /// The compositor whose reader reported once in this session.
 pub(crate) fn reporting() -> Option<Backend> {
     REPORTED.load(Ordering::Relaxed).then(backend).flatten()
+}
+
+/// Undoes what the reader set up in the compositor, as Vaultime quits.
+pub(crate) fn stop() {
+    let reader = READER.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let undo = reader.and_then(|reader| {
+        reader
+            .undo
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    });
+    if let Some(undo) = undo {
+        undo();
+    }
 }
 
 /// Starts a thread that reads what `backend` reports, after `before`.
@@ -426,7 +457,7 @@ mod tests {
 
     #[test]
     fn labels_name_both_sources() {
-        assert_eq!(Backend::Sway.label(true), "x11+sway_ipc");
+        assert_eq!(Backend::KWin.label(true), "x11+kwin_script");
         assert_eq!(Backend::Niri.label(false), "niri_ipc");
     }
 }

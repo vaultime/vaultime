@@ -15,6 +15,7 @@ const FOREGROUND: Record<string, { title: string; description: string }> = {
 
 /** The Wayland desktops that name the program of the window in front, by the core's label. */
 const COMPOSITORS: Record<string, string> = {
+  kwin_script: "KWin",
   hyprland_ipc: "Hyprland",
   sway_ipc: "Sway",
   niri_ipc: "niri",

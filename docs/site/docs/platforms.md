@@ -9,7 +9,7 @@ Windows and Linux are both supported in full. Every feature works on both, and e
 | Windows 10 and 11 | Supported |
 | macOS 13.3 and later | Supported, on Apple silicon and Intel Macs |
 | Linux on X11 | Supported |
-| Linux on Wayland | Works for games that run through XWayland, which most games do, Proton games included, and for native Wayland games where the desktop reports idle time. On Hyprland, Sway and niri it also sees which window is in front. |
+| Linux on Wayland | Works for games that run through XWayland, which most games do, Proton games included, and for native Wayland games where the desktop reports idle time. On KDE Plasma, Hyprland, Sway and niri it also sees which window is in front. |
 | Android 10 and later | Supported, from Android's usage history |
 
 Settings, Detection shows what Vaultime uses on your PC right now: how it tells which window is in front, how it tells whether you are there, whether it sees controllers and how often it checks.
@@ -26,6 +26,7 @@ Vaultime asks the X server which window is in front and listens for raw input ev
 
 Wayland has no common way for an app to ask which window is in front. Some desktops tell it in their own way, and there Vaultime sees which window is in front, native Wayland games included, as on X11:
 
+- **KDE Plasma** 5.27 and later runs a small script that Vaultime loads into it while Vaultime runs. The script tells Vaultime which program the window in front belongs to, nothing else. Vaultime writes it to your session's own folder, which no other user can open, removes the file once KDE read it, and unloads the script when it quits, or at its next start after a crash.
 - **Hyprland** 0.40 and later, **Sway** and **niri** tell it over their own connections for apps.
 
 Settings, Detection then names your desktop. Vaultime keeps only which program is in front, never a window's title. On other desktops, like GNOME and COSMIC, Vaultime sees which window is in front only for games that run through XWayland, which most games do, Proton games included, so there a native Wayland game counts while you use the PC, also while another window is in front. Input to XWayland windows counts as activity on every desktop.

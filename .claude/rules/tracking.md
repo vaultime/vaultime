@@ -48,6 +48,18 @@ each step works.
   answers alone. The engine's rules are the same for every source. Tests run the readers against fake
   sockets and never reach the desktop's compositor but in the one run by
   hand (`REACH_DESKTOP`).
+- KWin names it through a script loaded at runtime over D-Bus that calls
+  back with the pid. The script lies in `$XDG_RUNTIME_DIR` until it
+  reported. A call counts only from the owner of `org.kde.KWin` and with
+  the token of the script the reader wrote, as every KWin script calls
+  from that name. KWin numbers scripts by how many it holds, so another
+  may hold the path of the script's id, and when the script does not
+  report after its run, the reader starts all scripts, once while
+  Vaultime runs, as that rereads KWin's settings on its main thread and
+  runs scripts the player left stopped. It checks every tick that KWin
+  still holds the script. KWin before Plasma 6.4 names an
+  X11 window's own claim of its process, so the X server goes first for
+  it. The tests run a fake KWin on a `dbus-daemon` of their own.
 - On Wayland the X server's window in front counts only where the window
   manager lists it as a client (`_NET_CLIENT_LIST`), as KWin since 6.5 and
   wlroots since 0.20 point it at a window of their own while a Wayland

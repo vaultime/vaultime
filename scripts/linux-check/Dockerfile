@@ -10,8 +10,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
     RUSTUP_HOME=/opt/rustup \
     PATH=/opt/cargo/bin:$PATH
 
+# dbus-daemon runs the bus of the tests' fake KWin.
 RUN apt-get update -qq \
- && apt-get install -y -qq curl ca-certificates build-essential pkg-config \
+ && apt-get install -y -qq curl ca-certificates build-essential pkg-config dbus-daemon \
       libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
  && rm -rf /var/lib/apt/lists/*
 

@@ -286,6 +286,13 @@ pub fn idle_detection_strategy() -> &'static str {
     imp::idle_strategy()
 }
 
+/// Lets go of what reading the window in front set up outside Vaultime,
+/// as the script `KWin` runs for it, once tracking stops.
+pub fn let_go() {
+    #[cfg(target_os = "linux")]
+    super::front::stop();
+}
+
 /// Starts keeping the app in front from the reports of macOS, from the app
 /// in front now, once as Vaultime starts, on the main thread.
 #[cfg(target_os = "macos")]

@@ -534,6 +534,7 @@ fn poll_loop(
     }
 
     end_all_sessions(db, live, tracker.active);
+    platform::activity::let_go();
     info!("tracking engine stopped");
 }
 
