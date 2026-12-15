@@ -1,4 +1,42 @@
-Rules for `apps/desktop/src-tauri/src/tracking/`, the tracker, the clock, the timeline and the play a phone reads. They add to `apps/desktop/src-tauri/AGENTS.md` and the root `AGENTS.md`.
+Rules for `apps/desktop/src-tauri/src/tracking/`, the tracker, the clock, the timeline and the play a phone reads. They add to `apps/desktop/src-tauri/AGENTS.md`, `apps/desktop/AGENTS.md` and the root `AGENTS.md`.
+
+## Tracker
+
+- gamescope shows the game it runs inside its own window, so its window in
+  front counts for a game whose process runs below it (`observe::fronts`),
+  gamescope known by its program, or by its name where file capabilities
+  hide the program. With a launcher or another game below the same
+  gamescope, its own root tells which of them it shows
+  (`gamescope::shown_inside`), on the display the game's processes name in
+  their `DISPLAY`, and where that root does not tell, the focus inside it
+  stays unknown (`Front::Unknown`), so input decides as without a known
+  focus. Launchers start games too and never count so.
+
+## Clock
+
+- Count durations by the monotonic clock and place them by the wall clock.
+  A step of the wall clock past `CLOCK_STEP_RECORD_MS` and
+  `CLOCK_DRIFT_PPM` of the tick, or small ones that add up past that, goes
+  into the session as a `clock_step`, in one write with the checkpoint
+  before it, and one during a pause into its `tracking_gap`. A session ends
+  by the clock that counts, so no step no event notes reaches its end.
+- A session stays `Local` while its noted steps move its clock by
+  `CLOCK_OFFSET_MAX_MS` or less in all, a limit its start names, and a
+  monotonic clock that runs ahead of the clock that counts through sleep
+  flags it. The chain check repeats that judgement, see the Clock checks of
+  `apps/desktop/src-tauri/src/integrity/AGENTS.md`.
+
+## Timeline
+
+- A PC session pins where it began on the PC's own timeline in its start
+  (`timeline::Place`), and its checkpoints, `clock_step` and
+  `tracking_gap` events carry the reading too, none where the clock or the
+  id of the machine does not read. The start and the machine are keyed
+  hashes (`timeline::boot_key`, `timeline::machine_key`), so the name the
+  system gives a start never leaves the PC.
+- Where a span lies on its PC's timeline (`timeline::start_of`,
+  `timeline::machine_of`) follows the Slices and spans of
+  `apps/desktop/src-tauri/src/playtime/AGENTS.md`.
 
 ## Phone play
 

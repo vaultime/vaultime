@@ -5,6 +5,10 @@
 //! the process of a window: `KWin` through a script it runs for Vaultime, and
 //! Hyprland, Sway and niri over their IPC sockets. One thread keeps what the
 //! compositor last reported, the process alone and never a title.
+//! `foreground_known` is true while a reader reports. Readers that keep
+//! ending without a report start again after a growing wait, from
+//! `COMPOSITOR_RETRY_FIRST` up to `COMPOSITOR_RETRY_MAX`, while the X server
+//! answers alone.
 //! GNOME, COSMIC, river and labwc name no process of a window to an app, so
 //! there the X server of X11 apps answers alone, see `activity`.
 

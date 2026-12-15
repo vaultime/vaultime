@@ -10,7 +10,8 @@
 //! end. A start from the login item waits as long as it takes, as it may
 //! show no message, and one the player made up to
 //! `GAME_MODE_HANDOVER_WAIT_SECS`, after which it says so and how to end
-//! it.
+//! it, by its service of the account's systemd where the plugin started it
+//! there.
 
 use std::time::{Duration, Instant};
 

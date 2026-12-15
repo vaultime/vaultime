@@ -1,4 +1,4 @@
-Rules for `apps/desktop/src-tauri/src/playtime/`, the play slices and spans and what a page reads. They add to `apps/desktop/src-tauri/AGENTS.md` and the root `AGENTS.md`.
+Rules for `apps/desktop/src-tauri/src/playtime/`, the play slices and spans and what a page reads. They add to `apps/desktop/src-tauri/AGENTS.md`, `apps/desktop/AGENTS.md` and the root `AGENTS.md`.
 
 How the copies of a phone's play count is in
 `apps/desktop/src-tauri/src/tracking/AGENTS.md`.

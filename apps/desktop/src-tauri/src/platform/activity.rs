@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Foreground window and user idle detection.
+//! Foreground window and user idle detection. Windows reads the window in
+//! front and idle time through Win32, macOS through `AppKit` and Quartz,
+//! where an observer of `AppKit`'s activation reports keeps the front app
+//! for the tracker, and Linux through x11rb.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};

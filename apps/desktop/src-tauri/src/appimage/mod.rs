@@ -13,9 +13,20 @@
 //! extract the image instead, it runs in place: the runtime waits for
 //! Vaultime and removes that folder only after it, and the signal of a
 //! logout ends the runtime before that, while a copy would keep what
-//! another program put into the folder, which the runtime reuses. `APPIMAGE` keeps
-//! naming the `AppImage`, which the updater replaces, the login item starts
-//! and `launch.json` names, and `APPDIR` names the copy.
+//! another program put into the folder, which the runtime reuses. `APPIMAGE`
+//! keeps naming the `AppImage`, which the updater replaces, the login item
+//! starts and `launch.json` names, and `APPDIR` names the copy. The entries
+//! of the environment in the mount, by either of its paths, or the copies'
+//! folder go, but in `APPIMAGE`, `ARGV0` and `OWD`, as `AppRun` adds its own
+//! again and moves into the copy's `usr`, where the patched `WebKit` finds
+//! its helpers by a path relative to the folder it runs in.
+//!
+//! The hash in a copy's name covers the file's path, size, the time its
+//! content changed and the squashfs after the runtime's ELF: its
+//! superblock, whose time the build leaves at 0, and its tables from the
+//! inodes on, about 17 kB, which hold each file's time and block sizes, so
+//! another build gets another copy also with its size and times kept.
+//! Tables past `APPIMAGE_KEY_TABLES_MAX_BYTES` send the start to the mount.
 //!
 //! The copies run as the player, so only root and the player may change
 //! them: every folder from `/` down to the copies' folder, links followed,
@@ -24,13 +35,16 @@
 //! once it was checked, and the later steps go by path. The copies' folder
 //! has to be the player's alone, each entry of a copy the player's, and
 //! each entry of the image root's or the player's. A folder that fails
-//! stays as it is.
+//! stays as it is. These checks see the accounts the system lists and
+//! POSIX access lists alone.
 //!
 //! A start holds the lock on `APPIMAGE_COPY_LOCK_FILE` while it makes,
 //! picks and removes copies, and a Vaultime holds a shared lock on
 //! `APPIMAGE_COPY_USE_FILE` in the copy it runs from, taken before it starts
 //! the copy and kept through that start, so a start removes only copies no
-//! Vaultime runs from. Each lock goes on a file opened to read and write,
+//! Vaultime runs from. A start that removes a copy releases its lock on it
+//! once the folder is renamed, as NFS keeps an open file that is removed as
+//! another one. Each lock goes on a file opened to read and write,
 //! as NFS locks nothing else. A copy is made under a name of its own and
 //! moved into place once whole, with a manifest of what it holds, which a
 //! start checks before it runs it. Where no copy can be made, as on a full
@@ -40,22 +54,26 @@
 //!
 //! The manifest holds a hash of the content too, made while the copy reads
 //! it, which a start checks only after a start that never got up. A start
-//! leaves a mark in the copy before it runs it, which the copy's program
-//! removes once it shows that the copy works, see `copy_works`, so a mark
-//! that stays tells of a start that ended before by a crash, a kill or a
-//! panic, or whose exec failed. A crash after, as at a quit, says nothing
-//! of the copy. The next start that finds a mark while no Vaultime runs
-//! from the copy reads all of it and makes it anew where it differs, so a
-//! copy damaged on the disk never keeps Vaultime from starting. Where it
-//! reads whole and the start after also never got up, which its mark says
-//! with the boot it came in, starts run from the mount until the
-//! `AppImage` changes or the system starts again. Damage that stops
-//! no start, as in a helper of `WebKit`, a Vaultime that runs from the copy
-//! finds in the background, where the last such check lies
-//! `APPIMAGE_COPY_CHECK_SECS` back, and the next start makes it anew. The
-//! copy's program removes its mark and a damaged copy's manifest only
-//! where the copies' folder passes the checks a start makes, as it may run
-//! without a start before it or after the folder changed.
+//! leaves a mark in the copy before it runs it, `APPIMAGE_COPY_RUN_PREFIX`
+//! and its process id, holding the signals to quit back from then on, which
+//! the copy's program removes once it shows that the copy works, see
+//! `copy_works`, so a mark that stays tells of a start that ended before by
+//! a crash, a kill or a panic, or whose exec failed. A crash after, as at a
+//! quit, says nothing of the copy. The next start that finds a mark while
+//! no Vaultime runs from the copy reads all of it and makes it anew where
+//! it differs, so a copy damaged on the disk never keeps Vaultime from
+//! starting. Where it reads whole and the start after also never got up,
+//! which its mark says with `again` and the boot it came in
+//! (`/proc/sys/kernel/random/boot_id`), starts run from the mount until the
+//! `AppImage` changes or the system starts again, so a copy that never gets
+//! up for another reason costs no more than two starts in a boot. Damage
+//! that stops no start, as in a helper of `WebKit`, a Vaultime that runs
+//! from the copy finds in the background at the lowest priority, once
+//! `APPIMAGE_COPY_CHECK_SECS` passed since the time of its manifest, which
+//! a passed check sets, and the next start makes it anew. The copy's
+//! program removes its mark and a damaged copy's manifest only where the
+//! copies' folder passes the checks a start makes, as it may run without a
+//! start before it or after the folder changed.
 
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString, OsStr, OsString};

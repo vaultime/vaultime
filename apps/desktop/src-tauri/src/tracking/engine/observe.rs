@@ -1,6 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//! What the processes of each tracked game do on a tick: which run, which
+//! is in front and how busy they are. gamescope shows the game it runs
+//! inside its own window, so its window in front counts for a game whose
+//! process runs below it, see `fronts`, gamescope known by its program, or
+//! by its name where file capabilities hide the program. With a launcher
+//! or another game below the same gamescope, its own root tells which of
+//! them it shows, see `gamescope::shown_inside`, on the display the game's
+//! processes name in their `DISPLAY`.
+
 use super::{Front, GameObservation};
 use crate::constants::{
     FOLDER_MATCH_LAUNCHERS, INSTALL_FOLDER_REFRESH, PROCESS_ACTIVITY_CPU_PERCENT,

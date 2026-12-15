@@ -4,6 +4,9 @@
 //! The desktop app on top of the core: the tracker, discovery, the tray,
 //! the window and the login item. On Linux a start for the Steam Deck's
 //! Game Mode runs without any of them and without Tauri, see `game_mode`.
+//! The tracker's state sits behind the lock every tick holds, so any thread
+//! closes the running sessions at a quit. The menu bar is Tauri's own with
+//! Settings added to the app menu, see `app_menu`.
 
 use std::sync::Arc;
 

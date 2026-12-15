@@ -86,15 +86,22 @@ file in that folder or below, never on a write, a shell read or a search,
 and a file of `.claude/rules/` once a file its `paths` name is read or
 edited.
 
-- `apps/desktop/src-tauri/AGENTS.md`: the core, its migrations and
-  stand-ins, which games link by themselves, the credential store.
+- `apps/desktop/AGENTS.md`: running the app.
+- `apps/desktop/src-tauri/AGENTS.md`: the core, its start, lock and quit,
+  the Mac, the credential store, logs, migrations and stand-ins, which
+  games link by themselves.
 - `apps/desktop/src-tauri/gen/android/AGENTS.md`: the Android project.
-- `apps/desktop/src-tauri/src/tracking/AGENTS.md`: the play a phone reads
-  and its copies.
+- `apps/desktop/src-tauri/src/tracking/AGENTS.md`: the tracker, the clock,
+  the timeline, the play a phone reads and its copies.
+- `apps/desktop/src-tauri/src/platform/AGENTS.md`: activity on each
+  platform, the window in front, quit signals and the end of a session.
+- `apps/desktop/src-tauri/src/game_mode/AGENTS.md`: Game Mode.
+- `apps/desktop/src-tauri/src/appimage/AGENTS.md`: the AppImage's copies.
 - `apps/desktop/src-tauri/src/playtime/AGENTS.md`: play slices and spans,
   what pages read.
 - `apps/desktop/src-tauri/src/integrity/AGENTS.md`: the ledger, its keys
-  and pins, starts and breaks, which keys count, claims, takeovers.
+  and pins, starts and breaks, which keys count, clock checks, claims,
+  takeovers.
 - `apps/desktop/src-tauri/src/backup/AGENTS.md`: merges, their checks,
   restores, copied data folders, after play, paired backups, the sync
   folder's key, the player's steps on it, copies and ways in.
@@ -104,10 +111,10 @@ edited.
 - `apps/desktop/src-tauri/src/phone/AGENTS.md`: the phone shell, its pass.
 - `apps/desktop/src/AGENTS.md`: the pages.
 - `apps/api/AGENTS.md`: the server.
+- `packaging/AGENTS.md`: signing pins, smoke tests and store manifests.
+- `scripts/AGENTS.md`: Docker checks, downloads and releases.
 - `.github/AGENTS.md`: CI and the release.
 - `docs/site/AGENTS.md`: the website and the user docs.
-- `tracking.md`: activity on each platform, macOS, Game Mode, the clock and
-  timeline.
 - `pages.md`: platforms on pages, the design system, frontend checks, site.
 - `android.md`: the Android window, its build, signing and emulator runs.
 

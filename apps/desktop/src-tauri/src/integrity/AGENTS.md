@@ -1,4 +1,4 @@
-Rules for `apps/desktop/src-tauri/src/integrity/`, the ledger, its keys and pins, trust and takeovers. They add to `apps/desktop/src-tauri/AGENTS.md` and the root `AGENTS.md`.
+Rules for `apps/desktop/src-tauri/src/integrity/`, the ledger, its keys and pins, trust and takeovers. They add to `apps/desktop/src-tauri/AGENTS.md`, `apps/desktop/AGENTS.md` and the root `AGENTS.md`.
 
 Stand-ins of rows that point at nothing follow `apps/desktop/src-tauri/AGENTS.md`.
 
@@ -68,6 +68,13 @@ Stand-ins of rows that point at nothing follow `apps/desktop/src-tauri/AGENTS.md
 - `trusted` and `took_over` entries count from an own ledger that passes
   its check and, each by its own signature, from one that fails
   (`checks::signed_payloads`). The pins of a failing one vouch for nothing.
+
+## Clock checks
+
+- The chain check repeats the clock judgement of the Clock of
+  `apps/desktop/src-tauri/src/tracking/AGENTS.md` from the events of a
+  session whose start names the limit (`integrity/clock_steps.rs`). A flag
+  of an older clock check stays (`EarlierClockCheck`).
 
 ## Claims
 

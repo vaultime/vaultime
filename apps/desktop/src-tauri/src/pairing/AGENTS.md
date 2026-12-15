@@ -1,4 +1,4 @@
-Rules for `apps/desktop/src-tauri/src/pairing/`, pairing at home. They add to `apps/desktop/src-tauri/AGENTS.md` and the root `AGENTS.md`.
+Rules for `apps/desktop/src-tauri/src/pairing/`, pairing at home. They add to `apps/desktop/src-tauri/AGENTS.md`, `apps/desktop/AGENTS.md` and the root `AGENTS.md`.
 
 The claims both sides sign follow the Claims of
 `apps/desktop/src-tauri/src/integrity/AGENTS.md`, the backups a sync

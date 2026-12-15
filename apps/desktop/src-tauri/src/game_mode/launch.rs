@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Which Vaultime a plugin starts in Game Mode: each start in Desktop Mode
-//! names its own program and version in `launch.json` in the data folder,
-//! written whole and moved in place, so the plugin starts the copy the
-//! player keeps up to date, never a second one with its own updater and an
-//! older database. An `AppImage` names itself as the file `APPIMAGE` names,
-//! as its program runs from its mount or its copy, see `appimage`, which
-//! both go, but only while the program runs from one, which `APPDIR` names,
-//! as a program started from any `AppImage` inherits both. Any program of
-//! the account may change the file, so a plugin that starts what it names
-//! must run as the player, never as root.
+//! but a development build names its own program and version in
+//! `launch.json` in the data folder, written whole and moved in place, so
+//! the plugin starts the copy the player keeps up to date, never a second
+//! one with its own updater and an older database. An `AppImage` names
+//! itself as the file `APPIMAGE` names, as its program runs from its mount
+//! or its copy, see `appimage`, which both go, but only while the program
+//! runs from one, which `APPDIR` names, as a program started from any
+//! `AppImage` inherits both. Any program of the account may change the
+//! file, so a plugin that starts what it names must run as the player,
+//! never as root.
 
 use std::io;
 use std::path::{Path, PathBuf};

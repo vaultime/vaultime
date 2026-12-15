@@ -8,7 +8,8 @@
 # APPLE_SIGNING_IDENTITY. Tauri's own import takes only certificates Apple
 # issued. macOS does not trust a certificate of Vaultime's own, which codesign
 # signs with all the same. Meant for a CI runner, as it changes the user's
-# list of keychains. `security delete-keychain` takes it off again.
+# list of keychains. `security delete-keychain` takes it off again. A local
+# build, which runs without it, stays signed ad hoc.
 #
 #   CERTIFICATE_PASSWORD=... signing-keychain.sh <p12> <new keychain>
 set -euo pipefail

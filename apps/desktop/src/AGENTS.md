@@ -1,4 +1,4 @@
-Rules for `apps/desktop/src/`, the pages, their design system and the logo. They add to the root `AGENTS.md`.
+Rules for `apps/desktop/src/`, the pages, their design system and the logo. They add to `apps/desktop/AGENTS.md` and the root `AGENTS.md`.
 
 ## Cloud, pairing and sync folder
 

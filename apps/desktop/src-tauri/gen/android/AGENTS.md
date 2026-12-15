@@ -1,4 +1,4 @@
-Rules for `apps/desktop/src-tauri/gen/android/`, the Android project. They add to `apps/desktop/src-tauri/AGENTS.md` and the root `AGENTS.md`.
+Rules for `apps/desktop/src-tauri/gen/android/`, the Android project. They add to `apps/desktop/src-tauri/AGENTS.md`, `apps/desktop/AGENTS.md` and the root `AGENTS.md`.
 
 ## Build
 

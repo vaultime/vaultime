@@ -3,6 +3,9 @@
 
 //! Controller input. The idle timers of the desktop only see the keyboard and
 //! mouse, so a game played on a controller would turn idle without this.
+//! Windows reads `XInput` and Raw Input HID reports of Generic Desktop's
+//! controller usages, Linux evdev, and macOS `GameController`'s extended
+//! gamepads.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};

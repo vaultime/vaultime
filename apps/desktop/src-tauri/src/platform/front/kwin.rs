@@ -6,7 +6,12 @@
 //! activates. Every script of `KWin` calls from the name that owns
 //! `org.kde.KWin`, so a call counts only from that name and with the token
 //! of the script this reader wrote. The script lies in the session's own
-//! folder, which no other user may enter, until it reported.
+//! folder, which no other user may enter, until it reported. `KWin` numbers
+//! scripts by how many it holds, so another may hold the path of the
+//! script's id, and when the script does not report after its run, the
+//! reader starts all scripts, once while Vaultime runs, as that rereads the
+//! settings of `KWin` on its main thread and runs scripts the player left
+//! stopped. The reader checks every tick that `KWin` still holds the script.
 
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};

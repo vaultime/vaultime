@@ -1,4 +1,4 @@
-Rules for `apps/desktop/src-tauri/src/backup/`, backups, merges, restores, copied data folders and the sync folder. They add to `apps/desktop/src-tauri/AGENTS.md` and the root `AGENTS.md`.
+Rules for `apps/desktop/src-tauri/src/backup/`, backups, merges, restores, copied data folders and the sync folder. They add to `apps/desktop/src-tauri/AGENTS.md`, `apps/desktop/AGENTS.md` and the root `AGENTS.md`.
 
 `files.rs` writes the key files of the ledger, so it follows the Keys of
 `apps/desktop/src-tauri/src/integrity/AGENTS.md`, whose Trust says which
@@ -7,6 +7,11 @@ give the PC a new key or take another PC's place (`restore.rs`,
 `copied.rs`, `plan_takeover`), so they follow its Keys, Starts and breaks
 and Takeovers too. `remote.rs` and `server.rs` reach the account's server,
 so they follow the Requests of `apps/desktop/src-tauri/src/cloud/AGENTS.md`.
+
+## Backups
+
+- A backup cut short costs only itself, as a backup counts once its
+  manifest is in place.
 
 ## Merges
 

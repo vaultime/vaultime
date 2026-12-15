@@ -15,6 +15,18 @@
 //! Vaultime asks for nothing and shows nothing: it answers each notice at
 //! once and holds the end up no longer than the close takes. A desktop
 //! without any of them leaves only debug lines in the log.
+//!
+//! tao leaves the `register-session` of `GtkApplication` off and GTK 3
+//! speaks no X session protocol, so nothing registers on the app's behalf.
+//! gnome-session never starts again in the same login session (its unit
+//! ends the session when it fails), and an X session manager that starts
+//! again names another address than the `SESSION_MANAGER` Vaultime started
+//! with, so neither is waited for. A logout on Sway, Hyprland or niri
+//! started from a console has no notice at all, so it still ends Vaultime
+//! with the display, and the only answer to it would be a core that opens
+//! no display, as Game Mode's runner, with the window as its client. The
+//! portal's session monitor was left out, as it gives GNOME's clients about
+//! 60 ms and comes from KDE only after the X session protocol.
 
 use std::sync::{Arc, mpsc};
 use std::thread;

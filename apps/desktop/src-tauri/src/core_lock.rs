@@ -10,11 +10,17 @@
 //! lock on `CORE_QUIT_FILE` from the start of its quit until it ends, see
 //! `mark_quit`, so a desktop start, with a session bus or without, waits
 //! up to `CORE_LOCK_QUIT_WAIT_SECS` for one that quits and ends at once
-//! beside one that runs, see `hold`. A phone's holder takes the same lock,
-//! see `phone::shared`, and waits `CORE_LOCK_WAIT_SECS` for any holder, as
-//! Android ends a process without a quit of its own. The files stay once
-//! made, as a file taken away while held would let another process lock a
-//! new one beside it.
+//! beside one that runs, see `hold`. A look holds a shared lock on
+//! `CORE_QUIT_FILE` for a moment, so a quit tries to mark itself for up to
+//! `CORE_QUIT_MARK_WAIT_MS`. On Linux a desktop start takes the lock before
+//! Tauri builds, unless a desktop Vaultime owns the bus name, as the plugin
+//! hands a start to that one but fails on the name of a Vaultime of Game
+//! Mode, and one that waits for the lock goes on as the plugin has it once
+//! a desktop Vaultime took the name meanwhile. A phone's holder takes the
+//! same lock, see `phone::shared`, and waits `CORE_LOCK_WAIT_SECS` for any
+//! holder, as Android ends a process without a quit of its own. The files
+//! stay once made, as a file taken away while held would let another
+//! process lock a new one beside it.
 
 use std::fs::{File, TryLockError};
 use std::io;

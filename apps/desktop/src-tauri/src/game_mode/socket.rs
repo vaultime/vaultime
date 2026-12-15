@@ -11,7 +11,8 @@
 //! the longest request this version answers closes it. Connections are
 //! answered one after the other, so the timeout is all a reader that
 //! stalls holds up the others. Nothing it asks changes anything:
-//! `systemctl --user stop` ends Vaultime.
+//! `systemctl --user stop` ends Vaultime. The types of the answer reach
+//! plugin authors through ts-rs, see `GameModeAnswer`.
 
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;

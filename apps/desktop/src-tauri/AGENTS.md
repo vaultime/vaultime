@@ -1,8 +1,44 @@
-Rules for `apps/desktop/src-tauri/`, the core. They add to the root `AGENTS.md`.
+Rules for `apps/desktop/src-tauri/`, the core. They add to `apps/desktop/AGENTS.md` and the root `AGENTS.md`.
 
 ## Invariants of the core
 
 - Only Android packages link by themselves, never a PC game or a title.
+
+## Start, lock and quit
+
+- The single instance plugin stays, as it shows the first window. A
+  desktop quit, Game Mode's too, marks itself first with a lock on
+  `core.quit`, held until the process ends, a crash included
+  (`core_lock::mark_quit`), and only then lets go of the plugin's name
+  (`tauri_plugin_single_instance::destroy`), so a start meanwhile waits
+  for the lock instead of being handed to a Vaultime that ends. A start
+  that finds the lock held looks at that mark (`core_lock::hold`), with a
+  session bus or without: it waits up to `CORE_LOCK_QUIT_WAIT_SECS` for a
+  Vaultime that quits and ends at once beside one that runs, in front with
+  a message that says which, from the login item silently. The setup takes
+  the lock before anything shows.
+- A notice to quit, the tray's Quit or a signal, first marks the quit and
+  lets go of the single instance name, as `RunEvent::Exit` does, so a
+  start meanwhile waits for the lock instead of being handed to the
+  Vaultime that quits (`in_quit_order` and its test hold the order). Then
+  it closes the running sessions on the thread that got the notice, each
+  end with its pin in one write, before the quit goes to GTK's main loop
+  (`desktop::quit`), which may never get to it, as GTK ends the process
+  once the display goes. The tracker's state sits behind the lock every
+  tick holds, so any thread closes, and `shutdown` is safe to call twice:
+  `RunEvent::Exit` then finds nothing to close and backs up.
+- Quit signals on Linux follow the Quit and session end of
+  `apps/desktop/src-tauri/src/platform/AGENTS.md`, Game Mode's start and
+  quit `apps/desktop/src-tauri/src/game_mode/AGENTS.md`.
+
+## Mac
+
+- A Mac holds an `NSProcessInfo` activity while Vaultime runs, so App Nap
+  never slows the tracker's ticks. A start from the login item launches as
+  a background app and turns into a regular app first thing in `setup`,
+  before anything shows. Vaultime takes macOS 13.3 or later
+  (`minimumSystemVersion`), the first whose WebKit draws Tailwind 4, and a
+  test keeps the platforms page the same.
 
 ## Credential store
 
@@ -24,6 +60,11 @@ Rules for `apps/desktop/src-tauri/`, the core. They add to the root `AGENTS.md`.
 
 - macOS asks before pairing or a server at home reach the network at home,
   and `src-tauri/Info.plist` says why.
+
+## Logs
+
+- Game Mode logs through the logger a phone takes, with the desktop's
+  lines (`logs/`), so a change there is checked for both.
 
 ## Schema and migrations
 
@@ -95,3 +136,5 @@ Rules for `apps/desktop/src-tauri/`, the core. They add to the root `AGENTS.md`.
 - `db/repo/sessions.rs` follows `apps/desktop/src-tauri/src/playtime/AGENTS.md`,
   and `db/repo/corrections.rs` the trim in its Slices and spans and the
   Copies of a phone's play of `apps/desktop/src-tauri/src/tracking/AGENTS.md`.
+- `db/repo/session_events.rs` follows the Clock of
+  `apps/desktop/src-tauri/src/tracking/AGENTS.md`.

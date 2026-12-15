@@ -5,7 +5,9 @@
 //! session, as in the Steam Deck's Game Mode. gamescope keeps what has the
 //! focus on the root window of its first Xwayland, the one Steam runs on:
 //! the focus window, the display it lives on, and the Steam app ids of the
-//! window with input focus and of the window it shows. The X server of that
+//! window with input focus and of the window it shows. It writes the
+//! display's name with format 32, one item per byte, so only an X
+//! display's name up to `:99` reads. The X server of that
 //! display names the process behind the window through its resource
 //! extension, which is the process this PC sees, also for a game in a
 //! container that shares the PC's process ids. A game counts in front only

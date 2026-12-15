@@ -1,4 +1,4 @@
-Rules for `apps/desktop/src-tauri/src/phone/`, the phone shell in the core and its pass in the background. They add to `apps/desktop/src-tauri/AGENTS.md` and the root `AGENTS.md`.
+Rules for `apps/desktop/src-tauri/src/phone/`, the phone shell in the core and its pass in the background. They add to `apps/desktop/src-tauri/AGENTS.md`, `apps/desktop/AGENTS.md` and the root `AGENTS.md`.
 
 - On Android the core checks certificates with Android's own checks and
   keeps the sign-in in a store sealed by the Keystore (`phone/android.rs`).
