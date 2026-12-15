@@ -14,6 +14,7 @@ use tauri::{Manager, WindowEvent};
 use crate::backup::after_play::{AfterPlay, CloudHand, Hands};
 use crate::boot;
 use crate::constants::AFTER_PLAY_EVENT;
+use crate::core_lock::Beside;
 use crate::recovery::{self, Stop};
 use crate::tracking::engine::TrackingEngine;
 use crate::tracking::live::LiveSessions;
@@ -28,6 +29,9 @@ const QUIT: &str = "Quit";
 const RUNS_ALREADY: &str = "Vaultime runs already. Its window opens from its icon in the tray.";
 #[cfg(target_os = "macos")]
 const RUNS_ALREADY: &str = "Vaultime runs already. Its window opens from its icon in the menu bar.";
+/// What a start in front says once the Vaultime that quits still holds the
+/// data folder after the wait for it.
+const STILL_QUITTING: &str = "Vaultime is still finishing its quit, which closes its sessions and backs up. Start Vaultime again in a moment.";
 
 /// What a start does before Tauri starts, for the app with `identifier`:
 /// on Linux a start from the `AppImage`'s mount runs its copy in its place,
@@ -76,11 +80,7 @@ pub(crate) fn before_tauri(
         if hands_over() {
             crate::appimage::copy_works();
         } else if let Some(app_dir) = dirs::data_dir().map(|folder| folder.join(identifier)) {
-            hold_data_folder(
-                &app_dir,
-                |waited| waited < crate::game_mode::lock_wait(owner.as_ref()),
-                hands_over,
-            );
+            hold_data_folder(&app_dir, hands_over);
         }
     }
 }
@@ -184,10 +184,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     });
     // Before anything shows. On Linux it is mostly held already, see
     // `before_tauri`. The single instance plugin let this start through,
-    // which it hands to a running Vaultime, so no Vaultime owns its name,
-    // and one that holds the lock quits, see `RunEvent::Exit` in `lib.rs`.
-    let wait = crate::core_lock::wait_for(true);
-    hold_data_folder(&app_dir, |waited| waited < wait, || false);
+    // which it hands to a running Vaultime, so one that holds the lock
+    // quits and marked it, see `quit` and `RunEvent::Exit` in `lib.rs`.
+    hold_data_folder(&app_dir, || false);
     let core = boot::boot(app_dir, ask_to_restore).unwrap_or_else(|stop| match stop {
         Stop::Declined => {
             // Quit at the question to restore, which says nothing of its copy.
@@ -387,9 +386,10 @@ fn keep_out_of_app_nap() {
 }
 
 /// Quits from the thread that got the notice, as the tray's Quit or a
-/// signal: lets go of the single instance name first, so a start from then
-/// on waits for the lock this quit holds, see `core_lock`, instead of being
-/// handed to this Vaultime as it ends, closes the running sessions there,
+/// signal: marks the quit and lets go of the single instance name first,
+/// so a start from then on waits for the lock this quit holds, see
+/// `core_lock`, instead of being handed to this Vaultime as it ends or
+/// taking it for one that runs, closes the running sessions there,
 /// then hands the quit to GTK's main loop, whose `RunEvent::Exit` in
 /// `lib.rs` backs up. A process that ends before that loop gets there, as
 /// when the display goes at a logout, still leaves its sessions closed.
@@ -397,6 +397,7 @@ fn keep_out_of_app_nap() {
 /// reaches this, see `setup`, and before the tray, whose Quit comes here.
 pub(crate) fn quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     in_quit_order(
+        crate::core_lock::mark_quit,
         || tauri_plugin_single_instance::destroy(app),
         || {
             if let Some(engine) = app.try_state::<TrackingEngine>() {
@@ -408,7 +409,13 @@ pub(crate) fn quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 }
 
 /// Runs the steps of `quit` in their order.
-fn in_quit_order(let_go: impl FnOnce(), close: impl FnOnce(), exit: impl FnOnce()) {
+fn in_quit_order(
+    mark: impl FnOnce(),
+    let_go: impl FnOnce(),
+    close: impl FnOnce(),
+    exit: impl FnOnce(),
+) {
+    mark();
     let_go();
     close();
     exit();
@@ -478,18 +485,14 @@ fn catch_quit_signals() {
 
 /// Holds the lock on the data folder `app_dir` while Vaultime runs, see
 /// `core_lock`, which keeps a second Vaultime out where the single instance
-/// plugin does not, as without a session bus, waiting while `waits` says so
-/// by the time waited. A second start ends: in front it says that Vaultime
-/// runs already, from the login item silently, but where it `hands_over`
-/// to a desktop Vaultime that took the plugin's name meanwhile, which the
-/// plugin then hands the start to. Before Tauri no logger runs, so its end
-/// goes to the standard error too.
-fn hold_data_folder(
-    app_dir: &std::path::Path,
-    mut waits: impl FnMut(std::time::Duration) -> bool,
-    hands_over: impl Fn() -> bool,
-) {
-    let held = crate::core_lock::hold(app_dir, |waited| !hands_over() && waits(waited));
+/// plugin does not, as without a session bus, and waits for one that
+/// quits. A second start ends: in front it says that Vaultime runs
+/// already, or still quits after the wait, from the login item silently,
+/// but where it `hands_over` to a desktop Vaultime that took the plugin's
+/// name meanwhile, which the plugin then hands the start to. Before Tauri
+/// no logger runs, so its end goes to the standard error too.
+fn hold_data_folder(app_dir: &std::path::Path, hands_over: impl Fn() -> bool) {
+    let held = crate::core_lock::hold(app_dir, &hands_over);
     // Ends, or hands over, by a decision before the core opens.
     #[cfg(target_os = "linux")]
     if held.is_err() {
@@ -497,17 +500,17 @@ fn hold_data_folder(
     }
     match held {
         Ok(()) => {}
-        Err(crate::core_lock::Refused::Elsewhere) if hands_over() => {}
-        Err(crate::core_lock::Refused::Elsewhere) => {
-            let note = "another Vaultime runs on this data folder, so this one ends";
+        Err(Beside::Runs) if hands_over() => {}
+        Err(beside @ (Beside::Runs | Beside::Quits)) => {
+            let (note, message) = ends_beside(&beside);
             info!("{note}");
             crate::boot::to_stderr(&format!("vaultime: {note}"));
             if !tray::started_minimized() {
-                tell(RUNS_ALREADY);
+                tell(message);
             }
             std::process::exit(0);
         }
-        Err(crate::core_lock::Refused::Failed(error)) => {
+        Err(Beside::Failed(error)) => {
             let message = format!(
                 "Vaultime could not lock its data folder at {}. {error}",
                 app_dir.display()
@@ -515,6 +518,23 @@ fn hold_data_folder(
             crate::boot::to_stderr(&format!("vaultime: {message}"));
             fatal(&message);
         }
+    }
+}
+
+/// What a start that ends beside the Vaultime that holds its data folder
+/// logs and says in front, by whether that one still quits after the wait
+/// or runs.
+fn ends_beside(beside: &Beside) -> (&'static str, &'static str) {
+    if matches!(beside, Beside::Quits) {
+        (
+            "another Vaultime still quits on this data folder after the wait, so this one ends",
+            STILL_QUITTING,
+        )
+    } else {
+        (
+            "another Vaultime runs on this data folder, so this one ends",
+            RUNS_ALREADY,
+        )
     }
 }
 
@@ -697,11 +717,23 @@ mod tests {
     fn quit_lets_go_first() {
         let steps = std::cell::RefCell::new(Vec::new());
         in_quit_order(
+            || steps.borrow_mut().push("mark"),
             || steps.borrow_mut().push("let go"),
             || steps.borrow_mut().push("close"),
             || steps.borrow_mut().push("exit"),
         );
-        assert_eq!(steps.into_inner(), ["let go", "close", "exit"]);
+        assert_eq!(steps.into_inner(), ["mark", "let go", "close", "exit"]);
+    }
+
+    #[test]
+    fn says_why_start_ends() {
+        let (quits, said) = ends_beside(&Beside::Quits);
+        assert_eq!(said, STILL_QUITTING);
+        assert!(quits.contains("still quits"), "{quits}");
+        assert!(said.contains("still finishing its quit") && said.contains("again"));
+        let (runs, said) = ends_beside(&Beside::Runs);
+        assert_eq!(said, RUNS_ALREADY);
+        assert!(runs.contains("runs"), "{runs}");
     }
 
     #[test]

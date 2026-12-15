@@ -110,6 +110,8 @@ fn run_core(core: Core, display: &str) -> i32 {
     // Both watchers keep their sender while they run.
     let why = quits.recv().ok();
     info!("quits for Game Mode, as {why:?}");
+    // So a start meanwhile waits for this quit, see `core_lock`.
+    crate::core_lock::mark_quit();
     engine.shutdown();
     if let Err(error) =
         crate::backup::auto::back_up_on_quit(&database, &core.assets(), &core.context)

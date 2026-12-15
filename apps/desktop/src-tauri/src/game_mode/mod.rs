@@ -9,7 +9,8 @@
 //! code says why it did not run: no data folder yet, a database that needs
 //! a restore, no session bus, by which a start in Desktop Mode finds it,
 //! another Vaultime running, by its lock on the data folder, see
-//! `core_lock`, or its name there, or a `DISPLAY` that is not gamescope's.
+//! `core_lock`, or its name there, another one that still quits after the
+//! wait for it, or a `DISPLAY` that is not gamescope's.
 //! A refused start writes its reason to the standard error, which the
 //! system's journal keeps. It ends as a quit from the tray ends at a signal
 //! and once gamescope's display stops answering, as at the end of Game
@@ -31,7 +32,8 @@ use zbus::fdo::{RequestNameFlags, RequestNameReply};
 use crate::constants::{
     DATABASE_FILE, GAME_MODE_ARG, GAME_MODE_EXIT_ALREADY_RUNNING, GAME_MODE_EXIT_FAILED,
     GAME_MODE_EXIT_NEEDS_RESTORE, GAME_MODE_EXIT_NO_DATA_FOLDER, GAME_MODE_EXIT_NO_GAMESCOPE,
-    GAME_MODE_EXIT_NO_SESSION_BUS, GAME_MODE_HANDOVER_WAIT_SECS, LOG_FOLDER,
+    GAME_MODE_EXIT_NO_SESSION_BUS, GAME_MODE_EXIT_STILL_QUITTING, GAME_MODE_HANDOVER_WAIT_SECS,
+    LOG_FOLDER,
 };
 use crate::platform::gamescope;
 pub(crate) use handover::NameOwner;
@@ -48,6 +50,8 @@ pub(crate) enum Refusal {
     NoSessionBus,
     AlreadyRunning,
     NoGamescope,
+    /// Another Vaultime still quits after the wait for it.
+    StillQuitting,
     /// Any other reason, which the log names.
     Failed,
 }
@@ -60,6 +64,7 @@ impl Refusal {
             Self::NoSessionBus => GAME_MODE_EXIT_NO_SESSION_BUS,
             Self::AlreadyRunning => GAME_MODE_EXIT_ALREADY_RUNNING,
             Self::NoGamescope => GAME_MODE_EXIT_NO_GAMESCOPE,
+            Self::StillQuitting => GAME_MODE_EXIT_STILL_QUITTING,
             Self::Failed => GAME_MODE_EXIT_FAILED,
         }
     }
@@ -78,6 +83,9 @@ impl Refusal {
             Self::AlreadyRunning => "Another Vaultime runs for this account.",
             Self::NoGamescope => {
                 "DISPLAY names no display gamescope keeps its focus on. Start Vaultime with the DISPLAY of gamescope's first Xwayland."
+            }
+            Self::StillQuitting => {
+                "Another Vaultime for this account is still finishing its quit. Start Vaultime again in a moment."
             }
             Self::Failed => "Vaultime could not start. Its log says why.",
         }
@@ -150,14 +158,6 @@ pub(crate) fn name_owner(identifier: &str) -> Option<NameOwner> {
     NameOwner::of(&bus_name(identifier))
 }
 
-/// How long a start waits for the lock on the data folder while `owner`
-/// owns the name of a running Vaultime on the session bus, see
-/// `core_lock::wait_for`. Without a session bus it cannot tell whether the
-/// name is free.
-pub(crate) fn lock_wait(owner: Option<&NameOwner>) -> Duration {
-    crate::core_lock::wait_for(owner.is_some_and(|owner| owner.pid().is_none()))
-}
-
 /// Runs for Game Mode, for the app with `identifier`, once it may, see
 /// `runner`, and ends the process with the exit code: that of the refusal
 /// when it may not, see `decide`. It holds the lock on the data folder and
@@ -174,12 +174,9 @@ pub(crate) fn run(identifier: &str) -> ! {
         data_folder.as_deref().is_some_and(has_database),
         || gamescope::session_display().is_some(),
         || {
-            let owner = name_owner(identifier);
             data_folder
                 .as_deref()
-                .map_or(Err(Refusal::NoDataFolder), |folder| {
-                    hold_data_folder(folder, owner.as_ref())
-                })
+                .map_or(Err(Refusal::NoDataFolder), hold_data_folder)
         },
         || own_bus_name(&bus_name(identifier)),
     );
@@ -197,12 +194,13 @@ pub(crate) fn run(identifier: &str) -> ! {
 }
 
 /// Holds the lock on the data folder `folder` that every desktop start
-/// holds, see `core_lock`, waiting as long as `lock_wait` says by `owner`.
-fn hold_data_folder(folder: &Path, owner: Option<&NameOwner>) -> Result<(), Refusal> {
-    match crate::core_lock::hold(folder, |waited| waited < lock_wait(owner)) {
+/// holds, see `core_lock`, waiting for a Vaultime that quits.
+fn hold_data_folder(folder: &Path) -> Result<(), Refusal> {
+    match crate::core_lock::hold(folder, || false) {
         Ok(()) => Ok(()),
-        Err(crate::core_lock::Refused::Elsewhere) => Err(Refusal::AlreadyRunning),
-        Err(crate::core_lock::Refused::Failed(error)) => {
+        Err(crate::core_lock::Beside::Runs) => Err(Refusal::AlreadyRunning),
+        Err(crate::core_lock::Beside::Quits) => Err(Refusal::StillQuitting),
+        Err(crate::core_lock::Beside::Failed(error)) => {
             log::error!("could not lock the data folder: {error}");
             crate::boot::to_stderr(&format!(
                 "vaultime: could not lock the data folder: {error}"
@@ -296,6 +294,11 @@ mod tests {
             "another Vaultime holds the data folder"
         );
         assert_eq!(
+            decide(true, || true, || Err(Refusal::StillQuitting), never),
+            Err(Refusal::StillQuitting),
+            "another Vaultime still quits after the wait"
+        );
+        assert_eq!(
             decide(true, || true, || Err(Refusal::Failed), never),
             Err(Refusal::Failed)
         );
@@ -318,6 +321,7 @@ mod tests {
             Refusal::NoSessionBus,
             Refusal::AlreadyRunning,
             Refusal::NoGamescope,
+            Refusal::StillQuitting,
             Refusal::Failed,
         ];
         let mut codes: Vec<i32> = refusals.iter().map(|refusal| refusal.code()).collect();

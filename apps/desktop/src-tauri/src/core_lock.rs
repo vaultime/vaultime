@@ -6,22 +6,29 @@
 //! of it once the process ends, however it ends. A second start, which the
 //! single instance plugin does not keep out without a session bus, finds
 //! the lock held and ends, so no game counts twice and no two processes
-//! write one database. A phone's holder takes the same lock, see
-//! `phone::shared`. The file stays once made, as a file taken away while
-//! held would let another process lock a new one beside it.
+//! write one database. A desktop Vaultime that quits marks itself with a
+//! lock on `CORE_QUIT_FILE` from the start of its quit until it ends, see
+//! `mark_quit`, so a desktop start, with a session bus or without, waits
+//! up to `CORE_LOCK_QUIT_WAIT_SECS` for one that quits and ends at once
+//! beside one that runs, see `hold`. A phone's holder takes the same lock,
+//! see `phone::shared`, and waits `CORE_LOCK_WAIT_SECS` for any holder, as
+//! Android ends a process without a quit of its own. The files stay once
+//! made, as a file taken away while held would let another process lock a
+//! new one beside it.
 
 use std::fs::{File, TryLockError};
 use std::io;
 use std::path::Path;
 #[cfg(desktop)]
-use std::sync::OnceLock;
+use std::sync::{Once, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::constants::{CORE_LOCK_FILE, CORE_LOCK_POLL_MS};
 #[cfg(desktop)]
-use crate::constants::{CORE_LOCK_QUIT_WAIT_SECS, CORE_LOCK_WAIT_SECS};
+use crate::constants::{CORE_LOCK_QUIT_WAIT_SECS, CORE_QUIT_FILE, CORE_QUIT_MARK_WAIT_MS};
 
-/// Why the lock was not taken.
+/// Why a phone did not take the lock, see `take`.
+#[cfg(any(mobile, test))]
 #[derive(Debug)]
 pub(crate) enum Refused {
     /// Another process holds it after the wait.
@@ -30,69 +37,192 @@ pub(crate) enum Refused {
     Failed(io::Error),
 }
 
+/// Why a desktop start did not take the lock, see `hold`.
+#[cfg(desktop)]
+#[derive(Debug)]
+pub(crate) enum Beside {
+    /// Another process holds it, which runs, or which the start stopped
+    /// waiting for.
+    Runs,
+    /// Another process holds it, which still quits after the wait.
+    Quits,
+    /// It could not be taken at all.
+    Failed(io::Error),
+}
+
+/// What a desktop process holds on its data folder, kept until it ends.
+#[cfg(desktop)]
+struct Held {
+    /// Locked while the process runs.
+    _lock: File,
+    /// Locked once it quits, see `mark_quit`.
+    quit: File,
+    /// Passed once the quit is marked.
+    marked: Once,
+}
+
 /// The lock this process holds, kept until it ends.
 #[cfg(desktop)]
-static HELD: OnceLock<File> = OnceLock::new();
+static HELD: OnceLock<Held> = OnceLock::new();
 
 /// Takes the lock on the data folder `app_dir` for as long as this process
-/// runs, waiting for another process to let go of it, as one that still
-/// ends, while `waits` says so by the time waited. A process takes it once,
-/// and a later call finds it held already.
+/// runs. While another process holds it, a start waits up to
+/// `CORE_LOCK_QUIT_WAIT_SECS` for one that quits, see `mark_quit`, but no
+/// longer once `gives_up` says so, and ends at once beside one that runs.
+/// A process takes it once, and a later call finds it held already.
 #[cfg(desktop)]
-pub(crate) fn hold(app_dir: &Path, waits: impl FnMut(Duration) -> bool) -> Result<(), Refused> {
+pub(crate) fn hold(app_dir: &Path, gives_up: impl FnMut() -> bool) -> Result<(), Beside> {
     if HELD.get().is_some() {
         return Ok(());
     }
-    let _ = HELD.set(take_while(app_dir, true, waits)?);
+    let held = take_beside(
+        app_dir,
+        Duration::from_secs(CORE_LOCK_QUIT_WAIT_SECS),
+        gives_up,
+    )?;
+    let _ = HELD.set(held);
     Ok(())
 }
 
-/// How long a desktop start waits for the lock: longer where the single
-/// instance plugin's name is `free`, as a Vaultime that holds the lock
-/// without it quits, since a desktop quit lets go of the name first, and
-/// else as long as an end takes that does not wait for a backup.
+/// The lock on the data folder `app_dir` as `hold` takes it, waiting up to
+/// `wait` while its holder quits.
 #[cfg(desktop)]
-pub(crate) fn wait_for(free: bool) -> Duration {
-    Duration::from_secs(if free {
-        CORE_LOCK_QUIT_WAIT_SECS
-    } else {
-        CORE_LOCK_WAIT_SECS
-    })
+fn take_beside(
+    app_dir: &Path,
+    wait: Duration,
+    mut gives_up: impl FnMut() -> bool,
+) -> Result<Held, Beside> {
+    let lock = open(app_dir, CORE_LOCK_FILE, true).map_err(Beside::Failed)?;
+    let quit = open(app_dir, CORE_QUIT_FILE, true).map_err(Beside::Failed)?;
+    let began = Instant::now();
+    loop {
+        if taken(&lock).map_err(Beside::Failed)? {
+            return Ok(Held::new(lock, quit));
+        }
+        if gives_up() {
+            return Err(Beside::Runs);
+        }
+        if !quits(&quit).map_err(Beside::Failed)? {
+            // Its holder may have ended since.
+            if taken(&lock).map_err(Beside::Failed)? {
+                return Ok(Held::new(lock, quit));
+            }
+            return Err(Beside::Runs);
+        }
+        if began.elapsed() >= wait {
+            return Err(Beside::Quits);
+        }
+        std::thread::sleep(Duration::from_millis(CORE_LOCK_POLL_MS));
+    }
+}
+
+/// Whether the holder of the data folder marked its quit on `quit`, see
+/// `mark_quit`. The look holds a shared lock for a moment, which only the
+/// mark keeps out.
+#[cfg(desktop)]
+fn quits(quit: &File) -> io::Result<bool> {
+    match quit.try_lock_shared() {
+        Ok(()) => quit.unlock().map(|()| false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
+/// Marks this process as one that quits, until it ends, a crash included,
+/// so a start from then on waits for it, see `hold`. A quit marks itself
+/// before it lets go of the single instance plugin's name, so a start the
+/// plugin lets through finds the mark. A process that holds no lock has
+/// nothing to mark, and a second call marks nothing more.
+#[cfg(desktop)]
+pub(crate) fn mark_quit() {
+    if let Some(held) = HELD.get() {
+        held.mark_quit();
+    }
+}
+
+#[cfg(desktop)]
+impl Held {
+    fn new(lock: File, quit: File) -> Self {
+        Self {
+            _lock: lock,
+            quit,
+            marked: Once::new(),
+        }
+    }
+
+    /// See `mark_quit`.
+    fn mark_quit(&self) {
+        self.marked.call_once(|| {
+            let began = Instant::now();
+            let wait = Duration::from_millis(CORE_QUIT_MARK_WAIT_MS);
+            loop {
+                match self.quit.try_lock() {
+                    Ok(()) => return,
+                    // A start looks at the mark for a moment.
+                    Err(TryLockError::WouldBlock) if began.elapsed() < wait => {
+                        std::thread::sleep(Duration::from_millis(CORE_LOCK_POLL_MS));
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            "this quit is not marked, so a start meanwhile ends as beside a Vaultime that runs: {error}"
+                        );
+                        return;
+                    }
+                }
+            }
+        });
+    }
 }
 
 /// The lock on the data folder `app_dir`, once no other holder has it,
-/// waiting at most `wait`. With `create` the folder and the file are made
-/// where missing, without it a folder with no lock file is left as it is.
+/// waiting at most `wait`, as a phone takes it, whose last process Android
+/// ends without a quit of its own. With `create` the folder and the file
+/// are made where missing, without it a folder with no lock file is left
+/// as it is.
 #[cfg(any(mobile, test))]
 pub(crate) fn take(app_dir: &Path, create: bool, wait: Duration) -> Result<File, Refused> {
     take_while(app_dir, create, |waited| waited < wait)
 }
 
 /// The same, waiting while `waits` says so by the time waited.
+#[cfg(any(mobile, test))]
 fn take_while(
     app_dir: &Path,
     create: bool,
     mut waits: impl FnMut(Duration) -> bool,
 ) -> Result<File, Refused> {
-    if create {
-        std::fs::create_dir_all(app_dir).map_err(Refused::Failed)?;
+    let file = open(app_dir, CORE_LOCK_FILE, create).map_err(Refused::Failed)?;
+    let began = Instant::now();
+    loop {
+        if taken(&file).map_err(Refused::Failed)? {
+            return Ok(file);
+        }
+        if !waits(began.elapsed()) {
+            return Err(Refused::Elsewhere);
+        }
+        std::thread::sleep(Duration::from_millis(CORE_LOCK_POLL_MS));
     }
-    let file = File::options()
+}
+
+/// The file `name` in the data folder `app_dir`, opened to write, which a
+/// lock on NFS needs, and with `create` made with its folder where missing.
+fn open(app_dir: &Path, name: &str, create: bool) -> io::Result<File> {
+    if create {
+        std::fs::create_dir_all(app_dir)?;
+    }
+    File::options()
         .create(create)
         .truncate(false)
         .write(true)
-        .open(app_dir.join(CORE_LOCK_FILE))
-        .map_err(Refused::Failed)?;
-    let began = Instant::now();
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(TryLockError::WouldBlock) if waits(began.elapsed()) => {
-                std::thread::sleep(Duration::from_millis(CORE_LOCK_POLL_MS));
-            }
-            Err(TryLockError::WouldBlock) => return Err(Refused::Elsewhere),
-            Err(TryLockError::Error(error)) => return Err(Refused::Failed(error)),
-        }
+        .open(app_dir.join(name))
+}
+
+/// Whether the lock on `file` was taken, false while another holder has it.
+fn taken(file: &File) -> io::Result<bool> {
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(error)) => Err(error),
     }
 }
 
@@ -143,17 +273,83 @@ mod tests {
         assert_eq!(asked, 3, "asked at each look");
     }
 
+    /// A desktop Vaultime that holds the data folder `folder` and runs.
+    #[cfg(desktop)]
+    fn running(folder: &Path) -> Held {
+        take_beside(folder, Duration::ZERO, || false).unwrap()
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn waits_for_quitting_holder() {
+        let folder = crate::test_support::scratch("core-lock-quits");
+        let first = running(&folder);
+        first.mark_quit();
+        // A second call, as the quit's end after a notice, marks it still.
+        first.mark_quit();
+        let ending = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(CORE_LOCK_POLL_MS * 2));
+            drop(first);
+        });
+        let waited = Instant::now();
+        take_beside(&folder, Duration::from_secs(5), || false).unwrap();
+        assert!(waited.elapsed() >= Duration::from_millis(CORE_LOCK_POLL_MS));
+        ending.join().unwrap();
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn ends_beside_running_holder() {
+        let folder = crate::test_support::scratch("core-lock-runs");
+        let _first = running(&folder);
+        let waited = Instant::now();
+        let refused = take_beside(&folder, Duration::from_secs(5), || false);
+        assert!(matches!(refused, Err(Beside::Runs)));
+        assert!(waited.elapsed() < Duration::from_millis(CORE_LOCK_POLL_MS));
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn long_quit_outlasts_wait() {
+        let folder = crate::test_support::scratch("core-lock-long-quit");
+        let first = running(&folder);
+        first.mark_quit();
+        let wait = Duration::from_millis(CORE_LOCK_POLL_MS * 2);
+        let refused = take_beside(&folder, wait, || false);
+        assert!(matches!(refused, Err(Beside::Quits)));
+        // Told to stop, as where the start goes to a Vaultime that took the
+        // single instance plugin's name meanwhile.
+        let refused = take_beside(&folder, Duration::from_secs(5), || true);
+        assert!(matches!(refused, Err(Beside::Runs)));
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn mark_waits_for_look() {
+        // A start that looks at the mark that moment.
+        let folder = crate::test_support::scratch("core-lock-look");
+        let first = running(&folder);
+        let look = open(&folder, CORE_QUIT_FILE, false).unwrap();
+        look.try_lock_shared().unwrap();
+        let looked = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(CORE_LOCK_POLL_MS));
+            look.unlock().unwrap();
+        });
+        first.mark_quit();
+        looked.join().unwrap();
+        let start = open(&folder, CORE_QUIT_FILE, false).unwrap();
+        assert!(quits(&start).unwrap());
+    }
+
     #[cfg(desktop)]
     #[test]
     fn docs_name_the_waits() {
-        assert!(wait_for(true) > wait_for(false));
-        for wait in [wait_for(true), wait_for(false)] {
-            let wait = format!("up to {} seconds", wait.as_secs());
-            assert!(include_str!("../../../../docs/site/docs/troubleshooting.md").contains(&wait));
-            assert!(
-                include_str!("../../../../docs/site/docs/game-mode-plugins.md").contains(&wait)
-            );
-        }
+        let quit = format!("up to {CORE_LOCK_QUIT_WAIT_SECS} seconds");
+        assert!(include_str!("../../../../docs/site/docs/troubleshooting.md").contains(&quit));
+        assert!(include_str!("../../../../docs/site/docs/game-mode-plugins.md").contains(&quit));
+        // A phone's, for a process Android still ends.
+        let phone = format!("up to {} seconds", crate::constants::CORE_LOCK_WAIT_SECS);
+        assert!(include_str!("../../../../docs/site/docs/troubleshooting.md").contains(&phone));
     }
 
     #[test]

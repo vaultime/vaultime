@@ -185,7 +185,11 @@ Apple signs only the apps of its paid program, so the first time you open Vaulti
 
 ### Vaultime says it runs already
 
-Vaultime runs once on your desktop, as two would count every game twice, and the one that runs holds a lock on its data folder. Its window opens from its icon in the tray, or the menu bar on a Mac. A Vaultime that still ends, as after you quit it or an update, closes its sessions and backs up first, and a start waits up to 120 seconds for it, on Linux without a session bus up to 10 seconds. A start from the login item that finds Vaultime running ends without a word.
+Vaultime runs once on your desktop, as two would count every game twice, and the one that runs holds a lock on its data folder. Its window opens from its icon in the tray, or the menu bar on a Mac. A start from the login item that finds Vaultime running ends without a word.
+
+### Vaultime says it is still finishing its quit
+
+A Vaultime that quits, as after you quit it, at a logout or for an update, closes its sessions and backs up first, and a start meanwhile waits up to 120 seconds for it. When that takes longer, as for a large backup on a slow drive, the start says so and ends, from the login item without a word. Start Vaultime again in a moment. Nothing was changed.
 
 ### A phone says another run of Vaultime still holds its data folder
 

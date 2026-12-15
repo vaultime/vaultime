@@ -126,25 +126,30 @@ each step works.
   for the life of the process (`core_lock.rs`, std's `File::try_lock`),
   which keeps a second Vaultime out where the single instance plugin does
   not, as without a session bus. The plugin stays, as it shows the first
-  window. The setup takes the lock before anything shows, waiting up to
-  `CORE_LOCK_QUIT_WAIT_SECS` (`core_lock::wait_for`), as the plugin let the
-  start through, so a Vaultime that holds the lock quits, and a second
-  start ends, in front with a message, from the login item silently. On
-  Linux a desktop start takes it before Tauri builds, unless a desktop
-  Vaultime owns the bus name, as the plugin hands a start to that one but
-  fails on the name of a Vaultime of Game Mode, and one that waits for the
-  lock goes on as the plugin has it once a desktop Vaultime took the name
-  meanwhile. Game Mode takes it in `game_mode::run` before the bus name,
-  so a desktop start that holds it finds no Vaultime of Game Mode there,
-  and ends with `GAME_MODE_EXIT_ALREADY_RUNNING`. A desktop quit lets go
-  of the plugin's name first (`tauri_plugin_single_instance::destroy`),
-  so a start meanwhile waits for the lock instead of being handed to a
-  Vaultime that ends. On Linux a start waits up to
-  `CORE_LOCK_QUIT_WAIT_SECS` while the lock is held and the name free on
-  the session bus, and `CORE_LOCK_WAIT_SECS` without one
-  (`game_mode::lock_wait`). A debug build shares the identifier, so the
-  plugin hands its start to an installed Vaultime that runs, and the other
-  way round. The phone takes the same lock through `core_lock::take`.
+  window. A desktop quit, Game Mode's too, marks itself first with a lock
+  on `core.quit`, held until the process ends, a crash included
+  (`core_lock::mark_quit`), and only then lets go of the plugin's name
+  (`tauri_plugin_single_instance::destroy`), so a start meanwhile waits
+  for the lock instead of being handed to a Vaultime that ends. A start
+  that finds the lock held looks at that mark (`core_lock::hold`), with a
+  session bus or without: it waits up to `CORE_LOCK_QUIT_WAIT_SECS` for a
+  Vaultime that quits and ends at once beside one that runs, in front
+  with a message that says which, from the login item silently. A look
+  holds a shared lock on `core.quit` for a moment, so a quit tries to mark
+  itself for up to `CORE_QUIT_MARK_WAIT_MS`. The setup takes the lock
+  before anything shows. On Linux a desktop start takes it before Tauri
+  builds, unless a desktop Vaultime owns the bus name, as the plugin hands
+  a start to that one but fails on the name of a Vaultime of Game Mode,
+  and one that waits for the lock goes on as the plugin has it once a
+  desktop Vaultime took the name meanwhile. Game Mode takes it in
+  `game_mode::run` before the bus name, so a desktop start that holds it
+  finds no Vaultime of Game Mode there, and ends with
+  `GAME_MODE_EXIT_ALREADY_RUNNING`, or `GAME_MODE_EXIT_STILL_QUITTING`
+  once a quit outlasts the wait. A debug build shares the identifier, so
+  the plugin hands its start to an installed Vaultime that runs, and the
+  other way round. The phone takes the same lock through
+  `core_lock::take` and waits `CORE_LOCK_WAIT_SECS` for any holder, as
+  Android ends a process without a quit of its own, so it never marks one.
 - A desktop start on Linux that finds the single instance name owned by a
   process started with `--game-mode` waits for it to end
   (`game_mode/handover.rs`), as the plugin would hand the start to it: one
@@ -160,10 +165,10 @@ each step works.
   inherits both (`appimage::appimage_of`).
   Any program of the account may change the file, so the docs for plugin
   authors forbid a plugin that runs as root.
-- A notice to quit, the tray's Quit or a signal, first lets go of the
-  single instance name, as `RunEvent::Exit` does, so a start meanwhile
-  waits for the lock instead of being handed to the Vaultime that quits
-  (`in_quit_order` and its test hold the order). Then it closes the
+- A notice to quit, the tray's Quit or a signal, first marks the quit
+  and lets go of the single instance name, as `RunEvent::Exit` does, so a
+  start meanwhile waits for the lock instead of being handed to the
+  Vaultime that quits (`in_quit_order` and its test hold the order). Then it closes the
   running sessions on the thread that got the notice, each end with its
   pin in one write,
   before the quit goes to GTK's main loop (`desktop::quit`), which may never

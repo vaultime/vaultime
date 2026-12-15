@@ -320,18 +320,23 @@ pub const LAUNCH_FILE: &str = "launch.json";
 /// processes write one database, on a desktop and on a phone, see
 /// `core_lock`. Backups leave it out.
 pub const CORE_LOCK_FILE: &str = "core.lock";
-/// How long a start waits for another process to let go of the data
-/// folder where it cannot tell one that quits, as on Linux without a
-/// session bus, or while Android ends the last process, before it ends
-/// itself or a phone opens nothing.
+/// File next to the database that a desktop Vaultime keeps locked from the
+/// start of its quit until it ends, so a start waits for one that quits and
+/// ends at once beside one that runs, see `core_lock`. Backups leave it out.
+pub const CORE_QUIT_FILE: &str = "core.quit";
+/// How long a phone waits for another process to let go of the data
+/// folder, as while Android ends the last one, which marks no quit, before
+/// it opens nothing.
 pub const CORE_LOCK_WAIT_SECS: u64 = 10;
-/// How long a desktop start waits instead for a Vaultime that quits, as
-/// one that holds the lock but let go of the single instance plugin's name
-/// does while it closes its sessions and backs up, longer than the 90
-/// seconds systemd gives a stopping program by default.
+/// How long a desktop start waits for a Vaultime that quits, as it closes
+/// its sessions and backs up, longer than the 90 seconds systemd gives a
+/// stopping program by default, before it says that one still quits.
 pub const CORE_LOCK_QUIT_WAIT_SECS: u64 = 120;
 /// How often that wait looks whether the other process let go.
 pub const CORE_LOCK_POLL_MS: u64 = 100;
+/// How long a quit tries to mark itself while starts look at the mark,
+/// each a moment long, before it quits without the mark.
+pub const CORE_QUIT_MARK_WAIT_MS: u64 = 1_000;
 /// File next to the database that holds the key this PC signs its ledger
 /// with. Backups leave it out.
 pub const DEVICE_KEY_FILE: &str = "device-key";
@@ -444,6 +449,9 @@ pub const GAME_MODE_EXIT_NO_SESSION_BUS: i32 = 12;
 pub const GAME_MODE_EXIT_ALREADY_RUNNING: i32 = 13;
 /// Exit code of a Game Mode start whose `DISPLAY` is not gamescope's.
 pub const GAME_MODE_EXIT_NO_GAMESCOPE: i32 = 14;
+/// Exit code of a Game Mode start while another Vaultime still quits after
+/// `CORE_LOCK_QUIT_WAIT_SECS`.
+pub const GAME_MODE_EXIT_STILL_QUITTING: i32 = 15;
 /// The version of what Game Mode's status socket speaks, which a request
 /// names as `v` and every answer too.
 pub const GAME_MODE_PROTOCOL_VERSION: u32 = 1;

@@ -153,7 +153,10 @@ pub fn run() {
             // A start from now on waits for the lock this quit holds, see
             // `core_lock`, instead of being handed to this Vaultime as it ends.
             #[cfg(desktop)]
-            tauri_plugin_single_instance::destroy(app);
+            {
+                core_lock::mark_quit();
+                tauri_plugin_single_instance::destroy(app);
+            }
             // A notice to quit did both already, see `desktop::quit`,
             // which leaves them nothing to do, as a second `destroy` finds
             // no name, but the window's last close and a restart come here
