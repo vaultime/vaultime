@@ -95,9 +95,11 @@ edited.
 - `apps/desktop/src-tauri/src/integrity/AGENTS.md`: the ledger, its keys
   and pins, starts and breaks, which keys count, takeovers.
 - `apps/desktop/src-tauri/src/backup/AGENTS.md`: merges, their checks,
-  restores and copied data folders.
+  restores, copied data folders, the sync folder's key, the player's steps
+  on it, copies and ways in.
+- `apps/desktop/src-tauri/src/cloud/AGENTS.md`: the cloud client.
+- `apps/desktop/src/AGENTS.md`: the pages.
 - `apps/api/AGENTS.md`: the server, its migrations.
-- `sync-folder.md`: the sync folder's key, the player's steps, copies, joins.
 - `cloud-pairing.md`: the cloud client and server, phone links, pairing.
 - `tracking.md`: activity on each platform, macOS, Game Mode, the clock and
   timeline.
@@ -146,6 +148,10 @@ entities are `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device` and
   `device!()`: a PC, a Mac or a device on Android. Devices in general or the
   other ones are `ANY_DEVICE` and `any_device!()`: a PC on a desktop, a
   device on Android. A test fails for a page that says PC itself.
+- While a QR code, a typed code or a new recovery key shows, the window is
+  kept out of screenshots (`FLAG_SECURE` on Android). Where it cannot be,
+  as on Linux and a Mac, the secret stays hidden until the player picks
+  Show anyway.
 - Work in the background calls the credential store only through
   `secure_storage::quietly`, which never lets it ask the player.
 - Every schema change is a new migration, which raises `BACKUP_VERSION` when

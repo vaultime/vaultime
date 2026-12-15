@@ -6,6 +6,8 @@
 //! the key only sealed with the folder's recovery key. Every PC keeps the
 //! key in the system's credential store, never in a backup, and work in the
 //! background reads it there only while the store answers without asking.
+//! The setting `sync_folder_sealed` names the folder as picked, the check of
+//! the key this PC keeps and its folder id.
 //!
 //! A change of the key writes the key file of the next generation, which
 //! holds the key before sealed with the new key, so a PC that joins later
