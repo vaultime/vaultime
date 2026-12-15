@@ -208,7 +208,8 @@ function gameOfYear(stats: YearStats, first: GamePlay, share: number): GameOfYea
   };
 }
 
-function longestSession(session: Session): LongestSession {
+/** The longest session as a chapter tells it. */
+export function longestSession(session: Session): LongestSession {
   const start = parseVaultimeDate(session.started_at_wall);
   const end = session.ended_at_wall ? parseVaultimeDate(session.ended_at_wall) : null;
   const part = dayPartOf(start);
@@ -266,10 +267,18 @@ function storyLaunchers(launchers: LauncherPlay[], playedMs: number): StoryLaunc
 
 /** Games marked finished in `year`, each at its first finish there. Clearing the status takes it back. */
 function finishedIn(year: number, changes: GameStatusChange[], named: (gameId: string) => boolean) {
+  return finishedBetween(new Date(year, 0, 1), new Date(year + 1, 0, 1), changes, named);
+}
+
+/**
+ * Games marked finished from `from` up to `to`, each at its first finish
+ * there, the earliest first. Clearing the status there takes it back.
+ */
+export function finishedBetween(from: Date, to: Date, changes: GameStatusChange[], named: (gameId: string) => boolean) {
   const finished = new Map<string, Date>();
   for (const change of [...changes].sort((a, b) => compareTimes(a.changed_at, b.changed_at))) {
     const at = parseVaultimeDate(change.changed_at);
-    if (at.getFullYear() !== year || !named(change.game_id)) continue;
+    if (at < from || at >= to || !named(change.game_id)) continue;
     if (change.status === "none") finished.delete(change.game_id);
     else if (change.status === "finished" && !finished.has(change.game_id)) finished.set(change.game_id, at);
   }

@@ -55,7 +55,9 @@
 // The demo on the website (VITE_DEMO=1) shows one fixed state, whatever its
 // address says, draws the border and answers nothing that would reach the
 // system or the internet.
+// ?clock=<local time> sets the preview's clock, see dev/mock/clock.ts.
 
+import "@/dev/mock/clock";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import {
   DAY_MS,

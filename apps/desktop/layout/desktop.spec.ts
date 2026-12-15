@@ -3,7 +3,7 @@
 
 import fs from "node:fs";
 import { expect, test } from "./fixtures";
-import { FIRST_PLAY_PAGES, SAMPLE_PAGES } from "../src/dev/sample-pages";
+import { FIRST_PLAY_PAGES, MEASURED_PAGES } from "../src/dev/sample-pages";
 import {
   checkFocus,
   checkPage,
@@ -20,7 +20,7 @@ import {
 } from "./pages";
 import { POPUP_MARKS, POPUP_PARTS, SAMPLE_POPUPS } from "./popups";
 
-SAMPLE_PAGES.forEach(([path, text], index) => {
+MEASURED_PAGES.forEach(([path, text], index) => {
   for (const state of DESKTOP_STATES) {
     test(`${path} with ${state}`, async ({ page }, info) => {
       // At every window size.
@@ -31,7 +31,7 @@ SAMPLE_PAGES.forEach(([path, text], index) => {
 });
 
 // The larger text sizes of Settings, each page opened once.
-SAMPLE_PAGES.forEach(([path, text], index) => {
+MEASURED_PAGES.forEach(([path, text], index) => {
   test(`${path} with larger text`, async ({ page }, info) => {
     await checkPage(page, info, withState(path, DESKTOP_STATES[0]), text, withDesktopTextScales(index), { phone: false, gate: true });
   });
@@ -40,7 +40,7 @@ SAMPLE_PAGES.forEach(([path, text], index) => {
 test("every larger text size measured", () => {
   // Each page and each window size meet every larger text size.
   const all = [...DESKTOP_TEXT_SCALES].sort();
-  const measured = SAMPLE_PAGES.map((_, index) => withDesktopTextScales(index));
+  const measured = MEASURED_PAGES.map((_, index) => withDesktopTextScales(index));
   for (const sizes of measured) expect([...new Set(sizes.map((size) => size.textScale))].sort()).toEqual(all);
   for (const { name } of DESKTOP_SIZES) {
     const scales = new Set(measured.flatMap((sizes) => sizes.filter((size) => size.name === name).map((size) => size.textScale)));
@@ -50,7 +50,7 @@ test("every larger text size measured", () => {
 
 // Every stop of the keyboard shows the focus, at the standard window.
 const standard = DESKTOP_SIZES.find((size) => size.name === "standard")!;
-SAMPLE_PAGES.forEach(([path, text]) => {
+MEASURED_PAGES.forEach(([path, text]) => {
   test(`${path} shows where the keyboard is`, async ({ page }) => {
     await checkFocus(page, withState(path, DESKTOP_STATES[0]), text, standard);
   });

@@ -5,7 +5,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_FONT_PX, HEATMAP_MONTHS_BELOW_PX, HOUR_MS } from "@/lib/constants";
 import type { BucketPlay } from "@/lib/play-totals";
-import { YearHeatmap } from "./YearHeatmap";
+import { MonthHeatmap, YearHeatmap } from "./YearHeatmap";
 
 const NOW = new Date(2026, 10, 28, 20, 0);
 const played = new Map([["2026-11-20", 2 * HOUR_MS]]);
@@ -123,5 +123,83 @@ describe("the year heatmap", () => {
     fireEvent.click(day);
     expect(onOpenDay).toHaveBeenCalledWith(new Date(2026, 10, 20));
     expect(day.className).not.toContain("bg-raised");
+  });
+});
+
+describe("the month heatmap", () => {
+  /** November 2026 as of the 28th, whatever the width of its box. */
+  function showMonth(beganOn: Date | null = null) {
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(HEATMAP_MONTHS_BELOW_PX * 2);
+    const onOpenDay = vi.fn();
+    render(
+      <MonthHeatmap
+        year={2026}
+        month={10}
+        beganOn={beganOn}
+        days={new Map<string, BucketPlay>()}
+        played={played}
+        now={NOW}
+        labelOf={() => ({ title: "Game", color: "red" })}
+        onOpenDay={onOpenDay}
+      />,
+    );
+    return { grid: screen.getByRole("grid"), onOpenDay };
+  }
+
+  it("shows one numbered month", () => {
+    // 1 November 2026 is a Sunday, the last day of its week.
+    const { grid } = showMonth();
+    expect(grid.getAttribute("aria-label")).toMatch(/^Time played on every day of November 2026\./);
+    const rows = within(grid).getAllByRole("row");
+    expect(within(rows[0]).getAllByRole("columnheader").map((day) => day.textContent)).toEqual([
+      "Mon",
+      "Tue",
+      "Wed",
+      "Thu",
+      "Fri",
+      "Sat",
+      "Sun",
+    ]);
+    // Every day up to today can be opened, and the rest show their numbers.
+    expect(within(grid).getAllByRole("gridcell", { name: /./ })).toHaveLength(28);
+    expect(grid.textContent).toContain("30");
+  });
+
+  it("keeps days under their weekdays", () => {
+    // Blank cells stay in their row, so 1 November stands under Sunday.
+    const { grid } = showMonth();
+    const [, ...weeks] = within(grid).getAllByRole("row");
+    for (const week of weeks) expect(within(week).getAllByRole("gridcell")).toHaveLength(7);
+    expect(within(weeks[0]).getAllByRole("gridcell")[6].getAttribute("aria-label")).toMatch(/^Sunday,? 1 November/);
+    expect(within(weeks[0]).getAllByRole("gridcell")[6].textContent).toBe("1");
+  });
+
+  it("blanks days before history began", () => {
+    // The history began on 19 November, so the days before it neither open nor take the keys.
+    const { grid } = showMonth(new Date(2026, 10, 19, 21, 30));
+    const days = within(grid).getAllByRole("gridcell", { name: /./ });
+    expect(days.map((day) => day.id)).toEqual(
+      Array.from({ length: 10 }, (_, index) => `heatmap-2026-11-${19 + index}`),
+    );
+    // The numbers of the blank days still show.
+    expect(grid.textContent).toContain("18");
+    press(grid, "Home");
+    expect(at(grid)).toBe("heatmap-2026-11-19");
+    press(grid, "ArrowLeft");
+    expect(at(grid)).toBe("heatmap-2026-11-19");
+  });
+
+  it("keeps the keys in its month", () => {
+    const { grid, onOpenDay } = showMonth();
+    press(grid, "Home");
+    expect(at(grid)).toBe("heatmap-2026-11-01");
+    press(grid, "ArrowUp");
+    expect(at(grid)).toBe("heatmap-2026-11-01");
+    press(grid, "ArrowDown");
+    expect(at(grid)).toBe("heatmap-2026-11-08");
+    press(grid, "End");
+    expect(at(grid)).toBe("heatmap-2026-11-28");
+    press(grid, "Enter");
+    expect(onOpenDay).toHaveBeenCalledWith(new Date(2026, 10, 28));
   });
 });

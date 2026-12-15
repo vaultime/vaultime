@@ -96,6 +96,15 @@ describe("stats sentences", () => {
     expect(streakSentence(null, 0, false)).toBe("No days played that year.");
   });
 
+  it("current streak from last month", () => {
+    // Twenty days in a row on 3 November reach back into October.
+    const november = { days: 3, start: new Date(2026, 10, 1), end: new Date(2026, 10, 3) };
+    expect(streakSentence(november, 20, true, "month")).toBe(
+      "Right now you are on twenty days in a row, reaching back before this month.",
+    );
+    expect(streakSentence(november, 20, false, "month")).toBe("Your longest streak was three days, 1 to 3 November.");
+  });
+
   it("current streak from last year", () => {
     // On 3 January twenty days in a row reach back into December.
     const january = { days: 3, start: new Date(2026, 0, 1), end: new Date(2026, 0, 3) };

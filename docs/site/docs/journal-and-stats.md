@@ -1,6 +1,6 @@
 # The journal and stats
 
-The journal tells your play week by week in plain sentences. The stats page looks at a whole year at once.
+The journal tells your play week by week in plain sentences. The stats page looks at a whole month or year at once.
 
 ![The journal with a week of sessions written as sentences](../../../assets/screenshots/journal.webp "The journal: the week's games, a 24 hour strip for every day and every session as a sentence beside its cover.")
 
@@ -79,19 +79,27 @@ About to play away from the PC? **Start a timer** on the game's page. The live b
 
 ![The stats page with the year calendar and the hours you play](../../../assets/screenshots/stats.webp "Stats for a year: a calendar of every day and the hours you play.")
 
-The stats page shows one year at a time, with **Previous year** and **Next year** to move, or **All time** for everything since your first session. At the top are the hours played, the days you played, your longest streak and your longest session. A Suspicious session is never the longest, here, in Year in games, also among the sessions of one game, or under Home's recent play, as its length is in doubt.
+The stats page shows one month or one year at a time, or **All time** for everything since your first session. **Month** opens on this month and **Year** on this year, and **Previous month** and **Next month** or **Previous year** and **Next year** move back as far as your first session, as do the brackets and the arrow keys. At the top are the hours played, the days you played, your longest streak and your longest session. A Suspicious session is never the longest, here, in Year in games, also among the sessions of one game, or under Home's recent play, as its length is in doubt.
+
+A month's sentence at the top tells its hours and days and the game played most, with its part of your active time, the days you played it and the part of the day that holds most of its own time, as its page counts its hours, where one part holds most of it. A hidden game counts in the hours but is never named, so when it was played most, the sentence names no game. In the month Vaultime began counting, the sentence says so and **Days played** counts from that day.
 
 Every day
-: A calendar of the year with a square for each day, brighter the more you played. A day counts the time the journal shows for it, games side by side once. Point at a day to see what you played, and click it to read that day in the journal.
+: A calendar of the year, or of the month with its days numbered, with a square for each day, brighter the more you played. Days still to come stay blank, and so do the days before Vaultime began counting in the month it began. A day counts the time the journal shows for it, games side by side once. Point at a day to see what you played, and click it to read that day in the journal. The arrow keys move between days and Enter opens one.
+
+New in your journal
+: Only for a month: the games whose first play of all lies in it, on any of your devices, an install you linked counting as the game it is linked to. A game with playtime from before Vaultime never counts, and the month Vaultime began counting in has none, as it has nothing before it. So a game counts as new in your journal, which says nothing of where you played it before.
+
+Finished
+: Only for a month: the games you marked Finished in it. A game whose status you cleared again in the same month leaves the list.
 
 When you play
 : Your week by hour, so you can see whether you are a weekday evening or a weekend afternoon player. Point at an hour, tap it, or move to it with the arrow keys to see its active time.
 
 Games
-: The eight games you played most that year, or of all time, each with its part of your playtime. Time two games shared is split between them, so the parts add up to your playtime. The game played most is the one with the largest part of your active time, and the line above the games and the sentence at the top of the page quote that part, so a game left running while you were away does not lead.
+: The eight games you played most that month or year, or of all time, each with its part of your playtime. Time two games shared is split between them, so the parts add up to your playtime. The game played most is the one with the largest part of your active time, and the line above the games and the sentence at the top of the page quote that part, so a game left running while you were away does not lead.
 
 Month by month
-: Each month's hours, active below and idle above. Point at a month to see its games.
+: Only for a year: each month's hours, active below and idle above. Point at a month to see its games.
 
 Year by year
 : Only in All time, in place of the calendar and the months: each year's hours since your first session. Point at a year to see its games. Streaks there run across New Year.

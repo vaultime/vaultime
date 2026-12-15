@@ -154,6 +154,51 @@ for (const session of sessions) {
   }
 }
 
+// The last game came into the journal last month, so the month tells of a
+// new game: three evenings of it then, and none of its play before.
+{
+  const today = new Date(now);
+  const lastMonth = new Date(today.getFullYear(), today.getMonth() - 1, 1).getTime();
+  const thisMonth = new Date(today.getFullYear(), today.getMonth(), 1).getTime();
+  const kept = sessions.filter((session) => session.game_id !== games[6].id || Date.parse(session.started_at_wall) >= lastMonth);
+  sessions.splice(0, sessions.length, ...kept);
+  // [day of last month, start hour, hours]
+  const firstTries: [number, number, number][] = [
+    [6, 20.5, 1.2],
+    [14, 19.75, 2.6],
+    [22, 21, 3.4],
+  ];
+  for (const [day, hour, hours] of firstTries) {
+    const start = new Date(today.getFullYear(), today.getMonth() - 1, day).getTime() + hour * HOUR_MS;
+    if (start >= thisMonth) continue;
+    const runtime = Math.round(hours * HOUR_MS);
+    const idle = Math.round(runtime * 0.07);
+    sessions.push({
+      id: `session-first-tries-${day}`,
+      game_id: games[6].id,
+      device_id: "preview",
+      started_at_wall: iso(start),
+      ended_at_wall: iso(start + runtime),
+      elapsed_monotonic_ms: runtime,
+      record_active_ms: runtime - idle,
+      record_idle_ms: idle,
+      record_runtime_ms: runtime,
+      integrity_status: "local",
+      closed_cleanly: true,
+    });
+  }
+}
+
+// ?began=19 keeps the play from the 19th of last month on, as for a
+// Vaultime installed that day.
+const began = Number(params.get("began"));
+if (began > 0) {
+  const today = new Date(now);
+  const first = new Date(today.getFullYear(), today.getMonth() - 1, began).getTime();
+  const kept = sessions.filter((session) => Date.parse(session.started_at_wall) >= first);
+  sessions.splice(0, sessions.length, ...kept);
+}
+
 if (params.get("sidebyside") === "1") {
   const midnight = new Date(now);
   midnight.setHours(0, 0, 0, 0);

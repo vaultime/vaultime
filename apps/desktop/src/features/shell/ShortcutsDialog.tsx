@@ -42,8 +42,8 @@ const GROUPS: { title: string; rows: Row[] }[] = [
   {
     title: "Journal and stats",
     rows: [
-      { label: "The week or year before", keys: ["[", "←"] },
-      { label: "The week or year after", keys: ["]", "→"] },
+      { label: "The week, month or year before", keys: ["[", "←"] },
+      { label: "The week, month or year after", keys: ["]", "→"] },
     ],
   },
   { title: "Help", rows: [{ label: "These shortcuts", keys: [shortcutLabel(SHORTCUTS_KEY)] }] },

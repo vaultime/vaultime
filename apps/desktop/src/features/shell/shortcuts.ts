@@ -72,8 +72,9 @@ export function historyStepOf(event: KeyboardEvent, mac = MAC): -1 | 0 | 1 {
 }
 
 /**
- * Which way a key steps through weeks or years: back, on, or 0 for any other
- * key, for a modifier that gives it another meaning, and while it is held.
+ * Which way a key steps through weeks, months or years: back, on, or 0 for
+ * any other key, for a modifier that gives it another meaning, and while it
+ * is held.
  */
 export function stepOf(event: KeyboardEvent): -1 | 0 | 1 {
   // A held key would read a week or a year with every repeat.

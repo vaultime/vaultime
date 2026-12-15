@@ -3,10 +3,20 @@
 
 import { describe, expect, it } from "vitest";
 import { MINUTE_MS } from "@/lib/constants";
-import { estimateAllTimePlay, estimateYearPlay } from "@/test/play-estimates";
+import { estimateAllTimePlay, estimateMonthPlay, estimateYearPlay } from "@/test/play-estimates";
 import { at, session } from "@/test/sessions";
 import type { Session, YearPlay } from "@/lib/types";
-import { allTimeStats, daysSoFar, heatLevel, shapeOf, yearStats } from "./stats";
+import {
+  allTimeStats,
+  daysOfMonthSoFar,
+  daysSoFar,
+  heatLevel,
+  monthKey,
+  monthStats,
+  parseMonthKey,
+  shapeOf,
+  yearStats,
+} from "./stats";
 
 const now = new Date(2026, 8, 30, 21, 0);
 
@@ -166,6 +176,34 @@ describe("yearStats", () => {
   });
 });
 
+describe("monthStats", () => {
+  it("counts month like year", () => {
+    // 23:30 on 30 September to 00:30: half of it falls into October.
+    const sessions = [
+      session(at(2026, 8, 20, 20, 0), 60, { game_id: "a" }),
+      session(at(2026, 9, 2, 20, 0), 90, { game_id: "b" }),
+      session(at(2026, 9, 30, 23, 30), 60, { game_id: "a" }),
+    ];
+    const stats = monthStats(2026, 8, estimateMonthPlay(sessions, 2026, 9, new Date(2026, 9, 1, 2, 0).getTime()));
+    expect([stats.year, stats.month]).toEqual([2026, 8]);
+    expect(stats.playedMs).toBe(120 * MINUTE_MS);
+    expect(stats.daysPlayed).toBe(2);
+    expect(stats.newGames).toEqual([{ gameId: "b", at: new Date(2026, 8, 2, 20, 0) }]);
+    // The history began in August.
+    expect(stats.beganOn).toBeNull();
+    const august = monthStats(2026, 7, estimateMonthPlay(sessions, 2026, 8, new Date(2026, 9, 1, 2, 0).getTime()));
+    expect(august.beganOn).toEqual(new Date(2026, 7, 20));
+    expect(stats.topGameHours[20]).toBe(60 * MINUTE_MS);
+    expect(stats.topGameHours).toHaveLength(24);
+  });
+
+  it("leaves hours empty without play", () => {
+    const stats = monthStats(2026, 8, estimateMonthPlay([], 2026, 9, now.getTime()));
+    expect(stats.topGameHours).toEqual([]);
+    expect(stats.beganOn).toBeNull();
+  });
+});
+
 describe("helpers", () => {
   it("names session lengths at their limits", () => {
     expect(shapeOf(session(at(2026, 1, 1), 19))).toBe("quick");
@@ -177,5 +215,28 @@ describe("helpers", () => {
     expect(daysSoFar(2025, now)).toBe(365);
     expect(daysSoFar(2024, now)).toBe(366);
     expect(daysSoFar(2026, now)).toBe(273);
+  });
+
+  it("keys months both ways", () => {
+    expect(monthKey(2026, 10)).toBe("2026-11");
+    expect(monthKey(2026, 12)).toBe("2027-01");
+    expect(monthKey(2026, -1)).toBe("2025-12");
+    expect(parseMonthKey("2026-11")).toEqual({ year: 2026, month: 10 });
+    for (const key of ["2026-13", "2026-00", "2026-1", "november", "", null]) expect(parseMonthKey(key)).toBeNull();
+    // A year of four digits, which a date holds as it is.
+    expect(parseMonthKey("1000-01")).toEqual({ year: 1000, month: 0 });
+    for (const key of ["0099-05", "0999-12", "10000-01", "-2026-11", "+2026-11"]) expect(parseMonthKey(key)).toBeNull();
+  });
+
+  it("counts month days so far", () => {
+    // Today, 30 September, counts. February 2028 has 29 days.
+    expect(daysOfMonthSoFar(2026, 8, now)).toBe(30);
+    expect(daysOfMonthSoFar(2026, 9, now)).toBe(0);
+    expect(daysOfMonthSoFar(2026, 7, now)).toBe(31);
+    expect(daysOfMonthSoFar(2028, 1, new Date(2028, 2, 3))).toBe(29);
+    expect(daysOfMonthSoFar(2026, 8, new Date(2026, 8, 3, 0, 5))).toBe(3);
+    // A history that begins on 19 September counts from that day.
+    expect(daysOfMonthSoFar(2026, 8, now, new Date(2026, 8, 19))).toBe(12);
+    expect(daysOfMonthSoFar(2026, 8, now, new Date(2026, 7, 19))).toBe(30);
   });
 });

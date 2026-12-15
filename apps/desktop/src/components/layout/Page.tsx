@@ -113,7 +113,7 @@ export function PageRow({
   );
 }
 
-/** A square button that steps through weeks or years in a page header, or a value up and down. */
+/** A square button that steps through weeks, months or years in a page header, or a value up and down. */
 export function StepButton({
   label,
   disabled,

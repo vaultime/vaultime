@@ -7,7 +7,7 @@ import { ChevronLeft, ChevronRight, GalleryVerticalEnd, Share } from "lucide-rea
 import { ActiveIdleLegend } from "@/components/charts/PlayBars";
 import { PeriodBars, type PeriodColumn } from "@/components/charts/PeriodBars";
 import { WeekClock } from "@/components/charts/WeekClock";
-import { YearHeatmap } from "@/components/charts/YearHeatmap";
+import { MonthHeatmap, YearHeatmap } from "@/components/charts/YearHeatmap";
 import { FirstPlay } from "@/components/layout/FirstPlay";
 import { Notice, PageHeader, PageSection, StepButton } from "@/components/layout/Page";
 import { StatTiles } from "@/components/layout/StatTiles";
@@ -20,6 +20,7 @@ import { useHistoryState } from "@/features/shell/history";
 import { useStepKeys } from "@/features/shell/shortcuts";
 import {
   MINUTE_MS,
+  MONTHS_PER_YEAR,
   SESSION_LONG_MAX_MS,
   SESSION_PLAIN_MAX_MS,
   SESSION_QUICK_MAX_MS,
@@ -31,6 +32,7 @@ import {
   STATS_TOP_GAMES,
 } from "@/lib/constants";
 import { markColors, tintForTitle } from "@/lib/game-tint";
+import { monthName, monthRecap, monthSentence, type MonthRecap } from "@/lib/month-recap";
 import type { GamePlay } from "@/lib/play-totals";
 import { percentOf, rankedPart, tookPercent } from "@/lib/shares";
 import { useRefreshWhile } from "@/lib/use-refresh-while";
@@ -38,9 +40,13 @@ import { countsAsPlay } from "@/lib/sessions";
 import {
   allTimeStats,
   daysSoFar,
+  monthKey,
+  monthStats,
+  parseMonthKey,
   SESSION_SHAPES,
   yearStats,
   type AllTimeStats,
+  type MonthStats,
   type SessionShape,
   type YearStats,
 } from "@/lib/stats";
@@ -57,9 +63,9 @@ import {
   startOfDay,
   toDayKey,
 } from "@/lib/time";
-import type { YearPlay } from "@/lib/types";
+import type { MonthPlay, YearPlay } from "@/lib/types";
 import { describeError } from "@/lib/utils";
-import { gameName, numberWords } from "@/lib/words";
+import { capitalize, countWords, gameName, numberWords } from "@/lib/words";
 import {
   allTimeSentence,
   busiestMonthSentence,
@@ -84,10 +90,19 @@ function percent(part: number, whole: number): number {
   return whole > 0 ? Math.round((part / whole) * 100) : 0;
 }
 
-/** Whether the page shows one year or every day with play. */
-type View = "year" | "all";
+/** Whether the page shows one month, one year or every day with play. */
+type View = "month" | "year" | "all";
 
-const VIEWS: Record<View, string> = { year: "Year", all: "All time" };
+const VIEWS: Record<View, string> = { month: "Month", year: "Year", all: "All time" };
+
+/** A month of a year, January as 0. */
+interface Month {
+  year: number;
+  month: number;
+}
+
+/** Months since the year 0, so two compare and step by one. */
+const monthIndex = ({ year, month }: Month) => year * MONTHS_PER_YEAR + month;
 
 /** The bars of a year, one per month, named for the card with the year. */
 function monthColumns(stats: YearStats): PeriodColumn[] {
@@ -106,9 +121,9 @@ function yearColumns(stats: AllTimeStats): PeriodColumn[] {
   return stats.years.map(({ year, play }) => ({ short: String(year), long: String(year), play }));
 }
 
-/** A year of play, or all of it, in numbers and sentences. */
+/** A month or a year of play, or all of it, in numbers and sentences. */
 export function StatsPage() {
-  const { sessions, summaries, covers, today, loaded } = useLibrary();
+  const { sessions, summaries, covers, statusChanges, today, loaded } = useLibrary();
   const playing = usePlaying().size > 0;
   const { accentHues, mode } = useAppearance();
   const navigate = useNavigate();
@@ -116,19 +131,33 @@ export function StatsPage() {
   // Opened from the button or the command palette, which also shows the year.
   const sharing = params.get("share") === "1";
   const setSharing = (open: boolean) => setParams(open ? { share: "1" } : {}, { replace: true });
-  // The view and the year asked for, which back and forward return to.
-  const [chosenView, setView] = useHistoryState<View>("stats-view", () => "year");
+  // `?month=2026-11` opens a month, as the journal's recap asks for. One
+  // still to come, or a key of no month, opens this month.
+  const monthParam = parseMonthKey(params.get("month"));
+  // The view, the year and the month asked for, which back and forward return to.
+  const [chosenView, setView] = useHistoryState<View>("stats-view", () => (params.has("month") ? "month" : "year"));
   const view: View = sharing ? "year" : chosenView;
   const thisYear = new Date().getFullYear();
   // Null for this year, so a page left open moves on with a new year.
   const [pickedYear, setPickedYear] = useHistoryState<number | null>("stats-year", () => null);
   const askedYear = pickedYear ?? thisYear;
   const goToYear = (year: number) => setPickedYear(year === thisYear ? null : year);
+  const thisMonth: Month = { year: thisYear, month: new Date().getMonth() };
+  // Null for this month, so a page left open moves on with a new month.
+  const [pickedMonth, setPickedMonth] = useHistoryState<string | null>("stats-month", () =>
+    monthParam && monthIndex(monthParam) < monthIndex(thisMonth) ? monthKey(monthParam.year, monthParam.month) : null,
+  );
+  const askedMonth = parseMonthKey(pickedMonth) ?? thisMonth;
+  const goToMonth = (year: number, month: number) => {
+    const key = monthKey(year, month);
+    setPickedMonth(key === monthKey(thisMonth.year, thisMonth.month) ? null : key);
+  };
   // The play on the page, which stays until the next comes, so the header
-  // and its steps stay while another year is read.
-  const [play, setPlay] = useState<{ key: string; play: YearPlay } | null>(null);
+  // and its steps stay while another month or year is read.
+  const [play, setPlay] = useState<{ key: string; play: YearPlay; month: MonthPlay | null } | null>(null);
   const [playError, setPlayError] = useState<string | null>(null);
-  const key = view === "all" ? "all" : String(askedYear);
+  const key =
+    view === "all" ? "all" : view === "month" ? `month-${monthKey(askedMonth.year, askedMonth.month)}` : String(askedYear);
   // Reads again while a game runs and the window is seen, and when it shows again.
   const refreshed = useRefreshWhile(playing, STATS_REFRESH_MS);
   // Counts the player's tries to read again what failed.
@@ -137,10 +166,17 @@ export function StatsPage() {
   // Read again whenever a session starts or ends.
   useEffect(() => {
     let cancelled = false;
-    (key === "all" ? api.getAllTimePlay() : api.getYearPlay(Number(key)))
+    const month = parseMonthKey(key.replace(/^month-/, ""));
+    const read: Promise<{ play: YearPlay; month: MonthPlay | null }> =
+      key === "all"
+        ? api.getAllTimePlay().then((next) => ({ play: next, month: null }))
+        : month
+          ? api.getMonthPlay(month.year, month.month + 1).then((next) => ({ play: next.play, month: next }))
+          : api.getYearPlay(Number(key)).then((next) => ({ play: next, month: null }));
+    read
       .then((next) => {
         if (cancelled) return;
-        setPlay({ key, play: next });
+        setPlay({ key, ...next });
         setPlayError(null);
       })
       .catch((error) => {
@@ -160,15 +196,18 @@ export function StatsPage() {
   const shown = useMemo(() => {
     if (!play) return null;
     const at = new Date();
-    return play.key === "all"
-      ? { all: allTimeStats(play.play, at), year: null, now: at }
-      : { all: null, year: yearStats(Number(play.key), play.play), now: at };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- a new day changes the year so far
+    const month = parseMonthKey(play.key.replace(/^month-/, ""));
+    if (play.key === "all") return { all: allTimeStats(play.play, at), year: null, month: null, now: at };
+    if (play.month && month) {
+      return { all: null, year: null, month: monthStats(month.year, month.month, play.month), now: at };
+    }
+    return { all: null, year: yearStats(Number(play.key), play.play), month: null, now: at };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a new day changes the year or month so far
   }, [play, today]);
   // A color per game for what is shown, the main color of its art, nudged
   // only where two of its games would look alike.
   const labelOf = useMemo(() => {
-    const games = (shown?.all ?? shown?.year)?.games ?? [];
+    const games = (shown?.all ?? shown?.year ?? shown?.month)?.games ?? [];
     const paletteOf = (gameId: string) => {
       const summary = byGame.get(gameId);
       return (summary?.tint ?? tintForTitle(summary?.game.title ?? "")).colors;
@@ -181,7 +220,7 @@ export function StatsPage() {
 
   // The year play first lies in, as the core finds it, which a clock set
   // back while a session ran may place before the first session's start.
-  const [firstYear, setFirstYear] = useState<number | null>(null);
+  const [firstPlay, setFirstPlay] = useState<Month | null>(null);
   const [firstError, setFirstError] = useState<string | null>(null);
   const [firstAttempt, setFirstAttempt] = useState(0);
   useEffect(() => {
@@ -189,7 +228,8 @@ export function StatsPage() {
     api.getFirstPlay().then(
       (first) => {
         if (cancelled) return;
-        setFirstYear(first ? parseVaultimeDate(first).getFullYear() : null);
+        const at = first ? parseVaultimeDate(first) : null;
+        setFirstPlay(at ? { year: at.getFullYear(), month: at.getMonth() } : null);
         setFirstError(null);
       },
       (error) => {
@@ -200,11 +240,18 @@ export function StatsPage() {
       cancelled = true;
     };
   }, [sessions, firstAttempt]);
-  const earliest = Math.min(firstYear ?? askedYear, askedYear);
+  const earliest = Math.min(firstPlay?.year ?? askedYear, askedYear);
   const stepYear = (by: -1 | 1) => {
     if (view === "year" && (by < 0 ? earliest < askedYear : askedYear < thisYear)) goToYear(askedYear + by);
   };
-  useStepKeys(stepYear);
+  // Months go back to the one play first lies in, or to the one asked for before it.
+  const earliestMonth = Math.min(firstPlay ? monthIndex(firstPlay) : monthIndex(askedMonth), monthIndex(askedMonth));
+  const canStepMonth = (by: -1 | 1) =>
+    by < 0 ? earliestMonth < monthIndex(askedMonth) : monthIndex(askedMonth) < monthIndex(thisMonth);
+  const stepMonth = (by: -1 | 1) => {
+    if (view === "month" && canStepMonth(by)) goToMonth(askedMonth.year, askedMonth.month + by);
+  };
+  useStepKeys((by) => (view === "month" ? stepMonth(by) : stepYear(by)));
 
   // A year without a minute of play has no picture, so a share the palette asked for goes again.
   const nothingToShare = sharing && play?.key === key && shown?.year != null && shown.year.playedMs < MINUTE_MS;
@@ -216,7 +263,7 @@ export function StatsPage() {
   const failed = playError && (
     <Notice tone="warning">
       <span>
-        {view === "all" ? "Your play" : "The year"} could not be read: {playError}
+        {view === "all" ? "Your play" : view === "month" ? "The month" : "The year"} could not be read: {playError}
       </span>
       <Button variant="outline" size="sm" onClick={() => setAttempt((count) => count + 1)}>
         Try again
@@ -228,18 +275,33 @@ export function StatsPage() {
   // be read heads its notice in place of the play, so the steps go on from it.
   if (!shown) return failed ? <div className="px-(--gutter) pt-12">{failed}</div> : null;
 
-  const { all, year: yearShown, now: shownAt } = shown;
-  const stats = all ?? yearShown;
+  const { all, year: yearShown, month: monthShown, now: shownAt } = shown;
+  const stats: AllTimeStats | YearStats | MonthStats | null = all ?? yearShown ?? monthShown;
+  if (!stats) return null;
   const allHeaded = failed ? view === "all" : all !== null;
+  // The month the header names: the one asked for while it could not be read.
+  const headedMonth: Month | null = failed ? (view === "month" ? askedMonth : null) : monthShown;
   const year = failed ? askedYear : (yearShown?.year ?? askedYear);
   const current = year === thisYear;
+  const monthCurrent = headedMonth !== null && monthIndex(headedMonth) === monthIndex(thisMonth);
+  const recap: MonthRecap | null =
+    monthShown &&
+    monthRecap({
+      stats: monthShown,
+      statusChanges,
+      // Hidden games count in the hours but are never named.
+      named: (gameId) => byGame.get(gameId)?.game.is_hidden === false,
+      now: shownAt,
+    });
   // The game played most, as the core picks it, quoted by the part it ranks by.
   const top = stats.split[0];
   const ranked = rankedPart(top ?? { activeMs: 0, runtimeMs: 0 }, stats);
   // The rows rank by active time, so the longest bar may be another game's.
   const rows = stats.split.filter((game) => game.runtimeMs > 0).slice(0, STATS_TOP_GAMES);
   const longestRowMs = Math.max(0, ...rows.map((game) => game.runtimeMs));
-  const sentence = all
+  const sentence = recap
+    ? monthSentence(recap, nameOf, shownAt)
+    : all
     ? allTimeSentence({
         playedMs: all.playedMs,
         daysPlayed: all.daysPlayed,
@@ -271,13 +333,39 @@ export function StatsPage() {
         count: all.firstDay ? calendarDaysAgo(all.firstDay, startOfDay(shownAt, 1)) : 0,
         since: all.firstDay ? ` since ${formatDate(all.firstDay, { month: "short", year: "numeric" })}` : "",
       }
-    : { count: daysSoFar(year, shownAt), since: current ? " so far" : "" };
+    : recap
+      ? {
+          // A month the history begins in counts from its first day with play.
+          count: recap.daysOfMonth,
+          since: recap.startedOn ? ` since ${formatDayAndMonth(recap.startedOn)}` : monthCurrent ? " so far" : "",
+        }
+      : { count: daysSoFar(year, shownAt), since: current ? " so far" : "" };
+  const monthTitle =
+    headedMonth &&
+    (monthCurrent
+      ? "This month"
+      : monthIndex(headedMonth) === monthIndex(thisMonth) - 1
+        ? "Last month"
+        : monthName(headedMonth.year, headedMonth.month, shownAt));
+  const monthNamed = headedMonth && monthName(headedMonth.year, headedMonth.month, shownAt);
 
   return (
     <div className="pb-16">
       <PageHeader
-        overline={allHeaded ? (all?.firstDay ? `Stats, since ${all.firstDay.getFullYear()}` : "Stats") : `Stats, ${year}`}
-        title={allHeaded ? "All time" : current ? "This year" : year === thisYear - 1 ? "Last year" : String(year)}
+        overline={
+          allHeaded
+            ? all?.firstDay
+              ? `Stats, since ${all.firstDay.getFullYear()}`
+              : "Stats"
+            : headedMonth
+              ? `Stats, ${formatDate(new Date(headedMonth.year, headedMonth.month, 1), { month: "long", year: "numeric" })}`
+              : `Stats, ${year}`
+        }
+        title={
+          allHeaded
+            ? "All time"
+            : (monthTitle ?? (current ? "This year" : year === thisYear - 1 ? "Last year" : String(year)))
+        }
         aside={
           <>
             <div role="group" aria-label="Show stats for" className="segmented mr-1">
@@ -293,6 +381,17 @@ export function StatsPage() {
                 </button>
               ))}
             </div>
+            {view === "month" && (
+              // The two steps wrap as a pair.
+              <span className="flex gap-2.5">
+                <StepButton label="Previous month" disabled={!canStepMonth(-1)} onClick={() => stepMonth(-1)}>
+                  <ChevronLeft className="size-[18px]" strokeWidth={1.8} />
+                </StepButton>
+                <StepButton label="Next month" disabled={!canStepMonth(1)} onClick={() => stepMonth(1)}>
+                  <ChevronRight className="size-[18px]" strokeWidth={1.8} />
+                </StepButton>
+              </span>
+            )}
             {view === "year" && (
               <>
                 {played && (
@@ -338,7 +437,7 @@ export function StatsPage() {
 
       {failed && <div className="px-(--gutter) pt-6">{failed}</div>}
 
-      {!failed && firstError && view === "year" && (
+      {!failed && firstError && view !== "all" && (
         <div className="px-(--gutter) pt-6">
           <Notice tone="warning">
             <span>How far back your play goes could not be read: {firstError}</span>
@@ -359,7 +458,7 @@ export function StatsPage() {
       {!failed && played && (
         <>
           <StatTiles
-            label={all ? "All time in numbers" : `${year} in numbers`}
+            label={all ? "All time in numbers" : `${monthNamed ?? year} in numbers`}
             tiles={[
               {
                 label: "Played",
@@ -397,7 +496,51 @@ export function StatsPage() {
           />
 
           <div className="px-(--gutter)">
-            {all ? (
+            {monthShown && recap ? (
+              <>
+                <PageSection
+                  title="Every day"
+                  description={streakSentence(streak, stats.currentStreak, monthCurrent, "month")}
+                >
+                  <MonthHeatmap
+                    // A day the keyboard was on belongs to its month.
+                    key={monthKey(monthShown.year, monthShown.month)}
+                    year={monthShown.year}
+                    month={monthShown.month}
+                    beganOn={monthShown.beganOn}
+                    days={stats.days}
+                    played={stats.played}
+                    now={shownAt}
+                    labelOf={labelOf}
+                    onOpenDay={openDay}
+                  />
+                </PageSection>
+                {recap.newGames.length > 0 && (
+                  <PageSection
+                    title="New in your journal"
+                    description={`${recap.newGames.length === 1 ? "A game" : capitalize(countWords(recap.newGames.length, "game"))} that joined your journal in ${monthNamed}.`}
+                  >
+                    <CoverList
+                      games={recap.newGames.map((game) => ({ gameId: game.gameId, note: `Since ${formatDayAndMonth(game.at)}` }))}
+                      titleOf={titleOf}
+                      covers={covers}
+                    />
+                  </PageSection>
+                )}
+                {recap.finished.length > 0 && (
+                  <PageSection
+                    title={monthCurrent ? "Finished this month" : `Finished in ${monthNamed}`}
+                    description={`${recap.finished.length === 1 ? "A game" : capitalize(countWords(recap.finished.length, "game"))} you marked as finished.`}
+                  >
+                    <CoverList
+                      games={recap.finished.map((game) => ({ gameId: game.gameId, note: `On ${formatDayAndMonth(game.at)}` }))}
+                      titleOf={titleOf}
+                      covers={covers}
+                    />
+                  </PageSection>
+                )}
+              </>
+            ) : all ? (
               <PageSection title="Year by year" description={busiestYearSentence(all.years) ?? undefined}>
                 <PeriodBars columns={yearColumns(all)} label="Active and idle time for each year" labelOf={labelOf} />
               </PageSection>
@@ -486,6 +629,36 @@ export function StatsPage() {
         </>
       )}
     </div>
+  );
+}
+
+/** Games as covers in a row that wraps, each with its title and a short note under it. */
+function CoverList({
+  games,
+  titleOf,
+  covers,
+}: {
+  games: { gameId: string; note: string }[];
+  titleOf: (gameId: string) => string;
+  covers: Record<string, string>;
+}) {
+  return (
+    <ul className="flex flex-wrap gap-5">
+      {games.map(({ gameId, note }) => (
+        <li key={gameId} className="w-[calc(120px*var(--body-growth))]">
+          <Link
+            to={`/library/${gameId}`}
+            className="group block rounded-md focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
+          >
+            <Cover title={titleOf(gameId)} src={covers[gameId] ?? null} className="aspect-[3/4] w-full p-2.5 text-lg" />
+            <span className="mt-2 block truncate text-ui text-soft transition-colors group-hover:text-text">
+              {titleOf(gameId)}
+            </span>
+            <span className="block text-xs text-faint">{note}</span>
+          </Link>
+        </li>
+      ))}
+    </ul>
   );
 }
 

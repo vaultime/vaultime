@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { HOUR_MS } from "@/lib/constants";
+import { HOUR_MS, MONTHS_PER_YEAR } from "@/lib/constants";
+import { monthName } from "@/lib/month-recap";
 import { tookPercent } from "@/lib/shares";
-import type { Game, YearPlay } from "@/lib/types";
+import { monthKey } from "@/lib/stats";
+import { formatDayAndMonth } from "@/lib/time";
+import type { Game, MonthPlay, YearPlay } from "@/lib/types";
 import { failing, loadSampleData, openApp } from "@/test/app";
 import { settle } from "@/test/waits";
 
@@ -23,6 +26,113 @@ async function openStats() {
   await heading("This year");
   return navigate;
 }
+
+/** The title of `month` of `year`, January as 0, as the Month view heads it today. */
+function monthTitle(year: number, month: number): string {
+  const now = new Date();
+  const index = year * MONTHS_PER_YEAR + month;
+  const current = now.getFullYear() * MONTHS_PER_YEAR + now.getMonth();
+  if (index === current) return "This month";
+  if (index === current - 1) return "Last month";
+  return monthName(new Date(year, month, 1).getFullYear(), new Date(year, month, 1).getMonth(), now);
+}
+
+/** Answers `get_first_play` with the first of `month` of `year`, January as 0, for as long as `run` takes. */
+async function firstPlayIn(year: number, month: number, run: () => Promise<void>) {
+  type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+  const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+  const answer = internals.invoke;
+  const first = new Date(year, month, 1, 20, 0).toISOString();
+  internals.invoke = (cmd, args) => (cmd === "get_first_play" ? Promise.resolve(first) : answer(cmd, args));
+  try {
+    await run();
+  } finally {
+    internals.invoke = answer;
+  }
+}
+
+describe("the month view", () => {
+  it("opens from the address", { timeout: 20_000 }, async () => {
+    // The sample data's last game came into the journal last month.
+    const now = new Date();
+    openApp(`/stats?month=${monthKey(now.getFullYear(), now.getMonth() - 1)}`);
+    await heading("Last month");
+    expect(screen.getByRole("button", { name: "Month" }).getAttribute("aria-pressed")).toBe("true");
+    expect(await screen.findByRole("heading", { level: 2, name: "New in your journal" })).toBeTruthy();
+    expect(screen.getByRole("grid", { name: /^Time played on every day of / })).toBeTruthy();
+  });
+
+  it("opens this month for others", { timeout: 20_000 }, async () => {
+    // A year under 1000 names no month a date can hold.
+    openApp("/stats?month=0099-05");
+    await heading("This month");
+    expect(screen.getByRole("button", { name: "Month" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("counts first month from start", { timeout: 20_000 }, async () => {
+    // Vaultime began counting on the 3rd of last month.
+    type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+    const answer = internals.invoke;
+    const now = new Date();
+    const began = new Date(now.getFullYear(), now.getMonth() - 1, 3);
+    const key = monthKey(began.getFullYear(), began.getMonth());
+    internals.invoke = async (cmd, args) => {
+      const answered = await answer(cmd, args);
+      return cmd === "get_month_play" ? { ...(answered as MonthPlay), began_on: `${key}-03` } : answered;
+    };
+    try {
+      openApp(`/stats?month=${key}`);
+      await heading("Last month");
+      const days = new Date(began.getFullYear(), began.getMonth() + 1, 0).getDate() - 2;
+      expect(await screen.findByText(`of ${days} days since ${formatDayAndMonth(began)}`)).toBeTruthy();
+      // The days before it stay blank in the calendar.
+      const grid = screen.getByRole("grid", { name: /^Time played on every day of / });
+      expect(within(grid).getAllByRole("gridcell", { name: /./ })).toHaveLength(days);
+    } finally {
+      internals.invoke = answer;
+    }
+  });
+
+  it("steps back to first month", { timeout: 20_000 }, async () => {
+    const now = new Date();
+    const first = new Date(now.getFullYear(), now.getMonth() - 2, 1);
+    await firstPlayIn(first.getFullYear(), first.getMonth(), async () => {
+      openApp("/stats");
+      await heading("This year");
+      fireEvent.click(screen.getByRole("button", { name: "Month" }));
+      await heading("This month");
+      const previous = () => screen.getByRole("button", { name: "Previous month" });
+      expect(screen.getByRole("button", { name: "Next month" }).getAttribute("aria-disabled")).toBe("true");
+      for (const title of ["Last month", monthTitle(first.getFullYear(), first.getMonth())]) {
+        await waitFor(() => expect(previous().getAttribute("aria-disabled")).toBeNull());
+        fireEvent.click(previous());
+        await heading(title);
+      }
+      expect(previous().getAttribute("aria-disabled")).toBe("true");
+    });
+  });
+
+  it("steps across a new year", { timeout: 20_000 }, async () => {
+    const year = new Date().getFullYear();
+    await firstPlayIn(year - 2, 0, async () => {
+      openApp(`/stats?month=${year}-01`);
+      await heading(monthTitle(year, 0));
+      fireEvent.click(screen.getByRole("button", { name: "Previous month" }));
+      await heading(monthTitle(year - 1, 11));
+      expect(screen.getByText(`Stats, December ${year - 1}`)).toBeTruthy();
+    });
+  });
+
+  it("says nothing was played", { timeout: 20_000 }, async () => {
+    // A month long before the sample data's first play.
+    openApp("/stats?month=2020-01");
+    await heading("January 2020");
+    expect(await screen.findByText("Nothing played in January 2020.")).toBeTruthy();
+    expect(screen.queryByText(/ in numbers$/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Previous month" }).getAttribute("aria-disabled")).toBe("true");
+  });
+});
 
 describe("the stats page", () => {
   it("back returns to paged year", { timeout: 20_000 }, async () => {

@@ -20,6 +20,7 @@ const TIME_ZONES = [
 // covers. A file whose code formats, parses, compares or counts days stays
 // out of this list, or it loses the check in the other zones.
 const ZONE_FREE = [
+  "src/components/charts/heat-levels.test.ts",
   "src/dev/mock-art.test.ts",
   "src/dev/store-texts.test.ts",
   "src/features/cloud/credentials.test.ts",

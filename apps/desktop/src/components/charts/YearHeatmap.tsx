@@ -10,10 +10,9 @@ import { useTextWidth } from "@/lib/use-width";
 import { cn } from "@/lib/utils";
 import { cardPosition, describePlay, type GameLabel } from "./play-card";
 import { useCardDismissal } from "./card-dismissal";
+import { BLANK_DAY, DAY_NUMBER_BACKING, HEAT_FILLS } from "./heat-levels";
 import { PlayCard } from "./PlayCard";
 
-/** One class per heat level. The share card repeats the accent shares. */
-const LEVELS = ["bg-raised", "bg-accent/20", "bg-accent/35", "bg-accent/55", "bg-accent/75", "bg-accent"];
 const WEEKDAY_LABELS = ["Mon", "", "Wed", "", "Fri", "", ""];
 
 /** Weeks from the Monday on or before the first day to the week of the last. */
@@ -34,10 +33,14 @@ const cellId = (day: Date) => `heatmap-${toDayKey(day)}`;
 const DAY_NAME = new Intl.DateTimeFormat(UI_LOCALE, { weekday: "long", day: "numeric", month: "long" });
 const MONTH_SHORT = new Intl.DateTimeFormat(UI_LOCALE, { month: "short" });
 const MONTH_LONG = new Intl.DateTimeFormat(UI_LOCALE, { month: "long" });
-/** The first letters of the days, Monday first, from a week that starts on a Monday. */
-const WEEKDAY_LETTERS = Array.from({ length: DAYS_PER_WEEK }, (_, index) =>
-  new Intl.DateTimeFormat(UI_LOCALE, { weekday: "narrow" }).format(new Date(2024, 0, 1 + index)),
-);
+const MONTH_AND_YEAR = new Intl.DateTimeFormat(UI_LOCALE, { month: "long", year: "numeric" });
+/** The names of the days, Monday first, from a week that starts on a Monday. */
+const weekdayNames = (weekday: "narrow" | "short") =>
+  Array.from({ length: DAYS_PER_WEEK }, (_, index) =>
+    new Intl.DateTimeFormat(UI_LOCALE, { weekday }).format(new Date(2024, 0, 1 + index)),
+  );
+const WEEKDAY_LETTERS = weekdayNames("narrow");
+const WEEKDAY_SHORT = weekdayNames("short");
 const dayName = (day: Date) => DAY_NAME.format(day);
 
 /** A day's time played, from `played` or, for one game, from its runtime. */
@@ -45,21 +48,7 @@ function playedOn(key: string, days: Map<string, BucketPlay>, played: Map<string
   return played ? (played.get(key) ?? 0) : (days.get(key)?.runtimeMs ?? 0);
 }
 
-/**
- * The year as a calendar, one square per day, brighter the more time was
- * played, the time the journal shows for the day: a row of weeks, or in a
- * narrow box twelve month calendars, whose days stay large enough to see and
- * to tap. Pointing at a day, or moving to it with the arrow keys, shows what
- * was played. A click or Enter opens the day in the journal.
- */
-export const YearHeatmap = memo(function YearHeatmap({
-  year,
-  days,
-  played,
-  now,
-  labelOf,
-  onOpenDay,
-}: {
+interface HeatmapProps {
   year: number;
   /** Each game's time per day, for the cards. */
   days: Map<string, BucketPlay>;
@@ -71,14 +60,56 @@ export const YearHeatmap = memo(function YearHeatmap({
   now: Date;
   labelOf: (gameId: string) => GameLabel;
   onOpenDay: (day: Date) => void;
-}) {
+}
+
+/**
+ * The year as a calendar, one square per day, brighter the more time was
+ * played, the time the journal shows for the day: a row of weeks, or in a
+ * narrow box twelve month calendars, whose days stay large enough to see and
+ * to tap. Pointing at a day, or moving to it with the arrow keys, shows what
+ * was played. A click or Enter opens the day in the journal.
+ */
+export const YearHeatmap = memo(function YearHeatmap(props: HeatmapProps) {
+  return <Heatmap {...props} month={null} />;
+});
+
+/**
+ * One month of the year's calendar, larger, a week to a row with each day
+ * numbered, and the same cards, keys and clicks. Days before the history
+ * began are blank, as are those still to come.
+ */
+export const MonthHeatmap = memo(function MonthHeatmap(
+  props: HeatmapProps & {
+    /** January is 0. */
+    month: number;
+    /** The day the history began, when in this month. */
+    beganOn: Date | null;
+  },
+) {
+  return <Heatmap {...props} />;
+});
+
+function Heatmap({
+  year,
+  month,
+  beganOn = null,
+  days,
+  played,
+  now,
+  labelOf,
+  onOpenDay,
+}: HeatmapProps & { month: number | null; beganOn?: Date | null }) {
   const weeks = useMemo(() => weeksBetween(new Date(year, 0, 1), new Date(year, 11, 31)), [year]);
   const today = startOfDay(now);
-  const first = new Date(year, 0, 1);
-  const last = new Date(year, 11, 31) < today ? new Date(year, 11, 31) : today;
+  const first = new Date(year, month ?? 0, 1);
+  // The keys stay off the blank days before the history began.
+  const began = beganOn && beganOn > first ? startOfDay(beganOn) : first;
+  const end = month === null ? new Date(year, 11, 31) : new Date(year, month + 1, 0);
+  const last = end < today ? end : today;
   const figure = useRef<HTMLElement>(null);
   const width = useTextWidth(figure);
-  const byMonth = width < HEATMAP_MONTHS_BELOW_PX;
+  // A month always reads as a calendar of its own.
+  const byMonth = month !== null || width < HEATMAP_MONTHS_BELOW_PX;
   const frame = useRef<HTMLDivElement>(null);
   const [focused, setFocused] = useState<Date | null>(null);
   // Placed for one shape of the year, so a card shows only while the year keeps it.
@@ -95,7 +126,7 @@ export const YearHeatmap = memo(function YearHeatmap({
     [byMonth],
   );
   const moveTo = (day: Date) => {
-    const clamped = day < first ? first : day > last ? last : day;
+    const clamped = day < began ? began : day > last ? last : day;
     setFocused(clamped);
     show(clamped, true);
   };
@@ -110,7 +141,7 @@ export const YearHeatmap = memo(function YearHeatmap({
       ArrowDown: () => startOfDay(from, week),
       ArrowLeft: () => startOfDay(from, -day),
       ArrowRight: () => startOfDay(from, day),
-      Home: () => first,
+      Home: () => began,
       End: () => last,
     };
     if (steps[event.key]) {
@@ -127,7 +158,7 @@ export const YearHeatmap = memo(function YearHeatmap({
       <div ref={frame} className="relative">
         <div
           role="grid"
-          aria-label={`Time played on every day of ${year}. Arrow keys move between days, Enter opens the day in the journal.`}
+          aria-label={`Time played on every day of ${month === null ? year : MONTH_AND_YEAR.format(first)}. Arrow keys move between days, Enter opens the day in the journal.`}
           aria-activedescendant={focused ? cellId(focused) : undefined}
           tabIndex={0}
           onKeyDown={onKeyDown}
@@ -139,13 +170,31 @@ export const YearHeatmap = memo(function YearHeatmap({
           onMouseLeave={() => setShown((current) => (current?.byKeyboard ? current : null))}
           className={cn(
             "grid rounded-[3px] outline-none focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:ring-offset-4 focus-visible:ring-offset-ink",
-            byMonth ? "grid-cols-3 gap-x-4 gap-y-3 @min-[420px]:grid-cols-4" : "gap-[3px]",
+            month !== null
+              ? "max-w-[420px] grid-cols-[repeat(7,minmax(36px,1fr))] gap-1.5"
+              : byMonth
+                ? "grid-cols-3 gap-x-4 gap-y-3 @min-[420px]:grid-cols-4"
+                : "gap-[3px]",
           )}
           style={byMonth ? undefined : { gridTemplateColumns: `auto repeat(${weeks.length}, minmax(0, 1fr))` }}
         >
-          {byMonth ? (
+          {month !== null ? (
+            <HeatmapMonth
+              year={year}
+              month={month}
+              began={began.getTime()}
+              today={today.getTime()}
+              days={days}
+              played={played}
+              labelOf={labelOf}
+              ringed={focused && shown?.byKeyboard ? toDayKey(focused) : null}
+              onPoint={show}
+              onOpenDay={onOpenDay}
+            />
+          ) : byMonth ? (
             <HeatmapMonths
               year={year}
+              began={began.getTime()}
               today={today.getTime()}
               days={days}
               played={played}
@@ -158,6 +207,7 @@ export const YearHeatmap = memo(function YearHeatmap({
             <HeatmapRows
               weeks={weeks}
               year={year}
+              began={began.getTime()}
               today={today.getTime()}
               days={days}
               played={played}
@@ -179,19 +229,21 @@ export const YearHeatmap = memo(function YearHeatmap({
           />
         )}
       </div>
-      <figcaption className="flex items-center justify-end gap-1.5 text-xs text-faint">
+      <figcaption className={cn("flex items-center justify-end gap-1.5 text-xs text-faint", month !== null && "max-w-[420px]")}>
         Less
-        {LEVELS.map((level) => (
+        {HEAT_FILLS.map((level) => (
           <span key={level} className={cn("size-2.5 rounded-[2px]", level)} />
         ))}
         More
       </figcaption>
     </figure>
   );
-});
+}
 
 /** What the days need to draw themselves, apart from the card so pointing at a day does not draw them again. */
 interface DayProps {
+  /** Midnight of the first day of the history shown, in milliseconds. Earlier days are blank. */
+  began: number;
   /** Midnight of today, in milliseconds. Later days are blank. */
   today: number;
   days: Map<string, BucketPlay>;
@@ -278,14 +330,62 @@ const HeatmapMonths = memo(function HeatmapMonths({ year, ...props }: DayProps &
   );
 });
 
+/** One month, a week to a row under the names of the days, each day with its number. */
+const HeatmapMonth = memo(function HeatmapMonth({ year, month, ...props }: DayProps & { year: number; month: number }) {
+  const first = new Date(year, month, 1);
+  return (
+    <>
+      <div role="row" className="contents">
+        {WEEKDAY_SHORT.map((name) => (
+          <span key={name} role="columnheader" className="pb-0.5 text-center text-tick text-faint">
+            {name}
+          </span>
+        ))}
+      </div>
+      {weeksBetween(first, new Date(year, month + 1, 0)).map((week) => (
+        <div key={week[0].getTime()} role="row" className="contents">
+          {week.map((day) => (
+            <Day key={day.getTime()} day={day} shown={day.getMonth() === month} numbered {...props} />
+          ))}
+        </div>
+      ))}
+    </>
+  );
+});
+
 /**
- * One day, blank before it came, and left out where it belongs to the next
- * or last stretch. A blank day is an empty cell of its row, so a screen
- * reader names every day under its own week.
+ * One day, blank before the history began and before it came, and left out
+ * where it belongs to the next or last stretch. A blank day is an empty cell
+ * of its row, so a screen reader names every day under its own week.
  */
-function Day({ day, shown, today, days, played, labelOf, ringed, onPoint, onOpenDay }: DayProps & { day: Date; shown: boolean }) {
-  if (!shown || day.getTime() > today) {
-    return <span role="gridcell" className={cn("aspect-square rounded-[2px]", shown ? "bg-raised/40" : "invisible")} />;
+function Day({
+  day,
+  shown,
+  numbered = false,
+  began,
+  today,
+  days,
+  played,
+  labelOf,
+  ringed,
+  onPoint,
+  onOpenDay,
+}: DayProps & { day: Date; shown: boolean; numbered?: boolean }) {
+  // A month's days show their numbers, also those still to come.
+  const number = (backed: boolean) =>
+    numbered &&
+    shown && (
+      <span aria-hidden="true" className={cn("text-fine leading-none tabular-nums", backed && DAY_NUMBER_BACKING)}>
+        {day.getDate()}
+      </span>
+    );
+  const box = numbered ? "flex items-start justify-start rounded-[4px] p-1" : "rounded-[2px]";
+  if (!shown || day.getTime() > today || day.getTime() < began) {
+    return (
+      <span role="gridcell" className={cn("aspect-square", box, shown ? BLANK_DAY : "invisible")}>
+        {number(false)}
+      </span>
+    );
   }
   const key = toDayKey(day);
   const play = days.get(key);
@@ -299,10 +399,13 @@ function Day({ day, shown, today, days, played, labelOf, ringed, onPoint, onOpen
       onMouseEnter={(event) => onPoint(day, false, event.currentTarget)}
       onClick={() => onOpenDay(day)}
       className={cn(
-        "aspect-square cursor-pointer rounded-[2px] transition-shadow",
-        LEVELS[heatLevel(playedMs)],
+        "aspect-square cursor-pointer transition-shadow",
+        box,
+        HEAT_FILLS[heatLevel(playedMs)],
         key === ringed && "ring-2 ring-text ring-offset-1 ring-offset-ink",
       )}
-    />
+    >
+      {number(true)}
+    </span>
   );
 }

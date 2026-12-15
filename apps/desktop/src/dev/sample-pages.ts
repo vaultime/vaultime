@@ -21,6 +21,20 @@ export const SAMPLE_PAGES: [string, string][] = [
   ["/cloud", "Your server"],
 ];
 
+/**
+ * Pages that stand on a day of their own, which the preview's `?clock=`
+ * sets, and a text only that page shows. The layout checks measure them with
+ * the sample pages. The page tests read the sample data at one clock, so the
+ * tests of each page cover them there.
+ */
+export const CLOCKED_PAGES: [string, string][] = [
+  // November tells of the sample data's game new in it.
+  ["/stats?month=2026-11&clock=2026-12-03T20-30", "New in your journal"],
+];
+
+/** Every page the layout checks measure. */
+export const MEASURED_PAGES = [...SAMPLE_PAGES, ...CLOCKED_PAGES];
+
 /** The pages a fresh install shows something of its own on, before anything was played, and a text of it. */
 export const FIRST_PLAY_PAGES: [string, string][] = [
   ["/journal", "Your first session starts the journal"],

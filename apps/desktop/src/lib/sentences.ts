@@ -82,7 +82,7 @@ export function noSessionsYet(countedHere: boolean): string {
 }
 
 /** The part of the day that holds most of the playtime, when there is a clear one. */
-function habitOf(hours: number[]): DayPart | null {
+export function habitOf(hours: number[]): DayPart | null {
   const byPart = new Map<DayPart, number>();
   let total = 0;
   hours.forEach((runtimeMs, hour) => {

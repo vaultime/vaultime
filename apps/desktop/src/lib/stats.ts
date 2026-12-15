@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The numbers of the stats page, from the core's year of play.
+// The numbers of the stats page, from the core's year or month of play.
 
 import {
   DAYS_PER_WEEK,
@@ -15,7 +15,7 @@ import {
 } from "@/lib/constants";
 import { groupByBucket, type BucketPlay, type GamePlay } from "@/lib/play-totals";
 import { calendarDaysAgo, parseVaultimeDate, startOfDay } from "@/lib/time";
-import type { PeriodPlay, PlayTotal, Session, YearPlay } from "@/lib/types";
+import type { MonthPlay, PeriodPlay, PlayTotal, Session, YearPlay } from "@/lib/types";
 
 /** Session lengths from a quick look to a marathon, shortest first, as the core sorts them. */
 export const SESSION_SHAPES = ["quick", "short", "plain", "long", "marathon"] as const;
@@ -77,6 +77,18 @@ export interface YearStats extends PlayStats {
   months: BucketPlay[];
 }
 
+export interface MonthStats extends PlayStats {
+  year: number;
+  /** January is 0. */
+  month: number;
+  /** Games first played in the month, by the game each counts as, the earliest first. */
+  newGames: { gameId: string; at: Date }[];
+  /** The first day with play of all, of any device, when the history begins in this month, else null. */
+  beganOn: Date | null;
+  /** The runtime of the game played most by hour of the day, midnight first, empty without one. */
+  topGameHours: number[];
+}
+
 export interface AllTimeStats extends PlayStats {
   /** The first day with play, null without any. */
   firstDay: Date | null;
@@ -130,6 +142,49 @@ export function yearStats(year: number, play: YearPlay): YearStats {
     return monthsByKey.get(key) ?? NO_PLAY;
   });
   return { ...playStats(play), year, months };
+}
+
+/** Everything the stats page shows for `month` of `year`, January as 0, from the core's month of play. */
+export function monthStats(year: number, month: number, play: MonthPlay): MonthStats {
+  return {
+    ...playStats(play.play),
+    year,
+    month,
+    newGames: play.new_games.map((game) => ({ gameId: game.game_id, at: parseVaultimeDate(game.at) })),
+    beganOn: play.began_on ? parseVaultimeDate(play.began_on) : null,
+    topGameHours: play.top_game_hours,
+  };
+}
+
+/** "2026-11", how settings and addresses name a month, January as 0. */
+export function monthKey(year: number, month: number): string {
+  const first = new Date(year, month, 1);
+  return `${first.getFullYear()}-${String(first.getMonth() + 1).padStart(2, "0")}`;
+}
+
+/**
+ * The year and month, January as 0, of a key like "2026-11", null for
+ * anything else. The year takes four digits and no leading zero, as a date
+ * reads a year under 100 as one of the 1900s.
+ */
+export function parseMonthKey(key: string | null | undefined): { year: number; month: number } | null {
+  const match = key?.match(/^([1-9]\d{3})-(\d{2})$/);
+  if (!match) return null;
+  const month = Number(match[2]) - 1;
+  return month >= 0 && month < MONTHS_PER_YEAR ? { year: Number(match[1]), month } : null;
+}
+
+/**
+ * Days of `month` of `year` up to and including today, all of them for a
+ * past month and none for one to come, counted from `from` where it lies in
+ * the month, as the day the history begins on.
+ */
+export function daysOfMonthSoFar(year: number, month: number, now = new Date(), from: Date | null = null): number {
+  const first = new Date(year, month, 1);
+  const next = new Date(year, month + 1, 1);
+  const start = from && from > first && from < next ? startOfDay(from) : first;
+  const end = next <= now ? next : startOfDay(now, 1);
+  return Math.max(0, calendarDaysAgo(start, end));
 }
 
 /** Everything the stats page shows for all time, from the core's play of every day up to `now`. */

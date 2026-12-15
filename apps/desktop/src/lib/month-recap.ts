@@ -1,0 +1,135 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The recap of a month, worked out from the stats page's month, so it counts
+// play exactly as the page does, in the voice of Year in games.
+
+import { MINUTE_MS } from "@/lib/constants";
+import { habitOf, type Phrase } from "@/lib/sentences";
+import { daysOfMonthSoFar, type MonthStats } from "@/lib/stats";
+import { formatDate, formatDayAndMonth, type DayPart } from "@/lib/time";
+import type { GameStatusChange } from "@/lib/types";
+import { amountWords, capitalize, countWords, DAY_PART_WORDS, numberWords, type GameName } from "@/lib/words";
+import { finishedBetween, longestSession, type LongestSession } from "@/lib/year-story";
+
+/** The game played most in a month, as the core picks it. */
+export interface MonthGame {
+  gameId: string;
+  /** Its part of the month's active time, as the core splits it. */
+  activeMs: number;
+  /** Days it was played on. */
+  days: number;
+  /** The part of the day that holds most of its own time, when there is a clear one. */
+  part: DayPart | null;
+}
+
+export interface MonthRecap {
+  year: number;
+  /** January is 0. */
+  month: number;
+  /** This month, which may still get more play. */
+  current: boolean;
+  /** Time with a game running, games side by side counted once. */
+  playedMs: number;
+  activeMs: number;
+  daysPlayed: number;
+  /** Days of the month so far, all of them for a past month, from the first day with play in the month the history begins in. */
+  daysOfMonth: number;
+  /** Games played in the month, hidden ones included. */
+  gamesCount: number;
+  /** The game played most, null when it is hidden or was active under a minute, so no other is said to be it. */
+  game: MonthGame | null;
+  /** The longest session that started in the month, null when its game may not be named. */
+  longest: LongestSession | null;
+  /** Games first played in the month that may be named, the earliest first. */
+  newGames: { gameId: string; at: Date }[];
+  /** Games marked finished in the month that may be named, the earliest first. */
+  finished: { gameId: string; at: Date }[];
+  /** The first day with play of all, when the history begins in this month. */
+  startedOn: Date | null;
+}
+
+/** The recap of `stats`' month. Hidden games count in the hours but are never named. */
+export function monthRecap({
+  stats,
+  statusChanges,
+  named,
+  now = new Date(),
+}: {
+  stats: MonthStats;
+  statusChanges: GameStatusChange[];
+  /** Whether a game may be named: known and not hidden. */
+  named: (gameId: string) => boolean;
+  now?: Date;
+}): MonthRecap {
+  const { year, month } = stats;
+  const first = new Date(year, month, 1);
+  const next = new Date(year, month + 1, 1);
+  // A game left running while the player was away does not lead, and a
+  // hidden one played most leaves the game out, so no other is said to be it.
+  const top = stats.split[0];
+  const topNamed = top !== undefined && top.activeMs >= MINUTE_MS && named(top.gameId);
+  let days = 0;
+  if (topNamed) {
+    for (const play of stats.days.values()) {
+      if (play.games.some((game) => game.gameId === top.gameId && game.runtimeMs > 0)) days += 1;
+    }
+  }
+  const startedOn = stats.beganOn;
+  return {
+    year,
+    month,
+    current: now >= first && now < next,
+    playedMs: stats.playedMs,
+    activeMs: stats.activeMs,
+    daysPlayed: stats.daysPlayed,
+    daysOfMonth: daysOfMonthSoFar(year, month, now, startedOn),
+    gamesCount: stats.games.length,
+    game: topNamed
+      ? {
+          gameId: top.gameId,
+          activeMs: top.activeMs,
+          days,
+          part: habitOf(stats.topGameHours),
+        }
+      : null,
+    longest: stats.longest && named(stats.longest.game_id) ? longestSession(stats.longest) : null,
+    newGames: stats.newGames.filter((game) => named(game.gameId)),
+    finished: finishedBetween(first, next, statusChanges, named),
+    startedOn,
+  };
+}
+
+/** "November", or "November 2025" for a month of another year than `now`'s. */
+export function monthName(year: number, month: number, now = new Date()): string {
+  const date = new Date(year, month, 1);
+  return formatDate(date, year === now.getFullYear() ? { month: "long" } : { month: "long", year: "numeric" });
+}
+
+/**
+ * "Thirty-eight hours on nineteen days. *Wild Ante* led with fourteen hours
+ * of active play on nine of them, mostly in the evening." The part of the
+ * day is the top game's own, left out where no part holds most of its time.
+ * A month the history begins in says since when it counts.
+ */
+export function monthSentence(recap: MonthRecap, titleOf: (gameId: string) => GameName, now = new Date()): Phrase {
+  if (recap.playedMs < MINUTE_MS) {
+    return { before: recap.current ? "Nothing played this month yet." : `Nothing played in ${monthName(recap.year, recap.month, now)}.` };
+  }
+  const since = recap.startedOn ? ` since Vaultime began counting on ${formatDayAndMonth(recap.startedOn)}` : "";
+  const amount = `${capitalize(amountWords(recap.playedMs))} on ${countWords(recap.daysPlayed, "day")}${since}`;
+  const { game } = recap;
+  if (!game) {
+    return { before: recap.gamesCount > 1 ? `${amount}, across ${countWords(recap.gamesCount, "game")}.` : `${amount}.` };
+  }
+  const mostly = game.part ? `, mostly ${DAY_PART_WORDS[game.part].adverb}` : "";
+  if (recap.gamesCount === 1) return { before: `${amount}. All of it in `, em: titleOf(game.gameId).within, after: `${mostly}.` };
+  // Its days are some of the month's, so they count as "of them".
+  const days =
+    recap.daysPlayed < 2 ? "" : game.days >= recap.daysPlayed ? " on all of them" : ` on ${numberWords(game.days)} of them`;
+  return {
+    before: `${amount}. `,
+    em: titleOf(game.gameId).start,
+    after: ` led with ${amountWords(game.activeMs)} of active play${days}${mostly}.`,
+  };
+}

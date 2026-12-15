@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { expect, test } from "./fixtures";
-import { FIRST_PLAY_PAGES, SAMPLE_PAGES } from "../src/dev/sample-pages";
+import { FIRST_PLAY_PAGES, MEASURED_PAGES } from "../src/dev/sample-pages";
 import {
   ANDROID_PASSES,
   checkFocus,
@@ -20,7 +20,7 @@ import { SAMPLE_POPUPS } from "./popups";
 for (const pass of ANDROID_PASSES) {
   test.describe(pass.name, () => {
     test.use({ isMobile: pass.touch, hasTouch: pass.touch, deviceScaleFactor: pass.deviceScale });
-    SAMPLE_PAGES.forEach(([path, text], index) => {
+    MEASURED_PAGES.forEach(([path, text], index) => {
       for (const state of PHONE_STATES) {
         test(`${path} with ${state}`, async ({ page }, info) => {
           const sizes = withTextScales(pass, index);
@@ -54,7 +54,7 @@ const chromebook = ANDROID_PASSES.find((pass) => pass.name === "Chromebook windo
 const narrow = chromebook.sizes.find((size) => size.name === "narrow window")!;
 test.describe("keyboard in a narrow window", () => {
   test.use({ deviceScaleFactor: chromebook.deviceScale });
-  SAMPLE_PAGES.forEach(([path, text]) => {
+  MEASURED_PAGES.forEach(([path, text]) => {
     test(`${path} shows where the keyboard is`, async ({ page }) => {
       await checkFocus(page, withState(path, PHONE_STATES[0]), text, narrow);
     });
@@ -169,7 +169,7 @@ test("every text scale is measured", () => {
   // At every size of a pass, and on every page of a pass with sizes enough.
   const all = [...TEXT_SCALES].sort();
   for (const pass of ANDROID_PASSES) {
-    const measured = SAMPLE_PAGES.map((_, index) => withTextScales(pass, index));
+    const measured = MEASURED_PAGES.map((_, index) => withTextScales(pass, index));
     for (const size of pass.sizes) {
       const scales = new Set(measured.flatMap((sizes) => sizes.filter((s) => s.name === size.name).map((s) => s.textScale)));
       expect([...scales].sort(), `${pass.name}, ${size.name}`).toEqual(all);
