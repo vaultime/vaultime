@@ -33,12 +33,12 @@ describe("Home", () => {
   });
 
   it("tells how a game was left", { timeout: 20_000 }, async () => {
-    // The sample data leaves a note on the newest session of the fourth game, set to Playing.
+    // The sample data leaves a note on the newest session of the fourth game, set to Playing and left alone.
     openApp("/home");
     await pickUp();
     const link = screen.getByRole("link", { name: "Hollow Knight" });
     const caption = document.getElementById(link.getAttribute("aria-describedby") ?? "")?.textContent;
-    expect(caption).toMatch(/^Playing, .+“Left off at the bridge in the marsh, the lantern quest is still open\.”$/);
+    expect(caption).toMatch(/^Playing, Not played since .+“Left off at the bridge in the marsh, the lantern quest is still open\.”$/);
   });
 
   it("reads failed recent days again", { timeout: 20_000 }, async () => {

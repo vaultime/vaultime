@@ -15,6 +15,7 @@ import { PHONE } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import type { RecentPlay } from "@/lib/types";
 import { useRefreshWhile } from "@/lib/use-refresh-while";
+import { parseVaultimeDate } from "@/lib/time";
 import { describeError } from "@/lib/utils";
 import { LibraryHero } from "./components/LibraryHero";
 import { SharedPlayLines } from "./components/SharedPlay";
@@ -131,6 +132,7 @@ export function HomePage() {
           playing={playing}
           leftOff={leftOff}
           before={before}
+          today={parseVaultimeDate(today)}
           totalCount={visible.length}
           onShowAll={() => void navigate("/library")}
         />

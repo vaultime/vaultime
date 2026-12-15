@@ -4,9 +4,10 @@
 import { describe, expect, it } from "vitest";
 import { DAY_MS, HOUR_MS } from "@/lib/constants";
 import { describeSession } from "@/lib/session-lines";
+import { formatDate } from "@/lib/time";
 import type { GameStatus, PlayBefore, Session } from "@/lib/types";
 import { at, session } from "@/test/sessions";
-import { leftOffByGame, leftOffWords, pickUpGames, type PickUpSource } from "./pick-up";
+import { leftOffByGame, leftOffWords, pickUpGames, quietSince, quietWords, type PickUpSource } from "./pick-up";
 
 /** A game played last at `lastPlayedAt`, with a launcher's date from before Vaultime in `earlier`. */
 const game = (id: string, status: GameStatus | null, lastPlayedAt: string | null, earlier: string | null = null) =>
@@ -136,5 +137,45 @@ describe("leftOffWords", () => {
     const words = leftOffWords({ line, note: null }, before);
     expect(words).toBe(`${describeSession(line, { before }).before}, 1h\u00a023m`);
     expect(words).toMatch(/ after three weeks, /);
+  });
+});
+
+describe("quietSince", () => {
+  // Played last late on 30 September, by the clock of the zone.
+  const last = new Date(2026, 8, 30, 23, 30);
+  const playing = game("left", "playing", last.toISOString());
+
+  it("turns on the sixtieth day", () => {
+    expect(quietSince(playing, new Date(2026, 10, 28, 23, 59))).toBeNull();
+    expect(quietSince(playing, new Date(2026, 10, 29, 0, 5))).toEqual(last);
+  });
+
+  it("leaves other games alone", () => {
+    const now = new Date(2027, 0, 1);
+    expect(quietSince(game("held", "on_hold", last.toISOString()), now)).toBeNull();
+    expect(quietSince(game("other", null, last.toISOString()), now)).toBeNull();
+  });
+
+  it("counts launcher play", () => {
+    // The launcher saw it played after Vaultime did, or only the launcher did.
+    const now = new Date(2027, 0, 1);
+    const later = new Date(2026, 11, 1, 20);
+    expect(quietSince(game("later", "playing", last.toISOString(), later.toISOString()), now)).toBeNull();
+    expect(quietSince(game("earlier", "playing", null, last.toISOString()), now)).toEqual(last);
+  });
+});
+
+describe("quietWords", () => {
+  it("names the month", () => {
+    const since = new Date(2026, 7, 14, 20);
+    expect(quietWords(since, new Date(2026, 11, 3))).toBe(`Not played since ${formatDate(since, { month: "short" })}`);
+  });
+
+  it("names another year", () => {
+    // Left in October, read in January.
+    const since = new Date(2025, 9, 12, 20);
+    const words = quietWords(since, new Date(2026, 0, 5, 12));
+    expect(words).toBe(`Not played since ${formatDate(since, { month: "short", year: "numeric" })}`);
+    expect(words).toContain("2025");
   });
 });

@@ -5,7 +5,7 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 import type { GameSummary } from "@/features/library/library-context";
-import { HOUR_MS } from "@/lib/constants";
+import { DAY_MS, HOUR_MS } from "@/lib/constants";
 import type { LeftOff } from "@/lib/pick-up";
 import type { GameStatus } from "@/lib/types";
 import { at, session } from "@/test/sessions";
@@ -28,11 +28,22 @@ function summary(
   } as unknown as GameSummary;
 }
 
+/** The day the row is drawn on. */
+const TODAY = new Date(2026, 11, 15);
+
 /** The row of `games`, with `playing` running and how each was left in `leftOff`. */
 function row(games: GameSummary[], leftOff = new Map<string, LeftOff>(), playing = new Set<string>()) {
   render(
     <MemoryRouter>
-      <Shelf games={games} playing={playing} leftOff={leftOff} before={{}} totalCount={games.length} onShowAll={() => {}} />
+      <Shelf
+        games={games}
+        playing={playing}
+        leftOff={leftOff}
+        before={{}}
+        today={TODAY}
+        totalCount={games.length}
+        onShowAll={() => {}}
+      />
     </MemoryRouter>,
   );
 }
@@ -69,6 +80,14 @@ describe("the row to pick up", () => {
     const line = session(at(2026, 12, 10, 20), 83, { id: "line", game_id: "a" });
     row([summary("a", "on_hold", line.ended_at_wall, { totalMs: HOUR_MS })], new Map([["a", { line, note: "Hm." }]]), new Set(["a"]));
     expect(heard("Game a")).toBe("On hold, Playing now, 1h");
+  });
+
+  it("says a game in progress waits", () => {
+    // Played last 70 days ago and set to Playing, so its hours give way.
+    const last = new Date(TODAY.getTime() - 70 * DAY_MS).toISOString();
+    const line = session(last, 50, { id: "line", game_id: "a" });
+    row([summary("a", "playing", last, { totalMs: 30 * HOUR_MS })], new Map([["a", { line, note: "At the bridge." }]]));
+    expect(heard("Game a")).toMatch(/^Playing, Not played since \S+( \d{4})?, “At the bridge\.”$/);
   });
 
   it("tells unplayed from earlier play", () => {

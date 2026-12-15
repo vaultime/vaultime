@@ -4,9 +4,10 @@
 // The games Home offers to pick up where you left off: those set to Playing
 // or On hold first, then the others played before, never those called done.
 
+import { PICK_UP_QUIET_DAYS } from "@/lib/constants";
 import { describeSession, partAmount } from "@/lib/session-lines";
 import { foldedNotes } from "@/lib/sessions";
-import { parseVaultimeDate } from "@/lib/time";
+import { calendarDaysAgo, formatDate, parseVaultimeDate } from "@/lib/time";
 import type { EarlierPlaytime, GameStatus, PlayBefore, Session } from "@/lib/types";
 
 /** What the choice needs of a game, as a game's summary holds it. */
@@ -55,6 +56,22 @@ export function pickUpGames<T extends PickUpSource>(games: T[], featured: string
   const started = shown.filter(inProgress).sort(byLastPlayed);
   const others = shown.filter((game) => !inProgress(game) && game.lastPlayedAt).sort(byLastPlayed);
   return [...started, ...others];
+}
+
+/**
+ * When a game set to Playing was played last, see `playedAt`, where that
+ * lies `PICK_UP_QUIET_DAYS` calendar days or more before `now`, else null. A
+ * game On hold says it waits already.
+ */
+export function quietSince(game: PickUpSource, now: Date): Date | null {
+  const last = game.status === "playing" ? playedAt(game) : null;
+  return last && calendarDaysAgo(last, now) >= PICK_UP_QUIET_DAYS ? last : null;
+}
+
+/** "Not played since Sept", with the year where it is not that of `now`. */
+export function quietWords(since: Date, now: Date): string {
+  const otherYear = since.getFullYear() !== now.getFullYear();
+  return `Not played since ${formatDate(since, { month: "short", year: otherYear ? "numeric" : undefined })}`;
 }
 
 /** How a game was left: the newest line the journal shows of its play, and the note on it. */

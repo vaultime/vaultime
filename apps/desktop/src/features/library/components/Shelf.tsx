@@ -8,7 +8,7 @@ import { GameStatusIcon } from "@/components/status/GameStatusIcon";
 import { LastPlayed } from "@/features/library/components/LastPlayed";
 import type { GameSummary } from "@/features/library/library-context";
 import { GAME_STATUS_LABELS } from "@/lib/game-status";
-import { inProgress, leftOffWords, type LeftOff } from "@/lib/pick-up";
+import { inProgress, leftOffWords, quietSince, quietWords, type LeftOff } from "@/lib/pick-up";
 import { formatHoursShort } from "@/lib/time";
 import type { PlayBefore } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -26,6 +26,7 @@ export function Shelf({
   playing,
   leftOff,
   before,
+  today,
   totalCount,
   onShowAll,
 }: {
@@ -35,6 +36,8 @@ export function Shelf({
   leftOff: Map<string, LeftOff>;
   /** By line, what the play of its game held before it, which its words weigh it against. */
   before: Record<string, PlayBefore>;
+  /** The library's day, which the quiet line counts its days to. */
+  today: Date;
   totalCount: number;
   onShowAll: () => void;
 }) {
@@ -58,6 +61,8 @@ export function Shelf({
           const now = playing.has(summary.game.id);
           const status = inProgress(summary) ? summary.status : null;
           const left = now ? undefined : leftOff.get(summary.game.id);
+          // A game in progress left alone says so quietly, in place of when and its hours.
+          const quiet = now ? null : quietSince(summary, today);
           const title = `${ids}-title-${index}`;
           const caption = `${ids}-caption-${index}`;
           return (
@@ -91,6 +96,8 @@ export function Shelf({
                     <span className={cn("min-w-0 break-words", now && "text-accent")}>
                       {now ? (
                         "Playing now"
+                      ) : quiet ? (
+                        quietWords(quiet, today)
                       ) : summary.lastPlayedAt ? (
                         <LastPlayed at={summary.lastPlayedAt} />
                       ) : (summary.earlier?.earlier_ms ?? 0) > 0 ? (
@@ -100,7 +107,7 @@ export function Shelf({
                       )}
                     </span>
                     {/* A narrow cover keeps its room for when it was played and how it was left. */}
-                    {summary.totalMs > 0 && (
+                    {summary.totalMs > 0 && !quiet && (
                       <span className="ml-auto shrink-0 tabular-nums @max-[11em]/caption:hidden">
                         <span className="sr-only">, </span>
                         {formatHoursShort(summary.totalMs)}

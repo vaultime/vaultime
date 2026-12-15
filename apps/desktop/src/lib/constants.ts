@@ -222,6 +222,8 @@ export const PLAY_CARD_GAMES = 5;
 
 /** Games the rail lists under Recently played. */
 export const RAIL_RECENT_GAMES = 5;
+/** Days without play after which Home says a game set to Playing was not played since its month. */
+export const PICK_UP_QUIET_DAYS = 60;
 
 /** Game results in the command palette before typing. */
 export const PALETTE_GAMES_IDLE = 5;
