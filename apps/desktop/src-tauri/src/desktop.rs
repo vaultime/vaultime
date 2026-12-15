@@ -31,11 +31,12 @@ const RUNS_ALREADY: &str = "Vaultime runs already. Its window opens from its ico
 
 /// What a start does before Tauri starts, for the app with `identifier`:
 /// on Linux a start from the `AppImage`'s mount runs its copy in its place,
-/// see `appimage`, a start for Game Mode runs there until it ends, as Tauri
-/// would open the display, whose end at the end of Game Mode would end the
-/// process before its quit, and a desktop start waits for a Vaultime of
-/// Game Mode to end, see `game_mode::still_runs`, then takes the lock on
-/// the data folder, see `hold_data_folder`.
+/// see `appimage`, then catches the signals to quit, see
+/// `catch_quit_signals`, a start for Game Mode runs there until it ends, as
+/// Tauri would open the display, whose end at the end of Game Mode would
+/// end the process before its quit, and a desktop start waits for a
+/// Vaultime of Game Mode to end, see `game_mode::still_runs`, then takes
+/// the lock on the data folder, see `hold_data_folder`.
 pub(crate) fn before_tauri(
     #[cfg_attr(
         not(target_os = "linux"),
@@ -47,6 +48,9 @@ pub(crate) fn before_tauri(
     {
         // First, as it replaces the process, Game Mode's too.
         crate::appimage::run_from_copy(identifier);
+        // Right after, Game Mode's too, as every wait from here on may meet
+        // a logout.
+        catch_quit_signals();
         if crate::game_mode::asked() {
             crate::game_mode::run(identifier);
         }
@@ -210,8 +214,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let live = Arc::new(LiveSessions::default());
     let after_play = after_play(app.handle(), &core);
     app.manage(Arc::clone(&after_play));
+    // The core is up, so a signal from here on quits as the tray's Quit
+    // does, before the tracker starts, which covers its first session.
     #[cfg(target_os = "linux")]
-    quit_on_signals(app.handle());
+    {
+        let handle = app.handle().clone();
+        crate::platform::quit_signals::quit_with(|| (), move || quit(&handle));
+    }
     let engine = TrackingEngine::start(
         Arc::clone(&database),
         Arc::clone(&live),
@@ -439,14 +448,26 @@ impl crate::platform::session_end::Shutdown for SessionEnd {
     }
 }
 
-/// Quits as the tray's Quit does once Linux asks Vaultime to end, as at a
-/// logout or a shutdown, so the running sessions close as they do then.
-/// Before the tracker starts, so it covers its first session.
+/// Catches the signals Linux asks Vaultime to end with, as at a logout or a
+/// shutdown, see `platform::quit_signals`. One that comes before the core
+/// is up, as while a start waits for another Vaultime or boots, ends it as
+/// an end it decides before the core opens, which says nothing of the copy
+/// of the `AppImage` it runs from, see `appimage::copy_works`, as nothing
+/// runs yet that a quit would close. Once the setup handed them the quit,
+/// they quit as the tray's Quit does, so the running sessions close.
 #[cfg(target_os = "linux")]
-fn quit_on_signals(app: &tauri::AppHandle) {
-    let app = app.clone();
-    if let Err(error) = crate::platform::quit_signals::watch(move || quit(&app)) {
-        log::warn!("a logout or a shutdown would leave the running sessions to recover: {error}");
+fn catch_quit_signals() {
+    let caught = crate::platform::quit_signals::watch(|signal| {
+        crate::appimage::copy_works();
+        let note = format!("signal {signal} asks Vaultime to quit before it runs, so it ends");
+        info!("{note}");
+        crate::boot::to_stderr(&format!("vaultime: {note}"));
+    });
+    // No logger runs yet, and the setup logs it once one does.
+    if let Err(error) = caught {
+        crate::boot::to_stderr(&format!(
+            "vaultime: a logout or a shutdown would leave the running sessions to recover: {error}"
+        ));
     }
 }
 

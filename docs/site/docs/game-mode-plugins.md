@@ -36,7 +36,7 @@ systemd-run --user --unit=vaultime-game-mode --collect --wait \
 
 ## Stopping
 
-`systemctl --user stop vaultime-game-mode` sends SIGTERM to Vaultime, which then quits as **Quit Vaultime** in the tray does: it closes the running sessions and backs up the day's play, which may take a few seconds. The same signal a second time ends it at once without that. Vaultime also ends by itself once gamescope's display stops answering. A start in Desktop Mode that finds it still running waits for it to end, from the login item as long as it takes and else up to 30 seconds.
+`systemctl --user stop vaultime-game-mode` sends SIGTERM to Vaultime, which then quits as **Quit Vaultime** in the tray does: it closes the running sessions and backs up the day's play, which may take a few seconds. The same signal a second time ends it at once without that. Before Vaultime runs, as while it waits for another Vaultime to end, the signal ends it at once, as nothing runs yet that it would close. Vaultime also ends by itself once gamescope's display stops answering. A start in Desktop Mode that finds it still running waits for it to end, from the login item as long as it takes and else up to 30 seconds.
 
 ## Status
 

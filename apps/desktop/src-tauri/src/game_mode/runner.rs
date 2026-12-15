@@ -62,17 +62,21 @@ fn run_core(core: Core, display: &str) -> i32 {
         info!("{note}");
     }
     let (quit, quits) = mpsc::channel();
-    let gone = quit.clone();
+    // The core is up, so a signal from here on quits as the tray's Quit
+    // does, once all below started. Its start caught them, see
+    // `desktop::catch_quit_signals`.
+    let signalled = quit.clone();
+    crate::platform::quit_signals::quit_with(
+        || (),
+        move || {
+            let _ = signalled.send(Quit::Signal);
+        },
+    );
     if let Err(error) = gamescope::watch(display, move || {
-        let _ = gone.send(Quit::DisplayGone);
+        let _ = quit.send(Quit::DisplayGone);
     }) {
         log::error!("could not watch gamescope's display: {error}");
         return Refusal::NoGamescope.say();
-    }
-    if let Err(error) = crate::platform::quit_signals::watch(move || {
-        let _ = quit.send(Quit::Signal);
-    }) {
-        warn!("a shutdown would leave the running sessions to recover: {error}");
     }
 
     let database = Arc::clone(&core.database);

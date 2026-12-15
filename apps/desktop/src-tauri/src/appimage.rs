@@ -541,9 +541,9 @@ fn run_mark(copy: &Path, pid: u32) -> PathBuf {
 /// desktop at the end of the setup, its core open and its window and tray
 /// made, and in Game Mode once its core runs, or it ends in a way it
 /// decides and says why, as where another Vaultime runs, Game Mode refuses
-/// it, the player quits at the question to restore or it shows an error,
-/// which only a program that runs reaches and which says nothing of the
-/// copy. A crash, a kill or a panic before leaves it, and the next start
+/// it, the player quits at the question to restore, it shows an error or a
+/// signal asks it to quit before it is up, which only a program that runs
+/// reaches and which says nothing of the copy. A crash, a kill or a panic before leaves it, and the next start
 /// reads the copy, while a crash after, as at a quit, says nothing of the
 /// copy. A Vaultime that runs from no copy has none.
 pub(crate) fn copy_works() {

@@ -163,7 +163,10 @@ pub(crate) fn lock_wait(owner: Option<&NameOwner>) -> Duration {
 /// when it may not, see `decide`. It holds the lock on the data folder and
 /// owns the name of a running Vaultime on the session bus for as long as
 /// it runs. Nothing in this run asks the credential store to unlock, as no
-/// player is in front to answer.
+/// player is in front to answer. Its start caught the signals to quit
+/// before it called this, see `desktop::catch_quit_signals`, so one that
+/// comes before its core runs ends it, which says nothing of its copy, as
+/// a refusal says nothing, and one after quits it, see `runner`.
 pub(crate) fn run(identifier: &str) -> ! {
     crate::secure_storage::never_ask();
     let data_folder = dirs::data_dir().map(|folder| folder.join(identifier));

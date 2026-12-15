@@ -5,12 +5,15 @@
 //! system sends at a shutdown and when it ends a login session, SIGHUP,
 //! which it sends right after to the programs of a login session, and
 //! SIGINT from a terminal. Left to their default, each one ends Vaultime at
-//! once, and the next start closes the running sessions as Recovered.
+//! once, and the next start closes the running sessions as Recovered. So a
+//! start catches them first thing, see `watch`, and quits at one once it
+//! runs, see `quit_with`.
 
 use std::io::{self, Read};
 use std::os::fd::IntoRawFd;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use log::{info, warn};
@@ -25,12 +28,23 @@ static WAKE: AtomicI32 = AtomicI32::new(-1);
 /// Whether `watch` ran.
 static WATCHING: AtomicBool = AtomicBool::new(false);
 
-/// Calls `on_quit` on a thread of its own once one of `QUIT_SIGNALS` comes,
-/// and from then on keeps the others from ending Vaultime, so it quits as
-/// `on_quit` makes it. The same signal once more insists, as a second
-/// Ctrl+C does, and ends Vaultime at once. A signal the process started out
-/// ignoring, as under `nohup`, stays ignored. A second call does nothing.
-pub fn watch(on_quit: impl FnOnce() + Send + 'static) -> io::Result<()> {
+/// Whether `watch` caught the quit signals.
+static CAUGHT: AtomicBool = AtomicBool::new(false);
+
+/// The quit the first signal hands over to once Vaultime runs, see
+/// `quit_with`.
+static ON_QUIT: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+
+/// Catches the quit signals on a thread of its own from now on, so none
+/// ends Vaultime at once. The first one quits it as `quit_with` set, and
+/// before that it calls `early` with the signal and ends Vaultime as the
+/// signal does by default, so `early` does what an end Vaultime decides
+/// does, as no sessions run yet. It waits for a `quit_with` under way.
+/// From then on the others wait for the quit, and the same signal once more
+/// insists, as a second Ctrl+C does, and ends Vaultime at once. A signal
+/// the process started out ignoring, as under `nohup`, stays ignored. A
+/// second call does nothing.
+pub fn watch(early: impl FnOnce(libc::c_int) + Send + 'static) -> io::Result<()> {
     if WATCHING.swap(true, Ordering::SeqCst) {
         return Ok(());
     }
@@ -41,19 +55,29 @@ pub fn watch(on_quit: impl FnOnce() + Send + 'static) -> io::Result<()> {
     thread::Builder::new()
         .name("vaultime-quit-signal".into())
         .spawn(move || {
-            let mut on_quit = Some(on_quit);
+            let mut early = Some(early);
             let mut first = None;
             let mut signal = [0_u8; 1];
             while reader.read_exact(&mut signal).is_ok() {
+                let number = libc::c_int::from(signal[0]);
                 match first {
                     None => {
-                        info!("signal {} asks Vaultime to quit", signal[0]);
                         first = Some(signal[0]);
-                        if let Some(on_quit) = on_quit.take() {
+                        // Held to the end before Vaultime runs, so nothing
+                        // starts that a quit would have to close.
+                        let mut handed = ON_QUIT.lock().unwrap_or_else(PoisonError::into_inner);
+                        if let Some(on_quit) = handed.take() {
+                            drop(handed);
+                            info!("signal {number} asks Vaultime to quit");
                             on_quit();
+                        } else {
+                            if let Some(early) = early.take() {
+                                early(number);
+                            }
+                            end_as(number);
                         }
                     }
-                    Some(first) if first == signal[0] => end_at_once(signal[0].into()),
+                    Some(first) if first == signal[0] => end_at_once(number),
                     // Another one, as SIGHUP right after SIGTERM, waits for
                     // the quit.
                     Some(_) => {}
@@ -63,12 +87,36 @@ pub fn watch(on_quit: impl FnOnce() + Send + 'static) -> io::Result<()> {
     for signal in QUIT_SIGNALS {
         handle(signal)?;
     }
+    CAUGHT.store(true, Ordering::SeqCst);
     Ok(())
 }
 
-/// Ends Vaultime as `signal` does by default, without closing its sessions.
+/// Runs `up`, which starts what a quit has to close, and hands the first
+/// quit signal from then on to `on_quit`, which quits Vaultime, see
+/// `watch`. A signal that comes while `up` runs waits for it, so `on_quit`
+/// reaches all it started. Returns what `up` returns.
+pub fn quit_with<T>(up: impl FnOnce() -> T, on_quit: impl FnOnce() + Send + 'static) -> T {
+    let mut handed = ON_QUIT.lock().unwrap_or_else(PoisonError::into_inner);
+    let started = up();
+    *handed = Some(Box::new(on_quit));
+    drop(handed);
+    if !CAUGHT.load(Ordering::SeqCst) {
+        warn!(
+            "the signals to quit are not caught, so a logout or a shutdown would leave the running sessions to recover"
+        );
+    }
+    started
+}
+
+/// Ends Vaultime as `signal` does by default, without closing its sessions,
+/// as it came again.
 fn end_at_once(signal: libc::c_int) {
     warn!("signal {signal} came again, so Vaultime ends at once");
+    end_as(signal);
+}
+
+/// Ends Vaultime as `signal` does by default.
+fn end_as(signal: libc::c_int) {
     // SAFETY: puts back the default of a quit signal, which ends the process.
     unsafe {
         libc::signal(signal, libc::SIG_DFL);
@@ -144,6 +192,11 @@ mod tests {
     const CHILD_DATABASE: &str = "VAULTIME_QUIT_SIGNAL_DATABASE";
     /// Set in a copy of this test whose quit never ends.
     const CHILD_STUCK: &str = "VAULTIME_QUIT_SIGNAL_STUCK";
+    /// Set in a copy of this test that catches the signals and never runs.
+    const CHILD_EARLY: &str = "VAULTIME_QUIT_SIGNAL_EARLY";
+    /// What a copy prints as a signal ends it before it runs, with the
+    /// signal after it.
+    const ENDING: &str = "ends before it runs:";
     /// What that copy prints once its quit began.
     const QUITTING: &str = "quitting";
     /// What a copy prints once it waits for signals.
@@ -152,6 +205,13 @@ mod tests {
     const NOT_CLOSED: i32 = 2;
     /// The PC tests act as.
     const PC: &str = "test-pc";
+
+    /// Catches the signals as a start does first thing and hands them
+    /// `on_quit` once it runs, as the setup does.
+    fn quit_at_signal(on_quit: impl FnOnce() + Send + 'static) {
+        watch(|signal| println!("{ENDING} {signal}")).unwrap();
+        quit_with(|| (), on_quit);
+    }
 
     /// Tracks this test binary as a game, as the app does, and once a
     /// signal comes, stops the tracker and ends, with `NOT_CLOSED` when its
@@ -166,15 +226,14 @@ mod tests {
             Arc::default(),
         ));
         let (quitting, closing) = (Arc::clone(&engine), Arc::clone(&db));
-        watch(move || {
+        quit_at_signal(move || {
             quitting.shutdown();
             let closed = sessions::list_all_sessions(&closing).unwrap();
             let clean = closed.len() == 1
                 && closed[0].closed_cleanly
                 && closed[0].integrity_status == crate::integrity::STATUS_LOCAL;
             std::process::exit(if clean { 0 } else { NOT_CLOSED });
-        })
-        .unwrap();
+        });
         let deadline = Instant::now() + POLL_INTERVAL;
         while sessions::get_active_sessions(&db, PC).unwrap().is_empty() {
             assert!(Instant::now() < deadline, "no session started");
@@ -187,7 +246,7 @@ mod tests {
 
     /// Waits for signals with a quit that never ends, as one that hangs.
     fn quit_without_end() -> ! {
-        watch(|| println!("{QUITTING}")).unwrap();
+        quit_at_signal(|| println!("{QUITTING}"));
         println!("{READY}");
         thread::sleep(POLL_INTERVAL * 4);
         panic!("no signal ended it");
@@ -234,6 +293,36 @@ mod tests {
         signal(libc::SIGTERM);
         let status = child.wait().unwrap();
         assert_eq!(status.signal(), Some(libc::SIGTERM));
+    }
+
+    /// Catches the signals as a start does first thing and waits, as for
+    /// another Vaultime to end, never up.
+    fn wait_before_up() -> ! {
+        watch(|signal| println!("{ENDING} {signal}")).unwrap();
+        println!("{READY}");
+        thread::sleep(POLL_INTERVAL * 4);
+        panic!("no signal ended it");
+    }
+
+    #[test]
+    fn early_signal_ends_start() {
+        if std::env::var_os(CHILD_EARLY).is_some() {
+            wait_before_up();
+        }
+        for signal in QUIT_SIGNALS {
+            let mut child = copy_of("early_signal_ends_start", CHILD_EARLY, "1".as_ref());
+            let mut lines = BufReader::new(child.stdout.take().unwrap())
+                .lines()
+                .map_while(Result::ok);
+            wait_for_line(&mut lines, READY);
+            let pid = libc::pid_t::try_from(child.id()).unwrap();
+            // SAFETY: signals a child of this test, which runs until it is reaped.
+            assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
+            // What an end it decides does, then the end the signal asked for.
+            wait_for_line(&mut lines, &format!("{ENDING} {signal}"));
+            let status = child.wait().unwrap();
+            assert_eq!(status.signal(), Some(signal));
+        }
     }
 
     #[test]

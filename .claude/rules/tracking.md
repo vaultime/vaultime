@@ -176,7 +176,14 @@ each step works.
   desktop does, see below.
 - On Linux SIGTERM, SIGHUP and SIGINT quit Vaultime as the tray's Quit
   does (`platform/quit_signals.rs`), so a logout or a shutdown closes the
-  running sessions. The same signal again ends it at once. The AppImage's
+  running sessions. A start catches them right after `run_from_copy`,
+  Game Mode's too (`desktop::catch_quit_signals`), and one that comes
+  before the core is up, as during the wait for Game Mode or for the lock
+  or the boot, ends it as an end decided before the core opens:
+  `copy_works`, then the signal's own end. Once the core is up the setup
+  hands them the quit (`quit_signals::quit_with`), the desktop's before
+  the tracker starts and Game Mode's runner first thing. The same signal
+  again ends it at once. The AppImage's
   runtime unmounts its squashfs on the same SIGTERM, which systemd sends
   to the whole scope, and offers no way to keep the mount, so the
   AppImage runs from a copy, which also covers its quit at a logout
@@ -294,8 +301,9 @@ each step works.
   (`appimage::copy_works`): at the end of the desktop's setup, once Game
   Mode's core runs, or at any end it decides and says why, as a hand-off
   to the Vaultime that runs, a lock another one holds, a refusal of Game
-  Mode, Quit at the question to restore or an error it shows (`fatal`),
-  none of which says anything of the copy. A crash, a kill, a panic or a
+  Mode, Quit at the question to restore, an error it shows (`fatal`) or a
+  signal to quit before it is up, none of which says anything of the
+  copy. A crash, a kill, a panic or a
   failed exec before leaves it, and a crash after, as at a quit, says
   nothing of the copy. A start that finds one while no Vaultime holds the
   copy reads all of it and makes it anew where it differs or cannot be
