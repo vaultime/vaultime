@@ -109,6 +109,10 @@ export function StoryCard({
       ) : (
         <div aria-hidden="true" className="absolute inset-0 -z-10" style={{ background: tintWash(tint) }} />
       )}
+      {/* A step changes the card while the focus stays on its button, so the chapter is said. */}
+      <p role="status" className="sr-only">
+        {`${chapterTitle(chapter, props.story)}, chapter ${position + 1} of ${count}`}
+      </p>
       {/* Art shows at the top and fades into the card where the words sit. */}
       <div
         aria-hidden="true"
@@ -456,7 +460,11 @@ function Big({
   return (
     // Its lines are tighter than its font, so it keeps that much more room from the line above.
     <div className="mt-2 text-[60px] leading-[1.05] font-semibold tracking-[-0.02em] tabular-nums">
-      <Figures text={format(shown)} />
+      {/* A screen reader reads the number it lands on, not a frame of the count. */}
+      <span aria-hidden="true">
+        <Figures text={format(shown)} />
+      </span>
+      <span className="sr-only">{format(value)}</span>
     </div>
   );
 }

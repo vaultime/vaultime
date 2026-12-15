@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { YearPlay } from "@/lib/types";
 import { failing, loadSampleData, openApp } from "@/test/app";
@@ -48,6 +48,27 @@ describe("Year in games", () => {
     } finally {
       internals.invoke = answer;
     }
+  });
+
+  it("says the chapter a step shows", { timeout: 20_000 }, async () => {
+    openApp("/stats/year");
+    const next = await screen.findByRole("button", { name: "Next chapter" }, { timeout: 8000 });
+    const chapters = within(screen.getByRole("list", { name: "Chapters" })).getAllByRole("button");
+    fireEvent.click(next);
+    // Each chapter's button starts with its number, as 02.
+    const title = chapters[1].textContent!.replace(/^\d+/, "");
+    const said = await screen.findByText(`${title}, chapter 2 of ${chapters.length}`);
+    expect(said.getAttribute("role")).toBe("status");
+  });
+
+  it("reads the number it lands on", { timeout: 20_000 }, async () => {
+    openApp("/stats/year");
+    const card = await screen.findByRole("article", { name: /, chapter 1 of \d+$/ }, { timeout: 8000 });
+    const final = [...card.querySelectorAll(".sr-only")].find((each) => each.getAttribute("role") !== "status");
+    const counted = final?.previousElementSibling;
+    expect(final?.textContent).toMatch(/\d/);
+    expect(counted?.getAttribute("aria-hidden")).toBe("true");
+    await waitFor(() => expect(counted?.textContent).toBe(final?.textContent));
   });
 
   it("draws the logo in the accent", { timeout: 20_000 }, async () => {
