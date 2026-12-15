@@ -169,8 +169,12 @@ jobs:
         timeout-minutes: 10
         run: |
           apt_opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          # The runner's Microsoft source serves nothing the core needs, and
+          # its refusals failed the update. Recommended extras, like
+          # WebKitGTK's media plugins, made a slow mirror outlast the step.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
           sudo apt-get "${apt_opts[@]}" update
-          sudo apt-get "${apt_opts[@]}" install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+          sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
             libayatana-appindicator3-dev librsvg2-dev dbus-daemon xvfb libsm6 libice6
       # The Tauri build script needs the frontend folder to exist.
       - run: mkdir -p ../dist
