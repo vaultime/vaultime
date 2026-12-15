@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router";
+import { useLocation, useSearchParams } from "react-router";
 import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
 import { FirstPlay } from "@/components/layout/FirstPlay";
 import { Notice, PageHeader, StepButton } from "@/components/layout/Page";
@@ -19,7 +19,8 @@ import { weekSentence } from "@/lib/sentences";
 import { SETTINGS } from "@/lib/settings";
 import * as api from "@/lib/tauri";
 import { formatDate, isoWeekNumber, isoWeekYear, parseVaultimeDate, startOfDay, startOfWeek, toDayKey } from "@/lib/time";
-import type { DayShare, JournalWeekPlay, SessionEvent, SessionScreenshots } from "@/lib/types";
+import type { FoldedCopies } from "@/lib/sessions";
+import type { DayShare, JournalWeekPlay, Session, SessionEvent, SessionScreenshots } from "@/lib/types";
 import { useRefreshWhile } from "@/lib/use-refresh-while";
 import { scrollMotion } from "@/lib/anchors";
 import { describeError } from "@/lib/utils";
@@ -56,19 +57,42 @@ function keptWeek(day: string | null): string | null {
   return weeksBack(day) === 0 ? null : mondayOf(day);
 }
 
+/**
+ * The line `sessionId` shows on among `sessions`: its own, or for a copy of
+ * phone play folded into another line, that line, which may begin in
+ * another week. Null for none or one not there.
+ */
+function lineOf(sessions: Session[], folded: FoldedCopies, sessionId: string | null): Session | null {
+  if (!sessionId) return null;
+  const line = Object.entries(folded.lines).find(([, copies]) => copies.includes(sessionId))?.[0] ?? sessionId;
+  return sessions.find((session) => session.id === line) ?? null;
+}
+
+/** The day a line stands under, the day its session began. */
+function lineDay(line: Session): string {
+  return toDayKey(parseVaultimeDate(line.started_at_wall));
+}
+
 /** Play history week by week, one sentence per session. */
 export function JournalPage() {
   // A running session's line takes its times from the poll on its own.
-  const { sessions, summaries, statusChanges, notes, saveNote, refresh, today, loaded } = useLibrary();
+  const { sessions, folded, summaries, statusChanges, notes, saveNote, refresh, today, loaded } = useLibrary();
   const playing = usePlaying().size > 0;
   const { get: setting } = useSettings();
   const { accentHues, mode } = useAppearance();
   // The Monday of the week asked for, null for this week, so a page left
   // open moves on with a new week. `?day=2026-09-28` opens the week of that
   // day and goes to the day, as the stats page asks for, unless back or
-  // forward return to a week paged to.
+  // forward return to a week paged to. `?session=<id>` does the same for
+  // the week of a session's line and goes to the line, as a note found in
+  // the command palette asks for.
   const [params] = useSearchParams();
-  const [pickedWeek, setPickedWeek, returned] = useHistoryState("journal-week", () => keptWeek(params.get("day")));
+  const { key: place } = useLocation();
+  const askedSession = params.get("session");
+  const [pickedWeek, setPickedWeek, returned] = useHistoryState("journal-week", () => {
+    const line = lineOf(sessions, folded, askedSession);
+    return keptWeek(params.get("day") ?? (line && lineDay(line)));
+  });
   const askedDay = returned ? null : params.get("day");
   const monday = pickedWeek ?? mondayOf(null);
   const thisWeek = monday === mondayOf(null);
@@ -151,17 +175,21 @@ export function JournalPage() {
     },
     [setPickedWeek],
   );
+  /** Ends the mark of a session's parts after a moment. */
+  const unmarkLater = useCallback((sessionId: string) => {
+    window.clearTimeout(flashTimer.current);
+    flashTimer.current = window.setTimeout(
+      () => setLinked((current) => (current === sessionId ? null : current)),
+      JOURNAL_LINK_FLASH_MS,
+    );
+  }, [setLinked]);
   /** Marks the parts of a session on every day for a moment. */
   const flashLine = useCallback(
     (sessionId: string) => {
       setLinked(sessionId);
-      window.clearTimeout(flashTimer.current);
-      flashTimer.current = window.setTimeout(
-        () => setLinked((current) => (current === sessionId ? null : current)),
-        JOURNAL_LINK_FLASH_MS,
-      );
+      unmarkLater(sessionId);
     },
-    [setLinked],
+    [setLinked, unmarkLater],
   );
   const jumpTo = useCallback(
     (sessionId: string, day: Date) => {
@@ -173,13 +201,36 @@ export function JournalPage() {
     },
     [setPickedWeek, flashLine],
   );
+  // The line the address asks for, gone to once at each place of the
+  // history that asks, once the library is read, also on a page open
+  // already. A session the library does not hold, as one removed since,
+  // leaves the week as it is. A return to the place keeps where it was left.
+  const askedLine = returned ? null : askedSession;
+  const [lineAsked, setLineAsked] = useState<{ place: string; line: Session | null } | null>(null);
+  if (askedLine && loaded && lineAsked?.place !== place) {
+    const line = lineOf(sessions, folded, askedLine);
+    setLineAsked({ place, line });
+    if (line) {
+      setPickedWeek(keptWeek(lineDay(line)));
+      setLinked(line.id);
+    }
+  }
+  // Its jump, set before the jump below runs, which goes once its week is on the page.
+  useEffect(() => {
+    const line = lineAsked?.line;
+    if (!line) return;
+    jumpTarget.current = entryId(line.id, lineDay(line));
+    jumpLine.current = { sessionId: line.id, dayKey: lineDay(line) };
+    unmarkLater(line.id);
+  }, [lineAsked, unmarkLater]);
   useEffect(() => {
     if (!jumpTarget.current || !shown || shown.monday !== monday) return;
     const day = jumpTarget.current.startsWith(dayId(""));
     if (jumpLine.current) {
       const entry = jumpEntry(shown.play, days, jumpLine.current.sessionId, jumpLine.current.dayKey);
       jumpTarget.current = entry.id;
-      if (entry.sessionId !== jumpLine.current.sessionId) flashLine(entry.sessionId);
+      // Marked again from when it shows, as reading a week can take longer than a mark lasts.
+      flashLine(entry.sessionId);
     }
     const target = document.getElementById(jumpTarget.current);
     jumpTarget.current = null;

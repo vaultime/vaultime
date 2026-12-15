@@ -3,17 +3,35 @@
 
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { toDayKey } from "@/lib/time";
-import type { JournalWeekPlay } from "@/lib/types";
+import { DAY_MS } from "@/lib/constants";
+import { parseVaultimeDate, toDayKey } from "@/lib/time";
+import type { JournalWeekPlay, Session, SessionList } from "@/lib/types";
 import { failing, loadSampleData, openApp } from "@/test/app";
 import { settle } from "@/test/waits";
+import { entryId } from "./week";
 
 beforeAll(() => loadSampleData());
 
 afterEach(() => failing.clear());
 
-const heading = (name: string | RegExp, level = 1) =>
+const heading = (name: string | RegExp | ((accessibleName: string) => boolean), level = 1) =>
   screen.findByRole("heading", { level, name }, { timeout: 8000 });
+
+type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+const internals = () => (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+
+/** A finished line of play that began three weeks ago or more, with the day it stands under. */
+async function oldLine(): Promise<{ session: Session; day: string }> {
+  const { sessions } = (await internals().invoke("list_sessions", { recentDays: 7 })) as SessionList;
+  const session = sessions.find(
+    (each) => each.ended_at_wall && each.counts_as_play && Date.now() - Date.parse(each.started_at_wall) > 21 * DAY_MS,
+  )!;
+  return { session, day: toDayKey(parseVaultimeDate(session.started_at_wall)) };
+}
+
+/** Waits for the focus on the entry of `sessionId` on `day`, where a jump leaves it. */
+const focusedOn = (sessionId: string, day: string) =>
+  waitFor(() => expect(document.activeElement?.id).toBe(entryId(sessionId, day)), { timeout: 8000 });
 
 /** The journal opened from Home, at a place of the history of its own. */
 async function openJournal() {
@@ -196,6 +214,65 @@ describe("the journal", () => {
       expect(wholeGames).toBe(0);
     } finally {
       internals.invoke = answer;
+    }
+  });
+
+  it("opens the week of a line", { timeout: 20_000 }, async () => {
+    const { session, day } = await oldLine();
+    openApp(`/journal?session=${session.id}`);
+    await heading(/^Week of /);
+    await focusedOn(session.id, day);
+  });
+
+  it("goes to a line when open", { timeout: 20_000 }, async () => {
+    // The journal came back by back first. Back then returns to the week
+    // paged to from the line's, not to the line again.
+    const { session, day } = await oldLine();
+    const navigate = await openJournal();
+    act(() => navigate("/library/game-2"));
+    await heading("Recent sessions", 2);
+    act(() => navigate(-1));
+    await heading("This week");
+    act(() => navigate(`/journal?session=${session.id}`));
+    const week = (await heading(/^Week of /)).textContent;
+    await focusedOn(session.id, day);
+    fireEvent.click(screen.getByRole("button", { name: "Previous week" }));
+    const paged = (await heading((name) => name.startsWith("Week of ") && name !== week)).textContent;
+    act(() => navigate("/library/game-2"));
+    await heading("Recent sessions", 2);
+    act(() => navigate(-1));
+    expect((await heading(/^Week of /)).textContent).toBe(paged);
+  });
+
+  it("lands a copy on its line", { timeout: 20_000 }, async () => {
+    // A copy of the line's play that counts nothing, which has no line of its
+    // own, read as beginning the week before, as one can past a Monday midnight.
+    const { session: line, day } = await oldLine();
+    const copy: Session = {
+      ...line,
+      id: "read-again",
+      started_at_wall: new Date(Date.parse(line.started_at_wall) - 7 * DAY_MS).toISOString(),
+      counted_runtime_ms: 0,
+      counts_as_play: false,
+    };
+    const answer = internals().invoke;
+    internals().invoke = async (cmd, args) => {
+      const answered = await answer(cmd, args);
+      if (cmd === "list_sessions") {
+        const list = answered as SessionList;
+        return { ...list, sessions: [...list.sessions, copy], copies: { [line.id]: [copy.id] } };
+      }
+      if (cmd !== "get_journal_week") return answered;
+      const week = answered as JournalWeekPlay;
+      if (!week.sessions.some((each) => each.id === line.id)) return week;
+      return { ...week, sessions: [...week.sessions, copy], copies: { [line.id]: [copy.id] } };
+    };
+    try {
+      openApp(`/journal?session=${copy.id}`);
+      await heading(/^Week of /);
+      await focusedOn(line.id, day);
+    } finally {
+      internals().invoke = answer;
     }
   });
 

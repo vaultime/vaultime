@@ -55,6 +55,8 @@ The pages, their design system, their tests and the website.
   its game folded into it after it, read only (`foldedNotes`), as copies
   fold by the phone's app, which can stand for two games. Only a line's
   own note can be changed.
+- A page sends the player to a session's line by `/journal?session=<id>`,
+  which opens the line's week, and a folded copy goes to its line.
 
 ## Design
 

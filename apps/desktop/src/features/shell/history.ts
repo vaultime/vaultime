@@ -12,8 +12,8 @@ const kept = new Map<string, unknown>();
 /**
  * State a page keeps at its place in the history, like the journal's week,
  * so back and forward show the page as it was left, as `ScrollPlaces` does
- * with where it was scrolled. The third value says whether the place had
- * kept one, read once as the page opens.
+ * with where it was scrolled. The third value says whether the place in
+ * front had kept one, read as the page reaches it.
  */
 export function useHistoryState<T>(name: string, initial: () => T): [T, Dispatch<SetStateAction<T>>, boolean] {
   const { key } = useLocation();
@@ -22,17 +22,20 @@ export function useHistoryState<T>(name: string, initial: () => T): [T, Dispatch
     kept.has(id) ? { value: kept.get(id) as T, restored: true } : { value: initial(), restored: false },
   );
   const [value, setValue] = useState(opened.value);
+  const [restored, setRestored] = useState(opened.restored);
   // A page that stays open from place to place, like one whose dialog has an
   // address, takes what a place it returns to kept, and keeps its own at a new one.
   const [place, setPlace] = useState(id);
   if (place !== id) {
     setPlace(id);
+    setRestored(kept.has(id));
     if (kept.has(id)) setValue(kept.get(id) as T);
   }
   useEffect(() => {
     kept.set(id, value);
   }, [id, value]);
-  return [value, setValue, opened.restored];
+  // Already for the place reached in this render, which the state holds from the next.
+  return [value, setValue, place !== id ? kept.has(id) : restored];
 }
 
 /** The pages the demo went through, as its router keeps its place to itself. */
