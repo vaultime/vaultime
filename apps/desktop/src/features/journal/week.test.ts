@@ -93,6 +93,15 @@ describe("longestSession", () => {
     expect(longestSession([day(["a", "b"])], sessions)).toBeNull();
   });
 
+  it("passes over a Suspicious one", () => {
+    // Its length is in doubt, so it neither counts nor wins.
+    const doubtful = session(at(2026, 10, 5, 12), 300, { id: "doubtful", integrity_status: "suspicious" });
+    const sessions = byId(doubtful, session(at(2026, 10, 5, 18), 40, { id: "a" }), session(at(2026, 10, 5, 20), 90, { id: "b" }));
+    expect(longestSession([day(["doubtful", "a", "b"])], sessions)).toBeNull();
+    sessions.set("c", session(at(2026, 10, 5, 22), 60, { id: "c" }));
+    expect(longestSession([day(["doubtful", "a", "b", "c"])], sessions)).toBe("b");
+  });
+
   it("counts only sessions that are play", () => {
     // A launcher that stepped aside for all of its time is no play.
     const launcher = session(at(2026, 10, 5, 17), 30, { id: "launcher", set_aside_ms: 30 * 60_000 });

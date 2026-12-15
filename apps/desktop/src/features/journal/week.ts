@@ -108,7 +108,7 @@ export function longestSession(days: JournalDay[], sessionsById: Map<string, Ses
     .flatMap((day) => day.sessionIds)
     .flatMap((id) => {
       const session = sessionsById.get(id);
-      return session?.ended_at_wall && countsAsPlay(session) ? [session] : [];
+      return session?.ended_at_wall && countsAsPlay(session) && session.integrity_status !== "suspicious" ? [session] : [];
     });
   if (finished.length < JOURNAL_RECORD_MIN_SESSIONS) return null;
   const before = (session: Session, best: Session) => {

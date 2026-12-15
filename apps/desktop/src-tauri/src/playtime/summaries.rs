@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{NaiveDate, TimeDelta, TimeZone};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use crate::constants::{
@@ -82,7 +82,8 @@ pub struct YearPlay {
     pub sessions_count: usize,
     /// The same by the game each counts as.
     pub sessions_by_game: BTreeMap<String, usize>,
-    /// The most one of them counts, by the game it counts as.
+    /// The most one of them counts, by the game it counts as, a Suspicious
+    /// one left out, see `longest_unsuspicious`.
     pub longest_by_game: BTreeMap<String, i64>,
     /// The same by length: quick looks, short, plain, long and marathons.
     pub session_lengths: [usize; 5],
@@ -359,14 +360,22 @@ fn play_between<Tz: TimeZone>(
         .collect();
     let started = started_sessions(conn, live, tz, first, Some(next), now_ms)?;
     let mut sessions_by_game: BTreeMap<String, usize> = BTreeMap::new();
-    let mut longest_by_game: BTreeMap<String, i64> = BTreeMap::new();
+    let mut started_by_game: BTreeMap<String, Vec<&Session>> = BTreeMap::new();
     let mut session_lengths = [0; 5];
     for session in &started {
         let shown = links.get(&session.game_id).unwrap_or(&session.game_id);
         *sessions_by_game.entry(shown.clone()).or_default() += 1;
-        let longest = longest_by_game.entry(shown.clone()).or_default();
-        *longest = (*longest).max(session.counted_runtime_ms);
+        started_by_game
+            .entry(shown.clone())
+            .or_default()
+            .push(session);
         session_lengths[length_class(session.counted_runtime_ms)] += 1;
+    }
+    let mut longest_by_game: BTreeMap<String, i64> = BTreeMap::new();
+    for (game, sessions) in started_by_game {
+        if let Some(longest) = longest_unsuspicious(conn, sessions)? {
+            longest_by_game.insert(game, longest.counted_runtime_ms);
+        }
     }
     let sum = |pick: fn(&PeriodPlay) -> i64| day_play.iter().map(pick).sum();
     let split = split_times(&totals);
@@ -433,16 +442,10 @@ fn started_sessions<Tz: TimeZone>(
 /// The session that counts the most time of `sessions`, the earliest on a
 /// tie, then the smaller id, so every device names the same, by the game it
 /// counts as, as the list of every session shows it: one no tracker here
-/// runs up to where it counts, with where it was left open.
+/// runs up to where it counts, with where it was left open. A Suspicious
+/// session is never the longest, see `longest_unsuspicious`.
 fn longest_of(conn: &rusqlite::Connection, sessions: &[Session]) -> Result<Option<Session>> {
-    let Some(longest) = sessions.iter().max_by_key(|session| {
-        let start = wall_ms(&session.started_at_wall).unwrap_or(i64::MAX);
-        (
-            session.counted_runtime_ms,
-            std::cmp::Reverse(start),
-            std::cmp::Reverse(&session.id),
-        )
-    }) else {
+    let Some(longest) = longest_unsuspicious(conn, sessions)? else {
         return Ok(None);
     };
     let mut shown = [longest.clone()];
@@ -451,6 +454,44 @@ fn longest_of(conn: &rusqlite::Connection, sessions: &[Session]) -> Result<Optio
     crate::db::repo::sessions::show_running_elsewhere_in(conn, &here, &mut shown)?;
     let [shown] = shown;
     Ok(Some(shown))
+}
+
+/// The session that counts the most time of `sessions`, the earliest on a
+/// tie, then the smaller id, that is not Suspicious, as stored or as its
+/// check finds it, as its length is in doubt.
+fn longest_unsuspicious<'a>(
+    conn: &rusqlite::Connection,
+    sessions: impl IntoIterator<Item = &'a Session>,
+) -> Result<Option<&'a Session>> {
+    let mut ranked: Vec<&Session> = sessions.into_iter().collect();
+    ranked.sort_by_key(|session| {
+        let start = wall_ms(&session.started_at_wall).unwrap_or(i64::MAX);
+        std::cmp::Reverse((
+            session.counted_runtime_ms,
+            std::cmp::Reverse(start),
+            std::cmp::Reverse(&session.id),
+        ))
+    });
+    // Checked as stored, before the latest tick moves a running one, until
+    // one passes, mostly the first.
+    for candidate in ranked {
+        let mut stored: Vec<Session> =
+            crate::db::repo::sessions::stored_session(conn, &candidate.id)
+                .optional()
+                .map_err(map_db)?
+                .into_iter()
+                .collect();
+        crate::db::repo::sessions::show_checks_in(conn, &mut stored)?;
+        let status = stored
+            .first()
+            .map_or(&candidate.integrity_status, |stored| {
+                &stored.integrity_status
+            });
+        if status != integrity::STATUS_SUSPICIOUS {
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
 }
 
 /// Which of `YearPlay::session_lengths` a session of `runtime_ms` counts in.
@@ -1487,6 +1528,29 @@ mod tests {
             let longest = db.with_conn(|conn| longest_of(conn, &sessions)).unwrap();
             assert_eq!(longest.map(|each| each.id).as_deref(), Some("b"));
         }
+    }
+
+    #[test]
+    fn suspicious_is_never_longest() {
+        let db = database();
+        let one = game(&db, "One");
+        let doubtful = played(&db, &one, "2026-09-28T18:00:00Z", 90);
+        let other = played(&db, &one, "2026-09-29T18:00:00Z", 30);
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE sessions SET integrity_status = 'suspicious' WHERE id = ?1",
+                [&doubtful],
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+        for longest in [year_2026(&db).longest_session, recent(&db).longest_session] {
+            assert_eq!(longest.map(|each| each.id), Some(other.clone()));
+        }
+        assert_eq!(
+            year_2026(&db).longest_by_game.get(&one),
+            Some(&(30 * MINUTE))
+        );
     }
 
     #[test]

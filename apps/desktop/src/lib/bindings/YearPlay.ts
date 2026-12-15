@@ -78,7 +78,8 @@ sessions_count: number,
  */
 sessions_by_game: { [key in string]: number }, 
 /**
- * The most one of them counts, by the game it counts as.
+ * The most one of them counts, by the game it counts as, a Suspicious
+ * one left out, see `longest_unsuspicious`.
  */
 longest_by_game: { [key in string]: number }, 
 /**

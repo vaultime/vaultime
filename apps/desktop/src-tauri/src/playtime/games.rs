@@ -25,7 +25,10 @@ pub struct GameTotals {
     pub idle_ms: i64,
     /// Sessions with play. One whose time was all taken out is none.
     pub sessions_count: i64,
-    /// The runtime of the longest session.
+    /// The runtime of the longest session whose length is settled: one that
+    /// ended and that no other PC left running and no phone holds open, as
+    /// such a one may still grow, and that is not Suspicious, as its length
+    /// is in doubt.
     pub longest_session_ms: i64,
     pub first_played_at: Option<String>,
     /// When the newest play ended, now while the game runs here.
@@ -48,6 +51,16 @@ pub struct GameTotals {
 pub fn counts_as_play(session: &Session) -> bool {
     session.counted_runtime_ms > 0
         || (session.ended_at_wall.is_none() && session.copy_overlap_ms == 0)
+}
+
+/// Whether the length of `session`, as the pages get it, is settled, see
+/// `GameTotals::longest_session_ms`. One shown up to its last event ended
+/// only for the pages.
+fn settled(session: &Session) -> bool {
+    session.ended_at_wall.is_some()
+        && session.still_running_on.is_none()
+        && session.held_on.is_none()
+        && session.integrity_status != STATUS_SUSPICIOUS
 }
 
 /// Each game's totals from `sessions` as the pages get them, each shown as
@@ -73,7 +86,9 @@ pub fn game_totals(
         totals.active_ms += session.counted_active_ms;
         totals.idle_ms += session.counted_idle_ms;
         totals.sessions_count += 1;
-        totals.longest_session_ms = totals.longest_session_ms.max(session.counted_runtime_ms);
+        if settled(session) {
+            totals.longest_session_ms = totals.longest_session_ms.max(session.counted_runtime_ms);
+        }
         let start = &session.started_at_wall;
         if totals
             .first_played_at
@@ -180,6 +195,35 @@ mod tests {
 
     fn now() -> DateTime<Utc> {
         at("2026-10-07T12:00:00.000Z")
+    }
+
+    #[test]
+    fn longest_skips_suspicious() {
+        // Its length is in doubt, so a shorter session is the longest.
+        let totals = game_totals(
+            &[
+                session("hades", "2026-09-20T19:00:00.000Z", 60, "local"),
+                session("hades", "2026-10-05T19:00:00.000Z", 300, "suspicious"),
+            ],
+            cutoff(),
+            now(),
+        );
+        assert_eq!(totals[0].longest_session_ms, 60 * 60_000);
+    }
+
+    #[test]
+    fn longest_skips_unsettled() {
+        // Running here, left running on another PC and held open by a phone,
+        // each longer than the last session that ended.
+        let mut running = session("hades", "2026-10-07T08:00:00.000Z", 240, "local");
+        running.ended_at_wall = None;
+        let mut elsewhere = session("hades", "2026-10-06T08:00:00.000Z", 200, "local");
+        elsewhere.still_running_on = Some("laptop".into());
+        let mut held = session("hades", "2026-10-05T08:00:00.000Z", 180, "local");
+        held.held_on = Some("pixel".into());
+        let ended = session("hades", "2026-10-04T19:00:00.000Z", 60, "local");
+        let totals = game_totals(&[running, elsewhere, held, ended], cutoff(), now());
+        assert_eq!(totals[0].longest_session_ms, 60 * 60_000);
     }
 
     #[test]

@@ -17,7 +17,10 @@ runtime_ms: number, active_ms: number, idle_ms: number,
  */
 sessions_count: number, 
 /**
- * The runtime of the longest session.
+ * The runtime of the longest session whose length is settled: one that
+ * ended and that no other PC left running and no phone holds open, as
+ * such a one may still grow, and that is not Suspicious, as its length
+ * is in doubt.
  */
 longest_session_ms: number, first_played_at: string | null, 
 /**
