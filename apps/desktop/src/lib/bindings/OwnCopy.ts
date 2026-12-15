@@ -2,7 +2,8 @@
 
 /**
  * The copy this device read of the play whose line another device's copy
- * holds, which a correction from that line corrects, see `own_copies`.
+ * holds, which a correction from that line corrects, see
+ * `CopiesRead::own_copies`.
  */
 export type OwnCopy = { session_id: string, 
 /**

@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256};
 
 use super::clock::PhoneClock;
 pub(crate) use super::clock::Place;
-use super::import::{PHONE_ID_FIELD, READ_CLOCK_FIELD, READ_START, TIMELINE_FIELD};
+use super::import::{CORRECTS_FIELD, PHONE_ID_FIELD, READ_CLOCK_FIELD, READ_START, TIMELINE_FIELD};
 use crate::constants::USAGE_TIMELINE_SLACK_MS;
 use crate::db::connection::Database;
 use crate::db::repo::sessions::stored_session;
@@ -361,9 +361,13 @@ pub(crate) fn cut(this: &PlayCopy, above: &[&PlayCopy]) -> Vec<(i64, i64)> {
 }
 
 /// A copy of phone play as a rebuild weighs it, with what it was read of.
+#[derive(Debug, Clone)]
 struct Member {
     copy: PlayCopy,
     of: ReadOf,
+    /// The session its start names as the one it corrects, see
+    /// `CORRECTS_FIELD`.
+    corrects: Option<String>,
 }
 
 /// The copies of phone play here that a rebuild weighs, each with the
@@ -454,29 +458,75 @@ impl Plays {
 /// The copies of the play of each read session among `ids` here, by id, of
 /// those that have any, see `beside_of`. Each app's copies are read once.
 pub(crate) fn copies_of(conn: &Connection, ids: &[String]) -> Result<HashMap<String, Vec<String>>> {
-    let mut by_package: BTreeMap<String, Vec<&String>> = BTreeMap::new();
-    for id in ids {
-        if let Some(package) = read_package(conn, id)? {
-            by_package.entry(package).or_default().push(id);
-        }
-    }
-    let mut found = HashMap::new();
-    for (package, ids) in by_package {
-        let plays = Plays::load(conn, Some(&package))?;
+    Ok(CopiesRead::of(conn, ids)?.beside)
+}
+
+/// The copies of phone play a fold weighs: those of the play of each
+/// session it asks for, see `copies_of`, with what the read of each app
+/// found of every one of them, so what the fold names of them takes no read
+/// of its own.
+#[derive(Debug, Default)]
+pub(crate) struct CopiesRead {
+    /// The copies of the play of each session asked for that has any.
+    pub(crate) beside: HashMap<String, Vec<String>>,
+    /// Each of those sessions and of the copies beside it, by id.
+    read: HashMap<String, Member>,
+}
+
+impl CopiesRead {
+    /// The copies of the play of each read session among `ids` here.
+    pub(crate) fn of(conn: &Connection, ids: &[String]) -> Result<Self> {
+        let mut by_package: BTreeMap<String, Vec<&String>> = BTreeMap::new();
         for id in ids {
-            let Some(&at) = plays.index.get(id) else {
-                continue;
-            };
-            if !plays.beside[at].is_empty() {
+            if let Some(package) = read_package(conn, id)? {
+                by_package.entry(package).or_default().push(id);
+            }
+        }
+        let mut found = Self::default();
+        for (package, ids) in by_package {
+            let plays = Plays::load(conn, Some(&package))?;
+            for id in ids {
+                let Some(&at) = plays.index.get(id) else {
+                    continue;
+                };
+                if plays.beside[at].is_empty() {
+                    continue;
+                }
+                for &member in std::iter::once(&at).chain(&plays.beside[at]) {
+                    let member = &plays.members[member];
+                    found
+                        .read
+                        .entry(member.copy.id.clone())
+                        .or_insert_with(|| member.clone());
+                }
                 let beside = plays.beside[at]
                     .iter()
                     .map(|&other| plays.members[other].copy.id.clone())
                     .collect();
-                found.insert(id.clone(), beside);
+                found.beside.insert(id.clone(), beside);
             }
         }
+        Ok(found)
     }
-    Ok(found)
+
+    /// Whether `copy` is a copy a correction wrote of `other`, see
+    /// `corrections::write_copy`: its start names `other`, see
+    /// `CORRECTS_FIELD`, and both lie on the device that read them, as only
+    /// that device writes such a copy.
+    pub(crate) fn corrects(&self, copy: &str, other: &str) -> bool {
+        matches!(
+            (self.read.get(copy), self.read.get(other)),
+            (Some(copy), Some(other))
+                if copy.corrects.as_deref() == Some(other.copy.id.as_str())
+                    && copy.copy.device_id == other.copy.device_id
+        )
+    }
+
+    /// Whether one of `one` and `other` is a copy a correction wrote of the
+    /// other, see `corrects`.
+    pub(crate) fn paired(&self, one: &str, other: &str) -> bool {
+        self.corrects(one, other) || self.corrects(other, one)
+    }
 }
 
 /// The sessions here a phone's usage read wrote, but those the player
@@ -489,6 +539,8 @@ fn members_where(conn: &Connection, filter: &str, param: Option<&str>) -> Result
                 sessions.ended_at_wall IS NULL, sessions.device_id,
                 COALESCE(json_extract(started.payload_json, '$.package'), ''),
                 json_extract(started.payload_json, '$.{PHONE_ID_FIELD}'),
+                CASE WHEN json_type(started.payload_json, '$.{CORRECTS_FIELD}') = 'text'
+                     THEN json_extract(started.payload_json, '$.{CORRECTS_FIELD}') END,
                 {}
            FROM session_events AS started
            JOIN sessions ON sessions.id = started.session_id
@@ -506,7 +558,7 @@ fn members_where(conn: &Connection, filter: &str, param: Option<&str>) -> Result
                 package: row.get(5)?,
                 phone_id: row.get(6)?,
             },
-            [row.get::<_, Option<String>>(7)?, row.get(8)?],
+            [row.get::<_, Option<String>>(7)?, row.get(8)?, row.get(9)?],
         ))
     };
     let rows = match param {
@@ -515,7 +567,7 @@ fn members_where(conn: &Connection, filter: &str, param: Option<&str>) -> Result
     };
     let mut members = Vec::new();
     for row in rows {
-        let ([id, start, end], open, of, [pinned, read_clock]) = row?;
+        let ([id, start, end], open, of, [corrects, pinned, read_clock]) = row?;
         let (Some(start_ms), Some(end_ms)) = (wall_ms(&start), wall_ms(&end)) else {
             continue;
         };
@@ -529,13 +581,15 @@ fn members_where(conn: &Connection, filter: &str, param: Option<&str>) -> Result
                 place: place_of(pinned.as_deref(), read_clock.as_deref(), start_ms),
             },
             of,
+            corrects,
         });
     }
     Ok(members)
 }
 
 /// The copy this device read of the play whose line another device's copy
-/// holds, which a correction from that line corrects, see `own_copies`.
+/// holds, which a correction from that line corrects, see
+/// `CopiesRead::own_copies`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct OwnCopy {
@@ -547,75 +601,61 @@ pub struct OwnCopy {
     pub counts_first: bool,
 }
 
-/// For each line of `lines`, the copies of phone play folded into the line
-/// of another copy of their play, the copy among them this device,
-/// `this_device`, read and that ended, whose read span covers the line's
-/// whole, see `PlayCopy::covered_by`. A correction of it then reaches all
-/// the line shows, as the line's copy yields to it all where it ranks
-/// above, see `cut`. `beside` holds the copies of the play of each folded
-/// copy, as `copies_of` gives them. Of two such copies the one that stands
-/// best with its check counts.
-pub(crate) fn own_copies(
-    conn: &Connection,
-    lines: &BTreeMap<String, Vec<String>>,
-    beside: &HashMap<String, Vec<String>>,
-    this_device: &str,
-) -> Result<BTreeMap<String, OwnCopy>> {
-    let ids: BTreeSet<&str> = lines
-        .iter()
-        .flat_map(|(line, folded)| std::iter::once(line).chain(folded))
-        .map(String::as_str)
-        .collect();
-    if ids.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    let json = serde_json::to_string(&ids).unwrap_or_default();
-    let read: HashMap<String, PlayCopy> = members_where(
-        conn,
-        "AND sessions.id IN (SELECT value FROM json_each(?1))",
-        Some(&json),
-    )?
-    .into_iter()
-    .map(|member| (member.copy.id.clone(), member.copy))
-    .collect();
-    let mut found = BTreeMap::new();
-    for (line, folded) in lines {
-        let Some(shown) = read.get(line) else {
-            continue;
-        };
-        let mut best: Option<(Standing, &String)> = None;
-        for id in folded {
-            let Some(own) = read.get(id) else {
+impl CopiesRead {
+    /// For each line of `lines`, the copies of phone play folded into the
+    /// line of another copy of their play, the copy among them this device,
+    /// `this_device`, read and that ended, whose read span covers the line's
+    /// whole, see `PlayCopy::covered_by`. A correction of it then reaches all
+    /// the line shows, as the line's copy yields to it all where it ranks
+    /// above, see `cut`. Of two such copies the one that stands best with its
+    /// check counts. Each folded copy is one the fold asked for, with the
+    /// copies beside it.
+    pub(crate) fn own_copies(
+        &self,
+        conn: &Connection,
+        lines: &BTreeMap<String, Vec<String>>,
+        this_device: &str,
+    ) -> Result<BTreeMap<String, OwnCopy>> {
+        let mut found = BTreeMap::new();
+        for (line, folded) in lines {
+            let Some(shown) = self.read.get(line) else {
                 continue;
             };
-            if own.device_id != this_device || own.open || !shown.covered_by([own]) {
+            let mut best: Option<(Standing, &String)> = None;
+            for id in folded {
+                let Some(own) = self.read.get(id) else {
+                    continue;
+                };
+                let own = &own.copy;
+                if own.device_id != this_device || own.open || !shown.copy.covered_by([own]) {
+                    continue;
+                }
+                let standing = standing(conn, id)?;
+                if best.is_none_or(|(kept, _)| standing > kept) {
+                    best = Some((standing, id));
+                }
+            }
+            let Some((own, id)) = best else {
                 continue;
+            };
+            let mut counts_first = true;
+            for other in self.beside.get(id).into_iter().flatten() {
+                let standing = standing(conn, other)?;
+                if standing > own || standing == own && corrected(conn, other)? {
+                    counts_first = false;
+                    break;
+                }
             }
-            let standing = standing(conn, id)?;
-            if best.is_none_or(|(kept, _)| standing > kept) {
-                best = Some((standing, id));
-            }
+            found.insert(
+                line.clone(),
+                OwnCopy {
+                    session_id: id.clone(),
+                    counts_first,
+                },
+            );
         }
-        let Some((own, id)) = best else {
-            continue;
-        };
-        let mut counts_first = true;
-        for other in beside.get(id).into_iter().flatten() {
-            let standing = standing(conn, other)?;
-            if standing > own || standing == own && corrected(conn, other)? {
-                counts_first = false;
-                break;
-            }
-        }
-        found.insert(
-            line.clone(),
-            OwnCopy {
-                session_id: id.clone(),
-                counts_first,
-            },
-        );
+        Ok(found)
     }
-    Ok(found)
 }
 
 /// For each of `members`, the others that are copies of its play: of the
@@ -1385,6 +1425,7 @@ mod tests {
                 device_id: device.into(),
                 phone_id: phone.map(Into::into),
             },
+            corrects: None,
         };
         let other_start = PlayCopy {
             place: Some(Place {
@@ -1443,6 +1484,7 @@ mod tests {
                 device_id: install.into(),
                 phone_id: Some("pixel".into()),
             },
+            corrects: None,
         }
     }
 

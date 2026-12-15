@@ -40,11 +40,12 @@ pub struct SessionList {
     /// Copies of a phone's play that count nothing, by the session whose
     /// line they fold into, as the journal folds them.
     pub copies: BTreeMap<String, Vec<String>>,
-    /// Those whose time no copy that counts holds, which no line shows.
+    /// Those no line shows: no copy that counts holds their time, and none
+    /// a correction pairs them with has a line, see `journal::fold_listed`.
     pub unshown_copies: Vec<String>,
     /// By line, the copy this device read among those folded into it that
     /// covers all the line shows, which a correction from the line
-    /// corrects, see `usage::copies::own_copies`.
+    /// corrects, see `usage::copies::CopiesRead::own_copies`.
     pub own_copies: BTreeMap<String, OwnCopy>,
     /// By line, what the play of its game held before it, which its
     /// wording and the game's hour marks weigh it against, see

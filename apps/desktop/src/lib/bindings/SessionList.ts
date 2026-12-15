@@ -20,13 +20,14 @@ unchecked: Array<string>,
  */
 copies: { [key in string]: Array<string> }, 
 /**
- * Those whose time no copy that counts holds, which no line shows.
+ * Those no line shows: no copy that counts holds their time, and none
+ * a correction pairs them with has a line, see `journal::fold_listed`.
  */
 unshown_copies: Array<string>, 
 /**
  * By line, the copy this device read among those folded into it that
  * covers all the line shows, which a correction from the line
- * corrects, see `usage::copies::own_copies`.
+ * corrects, see `usage::copies::CopiesRead::own_copies`.
  */
 own_copies: { [key in string]: OwnCopy }, 
 /**

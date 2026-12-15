@@ -9,7 +9,7 @@ import { plural } from "@/lib/words";
 export interface FoldedCopies {
   /** By the session whose line they fold into. */
   lines: Record<string, string[]>;
-  /** Those whose time no copy that counts holds, which no line shows. */
+  /** Those no line shows: no copy that counts holds their time, and none a correction pairs them with has a line. */
   unshown: ReadonlySet<string>;
   /** By line, the copy of this device a correction from the line corrects. */
   own: Record<string, OwnCopy>;

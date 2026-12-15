@@ -57,14 +57,15 @@ carried_over: number,
  * Copies of a phone's play that count nothing in the week, by the
  * session whose line they fold into, the copy of their play that holds
  * the most of their time there, see `usage::copies::cut`. They have no
- * line of their own, and one whose time no copy in the week holds has
- * none at all.
+ * line of their own. One whose time no copy in the week holds folds
+ * into the line of a copy a correction pairs it with, see
+ * `fold_copies`, and else has none at all.
  */
 copies: { [key in string]: Array<string> }, 
 /**
  * By line, the copy this device read among those folded into it that
  * covers all the line shows, which a correction from the line
- * corrects, see `usage::copies::own_copies`.
+ * corrects, see `usage::copies::CopiesRead::own_copies`.
  */
 own_copies: { [key in string]: OwnCopy }, 
 /**

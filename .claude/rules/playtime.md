@@ -103,9 +103,13 @@ and `tracking/usage/copies.rs` hold how each step works.
   succeeds, while the pages keep the slices they have.
 - The journal's strip draws only where stored stretches count time. A copy
   that counts nothing folds into the line of the copy that holds the most
-  of its time (`journal::fold_copies`, `journal::fold_listed`), and a
-  correction of that line reaches this device's own copy folded into it
-  (`usage::copies::own_copies`).
+  of its time (`journal::fold_copies`, `journal::fold_listed`), or, where
+  no copy that counts holds it, as after a correction took out all its
+  time, into the line of a copy a correction pairs it with
+  (`copies::CopiesRead::paired`). A correction of that line reaches this
+  device's own copy folded into it (`copies::CopiesRead::own_copies`).
+  The folds take all of this from the one read of each app's copies
+  (`copies::CopiesRead`).
 - A read session its phone never adds to again (`copies::left_open_on`)
   is never changed, so it never parts from a longer version elsewhere. Its
   phone corrects it by a new copy of its play with the correction

@@ -26,7 +26,7 @@ use crate::playtime::totals::{
     name_holders_among, running_ids, running_spans, show_counted_in, show_linked_games,
 };
 use crate::tracking::live::LiveSessions;
-use crate::tracking::usage::copies::OwnCopy;
+use crate::tracking::usage::copies::{CopiesRead, OwnCopy};
 
 /// The part of a session that ran on one local day.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -129,12 +129,13 @@ pub struct JournalWeek {
     /// Copies of a phone's play that count nothing in the week, by the
     /// session whose line they fold into, the copy of their play that holds
     /// the most of their time there, see `usage::copies::cut`. They have no
-    /// line of their own, and one whose time no copy in the week holds has
-    /// none at all.
+    /// line of their own. One whose time no copy in the week holds folds
+    /// into the line of a copy a correction pairs it with, see
+    /// `fold_copies`, and else has none at all.
     pub copies: BTreeMap<String, Vec<String>>,
     /// By line, the copy this device read among those folded into it that
     /// covers all the line shows, which a correction from the line
-    /// corrects, see `usage::copies::own_copies`.
+    /// corrects, see `usage::copies::CopiesRead::own_copies`.
     pub own_copies: BTreeMap<String, OwnCopy>,
     /// Statuses given in the week, oldest first, without cleared ones.
     pub status_changes: Vec<WeekStatusChange>,
@@ -406,27 +407,26 @@ fn fold_week(
     placed: &mut [Placed],
     week: (i64, i64),
 ) -> Result<(Folded, HashMap<String, Vec<String>>)> {
-    let beside = copies_beside(conn, placed)?;
-    let mut folded = fold_copies(placed, &beside, week);
+    let copies = copies_beside(conn, placed)?;
+    let mut folded = fold_copies(placed, &copies, week);
     let this_device = integrity::ledger::this_device()?;
-    folded.own =
-        crate::tracking::usage::copies::own_copies(conn, &folded.lines, &beside, &this_device)?;
-    Ok((folded, beside))
+    folded.own = copies.own_copies(conn, &folded.lines, &this_device)?;
+    Ok((folded, copies.beside))
 }
 
 /// The copies of the play of each of `placed` that counts time with another
 /// copy, by session, as only such a session may yield, which spares the
 /// others the look.
-fn copies_beside(conn: &Connection, placed: &[Placed]) -> Result<HashMap<String, Vec<String>>> {
+fn copies_beside(conn: &Connection, placed: &[Placed]) -> Result<CopiesRead> {
     let short: Vec<String> = placed
         .iter()
         .filter(|each| each.session.copy_overlap_ms > 0)
         .map(|each| each.session.id.clone())
         .collect();
     if short.is_empty() {
-        return Ok(HashMap::new());
+        return Ok(CopiesRead::default());
     }
-    crate::tracking::usage::copies::copies_of(conn, &short)
+    CopiesRead::of(conn, &short)
 }
 
 /// Leaves out of the strip the stretches the copies of a phone's play among
@@ -434,17 +434,15 @@ fn copies_beside(conn: &Connection, placed: &[Placed]) -> Result<HashMap<String,
 /// open one as the stats place it, and folds each that counts nothing in
 /// the week `(from_ms, to_ms)` into the line of the copy of its play there
 /// that holds the most of its time, see `JournalWeek::copies`. One whose
-/// time no copy in the week holds has no line at all. Only a session that
-/// counts time with another copy may yield, which spares the others the
-/// look.
+/// time no copy in the week holds folds into the line of a copy a
+/// correction wrote of it, or of which it is one, see `CopiesRead::paired`,
+/// as when a correction took out all its time, and else has no line at all.
+/// Only a session that counts time with another copy may yield, which
+/// spares the others the look.
 /// `copies` holds the copies of the play of each, see `copies_beside`.
-fn fold_copies(
-    placed: &mut [Placed],
-    copies: &HashMap<String, Vec<String>>,
-    week: (i64, i64),
-) -> Folded {
+fn fold_copies(placed: &mut [Placed], copies: &CopiesRead, week: (i64, i64)) -> Folded {
     let mut folded = Folded::default();
-    if copies.is_empty() {
+    if copies.beside.is_empty() {
         return folded;
     }
     let index: HashMap<String, usize> = placed
@@ -453,7 +451,7 @@ fn fold_copies(
         .map(|(at, each)| (each.session.id.clone(), at))
         .collect();
     let mut empty = Vec::new();
-    for id in copies.keys() {
+    for id in copies.beside.keys() {
         let each = &placed[index[id]];
         if counted_within(&each.spans, week) == 0 {
             empty.push(id.clone());
@@ -463,11 +461,12 @@ fn fold_copies(
         }
     }
     empty.sort();
+    let mut unheld = Vec::new();
     for id in &empty {
         let this = &placed[index[id]];
         let range = (this.start_ms, this.end_ms);
         let line = line_for(
-            copies[id]
+            copies.beside[id]
                 .iter()
                 .filter(|other| !empty.contains(other))
                 .filter_map(|other| Some((other, &placed[*index.get(other)?])))
@@ -480,12 +479,51 @@ fn fold_copies(
         placed[index[id]].counts = false;
         match line {
             Some(line) => folded.lines.entry(line).or_default().push(id.clone()),
-            None => {
-                folded.unshown.insert(id.clone());
-            }
+            None => unheld.push(id),
         }
     }
+    // A session with a line in the week: one that began in it or counts
+    // time there.
+    let shows = |other: &String| {
+        index.get(other).is_some_and(|&at| {
+            let each = &placed[at];
+            each.start_ms >= week.0 && each.start_ms < week.1
+                || counted_within(&each.spans, week) > 0
+        })
+    };
+    for id in unheld {
+        let line = paired_line(copies, &folded, id, |other| {
+            !empty.contains(other) && shows(other)
+        });
+        folded.add(id, line);
+    }
     folded
+}
+
+/// The line of the copies of the play of `id` in `copies` that a correction
+/// wrote of it, or of which it is one, see `CopiesRead::paired`: of one
+/// that `has_line`, its own, else the line it folds into in `folded`, of
+/// those the first by id.
+fn paired_line(
+    copies: &CopiesRead,
+    folded: &Folded,
+    id: &str,
+    has_line: impl Fn(&String) -> bool,
+) -> Option<String> {
+    copies
+        .beside
+        .get(id)?
+        .iter()
+        .filter(|other| copies.paired(id, other))
+        .filter_map(|other| {
+            if has_line(other) {
+                Some(other)
+            } else {
+                folded.line_of(other)
+            }
+        })
+        .min()
+        .cloned()
 }
 
 /// The line a copy of a phone's play that counts nothing folds into, of
@@ -523,7 +561,7 @@ pub(crate) fn fold_listed(conn: &Connection, sessions: &[Session]) -> Result<Fol
     if empty.is_empty() {
         return Ok(folded);
     }
-    let copies = crate::tracking::usage::copies::copies_of(conn, &empty)?;
+    let copies = CopiesRead::of(conn, &empty)?;
     let by_id: HashMap<&str, &Session> = sessions
         .iter()
         .map(|session| (session.id.as_str(), session))
@@ -531,6 +569,7 @@ pub(crate) fn fold_listed(conn: &Connection, sessions: &[Session]) -> Result<Fol
     // The stretches of the copies that count, beside those that do not. No
     // tracker runs a copy of phone play, so each keeps its stretches.
     let counting: Vec<&str> = copies
+        .beside
         .values()
         .flatten()
         .filter_map(|id| by_id.get(id.as_str()).copied())
@@ -539,10 +578,11 @@ pub(crate) fn fold_listed(conn: &Connection, sessions: &[Session]) -> Result<Fol
         .collect();
     let spans = stored_spans(conn, &counting)?;
     let all_time = (i64::MIN, i64::MAX);
-    let mut ids: Vec<&String> = copies.keys().collect();
+    let mut ids: Vec<&String> = copies.beside.keys().collect();
     ids.sort();
+    let mut unheld = Vec::new();
     for id in ids {
-        let beside = &copies[id];
+        let beside = &copies.beside[id];
         let Some(this) = by_id.get(id.as_str()) else {
             continue;
         };
@@ -567,14 +607,18 @@ pub(crate) fn fold_listed(conn: &Connection, sessions: &[Session]) -> Result<Fol
                 .entry(holder.clone())
                 .or_default()
                 .push(id.clone()),
-            None => {
-                folded.unshown.insert(id.clone());
-            }
+            None => unheld.push(id),
         }
     }
+    // Each listed session that is no such copy has a line of its own.
+    for id in unheld {
+        let line = paired_line(&copies, &folded, id, |other| {
+            by_id.contains_key(other.as_str()) && !copies.beside.contains_key(other)
+        });
+        folded.add(id, line);
+    }
     let this_device = integrity::ledger::this_device()?;
-    folded.own =
-        crate::tracking::usage::copies::own_copies(conn, &folded.lines, &copies, &this_device)?;
+    folded.own = copies.own_copies(conn, &folded.lines, &this_device)?;
     Ok(folded)
 }
 
@@ -584,7 +628,8 @@ pub(crate) fn fold_listed(conn: &Connection, sessions: &[Session]) -> Result<Fol
 pub(crate) struct Folded {
     /// By the session whose line they fold into.
     pub(crate) lines: BTreeMap<String, Vec<String>>,
-    /// Those whose time no copy in the week holds.
+    /// Those no line shows: no copy in the week holds their time, and
+    /// none a correction pairs them with has a line.
     pub(crate) unshown: HashSet<String>,
     /// Those that began before the week and count time first in it.
     first_counting: HashSet<String>,
@@ -597,6 +642,24 @@ impl Folded {
     /// Whether `id` is a copy with no line of its own.
     pub(crate) fn contains(&self, id: &String) -> bool {
         self.unshown.contains(id) || self.lines.values().any(|folded| folded.contains(id))
+    }
+
+    /// The line the copy `id` folds into.
+    fn line_of(&self, id: &String) -> Option<&String> {
+        self.lines
+            .iter()
+            .find_map(|(line, folded)| folded.contains(id).then_some(line))
+    }
+
+    /// Folds the copy `id` into `line`, or where it has none leaves it
+    /// without a line.
+    fn add(&mut self, id: &str, line: Option<String>) {
+        match line {
+            Some(line) => self.lines.entry(line).or_default().push(id.into()),
+            None => {
+                self.unshown.insert(id.into());
+            }
+        }
     }
 }
 

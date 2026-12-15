@@ -3,6 +3,8 @@
 
 //! Recorded usage histories read into sessions, as a phone would hand them over.
 
+use std::collections::BTreeMap;
+
 use super::events::STRETCH_KINDS;
 use super::events::testing::*;
 use super::import::USAGE_SOURCE;
@@ -694,6 +696,16 @@ fn left_open_after_restore() -> (crate::backup::testing::Pc, Session) {
     (phone, left)
 }
 
+/// The copies of phone play on `db` folded as the list of every session at
+/// `at(60)` folds them, see `journal::fold_listed`.
+fn listed_folds(db: &Database) -> crate::playtime::journal::Folded {
+    let mut listed = all_sessions(db);
+    let live = crate::tracking::live::LiveSessions::default();
+    crate::playtime::totals::as_shown(db, &live, &mut listed, at(60)).unwrap();
+    db.with_conn(|conn| crate::playtime::journal::fold_listed(conn, &listed))
+        .unwrap()
+}
+
 /// The first event of `session_id`, its start, as JSON.
 fn start_of(db: &Database, session_id: &str) -> serde_json::Value {
     let events = db
@@ -784,6 +796,45 @@ fn read_after_copy_writes_later() {
         "nothing twice"
     );
     assert_eq!(all_sessions(&phone.db).len(), 3);
+}
+
+#[test]
+fn all_taken_out_folds_into_copy() {
+    // The copy counts nothing, and the session it corrects yields it all.
+    let (phone, left) = left_open_after_restore();
+    phone.act();
+    let copy = corrections::discard_session(&phone.db, &left.id, "No play").unwrap();
+    assert_ne!(copy.id, left.id);
+    let listed: BTreeMap<String, (i64, i64)> = {
+        let mut listed = all_sessions(&phone.db);
+        let live = crate::tracking::live::LiveSessions::default();
+        crate::playtime::totals::as_shown(&phone.db, &live, &mut listed, at(60)).unwrap();
+        listed
+            .into_iter()
+            .map(|each| (each.id, (each.counted_runtime_ms, each.copy_overlap_ms)))
+            .collect()
+    };
+    assert_eq!(listed[&copy.id], (0, 0));
+    assert_eq!(listed[&left.id], (0, 30 * MINUTE));
+    // No copy that counts holds it, so it folds into the copy's line, in
+    // the list and in the week, which shows that line.
+    let folded = listed_folds(&phone.db);
+    let lines = BTreeMap::from([(copy.id.clone(), vec![left.id.clone()])]);
+    assert_eq!(folded.lines, lines);
+    assert!(folded.unshown.is_empty());
+    let week = crate::playtime::journal::journal_week(
+        &phone.db,
+        &crate::tracking::live::LiveSessions::default(),
+        &chrono::Utc,
+        chrono::DateTime::from_timestamp_millis(at(0))
+            .unwrap()
+            .date_naive(),
+        at(60),
+    )
+    .unwrap();
+    assert_eq!(week.copies, lines);
+    let shown: Vec<&String> = week.days.iter().flat_map(|day| &day.session_ids).collect();
+    assert_eq!(shown, [&copy.id]);
 }
 
 #[test]
