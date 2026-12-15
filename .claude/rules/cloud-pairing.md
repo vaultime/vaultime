@@ -124,6 +124,18 @@ The cloud client and server, phone links and pairing at home. The docs of
   claim to its id is signed and weighed as in a pairing. The phone reads
   the code from camera frames in the core with rqrr, as Tauri's scanner
   plugin needs Google's services.
+- Once its own checks let the server's chain through, the PC finds the
+  root it ends in among those of its system (`cloud/anchor.rs`, through
+  rustls-native-certs on a desktop only), each tried alone with webpki for
+  the server's name and the root's name constraints, and the grant hands
+  the phone that authority's key, at most `LINK_ANCHOR_MAX_CHARS`, and the
+  end of its certificate, read from its DER (`not_after`), never its name
+  or constraints. The phone tries each issuer a chain names as the
+  authority's name, and takes a chain for the one name the PC checked. A
+  root the list lacks, as it may one a Windows policy or a Mac profile
+  adds, one that ran out, a larger key, as of RSA, and a grant that would
+  pass `LINK_GRANT_MAX_HEX_CHARS` with it, which a phone of 0.8 reads at
+  most, leave none, so the grant's cap stays as in 0.8.
 - While a QR code, a typed code or a new recovery key shows, the window is
   kept out of screenshots (`FLAG_SECURE` on Android). Where it cannot be,
   as on Linux and a Mac, the code stays hidden until the player picks Show

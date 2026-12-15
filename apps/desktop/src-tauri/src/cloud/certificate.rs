@@ -5,8 +5,10 @@
 //! server at home with a certificate of its own, the one certificate the
 //! player trusted by its fingerprint. A refused certificate of an unknown
 //! issuer is kept, so the page can show its fingerprint and ask, and so is
-//! the certificate the checks let through, which a QR code passes on.
+//! the certificate the checks let through with its chain, which a QR code
+//! passes on.
 
+use std::iter;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -42,6 +44,9 @@ pub struct Seen {
     /// Whether it counts by its fingerprint alone, as no authority the
     /// system knows vouches for it, as for a server's own certificate.
     pub own: bool,
+    /// The chain the server showed, the certificate first, in which a PC
+    /// finds the authority it ends in.
+    pub chain: Vec<CertificateDer<'static>>,
 }
 
 impl Refused {
@@ -53,8 +58,12 @@ impl Refused {
             .clone()
     }
 
-    fn saw(&self, fingerprint: String, own: bool) {
-        *self.seen.lock().unwrap_or_else(PoisonError::into_inner) = Some(Seen { fingerprint, own });
+    fn saw(&self, fingerprint: String, own: bool, chain: Vec<CertificateDer<'static>>) {
+        *self.seen.lock().unwrap_or_else(PoisonError::into_inner) = Some(Seen {
+            fingerprint,
+            own,
+            chain,
+        });
     }
 
     fn refuse(&self, fingerprint: String) {
@@ -120,13 +129,24 @@ pub fn trust_authority(authority: Option<CertificateDer<'static>>) {
     AUTHORITY.set(authority);
 }
 
+/// The authority the system's checks of this test thread trust too, if any.
+#[cfg(test)]
+pub fn trusted_authority() -> Option<CertificateDer<'static>> {
+    AUTHORITY.with_borrow(Clone::clone)
+}
+
+/// The cryptography the checks use.
+pub(super) fn provider() -> Arc<CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
+
 /// The system's checks, made once, as on Linux they read and parse every
 /// root certificate of the system.
 fn system() -> Result<System> {
     static SYSTEM: OnceLock<System> = OnceLock::new();
     #[cfg(test)]
-    if let Some(authority) = AUTHORITY.with_borrow(Clone::clone) {
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    if let Some(authority) = trusted_authority() {
+        let provider = provider();
         let mut roots = RootCertStore::empty();
         roots.add(authority).map_err(|error| failed(&error))?;
         let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
@@ -140,7 +160,7 @@ fn system() -> Result<System> {
     if let Some(system) = SYSTEM.get() {
         return Ok(system.clone());
     }
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let provider = provider();
     let verifier = rustls_platform_verifier::Verifier::new(Arc::clone(&provider))
         .map_err(|error| failed(&error))?;
     Ok(SYSTEM
@@ -251,6 +271,12 @@ impl ServerCertVerifier for Pinned {
         now: UnixTime,
     ) -> std::result::Result<ServerCertVerified, rustls::Error> {
         let print = fingerprint(end_entity);
+        let chain = || {
+            iter::once(end_entity)
+                .chain(intermediates)
+                .map(|cert| cert.clone().into_owned())
+                .collect()
+        };
         let system = || {
             self.system.verify_server_cert(
                 end_entity,
@@ -267,7 +293,7 @@ impl ServerCertVerifier for Pinned {
         if self.pin.as_deref() == Some(print.as_str()) {
             // A phone keeps a code's certificate only where it needs it.
             let own = !from_code || self.unknown_issuer(&system(), end_entity, now);
-            self.refused.saw(print, own);
+            self.refused.saw(print, own, chain());
             return Ok(ServerCertVerified::assertion());
         }
         // While a phone joins, the server it reaches is the one its PC saw.
@@ -282,7 +308,7 @@ impl ServerCertVerifier for Pinned {
         // is, may be trusted by its fingerprint. An expired or misnamed one
         // of a public server stays refused.
         if checked.is_ok() {
-            self.refused.saw(print, false);
+            self.refused.saw(print, false, chain());
         } else if self.unknown_issuer(&checked, end_entity, now) {
             self.refused.refuse(print);
         }

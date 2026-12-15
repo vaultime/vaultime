@@ -8,6 +8,7 @@
 //! QR code, which carries the link's one-time secret.
 
 pub mod account;
+pub mod anchor;
 pub mod certificate;
 pub mod client;
 pub mod devices;

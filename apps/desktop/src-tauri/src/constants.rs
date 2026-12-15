@@ -1099,9 +1099,26 @@ pub const MAX_LEDGER_KEYS_PER_PC: usize = 64;
 /// Same as `MAX_LINK_REQUEST_HEX_CHARS` in the API's `constants.rs`, worked
 /// out there from the longest fields and `MAX_LEDGER_KEYS_PER_PC`.
 pub const LINK_REQUEST_MAX_HEX_CHARS: usize = 42_360;
+/// Characters of `bytes` in base64url without padding. Same as
+/// `base64_chars` in the API's `constants.rs`.
+pub const fn base64_chars(bytes: usize) -> usize {
+    (bytes * 4).div_ceil(3)
+}
+/// Bytes of the public key info of a P-384 key, without its outer header
+/// as webpki holds it, fixed by its format.
+pub const P384_KEY_INFO_BYTES: usize = 118;
+/// Most characters of the key of the authority a PC hands a phone and the
+/// phone keeps for its server, the one its server's certificate ends in:
+/// its public key info in base64url without padding, written beside the
+/// end of the authority's own certificate. As many as a P-384 key takes,
+/// the room the sign-in record leaves for both with its other parts at
+/// their longest, as `largest_steps_fit` builds it.
+pub const LINK_ANCHOR_MAX_CHARS: usize = base64_chars(P384_KEY_INFO_BYTES);
 /// Longest grant of a PC for a phone the server takes, as hex. Same as
 /// `MAX_LINK_GRANT_HEX_CHARS` in the API's `constants.rs`, worked out there
-/// from the longest fields and `MAX_LEDGER_KEYS_PER_PC`.
+/// from the longest fields and `MAX_LEDGER_KEYS_PER_PC`. A grant carries
+/// the authority of its server only within it, so the answer to a claim
+/// stays within what a phone reads, also one of 0.8.
 pub const LINK_GRANT_MAX_HEX_CHARS: usize = 37_012;
 /// The id an image goes by on the cloud server, an HMAC-SHA256 as hex,
 /// fixed by its format.

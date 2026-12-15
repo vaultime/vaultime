@@ -189,6 +189,105 @@ impl TestCertificate {
             .unwrap();
         (Self::of(&cert, &key), authority.der().clone())
     }
+
+    /// The chain the server shows, the certificate first.
+    pub fn chain(&self) -> &[CertificateDer<'static>] {
+        &self.chain
+    }
+
+    /// The same, with `more` sent after its chain.
+    pub fn sent_with(mut self, more: CertificateDer<'static>) -> Self {
+        self.chain.push(more);
+        self
+    }
+}
+
+/// The parameters of a certificate named `name` that may sign others.
+pub fn issuer_params(name: &str) -> rcgen::CertificateParams {
+    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params.distinguished_name = rcgen::DistinguishedName::new();
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, name);
+    params
+}
+
+/// An authority at home with an intermediate between its root and the
+/// certificates it signs. Each one `new` makes has the same names, as an
+/// authority set up anew does.
+pub struct TestAuthority {
+    root_params: rcgen::CertificateParams,
+    root: rcgen::CertifiedIssuer<'static, rcgen::KeyPair>,
+    intermediate: rcgen::CertifiedIssuer<'static, rcgen::KeyPair>,
+}
+
+impl TestAuthority {
+    pub fn new() -> Self {
+        Self::with_key(rcgen::KeyPair::generate().unwrap())
+    }
+
+    /// One whose root has `key`.
+    pub fn with_key(key: rcgen::KeyPair) -> Self {
+        Self::of(
+            issuer_params("Test Root"),
+            key,
+            issuer_params("Test Intermediate"),
+        )
+    }
+
+    /// One whose root of `root` has `key`, with an intermediate of
+    /// `intermediate`.
+    pub fn of(
+        root: rcgen::CertificateParams,
+        key: rcgen::KeyPair,
+        intermediate: rcgen::CertificateParams,
+    ) -> Self {
+        let root_params = root.clone();
+        let root = rcgen::CertifiedIssuer::self_signed(root, key).unwrap();
+        let intermediate = rcgen::CertifiedIssuer::signed_by(
+            intermediate,
+            rcgen::KeyPair::generate().unwrap(),
+            &root,
+        )
+        .unwrap();
+        Self {
+            root_params,
+            root,
+            intermediate,
+        }
+    }
+
+    /// The root, as a system trusts it.
+    pub fn root(&self) -> CertificateDer<'static> {
+        self.root.der().clone()
+    }
+
+    /// The root with its name and key as the root of `other` signed it, as a
+    /// server may send it along.
+    pub fn root_signed_by(&self, other: &Self) -> CertificateDer<'static> {
+        let key = rcgen::KeyPair::try_from(self.root.key().serialize_der().as_slice()).unwrap();
+        rcgen::CertifiedIssuer::signed_by(self.root_params.clone(), key, &other.root)
+            .unwrap()
+            .der()
+            .clone()
+    }
+
+    /// A new certificate for `name` with a key of its own, as the authority
+    /// renews them.
+    pub fn leaf(&self, name: &str) -> TestCertificate {
+        self.sign(rcgen::CertificateParams::new(vec![name.to_owned()]).unwrap())
+    }
+
+    /// A new certificate of `params` with a key of its own.
+    pub fn sign(&self, params: rcgen::CertificateParams) -> TestCertificate {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = params.signed_by(&key, &self.intermediate).unwrap();
+        TestCertificate {
+            chain: vec![cert.der().clone(), self.intermediate.der().clone()],
+            ..TestCertificate::of(&cert, &key)
+        }
+    }
 }
 
 /// Like `serve`, over https with a self-signed certificate made for the

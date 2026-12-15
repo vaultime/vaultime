@@ -25,13 +25,14 @@ use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::account::{SessionReply, plain_label_for, stored_of};
+use super::anchor::{self, Anchor};
 use super::client::{Once, Refusal, RequestId, Server, read as read_json};
 use super::keys::AccountKey;
 use super::session::{self, Online};
 use super::tags::Tags;
 use crate::assets::is_plain_name;
 use crate::backup::crypto::seal_pc_name;
-use crate::constants::{LINK_CODE_DIGITS, MAX_SCAN_FRAME_PIXELS};
+use crate::constants::{LINK_CODE_DIGITS, LINK_GRANT_MAX_HEX_CHARS, MAX_SCAN_FRAME_PIXELS};
 use crate::db::repo::devices::clean_name;
 use crate::error::{Result, VaultimeError};
 use crate::hex;
@@ -167,6 +168,12 @@ pub struct Grant {
     /// holds, which prove it is the device it names.
     #[serde(default)]
     pub proofs: Vec<Proof>,
+    /// The authority the server's chain ends in, among those this PC's
+    /// system trusts, for a phone whose own checks refuse the chain. None
+    /// where the PC found none, as for a server's own certificate, and in
+    /// the grant of a PC before 0.9.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<Anchor>,
 }
 
 /// What both sides of a link know before the phone's request, which the
@@ -427,6 +434,9 @@ struct Opened {
     own: StaticSecret,
     id: String,
     joined: Option<(PhoneRequest, Agreement, Standing)>,
+    /// The authority the chain of the certificate the code names ends in,
+    /// which the grant hands the phone.
+    anchor: Option<Anchor>,
 }
 
 static OPENED: Mutex<Option<Opened>> = Mutex::new(None);
@@ -468,12 +478,17 @@ pub fn open(online: &Online) -> Result<OpenedLink> {
                 .json(&json!({ "id": id }))
         })?
         .map_err(Refusal::into_error)?;
-    let certificate = fresh
-        .seen()
+    let seen = fresh.seen();
+    let certificate = seen
+        .as_ref()
         .and_then(|seen| pin_bytes(&seen.fingerprint))
         .ok_or_else(|| {
             VaultimeError::Cloud("could not tell which certificate the server showed".into())
         })?;
+    // Only a chain the system's checks let through ends in one of its roots.
+    let anchor = seen
+        .filter(|seen| !seen.own)
+        .and_then(|seen| anchor::find(address, &seen.chain));
     let code = LinkCode {
         server: address.to_owned(),
         account_id: online.account_id.clone(),
@@ -491,6 +506,7 @@ pub fn open(online: &Online) -> Result<OpenedLink> {
         own,
         id,
         joined: None,
+        anchor,
     });
     Ok(OpenedLink {
         text,
@@ -662,6 +678,7 @@ pub fn approve(online: &Online, own: &OwnLedger) -> Result<()> {
         proofs: own.proofs(Side::Pc, &ledger_keys, agreement.heard())?,
         device_id: own.device_id.clone(),
         ledger_keys,
+        anchor: link.anchor.clone(),
     };
     let body = json!({
         "device": {
@@ -674,13 +691,29 @@ pub fn approve(online: &Online, own: &OwnLedger) -> Result<()> {
                 .transpose()?,
         },
         "claim_hash": request.claim_hash,
-        "grant": agreement.seal_grant(&grant)?,
+        "grant": sealed_within(agreement, grant)?,
     });
     let path = format!("/v2/links/{}/approve", link.id);
     online
         .change::<Value>(Method::POST, &path, Some(&body))?
         .map_err(Refusal::into_error)?;
     Ok(())
+}
+
+/// `grant` sealed with `agreement`, without its authority where the grant
+/// would pass `LINK_GRANT_MAX_HEX_CHARS` with it, so the answer to the
+/// phone's claim stays within what a phone reads, also one of 0.8, and the
+/// phone keeps the certificate instead. Only a PC that sends nearly as many
+/// ledger keys as a server keeps for it leaves no room.
+fn sealed_within(agreement: &Agreement, grant: Grant) -> Result<String> {
+    let sealed = agreement.seal_grant(&grant)?;
+    if sealed.len() <= LINK_GRANT_MAX_HEX_CHARS || grant.anchor.is_none() {
+        return Ok(sealed);
+    }
+    agreement.seal_grant(&Grant {
+        anchor: None,
+        ..grant
+    })
 }
 
 /// Ends the link this PC opened, as when the player closes the code or
@@ -1172,12 +1205,14 @@ mod tests {
     use chrono::TimeDelta;
 
     use super::super::certificate;
-    use super::super::fake::{TestCertificate, serve, serve_tls_for, serve_tls_with};
+    use super::super::fake::{
+        TestAuthority, TestCertificate, serve, serve_tls_for, serve_tls_with,
+    };
     use super::*;
     use crate::cloud::record::Trust as RecordTrust;
     use crate::constants::{
-        ACCOUNT_KEY_BYTES, DEVICE_NAME_MAX_CHARS, LINK_GRANT_MAX_HEX_CHARS,
-        LINK_REQUEST_MAX_HEX_CHARS, MAX_LEDGER_KEYS_PER_PC,
+        ACCOUNT_KEY_BYTES, DEVICE_NAME_MAX_CHARS, LINK_REQUEST_MAX_HEX_CHARS,
+        MAX_LEDGER_KEYS_PER_PC,
     };
     use crate::error::PinnedBy;
     use crate::secure_storage;
@@ -1283,9 +1318,17 @@ mod tests {
             device_id: "pc-1".into(),
             ledger_keys: vec!["aa".repeat(32)],
             proofs: Vec::new(),
+            anchor: Some(anchor::largest()),
         };
         let sealed = on_pc.seal_grant(&grant).unwrap();
-        assert_eq!(on_phone.open_grant(&sealed), Some(grant));
+        assert_eq!(on_phone.open_grant(&sealed), Some(grant.clone()));
+        // The grant of an older PC names no authority.
+        let older = Grant {
+            anchor: None,
+            ..grant
+        };
+        let sealed = on_pc.seal_grant(&older).unwrap();
+        assert_eq!(on_phone.open_grant(&sealed), Some(older));
         let changed = transcript(&text, &phone_key, b"requests");
         let elsewhere = Agreement::new(&phone, &pc_key, &secret, changed).unwrap();
         assert_eq!(elsewhere.open_grant(&sealed), None);
@@ -1545,15 +1588,25 @@ mod tests {
         // A key with the key of 0.7 beside it, the longest a grant carries.
         let key = AccountKey::from_stored(&"7".repeat(4 * ACCOUNT_KEY_BYTES)).unwrap();
         let pc = many_keys(&"f".repeat(64));
-        let ledger_keys = pc.sent_keys();
-        let grant = Grant {
-            account_key: key.stored().into(),
-            proofs: full_proofs(&ledger_keys),
-            device_id: pc.device_id.clone(),
-            ledger_keys,
-        };
-        let sealed = joining.agreement.seal_grant(&grant).unwrap();
-        assert!(sealed.len() <= LINK_GRANT_MAX_HEX_CHARS, "{}", sealed.len());
+        // Every ledger key a PC sends leaves no room for the largest
+        // authority, and one key fewer does.
+        for (count, room) in [
+            (MAX_LEDGER_KEYS_PER_PC, false),
+            (MAX_LEDGER_KEYS_PER_PC - 1, true),
+        ] {
+            let ledger_keys: Vec<String> = pc.sent_keys().into_iter().take(count).collect();
+            let grant = Grant {
+                account_key: key.stored().into(),
+                proofs: full_proofs(&ledger_keys),
+                device_id: pc.device_id.clone(),
+                ledger_keys,
+                anchor: Some(anchor::largest()),
+            };
+            let sealed = sealed_within(&joining.agreement, grant).unwrap();
+            assert!(sealed.len() <= LINK_GRANT_MAX_HEX_CHARS, "{}", sealed.len());
+            let opened = joining.agreement.open_grant(&sealed).unwrap();
+            assert_eq!(opened.anchor.is_some(), room);
+        }
     }
 
     /// The fingerprint of a certificate no test server shows.
@@ -1589,6 +1642,7 @@ mod tests {
             own,
             id,
             joined: None,
+            anchor: None,
         }
     }
 
@@ -1754,6 +1808,34 @@ mod tests {
     }
 
     #[test]
+    fn grant_carries_found_authority() {
+        // The authority found as the link opened reaches the phone sealed.
+        let _turn = turn();
+        let key = AccountKey::new().unwrap();
+        let mut link = opened_link("https://vaultime.example.com", &key, &any_pin());
+        let found = anchor::of_root(&TestAuthority::new().root());
+        link.anchor = Some(found.clone());
+        let pc = device("pc-1", "a");
+        let (joining, request) = joined_by(&link, &device("phone-1", "b"));
+        link.joined = Some(
+            read_request(&link, Some(&request), &pc, &nobody)
+                .unwrap()
+                .unwrap(),
+        );
+        let challenge = json!({ "challenge": "c1", "replay": 1 }).to_string();
+        let (address, served) = serve(vec![("200 OK", challenge), ("200 OK", "{}".into())]);
+        let online = signed_in(&address, &key);
+        *opened() = Some(link);
+        approve(&online, &pc).unwrap();
+        *opened() = None;
+        let requests = served.join().unwrap();
+        assert!(requests[1].head.starts_with("POST /v2/links/"));
+        let sealed = requests[1].json()["grant"].as_str().unwrap().to_owned();
+        let grant = joining.agreement.open_grant(&sealed).unwrap();
+        assert_eq!(grant.anchor, Some(found));
+    }
+
+    #[test]
     fn unproven_phone_joins_without_keys() {
         let _turn = turn();
         let key = AccountKey::new().unwrap();
@@ -1911,6 +1993,7 @@ mod tests {
                 proofs: pc
                     .proofs(Side::Pc, &pc.sent_keys(), agreement.heard())
                     .unwrap(),
+                anchor: None,
             };
             let mut answers = vec![("200 OK", answer(&agreement, grant, handed_out(&key)))];
             if ends {
@@ -2370,16 +2453,19 @@ mod tests {
     #[test]
     fn qr_code_names_seen_certificate() {
         let _turn = turn();
-        let (certificate, authority) = TestCertificate::signed();
+        let authority = TestAuthority::new();
+        let certificate = authority.leaf("127.0.0.1");
         let pin = certificate.fingerprint.clone();
-        // The PC trusts the server through an authority of its system.
-        certificate::trust_authority(Some(authority));
+        // The PC trusts the server through an authority of its system,
+        // which the grant hands the phone.
+        certificate::trust_authority(Some(authority.root()));
         let expires = json!({ "expires_at": Utc::now() + TimeDelta::minutes(5) }).to_string();
         let (address, served) = serve_tls_for(certificate, |_| vec![("201 Created", expires)]);
         let online = signed_in(&address, &AccountKey::new().unwrap());
         let shown = open(&online).unwrap();
         certificate::trust_authority(None);
-        *opened() = None;
+        let found = opened().take().unwrap().anchor;
+        assert_eq!(found, Some(anchor::of_root(&authority.root())));
         let code = LinkCode::parse(&shown.text).unwrap();
         assert_eq!(code.pin(), pin);
         assert_eq!(

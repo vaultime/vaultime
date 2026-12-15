@@ -54,6 +54,9 @@ reqwest = { version = "0.13", features = ["blocking", "json"] }
 # The same as reqwest uses, for the checks of a server's own certificate.
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 rustls-platform-verifier = "0.7"
+# Already in the build through rustls, to read the issuer a certificate
+# names, which the authority a phone keeps for its server goes by.
+rustls-webpki = { version = "0.103", default-features = false }
 rqrr = { version = "0.11", default-features = false }
 rusqlite = { version = "0.44", features = ["bundled"] }
 semver = "1"
@@ -77,6 +80,10 @@ tauri-plugin-single-instance = "2.5"
 keyring = "4.2"
 tauri-plugin-updater = "2.13"
 rfd = { version = "0.18", default-features = false, features = ["gtk3", "common-controls-v6"] }
+# In the build on Linux through the system's certificate checks, for the
+# roots a PC trusts, the one of which its server's chain ends in going to a
+# phone that joins through it.
+rustls-native-certs = "0.8"
 
 # The cloud backup's certificate checks and credential store, which Android
 # hands the core through the app's context, and logcat for a panic before the
