@@ -55,12 +55,12 @@ describe("the year heatmap", () => {
     ]);
     // 1 January 2026 is a Thursday, the fourth day of a week that starts on Monday.
     const firstWeek = within(months[0]).getAllByRole("row")[0];
-    expect([...firstWeek.children].findIndex((day) => day.getAttribute("role") === "gridcell")).toBe(3);
+    expect(within(firstWeek).getAllByRole("gridcell").findIndex((day) => day.id)).toBe(3);
     // Every day up to today, once.
-    const days = within(grid).getAllByRole("gridcell");
+    const days = within(grid).getAllByRole("gridcell", { name: /./ });
     expect(days).toHaveLength(332);
     expect(new Set(days.map((day) => day.id)).size).toBe(days.length);
-    expect(within(months[11]).queryAllByRole("gridcell")).toHaveLength(0);
+    expect(within(months[11]).queryAllByRole("gridcell", { name: /./ })).toHaveLength(0);
   });
 
   it("says days open the journal", () => {
@@ -82,6 +82,17 @@ describe("the year heatmap", () => {
     expect(at(grid)).toBe("heatmap-2026-11-27");
     press(grid, "ArrowUp");
     expect(at(grid)).toBe("heatmap-2026-11-20");
+  });
+
+  it("keeps days under their weeks", () => {
+    // Blank days stay cells of their row, so each day sits under its week's header.
+    const { grid } = show(HEATMAP_MONTHS_BELOW_PX);
+    const [header, ...rows] = within(grid).getAllByRole("row");
+    const weeks = within(header).getAllByRole("columnheader").length - 1;
+    for (const row of rows) expect(within(row).getAllByRole("gridcell")).toHaveLength(weeks);
+    // 29 December 2025 opens the first week, so 5 January stands under the second.
+    expect(within(rows[0]).getAllByRole("gridcell")[1].getAttribute("aria-label")).toMatch(/5 January/);
+    expect(within(rows[3]).getAllByRole("gridcell")[0].getAttribute("aria-label")).toMatch(/1 January/);
   });
 
   it("wide box shows week columns", () => {

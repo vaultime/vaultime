@@ -278,10 +278,14 @@ const HeatmapMonths = memo(function HeatmapMonths({ year, ...props }: DayProps &
   );
 });
 
-/** One day, blank before it came, and left out where it belongs to the next or last stretch. */
+/**
+ * One day, blank before it came, and left out where it belongs to the next
+ * or last stretch. A blank day is an empty cell of its row, so a screen
+ * reader names every day under its own week.
+ */
 function Day({ day, shown, today, days, played, labelOf, ringed, onPoint, onOpenDay }: DayProps & { day: Date; shown: boolean }) {
   if (!shown || day.getTime() > today) {
-    return <span role="presentation" className={cn("aspect-square rounded-[2px]", shown ? "bg-raised/40" : "invisible")} />;
+    return <span role="gridcell" className={cn("aspect-square rounded-[2px]", shown ? "bg-raised/40" : "invisible")} />;
   }
   const key = toDayKey(day);
   const play = days.get(key);
