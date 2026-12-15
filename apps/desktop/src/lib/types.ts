@@ -28,6 +28,7 @@ import type { EarlierClockCheck } from "./bindings/EarlierClockCheck";
 import type { EarlierPlaytime } from "./bindings/EarlierPlaytime";
 import type { ExportFormat } from "./bindings/ExportFormat";
 import type { FolderMatch } from "./bindings/FolderMatch";
+import type { FirstPlay } from "./bindings/FirstPlay";
 import type { FolderKeyState } from "./bindings/FolderKeyState";
 import type { JoinOffer } from "./bindings/JoinOffer";
 import type { JoinStep } from "./bindings/JoinStep";
@@ -56,6 +57,7 @@ import type { MergeConflict } from "./bindings/MergeConflict";
 import type { MergeGame } from "./bindings/MergeGame";
 import type { MergePreview } from "./bindings/MergePreview";
 import type { MergeSummary } from "./bindings/MergeSummary";
+import type { MonthPlay } from "./bindings/MonthPlay";
 import type { NewGames } from "./bindings/NewGames";
 import type { NewRecoveryKey } from "./bindings/NewRecoveryKey";
 import type { NotableEvent } from "./bindings/NotableEvent";
@@ -121,7 +123,7 @@ import type { JournalWeekPlay as JournalWeekPlayRow } from "./bindings/JournalWe
 import type { WeekStatusChange as WeekStatusChangeRow } from "./bindings/WeekStatusChange";
 import type { WindowPresetView as WindowPresetViewRow } from "./bindings/WindowPresetView";
 import type { WindowSizeState as WindowSizeStateRow } from "./bindings/WindowSizeState";
-export type { ActiveSessions, AddedGame, ArtworkSource, AutoMerge, AwayTimer, BackupSnapshot, ChosenFolder, ClaimStatus, ClockGuess, CloudAccount, CloudBackupPayloadSummary, CloudBackupRestoreSummary, CloudDevice, CloudPc, CloudServerInfo, CloudStorage, CreateGameInput, CropRect, DayShare, Device, DiscoveredGame, EarlierCandidate, EarlierClockCheck, EarlierPlaytime, ExportFormat, FolderKeyState, FolderMatch, FolderPc, FolderStep, FolderStorage, Game, GameAssetView, GameChoice, GameLink, GameMilestones, GameTime, GameTotals, GuessedPlay, IgnoredProgram, JoinOffer, JoinStep, JournalDayPlay, LauncherPlay, LauncherTime, LedgerKeyState, LedgerReport, LinkEnd, LinkPreview, LinkStatus, LocalBackupSummary, LoginItem, MergeConflict, MergeGame, MergePreview, MergeSummary, Milestone, MilestoneWhat, NewGames, NewRecoveryKey, NextHourMark, NotableEvent, OldAccount, OpenedLink, OpenedPairing, OwnCopy, PairedDevice, PairedRemoved, PairedRole, PairedSync, PairingEnd, PairingStatus, PcTakeover, PendingKind, PendingStep, PeriodPlay, PhoneApp, PlayBefore, PlayBucket, PlayRun, PlayTotal, RecentPlay, RunPiece, SameGame, Screenshot, SeenGame, Session, SessionEvent, SessionList, SessionNote, SessionScreenshots, Setting, SharedPlay, ShownKey, SideBySideGroup, StartNotice, SteamPlaytimePreview, StepsAsideHint, Streak, StripPart, ThisPc, TopGame, TrackingDiagnostics, TrayStatus, TrimPreview, UpdateGameInput, UpdateStep, UsageRead, WaitingPlay, WindowLook, WindowWait, YearPlay };
+export type { ActiveSessions, AddedGame, ArtworkSource, AutoMerge, AwayTimer, BackupSnapshot, ChosenFolder, ClaimStatus, ClockGuess, CloudAccount, CloudBackupPayloadSummary, CloudBackupRestoreSummary, CloudDevice, CloudPc, CloudServerInfo, CloudStorage, CreateGameInput, CropRect, DayShare, Device, DiscoveredGame, EarlierCandidate, EarlierClockCheck, EarlierPlaytime, ExportFormat, FirstPlay, FolderKeyState, FolderMatch, FolderPc, FolderStep, FolderStorage, Game, GameAssetView, GameChoice, GameLink, GameMilestones, GameTime, GameTotals, GuessedPlay, IgnoredProgram, JoinOffer, JoinStep, JournalDayPlay, LauncherPlay, LauncherTime, LedgerKeyState, LedgerReport, LinkEnd, LinkPreview, LinkStatus, LocalBackupSummary, LoginItem, MergeConflict, MergeGame, MergePreview, MergeSummary, Milestone, MilestoneWhat, MonthPlay, NewGames, NewRecoveryKey, NextHourMark, NotableEvent, OldAccount, OpenedLink, OpenedPairing, OwnCopy, PairedDevice, PairedRemoved, PairedRole, PairedSync, PairingEnd, PairingStatus, PcTakeover, PendingKind, PendingStep, PeriodPlay, PhoneApp, PlayBefore, PlayBucket, PlayRun, PlayTotal, RecentPlay, RunPiece, SameGame, Screenshot, SeenGame, Session, SessionEvent, SessionList, SessionNote, SessionScreenshots, Setting, SharedPlay, ShownKey, SideBySideGroup, StartNotice, SteamPlaytimePreview, StepsAsideHint, Streak, StripPart, ThisPc, TopGame, TrackingDiagnostics, TrayStatus, TrimPreview, UpdateGameInput, UpdateStep, UsageRead, WaitingPlay, WindowLook, WindowWait, YearPlay };
 
 /**
  * The summary a backup on the server carries as its PC wrote it, so older ones lack newer fields. One whose

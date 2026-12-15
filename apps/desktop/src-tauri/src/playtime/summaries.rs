@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Play summed up for the pages: a year for the stats, the last days for the
-//! library and today for the live bar and the tray. Time counts on the day
-//! it happened.
+//! Play summed up for the pages: a year or a month for the stats, the last
+//! days for the library and today for the live bar and the tray. Time
+//! counts on the day it happened.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{NaiveDate, TimeDelta, TimeZone};
+use chrono::{DateTime, Months, NaiveDate, TimeDelta, TimeZone};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
@@ -20,14 +20,16 @@ use crate::db::models::Session;
 use crate::db::repo::games;
 use crate::db::repo::map_db;
 use crate::db::repo::sessions::row_to_session;
-use crate::error::Result;
+use crate::error::{Result, VaultimeError};
 use crate::integrity;
-use crate::playtime::journal::{GameTime, TopGame, game_times, local_day, split_times, top_game};
+use crate::playtime::journal::{
+    GameTime, TopGame, earlier_by_game, game_times, local_day, split_times, top_game,
+};
 use crate::playtime::slices::{slices_from, wall_ms};
 use crate::playtime::totals::{
     Bucket, LauncherPlay, PeriodPlay, PlayTotal, StatsTotals, day_start_ms, day_totals_in,
-    first_play_ms, launcher_play, placed_until, running_ids, running_sessions, running_spans,
-    show_counted_in, show_linked_games, stats_totals,
+    first_play_ms, launcher_play, placed_until, play_totals_in, running_ids, running_sessions,
+    running_spans, show_counted_in, show_linked_games, stats_totals, stored_play_before,
 };
 use crate::tracking::live::LiveSessions;
 
@@ -94,6 +96,37 @@ pub struct YearPlay {
     /// Each launcher's time in the year, by the copy that recorded it, the
     /// most first.
     pub launchers: Vec<LauncherPlay>,
+}
+
+/// A month of play for the stats page and the recap of the journal.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct MonthPlay {
+    /// The month counted as a year is, its one period the month.
+    pub play: YearPlay,
+    /// Games whose first play of all lies in the month, by the game each
+    /// counts as, the earliest first. None with play from before Vaultime,
+    /// and none in the month the history begins in, which has nothing
+    /// before it to be new against.
+    pub new_games: Vec<FirstPlay>,
+    /// The runtime of the game played most in the month by hour of the day,
+    /// midnight first, as a game's page counts its hours, empty without one.
+    pub top_game_hours: Vec<i64>,
+    /// The local day the first play of all lies on, "2026-11-19", of any
+    /// device, when it lies in the month, so the history begins in it. Null
+    /// for every other month.
+    pub began_on: Option<String>,
+}
+
+/// A game's first play of all, by the game it counts as.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct FirstPlay {
+    /// The game shown, which installs linked to it count as.
+    pub game_id: String,
+    /// Where its first play lies, see `totals::first_play_ms`, as the clock
+    /// showed it.
+    pub at: String,
 }
 
 /// The last few days of play, for the library.
@@ -295,6 +328,146 @@ pub fn all_time_play<Tz: TimeZone>(
             now_ms,
         )
     })
+}
+
+/// The month `month` of `year`, January as 1, for the stats page and the
+/// recap of the journal, counted as a year is, with `today` and `now_ms`
+/// for the running sessions and the current streak. Refused for a month
+/// outside 1 to 12.
+pub fn month_play<Tz: TimeZone>(
+    db: &Database,
+    live: &LiveSessions,
+    tz: &Tz,
+    (year, month): (i32, u32),
+    today: NaiveDate,
+    now_ms: i64,
+) -> Result<MonthPlay> {
+    let first = NaiveDate::from_ymd_opt(year, month, 1);
+    let next = first.and_then(|first| first.checked_add_months(Months::new(1)));
+    let (Some(first), Some(next)) = (first, next) else {
+        return Err(VaultimeError::Invalid(format!(
+            "not a month: {month} of {year}"
+        )));
+    };
+    // One copy of the counters, so a tick meanwhile moves no part of it.
+    let live = &live.snapshot();
+    db.with_transaction(|conn| {
+        let play = play_between(conn, live, tz, (first, next), Bucket::Month, today, now_ms)?;
+        let (from_ms, to_ms) = (day_start_ms(tz, first), day_start_ms(tz, next));
+        // A stored quarter hour before the month shows at once that play lies
+        // before it. Only without one is the first play of all weighed, which
+        // reads the running sessions.
+        let (played_before, began_ms) = if stored_play_before(conn, None, from_ms)? {
+            (true, None)
+        } else {
+            let first_ms = first_play_ms(conn, live, None, now_ms)?;
+            (
+                first_ms.is_some_and(|ms| ms < from_ms),
+                first_ms.filter(|ms| (from_ms..to_ms).contains(ms)),
+            )
+        };
+        // None in the month the history begins in, or one before it.
+        let new_games = if played_before {
+            first_plays_in(conn, live, &play, (from_ms, to_ms), now_ms)?
+        } else {
+            Vec::new()
+        };
+        let top_game_hours = match play.split.first() {
+            Some(top) => hours_of(conn, live, tz, (first, next), &top.game_id, now_ms)?,
+            None => Vec::new(),
+        };
+        Ok(MonthPlay {
+            play,
+            new_games,
+            top_game_hours,
+            began_on: began_ms
+                .and_then(|ms| local_day(tz, ms))
+                .map(|day| day.format("%Y-%m-%d").to_string()),
+        })
+    })
+}
+
+/// The games of `play` whose first play of all, see `first_play_ms`, lies
+/// from `from_ms` up to `to_ms`, by the game each counts as, the earliest
+/// first, then the smaller id, and none with play from before Vaultime.
+/// Every such first play is a quarter hour with time or the start of a
+/// session that is play, so the games with time in the stretch and those
+/// whose sessions with play started in it hold them all.
+fn first_plays_in(
+    conn: &rusqlite::Connection,
+    live: &LiveSessions,
+    play: &YearPlay,
+    (from_ms, to_ms): (i64, i64),
+    now_ms: i64,
+) -> Result<Vec<FirstPlay>> {
+    let candidates: BTreeSet<&str> = play
+        .games
+        .iter()
+        .filter(|game| game.runtime_ms > 0)
+        .map(|game| game.game_id.as_str())
+        .chain(play.sessions_by_game.keys().map(String::as_str))
+        .collect();
+    let mut firsts = Vec::new();
+    for game_id in candidates {
+        // Most games show play before the month in a stored quarter hour.
+        if stored_play_before(conn, Some(game_id), from_ms)? {
+            continue;
+        }
+        let first = first_play_ms(conn, live, Some(game_id), now_ms)?;
+        if let Some(at) = first.filter(|at| (from_ms..to_ms).contains(at)) {
+            firsts.push((at, game_id));
+        }
+    }
+    if firsts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let earlier = earlier_by_game(&crate::earlier::shown_earlier_playtime_in(conn)?);
+    firsts.retain(|(_, game_id)| earlier.get(*game_id).is_none_or(|ms| *ms <= 0));
+    firsts.sort_unstable();
+    Ok(firsts
+        .into_iter()
+        .filter_map(|(at, game_id)| {
+            Some(FirstPlay {
+                game_id: game_id.to_owned(),
+                at: integrity::format_timestamp(DateTime::from_timestamp_millis(at)?),
+            })
+        })
+        .collect())
+}
+
+/// The runtime of `game_id` and the games linked to it on the local days
+/// `first` up to `next` by hour of the day, midnight first, as a game's
+/// page counts its hours: each hour of the week, added up by its hour.
+fn hours_of<Tz: TimeZone>(
+    conn: &rusqlite::Connection,
+    live: &LiveSessions,
+    tz: &Tz,
+    (first, next): (NaiveDate, NaiveDate),
+    game_id: &str,
+    now_ms: i64,
+) -> Result<Vec<i64>> {
+    let day = usize::try_from(TimeDelta::days(1).num_hours()).unwrap_or_default();
+    let mut hours = vec![0; day];
+    let totals = play_totals_in(
+        conn,
+        live,
+        tz,
+        (first, next),
+        Bucket::HourOfWeek,
+        Some(game_id),
+        now_ms,
+    )?;
+    for total in totals {
+        // The weekday and the hour, "4-21".
+        let hour = total
+            .bucket
+            .split_once('-')
+            .and_then(|(_, hour)| hour.parse::<usize>().ok());
+        if let Some(slot) = hour.and_then(|hour| hours.get_mut(hour)) {
+            *slot += total.runtime_ms;
+        }
+    }
+    Ok(hours)
 }
 
 /// Each launcher's part of all the time played up to today, with each
@@ -1585,6 +1758,477 @@ mod tests {
             db.with_conn(|conn| played_on(conn, &LiveSessions::default(), &Berlin, today, now))
                 .unwrap(),
             120 * MINUTE
+        );
+    }
+
+    /// `month` of 2026 in Berlin as of `now`.
+    fn month_at(db: &Database, live: &LiveSessions, month: u32, now: &str) -> MonthPlay {
+        let now = utc(now).timestamp_millis();
+        month_play(
+            db,
+            live,
+            &Berlin,
+            (2026, month),
+            today_of(&Berlin, now),
+            now,
+        )
+        .unwrap()
+    }
+
+    /// `month` of 2026 as of Thursday 3 December, 20:30 in Berlin.
+    fn month_of(db: &Database, month: u32) -> MonthPlay {
+        month_at(db, &LiveSessions::default(), month, "2026-12-03T19:30:00Z")
+    }
+
+    fn first_play(game_id: &str, at: &str) -> FirstPlay {
+        FirstPlay {
+            game_id: game_id.into(),
+            at: at.into(),
+        }
+    }
+
+    #[test]
+    fn month_splits_play_at_midnight() {
+        let db = database();
+        let one = game(&db, "One");
+        // 23:00 on 30 November to 02:00 on 1 December in Berlin.
+        let night = played(&db, &one, "2026-11-30T22:00:00Z", 180);
+        let (november, december) = (month_of(&db, 11), month_of(&db, 12));
+        assert_eq!(minutes(&november.play.periods), [("2026-11", 60, 60, 0)]);
+        assert_eq!(minutes(&december.play.periods), [("2026-12", 120, 120, 0)]);
+        assert_eq!(
+            (november.play.days_played, december.play.days_played),
+            (1, 1)
+        );
+        // The session counts in the month it started.
+        assert_eq!(november.play.sessions_count, 1);
+        assert_eq!(
+            november.play.longest_session.map(|each| each.id),
+            Some(night)
+        );
+        assert_eq!(december.play.sessions_count, 0);
+        assert!(december.play.longest_session.is_none());
+    }
+
+    #[test]
+    fn month_longest_skips_suspicious() {
+        let db = database();
+        let one = game(&db, "One");
+        let doubtful = played(&db, &one, "2026-11-10T18:00:00Z", 240);
+        played(&db, &one, "2026-11-12T18:00:00Z", 60);
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE sessions SET integrity_status = 'suspicious' WHERE id = ?1",
+                [&doubtful],
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+        // Open on the laptop, so it counts up to its last event there.
+        left_open_on_laptop(&db, &one, "2026-11-14T18:00:00Z", 90);
+        let november = month_of(&db, 11);
+        let longest = november.play.longest_session.unwrap();
+        assert_eq!(
+            (
+                longest.counted_runtime_ms,
+                longest.still_running_on.as_deref()
+            ),
+            (90 * MINUTE, Some("laptop"))
+        );
+        // The Suspicious session still counts its time.
+        assert_eq!(november.play.played_ms, 390 * MINUTE);
+    }
+
+    #[test]
+    fn month_refuses_outside_year() {
+        let db = database();
+        let now = utc("2026-12-03T19:30:00Z").timestamp_millis();
+        for month in [0, 13] {
+            let read = month_play(
+                &db,
+                &LiveSessions::default(),
+                &Berlin,
+                (2026, month),
+                date("2026-12-03"),
+                now,
+            );
+            assert!(matches!(read, Err(VaultimeError::Invalid(_))), "{month}");
+        }
+    }
+
+    #[test]
+    fn new_games_first_played_in_month() {
+        let db = database();
+        let (old, fresh, later) = (game(&db, "Old"), game(&db, "Fresh"), game(&db, "Later"));
+        played(&db, &old, "2026-10-20T18:00:00Z", 60);
+        played(&db, &old, "2026-11-02T18:00:00Z", 60);
+        played(&db, &later, "2026-11-21T18:00:00Z", 30);
+        played(&db, &fresh, "2026-11-10T18:00:00Z", 45);
+        played(&db, &fresh, "2026-11-12T18:00:00Z", 45);
+        played(&db, &fresh, "2026-12-02T18:00:00Z", 30);
+        let november = month_of(&db, 11);
+        assert_eq!(
+            november.new_games,
+            [
+                first_play(&fresh, "2026-11-10T18:00:00.000Z"),
+                first_play(&later, "2026-11-21T18:00:00.000Z")
+            ]
+        );
+        // The history began in October.
+        assert_eq!(november.began_on, None);
+        assert_eq!(month_of(&db, 10).began_on.as_deref(), Some("2026-10-20"));
+        // Played again later, it is new only in the month it began.
+        assert!(month_of(&db, 12).new_games.is_empty());
+    }
+
+    #[test]
+    fn linked_install_counts_as_target() {
+        let db = database();
+        let (steam, gog) = (game(&db, "Steam"), game(&db, "GOG"));
+        let (fresh, fresh_gog) = (game(&db, "Fresh"), game(&db, "Fresh GOG"));
+        games::link_game(&db, &gog, Some(&steam)).unwrap();
+        games::link_game(&db, &fresh_gog, Some(&fresh)).unwrap();
+        played(&db, &steam, "2026-10-20T18:00:00Z", 60);
+        // A GOG install of the game played in October, first run now.
+        played(&db, &gog, "2026-11-05T18:00:00Z", 90);
+        // A new game first played through its GOG install.
+        played(&db, &fresh_gog, "2026-11-08T18:00:00Z", 30);
+        played(&db, &fresh, "2026-11-15T18:00:00Z", 30);
+        let november = month_of(&db, 11);
+        assert_eq!(
+            november.new_games,
+            [first_play(&fresh, "2026-11-08T18:00:00.000Z")]
+        );
+        assert_eq!(november.play.top_game.map(|top| top.game_id), Some(steam));
+    }
+
+    #[test]
+    fn earlier_playtime_never_new() {
+        use crate::db::models::EarlierPlaytime;
+        use crate::db::repo::earlier_playtime;
+        let db = database();
+        let (old, imported, unplayed) = (
+            game(&db, "Old"),
+            game(&db, "Imported"),
+            game(&db, "Unplayed"),
+        );
+        played(&db, &old, "2026-10-20T18:00:00Z", 60);
+        played(&db, &imported, "2026-11-05T18:00:00Z", 60);
+        played(&db, &unplayed, "2026-11-06T18:00:00Z", 60);
+        let entry = |game_id: &str, launcher_minutes: i64| EarlierPlaytime {
+            game_id: game_id.into(),
+            source: "gog".into(),
+            launcher_minutes,
+            tracked_before_ms: 0,
+            earlier_ms: 0,
+            last_played_at: None,
+            imported_at: "2026-11-01T10:00:00.000Z".into(),
+        };
+        // An import without minutes holds no play from before Vaultime.
+        earlier_playtime::replace_earlier_playtime(
+            &db,
+            &[entry(&imported, 300), entry(&unplayed, 0)],
+        )
+        .unwrap();
+        let new_games: Vec<String> = month_of(&db, 11)
+            .new_games
+            .into_iter()
+            .map(|first| first.game_id)
+            .collect();
+        assert_eq!(new_games, [unplayed]);
+    }
+
+    #[test]
+    fn first_month_has_no_new_games() {
+        let db = database();
+        let (one, two, three) = (game(&db, "One"), game(&db, "Two"), game(&db, "Three"));
+        played(&db, &one, "2026-11-19T18:00:00Z", 60);
+        played(&db, &two, "2026-11-25T18:00:00Z", 60);
+        played(&db, &three, "2026-12-02T18:00:00Z", 30);
+        let november = month_of(&db, 11);
+        assert!(november.new_games.is_empty());
+        assert_eq!(november.began_on.as_deref(), Some("2026-11-19"));
+        // The next month has November before it.
+        assert_eq!(
+            month_of(&db, 12).new_games,
+            [first_play(&three, "2026-12-02T18:00:00.000Z")]
+        );
+        assert_eq!(month_of(&db, 12).began_on, None);
+        let empty = month_of(&database(), 11);
+        assert_eq!((empty.new_games.len(), empty.began_on), (0, None));
+    }
+
+    #[test]
+    fn top_game_hours_by_hour() {
+        let db = database();
+        let (top, copy, other) = (game(&db, "Top"), game(&db, "Top GOG"), game(&db, "Other"));
+        games::link_game(&db, &copy, Some(&top)).unwrap();
+        // 19:00 to 21:00 in Berlin on two Mondays, and 23:30 to 00:30 once.
+        played(&db, &top, "2026-11-02T18:00:00Z", 120);
+        played(&db, &top, "2026-11-09T18:00:00Z", 120);
+        played(&db, &top, "2026-11-14T22:30:00Z", 60);
+        // Its linked install at 11:00, and another game in the morning.
+        played(&db, &copy, "2026-11-20T10:00:00Z", 30);
+        played(&db, &other, "2026-11-03T07:00:00Z", 60);
+        let november = month_of(&db, 11);
+        assert_eq!(november.play.split[0].game_id, top);
+        let hours: Vec<i64> = november
+            .top_game_hours
+            .iter()
+            .map(|ms| ms / MINUTE)
+            .collect();
+        assert_eq!(hours.len(), 24);
+        assert_eq!(
+            (
+                hours[0], hours[8], hours[11], hours[19], hours[20], hours[23]
+            ),
+            (30, 0, 30, 120, 120, 30)
+        );
+        assert_eq!(hours.iter().sum::<i64>(), 330);
+        assert!(month_of(&db, 9).top_game_hours.is_empty());
+    }
+
+    #[test]
+    fn trim_moves_month_total() {
+        use crate::db::repo::corrections;
+        let db = database();
+        let one = game(&db, "One");
+        // 23:00 on 30 November to 02:00 on 1 December in Berlin, left running.
+        let night = played(&db, &one, "2026-11-30T22:00:00Z", 180);
+        played(&db, &one, "2026-11-02T18:00:00Z", 30);
+        corrections::trim_session(&db, &night, "2026-11-30T22:40:00.000Z", "Fell asleep").unwrap();
+        let (november, december) = (month_of(&db, 11), month_of(&db, 12));
+        assert_eq!(november.play.played_ms, 70 * MINUTE);
+        assert_eq!(december.play.played_ms, 0);
+        let longest = november.play.longest_session.unwrap();
+        assert_eq!(
+            (longest.id, longest.counted_runtime_ms),
+            (night, 40 * MINUTE)
+        );
+    }
+
+    #[test]
+    fn running_session_counts_this_month() {
+        use crate::integrity::ledger;
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        let db = database();
+        let (old, fresh) = (game(&db, "Old"), game(&db, "Fresh"));
+        played(&db, &old, "2026-11-20T18:00:00Z", 60);
+        let running = crate::db::repo::sessions::create_session_at(
+            &db,
+            &fresh,
+            "device",
+            utc("2026-12-03T18:00:00Z"),
+        )
+        .unwrap();
+        let live = LiveSessions::default();
+        live.update(
+            &running.id,
+            crate::tracking::live::LiveCounters {
+                runtime_ms: 30 * MINUTE,
+                active_ms: 30 * MINUTE,
+                idle_ms: 0,
+            },
+            utc("2026-12-03T18:30:00Z"),
+        );
+        let december = month_at(&db, &live, 12, "2026-12-03T18:30:00Z");
+        assert_eq!(december.play.played_ms, 30 * MINUTE);
+        assert_eq!(
+            (december.play.sessions_count, december.play.current_streak),
+            (1, 1)
+        );
+        assert_eq!(
+            december.new_games,
+            [first_play(&fresh, "2026-12-03T18:00:00.000Z")]
+        );
+        assert_eq!(december.top_game_hours[19], 30 * MINUTE);
+        ledger::act_as(None);
+    }
+
+    /// A session of `game_id` the tracker here runs since `start`, with `minutes` of it counted, all active.
+    fn running_here(db: &Database, live: &LiveSessions, game_id: &str, start: &str, minutes: i64) {
+        let running =
+            crate::db::repo::sessions::create_session_at(db, game_id, "device", utc(start))
+                .unwrap();
+        live.update(
+            &running.id,
+            crate::tracking::live::LiveCounters {
+                runtime_ms: minutes * MINUTE,
+                active_ms: minutes * MINUTE,
+                idle_ms: 0,
+            },
+            utc(start) + TimeDelta::minutes(minutes),
+        );
+    }
+
+    #[test]
+    fn running_since_last_month_not_new() {
+        use crate::integrity::ledger;
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        let db = database();
+        let (old, night) = (game(&db, "Old"), game(&db, "Night"));
+        played(&db, &old, "2026-10-20T18:00:00Z", 60);
+        // Running here since 23:00 on 30 November in Berlin, and nowhere else.
+        let live = LiveSessions::default();
+        running_here(&db, &live, &night, "2026-11-30T22:00:00Z", 120);
+        let now = "2026-12-01T00:00:00Z";
+        let december = month_at(&db, &live, 12, now);
+        assert_eq!(december.play.played_ms, 60 * MINUTE);
+        assert!(december.new_games.is_empty());
+        assert_eq!(
+            month_at(&db, &live, 11, now).new_games,
+            [first_play(&night, "2026-11-30T22:00:00.000Z")]
+        );
+        ledger::act_as(None);
+    }
+
+    #[test]
+    fn history_begins_with_running() {
+        use crate::integrity::ledger;
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        let db = database();
+        let (night, fresh) = (game(&db, "Night"), game(&db, "Fresh"));
+        // No stored play before December, so the first play of all is read,
+        // which is the start of the session running here.
+        let live = LiveSessions::default();
+        running_here(&db, &live, &night, "2026-11-30T22:00:00Z", 240);
+        played(&db, &fresh, "2026-12-01T00:30:00Z", 30);
+        let now = "2026-12-01T02:00:00Z";
+        let december = month_at(&db, &live, 12, now);
+        assert_eq!(december.began_on, None);
+        assert_eq!(
+            december.new_games,
+            [first_play(&fresh, "2026-12-01T00:30:00.000Z")]
+        );
+        let november = month_at(&db, &live, 11, now);
+        assert_eq!(november.began_on.as_deref(), Some("2026-11-30"));
+        assert!(november.new_games.is_empty());
+        ledger::act_as(None);
+    }
+
+    #[test]
+    fn late_start_counts_in_month() {
+        let db = database();
+        let (old, late) = (game(&db, "Old"), game(&db, "Late"));
+        played(&db, &old, "2026-10-20T18:00:00Z", 60);
+        // Started at 23:50 on 30 November in Berlin, asleep until 00:10, then an hour of play.
+        let session = recorded(
+            &db,
+            &late,
+            "device",
+            "2026-11-30T22:50:00Z",
+            &[Mark::Gap(20), Mark::Check(80, 60, 60)],
+        );
+        let (november, december) = (month_of(&db, 11), month_of(&db, 12));
+        assert_eq!(
+            (november.play.played_ms, december.play.played_ms),
+            (0, 60 * MINUTE)
+        );
+        assert_eq!(december.play.days_played, 1);
+        // The session and its line belong to the day it started, so the game joined the journal in November.
+        assert_eq!(
+            november.play.longest_session.map(|each| each.id),
+            Some(session)
+        );
+        assert_eq!(
+            november.new_games,
+            [first_play(&late, "2026-11-30T22:50:00.000Z")]
+        );
+        assert!(december.new_games.is_empty());
+    }
+
+    #[test]
+    fn other_device_play_not_new() {
+        use crate::playtime::testing::running;
+        let db = database();
+        let (old, merged, open) = (game(&db, "Old"), game(&db, "Merged"), game(&db, "Open"));
+        played(&db, &old, "2026-10-20T18:00:00Z", 60);
+        // Merged from the laptop: one finished across midnight into December, one still open there.
+        recorded(
+            &db,
+            &merged,
+            "laptop",
+            "2026-11-30T22:00:00Z",
+            &[Mark::Check(180, 180, 180)],
+        );
+        running(
+            &db,
+            &open,
+            "laptop",
+            "2026-11-30T21:00:00Z",
+            &[Mark::Check(240, 240, 240)],
+        );
+        let december = month_of(&db, 12);
+        assert!(december.play.played_ms > 0);
+        assert!(december.new_games.is_empty());
+        let new_in_november: Vec<String> = month_of(&db, 11)
+            .new_games
+            .into_iter()
+            .map(|first| first.game_id)
+            .collect();
+        assert_eq!(new_in_november, [open, merged]);
+    }
+
+    #[test]
+    fn hidden_top_game_stays_top() {
+        use crate::db::models::UpdateGame;
+        let db = database();
+        let (old, secret, other) = (game(&db, "Old"), game(&db, "Secret"), game(&db, "Other"));
+        played(&db, &old, "2026-10-20T18:00:00Z", 60);
+        // 19:00 to 21:00 in Berlin.
+        played(&db, &secret, "2026-11-10T18:00:00Z", 120);
+        played(&db, &other, "2026-11-11T18:00:00Z", 30);
+        let hide = UpdateGame {
+            title: None,
+            executable_path: None,
+            install_folder: None,
+            launcher_source: None,
+            is_hidden: Some(true),
+        };
+        games::update_game(&db, &secret, &hide).unwrap();
+        // The core counts and marks it, the pages leave its name out.
+        let november = month_of(&db, 11);
+        let top = november.play.top_game.unwrap();
+        assert_eq!((top.game_id.as_str(), top.hidden), (secret.as_str(), true));
+        assert_eq!(november.top_game_hours[19], 60 * MINUTE);
+        let new_games: Vec<String> = november
+            .new_games
+            .into_iter()
+            .map(|first| first.game_id)
+            .collect();
+        assert_eq!(new_games, [secret, other]);
+    }
+
+    #[test]
+    fn month_starts_after_skipped_midnight() {
+        use chrono_tz::America::Asuncion;
+        let db = database();
+        let (one, two) = (game(&db, "One"), game(&db, "Two"));
+        // Asuncion's clocks jumped from midnight to 01:00 on 1 October 2023.
+        // 23:30 on 30 September to 01:30 on 1 October, an hour on the clock.
+        played(&db, &one, "2023-10-01T03:30:00Z", 60);
+        // 02:00 to 02:20 on 1 October, after the first.
+        played(&db, &two, "2023-10-01T05:00:00Z", 20);
+        let now = utc("2023-10-05T12:00:00Z").timestamp_millis();
+        let month = |month| {
+            month_play(
+                &db,
+                &LiveSessions::default(),
+                &Asuncion,
+                (2023, month),
+                date("2023-10-05"),
+                now,
+            )
+            .unwrap()
+        };
+        let (september, october) = (month(9), month(10));
+        assert_eq!(minutes(&september.play.periods), [("2023-09", 30, 30, 0)]);
+        assert_eq!(minutes(&october.play.periods), [("2023-10", 50, 50, 0)]);
+        assert_eq!(september.began_on.as_deref(), Some("2023-09-30"));
+        assert_eq!(october.began_on, None);
+        assert_eq!(
+            october.new_games,
+            [first_play(&two, "2023-10-01T05:00:00.000Z")]
         );
     }
 }

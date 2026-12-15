@@ -774,6 +774,29 @@ fn left_open_correction_writes_copy() {
 }
 
 #[test]
+fn month_counts_copies_once() {
+    // The copy a correction wrote of play a restore left open.
+    let (phone, left) = left_open_after_restore();
+    phone.act();
+    corrections::trim_session(&phone.db, &left.id, &wall(12), "Put it down").unwrap();
+    let today = chrono::DateTime::from_timestamp_millis(at(60))
+        .unwrap()
+        .date_naive();
+    let month = crate::playtime::summaries::month_play(
+        &phone.db,
+        &crate::tracking::live::LiveSessions::default(),
+        &chrono::Utc,
+        (2026, 11),
+        today,
+        at(60),
+    )
+    .unwrap();
+    assert_eq!(month.play.played_ms, 12 * MINUTE);
+    assert_eq!((month.play.sessions_count, month.play.days_played), (1, 1));
+    assert_eq!(month.top_game_hours[20], 12 * MINUTE);
+}
+
+#[test]
 fn read_after_copy_writes_later() {
     // Corrected before the read that finds the play after it.
     let (phone, left) = left_open_after_restore();

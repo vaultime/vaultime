@@ -223,6 +223,35 @@ fn first_stored_play_ms(conn: &rusqlite::Connection, game_id: Option<&str>) -> R
     .map_err(map_db)
 }
 
+/// Whether a stored quarter hour with time, of all or of `game_id` as
+/// shown, starts before `before_ms`, so the first play does too, see
+/// `first_play_ms`, without weighing it.
+pub(crate) fn stored_play_before(
+    conn: &rusqlite::Connection,
+    game_id: Option<&str>,
+    before_ms: i64,
+) -> Result<bool> {
+    match game_id {
+        None => conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM play_slices
+                 WHERE slice_start < ?1 AND runtime_ms > 0)",
+            [before_ms],
+            |row| row.get(0),
+        ),
+        Some(game_id) => conn.query_row(
+            "SELECT EXISTS (SELECT 1
+                 FROM sessions CROSS JOIN play_slices
+                     ON play_slices.session_id = sessions.id
+                 WHERE (sessions.game_id = ?1 OR sessions.game_id IN
+                     (SELECT game_id FROM game_links WHERE linked_game_id = ?1))
+                   AND play_slices.slice_start < ?2 AND play_slices.runtime_ms > 0)",
+            params![game_id, before_ms],
+            |row| row.get(0),
+        ),
+    }
+    .map_err(map_db)
+}
+
 /// Where the first play lies, of all or of `game_id` as shown, see
 /// `first_play_ms`, as a timestamp, so a page reaches back to its year.
 pub fn first_play(
@@ -1877,22 +1906,33 @@ pub fn play_totals<Tz: TimeZone>(
 ) -> Result<Vec<PlayTotal>> {
     // One copy of the counters, so a tick meanwhile moves no part of it.
     let live = &live.snapshot();
-    db.with_transaction(|conn| {
-        // A linked game, another install here or a game of another PC,
-        // counts as the game it is linked to.
-        let links = games::links_in(conn)?;
-        let range = range_play(
-            conn,
-            live,
-            &links,
-            day_start_ms(tz, from),
-            day_start_ms(tz, to),
-            game_id,
-            now_ms,
-            None,
-        )?;
-        Ok(bucketed(tz, &once_at_a_time(&range, &links), bucket))
-    })
+    db.with_transaction(|conn| play_totals_in(conn, live, tz, (from, to), bucket, game_id, now_ms))
+}
+
+/// `play_totals` on `conn`, as in the transaction of the page that asks.
+pub(crate) fn play_totals_in<Tz: TimeZone>(
+    conn: &rusqlite::Connection,
+    live: &LiveSessions,
+    tz: &Tz,
+    (from, to): (NaiveDate, NaiveDate),
+    bucket: Bucket,
+    game_id: Option<&str>,
+    now_ms: i64,
+) -> Result<Vec<PlayTotal>> {
+    // A linked game, another install here or a game of another PC, counts
+    // as the game it is linked to.
+    let links = games::links_in(conn)?;
+    let range = range_play(
+        conn,
+        live,
+        &links,
+        day_start_ms(tz, from),
+        day_start_ms(tz, to),
+        game_id,
+        now_ms,
+        None,
+    )?;
+    Ok(bucketed(tz, &once_at_a_time(&range, &links), bucket))
 }
 
 /// One launcher's part of the time played in a stretch of days.

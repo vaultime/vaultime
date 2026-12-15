@@ -12,6 +12,7 @@ import {
   DAYS_PER_WEEK,
   EARLIER_PLAYTIME_MIN_MS,
   HOUR_MS,
+  HOURS_PER_DAY,
   SESSION_LONG_MAX_MS,
   SESSION_PLAIN_MAX_MS,
   SESSION_QUICK_MAX_MS,
@@ -32,6 +33,7 @@ import type {
   LauncherPlay,
   LauncherTime,
   Milestone,
+  MonthPlay,
   PeriodPlay,
   PlayBefore,
   PlayRun,
@@ -719,6 +721,51 @@ function playedDays(sessions: Session[], now: number): Set<string> {
 /** What `get_year_play` answers for `year`, the launchers of `games` for the time by launcher. */
 export function estimateYearPlay(sessions: Session[], year: number, now = Date.now(), games: Game[] = []): YearPlay {
   return estimatePlayBetween(sessions, `${year}-01-01`, `${year + 1}-01-01`, now, games, "month");
+}
+
+/**
+ * What `get_month_play` answers for `month` of `year`, January as 1: the
+ * month counted as a year is, the games first played in it, by the start of
+ * their first session, none with playtime in `earlierMs` and none in the
+ * month the history begins in, the top game's runtime by hour of the day and
+ * the first day with play.
+ */
+export function estimateMonthPlay(
+  sessions: Session[],
+  year: number,
+  month: number,
+  now = Date.now(),
+  games: Game[] = [],
+  earlierMs: Record<string, number> = {},
+): MonthPlay {
+  const [from, to] = [new Date(year, month - 1, 1), new Date(year, month, 1)];
+  const play = estimatePlayBetween(sessions, toDayKey(from), toDayKey(to), now, games, "month");
+  const firsts = new Map<string, number>();
+  for (const session of sessions.filter(countsAsPlay)) {
+    const start = parseVaultimeDate(session.started_at_wall).getTime();
+    firsts.set(session.game_id, Math.min(firsts.get(session.game_id) ?? start, start));
+  }
+  const first = Math.min(...firsts.values());
+  const newGames =
+    Number.isFinite(first) && first < from.getTime()
+      ? [...firsts]
+          .filter(([gameId, at]) => at >= from.getTime() && at < to.getTime() && !((earlierMs[gameId] ?? 0) > 0))
+          .sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]))
+          .map(([game_id, at]) => ({ game_id, at: new Date(at).toISOString() }))
+      : [];
+  const top = play.split[0]?.game_id;
+  const hours = top ? Array<number>(HOURS_PER_DAY).fill(0) : [];
+  if (top) {
+    for (const total of estimatePlayTotals(sessions, toDayKey(from), toDayKey(to), "hour_of_week", top, new Date(now))) {
+      hours[Number(total.bucket.split("-")[1])] += total.runtime_ms;
+    }
+  }
+  return {
+    play,
+    new_games: newGames,
+    top_game_hours: hours,
+    began_on: first >= from.getTime() && first < to.getTime() ? toDayKey(new Date(first)) : null,
+  };
 }
 
 /** What `get_all_time_play` says: every day from the first session up to today. */

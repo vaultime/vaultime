@@ -119,6 +119,7 @@ import {
   estimateRecentPlay,
   estimateAllTimePlay,
   estimateYearPlay,
+  estimateMonthPlay,
 } from "@/test/play-estimates";
 import { estimatePlayTotals } from "@/test/play-totals";
 import type {
@@ -724,6 +725,15 @@ mockIPC((cmd, payload) => {
       );
     case "get_year_play":
       return estimateYearPlay(sessionsNow(), Number(args.year), Date.now(), allGames);
+    case "get_month_play":
+      return estimateMonthPlay(
+        sessionsNow(),
+        Number(args.year),
+        Number(args.month),
+        Date.now(),
+        allGames,
+        Object.fromEntries(earlierPlaytime.map((entry) => [entry.game_id, entry.earlier_ms])),
+      );
     case "get_all_time_play":
       return estimateAllTimePlay(sessionsNow(), Date.now(), allGames);
     case "get_launcher_play":

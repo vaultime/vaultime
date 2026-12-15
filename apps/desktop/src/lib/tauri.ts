@@ -47,6 +47,7 @@ import type {
   LoginItem,
   MergePreview,
   MergeSummary,
+  MonthPlay,
   NewGames,
   NotableEvent,
   OldAccount,
@@ -689,6 +690,11 @@ export async function getJournalWeek(from: string): Promise<JournalWeekPlay> {
 /** A year of play for the stats page. */
 export async function getYearPlay(year: number): Promise<YearPlay> {
   return invoke<YearPlay>("get_year_play", { year });
+}
+
+/** A month of play, January as 1, for the stats page and the recap of the journal. */
+export async function getMonthPlay(year: number, month: number): Promise<MonthPlay> {
+  return invoke<MonthPlay>("get_month_play", { year, month });
 }
 
 /** Every day with play up to today, for the stats page's all time view. */

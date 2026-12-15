@@ -509,22 +509,7 @@ fn page_timings(
                 .unwrap();
             format!("{} days", week.days.len())
         });
-        timed(&label("year play"), &mut || {
-            let year = summaries::year_play(
-                db,
-                &live,
-                &tz,
-                chrono::Datelike::year(&today),
-                today,
-                now_ms,
-            )
-            .unwrap();
-            format!(
-                "{} day rows, streak {}",
-                year.days.len(),
-                year.current_streak
-            )
-        });
+        stats_timings(db, &live, (today, now_ms), &label, timed);
         timed(&label("recent play"), &mut || {
             let recent = summaries::recent_play(db, &live, &tz, 7, today, now_ms).unwrap();
             format!("{} sessions", recent.sessions_count)
@@ -544,6 +529,37 @@ fn page_timings(
         )
     });
     live
+}
+
+/// The stats page's year and month as of `today` at `now_ms`, each named by
+/// `label`.
+fn stats_timings(
+    db: &Database,
+    live: &LiveSessions,
+    (today, now_ms): (chrono::NaiveDate, i64),
+    label: &dyn Fn(&str) -> String,
+    timed: &dyn Fn(&str, &mut dyn FnMut() -> String),
+) {
+    use crate::playtime::summaries;
+    let tz = chrono::Local;
+    let year = chrono::Datelike::year(&today);
+    timed(&label("year play"), &mut || {
+        let play = summaries::year_play(db, live, &tz, year, today, now_ms).unwrap();
+        format!(
+            "{} day rows, streak {}",
+            play.days.len(),
+            play.current_streak
+        )
+    });
+    timed(&label("month play"), &mut || {
+        let month = (year, chrono::Datelike::month(&today));
+        let play = summaries::month_play(db, live, &tz, month, today, now_ms).unwrap();
+        format!(
+            "{} day rows, {} new games",
+            play.play.days.len(),
+            play.new_games.len()
+        )
+    });
 }
 
 /// What the live bar, the tray and a game's page ask for again and again,

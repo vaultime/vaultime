@@ -16,7 +16,7 @@ use crate::error::VaultimeError;
 use crate::playtime;
 use crate::playtime::beside::StepsAsideHint;
 use crate::playtime::journal::JournalWeek;
-use crate::playtime::summaries::{RecentPlay, YearPlay};
+use crate::playtime::summaries::{MonthPlay, RecentPlay, YearPlay};
 use crate::playtime::totals::{Bucket, LauncherPlay, PlayTotal};
 use crate::tracking::live::LiveSessions;
 
@@ -77,6 +77,26 @@ pub fn get_year_play(
         &live,
         &chrono::Local,
         year,
+        playtime::summaries::today_of(&chrono::Local, now_ms),
+        now_ms,
+    )
+}
+
+/// The month `month` of `year`, January as 1, for the stats page and the
+/// recap of the journal. Refused for a month outside 1 to 12.
+#[tauri::command(async)]
+pub fn get_month_play(
+    db: State<'_, Arc<Database>>,
+    live: State<'_, Arc<LiveSessions>>,
+    year: i32,
+    month: u32,
+) -> Result<MonthPlay, VaultimeError> {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    playtime::summaries::month_play(
+        &db,
+        &live,
+        &chrono::Local,
+        (year, month),
         playtime::summaries::today_of(&chrono::Local, now_ms),
         now_ms,
     )
