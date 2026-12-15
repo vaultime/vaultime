@@ -45,10 +45,10 @@ each step works.
   report the focus is unknown (`Focus::Pending`), not the X server's
   window, which the compositor may have left, unless readers keep ending
   without a report. Those start again after a growing wait
-  (`COMPOSITOR_RETRY_FIRST` up to `COMPOSITOR_RETRY_MAX`) while the X server
-  answers alone. The engine's rules are the same for every source. Tests run the readers against fake
-  sockets and never reach the desktop's compositor but in the one run by
-  hand (`REACH_DESKTOP`).
+  (`COMPOSITOR_RETRY_FIRST` up to `COMPOSITOR_RETRY_MAX`) while the X
+  server answers alone. The engine's rules are the same for every source.
+  Tests run the readers against fake sockets and never reach the desktop's
+  compositor but in the one run by hand (`REACH_DESKTOP`).
 - KWin names it through a script loaded at runtime over D-Bus that calls
   back with the pid. The script lies in `$XDG_RUNTIME_DIR` until it
   reported. A call counts only from the owner of `org.kde.KWin` and with
