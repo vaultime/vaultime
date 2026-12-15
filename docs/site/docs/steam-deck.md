@@ -18,7 +18,7 @@ Vaultime counts your games, keeps its ledger, finds the games your launchers ins
 
 ## When Vaultime ends
 
-Leaving Game Mode, switching to Desktop Mode or shutting the Deck down ends Vaultime as **Quit Vaultime** in the tray does: the running sessions close and the day's play is backed up. Vaultime also ends once gamescope does.
+Leaving Game Mode, switching to Desktop Mode or shutting the Deck down ends Vaultime as **Quit Vaultime** in the tray does: the running sessions close and the day's play is backed up. Vaultime also ends once gamescope does. In Desktop Mode, Vaultime waits for the Vaultime of Game Mode to end before it starts: from the login item as long as it takes, and when you open it up to 30 seconds, after which it says so and how to end it.
 
 ## When it does not start
 

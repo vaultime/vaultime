@@ -12,21 +12,25 @@
 //! start writes its reason to the standard error, which the system's
 //! journal keeps. It ends as a quit from the tray ends at a signal and once
 //! gamescope's display stops answering, as at the end of Game Mode. The
-//! plugin's panel reads its status from a socket, see `socket`.
+//! plugin's panel reads its status from a socket, see `socket`. A start
+//! in Desktop Mode waits for the Vaultime of Game Mode to end, see
+//! `handover`.
 
+mod handover;
 mod logfile;
 mod runner;
 mod socket;
 
 use std::path::Path;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
 
 use crate::constants::{
     DATABASE_FILE, GAME_MODE_ARG, GAME_MODE_EXIT_ALREADY_RUNNING, GAME_MODE_EXIT_FAILED,
     GAME_MODE_EXIT_NEEDS_RESTORE, GAME_MODE_EXIT_NO_DATA_FOLDER, GAME_MODE_EXIT_NO_GAMESCOPE,
-    GAME_MODE_EXIT_NO_SESSION_BUS,
+    GAME_MODE_EXIT_NO_SESSION_BUS, GAME_MODE_HANDOVER_WAIT_SECS,
 };
 use crate::platform::gamescope;
 
@@ -107,6 +111,27 @@ pub(crate) fn asked() -> bool {
     std::env::args().any(|arg| arg == GAME_MODE_ARG)
 }
 
+/// The name a running Vaultime of the app with `identifier` owns on the
+/// session bus.
+fn bus_name(identifier: &str) -> String {
+    format!("{identifier}{SINGLE_INSTANCE_SUFFIX}")
+}
+
+/// The process of a Vaultime of Game Mode that still runs at a desktop
+/// start of the app with `identifier` after the wait for it to end, see
+/// `handover`. A start `from_login_item` waits until it ended, as it may
+/// show no message.
+pub(crate) fn still_runs(identifier: &str, from_login_item: bool) -> Option<u32> {
+    let wait = (!from_login_item).then(|| Duration::from_secs(GAME_MODE_HANDOVER_WAIT_SECS));
+    handover::wait(&bus_name(identifier), wait)
+}
+
+/// How the player ends the Vaultime of Game Mode with process `pid`, see
+/// `handover::how_to_end`.
+pub(crate) fn how_to_end(pid: u32) -> String {
+    handover::how_to_end(pid)
+}
+
 /// Runs for Game Mode, for the app with `identifier`, once it may, see
 /// `runner`, and ends the process with the exit code: that of the refusal
 /// when it may not, see `decide`. It owns the name of a running Vaultime on
@@ -118,7 +143,7 @@ pub(crate) fn run(identifier: &str) -> ! {
     let decided = decide(
         data_folder.as_deref().is_some_and(has_database),
         || gamescope::session_display().is_some(),
-        || own_bus_name(&format!("{identifier}{SINGLE_INSTANCE_SUFFIX}")),
+        || own_bus_name(&bus_name(identifier)),
     );
     if let Err(refusal) = decided {
         refusal.exit();
@@ -246,9 +271,6 @@ mod tests {
         let config: serde_json::Value =
             serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
         let identifier = config["identifier"].as_str().unwrap();
-        assert_eq!(
-            format!("{identifier}{SINGLE_INSTANCE_SUFFIX}"),
-            "com.vaultime.app.SingleInstance"
-        );
+        assert_eq!(bus_name(identifier), "com.vaultime.app.SingleInstance");
     }
 }

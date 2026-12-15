@@ -443,6 +443,12 @@ pub const GAME_MODE_STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long the status socket waits after a connection it could not take,
 /// as while the process holds as many files as it may.
 pub const GAME_MODE_STATUS_ACCEPT_PAUSE: Duration = Duration::from_millis(100);
+/// How long a start in Desktop Mode that the player made waits for the
+/// Vaultime of Game Mode to end, in seconds, past the backup it makes as it
+/// quits at a switch of modes. One from the login item waits it out.
+pub const GAME_MODE_HANDOVER_WAIT_SECS: u64 = 30;
+/// How often that start looks whether it ended.
+pub const GAME_MODE_HANDOVER_POLL: Duration = Duration::from_millis(250);
 
 // Logging
 

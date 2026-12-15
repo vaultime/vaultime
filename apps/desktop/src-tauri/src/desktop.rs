@@ -27,7 +27,8 @@ const QUIT: &str = "Quit";
 /// What a start does before Tauri starts, for the app with `identifier`:
 /// on Linux a start for Game Mode runs there until it ends, as Tauri would
 /// open the display, whose end at the end of Game Mode would end the
-/// process before its quit.
+/// process before its quit, and a desktop start waits for a Vaultime of
+/// Game Mode to end, see `game_mode::still_runs`.
 pub(crate) fn before_tauri(
     #[cfg_attr(
         not(target_os = "linux"),
@@ -36,8 +37,20 @@ pub(crate) fn before_tauri(
     identifier: &str,
 ) {
     #[cfg(target_os = "linux")]
-    if crate::game_mode::asked() {
-        crate::game_mode::run(identifier);
+    {
+        if crate::game_mode::asked() {
+            crate::game_mode::run(identifier);
+        }
+        // The single instance plugin would hand this start to it.
+        if let Some(pid) = crate::game_mode::still_runs(identifier, tray::started_minimized()) {
+            let wait = crate::constants::GAME_MODE_HANDOVER_WAIT_SECS;
+            let end = crate::game_mode::how_to_end(pid);
+            let message = format!(
+                "Vaultime still runs for Game Mode and did not end within {wait} seconds. End it with {end}, then start Vaultime again."
+            );
+            crate::boot::to_stderr(&format!("vaultime: {message}"));
+            fatal(&message);
+        }
     }
 }
 

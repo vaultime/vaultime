@@ -112,6 +112,13 @@ each step works.
   request, and `GAME_MODE_STATUS_TIMEOUT`. The answer comes from
   `status::read`, as the tray's lines do, and its types reach plugin
   authors through ts-rs (`GameModeAnswer`).
+- A desktop start on Linux that finds the single instance name owned by a
+  process started with `--game-mode` waits for it to end
+  (`game_mode/handover.rs`), as the plugin would hand the start to it: one
+  from the login item as long as it takes, as it shows no message, any
+  other up to `GAME_MODE_HANDOVER_WAIT_SECS`, and then names how to end it,
+  by its service of the account's systemd where the plugin started it
+  there, and quits.
 - On Linux SIGTERM, SIGHUP and SIGINT quit Vaultime as the tray's Quit
   does (`platform/quit_signals.rs`), so a logout or a shutdown closes the
   running sessions. The same signal again ends it at once. The AppImage's
