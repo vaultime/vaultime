@@ -70,7 +70,6 @@ pub(crate) fn before_tauri(
             let message = format!(
                 "Vaultime still runs for Game Mode and did not end within {wait} seconds. End it with {end}, then start Vaultime again."
             );
-            crate::boot::to_stderr(&format!("vaultime: {message}"));
             fatal(&message);
         }
         // The single instance plugin hands a start to a desktop Vaultime,
@@ -559,7 +558,6 @@ fn hold_data_folder(app_dir: &std::path::Path, hands_over: impl Fn() -> bool) {
                 "Vaultime could not lock its data folder at {}. {error}",
                 app_dir.display()
             );
-            crate::boot::to_stderr(&format!("vaultime: {message}"));
             fatal(&message);
         }
     }
@@ -583,9 +581,11 @@ fn ends_beside(beside: &Beside) -> (&'static str, &'static str) {
 }
 
 /// Says why Vaultime cannot start and quits. Nothing runs yet at this point,
-/// so quitting leaves nothing half done.
+/// so quitting leaves nothing half done. The standard error hears it too,
+/// as no logger runs before Tauri builds.
 pub(crate) fn fatal(message: &str) -> ! {
     log::error!("{message}");
+    crate::boot::to_stderr(&format!("vaultime: {message}"));
     // An error it shows, which says nothing of its copy.
     #[cfg(target_os = "linux")]
     crate::appimage::copy_works();
