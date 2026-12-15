@@ -1999,7 +1999,7 @@ fn nested_game_shows_in_front() {
         game.clone(),
     ];
     let games = [("game", vec![&game])];
-    let front = |pid| fronts(&games, &processes, pid, parent_of);
+    let front = |pid| fronts(&games, &processes, pid, parent_of, unknown_inside);
     assert_eq!(front(Some(30)), [Front::Shown]);
     assert_eq!(front(Some(GAMESCOPE)), [Front::Shown]);
     // A launcher started the game too, but shows no game in its window.
@@ -2008,11 +2008,20 @@ fn nested_game_shows_in_front() {
     // gamescope in front with another game nested.
     let elsewhere = HashMap::from([(30, STEAM)]);
     assert_eq!(
-        fronts(&games, &processes, Some(GAMESCOPE), |pid| elsewhere
-            .get(&pid)
-            .copied()),
+        fronts(
+            &games,
+            &processes,
+            Some(GAMESCOPE),
+            |pid| elsewhere.get(&pid).copied(),
+            unknown_inside
+        ),
         [Front::Hidden]
     );
+}
+
+/// What a nested gamescope shows where its own root does not tell.
+fn unknown_inside(_inside: Vec<u32>) -> (Option<u32>, bool) {
+    (None, false)
 }
 
 /// A process of `pid` running the program at `path`, named `name`.
@@ -2036,7 +2045,13 @@ fn unreadable_gamescope_goes_by_name() {
         let processes = [running(GAMESCOPE, name, None), game.clone()];
         let expected = if shown { Front::Shown } else { Front::Hidden };
         assert_eq!(
-            fronts(&games, &processes, Some(GAMESCOPE), parent_of),
+            fronts(
+                &games,
+                &processes,
+                Some(GAMESCOPE),
+                parent_of,
+                unknown_inside
+            ),
             [expected],
             "{name}"
         );
@@ -2047,7 +2062,7 @@ fn unreadable_gamescope_goes_by_name() {
         game.clone(),
     ];
     assert_eq!(
-        fronts(&games, &renamed, Some(GAMESCOPE), parent_of),
+        fronts(&games, &renamed, Some(GAMESCOPE), parent_of, unknown_inside),
         [Front::Hidden]
     );
 }
@@ -2075,14 +2090,26 @@ fn shared_gamescope_leaves_focus_unknown() {
     ];
     let processes = [gamescope.clone(), steam.clone(), a.clone(), b.clone()];
     assert_eq!(
-        fronts(&games, &processes, Some(GAMESCOPE), parent_of),
+        fronts(
+            &games,
+            &processes,
+            Some(GAMESCOPE),
+            parent_of,
+            unknown_inside
+        ),
         [Front::Unknown, Front::Unknown, Front::Hidden]
     );
     // One game beside Steam's library.
     let one = [("a", vec![&a])];
     let with_steam = [gamescope.clone(), steam, a.clone()];
     assert_eq!(
-        fronts(&one, &with_steam, Some(GAMESCOPE), parent_of),
+        fronts(
+            &one,
+            &with_steam,
+            Some(GAMESCOPE),
+            parent_of,
+            unknown_inside
+        ),
         [Front::Unknown]
     );
     // A launcher Wine runs, named by its command line.
@@ -2094,14 +2121,65 @@ fn shared_gamescope_leaves_focus_unknown() {
     );
     let with_galaxy = [gamescope.clone(), galaxy, a.clone()];
     assert_eq!(
-        fronts(&one, &with_galaxy, Some(GAMESCOPE), parent_of),
+        fronts(
+            &one,
+            &with_galaxy,
+            Some(GAMESCOPE),
+            parent_of,
+            unknown_inside
+        ),
         [Front::Unknown]
     );
     // Alone in it behind a launch wrapper, the game has the focus there.
     let alone = [gamescope, wrapper, a.clone()];
     assert_eq!(
-        fronts(&one, &alone, Some(GAMESCOPE), parent_of),
+        fronts(&one, &alone, Some(GAMESCOPE), parent_of, unknown_inside),
         [Front::Shown]
+    );
+}
+
+#[test]
+fn nested_gamescope_tells_its_focus() {
+    // gamescope (10) runs Steam (20), which runs two games (30 and 40), one
+    // with a helper (31) that holds its window.
+    const GAMESCOPE: u32 = 10;
+    const STEAM: u32 = 20;
+    let parents = HashMap::from([(STEAM, GAMESCOPE), (30, STEAM), (31, 30), (40, STEAM)]);
+    let parent_of = |pid| parents.get(&pid).copied();
+    let (a, b) = (
+        running(30, "a", Some("/games/a")),
+        running(40, "b", Some("/games/b")),
+    );
+    let processes = [
+        running(GAMESCOPE, "gamescope-wl", Some("/usr/bin/gamescope")),
+        running(STEAM, "steam", Some("/steam/ubuntu12_32/steam")),
+        running(31, "helper", Some("/games/helper")),
+        a.clone(),
+        b.clone(),
+    ];
+    let games = [("a", vec![&a]), ("b", vec![&b])];
+    let inside = |shown: (Option<u32>, bool)| {
+        fronts(&games, &processes, Some(GAMESCOPE), parent_of, |asked| {
+            assert_eq!(asked, [30, 40]);
+            shown
+        })
+    };
+    assert_eq!(inside((Some(40), true)), [Front::Hidden, Front::Shown]);
+    assert_eq!(inside((Some(31), true)), [Front::Shown, Front::Hidden]);
+    // Steam's library, or its menu over a game.
+    assert_eq!(inside((Some(STEAM), true)), [Front::Hidden, Front::Hidden]);
+    assert_eq!(inside((None, true)), [Front::Hidden, Front::Hidden]);
+    assert_eq!(inside((None, false)), [Front::Unknown, Front::Unknown]);
+    // Nothing is asked without a game inside.
+    assert_eq!(
+        fronts(
+            &games,
+            &processes,
+            Some(STEAM),
+            parent_of,
+            |_| unreachable!()
+        ),
+        [Front::Hidden, Front::Hidden]
     );
 }
 

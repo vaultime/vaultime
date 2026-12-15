@@ -68,9 +68,12 @@ each step works.
 - gamescope shows the game it runs inside its own window, so its window in
   front counts for a game whose process runs below it (`observe::fronts`),
   gamescope known by its program, or by its name where file capabilities
-  hide the program. A launcher or another game below the same gamescope
-  leaves the focus inside it unknown (`Front::Unknown`), so input decides
-  as without a known focus. Launchers start games too and never count so.
+  hide the program. With a launcher or another game below the same
+  gamescope, its own root tells which of them it shows
+  (`gamescope::shown_inside`), on the display the game's processes name in
+  their `DISPLAY`, and where that root does not tell, the focus inside it
+  stays unknown (`Front::Unknown`), so input decides as without a known
+  focus. Launchers start games too and never count so.
 - On Linux a session whose lock screen is up, by logind's `LockedHint`
   (`front/lock.rs`), shows nothing in front, as the window manager may
   still name the window before the lock screen. KDE Plasma's and GNOME's

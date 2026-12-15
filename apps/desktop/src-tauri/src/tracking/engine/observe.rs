@@ -51,6 +51,7 @@ pub(super) fn observe_games(
         processes,
         activity_snapshot.foreground_pid,
         process::parent_of,
+        shown_inside,
     );
     matched
         .into_iter()
@@ -364,18 +365,35 @@ fn observe_game_processes(
     }
 }
 
+/// What a program that shows the games it runs nested in its window shows
+/// there, asked with the game processes `inside` it: the process and
+/// whether that is known, see `gamescope::shown_inside`.
+#[cfg(target_os = "linux")]
+fn shown_inside(inside: Vec<u32>) -> (Option<u32>, bool) {
+    crate::platform::gamescope::shown_inside(inside)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn shown_inside(_inside: Vec<u32>) -> (Option<u32>, bool) {
+    (None, false)
+}
+
 /// Where the window in front, of process `front`, leaves each of `games` by
 /// its processes: shown where it is a window of the game's own, or the
 /// window of a program that shows the games it runs nested in it, of
 /// `processes`, with the game running below it by `parent_of`, which names
 /// each process's parent. Launchers start the games they run too, so only
-/// such a program counts for the programs below it, and a launcher or
-/// another game below it makes which of them has the focus there unknown.
+/// such a program counts for the programs below it. Where `shown_inside`,
+/// asked with the game processes below it, tells which process it shows, a
+/// game there counts only while that is one of its own or runs below one,
+/// and else a launcher or another game below it makes which of them has the
+/// focus there unknown.
 pub(super) fn fronts(
     games: &[(&str, Vec<&RunningProcess>)],
     processes: &[RunningProcess],
     front: Option<u32>,
     parent_of: impl Fn(u32) -> Option<u32>,
+    shown_inside: impl FnOnce(Vec<u32>) -> (Option<u32>, bool),
 ) -> Vec<Front> {
     let own = |found: &[&RunningProcess]| {
         front.is_some_and(|front| found.iter().any(|process| process.pid == front))
@@ -402,6 +420,23 @@ pub(super) fn fronts(
         .iter()
         .map(|(_, found)| found.iter().any(|process| below(process.pid)))
         .collect();
+    let inside: Vec<u32> = games
+        .iter()
+        .flat_map(|(_, found)| found.iter().map(|process| process.pid))
+        .filter(|&pid| below(pid))
+        .collect();
+    let (shown, known) = if inside.is_empty() {
+        (None, false)
+    } else {
+        shown_inside(inside)
+    };
+    let holds_shown = |found: &[&RunningProcess]| {
+        shown.is_some_and(|shown| {
+            found.iter().any(|process| {
+                process.pid == shown || descends_from(shown, process.pid, &parent_of)
+            })
+        })
+    };
     let alone = nested.iter().filter(|&&nested| nested).count() == 1
         && !processes
             .iter()
@@ -411,6 +446,8 @@ pub(super) fn fronts(
         .zip(nested)
         .map(|((_, found), nested)| match (own(found), nested) {
             (true, _) => Front::Shown,
+            (false, true) if known && holds_shown(found) => Front::Shown,
+            (false, true) if known => Front::Hidden,
             (false, true) if alone => Front::Shown,
             (false, true) => Front::Unknown,
             (false, false) => Front::Hidden,

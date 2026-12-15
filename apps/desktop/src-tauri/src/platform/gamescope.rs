@@ -15,7 +15,9 @@
 //! Wayland. Idle time comes from `XInput2` raw events on gamescope's
 //! displays, which see input to their X11 windows only, so it bounds idle
 //! time and never reads it whole. Every reader takes a display by its name,
-//! so it serves a gamescope on any display.
+//! so it serves a gamescope on any display, as one that runs nested in a
+//! window on the desktop, whose display the programs it runs name in their
+//! `DISPLAY`, see `shown_inside`.
 
 use std::collections::HashMap;
 use std::io;
@@ -324,6 +326,25 @@ fn note_in(displays: &mut Vec<String>, name: &str) {
 /// window whose process its X server does not name.
 pub(crate) fn foreground_on(root: &str) -> (Option<u32>, bool) {
     note_input_display(root);
+    shown_on(root, note_input_display)
+}
+
+/// What gamescope shows inside its window where it runs nested in one on
+/// the desktop: the process of the window it shows and whether that is
+/// known, as `foreground_on` reads it, on the display the first of the
+/// processes `inside` it names in its `DISPLAY`, as gamescope names its
+/// Xwayland to the programs it runs. A display without gamescope's focus
+/// on its root leaves it unknown.
+pub(crate) fn shown_inside(inside: impl IntoIterator<Item = u32>) -> (Option<u32>, bool) {
+    inside
+        .into_iter()
+        .find_map(display_of)
+        .map_or((None, false), |display| shown_on(&display, |_| {}))
+}
+
+/// The process gamescope shows and whether that is known, by its root on
+/// display `root`, with `seen` told the display of its focus window.
+fn shown_on(root: &str, seen: impl Fn(&str)) -> (Option<u32>, bool) {
     let Some(focus) = focus_on(root) else {
         return (None, false);
     };
@@ -331,13 +352,28 @@ pub(crate) fn foreground_on(root: &str) -> (Option<u32>, bool) {
         Front::Nothing => (None, true),
         Front::Unknown => (None, false),
         Front::Window { display, window } => {
-            note_input_display(&display);
+            seen(&display);
             match with_display(&display, |display| display.client_pid(window)).flatten() {
                 Some(pid) if !runs_gamescope(pid) => (Some(pid), true),
                 _ => (None, false),
             }
         }
     }
+}
+
+/// The X display process `pid` names in its `DISPLAY`.
+fn display_of(pid: u32) -> Option<String> {
+    display_in(&std::fs::read(format!("/proc/{pid}/environ")).ok()?)
+}
+
+/// The X display that `environment`, its entries each ended by a zero
+/// byte, names in `DISPLAY`.
+fn display_in(environment: &[u8]) -> Option<String> {
+    let name = environment
+        .split(|&byte| byte == 0)
+        .find_map(|entry| entry.strip_prefix(b"DISPLAY="))?;
+    let name = std::str::from_utf8(name).ok()?;
+    is_x_display(name).then(|| name.to_owned())
 }
 
 /// Whether process `pid` is gamescope itself, which shows every game it
@@ -523,6 +559,15 @@ mod tests {
     }
 
     #[test]
+    fn reads_display_from_environment() {
+        let environment = b"WAYLAND_DISPLAY=wayland-0\0GAMESCOPE_WAYLAND_DISPLAY=gamescope-0\0DISPLAY=:2\0HOME=/home/deck\0";
+        assert_eq!(display_in(environment).as_deref(), Some(":2"));
+        assert_eq!(display_in(b"DISPLAY=host:0\0"), None, "a remote display");
+        assert_eq!(display_in(b"XDISPLAY=:1\0"), None);
+        assert_eq!(display_in(b""), None);
+    }
+
+    #[test]
     fn gamescope_goes_by_name() {
         assert!(names_gamescope("gamescope"));
         assert!(names_gamescope("gamescope-wl"));
@@ -630,6 +675,8 @@ mod tests {
                 "--test-threads=1",
             ])
             .env(CHILD_DISPLAY, &display)
+            // As gamescope names its display to the programs it runs.
+            .env("DISPLAY", &display)
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
@@ -646,9 +693,12 @@ mod tests {
         set_focus(&display, window, &here, GAME, GAME);
         assert!(keeps_focus(&display));
         assert_eq!(foreground_on(&display), (Some(child.id()), true));
+        // The same gamescope nested in a window, asked by what runs in it.
+        assert_eq!(shown_inside([child.id()]), (Some(child.id()), true));
         // Steam's menu over the game.
         set_focus(&display, window, &here, STEAM, GAME);
         assert_eq!(foreground_on(&display), (None, true));
+        assert_eq!(shown_inside([child.id()]), (None, true));
         // A native Wayland window.
         set_focus(
             &display,
