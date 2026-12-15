@@ -25,7 +25,9 @@ use super::client::{
 use super::keys::AccountKey;
 use super::record::{self, Pending, Record, Trust, Writing};
 use crate::backup::remote::checked_base_url;
-use crate::constants::{SIGN_OUT_RETRY_DAYS, SIGN_OUT_SLOTS, TOKEN_RENEWAL_MARGIN_SECS};
+use crate::constants::{
+    SIGN_OUT_END_MAX_DAYS, SIGN_OUT_RETRY_DAYS, SIGN_OUT_SLOTS, TOKEN_RENEWAL_MARGIN_SECS,
+};
 use crate::error::{Result, VaultimeError};
 use crate::secure_storage::{self, SecretText};
 
@@ -322,14 +324,13 @@ pub fn forget_and_end() -> Result<()> {
     };
     // Through the certificate or the authority the record trusted, which
     // this device may keep nowhere else, as what a phone's code named.
-    let pending = PendingSignOut {
-        server: ended.server.clone(),
-        path: "/v2/auth/logout".to_owned(),
-        refresh_token: ended.refresh_token.to_string(),
-        until: ended.refresh_expires_at,
-        pin: trust.leaf().map(str::to_owned),
-        anchor: trust.anchor().cloned(),
-    };
+    let pending = PendingSignOut::new(
+        &ended.server,
+        "/v2/auth/logout",
+        &ended.refresh_token,
+        ended.refresh_expires_at,
+        &trust,
+    );
     let slot = {
         let _outbox = sign_outs();
         keep_in_slot(&pending)
@@ -727,10 +728,34 @@ struct PendingSignOut {
 }
 
 impl PendingSignOut {
+    /// The sign-out of `refresh_token` for the server at `address` and
+    /// `path`, told through `trust`, whose end counts from the one the
+    /// server named, at most `SIGN_OUT_END_MAX_DAYS` from now.
+    fn new(
+        address: &str,
+        path: &str,
+        refresh_token: &str,
+        until: DateTime<Utc>,
+        trust: &Trust,
+    ) -> Self {
+        Self {
+            server: address.to_owned(),
+            path: path.to_owned(),
+            refresh_token: refresh_token.to_owned(),
+            until: until.min(Utc::now() + TimeDelta::days(SIGN_OUT_END_MAX_DAYS)),
+            pin: trust.leaf().map(str::to_owned),
+            anchor: trust.anchor().cloned(),
+        }
+    }
+
     /// Whether the refresh token ran out on the server by `now`, the end the
     /// server named compared with this device's clock, which may run ahead.
+    /// An end too late to add the days to, as a slot of 0.8 may hold, never
+    /// comes.
     fn ran_out(&self, now: DateTime<Utc>) -> bool {
-        self.until + TimeDelta::days(SIGN_OUT_RETRY_DAYS) <= now
+        self.until
+            .checked_add_signed(TimeDelta::days(SIGN_OUT_RETRY_DAYS))
+            .is_some_and(|end| end <= now)
     }
 }
 
@@ -814,14 +839,7 @@ fn none_pending() -> &'static AtomicBool {
 /// `refresh_token`, good until `until`, ended. A server that cannot be
 /// reached hears of it at a later call, see `end_pending_sign_outs`.
 pub(super) fn end_on_server(address: &str, path: &str, refresh_token: &str, until: DateTime<Utc>) {
-    let pending = PendingSignOut {
-        server: address.to_owned(),
-        path: path.to_owned(),
-        refresh_token: refresh_token.to_owned(),
-        until,
-        pin: None,
-        anchor: None,
-    };
+    let pending = PendingSignOut::new(address, path, refresh_token, until, &Trust::None);
     if told(&pending) {
         return;
     }
@@ -865,15 +883,13 @@ pub(super) fn end_through(server: &Server, refresh_token: &str, until: DateTime<
     // Kept for a later call, as a second try at once finds the server as
     // the first did.
     if !heard {
-        let trust = server.trust();
-        keep_for_later(PendingSignOut {
-            server: server.address().to_owned(),
-            path: "/v2/auth/logout".to_owned(),
-            refresh_token: refresh_token.to_owned(),
+        keep_for_later(PendingSignOut::new(
+            server.address(),
+            "/v2/auth/logout",
+            refresh_token,
             until,
-            pin: trust.leaf().map(str::to_owned),
-            anchor: trust.anchor().cloned(),
-        });
+            &server.trust(),
+        ));
     }
 }
 
@@ -1904,6 +1920,31 @@ mod tests {
         let minute = TimeDelta::minutes(1);
         assert!(!old.ran_out(Utc::now() + life - minute));
         assert!(old.ran_out(Utc::now() + life + minute));
+    }
+
+    #[test]
+    fn latest_end_never_runs_out() {
+        // As a slot of 0.8 may hold it.
+        let latest = PendingSignOut {
+            until: DateTime::<Utc>::MAX_UTC,
+            ..sign_out("latest")
+        };
+        assert!(!latest.ran_out(DateTime::<Utc>::MAX_UTC));
+    }
+
+    #[test]
+    fn far_end_held_no_longer() {
+        // A server may name the latest end there is, which counts from when
+        // the sign-out was kept.
+        let (address, served) = serve(vec![(super::super::fake::NO_ANSWER, String::new())]);
+        let kept = Utc::now();
+        end_on_server(&address, "/v2/auth/logout", "far", DateTime::<Utc>::MAX_UTC);
+        served.join().unwrap();
+        let [held] = <[PendingSignOut; 1]>::try_from(held_sign_outs().unwrap()).unwrap();
+        let end = kept + TimeDelta::days(SIGN_OUT_END_MAX_DAYS + SIGN_OUT_RETRY_DAYS);
+        let minute = TimeDelta::minutes(1);
+        assert!(!held.ran_out(end - minute));
+        assert!(held.ran_out(end + minute));
     }
 
     #[test]

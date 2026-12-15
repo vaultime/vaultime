@@ -1302,12 +1302,19 @@ pub const MIN_PASSWORD_DISTINCT_CHARS: usize = 5;
 /// The sign-in a server has to speak, from its health check. Same as
 /// `SIGN_IN_VERSION` in the API's `constants.rs`.
 pub const SIGN_IN_VERSION: u32 = 2;
+/// The longest a refresh token lives on a server, in days. Same as
+/// `REFRESH_TOKEN_TTL_DAYS` in the API's `constants.rs`.
+pub const REFRESH_TOKEN_MAX_DAYS: i64 = 30;
 /// How long a sign-out that did not reach the server is told again past the
 /// end its server named, or past now for one of 0.7 whose sign-in names no
-/// end, in days: the longest a refresh token lives on a server, so a clock
-/// that runs ahead of the server's drops none early. Same as
-/// `REFRESH_TOKEN_TTL_DAYS` in the API's `constants.rs`.
-pub const SIGN_OUT_RETRY_DAYS: i64 = 30;
+/// end, in days: the longest a refresh token lives, so a clock that runs
+/// ahead of the server's drops none early.
+pub const SIGN_OUT_RETRY_DAYS: i64 = REFRESH_TOKEN_MAX_DAYS;
+/// The most days the end of a sign-out lies past the time it is kept: the
+/// longest a refresh token lives, and `SIGN_OUT_RETRY_DAYS` for a clock
+/// that runs behind the server's, so a server that names a later end holds
+/// a slot no longer.
+pub const SIGN_OUT_END_MAX_DAYS: i64 = REFRESH_TOKEN_MAX_DAYS + SIGN_OUT_RETRY_DAYS;
 /// Slots of the credential store for sign-outs a server has not heard of
 /// yet, each a whole entry. A new sign-in waits while every one is taken.
 pub const SIGN_OUT_SLOTS: usize = 8;
