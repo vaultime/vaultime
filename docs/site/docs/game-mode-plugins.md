@@ -24,6 +24,27 @@ systemd-run --user --unit=vaultime-game-mode --collect --wait \
 
 `systemctl --user stop vaultime-game-mode` sends SIGTERM to Vaultime, which then quits as **Quit Vaultime** in the tray does: it closes the running sessions and backs up the day's play, which may take a few seconds. The same signal a second time ends it at once without that. Vaultime also ends by itself once gamescope's display stops answering.
 
+## Status
+
+While it runs, Vaultime answers on a Unix socket at `$XDG_RUNTIME_DIR/vaultime/game-mode.sock`. Send one JSON line and read one back:
+
+```json
+{"v": 1, "ask": "status"}
+```
+
+```json
+{"v":1,"status":{"version":"0.9.0","running":[{"title":"Celeste","runtime_ms":3725000,"active_ms":3400000,"idle_ms":325000}],"played_today_ms":5400000,"played_recent_ms":61200000,"recent_days":7,"key_waits":false}}
+```
+
+- `running` lists the games running now, oldest first, with the runtime, active and idle time of their session as the journal counts them. A game the player hid has `null` as its title.
+- `played_today_ms` is the clock time with a game running today and `played_recent_ms` the same over the last `recent_days` days, games side by side counted once, as the journal and the tray count it. Vaultime works out every number, so show them as they come.
+- `key_waits` is true while the ledger's key waits for the keyring or play waits to be signed, so Vaultime shares nothing meanwhile. Desktop Mode settles it.
+- A request of another version or one Vaultime does not know gets `"status": null`, and the answer's `v` says which version it speaks. Send `"v": 1` until a newer version is listed here.
+- The line takes at most 35 bytes with its line end, as Python's `json.dumps` writes the request above at the highest version, and Vaultime closes a connection that sends more, or that has not sent its whole line within 2 seconds, without an answer. It answers one connection after the other.
+- The status changes nothing, so the socket takes no other requests. A connection that gets no answer, as while the database is busy, may ask again.
+
+The socket's folder is the account's alone, as is the socket, and Vaultime closes every connection whose peer the kernel names as another user. The types of the answer for TypeScript are in [`apps/desktop/src/lib/bindings/GameModeAnswer.ts`](https://github.com/vaultime/vaultime/blob/main/apps/desktop/src/lib/bindings/GameModeAnswer.ts) and the files it imports.
+
 ## Exit codes
 
 | Code | Meaning |

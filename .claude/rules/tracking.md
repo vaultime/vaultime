@@ -103,6 +103,15 @@ each step works.
   signal and once gamescope's display stops answering
   (`gamescope::watch`), which an ignored test proves on Xvfb. It logs to
   the standard error and `logs/game-mode.log` (`game_mode/logfile.rs`).
+- Game Mode serves its status read only at
+  `$XDG_RUNTIME_DIR/vaultime/game-mode.sock` (`game_mode/socket.rs`): the
+  folder 0700 and refused where another user holds it, the socket 0600,
+  every connection whose `SO_PEERCRED` names another user closed
+  unanswered, one JSON line each way, the request capped by
+  `status::game_mode::request_max_bytes`, worked out from the largest
+  request, and `GAME_MODE_STATUS_TIMEOUT`. The answer comes from
+  `status::read`, as the tray's lines do, and its types reach plugin
+  authors through ts-rs (`GameModeAnswer`).
 - On Linux SIGTERM, SIGHUP and SIGINT quit Vaultime as the tray's Quit
   does (`platform/quit_signals.rs`), so a logout or a shutdown closes the
   running sessions. The same signal again ends it at once. The AppImage's

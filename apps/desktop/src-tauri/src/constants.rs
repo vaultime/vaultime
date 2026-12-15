@@ -430,6 +430,19 @@ pub const GAME_MODE_LOG_FILE: &str = "game-mode.log";
 /// Where that log moves once it grows past `LOG_MAX_FILE_BYTES`, in place
 /// of the one before.
 pub const GAME_MODE_OLD_LOG_FILE: &str = "game-mode.old.log";
+/// The version of what Game Mode's status socket speaks, which a request
+/// names as `v` and every answer too.
+pub const GAME_MODE_PROTOCOL_VERSION: u32 = 1;
+/// The folder of Game Mode's status socket in `$XDG_RUNTIME_DIR`.
+pub const GAME_MODE_SOCKET_FOLDER: &str = "vaultime";
+/// The file of Game Mode's status socket in that folder.
+pub const GAME_MODE_SOCKET_FILE: &str = "game-mode.sock";
+/// How long the status socket waits for a whole request line and for its
+/// answer to go out, so a reader that stalls holds up no other.
+pub const GAME_MODE_STATUS_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long the status socket waits after a connection it could not take,
+/// as while the process holds as many files as it may.
+pub const GAME_MODE_STATUS_ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 // Logging
 

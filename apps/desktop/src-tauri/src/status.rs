@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What this PC plays now and has played lately, as the tray shows it. The
-//! core works out every number from one read, so they agree with each
-//! other and with the journal and Home.
+//! What this PC plays now and has played lately, as the tray shows it and
+//! Game Mode's status socket answers it. The core works out every number
+//! from one read, so they agree with each other and with the journal and
+//! Home.
 
 use chrono::{DateTime, Local, Utc};
 
@@ -100,6 +101,228 @@ pub fn read(
             played_recent_ms,
         })
     })
+}
+
+/// What Game Mode's status socket reads and answers, one JSON line each,
+/// see `game_mode::socket`.
+#[cfg(any(target_os = "linux", test))]
+pub mod game_mode {
+    use serde::{Deserialize, Serialize};
+
+    use super::PlayStatus;
+    use crate::constants::{GAME_MODE_PROTOCOL_VERSION, TRAY_RECENT_DAYS};
+    use crate::error::Result;
+
+    /// What a reader asks for the status.
+    const STATUS_ASK: &str = "status";
+    /// Every ask a reader may send.
+    const ASKS: [&str; 1] = [STATUS_ASK];
+
+    /// What a reader asks, as `{"v":1,"ask":"status"}`.
+    #[derive(Debug, Deserialize, Serialize)]
+    struct Request {
+        v: u32,
+        ask: String,
+    }
+
+    /// The answer to a request.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+    #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+    pub struct GameModeAnswer {
+        /// The version of what this Vaultime speaks.
+        pub v: u32,
+        /// The status, null for a request of another version or one this
+        /// Vaultime does not know.
+        pub status: Option<GameModeStatus>,
+    }
+
+    /// What Vaultime plays now and has played lately, as the tray shows it.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+    #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+    pub struct GameModeStatus {
+        /// The version of Vaultime that answers.
+        pub version: String,
+        /// The games running now, oldest first, two installs of one game
+        /// once.
+        pub running: Vec<GameModeGame>,
+        /// Clock time with a game running today, games side by side counted
+        /// once, as the journal counts it.
+        pub played_today_ms: i64,
+        /// The same over the last `recent_days` days, today included.
+        pub played_recent_ms: i64,
+        pub recent_days: u32,
+        /// Whether this device's ledger key waits for the credential store
+        /// or play waits to be signed, so nothing is shared meanwhile.
+        pub key_waits: bool,
+    }
+
+    /// A game running now, with the time its session adds to totals.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+    #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+    pub struct GameModeGame {
+        /// Its title, null for a game the player hid.
+        pub title: Option<String>,
+        pub runtime_ms: i64,
+        pub active_ms: i64,
+        pub idle_ms: i64,
+    }
+
+    /// The status of `play`, with whether the ledger key waits.
+    pub fn status(play: PlayStatus, key_waits: bool) -> GameModeStatus {
+        let mut running: Vec<super::RunningGame> = Vec::new();
+        for game in play.running {
+            if !running.iter().any(|shown| shown.game_id == game.game_id) {
+                running.push(game);
+            }
+        }
+        GameModeStatus {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            running: running
+                .into_iter()
+                .map(|game| GameModeGame {
+                    title: (!game.hidden).then_some(game.title),
+                    runtime_ms: game.runtime_ms,
+                    active_ms: game.active_ms,
+                    idle_ms: game.idle_ms,
+                })
+                .collect(),
+            played_today_ms: play.played_today_ms,
+            played_recent_ms: play.played_recent_ms,
+            recent_days: TRAY_RECENT_DAYS,
+            key_waits,
+        }
+    }
+
+    /// The longest request line this Vaultime answers, in bytes with its
+    /// line end: the longest ask at the highest version, with a space after
+    /// each colon and comma, as Python's json module writes it.
+    pub fn request_max_bytes() -> usize {
+        let longest = ASKS.iter().max_by_key(|ask| ask.len()).copied();
+        let largest = Request {
+            v: u32::MAX,
+            ask: longest.unwrap_or_default().to_owned(),
+        };
+        let compact = serde_json::to_string(&largest).unwrap_or_default();
+        let spaces = compact.matches([':', ',']).count();
+        compact.len() + spaces + "\n".len()
+    }
+
+    /// The answer to the request `line`, which reads `status` only for a
+    /// request of this version for it.
+    pub fn answer(
+        line: &[u8],
+        status: impl FnOnce() -> Result<GameModeStatus>,
+    ) -> Result<GameModeAnswer> {
+        let asks_status = serde_json::from_slice::<Request>(line).is_ok_and(|request| {
+            request.v == GAME_MODE_PROTOCOL_VERSION && request.ask == STATUS_ASK
+        });
+        Ok(GameModeAnswer {
+            v: GAME_MODE_PROTOCOL_VERSION,
+            status: if asks_status { Some(status()?) } else { None },
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::super::RunningGame;
+        use super::*;
+
+        fn running(game_id: &str, hidden: bool, minutes: i64) -> RunningGame {
+            RunningGame {
+                session_id: format!("{game_id}-{minutes}"),
+                game_id: game_id.into(),
+                title: game_id.into(),
+                hidden,
+                runtime_ms: minutes * 60_000,
+                active_ms: minutes * 45_000,
+                idle_ms: minutes * 15_000,
+            }
+        }
+
+        fn sample() -> GameModeStatus {
+            status(PlayStatus::default(), false)
+        }
+
+        #[test]
+        fn largest_request_fits() {
+            // Python's json.dumps writes a space after each colon and comma.
+            let largest = format!("{{\"v\": {}, \"ask\": \"status\"}}\n", u32::MAX);
+            assert_eq!(largest.len(), request_max_bytes());
+            let answered = answer(
+                format!("{{\"v\": {GAME_MODE_PROTOCOL_VERSION}, \"ask\": \"status\"}}\n")
+                    .as_bytes(),
+                || Ok(sample()),
+            )
+            .unwrap();
+            assert_eq!(answered.status, Some(sample()));
+            let compact = answer(b"{\"v\":1,\"ask\":\"status\"}", || Ok(sample())).unwrap();
+            assert_eq!(compact.status, Some(sample()));
+        }
+
+        #[test]
+        fn unknown_requests_get_null() {
+            let never =
+                || -> Result<GameModeStatus> { panic!("read for a request it does not answer") };
+            for line in [
+                &b"{\"v\":2,\"ask\":\"status\"}"[..],
+                b"{\"v\":1,\"ask\":\"stop\"}",
+                b"status",
+                b"",
+            ] {
+                let answered = answer(line, never).unwrap();
+                assert_eq!(answered.v, GAME_MODE_PROTOCOL_VERSION);
+                assert_eq!(answered.status, None);
+            }
+        }
+
+        #[test]
+        fn hidden_game_has_no_title() {
+            let play = PlayStatus {
+                running: vec![
+                    running("Celeste", false, 20),
+                    running("Secret", true, 10),
+                    // A second install of Celeste.
+                    running("Celeste", false, 5),
+                ],
+                played_today_ms: 30 * 60_000,
+                played_recent_ms: 90 * 60_000,
+            };
+            let shown = status(play, true);
+            let titles: Vec<_> = shown
+                .running
+                .iter()
+                .map(|game| game.title.as_deref())
+                .collect();
+            assert_eq!(titles, [Some("Celeste"), None]);
+            assert_eq!(shown.running[0].active_ms, 15 * 60_000);
+            assert_eq!(shown.played_recent_ms, 90 * 60_000);
+            assert_eq!(shown.recent_days, TRAY_RECENT_DAYS);
+            assert!(shown.key_waits);
+        }
+
+        #[test]
+        fn docs_name_the_limits() {
+            use crate::constants::GAME_MODE_STATUS_TIMEOUT;
+
+            let docs = include_str!("../../../../docs/site/docs/game-mode-plugins.md");
+            assert!(docs.contains(&format!("at most {} bytes", request_max_bytes())));
+            let timeout = GAME_MODE_STATUS_TIMEOUT.as_secs();
+            assert!(docs.contains(&format!("within {timeout} seconds")));
+        }
+
+        #[test]
+        fn answer_is_one_line() {
+            let line = serde_json::to_string(
+                &answer(b"{\"v\":1,\"ask\":\"status\"}", || Ok(sample())).unwrap(),
+            )
+            .unwrap();
+            assert!(!line.contains('\n'));
+            assert!(
+                line.starts_with("{\"v\":1,\"status\":{\"version\":"),
+                "{line}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

@@ -75,6 +75,10 @@ fn run_core(core: Core, display: &str) -> i32 {
     let database = Arc::clone(&core.database);
     let local = Local::without_pages(Arc::clone(&database), core.assets(), core.context.clone());
     let live = Arc::new(LiveSessions::default());
+    // Tracking does without it where it does not serve.
+    if let Err(error) = super::socket::serve(Arc::clone(&database), Arc::clone(&live)) {
+        warn!("the status for a plugin's panel is not served: {error}");
+    }
     let engine = TrackingEngine::start(
         Arc::clone(&database),
         Arc::clone(&live),

@@ -11,10 +11,12 @@
 //! Vaultime running, or a `DISPLAY` that is not gamescope's. A refused
 //! start writes its reason to the standard error, which the system's
 //! journal keeps. It ends as a quit from the tray ends at a signal and once
-//! gamescope's display stops answering, as at the end of Game Mode.
+//! gamescope's display stops answering, as at the end of Game Mode. The
+//! plugin's panel reads its status from a socket, see `socket`.
 
 mod logfile;
 mod runner;
+mod socket;
 
 use std::path::Path;
 use std::sync::OnceLock;
