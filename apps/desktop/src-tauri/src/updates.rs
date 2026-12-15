@@ -167,6 +167,17 @@ mod tests {
     }
 
     #[test]
+    fn update_needs_signed_version() {
+        // An older release's signature never passes for a newer version.
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(
+            config["plugins"]["updater"]["requireSignedVersion"].as_bool(),
+            Some(true)
+        );
+    }
+
+    #[test]
     fn package_names_its_updater() {
         // A marker file in the install names the package manager.
         let prefix = crate::test_support::scratch("updates-test");

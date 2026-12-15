@@ -4,8 +4,9 @@
 //! Installs the update the player asked for in the core, so Vaultime quits
 //! as at every quit before the new version takes its place. The updater
 //! checks what it always checks: a release for this target with a newer
-//! version and the signature of the download. A check or download that
-//! goes `UPDATE_STALL_TIMEOUT` without a byte fails. On Windows the updater
+//! version, the signature of the download and that the signature names
+//! that version (`requireSignedVersion`). A check or download that goes
+//! `UPDATE_STALL_TIMEOUT` without a byte fails. On Windows the updater
 //! starts the installer and ends the process at once, which no
 //! `RunEvent::Exit` follows, so its hook right before (`on_before_exit`)
 //! runs the steps of a quit with the backup on quit

@@ -117,15 +117,18 @@ Rules that span the core. They add to the invariants of the root.
   stores forbid.
 - The core installs an update (`update_install`), never the page, so
   Vaultime quits as at every quit, and the updater keeps its checks of the
-  release's target and version and of the download's signature. A check or
-  download that goes `UPDATE_STALL_TIMEOUT` without a byte fails. On Windows
-  the updater starts the installer and ends the process at once, without
-  `RunEvent::Exit`, so its `on_before_exit` runs `desktop::before_end` and
-  then Tauri's `cleanup_before_exit`, as its own hook did. An installer that
-  does not start after that leaves a Vaultime that tracks nothing more, so
-  it starts again at once in the version it has, and that start says why
-  from `UPDATE_FAILURE_FILE` on a thread of its own once tracking runs.
-  macOS and Linux restart through `RunEvent::Exit` once the app is replaced.
+  release's target and version and of the download's signature, which has to
+  name that version (`requireSignedVersion` in `tauri.conf.json`, which the
+  release checks before it publishes, so an older signed release never
+  passes for a newer one). A check or download that goes
+  `UPDATE_STALL_TIMEOUT` without a byte fails. On Windows the updater starts
+  the installer and ends the process at once, without `RunEvent::Exit`, so
+  its `on_before_exit` runs `desktop::before_end` and then Tauri's
+  `cleanup_before_exit`, as its own hook did. An installer that does not
+  start after that leaves a Vaultime that tracks nothing more, so it starts
+  again at once in the version it has, and that start says why from
+  `UPDATE_FAILURE_FILE` on a thread of its own once tracking runs. macOS and
+  Linux restart through `RunEvent::Exit` once the app is replaced.
   `install_update` is async and installs on the blocking pool, as the quit
   waits for the command lane and the install on macOS posts to the window's
   thread. A program a package manager brings takes no install
