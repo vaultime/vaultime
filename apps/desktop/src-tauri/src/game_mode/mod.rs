@@ -29,10 +29,9 @@ use std::time::Duration;
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
 
 use crate::constants::{
-    CORE_LOCK_QUIT_WAIT_SECS, CORE_LOCK_WAIT_SECS, DATABASE_FILE, GAME_MODE_ARG,
-    GAME_MODE_EXIT_ALREADY_RUNNING, GAME_MODE_EXIT_FAILED, GAME_MODE_EXIT_NEEDS_RESTORE,
-    GAME_MODE_EXIT_NO_DATA_FOLDER, GAME_MODE_EXIT_NO_GAMESCOPE, GAME_MODE_EXIT_NO_SESSION_BUS,
-    GAME_MODE_HANDOVER_WAIT_SECS, LOG_FOLDER,
+    DATABASE_FILE, GAME_MODE_ARG, GAME_MODE_EXIT_ALREADY_RUNNING, GAME_MODE_EXIT_FAILED,
+    GAME_MODE_EXIT_NEEDS_RESTORE, GAME_MODE_EXIT_NO_DATA_FOLDER, GAME_MODE_EXIT_NO_GAMESCOPE,
+    GAME_MODE_EXIT_NO_SESSION_BUS, GAME_MODE_HANDOVER_WAIT_SECS, LOG_FOLDER,
 };
 use crate::platform::gamescope;
 pub(crate) use handover::NameOwner;
@@ -150,20 +149,11 @@ pub(crate) fn name_owner(identifier: &str) -> Option<NameOwner> {
 }
 
 /// How long a start waits for the lock on the data folder while `owner`
-/// owns the name of a running Vaultime, see `waits_for`.
+/// owns the name of a running Vaultime on the session bus, see
+/// `core_lock::wait_for`. Without a session bus it cannot tell whether the
+/// name is free.
 pub(crate) fn lock_wait(owner: Option<&NameOwner>) -> Duration {
-    waits_for(owner.is_some_and(|owner| owner.pid().is_none()))
-}
-
-/// How long a start waits for the lock on the data folder: longer where
-/// the name of a running Vaultime is `free`, as a Vaultime that holds the
-/// lock without it quits, as a desktop Vaultime lets go of the name first.
-fn waits_for(free: bool) -> Duration {
-    Duration::from_secs(if free {
-        CORE_LOCK_QUIT_WAIT_SECS
-    } else {
-        CORE_LOCK_WAIT_SECS
-    })
+    crate::core_lock::wait_for(owner.is_some_and(|owner| owner.pid().is_none()))
 }
 
 /// Runs for Game Mode, for the app with `identifier`, once it may, see
@@ -312,15 +302,6 @@ mod tests {
             Err(Refusal::AlreadyRunning)
         );
         assert_eq!(decide(true, || true, || Ok(()), || Bus::Owned), Ok(()));
-    }
-
-    #[test]
-    fn waits_longer_for_quit() {
-        assert!(waits_for(true) > waits_for(false));
-        let docs = include_str!("../../../../../docs/site/docs/game-mode-plugins.md");
-        for wait in [waits_for(true), waits_for(false)] {
-            assert!(docs.contains(&format!("up to {} seconds", wait.as_secs())));
-        }
     }
 
     #[test]

@@ -18,6 +18,8 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use crate::constants::{CORE_LOCK_FILE, CORE_LOCK_POLL_MS};
+#[cfg(desktop)]
+use crate::constants::{CORE_LOCK_QUIT_WAIT_SECS, CORE_LOCK_WAIT_SECS};
 
 /// Why the lock was not taken.
 #[derive(Debug)]
@@ -43,6 +45,19 @@ pub(crate) fn hold(app_dir: &Path, waits: impl FnMut(Duration) -> bool) -> Resul
     }
     let _ = HELD.set(take_while(app_dir, true, waits)?);
     Ok(())
+}
+
+/// How long a desktop start waits for the lock: longer where the single
+/// instance plugin's name is `free`, as a Vaultime that holds the lock
+/// without it quits, since a desktop quit lets go of the name first, and
+/// else as long as an end takes that does not wait for a backup.
+#[cfg(desktop)]
+pub(crate) fn wait_for(free: bool) -> Duration {
+    Duration::from_secs(if free {
+        CORE_LOCK_QUIT_WAIT_SECS
+    } else {
+        CORE_LOCK_WAIT_SECS
+    })
 }
 
 /// The lock on the data folder `app_dir`, once no other holder has it,
@@ -128,13 +143,17 @@ mod tests {
         assert_eq!(asked, 3, "asked at each look");
     }
 
+    #[cfg(desktop)]
     #[test]
-    fn docs_name_the_wait() {
-        use crate::constants::CORE_LOCK_WAIT_SECS;
-
-        let wait = format!("up to {CORE_LOCK_WAIT_SECS} seconds");
-        assert!(include_str!("../../../../docs/site/docs/troubleshooting.md").contains(&wait));
-        assert!(include_str!("../../../../docs/site/docs/game-mode-plugins.md").contains(&wait));
+    fn docs_name_the_waits() {
+        assert!(wait_for(true) > wait_for(false));
+        for wait in [wait_for(true), wait_for(false)] {
+            let wait = format!("up to {} seconds", wait.as_secs());
+            assert!(include_str!("../../../../docs/site/docs/troubleshooting.md").contains(&wait));
+            assert!(
+                include_str!("../../../../docs/site/docs/game-mode-plugins.md").contains(&wait)
+            );
+        }
     }
 
     #[test]

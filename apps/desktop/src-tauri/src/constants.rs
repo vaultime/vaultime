@@ -306,14 +306,14 @@ pub const LAUNCH_FILE: &str = "launch.json";
 /// `core_lock`. Backups leave it out.
 pub const CORE_LOCK_FILE: &str = "core.lock";
 /// How long a start waits for another process to let go of the data
-/// folder, as one that still ends after a quit, an update, a switch of the
-/// Steam Deck's modes or while Android ends the last one, before it ends
+/// folder where it cannot tell one that quits, as on Linux without a
+/// session bus, or while Android ends the last process, before it ends
 /// itself or a phone opens nothing.
 pub const CORE_LOCK_WAIT_SECS: u64 = 10;
-/// How long a start on Linux waits instead for a Vaultime that quits, as
+/// How long a desktop start waits instead for a Vaultime that quits, as
 /// one that holds the lock but let go of the single instance plugin's name
-/// on the session bus does, longer than the 90 seconds systemd gives a
-/// stopping program by default.
+/// does while it closes its sessions and backs up, longer than the 90
+/// seconds systemd gives a stopping program by default.
 pub const CORE_LOCK_QUIT_WAIT_SECS: u64 = 120;
 /// How often that wait looks whether the other process let go.
 pub const CORE_LOCK_POLL_MS: u64 = 100;

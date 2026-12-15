@@ -174,8 +174,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         fatal(&format!("Vaultime could not find its data folder. {error}"))
     });
     // Before anything shows. On Linux it is mostly held already, see
-    // `before_tauri`.
-    let wait = std::time::Duration::from_secs(crate::constants::CORE_LOCK_WAIT_SECS);
+    // `before_tauri`. The single instance plugin let this start through,
+    // which it hands to a running Vaultime, so no Vaultime owns its name,
+    // and one that holds the lock quits, see `RunEvent::Exit` in `lib.rs`.
+    let wait = crate::core_lock::wait_for(true);
     hold_data_folder(&app_dir, |waited| waited < wait, || false);
     let core = boot::boot(app_dir, ask_to_restore).unwrap_or_else(|stop| match stop {
         Stop::Declined => std::process::exit(1),
