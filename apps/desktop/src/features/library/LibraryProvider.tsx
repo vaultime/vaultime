@@ -33,7 +33,7 @@ import type {
   SharedPlay,
 } from "@/lib/types";
 import * as api from "@/lib/tauri";
-import { usePageVisible } from "@/lib/use-page-visible";
+import { isPageVisible, usePageVisible } from "@/lib/use-page-visible";
 import { describeError, logFailure } from "@/lib/utils";
 import {
   ActiveContext,
@@ -199,7 +199,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     if (history.unchecked.length === 0) return;
     // Hidden, only the window look reads the library, which needs no trust
     // labels. The first poll once the window shows loads it with them.
-    if (document.visibilityState !== "visible") {
+    if (!isPageVisible()) {
       loadedRevision.current = null;
       return;
     }

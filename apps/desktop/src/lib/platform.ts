@@ -20,6 +20,13 @@ export const PHONE = import.meta.env.TAURI_ENV_PLATFORM === "android";
 /** A build for a Mac. */
 export const MAC = import.meta.env.TAURI_ENV_PLATFORM === "darwin";
 
+/**
+ * A build whose web view draws the page in a hidden window, WebView2 on
+ * Windows, so a show of the window waits for the page to paint. Same as
+ * `PAINTS_WHILE_HIDDEN` in `window_paint.rs`.
+ */
+export const PAINTS_HIDDEN = !DEMO && import.meta.env.TAURI_ENV_PLATFORM === "windows";
+
 /** How a shortcut with Ctrl, or Command on a Mac, and `key` reads: "Ctrl K", "⌘K" on a Mac. */
 export function shortcutLabel(key: string): string {
   return MAC ? `⌘${key}` : `Ctrl ${key}`;

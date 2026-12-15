@@ -57,6 +57,7 @@ impl Back {
     fn of(waiting: Option<Way>, visible: bool, minimized: bool) -> Back {
         match waiting {
             Some(Way::Front) => Back::Front,
+            Some(Way::Away) => Back::Away,
             None if !visible => Back::Away,
             None if minimized => Back::Minimized,
             Some(Way::InPlace) | None => Back::InPlace,
@@ -514,7 +515,7 @@ fn finish<R: Runtime>(app: &AppHandle<R>, built: &WebviewWindow<R>) {
     // A new page, which has painted nothing yet.
     window_paint::note_hidden(app);
     match comeback.back {
-        Back::Away => tray::hide_main_window(app),
+        Back::Away => tray::rest_after_first_paint(app),
         Back::Minimized => tray::show_where_it_stood(app, true),
         Back::InPlace => tray::show_where_it_stood(app, false),
         Back::Front => tray::show_main_window(app, tray::ShowCause::Rebuilt),
@@ -667,6 +668,8 @@ mod tests {
         // A show that waits for its page goes on once the window is back.
         assert_eq!(Back::of(Some(Way::Front), false, false), Back::Front);
         assert_eq!(Back::of(Some(Way::InPlace), false, false), Back::InPlace);
+        // One out of sight whose page has not painted its first frame.
+        assert_eq!(Back::of(Some(Way::Away), false, false), Back::Away);
     }
 
     #[test]

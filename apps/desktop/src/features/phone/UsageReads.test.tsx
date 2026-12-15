@@ -13,7 +13,7 @@ import { noteUsage, useUsageStatus } from "./usage-status";
 import { UsageReads } from "./UsageReads";
 
 vi.mock("@/lib/tauri", () => ({ readUsage: vi.fn(), usageAccess: vi.fn() }));
-vi.mock("@/lib/platform", () => ({ CAN: { pairDevices: true }, warn: vi.fn(() => Promise.resolve()) }));
+vi.mock("@/lib/platform", () => ({ CAN: { pairDevices: true }, PAINTS_HIDDEN: false, warn: vi.fn(() => Promise.resolve()) }));
 vi.mock("@/features/settings/paired-sync", () => ({ syncPaired: vi.fn(() => Promise.resolve()) }));
 
 const readUsage = vi.mocked(api.readUsage);

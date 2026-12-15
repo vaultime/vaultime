@@ -4,7 +4,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SHOWN_CHECK_MIN_MS } from "./constants";
-import { useOnShown } from "./use-page-visible";
+import { noteSight, useOnShown, usePageVisible } from "./use-page-visible";
 
 function setVisibility(state: DocumentVisibilityState) {
   Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
@@ -64,5 +64,23 @@ describe("a check each time the window shows", () => {
     vi.advanceTimersByTime(3 * SHOWN_CHECK_MIN_MS);
     setVisibility("visible");
     expect(run).toHaveBeenCalledOnce();
+  });
+});
+
+describe("the page the core holds out of sight", () => {
+  afterEach(() => {
+    noteSight("here");
+  });
+
+  it("hides while held away", () => {
+    const { result } = renderHook(() => usePageVisible());
+    expect(result.current).toBe(true);
+    act(() => noteSight("away"));
+    expect(result.current).toBe(false);
+    // Until the core answered after the page came on screen.
+    act(() => noteSight("asking"));
+    expect(result.current).toBe(false);
+    act(() => noteSight("here"));
+    expect(result.current).toBe(true);
   });
 });

@@ -51,6 +51,21 @@ The pages, their design system, their tests and the website.
   that paints later still answers, and the log keeps how long it took, as a
   warning after the run's first show, which loads the page. WebKit draws
   nothing in a hidden window, so macOS and Linux show it at once.
+- A window that starts out of sight on Windows, at a start in the tray or
+  built again there, keeps its webview awake at the normal memory target
+  until the page said it painted its first frame, at most
+  `START_PAINT_WAIT_SECS`, and only then rests
+  (`tray::rest_after_first_paint`, `Way::Away`), so a show after a page that
+  drew in that time never waits for the first frame of a run, which a busy
+  login holds up. One that did not rests without it, and the next show waits
+  for that frame as ever. The core's answer says the page paints out of
+  sight (`WindowWait`), so `usePageVisible` holds it out of sight, on
+  Windows (`PAINTS_HIDDEN`) also until the core answered, and nothing runs
+  as if the window showed. A show meanwhile is a show of its own, which asks
+  the page again (`WINDOW_WAIT_EVENT`). The page asks once more once it
+  listens, as the event may come before that, and takes only the answer to
+  its newest question. The log says how long the first frame took or that
+  the wait ran out.
 - A page whose process ended loads again (`webview_process`), on a Mac
   through Tauri's `on_web_content_process_terminate`, without showing a
   window that was in the tray. On Windows one that stopped answering does

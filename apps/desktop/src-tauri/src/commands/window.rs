@@ -11,7 +11,7 @@ use crate::constants::WINDOW_SIZE_SETTING;
 use crate::db::connection::Database;
 use crate::db::repo::settings;
 use crate::error::VaultimeError;
-use crate::window_paint::PaintGate;
+use crate::window_paint::{PaintGate, WindowWait};
 use crate::window_size::{self, SavedSize, WindowSizeState};
 
 /// Where closing the window leaves Vaultime: in the tray, or out of sight
@@ -63,7 +63,7 @@ pub fn protect_window(app: AppHandle, protected: bool) -> Result<bool, VaultimeE
 /// The show of the window that waits for the page to paint, which the page
 /// answers with `window_painted` once it did, see `window_paint`.
 #[tauri::command]
-pub fn window_show_waiting(gate: State<'_, PaintGate>) -> Option<u64> {
+pub fn window_show_waiting(gate: State<'_, PaintGate>) -> Option<WindowWait> {
     gate.waiting()
 }
 

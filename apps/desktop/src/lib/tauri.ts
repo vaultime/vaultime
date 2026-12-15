@@ -82,6 +82,7 @@ import type {
   WindowLook,
   WindowSizeChoice,
   WindowSizeState,
+  WindowWait,
   YearPlay,
 } from "@/lib/types";
 
@@ -1114,8 +1115,8 @@ export async function setWindowSize(choice: WindowSizeChoice): Promise<WindowSiz
 }
 
 /** The show of the window that waits for the page to paint, none when the window waits for nothing. */
-export async function windowShowWaiting(): Promise<number | null> {
-  return invoke<number | null>("window_show_waiting");
+export async function windowShowWaiting(): Promise<WindowWait | null> {
+  return invoke<WindowWait | null>("window_show_waiting");
 }
 
 /** Tells the core the page painted for a show of the window, which then shows. */

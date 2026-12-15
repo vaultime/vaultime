@@ -497,12 +497,15 @@ fn wake<R: Runtime>(window: &WebviewWindow<R>) {
     let _ = webview.show();
 }
 
-/// Shows the main window the `way` a show that waited for its page asked.
+/// Shows the main window the `way` a show that waited for its page asked,
+/// or lets its webview rest out of sight.
 pub(crate) fn show_after_wait<R: Runtime>(app: &AppHandle<R>, way: window_paint::Way) {
     match way {
         window_paint::Way::Front => bring_main_window_to_front(app),
         #[cfg(windows)]
         window_paint::Way::InPlace => crate::window_rebuild::show_in_place(app, false),
+        #[cfg(windows)]
+        window_paint::Way::Away => hide_main_window(app),
     }
 }
 
@@ -582,9 +585,27 @@ fn set_webview_memory<R: Runtime>(webview: &Webview<R>, low: bool) {
 fn set_webview_memory<R: Runtime>(_webview: &Webview<R>, _low: bool) {}
 
 /// Starts Vaultime out of sight for a login item, as `put_main_window_away`
-/// puts it.
+/// puts it, once its page painted, see `rest_after_first_paint`.
 pub fn start_minimized<R: Runtime>(app: &AppHandle<R>) {
     info!("the window stays out of sight, as this start came with {MINIMIZED_ARG}");
+    rest_after_first_paint(app);
+}
+
+/// Keeps a new main window out of sight. On Windows its webview stays awake
+/// until the page painted its first frame, at most `START_PAINT_WAIT_SECS`,
+/// so the first show never waits for that frame, and then rests as
+/// `hide_main_window` leaves it, see `window_paint`. `WebKit` paints nothing
+/// in a hidden window, so elsewhere it rests at once.
+pub(crate) fn rest_after_first_paint<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(windows)]
+    if let (Some(window), Some(show)) =
+        (app.get_webview_window("main"), window_paint::next_rest(app))
+    {
+        // After the wait is taken, so the page finds the show it paints for.
+        wake(&window);
+        window_paint::wait_for_first_paint(app, show);
+        return;
+    }
     hide_main_window(app);
 }
 

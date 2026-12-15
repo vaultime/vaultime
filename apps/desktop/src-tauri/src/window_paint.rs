@@ -12,18 +12,26 @@
 //! tone of the page, see `window_look`. A page that paints only once the
 //! wait ran out still says so, and the log keeps how long it took. A window
 //! built again on Windows waits for its page too, and then shows where the
-//! old one stood, see `window_rebuild`.
+//! old one stood, see `window_rebuild`. A window that starts in the tray
+//! on Windows, as at login, keeps its webview awake until the page painted
+//! its first frame, at most `START_PAINT_WAIT_SECS`, before it rests, so no
+//! later show waits for that frame, which a busy login may hold up for a
+//! minute.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use log::{Level, info, log, warn};
+#[cfg(windows)]
+use tauri::Emitter;
 use tauri::{AppHandle, Manager, Runtime};
 
 use crate::constants::WINDOW_PAINT_WAIT_MS;
+#[cfg(windows)]
+use crate::constants::{START_PAINT_WAIT_SECS, WINDOW_WAIT_EVENT};
 
 /// Whether the webview draws its page while its window is hidden, see the
-/// module's doc.
+/// module's doc. Same as `PAINTS_HIDDEN` in `lib/platform.ts`.
 const PAINTS_WHILE_HIDDEN: bool = cfg!(windows);
 
 /// What a show of the main window does once it woke the webview.
@@ -47,6 +55,23 @@ pub(crate) enum Way {
     /// window built again comes back, see `window_rebuild`.
     #[cfg(windows)]
     InPlace,
+    /// Not at all: the window stays out of sight and its webview rests once
+    /// the page painted its first frame, as at a start in the tray.
+    #[cfg(windows)]
+    Away,
+}
+
+impl Way {
+    /// Whether the window shows once the page painted.
+    fn shows(self) -> bool {
+        match self {
+            Way::Front => true,
+            #[cfg(windows)]
+            Way::InPlace => true,
+            #[cfg(windows)]
+            Way::Away => false,
+        }
+    }
 }
 
 /// A show that waits for the page, or whose wait ran out before the page
@@ -58,6 +83,16 @@ struct Waiting {
     way: Way,
     /// Whether the wait ran out, so the window showed without the page.
     ran_out: bool,
+}
+
+/// The show the page answers once it painted, and whether the window
+/// stays out of sight for it, so the page holds itself out of sight while
+/// it paints its first frame there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct WindowWait {
+    pub show: u64,
+    pub away: bool,
 }
 
 /// What the page's answer that it painted for a show does.
@@ -89,6 +124,13 @@ impl Gate {
     /// Takes a show: at once for a window that shows or a webview that draws
     /// nothing while hidden, else after the page painted.
     fn show(&mut self, paints_while_hidden: bool, now: Instant) -> Next {
+        // A page awake out of sight for its first frame holds itself out of
+        // sight, so a show waits anew and the page is asked again, see
+        // `next_show`. The start's wait then ends to nothing.
+        #[cfg(windows)]
+        if self.rests_awake() {
+            return Next::Wait(self.wait(now, Way::Front));
+        }
         if self.waits() {
             if let Some(waiting) = &mut self.waiting {
                 // The player asked for it, so it comes in front.
@@ -118,6 +160,13 @@ impl Gate {
         Next::Wait(self.wait(now, Way::InPlace))
     }
 
+    /// Takes a window out of sight, whose page has not painted yet: it
+    /// waits for the page's first frame before its webview rests.
+    #[cfg(windows)]
+    fn rest(&mut self, now: Instant) -> u64 {
+        self.wait(now, Way::Away)
+    }
+
     /// Starts a wait for the page that ends in a show the `way` says.
     fn wait(&mut self, now: Instant, way: Way) -> u64 {
         self.shows += 1;
@@ -135,9 +184,19 @@ impl Gate {
         self.waiting.is_some_and(|waiting| !waiting.ran_out)
     }
 
+    /// Whether the page is awake out of sight for its first frame.
+    #[cfg(windows)]
+    fn rests_awake(&self) -> bool {
+        self.waiting
+            .is_some_and(|waiting| !waiting.ran_out && waiting.way == Way::Away)
+    }
+
     /// The show the page answers once it painted.
-    fn unanswered(&self) -> Option<u64> {
-        self.waiting.map(|waiting| waiting.show)
+    fn unanswered(&self) -> Option<WindowWait> {
+        self.waiting.map(|waiting| WindowWait {
+            show: waiting.show,
+            away: !waiting.way.shows(),
+        })
     }
 
     /// The window and its webview went out of sight, and a show that waits
@@ -157,7 +216,7 @@ impl Gate {
         if waiting.ran_out {
             return Some(Painted::Late(after));
         }
-        self.shown = true;
+        self.shown = waiting.way.shows();
         Some(Painted::Shows(after, waiting.way))
     }
 
@@ -170,7 +229,7 @@ impl Gate {
             .as_mut()
             .filter(|waiting| waiting.show == show && !waiting.ran_out)?;
         waiting.ran_out = true;
-        self.shown = true;
+        self.shown = waiting.way.shows();
         Some(waiting.way)
     }
 }
@@ -186,7 +245,7 @@ impl PaintGate {
 
     /// The show the page answers once it painted, also after its wait ran
     /// out, so a late paint goes into the log.
-    pub fn waiting(&self) -> Option<u64> {
+    pub fn waiting(&self) -> Option<WindowWait> {
         self.gate().unanswered()
     }
 }
@@ -213,9 +272,21 @@ pub(crate) fn in_show_order(
 /// Takes a show of the main window. Without the gate, before the setup
 /// made it, the window shows at once.
 pub(crate) fn next_show<R: Runtime>(app: &AppHandle<R>) -> Next {
-    app.try_state::<PaintGate>().map_or(Next::Show, |gate| {
-        gate.gate().show(PAINTS_WHILE_HIDDEN, Instant::now())
-    })
+    let Some(gate) = app.try_state::<PaintGate>() else {
+        return Next::Show;
+    };
+    let mut gate = gate.gate();
+    #[cfg(windows)]
+    let woke = gate.rests_awake();
+    let next = gate.show(PAINTS_WHILE_HIDDEN, Instant::now());
+    drop(gate);
+    // A page awake out of sight sees no change as the webview wakes, so it
+    // is told to ask for the show it paints for now.
+    #[cfg(windows)]
+    if woke && let Err(error) = app.emit(WINDOW_WAIT_EVENT, ()) {
+        warn!("could not ask the page to paint for the show: {error}");
+    }
+    next
 }
 
 /// Takes the show of a main window built again where the old one stood,
@@ -239,6 +310,14 @@ pub(crate) fn waiting_way<R: Runtime>(app: &AppHandle<R>) -> Option<Way> {
     })
 }
 
+/// Takes a main window out of sight whose page has not painted yet, see
+/// `Gate::rest`. None before the setup made the gate.
+#[cfg(windows)]
+pub(crate) fn next_rest<R: Runtime>(app: &AppHandle<R>) -> Option<u64> {
+    app.try_state::<PaintGate>()
+        .map(|gate| gate.gate().rest(Instant::now()))
+}
+
 /// Notes that the main window went out of sight.
 pub(crate) fn note_hidden<R: Runtime>(app: &AppHandle<R>) {
     if let Some(gate) = app.try_state::<PaintGate>() {
@@ -249,6 +328,20 @@ pub(crate) fn note_hidden<R: Runtime>(app: &AppHandle<R>) {
 /// Shows the window once `WINDOW_PAINT_WAIT_MS` ran out and `show` still
 /// waits for the page, with a line in the log that says so.
 pub(crate) fn wait_for_paint<R: Runtime>(app: &AppHandle<R>, show: u64) {
+    go_on_after(app, show, Duration::from_millis(WINDOW_PAINT_WAIT_MS));
+}
+
+/// Lets the webview rest once `START_PAINT_WAIT_SECS` ran out and `show`
+/// still waits for the page's first frame, with a line in the log that
+/// says so.
+#[cfg(windows)]
+pub(crate) fn wait_for_first_paint<R: Runtime>(app: &AppHandle<R>, show: u64) {
+    go_on_after(app, show, Duration::from_secs(START_PAINT_WAIT_SECS));
+}
+
+/// Goes on without the page once `wait` ran out and `show` still waits for
+/// it.
+fn go_on_after<R: Runtime>(app: &AppHandle<R>, show: u64, wait: Duration) {
     let app = app.clone();
     after_wait(
         |job| {
@@ -257,7 +350,7 @@ pub(crate) fn wait_for_paint<R: Runtime>(app: &AppHandle<R>, show: u64) {
                 .spawn(job)
                 .map(drop)
         },
-        Duration::from_millis(WINDOW_PAINT_WAIT_MS),
+        wait,
         move |timed| stop_waiting(&app, show, timed),
     );
 }
@@ -272,10 +365,7 @@ fn stop_waiting<R: Runtime>(app: &AppHandle<R>, show: u64, timed: bool) {
             .and_then(|gate| gate.gate().ran_out(show));
         if let Some(way) = way {
             if timed {
-                log!(
-                    late_level(show),
-                    "the page did not say it painted within {WINDOW_PAINT_WAIT_MS} ms, so the window shows without waiting for it"
-                );
+                note_ran_out(show, way);
             }
             crate::tray::show_after_wait(&handle, way);
         }
@@ -290,6 +380,23 @@ fn stop_waiting<R: Runtime>(app: &AppHandle<R>, show: u64, timed: bool) {
 /// takes its time for, so only a later show warns.
 fn late_level(show: u64) -> Level {
     if show == 1 { Level::Info } else { Level::Warn }
+}
+
+/// Notes that the page did not say it painted within the wait of `show`,
+/// which ends the `way` it says.
+fn note_ran_out(show: u64, way: Way) {
+    #[cfg(windows)]
+    if way == Way::Away {
+        warn!(
+            "the page did not paint its first frame within {START_PAINT_WAIT_SECS} s, so its webview rests in the tray without it"
+        );
+        return;
+    }
+    let _ = way;
+    log!(
+        late_level(show),
+        "the page did not say it painted within {WINDOW_PAINT_WAIT_MS} ms, so the window shows without waiting for it"
+    );
 }
 
 /// Runs `end` once `wait` passed, on a thread `spawn` starts, or at once
@@ -322,10 +429,17 @@ pub(crate) fn painted<R: Runtime>(app: &AppHandle<R>, show: u64) {
         .and_then(|gate| gate.gate().painted(show, Instant::now()));
     match painted {
         Some(Painted::Shows(waited, way)) => {
-            info!(
-                "the page painted {} ms after the window was asked to show",
-                waited.as_millis()
-            );
+            if way.shows() {
+                info!(
+                    "the page painted {} ms after the window was asked to show",
+                    waited.as_millis()
+                );
+            } else {
+                info!(
+                    "the page painted its first frame out of sight in {} ms, so its webview rests in the tray",
+                    waited.as_millis()
+                );
+            }
             crate::tray::show_after_wait(app, way);
         }
         Some(Painted::Late(after)) => log!(
@@ -398,7 +512,7 @@ mod tests {
         assert_eq!(gate.show(true, now), Next::Wait(1));
         assert_eq!(gate.ran_out(1), Some(Way::Front));
         // The page still answers the show it painted for.
-        assert_eq!(gate.unanswered(), Some(1));
+        assert_eq!(gate.unanswered().map(|wait| wait.show), Some(1));
         let late = now + Duration::from_millis(4_200);
         assert_eq!(
             gate.painted(1, late),
@@ -454,6 +568,65 @@ mod tests {
         assert_eq!(gate.place(false, now), Next::Wait(1));
         assert_eq!(gate.show(true, now), Next::Waits);
         assert_eq!(gate.ran_out(1), Some(Way::Front));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn start_paints_then_rests() {
+        let mut gate = Gate::default();
+        let now = Instant::now();
+        assert_eq!(gate.rest(now), 1);
+        // The page paints for the start, out of sight.
+        assert_eq!(
+            gate.unanswered(),
+            Some(WindowWait {
+                show: 1,
+                away: true
+            })
+        );
+        assert_eq!(
+            gate.painted(1, now + Duration::from_millis(900)),
+            Some(Painted::Shows(Duration::from_millis(900), Way::Away))
+        );
+        // Still out of sight, so a click waits for the page again.
+        assert!(!gate.shown);
+        assert_eq!(gate.show(true, now), Next::Wait(2));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn show_before_first_paint_waits() {
+        let mut gate = Gate::default();
+        let start = Instant::now();
+        assert_eq!(gate.rest(start), 1);
+        assert!(gate.rests_awake());
+        // The player opens it ten seconds after the start, a show of its own.
+        let click = start + Duration::from_secs(10);
+        assert_eq!(gate.show(true, click), Next::Wait(2));
+        assert!(!gate.rests_awake());
+        assert_eq!(gate.unanswered().map(|wait| wait.away), Some(false));
+        assert_eq!(gate.show(true, click), Next::Waits);
+        // The start's paint and its wait end to nothing.
+        assert_eq!(gate.painted(1, click), None);
+        assert_eq!(gate.ran_out(1), None);
+        assert_eq!(
+            gate.painted(2, click + Duration::from_millis(40)),
+            Some(Painted::Shows(Duration::from_millis(40), Way::Front))
+        );
+        assert!(gate.shown);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn start_paint_runs_out() {
+        let mut gate = Gate::default();
+        let now = Instant::now();
+        assert_eq!(gate.rest(now), 1);
+        assert_eq!(gate.ran_out(1), Some(Way::Away));
+        assert!(!gate.shown);
+        // The webview rests then, and a click waits for the page.
+        gate.hidden();
+        assert_eq!(gate.show(true, now), Next::Wait(2));
     }
 
     #[test]

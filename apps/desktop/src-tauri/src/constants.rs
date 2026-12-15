@@ -428,6 +428,10 @@ pub const OPEN_SETTINGS_EVENT: &str = "open-settings";
 /// window, as the line of the tray menu that counts them was picked. Same
 /// as `SHOW_FOUND_GAMES_EVENT` in `lib/constants.ts`.
 pub const SHOW_FOUND_GAMES_EVENT: &str = "show-found-games";
+/// Event that tells the frontend to ask again which show of the window it
+/// paints for, as one took over the wait of a page awake out of sight for
+/// its first frame. Same as `WINDOW_WAIT_EVENT` in `lib/constants.ts`.
+pub const WINDOW_WAIT_EVENT: &str = "window-wait";
 
 // Game Mode, which the docs for plugin authors name in
 // docs/site/docs/game-mode-plugins.md
@@ -1756,6 +1760,11 @@ pub const RELAYED_SESSION_WAIT_SECS: i64 = 2 * 24 * 60 * 60;
 /// the tray paints within a few frames, so this bounds a page that loads,
 /// as at start, or one that does not answer.
 pub const WINDOW_PAINT_WAIT_MS: u64 = 1_000;
+/// Longest the webview of a window that starts out of sight, as at login,
+/// stays awake for the page to paint its first frame before it rests, in
+/// seconds. A busy login holds that frame up for a minute or so, which the
+/// first show would wait for otherwise.
+pub const START_PAINT_WAIT_SECS: u64 = 60;
 /// How often the page may load again after its process failed within
 /// `PAGE_RELOAD_SPAN_SECS`. A page that fails again then waits until the
 /// window opens, so one that fails at once never loads in a loop.

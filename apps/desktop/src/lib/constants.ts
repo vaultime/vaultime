@@ -86,6 +86,9 @@ export const OPEN_SETTINGS_EVENT = "open-settings";
 /** Event the core sends when the line of the tray menu that counts the games found was picked. Same as SHOW_FOUND_GAMES_EVENT in constants.rs. */
 export const SHOW_FOUND_GAMES_EVENT = "show-found-games";
 
+/** Event the core sends when a show of the window took over the wait of a page awake out of sight, so the page asks again which show it paints for. Same as WINDOW_WAIT_EVENT in constants.rs. */
+export const WINDOW_WAIT_EVENT = "window-wait";
+
 // Updates
 
 /** How often a running app looks for a new version. The first look is right at start. */
