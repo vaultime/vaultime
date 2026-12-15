@@ -819,10 +819,15 @@ refuse_access() {
 # Keystore itself, without the window. With `kept`, the pass runs in the
 # process the window ran in, which Android keeps after Home. The pass logs
 # where it began and ended, reads the play, renews the sign-in and backs
-# the play up again, and nothing crashes. Then Vaultime opens in that
-# process, on the core the worker shares, and comes to the front.
+# the play up again, and nothing crashes. A job run by force skips the
+# scheduler's check of the network, and Android keeps the network from an
+# app it takes for idle, as one in the rare bucket while the phone does not
+# charge. Where Android says so, the pass may instead find the server out
+# of reach and keep its work owed, which the next round then backs up.
+# Then Vaultime opens in that process, on the core the worker shares, and
+# comes to the front.
 background_pass() {
-  local process=$1 bucket=${2:-} jobs log window worker opened backups renewed resumed
+  local process=$1 bucket=${2:-} jobs log window worker opened backups renewed resumed idle
   echo "== the pass in the background, $process${bucket:+, in the $bucket bucket}"
   adb shell input keyevent KEYCODE_HOME
   sleep "$back_wait"
@@ -834,6 +839,8 @@ background_pass() {
   renewed=$(renewals) || return 1
   refuse_access || return 1
   [ -z "$bucket" ] || adb shell am set-standby-bucket "$package" "$bucket" || return 1
+  idle=$(adb shell am get-inactive "$package" | tr -d '\r')
+  echo "Android says: $idle"
   window=$(adb shell pidof "$package" | tr -d '\r')
   if [ "$process" = cold ]; then
     # Not by `am kill`, which Android notes as an end the user asked for.
@@ -883,11 +890,17 @@ background_pass() {
     grep -q "the credential store opened" <<<"$log" || { echo "the worker did not open the credential store"; return 1; }
   fi
   grep -qE "the pass read the usage history, [1-9][0-9]* sessions" <<<"$log" || { echo "the pass read no play"; return 1; }
-  [ "$(renewals)" -gt "$renewed" ] || { echo "the pass did not renew the sign-in"; return 1; }
-  grep -q "the pass uploaded the cloud backup" <<<"$log" || { echo "the pass did not back the play up"; return 1; }
-  backups=$(server_backups) || return 1
-  echo "complete backups after the pass: $backups"
-  [ "$backups" -ge 1 ] || { echo "the server holds no complete backup after the pass"; return 1; }
+  if [[ $idle == *Idle=true* ]] &&
+    grep -q "the pass did not back up to the cloud: offline" <<<"$log" &&
+    grep -q "the pass in the background ended after .*, with work owed" <<<"$log"; then
+    echo "Android kept the network from Vaultime while idle, and the pass kept its work owed"
+  else
+    [ "$(renewals)" -gt "$renewed" ] || { echo "the pass did not renew the sign-in"; return 1; }
+    grep -q "the pass uploaded the cloud backup" <<<"$log" || { echo "the pass did not back the play up"; return 1; }
+    backups=$(server_backups) || return 1
+    echo "complete backups after the pass: $backups"
+    [ "$backups" -ge 1 ] || { echo "the server holds no complete backup after the pass"; return 1; }
+  fi
   if crashed "$log"; then
     report_crash " in the pass in the background" "$log"
     return 1
