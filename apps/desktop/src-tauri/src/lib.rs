@@ -66,8 +66,6 @@ pub mod integrity;
 #[cfg(target_os = "linux")]
 pub mod launcher_icon;
 pub mod library;
-// Only a phone saves its log as a file, tested on every platform.
-#[cfg(any(mobile, test))]
 pub mod logs;
 pub mod pairing;
 pub mod paths;
@@ -126,10 +124,10 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = {
         desktop::before_tauri(&context.config().identifier);
-        desktop::builder(log_plugin())
+        desktop::builder(logs::plugin())
     };
     #[cfg(mobile)]
-    let builder = phone::app::builder(log_plugin());
+    let builder = phone::app::builder(logs::plugin());
     let app = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -166,44 +164,6 @@ pub fn run() {
             tray::show_main_window(app);
         }
     });
-}
-
-/// Logs to the console and to rotated files in the app's log folder, each
-/// line as the plugin writes it but with the home folder written as `~`.
-#[cfg(desktop)]
-fn log_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
-    use constants::{LOG_FILES_KEPT, LOG_MAX_FILE_BYTES};
-    use log::LevelFilter;
-    use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
-
-    tauri_plugin_log::Builder::new()
-        .format(|out, message, record| {
-            let message = message.to_string();
-            let message = crate::paths::without_home(&message);
-            out.finish(format_args!(
-                "{}[{}][{}] {}",
-                chrono::Utc::now().format("[%Y-%m-%d][%H:%M:%S]"),
-                record.target(),
-                record.level(),
-                message
-            ));
-        })
-        .level(LevelFilter::Info)
-        .targets([
-            Target::new(TargetKind::Stdout),
-            Target::new(TargetKind::LogDir { file_name: None }),
-        ])
-        .max_file_size(LOG_MAX_FILE_BYTES)
-        .rotation_strategy(RotationStrategy::KeepSome(LOG_FILES_KEPT))
-        .build()
-}
-
-/// The page's log through the logger of the process, which `logs` sets up
-/// once, as work in the background may run in the process before the
-/// window and the plugin would set a second one.
-#[cfg(mobile)]
-fn log_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
-    tauri_plugin_log::Builder::new().skip_logger().build()
 }
 
 /// Every command the page may call.

@@ -46,7 +46,7 @@ pub(crate) fn builder(log: tauri::plugin::TauriPlugin<Wry>) -> tauri::Builder<Wr
 fn logger() -> tauri::plugin::TauriPlugin<Wry> {
     tauri::plugin::Builder::new("phone-log")
         .setup(|app, _| {
-            crate::logs::attach(&app.path().app_log_dir()?);
+            crate::logs::attach(&app.path().app_log_dir()?, crate::logs::Style::Phone);
             Ok(())
         })
         .build()

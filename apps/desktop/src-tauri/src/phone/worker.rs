@@ -19,7 +19,7 @@ use jni::{EnvUnowned, Outcome as Called, jni_sig, jni_str};
 use super::pass::{self, Limits, Outcome};
 use super::shared::CORE;
 use super::side::{PhoneSide, Snapshot};
-use crate::constants::{PHONE_LOGS_DIR, PHONE_PASS_BUDGET_SECS, PHONE_PASS_DONE, PHONE_PASS_OWED};
+use crate::constants::{LOG_FOLDER, PHONE_PASS_BUDGET_SECS, PHONE_PASS_DONE, PHONE_PASS_OWED};
 
 /// Runs one pass on the data folder `data_dir` with what the phone told in
 /// `snapshot`, JSON, see `side::Snapshot`, and the application's `context`,
@@ -38,7 +38,7 @@ pub extern "system" fn Java_org_vaultime_app_PhoneSync_00024Companion_pass<'call
 ) -> jint {
     let called = env.with_env(|env| -> Result<Outcome, jni::errors::Error> {
         let data_dir = PathBuf::from(data_dir.try_to_string(env)?);
-        crate::logs::attach(&data_dir.join(PHONE_LOGS_DIR));
+        crate::logs::attach(&data_dir.join(LOG_FOLDER), crate::logs::Style::Phone);
         crate::boot::log_panics();
         let vm = env.get_java_vm()?;
         // SAFETY: the VM is the process's own, and the context a local

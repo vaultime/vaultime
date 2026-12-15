@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 logs
+# The core's log module, not a folder of logs.
+!/src-tauri/src/logs/
 *.log
 npm-debug.log*
 

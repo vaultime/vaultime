@@ -2,6 +2,7 @@
 paths:
   - "apps/desktop/src-tauri/gen/android/**"
   - "apps/desktop/src-tauri/src/phone/**"
+  - "apps/desktop/src-tauri/src/logs/**"
   - "apps/desktop/src-tauri/tauri.android.conf.json"
   - "apps/desktop/src/lib/page-environment.ts"
   - "packaging/android/**"
@@ -41,6 +42,11 @@ The Android shell, its build and its release. The docs of `phone/`,
   Each run of the worker hands the pass a stop flag of its own. The release
   build reads only its own keep rules and the generated ones, so a class
   that JNI reaches needs a rule in `proguard-rules.pro`.
+- The window and the pass log through one logger of the process, which
+  whichever starts first sets (`logs::attach`), into the files the log
+  plugin names and to logcat, and the plugin is built without a logger.
+  Game Mode takes the same logger with the desktop's lines, so a change
+  to `logs/` is checked for both.
 
 ## Build and release
 

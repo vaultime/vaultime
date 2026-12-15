@@ -206,7 +206,10 @@ mod tests {
     /// `DISPLAY` and ends with the run's exit code.
     fn run_copy(app_dir: PathBuf) -> ! {
         // Its log shows in the test's output.
-        super::super::logfile::start(&app_dir);
+        crate::logs::attach(
+            &app_dir.join(crate::constants::LOG_FOLDER),
+            crate::logs::Style::Desktop,
+        );
         let core = boot::boot(app_dir, |_, _| false).unwrap();
         // Threads but the test's act as the PC the tests share.
         crate::db::repo::devices::ensure_device(&core.database, "test-pc", "linux", "0.0.0")

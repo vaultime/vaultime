@@ -281,10 +281,6 @@ pub const ASSET_STAGING_DIR: &str = "asset-staging";
 /// Folder beside the artwork cache where a daily backup keeps what it took
 /// under the ledger lock until it is written, see `backup::taken`.
 pub const BACKUP_SNAPSHOT_DIR: &str = "backup-snapshot";
-/// Folder of the log files in a phone's data folder, where Tauri puts the
-/// app's log folder on Android, so a pass in the background writes the
-/// files the window does.
-pub const PHONE_LOGS_DIR: &str = "logs";
 /// How long a pass in the background may go on starting steps, well below
 /// the ten minutes after which Android may stop a job, as a step that runs
 /// still ends.
@@ -433,15 +429,6 @@ pub const GAME_MODE_EXIT_NO_SESSION_BUS: i32 = 12;
 pub const GAME_MODE_EXIT_ALREADY_RUNNING: i32 = 13;
 /// Exit code of a Game Mode start whose `DISPLAY` is not gamescope's.
 pub const GAME_MODE_EXIT_NO_GAMESCOPE: i32 = 14;
-/// Folder of the log files in the data folder on Linux, where Tauri puts
-/// the app's log folder there.
-pub const GAME_MODE_LOG_FOLDER: &str = "logs";
-/// The log file of a run for Game Mode in that folder, which runs without
-/// Tauri's log plugin.
-pub const GAME_MODE_LOG_FILE: &str = "game-mode.log";
-/// Where that log moves once it grows past `LOG_MAX_FILE_BYTES`, in place
-/// of the one before.
-pub const GAME_MODE_OLD_LOG_FILE: &str = "game-mode.old.log";
 /// The version of what Game Mode's status socket speaks, which a request
 /// names as `v` and every answer too.
 pub const GAME_MODE_PROTOCOL_VERSION: u32 = 1;
@@ -466,9 +453,13 @@ pub const GAME_MODE_HANDOVER_POLL: Duration = Duration::from_millis(250);
 
 /// Size at which the log file is rotated.
 pub const LOG_MAX_FILE_BYTES: u128 = 2_000_000;
-/// The name of the log file without its extension, as the log plugin names
-/// it after the app.
+/// The name of the log file without its extension, after the app, which the
+/// log plugin, a phone and Game Mode write.
 pub const LOG_FILE_STEM: &str = "Vaultime";
+/// Folder of the log files in the data folder, where Tauri puts the app's
+/// log folder on Linux and Android, so Game Mode and a phone's pass in the
+/// background write the files the window does.
+pub const LOG_FOLDER: &str = "logs";
 /// Rotated log files kept on disk.
 pub const LOG_FILES_KEPT: usize = 3;
 

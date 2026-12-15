@@ -19,7 +19,6 @@
 
 mod handover;
 mod launch;
-mod logfile;
 mod runner;
 mod socket;
 
@@ -33,7 +32,7 @@ use crate::constants::{
     CORE_LOCK_QUIT_WAIT_SECS, CORE_LOCK_WAIT_SECS, DATABASE_FILE, GAME_MODE_ARG,
     GAME_MODE_EXIT_ALREADY_RUNNING, GAME_MODE_EXIT_FAILED, GAME_MODE_EXIT_NEEDS_RESTORE,
     GAME_MODE_EXIT_NO_DATA_FOLDER, GAME_MODE_EXIT_NO_GAMESCOPE, GAME_MODE_EXIT_NO_SESSION_BUS,
-    GAME_MODE_HANDOVER_WAIT_SECS,
+    GAME_MODE_HANDOVER_WAIT_SECS, LOG_FOLDER,
 };
 use crate::platform::gamescope;
 pub(crate) use handover::NameOwner;
@@ -195,7 +194,7 @@ pub(crate) fn run(identifier: &str) -> ! {
     let (Some(folder), Some(display)) = (data_folder, gamescope::session_display()) else {
         Refusal::Failed.exit();
     };
-    logfile::start(&folder);
+    crate::logs::attach(&folder.join(LOG_FOLDER), crate::logs::Style::Desktop);
     let code = runner::run(folder, display);
     log::logger().flush();
     std::process::exit(code);

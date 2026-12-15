@@ -71,4 +71,4 @@ The socket's folder is the account's alone, as is the socket, and Vaultime close
 | 13 | Another Vaultime runs for the account. Vaultime waits up to 120 seconds for one that quits, as after a switch from Desktop Mode, and else up to 10 seconds. |
 | 14 | `DISPLAY` is not gamescope's first Xwayland. |
 
-Each refused start writes its reason to the standard error, which the journal keeps: `journalctl --user -u vaultime-game-mode`. While it runs, Vaultime writes its log there too and to `game-mode.log` in `~/.local/share/com.vaultime.app/logs`.
+Each refused start writes its reason to the standard error, which the journal keeps: `journalctl --user -u vaultime-game-mode`. While it runs, Vaultime writes its log there too and into the same files as in Desktop Mode: `Vaultime.log` in `~/.local/share/com.vaultime.app/logs`, rotated at about 2 MB with the last three kept.

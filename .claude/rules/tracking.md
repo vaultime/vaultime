@@ -5,6 +5,7 @@ paths:
   - "apps/desktop/src-tauri/src/discovery/**"
   - "apps/desktop/src-tauri/src/desktop.rs"
   - "apps/desktop/src-tauri/src/game_mode/**"
+  - "apps/desktop/src-tauri/src/logs/**"
   - "packaging/macos/**"
   - "apps/desktop/src-tauri/src/integrity/clock_steps.rs"
   - "apps/desktop/src-tauri/src/db/repo/session_events.rs"
@@ -105,7 +106,9 @@ each step works.
   as the tray's Quit does, closing the sessions and backing up, at a
   signal and once gamescope's display stops answering
   (`gamescope::watch`), which an ignored test proves on Xvfb. It logs to
-  the standard error and `logs/game-mode.log` (`game_mode/logfile.rs`).
+  the standard error and into the desktop's log files, by their name,
+  lines and rotation, through the logger a phone takes (`logs/`), so a
+  change there is checked for both.
 - Game Mode serves its status read only at
   `$XDG_RUNTIME_DIR/vaultime/game-mode.sock` (`game_mode/socket.rs`): the
   folder 0700 and refused where another user holds it, the socket 0600,
