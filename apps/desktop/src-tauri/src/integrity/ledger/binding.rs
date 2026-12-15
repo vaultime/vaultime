@@ -4,7 +4,9 @@
 //! Where this PC's ledger keys are kept. The credential store holds each
 //! key's seed in an entry named by its public half, and `device-key-binding`
 //! next to the database names the current key, the earlier ones and the
-//! machine the folder belongs to. Neither goes into a backup.
+//! machine the folder belongs to. Neither goes into a backup. A machine
+//! whose store takes nothing keeps the key in `device-key`, bound the same
+//! way, until one answers.
 
 use std::path::Path;
 

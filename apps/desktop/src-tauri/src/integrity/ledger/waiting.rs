@@ -3,10 +3,12 @@
 
 //! While this PC's key waits for the credential store. The tracker records
 //! as always, and the pins it owes wait in memory with the hashes it wrote,
-//! until the key reads by a quiet retry or as the player asks. They go in
-//! then as `pinned_late` entries, so an event changed meanwhile no longer
-//! matches. Nothing is shared or merged until then, so no other device sees
-//! a session without its pins.
+//! until the key reads by a quiet retry or as the player asks. The key is
+//! read again quietly every `LEDGER_KEY_RETRY_INTERVAL` and the first time
+//! the window comes in front in a run (`credentials::on_front`), and by
+//! Unlock. The owed pins go in then as `pinned_late` entries, so an event
+//! changed meanwhile no longer matches. Nothing is shared or merged until
+//! then, so no other device sees a session without its pins.
 
 use std::cell::{Cell, RefCell};
 
