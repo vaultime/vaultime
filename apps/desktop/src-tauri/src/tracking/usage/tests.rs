@@ -209,7 +209,7 @@ fn phone_journal_matches_core() {
     counted.sort_unstable();
     assert_eq!(read, counted);
 
-    let worker = std::fs::read_to_string(kotlin.join("UsageJournalWorker.kt")).unwrap();
+    let worker = std::fs::read_to_string(kotlin.join("JournalCopy.kt")).unwrap();
     for (name, value) in [
         ("JOURNAL_DIR", USAGE_JOURNAL_DIR),
         ("JOURNAL_EXTENSION", USAGE_JOURNAL_EXTENSION),

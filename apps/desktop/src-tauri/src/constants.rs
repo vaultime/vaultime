@@ -512,7 +512,7 @@ pub const USAGE_REREAD_MARGIN_MS: i64 = 60 * 60 * 1000;
 pub const USAGE_REREAD_FOLLOWED_MS: i64 = 60 * 1000;
 /// How far back the first read of a phone's usage history goes, as far as
 /// Android keeps it. The phone's journal worker copies as far back at most,
-/// as `KEPT_DAYS` in `UsageJournalWorker.kt`, which a test checks.
+/// as `KEPT_DAYS` in `JournalCopy.kt`, which a test checks.
 pub const USAGE_FIRST_READ_MS: i64 = 10 * 24 * 60 * 60 * 1000;
 /// Key of the hash that makes a phone's id from the id Android gives the
 /// app, which keeps the value Android gave on the phone.
@@ -530,14 +530,14 @@ pub const MACHINE_KEY_KEY: &[u8] = b"vaultime machine key 1";
 /// Bytes of those hashes the key of a start and the key of a machine keep,
 /// enough that two starts of one PC, or two machines, never share one.
 pub const BOOT_KEY_BYTES: usize = 8;
-/// Folder of the usage journal in the data folder, which the phone's daily
-/// worker writes. Same as `JOURNAL_DIR` in `UsageJournalWorker.kt`.
+/// Folder of the usage journal in the data folder, which the phone's copy
+/// of the usage history writes. Same as `JOURNAL_DIR` in `JournalCopy.kt`.
 pub const USAGE_JOURNAL_DIR: &str = "usage-journal";
 /// Extension of the journal's files of one day each, JSON lines. Same as
-/// `JOURNAL_EXTENSION` in `UsageJournalWorker.kt`.
+/// `JOURNAL_EXTENSION` in `JournalCopy.kt`.
 pub const USAGE_JOURNAL_EXTENSION: &str = "jsonl";
 /// File in the usage journal with the packages the worker copies. Same as
-/// `PACKAGES_FILE` in `UsageJournalWorker.kt`.
+/// `PACKAGES_FILE` in `JournalCopy.kt`.
 pub const USAGE_PACKAGES_FILE: &str = "packages";
 /// Folder in the data folder with the covers made from the icons of phone
 /// games, the files their artwork came from.
