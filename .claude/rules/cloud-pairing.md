@@ -63,7 +63,9 @@ The cloud client and server, phone links and pairing at home. The docs of
   write, so a start records what a claim left (`trust_noted`), and only
   while a sign-in is kept. Sign-outs go through the certificate or the
   authority the record or the server trusts (`end_through`,
-  `forget_and_end`).
+  `forget_and_end`), and that of a claim whose keep failed or that came
+  for a code the player let go of through what the claim would have kept
+  (`end_claimed`), as the join's agreement still opens the grant.
 - Sign-outs a server has not heard of wait in `SIGN_OUT_SLOTS` slots of
   the credential store, each a whole entry with its server, path, refresh
   token, end and trusted certificate or authority. A new one takes the

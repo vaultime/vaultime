@@ -8,7 +8,7 @@
 //! compares before the PC lets the phone in.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -769,7 +769,9 @@ struct Joining {
     /// What it sent, sent the same again on a retry.
     body: Value,
     claim: [u8; KEY_BYTES],
-    agreement: Agreement,
+    /// Shared with a claim that asks, which opens the grant of an answer
+    /// that comes after the player let go of the code.
+    agreement: Arc<Agreement>,
 }
 
 impl Drop for Joining {
@@ -939,7 +941,7 @@ fn start_join(code: LinkCode, text: &str, me: &OwnLedger, name: &str) -> Result<
         claim_id: RequestId::new()?,
         body,
         claim,
-        agreement,
+        agreement: Arc::new(agreement),
     })
 }
 
@@ -962,7 +964,7 @@ pub fn claim(
     refuse_while_signed_in()?;
     // The code stays where the player's Cancel and a new code find it while
     // the server is asked.
-    let (server, sent, request, id) = {
+    let (server, sent, request, id, agreement) = {
         let guard = joining();
         let Some(PhoneLink::Joined(joining)) = guard.as_ref() else {
             return Err(no_code());
@@ -970,7 +972,14 @@ pub fn claim(
         let server = Server::with_pin(&joining.code.server, Some(joining.code.pin()))?;
         let body = json!({ "token": joining.body["token"], "claim": hex::encode(&joining.claim) });
         let id = joining.claim_id.clone();
-        (server, Sent(body), joining.body["request"].clone(), id)
+        let agreement = Arc::clone(&joining.agreement);
+        (
+            server,
+            Sent(body),
+            joining.body["request"].clone(),
+            id,
+            agreement,
+        )
     };
     server.require_replay()?;
     let answer = match server.deliver(&id, || {
@@ -990,7 +999,7 @@ pub fn claim(
     );
     if !still {
         drop(guard);
-        end_unwanted(&server, answer);
+        end_unwanted(&server, &agreement, answer);
         return Ok(ClaimStatus::Ended);
     }
     let response = match answer {
@@ -1043,14 +1052,7 @@ pub fn claim(
     let to_trust = match kept {
         Ok(to_trust) => to_trust,
         Err(error) => {
-            // Through the authority the sign-in would have kept, so a
-            // sign-out left for later still reaches the server once the
-            // authority renewed its certificate.
-            let through = trusted
-                .anchor()
-                .and_then(|_| Server::trusting(server.address(), &trusted).ok());
-            let through = through.as_ref().unwrap_or(&server);
-            session::end_through(through, &stored.refresh_token, stored.refresh_expires_at);
+            end_claimed(&server, &trusted, &stored);
             return Err(error);
         }
     };
@@ -1131,17 +1133,33 @@ impl Drop for Sent {
     }
 }
 
+/// Ends the sign-in `stored` a claim through `server` got, through the
+/// authority `trusted` names where it names one, so a sign-out left for
+/// later still reaches the server once the authority renewed its
+/// certificate, else through `server`.
+fn end_claimed(server: &Server, trusted: &record::Trust, stored: &session::Stored) {
+    let through = trusted
+        .anchor()
+        .and_then(|_| Server::trusting(server.address(), trusted).ok());
+    session::end_through(
+        through.as_ref().unwrap_or(server),
+        &stored.refresh_token,
+        stored.refresh_expires_at,
+    );
+}
+
 /// Ends the sign-in the `answer` to a claim handed out for a code the
-/// player let go of meanwhile.
+/// player let go of meanwhile, through what the claim would have trusted,
+/// as the grant `agreement` opens names it.
 fn end_unwanted(
     server: &Server,
+    agreement: &Agreement,
     answer: std::result::Result<reqwest::blocking::Response, Refusal>,
 ) {
     if let Ok(response) = answer
         && response.status() == StatusCode::OK
         && let Ok(claimed) = read_json::<Claimed>(response)
     {
-        let tokens = &claimed.session.tokens;
         // A claim beside this one kept the very sign-in, which may have
         // been renewed since.
         let kept = session::kept().ok().flatten();
@@ -1151,7 +1169,11 @@ fn end_unwanted(
         }) {
             return;
         }
-        session::end_through(server, &tokens.refresh_token, tokens.refresh_expires_at);
+        let anchor = agreement
+            .open_grant(&claimed.grant)
+            .and_then(|grant| grant.anchor);
+        let trusted = trust_of(server, anchor.as_ref());
+        end_claimed(server, &trusted, &stored_of(server, claimed.session));
     }
 }
 
@@ -2668,6 +2690,70 @@ mod tests {
         let requests = served.join().unwrap();
         assert_eq!(requests.len(), 3);
         assert!(requests[2].head.starts_with("POST /v2/auth/logout "));
+    }
+
+    #[test]
+    fn let_go_claim_ends_through_authority() {
+        // The player lets go of the code while the claim asks, and the
+        // server does not hear of the sign-out at once.
+        let _turn = turn();
+        let authority = TestAuthority::new();
+        let found = anchor::of_root(&authority.root());
+        phone_checks();
+        let certificate = authority.leaf("127.0.0.1");
+        let pin = certificate.fingerprint.clone();
+        let (phone, pc, key) = (
+            device("phone-1", "b"),
+            signing("pc-1", "a"),
+            AccountKey::new().unwrap(),
+        );
+        let (_, served) = serve_tls_with(
+            certificate,
+            |address| {
+                let link = opened_link(address, &key, &pin);
+                let (started, request) = joined_by(&link, &phone);
+                let (_, agreement, _) = read_request(&link, Some(&request), &pc, &nobody)
+                    .unwrap()
+                    .unwrap();
+                *joining() = Some(PhoneLink::Joined(Box::new(started)));
+                let grant = Grant {
+                    account_key: key.stored().into(),
+                    device_id: pc.device_id.clone(),
+                    ledger_keys: pc.sent_keys(),
+                    proofs: Vec::new(),
+                    anchor: Some(found.clone()),
+                };
+                vec![
+                    (
+                        "200 OK",
+                        claim_answer(&agreement, &grant, &handed_out(&key)),
+                    ),
+                    (super::super::fake::NO_ANSWER, String::new()),
+                    ("200 OK", r#"{"success":true}"#.into()),
+                ]
+            },
+            |turn| {
+                if turn == 1 {
+                    *JOINING.lock().unwrap() = None;
+                }
+            },
+        );
+        let mut trust = |_: &str, _: &HashSet<String>| -> Result<()> { panic!("trusted") };
+        assert_eq!(
+            claim(&phone, &nobody, &mut |_| Ok(()), &mut trust).unwrap(),
+            ClaimStatus::Ended
+        );
+        let slot: Value =
+            serde_json::from_str(&secure_storage::load_pending_sign_out(0).unwrap().unwrap())
+                .unwrap();
+        assert_eq!(slot["anchor"], serde_json::to_value(&found).unwrap());
+        assert!(slot.get("pin").is_none(), "{slot}");
+        session::end_pending_sign_outs();
+        certificate::trust_authority(None);
+        let requests = served.join().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[2].head.starts_with("POST /v2/auth/logout "));
+        assert_eq!(session::kept().unwrap(), None);
     }
 
     #[test]
