@@ -77,11 +77,17 @@ cloud service. Its VPS only hosts the website and the downloads.
 
 ## Rules by area
 
-The rules of each area live in `.claude/rules/`. Claude Code loads a file
-there once a file its `paths` name is read or edited, never on a search
-alone, so read the file of an area before working in it, and name it in
-the brief of an agent sent there.
+The rules of each area live in an `AGENTS.md` next to its code, which adds
+to this file and to those of the folders above it, or, for an area not
+moved there yet, in `.claude/rules/`. Read the file of an area before you
+create or change a file there, and name it in the brief of an agent sent
+there. Claude Code loads an `AGENTS.md` only when its Read tool opens a
+file in that folder or below, never on a write, a shell read or a search,
+and a file of `.claude/rules/` once a file its `paths` name is read or
+edited.
 
+- `apps/desktop/src-tauri/AGENTS.md`: the core, its migrations.
+- `apps/api/AGENTS.md`: the server, its migrations.
 - `playtime.md`: play slices and spans, what pages read, copies of phone play.
 - `ledger.md`: the ledger, its keys and pins, breaks and copied data folders.
 - `merges.md`: merges, which keys count, takeovers, links between games.
@@ -91,7 +97,6 @@ the brief of an agent sent there.
   timeline.
 - `pages.md`: platforms on pages, the design system, frontend checks, site.
 - `android.md`: the Android window, its build, signing and emulator runs.
-- `schema.md`: migrations, `BACKUP_VERSION`, roles of tables and settings.
 
 ## Invariants
 
@@ -270,8 +275,8 @@ of the scripts as `scripts/*.test.mjs` for `node --test`.
   same in `docs/site/guides` (`GUIDES_NAV`). Keep both true to the code and
   never overstate what the trust checks guarantee.
 - Developer and maintainer information goes into `PLAN.md`, or into
-  `AGENTS.md` or a file of `.claude/rules/` when it is a general rule safe
-  to publish. Both are as public as the code.
+  an `AGENTS.md` or a file of `.claude/rules/` when it is a general rule
+  safe to publish. Both are as public as the code.
 - `CHANGELOG.md` records user-visible changes per release.
 
 ## Git

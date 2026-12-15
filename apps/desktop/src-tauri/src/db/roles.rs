@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What every table and setting is to backups, restores and the page, in
-//! one place. A table or setting without an entry here fails a test, so a
-//! new one always gets a decision.
+//! one place: what a restore does with it, how an automatic backup's
+//! fingerprint reads it, whether it stays with a PC and whether the page
+//! may change it. A table or setting without an entry here fails a test,
+//! so a new one always gets a decision.
 
 use crate::constants::{
     APPEARANCE_ACCENT_SETTING, APPEARANCE_GAME_SETTING, APPEARANCE_GROUND_SETTING,
