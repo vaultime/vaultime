@@ -104,12 +104,21 @@ device_here() {
     timeout "$device_return_wait" adb wait-for-device >/dev/null 2>&1
 }
 
+# Carries the test server's port back to the runner, which adb drops
+# whenever it loses the device for a moment, so the page would find no
+# server after that.
+carry_port() {
+  [ -n "${VAULTIME_TEST_SERVER:-}" ] || return 0
+  local port=${VAULTIME_TEST_SERVER##*:}
+  command adb reverse "tcp:$port" "tcp:$port" >/dev/null 2>&1 || true
+}
+
 # adb loses the device for a moment now and then and answers 255, without a
 # word when the connection closed in the middle of a call. Such a call runs
 # again after a pause, as a device adb still lists may take a few seconds
-# to answer again, and each retry says so. A device that left adb and does
-# not come back, as an emulator that died, ends the check at once, and a
-# call that keeps failing is named.
+# to answer again, and each retry says so and carries the server's port
+# again. A device that left adb and does not come back, as an emulator that
+# died, ends the check at once, and a call that keeps failing is named.
 adb() {
   local code try pause=$adb_retry_pause
   for ((try = 1; try <= adb_tries; try++)); do
@@ -125,6 +134,7 @@ adb() {
       echo "adb answered 255 to try $try of: adb $*, trying again in $pause s" >&2
       sleep "$pause"
       pause=$((pause * 2))
+      carry_port
     fi
   done
   echo "adb kept answering 255 to: adb $*" >&2
@@ -419,7 +429,7 @@ type_into() {
 show_fingerprint() {
   local fingerprint=${VAULTIME_TEST_FINGERPRINT:-no fingerprint}
   show_node "$(named "$fingerprint")" down "$change_budget" && return 0
-  adb reverse "tcp:${VAULTIME_TEST_SERVER##*:}" "tcp:${VAULTIME_TEST_SERVER##*:}" >/dev/null || true
+  carry_port
   tap_node "$(named Connect)" && show_node "$(named "$fingerprint")" down "$change_budget"
 }
 
