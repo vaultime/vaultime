@@ -68,10 +68,10 @@ describe("the keys and the menu of a Mac", () => {
     const { at } = openApp("/home");
     await screen.findByText("Active share", undefined, { timeout: 8000 });
     command("k");
-    await screen.findByLabelText("Search games, pages and actions");
+    await screen.findByLabelText("Search games, notes, pages and actions");
     await pickSettings();
     await waitFor(() => expect(at()).toBe("/settings"));
-    await waitFor(() => expect(screen.queryByLabelText("Search games, pages and actions")).toBeNull());
+    await waitFor(() => expect(screen.queryByLabelText("Search games, notes, pages and actions")).toBeNull());
   });
 
   it("leave another dialog open", { timeout: 20_000 }, async () => {
@@ -87,11 +87,11 @@ describe("the keys and the menu of a Mac", () => {
     expect(at()).toBe("/stats?shortcuts=1");
 
     command("k");
-    await screen.findByLabelText("Search games, pages and actions");
+    await screen.findByLabelText("Search games, notes, pages and actions");
     await pickSettings();
     expect(at()).toBe("/stats?shortcuts=1");
     // Under the palette, which hides it from the reader of the screen.
     expect(screen.getByRole("dialog", { name: "Keyboard shortcuts", hidden: true })).toBeDefined();
-    expect(screen.getByLabelText("Search games, pages and actions")).toBeDefined();
+    expect(screen.getByLabelText("Search games, notes, pages and actions")).toBeDefined();
   });
 });

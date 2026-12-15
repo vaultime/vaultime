@@ -33,7 +33,7 @@ describe("the keys of a build that leaves the browser its own", () => {
     fireEvent.keyDown(sheet, { key: "Escape" });
 
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
-    await screen.findByLabelText("Search games, pages and actions");
+    await screen.findByLabelText("Search games, notes, pages and actions");
     const journal = within(screen.getByRole("listbox")).getByText("Journal", { exact: true }).closest("li")!;
     expect(journal.textContent).not.toContain("Ctrl 2");
   });

@@ -187,6 +187,16 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     only: "desktop",
   },
   { name: "search", path: "/home?palette=1", text: "Active share", sources: ["features/shell/CommandPalette.tsx"], open: none },
+  {
+    name: "search in notes",
+    path: "/home?palette=1&search=lantern",
+    text: "Active share",
+    sources: ["features/shell/CommandPalette.tsx"],
+    // The sample data types the words once the palette is open.
+    open: async (page) => {
+      await page.getByRole("option", { name: /, Note$/ }).first().waitFor();
+    },
+  },
   { name: "keyboard shortcuts", path: "/home?shortcuts=1", text: "Active share", sources: ["features/shell/ShortcutsDialog.tsx"], open: none },
   {
     name: "restore a backup",

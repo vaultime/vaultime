@@ -671,7 +671,7 @@ fi
 # Back closes the search over the page before it leaves the app. The
 # keyboard the search opens with may take the first back for itself.
 searching='(text|content-desc)="Close the search"'
-if tap_text "Search games, pages and settings" && sleep "$change_wait" && grep -qE "$searching" <<<"$(screen)"; then
+if tap_text "Search games, notes and pages" && sleep "$change_wait" && grep -qE "$searching" <<<"$(screen)"; then
   closed=false
   for _ in 1 2; do
     adb shell input keyevent KEYCODE_BACK

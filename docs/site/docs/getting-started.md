@@ -118,7 +118,7 @@ Hiding is for privacy, not for programs that are no games. A hidden game is left
 ## Get around
 
 - The rail on the left leads to Home, the journal, the stats and your library by launcher. See [Home and the library](library.md).
-- ++Ctrl+K++, ++Cmd+K++ on a Mac, or the search at the top of every page, opens the command palette. It finds any game, launcher, page or setting and runs common actions like **Save a backup** or **Check for updates**.
+- ++Ctrl+K++, ++Cmd+K++ on a Mac, or the search at the top of every page, opens the command palette. It finds any game, note, launcher, page or setting and runs common actions like **Save a backup** or **Check for updates**.
 - ++Ctrl+F++, ++Cmd+F++ on a Mac, finds a game in your library.
 - ++Ctrl+1++ to ++Ctrl+4++ open Home, the journal, the stats and the library, and ++Ctrl+,++ opens Settings, with ++Cmd++ on a Mac. In a narrow window they lead to those four as the tabs do, back to where you left one, so back still leads Home.
 - On a Mac, ++Cmd+[++ and ++Cmd+]++ go back and forward, as in Safari.

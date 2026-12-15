@@ -35,7 +35,7 @@ const GROUPS: { title: string; rows: Row[] }[] = [
   {
     title: "Find",
     rows: [
-      { label: "Search games, pages and settings", keys: [shortcutLabel("K")] },
+      { label: "Search games, notes and pages", keys: [shortcutLabel("K")] },
       { label: "Find a game in the library", keys: [shortcutLabel("F")] },
     ],
   },

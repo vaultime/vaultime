@@ -32,15 +32,22 @@ import { useCloudSession } from "@/features/cloud/cloud-context";
 import { useLibrary } from "@/features/library/library-context";
 import { useUpdates } from "@/features/updates/update-context";
 import { anchorOf } from "@/lib/anchors";
-import { PALETTE_GAMES_IDLE, PALETTE_GAMES_SEARCHING } from "@/lib/constants";
+import {
+  PALETTE_GAMES_IDLE,
+  PALETTE_GAMES_SEARCHING,
+  PALETTE_NOTE_SNIPPET_GRAPHEMES,
+  PALETTE_NOTE_SNIPPET_LEAD_GRAPHEMES,
+  PALETTE_NOTES_MIN_CHARS,
+  PALETTE_NOTES_SEARCHING,
+} from "@/lib/constants";
 import { otherDialogOpen } from "@/lib/found-games";
 import { GAME_STATUS_LABELS, GAME_STATUSES } from "@/lib/game-status";
 import { launcherCounts, launcherTitle } from "@/lib/launchers";
 import { CAN, ANY_DEVICE, DEVICE, PHONE, shortcutLabel, type Capabilities } from "@/lib/platform";
-import { matchesGame, matchesSearch } from "@/lib/search";
+import { findWords, foldText, matchesGame, matchesSearch, searchWords, snippetOf, type SnippetPart } from "@/lib/search";
 import { stepsAside } from "@/lib/game-metadata";
 import * as api from "@/lib/tauri";
-import { formatHoursShort, parseVaultimeDate } from "@/lib/time";
+import { compareTimes, formatDate, formatHoursShort, parseVaultimeDate } from "@/lib/time";
 import { cn, describeError, logFailure } from "@/lib/utils";
 import { plural } from "@/lib/words";
 import { PLACES } from "./places";
@@ -50,7 +57,9 @@ interface Command {
   id: string;
   label: string;
   hint: string;
-  kind: "Game" | "Launcher" | "Page" | "Action" | "Setting";
+  kind: "Game" | "Note" | "Launcher" | "Page" | "Action" | "Setting";
+  /** A note's words around what matched, shown in place of its label, which holds the whole note. */
+  snippet?: SnippetPart[];
   /** Shown only while cloud backup is on. */
   cloud?: boolean;
   /** Shown only once this year has play. */
@@ -148,6 +157,13 @@ const FIXED: Command[] = [
   { id: "setting-about", label: "About", hint: "Version, license and updates", kind: "Setting", to: "/settings#about", needs: "goOnline" },
 ];
 
+/** "Fri, 23 Oct", the day a session began, with the year where it is not that of `today`. */
+function noteDay(startedAt: string, today: string): string {
+  const day = parseVaultimeDate(startedAt);
+  const thisYear = day.getFullYear() === parseVaultimeDate(today).getFullYear();
+  return formatDate(day, { weekday: "short", day: "numeric", month: "short", year: thisYear ? undefined : "numeric" });
+}
+
 /** The palette over the page, or filling a phone's window as its search page. */
 export function CommandPalette({
   open,
@@ -163,7 +179,35 @@ export function CommandPalette({
 }) {
   const navigate = useNavigate();
   const location = useLocation();
-  const { visible: summaries, summaries: everyGame, today, setStatus, setFavorite, refresh } = useLibrary();
+  const { visible: summaries, summaries: everyGame, sessions, folded, notes, today, setStatus, setFavorite, refresh } =
+    useLibrary();
+  // The notes of shown games, folded once as the palette opens, so a key
+  // only looks through them, by the line that shows each, the newest first.
+  // A note on a copy that no line shows, or whose line is of another game,
+  // is left out, as nothing opens it, and a line lists the same words once,
+  // as it shows them once.
+  const searchedNotes = useMemo(() => {
+    if (!open) return [];
+    const shown = new Map(summaries.map((summary) => [summary.game.id, summary]));
+    const byId = new Map(sessions.map((session) => [session.id, session]));
+    const lineOf = new Map(Object.entries(folded.lines).flatMap(([line, copies]) => copies.map((copy) => [copy, line])));
+    const listed = new Set<string>();
+    return sessions
+      .flatMap((session) => {
+        const note = notes[session.id];
+        const line = byId.get(lineOf.get(session.id) ?? session.id);
+        const summary = shown.get(session.game_id);
+        if (!note || folded.unshown.has(session.id) || !summary || line?.game_id !== session.game_id) return [];
+        return [{ session, line, summary, note }];
+      })
+      .sort((a, b) => compareTimes(b.line.started_at_wall, a.line.started_at_wall))
+      .flatMap(({ session, line, summary, note }) => {
+        const words = `${line.id} ${note}`;
+        if (listed.has(words)) return [];
+        listed.add(words);
+        return [{ session, line, summary, text: foldText(note) }];
+      });
+  }, [open, sessions, folded, notes, summaries]);
   const updates = useUpdates();
   const { enabled: cloudEnabled } = useCloudSession();
   // On a game's page, things to do with that game come first.
@@ -188,6 +232,26 @@ export function CommandPalette({
         to: `/library/${game.id}`,
         cover: { title: game.title, src: cover },
       }));
+    // From a word of a few letters on, as one letter is in nearly every note.
+    // The words are folded once for every note.
+    const noteHits: Command[] = [];
+    const words = searchWords(query);
+    if (words.some((word) => [...word].length >= PALETTE_NOTES_MIN_CHARS)) {
+      for (const { session, line, summary, text } of searchedNotes) {
+        const found = findWords(text, words);
+        if (!found) continue;
+        noteHits.push({
+          id: `note-${session.id}`,
+          label: text.text,
+          snippet: snippetOf(text.text, found, PALETTE_NOTE_SNIPPET_GRAPHEMES, PALETTE_NOTE_SNIPPET_LEAD_GRAPHEMES),
+          hint: `${summary.game.title}, ${noteDay(line.started_at_wall, today)}`,
+          kind: "Note",
+          to: `/journal?session=${encodeURIComponent(session.id)}`,
+          cover: { title: summary.game.title, src: summary.cover },
+        });
+        if (noteHits.length === PALETTE_NOTES_SEARCHING) break;
+      }
+    }
     // The wide rail lists them already, so there they come up only for a search.
     const launchers: Command[] = query.trim() || listLaunchers
       ? launcherCounts(summaries)
@@ -290,10 +354,11 @@ export function CommandPalette({
     return [
       ...forGame.filter((command) => matches(command.label)),
       ...games,
+      ...noteHits,
       ...launchers,
       ...fixed.filter((command) => matches(command.label) || matches(command.hint)),
     ];
-  }, [query, listLaunchers, summaries, everyGame, today, pageGame, setStatus, setFavorite, refresh, updates.check, updates.managedBy, cloudEnabled, location]);
+  }, [query, searchedNotes, listLaunchers, summaries, everyGame, today, pageGame, setStatus, setFavorite, refresh, updates.check, updates.managedBy, cloudEnabled, location]);
 
   const active = Math.min(selected, Math.max(results.length - 1, 0));
 
@@ -384,8 +449,8 @@ export function CommandPalette({
                   setFailure(null);
                 }}
                 onKeyDown={onKeyDown}
-                placeholder="Search games, pages and actions"
-                aria-label="Search games, pages and actions"
+                placeholder="Search games, notes, pages and actions"
+                aria-label="Search games, notes, pages and actions"
                 role="combobox"
                 aria-expanded="true"
                 aria-controls="command-results"
@@ -415,6 +480,8 @@ export function CommandPalette({
                 key={command.id}
                 id={`command-${command.id}`}
                 role="option"
+                // A note is read whole, not as its cut snippet.
+                aria-label={command.snippet ? `${command.label}, ${command.hint}, ${command.kind}` : undefined}
                 aria-selected={index === active}
                 onMouseEnter={() => setSelected(index)}
                 onClick={() => void run(command)}
@@ -434,7 +501,21 @@ export function CommandPalette({
                 {!command.cover && !command.launcher && <CommandIcon command={command} />}
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   {/* A row wraps rather than cut what it says, as a larger text makes a long hint reach past it. */}
-                  <span className="text-sm break-words text-text">{command.label}</span>
+                  {command.snippet ? (
+                    <span className="font-prose text-row leading-snug break-words text-soft">
+                      {command.snippet.map((part, at) =>
+                        part.mark ? (
+                          <mark key={at} className="rounded-[3px] bg-accent/25 text-text">
+                            {part.text}
+                          </mark>
+                        ) : (
+                          <span key={at}>{part.text}</span>
+                        ),
+                      )}
+                    </span>
+                  ) : (
+                    <span className="text-sm break-words text-text">{command.label}</span>
+                  )}
                   <span className="text-xs break-words text-faint">{command.hint}</span>
                 </span>
                 {/* Only with a mouse, as a touch screen has no keys to show. */}

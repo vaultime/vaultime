@@ -70,7 +70,7 @@ describe("a fresh install", () => {
     openApp("/journal");
     await heading("This week");
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
-    const search = await screen.findByLabelText("Search games, pages and actions");
+    const search = await screen.findByLabelText("Search games, notes, pages and actions");
     fireEvent.change(search, { target: { value: "year" } });
     const rows = within(screen.getByRole("listbox"))
       .queryAllByRole("option")

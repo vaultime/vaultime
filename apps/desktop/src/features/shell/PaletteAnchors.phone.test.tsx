@@ -20,7 +20,7 @@ vi.mock("@/lib/platform", async (original) => {
 
 beforeAll(() => loadSampleData("?android=1"));
 
-const field = () => screen.findByLabelText("Search games, pages and actions");
+const field = () => screen.findByLabelText("Search games, notes, pages and actions");
 const palette = () => screen.queryByRole("dialog", { name: "Command palette" });
 
 describe("the command palette on a phone", () => {

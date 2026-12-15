@@ -121,6 +121,17 @@ if (params.get("scan") === "1") {
 // ?palette=1 opens the command palette once the app has rendered, with Command on a Mac.
 if (params.get("palette") === "1") {
   setTimeout(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: !MAC, metaKey: MAC })), 500);
+  // ?search=<words> types them into it.
+  const words = params.get("search");
+  if (words) {
+    whenShown(
+      () => document.querySelector<HTMLInputElement>("[data-palette] input") ?? undefined,
+      (input) => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, words);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      },
+    );
+  }
 }
 
 // Picks a format and switches of the year card once it is open.

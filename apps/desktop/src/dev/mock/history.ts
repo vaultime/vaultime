@@ -103,6 +103,22 @@ export const toEarlier = (candidate: SteamPlaytimePreview["games"][number]): Ear
 const newestPlayed = allSessions.find((session) => session.ended_at_wall);
 const NOTE = scenario === "fictional" ? "Through the club without tripping one alarm." : "Beat the boss on the third try.";
 export const sessionNotes: Record<string, string> = newestPlayed ? { [newestPlayed.id]: NOTE } : {};
+// Notes over the history, so the command palette finds some: on a game's
+// newest finished session or one before it, through a linked install too.
+const MORE_NOTES: [gameIndex: number, nth: number, note: string][] = [
+  [0, 6, "Cleared the rooftop without one alarm. Try the side door next time."],
+  [1, 0, "Docked at the relay with no fuel to spare, the station boss can wait."],
+  [2, 1, "A hearts deck all the way to the last ante, then one bad hand."],
+  [3, 0, "Left off at the bridge in the marsh, the lantern quest is still open."],
+  [4, 2, "Gold on the coast stage. The canyon still beats me."],
+  [5, 1, "Lit every lantern before the festival, the lighthouse is next."],
+  [6, 0, "The bell tower boss on the third try. Not sure I like where this goes."],
+];
+for (const [gameIndex, nth, note] of MORE_NOTES) {
+  const ids = new Set([games[gameIndex]?.id, `${games[gameIndex]?.id}-gog`]);
+  const session = allSessions.filter((each) => ids.has(each.game_id) && each.ended_at_wall)[nth];
+  if (session && !sessionNotes[session.id]) sessionNotes[session.id] = note;
+}
 // A note on a copy that folds into another line, which shows on that line.
 for (const copy of Object.values(foldedCopies).flat()) sessionNotes[copy] = "Finished the lighthouse chapter on the train home.";
 

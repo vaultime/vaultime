@@ -57,6 +57,11 @@ The pages, their design system, their tests and the website.
   own note can be changed.
 - A page sends the player to a session's line by `/journal?session=<id>`,
   which opens the line's week, and a folded copy goes to its line.
+- A search over text the pages hold folds it through `lib/search.ts`, once
+  per opening and never per key, so its marks land on the letters shown.
+  The palette leaves out the notes of hidden games and of copies no line
+  of their game shows, and dates and sorts a note by the line that shows
+  it.
 
 ## Design
 
@@ -168,7 +173,8 @@ Premium and image-rich while open. Never ship stock component styling.
   or the system shows only when `CAN` allows it, and only the demo's router
   reads `DEMO`.
 - Addresses add cases to the sample data: `?copies=1` a phone that read
-  play twice and corrected play a restore left open.
+  play twice and corrected play a restore left open, and
+  `?palette=1&search=<words>` the palette with those words typed in.
 - `bash ../../scripts/layout-check.sh` measures every sample page and every
   popup of `layout/popups.ts` in Edge, WebKit and as the Android app in
   Chromium, across window presets, text sizes and device sizes, and fails

@@ -17,12 +17,15 @@ vi.mock("@/lib/platform", async (original) => {
     CAN: { ...actual.CAN, useFiles: false, saveFiles: true },
   };
 });
-const library = vi.hoisted(() => ({ visible: [] as unknown[] }));
+const library = vi.hoisted(() => ({ visible: [] as unknown[], sessions: [] as unknown[], notes: {} as Record<string, string> }));
 vi.mock("@/features/library/library-context", async (original) => ({
   ...(await original<object>()),
   useLibrary: () => ({
     visible: library.visible,
     summaries: library.visible,
+    sessions: library.sessions,
+    folded: { lines: {}, unshown: new Set(), own: {} },
+    notes: library.notes,
     today: "2026-12-04",
     setStatus: vi.fn(),
     setFavorite: vi.fn(),
@@ -40,7 +43,7 @@ vi.mock("@/features/cloud/cloud-context", async (original) => ({
 
 /** The rows the palette lists for `query`, by their label and hint. */
 function rows(query: string): string[] {
-  fireEvent.change(screen.getByLabelText("Search games, pages and actions"), { target: { value: query } });
+  fireEvent.change(screen.getByLabelText("Search games, notes, pages and actions"), { target: { value: query } });
   return within(screen.getByRole("listbox"))
     .queryAllByRole("option")
     .map((row) => row.textContent ?? "");
@@ -49,6 +52,22 @@ function rows(query: string): string[] {
 describe("the command palette on a phone", () => {
   beforeEach(() => {
     library.visible = [];
+    library.sessions = [];
+    library.notes = {};
+  });
+
+  it("finds notes", () => {
+    // A note on a phone's play of a game picked among its apps.
+    library.visible = [{ game: { id: "mini", title: "Mini Motorways", is_hidden: false }, launchers: [], otherTitles: [], totalMs: 0, cover: null }];
+    library.sessions = [{ id: "read", game_id: "mini", started_at_wall: "2026-11-27T19:30:00Z" }];
+    library.notes = { read: "Three lanes into the old town before it jammed." };
+    render(
+      <MemoryRouter>
+        <CommandPalette open onOpenChange={() => {}} fullScreen />
+      </MemoryRouter>,
+    );
+    const [note] = rows("old town").filter((row) => row.endsWith("Note"));
+    expect(note).toMatch(/Three lanes into the old town before it jammed\.Mini Motorways, .*27.*Note$/);
   });
 
   it("lists launchers where no rail does", () => {

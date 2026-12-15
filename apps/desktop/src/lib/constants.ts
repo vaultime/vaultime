@@ -227,6 +227,14 @@ export const RAIL_RECENT_GAMES = 5;
 export const PALETTE_GAMES_IDLE = 5;
 /** Game results in the command palette while typing. */
 export const PALETTE_GAMES_SEARCHING = 8;
+/** Notes the command palette finds at most for a search, those of the newest sessions. */
+export const PALETTE_NOTES_SEARCHING = 6;
+/** Characters of the longest word typed from which the command palette looks in notes, as one letter is in nearly every note. */
+export const PALETTE_NOTES_MIN_CHARS = 2;
+/** Letters as a reader counts them, a letter with its accents or a joined emoji as one, of a note around its first match that a hit in the command palette shows. */
+export const PALETTE_NOTE_SNIPPET_GRAPHEMES = 96;
+/** Of those, the most that come before the match. */
+export const PALETTE_NOTE_SNIPPET_LEAD_GRAPHEMES = 32;
 
 /** Smallest size a long title in a header shrinks to before it wraps, in CSS pixels. */
 export const HERO_TITLE_MIN_FONT_PX = 32;

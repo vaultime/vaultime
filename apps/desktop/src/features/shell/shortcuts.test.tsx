@@ -94,7 +94,7 @@ describe("the keys of the app", () => {
     ctrl("2", await screen.findByLabelText("Find a game", undefined, { timeout: 8000 }));
     expect(at()).toBe("/library");
     ctrl("k");
-    const search = await screen.findByLabelText("Search games, pages and actions");
+    const search = await screen.findByLabelText("Search games, notes, pages and actions");
     ctrl("1", search);
     key({ key: "[" }, search);
     expect(at()).toBe("/library");
@@ -131,8 +131,8 @@ describe("the keys of the app", () => {
     compactWindow();
     const { at } = openApp("/journal");
     await heading("This week");
-    fireEvent.click(screen.getByRole("button", { name: "Search games, pages and settings" }));
-    const search = await screen.findByLabelText("Search games, pages and actions");
+    fireEvent.click(screen.getByRole("button", { name: "Search games, notes and pages" }));
+    const search = await screen.findByLabelText("Search games, notes, pages and actions");
     ctrl("3", search);
     key({ key: "[" }, search);
     key({ key: "ArrowLeft" }, search);

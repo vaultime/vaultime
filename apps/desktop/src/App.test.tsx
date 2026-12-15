@@ -113,9 +113,9 @@ describe("a window crossing into the compact shell", () => {
     expect((screen.getByLabelText("Find a game") as HTMLInputElement).value).toBe("Kessler");
 
     // The search fills the window, and a tap on its row lands in the field, not on Close.
-    fireEvent.click(screen.getByRole("button", { name: "Search games, pages and settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Search games, notes and pages" }));
     const search = await screen.findByRole("dialog", { name: "Command palette" });
-    fireEvent.click(screen.getByLabelText("Search games, pages and actions").closest("label")!);
+    fireEvent.click(screen.getByLabelText("Search games, notes, pages and actions").closest("label")!);
     expect(search.hasAttribute("data-open")).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Close the search" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull());

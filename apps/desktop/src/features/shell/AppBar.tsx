@@ -89,7 +89,7 @@ export function AppBar({
       >
         {title}
       </span>
-      <BarButton label="Search games, pages and settings" onClick={onSearch}>
+      <BarButton label="Search games, notes and pages" onClick={onSearch}>
         <Search className="size-5" strokeWidth={1.8} />
       </BarButton>
       {root &&

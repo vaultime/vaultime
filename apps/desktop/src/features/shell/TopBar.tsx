@@ -33,7 +33,7 @@ export function TopBar({ scrolled, onSearch }: { scrolled: boolean; onSearch: ()
         <Search className="size-[15px] shrink-0" strokeWidth={1.8} />
         {/* A field too narrow for the whole label, as at a phone's large text, says only what it does. */}
         <span className="@container min-w-0 flex-1">
-          <span className="block truncate @max-[18em]:hidden">Search games, pages and settings</span>
+          <span className="block truncate @max-[18em]:hidden">Search games, notes and pages</span>
           <span className="block truncate @min-[18em]:hidden">Search</span>
         </span>
         <kbd className="shrink-0 rounded-[5px] px-1.5 py-0.5 font-mono text-fine ring-1 ring-glint/12 ring-inset pointer-coarse:hidden">
