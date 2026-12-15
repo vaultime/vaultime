@@ -1,7 +1,9 @@
 # Contributing to Vaultime
 
-Thanks for helping. `CLAUDE.md` describes how the code is written and which
-checks to run before a pull request.
+Thanks for helping. `AGENTS.md` describes how the code is written and which
+checks to run before a pull request. Claude Code reads it only while no
+`CLAUDE.md` or `CLAUDE.local.md` lies in the working folder or above it, so
+personal notes for it go into `~/.claude/CLAUDE.md`, which does not stop it.
 
 ## Contributor agreement
 

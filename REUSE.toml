@@ -55,6 +55,19 @@ SPDX-FileCopyrightText = [
 ]
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The agent guides next to the code. This annotation comes after the Android
+# project's, as the later one decides for its guide.
+[[annotations]]
+path = "**/AGENTS.md"
+SPDX-FileCopyrightText = "2026 Dominik Schwimmbeck"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# The server's guide, under the server's terms.
+[[annotations]]
+path = "apps/api/AGENTS.md"
+SPDX-FileCopyrightText = "2026 Dominik Schwimmbeck"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
+
 # The Gradle wrapper.
 [[annotations]]
 path = [

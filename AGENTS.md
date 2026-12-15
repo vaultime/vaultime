@@ -270,7 +270,7 @@ of the scripts as `scripts/*.test.mjs` for `node --test`.
   same in `docs/site/guides` (`GUIDES_NAV`). Keep both true to the code and
   never overstate what the trust checks guarantee.
 - Developer and maintainer information goes into `PLAN.md`, or into
-  `CLAUDE.md` or a file of `.claude/rules/` when it is a general rule safe
+  `AGENTS.md` or a file of `.claude/rules/` when it is a general rule safe
   to publish. Both are as public as the code.
 - `CHANGELOG.md` records user-visible changes per release.
 

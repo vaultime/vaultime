@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Checks of the path-scoped rules in .claude/rules and of the size of
-// CLAUDE.md, run by CI with `node --test`. Claude Code loads a rules file
-// whose frontmatter does not parse in every session, one whose globs match
-// no file never, and warns at start for a CLAUDE.md past its limit.
+// Checks of the agent guides, run by CI with `node --test`: the root
+// AGENTS.md and the path-scoped rules in .claude/rules that it names.
+// Claude Code reads AGENTS.md only while no CLAUDE.md or CLAUDE.local.md
+// lies in the working folder or above it, loads a rules file whose
+// frontmatter does not parse in every session, one whose globs match no
+// file never, and warns at start for a guide past its limit.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -15,9 +17,11 @@ import { describe, it } from "node:test";
 const ROOT = join(import.meta.dirname, "..");
 const RULES = join(ROOT, ".claude", "rules");
 // Where Claude Code starts to warn for a file it loads at every start.
-const CLAUDE_MD_MAX_CHARS = 40_000;
+const ROOT_GUIDE_MAX_CHARS = 40_000;
 // One glob a line, in double quotes, as the frontmatter of the rules has it.
 const GLOB_LINE = /^ {2}- "([^"\\]+)"$/;
+// Files that switch Claude Code from AGENTS.md to CLAUDE.md files.
+const CLAUDE_FILES = new Set(["CLAUDE.md", "CLAUDE.local.md"]);
 
 /** The rules files, as paths below RULES with forward slashes. */
 function rulesFiles() {
@@ -53,6 +57,11 @@ function trackedFiles() {
   return execFileSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8" }).split("\0").filter(Boolean);
 }
 
+/** The length of `text` as a Windows checkout holds it, with CRLF line ends. */
+function crlfLength(text) {
+  return text.replace(/\r?\n/g, "\r\n").length;
+}
+
 describe("path-scoped rules", () => {
   const files = rulesFiles();
   const read = (file) => readFileSync(join(RULES, file), "utf8");
@@ -79,19 +88,22 @@ describe("path-scoped rules", () => {
     }
   });
 
-  it("CLAUDE.md names every rules file", () => {
-    const guide = readFileSync(join(ROOT, "CLAUDE.md"), "utf8");
+  it("AGENTS.md names every rules file", () => {
+    const guide = readFileSync(join(ROOT, "AGENTS.md"), "utf8");
     for (const file of files) {
-      assert.ok(guide.includes(`\`${file}\``), `CLAUDE.md does not name ${file}`);
+      assert.ok(guide.includes(`\`${file}\``), `AGENTS.md does not name ${file}`);
     }
   });
 });
 
-describe("CLAUDE.md", () => {
+describe("AGENTS.md", () => {
   it("stays under the limit", () => {
-    const text = readFileSync(join(ROOT, "CLAUDE.md"), "utf8");
-    // Counted as a Windows checkout holds it, with CRLF line ends.
-    const chars = text.replace(/\r?\n/g, "\r\n").length;
-    assert.ok(chars < CLAUDE_MD_MAX_CHARS, `CLAUDE.md holds ${chars} characters, ${CLAUDE_MD_MAX_CHARS} at most`);
+    const chars = crlfLength(readFileSync(join(ROOT, "AGENTS.md"), "utf8"));
+    assert.ok(chars < ROOT_GUIDE_MAX_CHARS, `AGENTS.md holds ${chars} characters, ${ROOT_GUIDE_MAX_CHARS} at most`);
+  });
+
+  it("no tracked CLAUDE.md", () => {
+    const found = trackedFiles().filter((path) => CLAUDE_FILES.has(posix.basename(path)));
+    assert.deepEqual(found, [], "a CLAUDE.md or CLAUDE.local.md turns off every AGENTS.md in Claude Code");
   });
 });
