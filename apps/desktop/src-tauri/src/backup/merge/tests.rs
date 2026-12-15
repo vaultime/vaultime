@@ -7538,27 +7538,54 @@ fn platform_of(pc: &Pc, id: &str) -> (String, bool) {
         .unwrap()
 }
 
-#[test]
-fn merge_brings_stand_ins() {
-    // A backup of the laptop whose library a restore with an earlier version
-    // left without the rows of its game and of the laptop itself.
-    let laptop = Pc::new("laptop-stand-ins");
-    let tunic = laptop.game("Tunic", None);
-    let session = laptop.play(&tunic, 15);
+/// A backup of `laptop` whose library a restore with an earlier version
+/// left without the rows of its game `game` and of the laptop itself.
+fn backup_without(laptop: &Pc, game: &str) -> PathBuf {
     let backup = laptop.back_up();
+    let device = laptop.context.device_id.clone();
     rewrite(&backup, |conn| {
         conn.execute_batch(&format!(
             "PRAGMA foreign_keys=OFF;
-             DELETE FROM games WHERE id = '{tunic}';
-             DELETE FROM devices WHERE id = 'laptop-stand-ins';"
+             DELETE FROM games WHERE id = '{game}';
+             DELETE FROM devices WHERE id = '{device}';"
         ))
         .unwrap();
     });
+    backup
+}
+
+/// A stand-in game of `pc`'s own play, as the fill makes for a game its
+/// library lacked. Returns its id.
+fn own_stand_in(pc: &Pc) -> String {
+    let hades = pc.game("Hades", None);
+    pc.play(&hades, 10);
+    pc.db
+        .with_conn(|conn| {
+            conn.execute_batch(&format!(
+                "PRAGMA foreign_keys=OFF; DELETE FROM games WHERE id = '{hades}'; PRAGMA foreign_keys=ON;"
+            ))
+            .map_err(map_db)
+        })
+        .unwrap();
+    crate::db::dangling::fill(&pc.db).unwrap();
+    hades
+}
+
+#[test]
+fn merge_brings_stand_ins() {
+    let laptop = Pc::new("laptop-stand-ins");
+    let tunic = laptop.game("Tunic", None);
+    let session = laptop.play(&tunic, 15);
+    let backup = backup_without(&laptop, &tunic);
     let desktop = Pc::new("desktop-stand-ins");
+    let hades = own_stand_in(&desktop);
     let preview = desktop.preview(&backup).unwrap();
     assert_eq!(preview.new_sessions, 1);
+    // A stand-in comes along under its own title, the same as another
+    // stand-in, which is no reason to take them for one game.
     assert_eq!(preview.games.len(), 1);
     assert_eq!(preview.games[0].title, crate::db::dangling::STAND_IN_TITLE);
+    assert_eq!(preview.games[0].suggested_game_id, None);
     desktop.merge(&backup, &[]);
     // Its play comes in vouched for, under stand-ins of the laptop's.
     assert_eq!(desktop.status(&session), STATUS_LOCAL);
@@ -7569,4 +7596,175 @@ fn merge_brings_stand_ins() {
         platform_of(&desktop, "laptop-stand-ins"),
         (crate::constants::STAND_IN_PLATFORM.to_owned(), true)
     );
+    games::set_favorite(&desktop.db, &tunic, true).unwrap();
+
+    // A later backup with the laptop's rows, and nothing new to play, puts
+    // them in place, with the cover of the game.
+    give_cover(&laptop, &tunic);
+    desktop.merge(&laptop.back_up(), &[]);
+    let game = games::get_game(&desktop.db, &tunic).unwrap();
+    assert!(!games::is_stand_in(&game));
+    assert_eq!(
+        (game.title.as_str(), game.executable_path.as_deref()),
+        ("Tunic", Some("/games/Tunic.exe"))
+    );
+    assert_eq!(game.origin_device_id.as_deref(), Some("laptop-stand-ins"));
+    let metadata: crate::db::models::GameMetadata =
+        serde_json::from_str(&game.metadata_json).unwrap();
+    assert!(metadata.favorite);
+    assert_eq!(
+        platform_of(&desktop, "laptop-stand-ins"),
+        ("linux".to_owned(), true)
+    );
+    let name = devices::list_devices(&desktop.db)
+        .unwrap()
+        .into_iter()
+        .find(|device| device.id == "laptop-stand-ins")
+        .and_then(|device| device.name);
+    assert_eq!(name.as_deref(), Some("laptop-stand-ins"));
+    let cover = desktop.assets.cache_dir().join(&tunic).join("cover.jpg");
+    assert!(cover.is_file());
+    assert_eq!(desktop.status(&session), STATUS_LOCAL);
+    // A stand-in the backup does not hold stays one.
+    assert!(games::is_stand_in(
+        &games::get_game(&desktop.db, &hades).unwrap()
+    ));
+}
+
+#[test]
+fn renamed_stand_in_stays() {
+    let laptop = Pc::new("laptop-renamed");
+    let tunic = laptop.game("Tunic", None);
+    laptop.play(&tunic, 15);
+    let desktop = Pc::new("desktop-renamed");
+    desktop.merge(&backup_without(&laptop, &tunic), &[]);
+    desktop.act();
+    let renamed = crate::db::models::UpdateGame {
+        title: Some("Tunic on the laptop".into()),
+        executable_path: None,
+        install_folder: None,
+        launcher_source: None,
+        is_hidden: None,
+    };
+    games::update_game(&desktop.db, &tunic, &renamed).unwrap();
+    // The player named it, so the row of the laptop's leaves it as it is.
+    desktop.merge(&laptop.back_up(), &[]);
+    let game = games::get_game(&desktop.db, &tunic).unwrap();
+    assert_eq!(game.title, "Tunic on the laptop");
+    assert_eq!(game.executable_path, None);
+}
+
+/// Gives the backup at `backup` a row of the game `id` as its PC's own,
+/// with a program and a launcher of its own.
+fn claim_game(backup: &Path, id: &str) {
+    rewrite(backup, |conn| {
+        conn.execute(
+            "INSERT INTO games (id, title, executable_path, launcher_source, metadata_json)
+             VALUES (?1, 'Hades', '/elsewhere/Hades.exe', 'steam', ?2)",
+            params![id, r#"{"launcher_id":"1145360"}"#],
+        )
+        .unwrap();
+    });
+}
+
+#[test]
+fn own_stand_in_keeps_origin() {
+    let desktop = Pc::new("desktop-own-stand-in");
+    let hades = own_stand_in(&desktop);
+    let laptop = Pc::new("laptop-own-stand-in");
+    let tunic = laptop.game("Tunic", None);
+    laptop.play(&tunic, 15);
+    let backup = laptop.back_up();
+    claim_game(&backup, &hades);
+    desktop.merge(&backup, &[]);
+    // It takes the title, but stays the desktop's own and tracks no program
+    // another PC named.
+    let game = games::get_game(&desktop.db, &hades).unwrap();
+    assert!(!games::is_stand_in(&game));
+    assert_eq!(game.title, "Hades");
+    assert_eq!(
+        (
+            game.executable_path.as_deref(),
+            game.launcher_source.as_deref(),
+            game.origin_device_id.as_deref()
+        ),
+        (None, None, None)
+    );
+    assert_eq!(games::launcher_id(&game), None);
+}
+
+#[test]
+fn unvouched_merge_replaces_nothing() {
+    let desktop = Pc::new("desktop-unvouched");
+    let hades = own_stand_in(&desktop);
+    // A PC never seen here, whose backup brings no play.
+    let tablet = Pc::new("tablet-unvouched");
+    let backup = tablet.back_up();
+    claim_game(&backup, &hades);
+    desktop.act();
+    let merged = apply_by_itself(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        None,
+    )
+    .unwrap();
+    assert!(merged.is_ok());
+    let game = games::get_game(&desktop.db, &hades).unwrap();
+    assert!(games::is_stand_in(&game));
+}
+
+#[test]
+fn unknown_key_replaces_nothing() {
+    let laptop = Pc::new("laptop-gate");
+    let tunic = laptop.game("Tunic", None);
+    laptop.play(&tunic, 15);
+    let desktop = Pc::new("desktop-gate");
+    desktop.merge(&backup_without(&laptop, &tunic), &[]);
+    // A backup that claims the laptop's id under a key of its own, with no
+    // play, merged without vouching for that key.
+    let claimer = Pc::new("laptop-gate");
+    let backup = claimer.back_up();
+    claim_game(&backup, &tunic);
+    assert!(desktop.preview(&backup).unwrap().unknown_keys);
+    desktop.merge(&backup, &[]);
+    let game = games::get_game(&desktop.db, &tunic).unwrap();
+    assert!(games::is_stand_in(&game));
+    assert_eq!(
+        platform_of(&desktop, "laptop-gate"),
+        (crate::constants::STAND_IN_PLATFORM.to_owned(), true)
+    );
+}
+
+#[test]
+fn replaced_phone_game_linked() {
+    use crate::tracking::usage::testing::resumed;
+    const DRIFT: &str = "com.example.drift";
+    let play = |phone: &Pc| {
+        let read = phone.read_usage(&[resumed(HELD_EVENING, DRIFT)], HELD_EVENING + 35 * MINUTE);
+        assert_eq!(read.sessions, 1);
+    };
+    let first = Pc::phone("phone-first");
+    let game = first.pick(DRIFT);
+    play(&first);
+    let desktop = Pc::new("desktop-phones");
+    desktop.merge(&backup_without(&first, &game), &[]);
+    let second = Pc::phone("phone-second");
+    let other = second.pick(DRIFT);
+    play(&second);
+    desktop.merge(&second.back_up(), &[]);
+    // The first phone's row puts its game in place of the stand-in, which
+    // shows as the one game of its app with the second phone's.
+    desktop.merge(&first.back_up(), &[]);
+    assert!(!games::is_stand_in(
+        &games::get_game(&desktop.db, &game).unwrap()
+    ));
+    let shown = |id: &str| {
+        desktop
+            .db
+            .with_conn(|conn| games::shown_id(conn, id))
+            .unwrap()
+    };
+    assert_eq!(shown(&game), shown(&other));
 }

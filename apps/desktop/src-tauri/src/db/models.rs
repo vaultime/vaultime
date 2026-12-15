@@ -80,7 +80,7 @@ pub struct GameMetadata {
     pub launcher_id: Option<String>,
     /// Stands in for a game that sessions name but the
     /// library lacked, see `db::dangling`, until the player renames it or
-    /// points it at a program.
+    /// points it at a program, or a merge brings its row.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stand_in: bool,
     /// Fields this version does not know, as a newer one wrote them, kept so

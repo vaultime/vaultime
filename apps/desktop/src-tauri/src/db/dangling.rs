@@ -1441,11 +1441,11 @@ mod tests {
         for session in [&first, &later] {
             assert_eq!(pc.status(session), integrity::STATUS_LOCAL);
         }
-        let (stand_in, _) = game(&pc, &tunic);
-        assert_eq!(
-            stand_in.origin_device_id.as_deref(),
-            Some("laptop-survives")
-        );
+        // Which brings the row of its game too.
+        let (tunic, stand_in) = game(&pc, &tunic);
+        assert!(!stand_in);
+        assert_eq!(tunic.title, "Tunic");
+        assert_eq!(tunic.origin_device_id.as_deref(), Some("laptop-survives"));
     }
 
     #[test]

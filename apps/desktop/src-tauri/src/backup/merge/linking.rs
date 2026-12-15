@@ -41,8 +41,11 @@ pub(super) fn games_coming(
             ))
         })
         .collect();
+    // A stand-in's title says only that its row was missing, see
+    // `db::dangling`, so it matches no game by title.
     let by_title: HashMap<String, String> = ours
         .iter()
+        .filter(|game| !games::is_stand_in(game))
         .map(|game| (comparable_title(&game.title), game.id.clone()))
         .collect();
     let theirs = games::list_all_games(staged)?;
@@ -98,6 +101,7 @@ pub(super) fn games_coming(
         let (suggested_game_id, suggested_because) = match launcher_match {
             _ if counts_as.is_some() || same_app.is_some() => (None, None),
             Some(id) => (Some(shown_here(&id)), Some("launcher".to_owned())),
+            None if games::is_stand_in(&game) => (None, None),
             None => match by_title.get(&comparable_title(&game.title)) {
                 Some(id) => (Some(shown_here(id)), Some("title".to_owned())),
                 None => (None, None),
@@ -124,6 +128,58 @@ pub(super) fn games_coming(
         moved,
     })
 }
+
+/// Links the games `replaced`, stand-ins that took the rows a backup holds,
+/// by their app where they are phone games of another device, as
+/// `games_coming` links a phone game that comes along, see `app_targets`.
+/// One the player linked already stays as it is, and so does a pair the
+/// player unlinked. Returns the games whose link changed, and the games
+/// here that show the app as one of them from now on, each with that one,
+/// whose cover goes along, see `copy::carry_over`.
+pub(super) fn link_replaced_apps(conn: &Connection, replaced: &[String]) -> Result<Relinked> {
+    let this = ledger::this_device().ok();
+    let links = games::links_in(conn)?;
+    let (coming, here): (Vec<Game>, Vec<Game>) = games::list_all_games_in(conn)?
+        .into_iter()
+        .partition(|game| replaced.contains(&game.id));
+    let entries: Vec<(Game, Option<String>, Option<String>)> = coming
+        .into_iter()
+        .filter(|game| !links.contains_key(&game.id) && !of_this(game, this.as_deref()))
+        .filter(|game| phone_app(game).is_some())
+        .map(|game| (game, None, None))
+        .collect();
+    if entries.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let (apps, moved) = app_targets(&here, &links, &entries, this.as_deref());
+    let mut made: Vec<(String, String)> = entries
+        .iter()
+        .filter_map(|(game, ..)| {
+            let target = apps.get(&phone_app(game)?)?;
+            (*target != game.id).then(|| (game.id.clone(), target.clone()))
+        })
+        .collect();
+    made.extend(moved.iter().cloned());
+    let mut changed = Vec::new();
+    let mut carried = Vec::new();
+    for (game, target) in made {
+        if removed_since(conn, &game, &target, i64::MIN)? {
+            continue;
+        }
+        let clock = crate::db::repo::clock::next(conn)?;
+        super::copy::link_as(conn, &game, &target, clock)?;
+        if moved.contains(&(game.clone(), target.clone())) {
+            carried.push((game.clone(), target.clone()));
+        }
+        changed.extend([game, target]);
+    }
+    Ok((changed, carried))
+}
+
+/// What `link_replaced_apps` changed: the games whose link changed, and the
+/// games that show their app as another one from now on, each with that
+/// one.
+pub(super) type Relinked = (Vec<String>, Vec<(String, String)>);
 
 /// The sessions and the runtime each game that is not here yet comes with.
 fn coming_games(sessions: &[Planned], known: &HashSet<String>) -> HashMap<String, (usize, i64)> {

@@ -64,9 +64,19 @@ how each step works.
   hides whether it is a phone. A restore puts what this PC knows of a
   device or a game in place of its stand-in (`ledger::keep_seen`,
   `devices::ensure_device`, `games::keep_known`), a program, folder or
-  launcher only from a game of this PC or for play it did not record.
-  While a library's fill fails, `may_share` waits, and so do its automatic
-  and saved backups and the merges the player starts
+  launcher only from a game of this PC or for play it did not record, and
+  a merge that takes the backup's PC in, with play or with keys that count
+  here and wrote the backup's newest ledger entry, the backup's row of a
+  stand-in's id where that is none (`copy::replace_stand_ins`): a game
+  keeps the player's choices for the stand-in, one of this PC's own play
+  stays its own and takes no program, folder or launcher, as a merge
+  refuses a backup of this PC, another is placed as `copy_games` places
+  one, and a phone game of another device links by its app
+  (`linking::link_replaced_apps`). A stand-in matches no title in a
+  merge's suggestions or discovery. Renaming a stand-in or pointing it at
+  a program clears its flag, so what the player chose stays. While a
+  library's fill fails, `may_share` waits, and so do its automatic and
+  saved backups and the merges the player starts
   (`dangling::ensure_none`). Only the backup before a restore goes, as the
   restore is the way out. Every foreign key needs its fix there, which a
   test asks for.

@@ -5,10 +5,10 @@ use super::plan::event_hashes;
 use super::table_columns;
 use super::{Plan, Planned, SOURCE, Staged, Take};
 use crate::assets::{AssetManager, is_plain_name};
-use crate::constants::ASSET_CACHE_DIR;
+use crate::constants::{ASSET_CACHE_DIR, STAND_IN_PLATFORM};
 use crate::db::connection::Database;
 use crate::db::models::GameMetadata;
-use crate::db::repo::map_db;
+use crate::db::repo::{games, map_db};
 use crate::error::{Result, VaultimeError};
 use crate::integrity::{self, ledger};
 use crate::paths::file_name;
@@ -18,10 +18,15 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// The rows of artwork that came along, as game id and file name, for the
+/// files to follow.
+pub(super) type ArtRows = Vec<(String, String)>;
+
 /// The artwork a merge took in, for its files to follow once it committed.
+#[derive(Default)]
 pub(super) struct CopiedArt {
-    /// The rows of games that came along, as game id and file name.
-    pub(super) rows: Vec<(String, String)>,
+    /// The rows of games that came along.
+    pub(super) rows: ArtRows,
     /// The covers carried over to the game that shows their app now.
     pub(super) carried: Vec<Carried>,
 }
@@ -397,8 +402,7 @@ fn copy_games(
     )?;
     expect_rows(written, plan.new_games.len())?;
     // Games of this PC's own sessions, which come along after it was set up
-    // again, are its own once more. Any other game stays out of the tracker,
-    // whatever PC its row names.
+    // again, are its own once more.
     let this = ledger::this_device()?;
     let own_games = json_list(
         plan.sessions
@@ -406,16 +410,7 @@ fn copy_games(
             .filter(|planned| planned.session.device_id == this)
             .map(|planned| planned.session.game_id.as_str()),
     );
-    conn.execute(
-        &format!(
-            "UPDATE main.games SET origin_device_id = CASE
-                 WHEN origin_device_id = ?3 AND id IN (SELECT value FROM json_each(?4)) THEN NULL
-                 WHEN origin_device_id IS NULL OR origin_device_id = ?3 THEN ?2
-                 ELSE origin_device_id END
-             WHERE id {IN_LIST}"
-        ),
-        params![games, source, this, own_games],
-    )?;
+    place_games(conn, &games, source, &own_games)?;
     // A game here that counts as another one from now on takes the games
     // that counted as it along, and that one counts as no other, so the map
     // stays flat.
@@ -444,18 +439,181 @@ fn copy_games(
             Some(clock) => clock,
             None => crate::db::repo::clock::next(conn)?,
         };
-        conn.execute("DELETE FROM main.game_links WHERE game_id = ?1", [local])?;
-        conn.execute(
-            "UPDATE main.game_links SET linked_game_id = ?2, clock = MAX(clock, ?3)
-             WHERE linked_game_id = ?1",
-            params![game, local, clock],
-        )?;
-        conn.execute(
-            "INSERT INTO main.game_links (game_id, linked_game_id, clock) VALUES (?1, ?2, ?3)",
-            params![game, local, clock],
-        )?;
+        link_as(conn, game, local, clock)?;
     }
     Ok(())
+}
+
+/// Makes `game`, which counts as no other, count as `target` from `clock`
+/// on, and the games that counted as `game` along with it, while `target`
+/// counts as no other, so the map stays flat.
+pub(super) fn link_as(conn: &Connection, game: &str, target: &str, clock: i64) -> Result<()> {
+    conn.execute("DELETE FROM main.game_links WHERE game_id = ?1", [target])?;
+    conn.execute(
+        "UPDATE main.game_links SET linked_game_id = ?2, clock = MAX(clock, ?3)
+         WHERE linked_game_id = ?1",
+        params![game, target, clock],
+    )?;
+    conn.execute(
+        "INSERT INTO main.game_links (game_id, linked_game_id, clock) VALUES (?1, ?2, ?3)",
+        params![game, target, clock],
+    )?;
+    Ok(())
+}
+
+/// Sets where the games of the JSON list `games`, as the backup of `source`
+/// names them, come from here: from this PC for those of the list
+/// `own_games` its row names this PC for, else from the PC its row names
+/// and from `source` where it names none or this PC. So a game stays out of
+/// the tracker unless it is this PC's, whatever PC its row names.
+fn place_games(conn: &Connection, games: &str, source: &str, own_games: &str) -> Result<()> {
+    let this = ledger::this_device()?;
+    conn.execute(
+        &format!(
+            "UPDATE main.games SET origin_device_id = CASE
+                 WHEN origin_device_id = ?3 AND id IN (SELECT value FROM json_each(?4)) THEN NULL
+                 WHEN origin_device_id IS NULL OR origin_device_id = ?3 THEN ?2
+                 ELSE origin_device_id END
+             WHERE id {IN_LIST}"
+        ),
+        params![games, source, this, own_games],
+    )?;
+    Ok(())
+}
+
+/// Puts the rows of devices the backup holds in place of the stand-ins of
+/// their ids here, see `db::dangling`, unless they are stand-ins there too.
+/// Each stays merged.
+fn replace_stand_in_devices(conn: &Connection) -> Result<()> {
+    let device_columns = table_columns(conn, "main", "devices")?
+        .into_iter()
+        .filter(|column| column != "id" && column != "merged_at")
+        .collect::<Vec<_>>()
+        .join(", ");
+    let replaced = conn.execute(
+        &format!(
+            "UPDATE main.devices SET ({device_columns}) =
+                 (SELECT {device_columns} FROM {SOURCE}.devices AS theirs
+                  WHERE theirs.id = main.devices.id)
+             WHERE platform = ?1
+               AND id IN (SELECT id FROM {SOURCE}.devices WHERE platform != ?1)"
+        ),
+        [STAND_IN_PLATFORM],
+    )?;
+    if replaced > 0 {
+        crate::db::repo::devices::clean_names(conn)?;
+    }
+    Ok(())
+}
+
+/// Puts the rows the backup of `source` holds in place of the stand-ins
+/// here, see `db::dangling`, unless they are stand-ins there too. A device
+/// takes the backup's row of its id and stays merged. A game takes the
+/// backup's row of its id, keeps what the player chose for it here, see
+/// `games::keep_stand_in_choices`, and its artwork comes along as a new
+/// game's does. One of this PC's own play stays this PC's own and takes no
+/// program, folder or launcher, as a merge never takes a backup of this PC,
+/// so no other device names what the tracker watches here. Another comes
+/// from where `place_games` says, and a phone game of another device links
+/// by its app, see `linking::link_replaced_apps`.
+/// Returns the games it replaced or linked anew and their artwork, see
+/// `copy_artwork_rows` and `carry_over`.
+pub(super) fn replace_stand_ins(
+    conn: &Connection,
+    source: &str,
+    asset_manager: &AssetManager,
+) -> Result<(Vec<String>, CopiedArt)> {
+    let columns = |table: &str, kept: &[&str]| -> Result<String> {
+        Ok(table_columns(conn, "main", table)?
+            .into_iter()
+            .filter(|column| column != "id" && !kept.contains(&column.as_str()))
+            .collect::<Vec<_>>()
+            .join(", "))
+    };
+    replace_stand_in_devices(conn)?;
+    let found: Vec<(String, String, bool, String, bool)> = {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT games.id, games.metadata_json, games.is_hidden,
+                    theirs.metadata_json, theirs.is_hidden
+             FROM main.games JOIN {SOURCE}.games AS theirs ON theirs.id = games.id
+             WHERE {}",
+            games::STAND_IN_SQL
+        ))?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let take_row = |kept: &[&str]| -> Result<String> {
+        let game_columns = columns("games", kept)?;
+        Ok(format!(
+            "UPDATE main.games SET ({game_columns}) =
+                 (SELECT {game_columns} FROM {SOURCE}.games AS theirs WHERE theirs.id = ?1),
+                 metadata_json = ?2, is_hidden = ?3
+             WHERE id = ?1"
+        ))
+    };
+    let take_other = take_row(&["metadata_json", "is_hidden"])?;
+    let take_own = take_row(&[
+        "metadata_json",
+        "is_hidden",
+        "origin_device_id",
+        "executable_path",
+        "install_folder",
+        "launcher_source",
+    ])?;
+    let this = ledger::this_device()?;
+    let mut own_play = conn.prepare(
+        "SELECT origin_device_id IS NULL OR origin_device_id = ?2
+             OR EXISTS(SELECT 1 FROM main.sessions WHERE game_id = ?1 AND device_id = ?2)
+         FROM main.games WHERE id = ?1",
+    )?;
+    let read = |json: &str| serde_json::from_str::<GameMetadata>(json).unwrap_or_default();
+    let (mut replaced, mut others) = (Vec::new(), Vec::new());
+    for (id, ours, hidden_here, theirs, hidden_there) in found {
+        let mut theirs = read(&theirs);
+        if theirs.stand_in {
+            continue;
+        }
+        let own = own_play.query_row(params![id, this], |row| row.get::<_, bool>(0))?;
+        if own {
+            theirs.launcher_id = None;
+        }
+        let metadata = serde_json::to_string(&games::keep_stand_in_choices(read(&ours), theirs))
+            .map_err(|error| VaultimeError::Database(format!("invalid metadata json: {error}")))?;
+        conn.execute(
+            if own { &take_own } else { &take_other },
+            params![id, metadata, hidden_here || hidden_there],
+        )?;
+        if !own {
+            others.push(id.clone());
+        }
+        replaced.push(id);
+    }
+    if replaced.is_empty() {
+        return Ok((replaced, CopiedArt::default()));
+    }
+    place_games(
+        conn,
+        &json_list(others.iter().map(String::as_str)),
+        source,
+        "[]",
+    )?;
+    let listed = json_list(replaced.iter().map(String::as_str));
+    let rows = copy_artwork_rows(conn, &listed, asset_manager)?;
+    let (linked, moved) = super::linking::link_replaced_apps(conn, &replaced)?;
+    let mut carried = Vec::new();
+    for (old, new) in &moved {
+        carried.extend(carry_over(conn, old, new, asset_manager)?);
+    }
+    replaced.extend(linked);
+    Ok((replaced, CopiedArt { rows, carried }))
 }
 
 /// Status changes and notes of every game and session here, also those that

@@ -76,6 +76,7 @@ use copy::copy_from;
 use copy::copy_in;
 pub(in crate::backup) use copy::copy_notes;
 use copy::copy_relayed_ledgers;
+use copy::{CopiedArt, replace_stand_ins};
 use copy::{carry_covers, copy_artwork};
 use linking::{chosen_links, take_links};
 pub use merged::SharedPlay;
@@ -687,11 +688,56 @@ pub(crate) fn apply_by_itself_via(
 }
 
 /// Takes in what every merge brings besides sessions: the ledgers of other
-/// devices, see `copy_relayed_ledgers`, and the links, see `take_links`.
-/// Returns the games whose links changed.
-fn take_ledgers_and_links(conn: &rusqlite::Connection, plan: &Plan) -> Result<Vec<String>> {
+/// devices, see `copy_relayed_ledgers`, with `stand_ins` the rows of the
+/// stand-ins here that the backup of `source` holds, see
+/// `replace_stand_ins`, and the links, see `take_links`. Returns the games
+/// whose play is worked out again, those shown for links that changed and
+/// for stand-ins replaced, and the artwork of those.
+fn take_besides_sessions(
+    conn: &rusqlite::Connection,
+    plan: &Plan,
+    source: &str,
+    stand_ins: bool,
+    asset_manager: &AssetManager,
+) -> Result<(Vec<String>, CopiedArt)> {
     copy_relayed_ledgers(conn, &plan.relayed_keys)?;
-    take_links(conn)
+    let (replaced, art) = if stand_ins {
+        replace_stand_ins(conn, source, asset_manager)?
+    } else {
+        (Vec::new(), CopiedArt::default())
+    };
+    let mut changed = take_links(conn)?;
+    for game in &replaced {
+        changed.push(games::shown_id(conn, game)?);
+    }
+    changed.sort();
+    changed.dedup();
+    Ok((changed, art))
+}
+
+/// Copies the artwork files of `rows` from `staged` into this PC's cache,
+/// those a backup that came `via` the cloud only lists fetched first
+/// without `ledger`, the lock of `ledger_moves`, which it returns held.
+fn bring_artwork<'db>(
+    db: &'db Database,
+    ledger: super::LedgerMoves<'db>,
+    staged: &mut Staged,
+    via: &Via,
+    asset_manager: &AssetManager,
+    rows: &[(String, String)],
+) -> super::LedgerMoves<'db> {
+    // The images download without the lock. Should a restore come
+    // meanwhile, those of games it took away go at the next start.
+    let ledger = match via.cloud() {
+        Some(cloud) if !rows.is_empty() => {
+            drop(ledger);
+            fetch_missing_artwork(staged, rows, cloud.fetch_artwork);
+            crate::backup::ledger_moves(db)
+        }
+        _ => ledger,
+    };
+    copy_artwork(staged, asset_manager, rows);
+    ledger
 }
 
 /// Merges what `plan` takes in from `staged`, with `choices` for the games
@@ -736,9 +782,19 @@ fn apply_planned<'db>(
         // merge, count with nothing to take in, so the PC's next backups come
         // in by themselves.
         let trusts = plan.trust.vouches_new_keys() || (by_player && plan.trust.adds_keys());
-        copy_from(db, &staged.db_path, |conn| {
+        // Rows of stand-ins come only from a PC whose keys count here and
+        // wrote the backup's newest ledger entry, as a game comes only with
+        // play this merge takes in, so neither a first merge nobody vouched
+        // for nor a backup under a key nobody trusts brings any.
+        let stand_ins = (trusts || !plan.trust.adds_keys())
+            && plan
+                .head
+                .as_ref()
+                .is_some_and(|head| plan.trust.source_keys().contains(&head.key));
+        let art = copy_from(db, &staged.db_path, |conn| {
             copy_annotations(conn)?;
-            let relinked = take_ledgers_and_links(conn, plan)?;
+            let (relinked, art) =
+                take_besides_sessions(conn, plan, &source, stand_ins, asset_manager)?;
             if trusts {
                 plan.trust.record(conn, false)?;
             }
@@ -749,9 +805,19 @@ fn apply_planned<'db>(
             if trusts || !plan.trust.first_merge() {
                 merged::remember(conn, plan, &via, &staged.manifest)?;
             }
-            rebuild_slices(conn, plan, &[], &relinked)
+            rebuild_slices(conn, plan, &[], &relinked)?;
+            Ok(art)
         })?;
         db.ask_look();
+        carry_covers(&art.carried);
+        drop(bring_artwork(
+            db,
+            ledger,
+            staged,
+            &via,
+            asset_manager,
+            &art.rows,
+        ));
         if trusts {
             summary.trusted_new_keys = Some(true);
         }
@@ -764,7 +830,7 @@ fn apply_planned<'db>(
         // Read before the copy changes them.
         let now_ms = chrono::Utc::now().timestamp_millis();
         let before = slices::spans_beside_sessions(conn, &grown(plan), now_ms)?;
-        let copied = copy_in(
+        let mut copied = copy_in(
             conn,
             plan,
             &links,
@@ -772,7 +838,9 @@ fn apply_planned<'db>(
             &staged.manifest.backup_id,
             asset_manager,
         )?;
-        let relinked = take_ledgers_and_links(conn, plan)?;
+        let (relinked, art) = take_besides_sessions(conn, plan, &source, true, asset_manager)?;
+        copied.rows.extend(art.rows);
+        copied.carried.extend(art.carried);
         // A link the player picked is theirs.
         if by_player && player_linked {
             settings::note_player_change(conn)?;
@@ -788,17 +856,7 @@ fn apply_planned<'db>(
     // From this PC's own cache, while the lock keeps a restore from
     // swapping it.
     carry_covers(&art.carried);
-    // The images download without the lock. Should a restore come
-    // meanwhile, those of games it took away go at the next start.
-    let _ledger = match via.cloud() {
-        Some(cloud) => {
-            drop(ledger);
-            fetch_missing_artwork(staged, &art.rows, cloud.fetch_artwork);
-            crate::backup::ledger_moves(db)
-        }
-        None => ledger,
-    };
-    copy_artwork(staged, asset_manager, &art.rows);
+    let _ledger = bring_artwork(db, ledger, staged, &via, asset_manager, &art.rows);
 
     for planned in &plan.sessions {
         match planned.take {
