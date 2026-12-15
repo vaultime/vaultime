@@ -186,6 +186,7 @@ export function buildShareCard({
 }): ShareCard | null {
   if (stats.playedMs < MINUTE_MS) return null;
   const { year } = stats;
+  const current = year === now.getFullYear();
 
   // Marks as the stats page gives them, so a game keeps its color.
   const marks = markColors(
@@ -234,7 +235,7 @@ export function buildShareCard({
 
   return {
     year,
-    current: year === now.getFullYear(),
+    current,
     pcName: options.showPcName && pcName?.trim() ? pcName.trim() : null,
     activeMs: stats.activeMs,
     playedMs: stats.playedMs,
@@ -252,6 +253,7 @@ export function buildShareCard({
     ),
     sentence: shareSentence({
       year,
+      current,
       topTitle: topShown,
       topShare: topShare ?? 0,
       gamesCount: stats.games.length,

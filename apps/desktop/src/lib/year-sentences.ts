@@ -138,6 +138,7 @@ function rhythmOf(weekClock: number[][]): string | null {
  */
 export function shareSentence({
   year,
+  current,
   topTitle,
   topShare,
   gamesCount,
@@ -145,6 +146,8 @@ export function shareSentence({
   weekClock,
 }: {
   year: number;
+  /** This year, which may still get more play, so its few days are a year so far and not yet a quiet one. */
+  current: boolean;
   /** The game played most, null when titles stay off the card. */
   topTitle: string | null;
   /** Its part of the year's active time, from 0 to 1. */
@@ -157,10 +160,11 @@ export function shareSentence({
   const games = countWords(gamesCount, "game");
   const rhythm = rhythmOf(weekClock);
   if (daysPlayed < SHARE_QUIET_MAX_DAYS || !rhythm) {
-    if (!topTitle) return { before: `A quiet year of ${days} across ${games}.` };
-    if (gamesCount === 1) return { before: `A quiet year of ${days}, all of it in `, em: topTitle, after: "." };
-    if (mostlyIn(topShare, 1)) return { before: `A quiet year of ${days}, most of it in `, em: topTitle, after: "." };
-    return { before: `A quiet year of ${days} across ${games}, led by `, em: topTitle, after: "." };
+    const opening = current ? `A year so far of ${days}` : `A quiet year of ${days}`;
+    if (!topTitle) return { before: `${opening} across ${games}.` };
+    if (gamesCount === 1) return { before: `${opening}, all of it in `, em: topTitle, after: "." };
+    if (mostlyIn(topShare, 1)) return { before: `${opening}, most of it in `, em: topTitle, after: "." };
+    return { before: `${opening} across ${games}, led by `, em: topTitle, after: "." };
   }
   const pick = stableHash(String(year));
   if (!topTitle) {

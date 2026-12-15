@@ -62,6 +62,12 @@ function cardFor(sessions: Session[], options: Partial<ShareOptions> = {}, pcNam
   });
 }
 
+/** Two weekend evenings in March, in Celeste. */
+const SESSIONS_OF_QUIET = [
+  session(at(2026, 2, 7, 20), 90, { id: "one", game_id: "e" }),
+  session(at(2026, 2, 8, 20), 30, { id: "two", game_id: "e" }),
+];
+
 describe("shareChoices", () => {
   const stats = yearStats(
     2026,
@@ -236,16 +242,24 @@ describe("buildShareCard", () => {
   });
 
   it("reads little play as quiet", () => {
-    const card = cardFor([
-      session(at(2026, 2, 7, 20), 90, { id: "one", game_id: "e" }),
-      session(at(2026, 2, 8, 20), 30, { id: "two", game_id: "e" }),
-    ])!;
+    const card = cardFor(SESSIONS_OF_QUIET)!;
     expect(card.games.map((game) => game.title)).toEqual(["Celeste"]);
     expect(card.daysPlayed).toBe(2);
     expect(card.longestStreakDays).toBe(2);
     expect(card.busiestMonth).toEqual({ month: 1, playedMs: 120 * MINUTE_MS });
     expect(card.longestSession).toEqual({ runtimeMs: 90 * MINUTE_MS, title: "Celeste" });
-    expect(phraseString(card.sentence)).toBe("A quiet year of two days, all of it in Celeste.");
+    // A year still running is never called quiet, the year once over is.
+    expect(phraseString(card.sentence)).toBe("A year so far of two days, all of it in Celeste.");
+    const later = new Date(2027, 0, 5);
+    const over = buildShareCard({
+      stats: yearStats(2026, estimateYearPlay(SESSIONS_OF_QUIET, 2026, later.getTime())),
+      gameInfo: (gameId) => GAMES[gameId],
+      pcName: null,
+      accentHues: [293],
+      options: { showGames: true, showPcName: false, mode: "dark" },
+      now: later,
+    })!;
+    expect(phraseString(over.sentence)).toBe("A quiet year of two days, all of it in Celeste.");
   });
 
   it("busiest month counts time played", () => {

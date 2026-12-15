@@ -122,21 +122,33 @@ describe("stats sentences", () => {
     const clock = Array.from({ length: 7 }, () => Array<number>(24).fill(0));
     clock[5][14] = 2 * HOUR_MS;
     const base = { topTitle: "Elden Ring", topShare: 0.6, gamesCount: 4, daysPlayed: 90, weekClock: clock };
-    const lines = new Set([2024, 2025, 2026, 2027, 2028, 2029].map((year) => phraseString(shareSentence({ ...base, year }))));
+    const lines = new Set([2024, 2025, 2026, 2027, 2028, 2029].map((year) => phraseString(shareSentence({ ...base, current: false, year }))));
     expect(lines.size).toBeGreaterThan(1);
     for (const line of lines) expect(line).toMatch(/Elden Ring/);
     for (const line of lines) expect(line).toMatch(/weekend afternoons/i);
-    expect(shareSentence({ ...base, year: 2026 })).toEqual(shareSentence({ ...base, year: 2026 }));
-    expect(phraseString(shareSentence({ ...base, gamesCount: 1, year: 2026 }))).toBe(
+    expect(shareSentence({ ...base, current: false, year: 2026 })).toEqual(shareSentence({ ...base, current: false, year: 2026 }));
+    expect(phraseString(shareSentence({ ...base, current: false, gamesCount: 1, year: 2026 }))).toBe(
       "A year of weekend afternoons, all of it in Elden Ring.",
     );
     // Without titles the time of the week leads.
-    const untitled = phraseString(shareSentence({ ...base, topTitle: null, year: 2026 }));
+    const untitled = phraseString(shareSentence({ ...base, current: false, topTitle: null, year: 2026 }));
     expect(untitled).not.toContain("Elden Ring");
     expect(untitled).toMatch(/four games/i);
-    expect(phraseString(shareSentence({ ...base, topTitle: null, daysPlayed: 3, year: 2026 }))).toBe(
+    expect(phraseString(shareSentence({ ...base, current: false, topTitle: null, daysPlayed: 3, year: 2026 }))).toBe(
       "A quiet year of three days across four games.",
     );
+  });
+
+  it("current year is never quiet", () => {
+    // Early in January a few days are all the year holds so far.
+    const clock = Array.from({ length: 7 }, () => Array<number>(24).fill(0));
+    clock[5][14] = 2 * HOUR_MS;
+    const base = { year: 2026, current: true, topTitle: null, topShare: 0, gamesCount: 2, daysPlayed: 3, weekClock: clock };
+    expect(phraseString(shareSentence(base))).toBe("A year so far of three days across two games.");
+    expect(phraseString(shareSentence({ ...base, current: false }))).toBe("A quiet year of three days across two games.");
+    // Without active time there is no rhythm to tell, however many days.
+    const idle = { ...base, daysPlayed: 90, weekClock: clock.map((hours) => hours.map(() => 0)) };
+    expect(phraseString(shareSentence(idle))).toBe("A year so far of ninety days across two games.");
   });
 
   it("says mostly in past half", () => {
@@ -144,14 +156,14 @@ describe("stats sentences", () => {
     clock[5][14] = 2 * HOUR_MS;
     const base = { topTitle: "Elden Ring", gamesCount: 4, daysPlayed: 90, weekClock: clock };
     const lines = (topShare: number) =>
-      [2024, 2025, 2026, 2027, 2028, 2029].map((year) => phraseString(shareSentence({ ...base, topShare, year })));
+      [2024, 2025, 2026, 2027, 2028, 2029].map((year) => phraseString(shareSentence({ ...base, current: false, topShare, year })));
     // Half of it is a tie, not most of it.
     expect(lines(0.5).some((line) => line.includes("mostly in"))).toBe(false);
     expect(lines(0.6).some((line) => line.includes("mostly in"))).toBe(true);
-    expect(phraseString(shareSentence({ ...base, topShare: 0.5, daysPlayed: 3, year: 2026 }))).toBe(
+    expect(phraseString(shareSentence({ ...base, current: false, topShare: 0.5, daysPlayed: 3, year: 2026 }))).toBe(
       "A quiet year of three days across four games, led by Elden Ring.",
     );
-    expect(phraseString(shareSentence({ ...base, topShare: 0.6, daysPlayed: 3, year: 2026 }))).toBe(
+    expect(phraseString(shareSentence({ ...base, current: false, topShare: 0.6, daysPlayed: 3, year: 2026 }))).toBe(
       "A quiet year of three days, most of it in Elden Ring.",
     );
   });

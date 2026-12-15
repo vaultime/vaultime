@@ -96,6 +96,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A jump stays on its session.** A jump to a session or a day in the journal could end up lower on the page when the Steam screenshots of the week came in above it a moment later. The line now stays where the jump put it until you scroll.
 - **The days of the year heatmap sit under their weeks for a screen reader.** The empty days before 1 January and after today dropped out of their rows, so a screen reader named the days of a row under the wrong week. They now keep their places.
 - **A streak from last year is told on its own.** On the first days of a year Stats could say *No two days in a row yet* right before a streak of twenty days that began in December. It now says the streak reaches back before this year.
+- **A year card of a year still running is never quiet.** Early in a year the card called the few days so far a quiet year. It now calls them a year so far until the year is over.
 
 ## [0.8.0] - 2026-12-14
 
