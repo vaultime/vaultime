@@ -69,6 +69,8 @@ pub mod integrity;
 pub mod launcher_icon;
 pub mod library;
 pub mod logs;
+#[cfg(desktop)]
+mod main_thread;
 pub mod pairing;
 pub mod paths;
 // The phone app, whose core is tested on every platform.
@@ -136,6 +138,12 @@ pub fn run() {
     };
     #[cfg(mobile)]
     let builder = phone::app::builder(logs::plugin());
+    // Android runs the commands that are not async on the webview's own
+    // thread, which the timing would name wrongly.
+    #[cfg(desktop)]
+    let commands = main_thread::timed(command_handler());
+    #[cfg(mobile)]
+    let commands = command_handler();
     let app = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -149,7 +157,7 @@ pub fn run() {
                 responder.respond(assets::art::respond(cache_dir, request.uri().path()));
             });
         })
-        .invoke_handler(command_handler())
+        .invoke_handler(commands)
         .build(context)
         .expect("error while building Vaultime");
     #[cfg(target_os = "macos")]

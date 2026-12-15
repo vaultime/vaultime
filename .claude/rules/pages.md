@@ -9,7 +9,7 @@ paths:
   - "apps/desktop/*.{ts,js,json}"
   - "scripts/build-brand.py"
   - "assets/**"
-  - "apps/desktop/src-tauri/src/{tray,webview_process,window_look,window_paint,window_rebuild}.rs"
+  - "apps/desktop/src-tauri/src/{main_thread,tray,webview_process,window_look,window_paint,window_rebuild}.rs"
 ---
 
 # Pages
@@ -74,6 +74,13 @@ The pages, their design system, their tests and the website.
   watched as soon as it is built and goes again when it fails before it came
   back, a show or a put-away of the player meanwhile wins, and a close that
   quits is never held up (`note_quit`).
+- On a desktop the window's thread runs the window, the tray and every
+  command that is not async, so `main_thread` watches it there, as Android
+  runs such commands on the webview's thread: a probe every
+  `MAIN_THREAD_PROBE_SECS` that ran past `MAIN_THREAD_STALL_WARN_MS` goes
+  into the log with how long and from when, and while it lasts, and a
+  command that held it past `MAIN_THREAD_COMMAND_WARN_MS` by its name and
+  time, never its arguments or answer. Both leave out time the PC slept.
 
 ## Play time on pages
 

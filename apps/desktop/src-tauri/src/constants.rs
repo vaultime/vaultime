@@ -1775,6 +1775,18 @@ pub const PAGE_UNRESPONSIVE_RELOAD_SECS: u64 = 30;
 /// `WebView2` runtime that ended or updated to start again. Later builds
 /// wait for the next show.
 pub const WINDOW_REBUILD_RETRY_MS: u64 = 5_000;
+/// How long the watch on the window's thread waits after a probe ran there
+/// before it sends the next, in seconds. A hold longer than this and
+/// `MAIN_THREAD_STALL_WARN_MS` together always goes into the log.
+pub const MAIN_THREAD_PROBE_SECS: u64 = 5;
+/// How late a probe may run on the window's thread before the log says the
+/// thread was held up, in milliseconds. A window and a tray that answer
+/// nothing for two seconds are ones a person notices.
+pub const MAIN_THREAD_STALL_WARN_MS: u64 = 2_000;
+/// How long a command of the page may hold the window's thread before the
+/// log names it, in milliseconds. A window that stops for half a second
+/// feels stuck.
+pub const MAIN_THREAD_COMMAND_WARN_MS: u64 = 500;
 /// Size the tray icon is drawn at, the size Tauri takes from `icons/icon.ico`.
 pub const WINDOW_ICON_PX: u32 = 256;
 /// Size the menu bar glyph of a Mac is drawn at: twice the 22 points of the

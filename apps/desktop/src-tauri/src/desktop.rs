@@ -305,6 +305,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         tray::show_main_window(app.handle(), tray::ShowCause::Start);
     }
     boot::start_upkeep(app.handle().clone(), database);
+    crate::main_thread::watch(app.handle());
     // Up, so a crash after, as at the quit, says nothing of its copy.
     #[cfg(target_os = "linux")]
     crate::appimage::copy_works();
