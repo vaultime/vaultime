@@ -84,8 +84,10 @@ impl Refusal {
     }
 
     /// Says why, to the log and the standard error, and returns the exit
-    /// code of this refusal.
+    /// code of this refusal, which says nothing of the copy of the
+    /// `AppImage` it runs from, see `appimage::copy_works`.
     pub(crate) fn say(self) -> i32 {
+        crate::appimage::copy_works();
         log::error!("{}", self.reason());
         crate::boot::to_stderr(&format!("vaultime: {}", self.reason()));
         self.code()

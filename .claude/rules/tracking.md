@@ -286,7 +286,34 @@ each step works.
   staging name with its manifest last, its file system synced once, then
   moved in place, and runs only while it holds what its manifest says:
   its entries, bytes and a hash of each entry's path, kind, rights, size
-  and link. Where none can be made, as without room for it and
+  and link. The manifest holds a hash of the content too, made while the
+  copy reads the image, which a start reads the copy for only after a
+  start that never got up: each start leaves `APPIMAGE_COPY_RUN_PREFIX`
+  and its process id in the copy before the exec, which the copy's
+  program removes once it shows that the copy works
+  (`appimage::copy_works`): at the end of the desktop's setup, once Game
+  Mode's core runs, or at any end it decides and says why, as a hand-off
+  to the Vaultime that runs, a lock another one holds, a refusal of Game
+  Mode, Quit at the question to restore or an error it shows (`fatal`),
+  none of which says anything of the copy. A crash, a kill, a panic or a
+  failed exec before leaves it, and a crash after, as at a quit, says
+  nothing of the copy. A start that finds one while no Vaultime holds the
+  copy reads all of it and makes it anew where it differs or cannot be
+  read, so damage on the disk never traps the player in crashes at each
+  start. Where the copy reads whole, that start's mark holds `again` and
+  the boot id (`/proc/sys/kernel/random/boot_id`), and a start that finds
+  such a mark of this boot left runs from the mount until the AppImage
+  changes or the system starts again, so a copy that never gets up for
+  another reason costs no more than two starts in a boot.
+  A Vaultime that runs from a copy reads it in the background at the
+  lowest priority once `APPIMAGE_COPY_CHECK_SECS` passed since the time
+  of its manifest, which a passed check sets, and removes the manifest
+  only where the copy differs, an entry gone, of another kind, another
+  user's or unreadable, never for an error that says nothing of it, as no
+  file handle left, for damage that crashes no start. The copy's program
+  removes its mark or a manifest only where `copies_folder` passes the
+  copies' folder again, as it may run without a start before it. Where
+  none can be made, as without room for it and
   `APPIMAGE_COPY_SPARE_BYTES`, Vaultime runs from the mount and logs why.
   The steps a start took reach the copy's program in
   `VAULTIME_APPIMAGE_STEPS`, which it takes out of its environment and

@@ -204,6 +204,7 @@ start_second() {
   [ "$(app_copy)" = "$copy" ] || fail "the app no longer runs from its copy"
   [ "$(stat -c %i "$copy")" = "$made" ] || fail "the second AppImage replaced the copy the app runs from"
   [ "$(copy_count)" -eq 2 ] || fail "the second AppImage made no copy of its own"
+  ! compgen -G "$copies/*/.vaultime-copy.run-*" >/dev/null || fail "a start handed to the app left its mark"
 }
 
 # Sends SIGTERM to every process of the app at once, as systemd does to a
@@ -301,6 +302,11 @@ if [ "$appimage" -eq 1 ]; then
   [ "$(stat -c %i "$copy")" = "$made" ] || fail "the second start made the copy again"
   [ "$(copy_count)" -eq 1 ] || fail "the copies of other AppImage files stayed"
   log_out
+  # Each start that got up removed the mark it left in the copy.
+  for mark in "$copy"/.vaultime-copy.run-*; do
+    [ ! -e "$mark" ] || fail "a start that got up left its mark at $mark"
+  done
+  [ "$(log_count "never got up")" -eq 0 ] || fail "a start took one that got up for one that did not"
   second_ms=$started_ms
   size=$(du -sb "$copy" | cut -f1)
 

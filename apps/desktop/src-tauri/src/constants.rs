@@ -481,6 +481,15 @@ pub const APPIMAGE_COPY_MANIFEST_FILE: &str = ".vaultime-copy.json";
 /// File in each copy that every Vaultime running from it keeps a shared
 /// lock on, so no start removes the copy meanwhile.
 pub const APPIMAGE_COPY_USE_FILE: &str = ".vaultime-copy.lock";
+/// What the name of the mark a start leaves in a copy before it runs it
+/// starts with, followed by the id of its process, which the copy's
+/// program removes as it ends, so one left tells of a crash or a kill.
+pub const APPIMAGE_COPY_RUN_PREFIX: &str = ".vaultime-copy.run-";
+/// How long a check of all of a copy holds, in seconds, before a Vaultime
+/// that runs from it reads it again in the background: a week.
+pub const APPIMAGE_COPY_CHECK_SECS: u64 = 7 * 24 * 60 * 60;
+/// Bytes a copy or a check reads at a time while it hashes them.
+pub const APPIMAGE_COPY_BUFFER_BYTES: usize = 1 << 20;
 /// Bytes of the hash in a copy's name, enough that two `AppImage` files
 /// never meet by chance.
 pub const APPIMAGE_COPY_KEY_BYTES: usize = 8;

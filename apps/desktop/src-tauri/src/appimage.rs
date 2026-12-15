@@ -37,6 +37,25 @@
 //! disk, Vaultime runs from the mount as before and its log says why. The
 //! steps a start took reach the copy's program in `STEPS_VAR`, which logs
 //! them once a logger runs. A package runs in place and never copies.
+//!
+//! The manifest holds a hash of the content too, made while the copy reads
+//! it, which a start checks only after a start that never got up. A start
+//! leaves a mark in the copy before it runs it, which the copy's program
+//! removes once it shows that the copy works, see `copy_works`, so a mark
+//! that stays tells of a start that ended before by a crash, a kill or a
+//! panic, or whose exec failed. A crash after, as at a quit, says nothing
+//! of the copy. The next start that finds a mark while no Vaultime runs
+//! from the copy reads all of it and makes it anew where it differs, so a
+//! copy damaged on the disk never keeps Vaultime from starting. Where it
+//! reads whole and the start after also never got up, which its mark says
+//! with the boot it came in, starts run from the mount until the
+//! `AppImage` changes or the system starts again. Damage that stops
+//! no start, as in a helper of `WebKit`, a Vaultime that runs from the copy
+//! finds in the background, where the last such check lies
+//! `APPIMAGE_COPY_CHECK_SECS` back, and the next start makes it anew. The
+//! copy's program removes its mark and a damaged copy's manifest only
+//! where the copies' folder passes the checks a start makes, as it may run
+//! without a start before it or after the folder changed.
 
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString, OsStr, OsString};
@@ -50,15 +69,16 @@ use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::constants::{
-    APPIMAGE_ACCOUNT_LOOKUP_BYTES, APPIMAGE_ACCOUNT_LOOKUP_MAX_BYTES, APPIMAGE_COPY_FOLDER,
-    APPIMAGE_COPY_KEY_BYTES, APPIMAGE_COPY_LOCK_FILE, APPIMAGE_COPY_MANIFEST_FILE,
-    APPIMAGE_COPY_OWN_PREFIX, APPIMAGE_COPY_POLL_MS, APPIMAGE_COPY_SPARE_BYTES,
+    APPIMAGE_ACCOUNT_LOOKUP_BYTES, APPIMAGE_ACCOUNT_LOOKUP_MAX_BYTES, APPIMAGE_COPY_BUFFER_BYTES,
+    APPIMAGE_COPY_CHECK_SECS, APPIMAGE_COPY_FOLDER, APPIMAGE_COPY_KEY_BYTES,
+    APPIMAGE_COPY_LOCK_FILE, APPIMAGE_COPY_MANIFEST_FILE, APPIMAGE_COPY_OWN_PREFIX,
+    APPIMAGE_COPY_POLL_MS, APPIMAGE_COPY_RUN_PREFIX, APPIMAGE_COPY_SPARE_BYTES,
     APPIMAGE_COPY_USE_FILE, APPIMAGE_COPY_WAIT_SECS, APPIMAGE_KEY_TABLES_MAX_BYTES,
     APPIMAGE_STEP_REMOVALS_MAX, APPIMAGE_STEP_TEXT_MAX_BYTES,
 };
@@ -145,9 +165,9 @@ const STEP_PATH_MAX_BYTES: usize = libc::PATH_MAX.unsigned_abs() as usize + 1 + 
 /// copy it could not remove, whose error names a path too, and its text.
 const STEP_MAX_BYTES: usize = 2 * STEP_PATH_MAX_BYTES + APPIMAGE_STEP_TEXT_MAX_BYTES;
 /// The most steps a start hands to its copy: those on copies of other
-/// `AppImage` files, the one on how many more it left out and the one on
-/// the copy it made.
-const STEP_COUNT_MAX: usize = APPIMAGE_STEP_REMOVALS_MAX + 2;
+/// `AppImage` files, the one on how many more it left out, the one on the
+/// copy it read all of and the one on the copy it made.
+const STEP_COUNT_MAX: usize = APPIMAGE_STEP_REMOVALS_MAX + 3;
 /// The most bytes of `STEPS_VAR` the copy's program takes, which hold the
 /// most steps a start hands on, each on a line, so it never cuts one of a
 /// start.
@@ -155,6 +175,20 @@ const STEPS_MAX_BYTES: usize = STEP_COUNT_MAX * (STEP_MAX_BYTES + 1);
 /// Where the checks of a path start, which tests move into a folder of
 /// their own.
 const TOP: &str = "/";
+/// What the mark of a start holds that came after a start from the copy
+/// that never got up, while the copy read whole, before the boot id.
+const AGAIN: &[u8] = b"again";
+/// Where Linux names the boot it runs in, which each start of the system
+/// changes.
+const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
+/// The niceness that lets a thread wait for every other on the processor.
+const NICEST: libc::c_int = 19;
+/// The kind of target `ioprio_set` takes that names a thread.
+const IOPRIO_WHO_PROCESS: libc::c_int = 1;
+/// The class of disk work that waits for every other.
+const IOPRIO_CLASS_IDLE: libc::c_int = 3;
+/// Where `ioprio_set` takes the class in its value.
+const IOPRIO_CLASS_SHIFT: libc::c_int = 13;
 
 /// How this start runs, which `log_start` logs once a logger runs.
 #[derive(Debug)]
@@ -162,6 +196,14 @@ enum Note {
     /// From its copy in this folder, after the `steps` the start before the
     /// exec took.
     Copy { copy: PathBuf, steps: Vec<String> },
+    /// From its copy in this folder, which it neither marks as working nor
+    /// checks, as the copies' folder fails the checks of a start for
+    /// `reason`, after the `steps` the start before the exec took.
+    Unchecked {
+        copy: PathBuf,
+        reason: String,
+        steps: Vec<String>,
+    },
     /// From the `AppImage`'s mount, as no copy could be made for `reason`,
     /// after the `steps` it took.
     Mount { reason: String, steps: Vec<String> },
@@ -176,6 +218,10 @@ static NOTE: OnceLock<Note> = OnceLock::new();
 /// where the start before the exec kept none through it.
 static HELD: OnceLock<File> = OnceLock::new();
 
+/// The mark the start before the exec left in the copy this Vaultime
+/// runs from, which `copy_works` removes.
+static MARK: OnceLock<PathBuf> = OnceLock::new();
+
 /// Runs the copy of the `AppImage` this start comes from, for the app with
 /// `identifier`, in place of this process. Returns where it runs from a
 /// copy already, from no `AppImage`, from the folder its runtime extracted
@@ -186,10 +232,11 @@ pub(crate) fn run_from_copy(identifier: &str) {
         return;
     };
     let root = dirs::data_dir().map(|data| data.join(identifier).join(APPIMAGE_COPY_FOLDER));
-    if let Some(copy) = root.as_deref().and_then(|root| copy_of(root, &exe)) {
-        hold(&copy);
-        let steps = take_steps();
-        let _ = NOTE.set(Note::Copy { copy, steps });
+    if let Some((root, copy)) = root
+        .as_deref()
+        .and_then(|root| Some((root, copy_of(root, &exe)?)))
+    {
+        let _ = NOTE.set(take_copy(root, Path::new(TOP), copy));
         return;
     }
     let appdir = std::env::var_os(APPDIR).map(PathBuf::from);
@@ -236,6 +283,20 @@ pub(crate) fn log_start() {
                 log::info!("{step}");
             }
             log::info!("runs from its copy of the AppImage at {}", copy.display());
+            check_later(copy.clone());
+        }
+        Some(Note::Unchecked {
+            copy,
+            reason,
+            steps,
+        }) => {
+            for step in steps {
+                log::info!("{step}");
+            }
+            log::warn!(
+                "runs from its copy of the AppImage at {}, which it neither marks as working nor checks, as the copies' folder fails a check: {reason}",
+                copy.display()
+            );
         }
         Some(Note::Mount { reason, steps }) => {
             for step in steps {
@@ -405,6 +466,20 @@ fn left_out_step(count: usize) -> String {
     format!("left out what it did with {count} more copies of other AppImage files")
 }
 
+/// The step of a start that read all of the copy at `copy` in `millis`
+/// milliseconds, after a start that never got up, as `read` found it.
+fn read_step(copy: &Path, read: &io::Result<bool>, millis: u128) -> String {
+    let found = match read {
+        Ok(true) => "which is whole".to_owned(),
+        Ok(false) => "which differs from its manifest".to_owned(),
+        Err(error) => format!("which it could not read whole, so it makes it anew, as {error}"),
+    };
+    format!(
+        "a start from {} never got up, so it read all of the copy, {found}, in {millis} ms",
+        copy.display()
+    )
+}
+
 /// The step of a start that made the copy at `copy`, with `made` in it, in
 /// `millis` milliseconds.
 fn copied_step(copy: &Path, made: &Tally, millis: u128) -> String {
@@ -423,6 +498,26 @@ fn copy_of(root: &Path, exe: &Path) -> Option<PathBuf> {
     Some(root.join(name))
 }
 
+/// Takes over the copy at `copy` in the copies' folder `root` that this
+/// Vaultime runs from: holds it and takes the steps handed over, and where
+/// `copies_folder` passes `root` below `trusted`, which is `TOP` but in
+/// tests, keeps the mark of its start for `copy_works`. How it runs.
+fn take_copy(root: &Path, trusted: &Path, copy: PathBuf) -> Note {
+    hold(&copy);
+    let steps = take_steps();
+    match copies_folder(root, trusted) {
+        Ok(_) => {
+            let _ = MARK.set(run_mark(&copy, std::process::id()));
+            Note::Copy { copy, steps }
+        }
+        Err(error) => Note::Unchecked {
+            copy,
+            reason: error.to_string(),
+            steps,
+        },
+    }
+}
+
 /// Holds a shared lock on the copy at `copy` while this process runs, so no
 /// start removes it meanwhile. The start before the exec took one already
 /// and kept it through the exec, which no program this one starts inherits.
@@ -432,6 +527,37 @@ fn hold(copy: &Path) {
     }
     if let Ok(Some(file)) = use_lock(copy, Lock::Shared) {
         let _ = HELD.set(file);
+    }
+}
+
+/// The mark the start of the process `pid` leaves in the copy at `copy`
+/// before it runs it.
+fn run_mark(copy: &Path, pid: u32) -> PathBuf {
+    copy.join(format!("{APPIMAGE_COPY_RUN_PREFIX}{pid}"))
+}
+
+/// Removes the mark the start before the exec left in the copy this
+/// Vaultime runs from, once it shows that the copy works: it is up, on the
+/// desktop at the end of the setup, its core open and its window and tray
+/// made, and in Game Mode once its core runs, or it ends in a way it
+/// decides and says why, as where another Vaultime runs, Game Mode refuses
+/// it, the player quits at the question to restore or it shows an error,
+/// which only a program that runs reaches and which says nothing of the
+/// copy. A crash, a kill or a panic before leaves it, and the next start
+/// reads the copy, while a crash after, as at a quit, says nothing of the
+/// copy. A Vaultime that runs from no copy has none.
+pub(crate) fn copy_works() {
+    let Some(mark) = MARK.get() else {
+        return;
+    };
+    match fs::remove_file(mark) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            log::warn!(
+                "could not remove the mark of its start at {}: {error}",
+                mark.display()
+            );
+        }
+        _ => {}
     }
 }
 
@@ -520,11 +646,13 @@ fn open_own(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
     Ok(file)
 }
 
-/// A copy to run, with the shared lock on it.
+/// A copy to run, with the shared lock on it, and whether the start before
+/// never got up while the copy read whole.
 #[derive(Debug)]
 struct Ready {
     copy: PathBuf,
     lock: File,
+    again: bool,
 }
 
 /// The copy that the `AppImage` `appimage`, mounted at `mount`, runs from in
@@ -556,7 +684,34 @@ fn prepare(
         notes.push(left_out_step(left_out));
     }
     let copy = root.join(&name);
-    if !whole(&copy) {
+    let mut is_whole = whole(&copy);
+    let marks = if is_whole {
+        left_marks(&copy)?
+    } else {
+        Vec::new()
+    };
+    if marks.iter().any(|mark| says_again(mark)) {
+        return Err(io::Error::other(format!(
+            "two starts in a row from its copy at {} never got up, though it read whole, so starts run from the mount until the AppImage changes or the system starts again",
+            copy.display()
+        )));
+    }
+    let mut again = false;
+    if !marks.is_empty() {
+        let began = Instant::now();
+        let read = whole_in_full(&copy);
+        notes.push(read_step(&copy, &read, began.elapsed().as_millis()));
+        // One that could not be read is made anew, from the mount.
+        is_whole = read.unwrap_or(false);
+        if is_whole {
+            for mark in marks {
+                fs::remove_file(&mark).map_err(|error| at(&mark, error))?;
+            }
+            note_checked(&copy)?;
+            again = true;
+        }
+    }
+    if !is_whole {
         // A copy a start cut short goes, one a Vaultime runs from stays.
         if fs::symlink_metadata(&copy).is_ok() && !remove_if_unused(root, &copy)? {
             return Err(io::Error::other(format!(
@@ -569,7 +724,7 @@ fn prepare(
         notes.push(copied_step(&copy, &made, began.elapsed().as_millis()));
     }
     match use_lock(&copy, Lock::Shared)? {
-        Some(lock) => Ok(Ready { copy, lock }),
+        Some(lock) => Ok(Ready { copy, lock, again }),
         None => Err(io::Error::other(format!(
             "its copy at {} is being removed",
             copy.display()
@@ -577,13 +732,83 @@ fn prepare(
     }
 }
 
+/// The marks starts left in the copy at `copy` that never got up, while no
+/// Vaultime runs from it, as a Vaultime that runs may not be up yet. None
+/// while one does, which leaves them to a later start.
+fn left_marks(copy: &Path) -> io::Result<Vec<PathBuf>> {
+    let Some(_alone) = use_lock(copy, Lock::Alone)? else {
+        return Ok(Vec::new());
+    };
+    let mut marks = Vec::new();
+    for entry in fs::read_dir(copy).map_err(|error| at(copy, error))? {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .as_bytes()
+            .starts_with(APPIMAGE_COPY_RUN_PREFIX.as_bytes())
+        {
+            marks.push(entry.path());
+        }
+    }
+    Ok(marks)
+}
+
+/// What the mark of a start holds that came after a start that never got
+/// up while the copy read whole: `AGAIN` and the boot it came in, where
+/// Linux names it, so the next start of the system tries the copy again.
+fn again_mark() -> Vec<u8> {
+    let mut held = AGAIN.to_vec();
+    if let Ok(boot) = fs::read(BOOT_ID) {
+        held.push(b'\n');
+        held.extend(boot.trim_ascii());
+    }
+    held
+}
+
+/// Whether the mark at `mark` says its start came after a start that never
+/// got up while the copy read whole, in this boot, see `again_mark`.
+fn says_again(mark: &Path) -> bool {
+    let again = again_mark();
+    open_own(mark, OpenOptions::new().read(true)).is_ok_and(|file| {
+        let mut held = Vec::new();
+        file.take(again.len() as u64 + 1)
+            .read_to_end(&mut held)
+            .is_ok_and(|_| held == again)
+    })
+}
+
+/// Leaves the mark of this start, named by its process, which the exec
+/// keeps, in the copy of `ready`, holding `AGAIN` where the start before
+/// never got up.
+fn leave_mark(ready: &Ready) -> io::Result<PathBuf> {
+    let mark = run_mark(&ready.copy, std::process::id());
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(FILE_RIGHTS)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&mark)
+        .and_then(|mut file| {
+            file.write_all(&if ready.again {
+                again_mark()
+            } else {
+                Vec::new()
+            })
+        })
+        .map_err(|error| at(&mark, error))?;
+    Ok(mark)
+}
+
 /// Runs the `AppRun` of the copy `ready` in place of this process, with
 /// the same arguments, the environment that `handed_env` makes of this
 /// one, the `AppImage`'s mount at `mount` and the copies' folder `root`, with
 /// the `steps` this start took, and the folder it runs in moved from the
 /// mount into the copy, as `WebKit` starts its helpers from there. The
-/// shared lock on the copy stays through the exec. Returns only where the
-/// exec failed, and why.
+/// shared lock on the copy stays through the exec, and the mark of this
+/// start goes into the copy first, named by this process, which the exec
+/// keeps. The mark stays where the exec fails, so the next start reads the
+/// copy. Returns only where the exec failed, and why.
 fn start(ready: Ready, mount: &Path, root: &Path, steps: &[String]) -> io::Error {
     // `AppRun` names the mount by the path `APPDIR` gives, the program it
     // starts and the folder it runs in by the full path.
@@ -606,7 +831,12 @@ fn start(ready: Ready, mount: &Path, root: &Path, steps: &[String]) -> io::Error
     if let Some(inside) = inside {
         command.current_dir(ready.copy.join(inside));
     }
+    let mark = match leave_mark(&ready) {
+        Ok(mark) => mark,
+        Err(error) => return error,
+    };
     if let Err(error) = set_close_on_exec(ready.lock.as_raw_fd(), false) {
+        let _ = fs::remove_file(&mark);
         return error;
     }
     let error = command.exec();
@@ -1223,6 +1453,15 @@ fn remove_if_unused(root: &Path, path: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// How much of a folder `Tally::of` reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    /// What each entry is, which reads no content.
+    Quick,
+    /// Each file's content too.
+    Full,
+}
+
 /// Who may own the entries of a folder: `user`, and root where `root` says
 /// so.
 #[derive(Debug, Clone, Copy)]
@@ -1255,8 +1494,9 @@ impl Owners {
 }
 
 /// What a folder holds, as its manifest keeps it: how many entries and
-/// bytes of files, and a hash of each entry's path, kind, rights, size and
-/// the target of a link, which reads no file's content.
+/// bytes of files, a hash of each entry's path, kind, rights, size and the
+/// target of a link, which reads no file's content, and a hash of each
+/// file's content.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Tally {
     entries: u64,
@@ -1264,20 +1504,48 @@ struct Tally {
     /// The SHA-256 of what each entry is, in the order of their paths, in
     /// hex.
     layout: String,
+    /// The SHA-256 of each file's path and the SHA-256 of its bytes, in the
+    /// order of their paths, in hex, or nothing where it was not read.
+    content: String,
+}
+
+/// The hashes a `Tally` makes as it goes.
+struct Hashes {
+    layout: Sha256,
+    content: Option<Sha256>,
+    /// What a file's content is read into, where it is read.
+    buffer: Vec<u8>,
 }
 
 impl Tally {
     /// What the folder `folder` holds, but the files a start writes into a
-    /// copy, once it and each entry belong to `owners`.
-    fn of(folder: &Path, owners: Owners) -> io::Result<Self> {
+    /// copy, as far as `look` reads, once it and each entry belong to
+    /// `owners`.
+    fn of(folder: &Path, owners: Owners, look: Look) -> io::Result<Self> {
         if !owners.allow(fs::symlink_metadata(folder)?.uid()) {
             return Err(foreign(folder));
         }
         let mut found = Self::default();
-        let mut hash = Sha256::new();
-        found.add(folder, Path::new(""), owners, &mut hash)?;
-        found.layout = crate::hex::encode(&hash.finalize());
+        let mut hashes = Hashes {
+            layout: Sha256::new(),
+            content: (look == Look::Full).then(Sha256::new),
+            buffer: if look == Look::Full {
+                vec![0; APPIMAGE_COPY_BUFFER_BYTES]
+            } else {
+                Vec::new()
+            },
+        };
+        found.add(folder, Path::new(""), owners, &mut hashes)?;
+        found.layout = crate::hex::encode(&hashes.layout.finalize());
+        if let Some(content) = hashes.content {
+            found.content = crate::hex::encode(&content.finalize());
+        }
         Ok(found)
+    }
+
+    /// Whether `other` says the same of each entry, but its content.
+    fn same_layout(&self, other: &Self) -> bool {
+        (self.entries, self.bytes, &self.layout) == (other.entries, other.bytes, &other.layout)
     }
 
     /// Adds what the folder `folder`, at `inside` in the one counted,
@@ -1287,7 +1555,7 @@ impl Tally {
         folder: &Path,
         inside: &Path,
         owners: Owners,
-        hash: &mut Sha256,
+        hashes: &mut Hashes,
     ) -> io::Result<()> {
         let mut entries = fs::read_dir(folder)?.collect::<io::Result<Vec<_>>>()?;
         entries.sort_by_key(fs::DirEntry::file_name);
@@ -1308,20 +1576,57 @@ impl Tally {
             }
             self.entries += 1;
             // A path holds no zero byte, so no two entries hash alike.
-            hash.update(path.as_os_str().as_bytes());
-            hash.update([0]);
-            hash.update(meta.mode().to_le_bytes());
+            hashes.layout.update(path.as_os_str().as_bytes());
+            hashes.layout.update([0]);
+            hashes.layout.update(meta.mode().to_le_bytes());
             if meta.is_dir() {
-                self.add(&entry.path(), &path, owners, hash)?;
+                self.add(&entry.path(), &path, owners, hashes)?;
             } else if meta.is_symlink() {
-                hash.update(fs::read_link(entry.path())?.as_os_str().as_bytes());
-                hash.update([0]);
+                let target = fs::read_link(entry.path())?;
+                hashes.layout.update(target.as_os_str().as_bytes());
+                hashes.layout.update([0]);
             } else {
                 self.bytes += meta.len();
-                hash.update(meta.len().to_le_bytes());
+                hashes.layout.update(meta.len().to_le_bytes());
+                if let Some(content) = &mut hashes.content {
+                    let mut file = File::open(entry.path())?;
+                    let (_, digest) = pass_on(&mut file, &mut hashes.buffer, |_| Ok(()))?;
+                    add_file(content, &path, &digest);
+                }
             }
         }
         Ok(())
+    }
+}
+
+/// Adds the file at `path` in a folder, whose bytes have the SHA-256
+/// `digest`, to the hash of the folder's `content`.
+fn add_file(content: &mut Sha256, path: &Path, digest: &[u8]) {
+    // A path holds no zero byte, so no two files hash alike.
+    content.update(path.as_os_str().as_bytes());
+    content.update([0]);
+    content.update(digest);
+}
+
+/// Hands what `reader` holds to `sink`, as much as `buffer` holds at a
+/// time. How many bytes it held, and their SHA-256.
+fn pass_on(
+    reader: &mut impl Read,
+    buffer: &mut [u8],
+    mut sink: impl FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<(u64, Vec<u8>)> {
+    let mut hash = Sha256::new();
+    let mut total = 0;
+    loop {
+        let read = match reader.read(buffer) {
+            Ok(0) => return Ok((total, hash.finalize().to_vec())),
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        hash.update(&buffer[..read]);
+        sink(&buffer[..read])?;
+        total += read as u64;
     }
 }
 
@@ -1335,41 +1640,167 @@ fn foreign(path: &Path) -> io::Error {
 
 /// The most bytes a manifest takes, by the largest one.
 fn manifest_max_bytes() -> u64 {
+    let digest = crate::hex::encode(&Sha256::digest(b""));
     let largest = Tally {
         entries: u64::MAX,
         bytes: u64::MAX,
-        layout: crate::hex::encode(&Sha256::digest(b"")),
+        layout: digest.clone(),
+        content: digest,
     };
     serde_json::to_vec(&largest).map_or(0, |text| text.len() as u64)
 }
 
-/// Whether the copy at `copy` holds what its manifest says and the file
-/// each Vaultime that runs from it locks, so a copy a start cut short, or
-/// one something removed files of, never runs.
+/// Whether the copy at `copy` holds what its manifest says of each entry
+/// and the file each Vaultime that runs from it locks, so a copy a start
+/// cut short, or one something removed files of, never runs. Reads no
+/// content. Where it cannot tell, it is not.
 fn whole(copy: &Path) -> bool {
-    if !lockable(copy) {
-        return false;
-    }
-    let manifest = copy.join(APPIMAGE_COPY_MANIFEST_FILE);
-    let Ok(file) = open_own(&manifest, OpenOptions::new().read(true)) else {
-        return false;
-    };
-    let mut text = Vec::new();
-    let limit = manifest_max_bytes();
-    if file.take(limit + 1).read_to_end(&mut text).is_err() || text.len() as u64 > limit {
-        return false;
-    }
-    let Ok(manifest) = serde_json::from_slice::<Tally>(&text) else {
-        return false;
-    };
-    Tally::of(copy, Owners::copy()).is_ok_and(|found| found == manifest)
+    matches_manifest(copy, Look::Quick).unwrap_or(false)
+}
+
+/// Whether the copy at `copy` holds what its manifest says, content
+/// included, which reads all of it, or the error that kept it from
+/// telling, see `matches_manifest`.
+fn whole_in_full(copy: &Path) -> io::Result<bool> {
+    matches_manifest(copy, Look::Full)
 }
 
 /// Whether the copy at `copy` holds the file each Vaultime that runs from
-/// it locks, which a start makes before the copy moves into place.
-fn lockable(copy: &Path) -> bool {
-    fs::symlink_metadata(copy.join(APPIMAGE_COPY_USE_FILE))
-        .is_ok_and(|meta| meta.is_file() && meta.uid() == me())
+/// it locks, which a start makes before the copy moves into place, and
+/// what its manifest says, as `look` reads it. An error that says the copy
+/// differs counts as such, see `tells_difference`, and any other stays
+/// one.
+fn matches_manifest(copy: &Path, look: Look) -> io::Result<bool> {
+    let compare = || -> io::Result<bool> {
+        let use_file = fs::symlink_metadata(copy.join(APPIMAGE_COPY_USE_FILE))?;
+        if !use_file.is_file() || use_file.uid() != me() {
+            return Ok(false);
+        }
+        let Some(manifest) = manifest(copy)? else {
+            return Ok(false);
+        };
+        let found = Tally::of(copy, Owners::copy(), look)?;
+        Ok(match look {
+            Look::Quick => found.same_layout(&manifest),
+            Look::Full => found == manifest,
+        })
+    };
+    match compare() {
+        Err(error) if tells_difference(&error) => Ok(false),
+        answer => answer,
+    }
+}
+
+/// Whether `error`, met while reading a copy, says that it differs from
+/// its manifest: an entry gone or of another kind, another user's or one
+/// this user may not read. Any other, as a disk that did not answer or no
+/// file handle left, says nothing of the copy.
+fn tells_difference(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound
+            | io::ErrorKind::PermissionDenied
+            | io::ErrorKind::NotADirectory
+            | io::ErrorKind::IsADirectory
+            | io::ErrorKind::InvalidData
+    )
+}
+
+/// The manifest of the copy at `copy`, none where it is too long or holds
+/// none, or the error that met it.
+fn manifest(copy: &Path) -> io::Result<Option<Tally>> {
+    let manifest = copy.join(APPIMAGE_COPY_MANIFEST_FILE);
+    let file = open_own(&manifest, OpenOptions::new().read(true))?;
+    let mut text = Vec::new();
+    let limit = manifest_max_bytes();
+    file.take(limit + 1)
+        .read_to_end(&mut text)
+        .map_err(|error| at(&manifest, error))?;
+    if text.len() as u64 > limit {
+        return Ok(None);
+    }
+    Ok(serde_json::from_slice(&text).ok())
+}
+
+/// Reads all of the copy at `copy` in the background, at the lowest
+/// priority, where its last such check, which the time of its manifest
+/// tells, lies `APPIMAGE_COPY_CHECK_SECS` back or ahead.
+fn check_later(copy: PathBuf) {
+    if !check_due(&copy, SystemTime::now()) {
+        return;
+    }
+    let started = std::thread::Builder::new()
+        .name("appimage check".into())
+        .spawn(move || {
+            lower_priority();
+            let began = Instant::now();
+            match check_copy(&copy) {
+                Ok(true) => log::info!(
+                    "read all of its copy of the AppImage, which is whole, in {} ms",
+                    began.elapsed().as_millis()
+                ),
+                Ok(false) => log::warn!(
+                    "its copy of the AppImage at {} differs from its manifest, so the next start makes it anew",
+                    copy.display()
+                ),
+                Err(error) => log::warn!("could not check its copy of the AppImage: {error}"),
+            }
+        });
+    if let Err(error) = started {
+        log::warn!("could not check its copy of the AppImage: {error}");
+    }
+}
+
+/// Whether the check of all of the copy at `copy` is due at `now`.
+fn check_due(copy: &Path, now: SystemTime) -> bool {
+    let checked = fs::symlink_metadata(copy.join(APPIMAGE_COPY_MANIFEST_FILE))
+        .and_then(|meta| meta.modified());
+    let Ok(checked) = checked else {
+        return false;
+    };
+    !now.duration_since(checked)
+        .is_ok_and(|age| age < Duration::from_secs(APPIMAGE_COPY_CHECK_SECS))
+}
+
+/// Reads all of the copy at `copy` and marks it as checked, by the time of
+/// its manifest, where it is whole, or as not whole, without its manifest,
+/// where it is not, so the next start makes it anew. Whether it was whole.
+fn check_copy(copy: &Path) -> io::Result<bool> {
+    if whole_in_full(copy)? {
+        note_checked(copy)?;
+        return Ok(true);
+    }
+    let manifest = copy.join(APPIMAGE_COPY_MANIFEST_FILE);
+    match fs::remove_file(&manifest) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(at(&manifest, error)),
+        _ => Ok(false),
+    }
+}
+
+/// Notes that all of the copy at `copy` was read and is whole, by the time
+/// of its manifest, so the check in the background waits its turn again.
+fn note_checked(copy: &Path) -> io::Result<()> {
+    let manifest = copy.join(APPIMAGE_COPY_MANIFEST_FILE);
+    let file = open_own(&manifest, OpenOptions::new().write(true))?;
+    file.set_modified(SystemTime::now())
+        .map_err(|error| at(&manifest, error))
+}
+
+/// Lets the work of this thread wait for every other, on the processor and
+/// on the disk.
+fn lower_priority() {
+    // SAFETY: gettid has no preconditions and cannot fail.
+    let thread = unsafe { libc::gettid() };
+    // SAFETY: sets the priorities of this thread alone, which fails safe.
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, thread.cast_unsigned(), NICEST);
+        libc::syscall(
+            libc::SYS_ioprio_set,
+            IOPRIO_WHO_PROCESS,
+            thread,
+            IOPRIO_CLASS_IDLE << IOPRIO_CLASS_SHIFT,
+        );
+    }
 }
 
 /// Copies the folder `source` into the copies' folder `root` as the copy
@@ -1378,7 +1809,8 @@ fn lockable(copy: &Path) -> bool {
 /// where it fails. Refused where the disk keeps less than
 /// `APPIMAGE_COPY_SPARE_BYTES` free beside it. Returns what it holds.
 fn make_copy(source: &Path, root: &Path, name: &str) -> io::Result<Tally> {
-    let needed = Tally::of(source, Owners::image()).map_err(|error| at(source, error))?;
+    let needed =
+        Tally::of(source, Owners::image(), Look::Quick).map_err(|error| at(source, error))?;
     let disk = file_system(root)?;
     let free = u128::from(disk.f_bavail) * u128::from(disk.f_frsize);
     if free < u128::from(needed.bytes) + u128::from(APPIMAGE_COPY_SPARE_BYTES) {
@@ -1406,11 +1838,22 @@ fn make_copy(source: &Path, root: &Path, name: &str) -> io::Result<Tally> {
 }
 
 /// Copies `source` into the empty folder `staging`, writes the file each
-/// Vaultime that runs from it locks and its manifest, and moves it to
-/// `copy`, each on the disk before the next step.
+/// Vaultime that runs from it locks and its manifest, with the hash of the
+/// content the copy read, and moves it to `copy`, each on the disk before
+/// the next step.
 fn fill(source: &Path, staging: &Path, copy: &Path) -> io::Result<Tally> {
-    copy_tree(source, staging)?;
-    let made = Tally::of(staging, Owners::copy()).map_err(|error| at(staging, error))?;
+    let mut files = Vec::new();
+    let mut buffer = vec![0; APPIMAGE_COPY_BUFFER_BYTES];
+    copy_tree(source, staging, Path::new(""), &mut files, &mut buffer)?;
+    let mut made =
+        Tally::of(staging, Owners::copy(), Look::Quick).map_err(|error| at(staging, error))?;
+    // In the order `Tally::add` goes, as a path sorts by its parts.
+    files.sort();
+    let mut content = Sha256::new();
+    for (path, digest) in &files {
+        add_file(&mut content, path, digest);
+    }
+    made.content = crate::hex::encode(&content.finalize());
     for (file, content) in [
         (APPIMAGE_COPY_USE_FILE, Vec::new()),
         (APPIMAGE_COPY_MANIFEST_FILE, serde_json::to_vec(&made)?),
@@ -1439,10 +1882,18 @@ fn fill(source: &Path, staging: &Path, copy: &Path) -> io::Result<Tally> {
     Ok(made)
 }
 
-/// Copies what the folder `from` holds into the folder `to`, keeping links
-/// as they are and the rights of files and folders as `copy_rights` lets
-/// them. Any other kind of file fails the copy.
-fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+/// Copies what the folder `from` holds into the folder `to`, at `inside`
+/// in the copy, keeping links as they are and the rights of files and
+/// folders as `copy_rights` lets them, with each file's path and the
+/// SHA-256 of its bytes in `files`, read through `buffer`. Any other kind
+/// of file fails the copy.
+fn copy_tree(
+    from: &Path,
+    to: &Path,
+    inside: &Path,
+    files: &mut Vec<(PathBuf, Vec<u8>)>,
+    buffer: &mut [u8],
+) -> io::Result<()> {
     for entry in fs::read_dir(from).map_err(|error| at(from, error))? {
         let entry = entry?;
         let (source, target) = (entry.path(), to.join(entry.file_name()));
@@ -1453,7 +1904,13 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
                 .mode(OWNER_RIGHTS)
                 .create(&target)
                 .map_err(|error| at(&target, error))?;
-            copy_tree(&source, &target)?;
+            copy_tree(
+                &source,
+                &target,
+                &inside.join(entry.file_name()),
+                files,
+                buffer,
+            )?;
             fs::set_permissions(&target, rights).map_err(|error| at(&target, error))?;
         } else if meta.is_symlink() {
             let points_to = fs::read_link(&source).map_err(|error| at(&source, error))?;
@@ -1466,7 +1923,9 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
                 .mode(OWNER_RIGHTS)
                 .open(&target)
                 .map_err(|error| at(&target, error))?;
-            let copied = io::copy(&mut reader, &mut writer).map_err(|error| at(&target, error))?;
+            let (copied, digest) = pass_on(&mut reader, buffer, |bytes| writer.write_all(bytes))
+                .map_err(|error| at(&target, error))?;
+            files.push((inside.join(entry.file_name()), digest));
             // Whatever the process's umask took away.
             writer
                 .set_permissions(rights)
@@ -1530,6 +1989,10 @@ mod tests {
     const CHILD_FOLDER: &str = "VAULTIME_TEST_APPIMAGE_FOLDER";
     /// The test binary, which a copy's `AppRun` runs again.
     const CHILD_EXE: &str = "VAULTIME_TEST_APPIMAGE_EXE";
+    /// How the copy's program in a run of the test binary ends: `up`, once
+    /// it got up, `exit`, before, or `open`, which opens the copies' folder
+    /// to others first and ends as `up`.
+    const CHILD_END: &str = "VAULTIME_TEST_APPIMAGE_END";
     /// How long a test waits for a run of the test binary, in seconds.
     const CHILD_WAIT_SECS: u64 = 30;
     /// The rights a mode names, without its kind.
@@ -1822,10 +2285,17 @@ mod tests {
         };
         let removals =
             std::iter::repeat_n(not_removed_step(&path, &error), APPIMAGE_STEP_REMOVALS_MAX);
+        let unread = Err(at(&path, io::Error::from(error.kind())));
+        let longest_read = [Ok(true), Ok(false), unread, Err(error)]
+            .iter()
+            .map(|read| read_step(&path, read, u128::MAX))
+            .max_by_key(String::len)
+            .unwrap();
         let steps: Vec<String> = removals
             .chain([
                 removed_step(&path),
                 left_out_step(usize::MAX),
+                longest_read,
                 copied_step(&path, &most, u128::MAX),
             ])
             .collect();
@@ -1946,7 +2416,7 @@ mod tests {
         let root = copies(&folder);
         let made = make_copy(&mount, &root, "0.9.0-00").unwrap();
         let copy = root.join("0.9.0-00");
-        let source = Tally::of(&mount, Owners::image()).unwrap();
+        let source = Tally::of(&mount, Owners::image(), Look::Quick).unwrap();
         assert_eq!((made.entries, made.bytes), (source.entries, source.bytes));
         assert_eq!(made.entries, 7);
         assert!(whole(&copy));
@@ -2056,9 +2526,9 @@ mod tests {
             user: me().wrapping_add(1),
             root: false,
         };
-        let error = Tally::of(&mount, other).unwrap_err();
+        let error = Tally::of(&mount, other, Look::Quick).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        assert!(Tally::of(&mount, Owners::copy()).is_ok());
+        assert!(Tally::of(&mount, Owners::copy(), Look::Quick).is_ok());
         assert!(!other.allow(ROOT), "a copy is its user's alone");
         assert!(
             Owners {
@@ -2070,12 +2540,168 @@ mod tests {
         );
     }
 
+    /// Writes as many other bytes into the file at `path`, as a bad block
+    /// or a restore that keeps sizes does.
+    fn spoil(path: &Path) {
+        let mut bytes = fs::read(path).unwrap();
+        bytes[0] ^= 1;
+        fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn content_hash_finds_damage() {
+        let folder = crate::test_support::scratch("appimage-content");
+        let mount = folder.join("mount");
+        image(&mount);
+        let root = copies(&folder);
+        let made = make_copy(&mount, &root, "0.9.0-00").unwrap();
+        let copy = root.join("0.9.0-00");
+        assert_eq!(made.content.len(), 64, "read while copied");
+        let read = Tally::of(&copy, Owners::copy(), Look::Full).unwrap();
+        assert_eq!(read, made, "the same as a full read");
+        assert!(whole_in_full(&copy).unwrap());
+        spoil(&copy.join("usr/lib/libwebkit.so.0"));
+        assert!(whole(&copy), "a quick look reads no content");
+        assert!(!whole_in_full(&copy).unwrap());
+    }
+
+    #[test]
+    fn failed_check_keeps_manifest() {
+        if std::env::var(CHILD_ROLE).as_deref() == Ok("check") {
+            let copy = child_folder().join(APPIMAGE_COPY_FOLDER).join("0.9.0-00");
+            let mut limit = MaybeUninit::<libc::rlimit>::uninit();
+            // SAFETY: asks for the limit of open files, with room for it.
+            assert_eq!(
+                unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) },
+                0
+            );
+            // SAFETY: filled, as the call succeeded.
+            let mut limit = unsafe { limit.assume_init() };
+            // No file handle left, as an error that says nothing of the copy.
+            limit.rlim_cur = 0;
+            // SAFETY: the limit read above, lowered.
+            assert_eq!(
+                unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) },
+                0
+            );
+            let checked = check_copy(&copy);
+            assert!(checked.is_err(), "{checked:?}");
+            assert!(
+                copy.join(APPIMAGE_COPY_MANIFEST_FILE).exists(),
+                "kept for a later check"
+            );
+            std::process::exit(0);
+        }
+        let folder = crate::test_support::scratch("appimage-check-error");
+        let mount = folder.join("mount");
+        image(&mount);
+        make_copy(&mount, &copies(&folder), "0.9.0-00").unwrap();
+        let child = rerun(
+            "failed_check_keeps_manifest",
+            &[
+                (CHILD_ROLE, OsStr::new("check")),
+                (CHILD_FOLDER, folder.as_os_str()),
+            ],
+            &folder,
+        );
+        passed(&child.wait_with_output().unwrap());
+    }
+
+    #[test]
+    fn crash_checks_all_of_copy() {
+        let folder = crate::test_support::scratch("appimage-crash");
+        let mount = folder.join("mount");
+        image(&mount);
+        let appimage = appimage_file(&folder);
+        let root = copies(&folder);
+        let library = Path::new("usr/lib/libwebkit.so.0");
+        let first = prepare(&appimage, &mount, &root, "0.9.0", &mut Vec::new(), briefly).unwrap();
+        let copy = first.copy.clone();
+        drop(first);
+        spoil(&copy.join(library));
+        // A start after one that ended as it should reads no content.
+        let again = prepare(&appimage, &mount, &root, "0.9.0", &mut Vec::new(), briefly).unwrap();
+        drop(again);
+        assert_ne!(fs::read(copy.join(library)).unwrap(), vec![7; 4096]);
+        // One that crashed or was killed left its mark.
+        fs::write(run_mark(&copy, 1), b"").unwrap();
+        let mut notes = Vec::new();
+        let made = prepare(&appimage, &mount, &root, "0.9.0", &mut notes, briefly).unwrap();
+        assert!(notes[0].contains("differs from its manifest"), "{notes:?}");
+        assert!(notes[1].starts_with("copied the AppImage to "), "{notes:?}");
+        assert_eq!(fs::read(made.copy.join(library)).unwrap(), vec![7; 4096]);
+        assert!(!run_mark(&copy, 1).exists());
+    }
+
+    #[test]
+    fn crash_keeps_whole_copy() {
+        let folder = crate::test_support::scratch("appimage-whole");
+        let mount = folder.join("mount");
+        image(&mount);
+        let appimage = appimage_file(&folder);
+        let root = copies(&folder);
+        let first = prepare(&appimage, &mount, &root, "0.9.0", &mut Vec::new(), briefly).unwrap();
+        let copy = first.copy.clone();
+        let made = fs::metadata(&copy).unwrap().ino();
+        drop(first);
+        fs::write(run_mark(&copy, 1), b"").unwrap();
+        let mut notes = Vec::new();
+        prepare(&appimage, &mount, &root, "0.9.0", &mut notes, briefly).unwrap();
+        assert!(notes[0].contains("which is whole"), "{notes:?}");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(fs::metadata(&copy).unwrap().ino(), made);
+        assert!(!run_mark(&copy, 1).exists());
+    }
+
+    #[test]
+    fn marks_wait_while_copy_runs() {
+        let folder = crate::test_support::scratch("appimage-marks");
+        let mount = folder.join("mount");
+        image(&mount);
+        let appimage = appimage_file(&folder);
+        let root = copies(&folder);
+        // A Vaultime that runs from the copy, whose mark tells nothing.
+        let running = prepare(&appimage, &mount, &root, "0.9.0", &mut Vec::new(), briefly).unwrap();
+        fs::write(run_mark(&running.copy, 1), b"").unwrap();
+        let mut notes = Vec::new();
+        let again = prepare(&appimage, &mount, &root, "0.9.0", &mut notes, briefly).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(run_mark(&again.copy, 1).exists(), "left to a later start");
+    }
+
+    #[test]
+    fn background_check_marks_copy() {
+        let folder = crate::test_support::scratch("appimage-check");
+        let mount = folder.join("mount");
+        image(&mount);
+        let root = copies(&folder);
+        make_copy(&mount, &root, "0.9.0-00").unwrap();
+        let copy = root.join("0.9.0-00");
+        let now = SystemTime::now();
+        let interval = Duration::from_secs(APPIMAGE_COPY_CHECK_SECS);
+        assert!(!check_due(&copy, now), "read while copied");
+        assert!(check_due(&copy, now + interval));
+        // A clock set back since.
+        assert!(check_due(&copy, now - interval));
+        assert!(check_copy(&copy).unwrap());
+        let checked = fs::metadata(copy.join(APPIMAGE_COPY_MANIFEST_FILE))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert!(checked >= now, "checked now");
+        spoil(&copy.join("usr/lib/libwebkit.so.0"));
+        assert!(!check_copy(&copy).unwrap());
+        assert!(!whole(&copy), "made anew at the next start");
+        assert!(!check_due(&copy, now + interval), "nothing to check");
+    }
+
     #[test]
     fn manifest_cap_fits_largest() {
         let largest = serde_json::to_vec(&Tally {
             entries: u64::MAX,
             bytes: u64::MAX,
             layout: "f".repeat(64),
+            content: "f".repeat(64),
         })
         .unwrap();
         assert_eq!(manifest_max_bytes(), largest.len() as u64);
@@ -2489,10 +3115,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn lock_stays_through_exec() {
+    /// Plays the part a run of the test binary was given, if any: a start,
+    /// which runs the copy's `AppRun` in its place, or the copy's program,
+    /// which `AppRun` runs in its place.
+    fn play_role() {
         match std::env::var(CHILD_ROLE).as_deref() {
-            // A start, which runs the copy's AppRun in its place.
             Ok("start") => {
                 let (mount, root, ready) = child_ready();
                 panic!(
@@ -2500,34 +3127,51 @@ mod tests {
                     start(ready, &mount, &root, &["copied the AppImage".into()])
                 );
             }
-            // The copy's program, which AppRun runs in its place.
             Ok("copy") => run_as_copy(),
             _ => {}
         }
-        let folder = crate::test_support::scratch("appimage-exec");
+    }
+
+    /// Starts the image in the folder `folder` from a run of the test
+    /// binary for the test `name`, whose `AppRun` runs the test binary again
+    /// as the copy's program, which ends as `end` says once the test lets it,
+    /// and waits for the copy's report, by line.
+    fn start_copy(name: &str, folder: &Path, end: &str) -> (std::process::Child, Vec<String>) {
         let mount = folder.join("mount");
         image(&mount);
         let script = format!("#!/bin/sh\n{CHILD_ROLE}=copy exec \"${CHILD_EXE}\" \"$@\"\n");
         fs::write(mount.join(APPRUN), script).unwrap();
-        appimage_file(&folder);
+        appimage_file(folder);
         let exe = std::env::current_exe().unwrap();
         // Started in the mount, as from a file manager that opened it.
         let child = rerun(
-            "lock_stays_through_exec",
+            name,
             &[
                 (CHILD_ROLE, OsStr::new("start")),
                 (CHILD_FOLDER, folder.as_os_str()),
                 (CHILD_EXE, exe.as_os_str()),
+                (CHILD_END, OsStr::new(end)),
             ],
             &mount.join("usr"),
         );
         let report = folder.join("report");
         wait_until(|| report.exists());
         let report = fs::read_to_string(report).unwrap();
-        let lines: Vec<&str> = report.lines().collect();
-        let copy = PathBuf::from(lines[2]);
+        (child, report.lines().map(str::to_owned).collect())
+    }
+
+    #[test]
+    fn lock_stays_through_exec() {
+        play_role();
+        let folder = crate::test_support::scratch("appimage-exec");
+        let (child, lines) = start_copy("lock_stays_through_exec", &folder, "up");
+        let copy = PathBuf::from(&lines[2]);
         assert_eq!(lines[0], child.id().to_string(), "one process all along");
-        assert_eq!(Path::new(lines[1]), copy.join("usr"), "moved into the copy");
+        assert_eq!(
+            Path::new(&lines[1]),
+            copy.join("usr"),
+            "moved into the copy"
+        );
         assert_eq!(
             copy.parent(),
             Some(
@@ -2538,6 +3182,8 @@ mod tests {
         );
         assert_eq!(lines[3], "false", "a program it starts has no lock");
         assert_eq!(lines[4], "true", "the steps handed over and taken out");
+        assert_eq!(lines[5], "true", "the start's mark, named by the process");
+        assert_eq!(lines[6], "true", "the copies' folder checked again");
         assert!(
             use_lock(&copy, Lock::Alone).unwrap().is_none(),
             "the copy's program holds it"
@@ -2548,14 +3194,135 @@ mod tests {
             use_lock(&copy, Lock::Alone).unwrap().is_some(),
             "free once it ended"
         );
+        assert!(
+            !run_mark(&copy, child_pid(&lines)).exists(),
+            "gone once it was up"
+        );
+    }
+
+    /// The process a copy's report names.
+    fn child_pid(lines: &[String]) -> u32 {
+        lines[0].parse().unwrap()
+    }
+
+    #[test]
+    fn killed_copy_is_checked() {
+        play_role();
+        let folder = crate::test_support::scratch("appimage-killed");
+        let (mut child, lines) = start_copy("killed_copy_is_checked", &folder, "exit");
+        let copy = PathBuf::from(&lines[2]);
+        // As systemd ends what is left after its wait.
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(
+            run_mark(&copy, child_pid(&lines)).exists(),
+            "left by the kill"
+        );
+        let root = copies(&folder);
+        let appimage = folder.join("Vaultime.AppImage");
+        let mut notes = Vec::new();
+        let mount = folder.join("mount");
+        prepare(&appimage, &mount, &root, "0.9.0", &mut notes, briefly).unwrap();
+        assert!(notes[0].contains("which is whole"), "{notes:?}");
+        assert!(!run_mark(&copy, child_pid(&lines)).exists());
+    }
+
+    #[test]
+    fn open_folder_keeps_mark() {
+        play_role();
+        let folder = crate::test_support::scratch("appimage-open");
+        let (child, lines) = start_copy("open_folder_keeps_mark", &folder, "open");
+        let copy = PathBuf::from(&lines[2]);
+        assert_eq!(lines[6], "false", "the copies' folder failed its check");
+        fs::write(folder.join("go"), b"").unwrap();
+        passed(&child.wait_with_output().unwrap());
+        assert!(
+            run_mark(&copy, child_pid(&lines)).exists(),
+            "left where a start finds it"
+        );
+    }
+
+    #[test]
+    fn end_before_up_is_checked() {
+        play_role();
+        let folder = crate::test_support::scratch("appimage-early");
+        let (child, lines) = start_copy("end_before_up_is_checked", &folder, "exit");
+        let copy = PathBuf::from(&lines[2]);
+        // As after an error it showed or a panic, which end by `exit`.
+        fs::write(folder.join("go"), b"").unwrap();
+        passed(&child.wait_with_output().unwrap());
+        assert!(run_mark(&copy, child_pid(&lines)).exists(), "never got up");
+        let root = copies(&folder);
+        let mut notes = Vec::new();
+        let ready = prepare(
+            &folder.join("Vaultime.AppImage"),
+            &folder.join("mount"),
+            &root,
+            "0.9.0",
+            &mut notes,
+            briefly,
+        )
+        .unwrap();
+        assert!(notes[0].contains("never got up"), "{notes:?}");
+        assert!(ready.again, "its own start says so");
+    }
+
+    #[test]
+    fn twice_not_up_uses_mount() {
+        let folder = crate::test_support::scratch("appimage-twice");
+        let mount = folder.join("mount");
+        image(&mount);
+        let appimage = appimage_file(&folder);
+        let root = copies(&folder);
+        let first = prepare(&appimage, &mount, &root, "0.9.0", &mut Vec::new(), briefly).unwrap();
+        assert!(!first.again);
+        let copy = first.copy.clone();
+        drop(first);
+        // A start that never got up, from a copy that reads whole.
+        fs::write(run_mark(&copy, 1), b"").unwrap();
+        let second = prepare(&appimage, &mount, &root, "0.9.0", &mut Vec::new(), briefly).unwrap();
+        assert!(second.again);
+        let mark = leave_mark(&second).unwrap();
+        assert_eq!(fs::read(&mark).unwrap(), again_mark());
+        drop(second);
+        // That one never got up either.
+        for _ in 0..2 {
+            let error =
+                prepare(&appimage, &mount, &root, "0.9.0", &mut Vec::new(), briefly).unwrap_err();
+            assert!(error.to_string().contains("two starts in a row"), "{error}");
+        }
+        // As in a boot before, which the next start of the system leaves.
+        fs::write(&mark, b"again\n00000000-0000-0000-0000-000000000000").unwrap();
+        let mut notes = Vec::new();
+        let retried = prepare(&appimage, &mount, &root, "0.9.0", &mut notes, briefly).unwrap();
+        assert!(notes[0].contains("which is whole"), "{notes:?}");
+        assert!(retried.again);
+        let mark = leave_mark(&retried).unwrap();
+        drop(retried);
+        assert!(prepare(&appimage, &mount, &root, "0.9.0", &mut Vec::new(), briefly).is_err());
+        assert!(mark.exists(), "until the AppImage changes");
+        fs::write(&appimage, appimage_bytes(2)).unwrap();
+        let newer = prepare(&appimage, &mount, &root, "0.9.0", &mut Vec::new(), briefly).unwrap();
+        assert_ne!(newer.copy, copy);
+        assert!(!copy.exists(), "gone with its marks");
     }
 
     /// What the copy's program does in `lock_stays_through_exec`: holds its
     /// copy, reports what it found and ends once the test says so.
     fn run_as_copy() -> ! {
         let copy = PathBuf::from(std::env::var_os(APPDIR).unwrap());
-        hold(&copy);
-        let steps = take_steps();
+        let folder = child_folder();
+        let root = folder.join(APPIMAGE_COPY_FOLDER);
+        let end = std::env::var(CHILD_END).unwrap();
+        if end == "open" {
+            // As where the folder changed after the start checked it.
+            fs::set_permissions(&root, Permissions::from_mode(RIGHTS)).unwrap();
+        }
+        let (checked, steps) = match take_copy(&root, &folder, copy.clone()) {
+            Note::Copy { steps, .. } => (true, steps),
+            Note::Unchecked { steps, .. } => (false, steps),
+            other => panic!("{other:?}"),
+        };
         let handed = steps
             .iter()
             .any(|step| *step == "the start before the exec says: copied the AppImage")
@@ -2568,9 +3335,9 @@ mod tests {
         let inherited = String::from_utf8_lossy(&seen.stdout)
             .lines()
             .any(|line| Path::new(line) == lock);
-        let folder = child_folder();
+        let marked = run_mark(&copy, std::process::id()).exists();
         let report = format!(
-            "{}\n{}\n{}\n{inherited}\n{handed}\n",
+            "{}\n{}\n{}\n{inherited}\n{handed}\n{marked}\n{checked}\n",
             std::process::id(),
             std::env::current_dir().unwrap().display(),
             copy.display()
@@ -2578,6 +3345,9 @@ mod tests {
         fs::write(folder.join("report.part"), report).unwrap();
         fs::rename(folder.join("report.part"), folder.join("report")).unwrap();
         wait_until(|| folder.join("go").exists());
+        if end != "exit" {
+            copy_works();
+        }
         std::process::exit(0);
     }
 
@@ -2587,8 +3357,13 @@ mod tests {
             let (mount, root, ready) = child_ready();
             fs::remove_file(ready.copy.join(APPRUN)).unwrap();
             let here = std::env::current_dir().unwrap();
+            let copy = ready.copy.clone();
             let error = start(ready, &mount, &root, &["copied the AppImage".into()]);
             assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
+            assert!(
+                run_mark(&copy, std::process::id()).exists(),
+                "the next start reads the copy"
+            );
             assert_eq!(std::env::current_dir().unwrap(), here, "back in the mount");
             let mut action = MaybeUninit::<libc::sigaction>::uninit();
             // SAFETY: asks how SIGPIPE is handled, with room for the answer.

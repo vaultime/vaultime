@@ -69,9 +69,9 @@ pub(crate) fn before_tauri(
                 .as_ref()
                 .is_some_and(crate::game_mode::NameOwner::desktop)
         };
-        if !hands_over()
-            && let Some(app_dir) = dirs::data_dir().map(|folder| folder.join(identifier))
-        {
+        if hands_over() {
+            crate::appimage::copy_works();
+        } else if let Some(app_dir) = dirs::data_dir().map(|folder| folder.join(identifier)) {
             hold_data_folder(
                 &app_dir,
                 |waited| waited < crate::game_mode::lock_wait(owner.as_ref()),
@@ -185,7 +185,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let wait = crate::core_lock::wait_for(true);
     hold_data_folder(&app_dir, |waited| waited < wait, || false);
     let core = boot::boot(app_dir, ask_to_restore).unwrap_or_else(|stop| match stop {
-        Stop::Declined => std::process::exit(1),
+        Stop::Declined => {
+            // Quit at the question to restore, which says nothing of its copy.
+            #[cfg(target_os = "linux")]
+            crate::appimage::copy_works();
+            std::process::exit(1)
+        }
         Stop::Fatal(message) => fatal(&message),
     });
     if let Some(note) = &core.restored {
@@ -276,6 +281,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         tray::show_main_window(app.handle());
     }
     boot::start_upkeep(app.handle().clone(), database);
+    // Up, so a crash after, as at the quit, says nothing of its copy.
+    #[cfg(target_os = "linux")]
+    crate::appimage::copy_works();
 
     Ok(())
 }
@@ -455,7 +463,13 @@ fn hold_data_folder(
     mut waits: impl FnMut(std::time::Duration) -> bool,
     hands_over: impl Fn() -> bool,
 ) {
-    match crate::core_lock::hold(app_dir, |waited| !hands_over() && waits(waited)) {
+    let held = crate::core_lock::hold(app_dir, |waited| !hands_over() && waits(waited));
+    // Ends, or hands over, by a decision before the core opens.
+    #[cfg(target_os = "linux")]
+    if held.is_err() {
+        crate::appimage::copy_works();
+    }
+    match held {
         Ok(()) => {}
         Err(crate::core_lock::Refused::Elsewhere) if hands_over() => {}
         Err(crate::core_lock::Refused::Elsewhere) => {
@@ -482,6 +496,9 @@ fn hold_data_folder(
 /// so quitting leaves nothing half done.
 fn fatal(message: &str) -> ! {
     log::error!("{message}");
+    // An error it shows, which says nothing of its copy.
+    #[cfg(target_os = "linux")]
+    crate::appimage::copy_works();
     MessageDialog::new()
         .set_level(MessageLevel::Error)
         .set_title(DIALOG_TITLE)

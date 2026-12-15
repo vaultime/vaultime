@@ -44,6 +44,8 @@ pub(super) fn run(app_dir: PathBuf, display: &str) -> i32 {
         // Game Mode asks no player, so only Desktop Mode offers the restore.
         Err(Stop::Declined) => Refusal::NeedsRestore.say(),
         Err(Stop::Fatal(message)) => {
+            // An error it says, which says nothing of its copy.
+            crate::appimage::copy_works();
             log::error!("{message}");
             crate::boot::to_stderr(&format!("vaultime: {message}"));
             Refusal::Failed.code()
@@ -98,6 +100,8 @@ fn run_core(core: Core, display: &str) -> i32 {
     crate::pairing::device::start_guest_syncs(local);
     boot::start_upkeep(Nobody, Arc::clone(&database));
     info!("runs for Game Mode on {display}");
+    // Up, so a crash after, as at the quit, says nothing of its copy.
+    crate::appimage::copy_works();
 
     // Both watchers keep their sender while they run.
     let why = quits.recv().ok();
