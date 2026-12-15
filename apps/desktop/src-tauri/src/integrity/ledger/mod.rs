@@ -168,6 +168,7 @@ pub(crate) use waiting::hold_key_as_player;
 pub(crate) use waiting::holds_key;
 #[cfg(test)]
 pub(crate) use waiting::keep_key_outside_store;
+pub(crate) use waiting::keeps_play;
 #[cfg(test)]
 pub(crate) use waiting::key_waits;
 #[cfg(test)]
@@ -178,7 +179,7 @@ pub(crate) use waiting::note_later;
 pub(crate) use waiting::note_start;
 pub(crate) use waiting::read_key_for_player;
 pub(crate) use waiting::share_as_player;
-pub(crate) use waiting::{KEY_UNKEPT, KEY_WAITS};
+pub(crate) use waiting::{KEY_UNKEPT, KEY_WAITS, REPAIR_OWED};
 pub use waiting::{KeyState, begin_anew, key_state, read_key, recording, settle_at_start};
 
 /// The first entry of every ledger. It names the PC the key belongs to.

@@ -251,10 +251,14 @@ pub fn failed_check(db: &Database, app_dir: &Path) -> Option<BackupSnapshot> {
         .unwrap_or_else(PoisonError::into_inner)
         .get(app_dir)
         .cloned()?;
-    let next = if cfg!(desktop) {
-        "Vaultime tries again within the hour, or pick another folder with Change."
+    let next = if crate::db::dangling::waits_for_repair(&problem) {
+        // Another folder takes no backup of rows that point at nothing, and
+        // the problem says itself how they go.
+        ""
+    } else if cfg!(desktop) {
+        " Vaultime tries again within the hour, or pick another folder with Change."
     } else {
-        "Vaultime tries again within the hour."
+        " Vaultime tries again within the hour."
     };
     Some(BackupSnapshot {
         id: format!("failed-{at}"),
@@ -265,7 +269,7 @@ pub fn failed_check(db: &Database, app_dir: &Path) -> Option<BackupSnapshot> {
             .ok()
             .map(|folder| folder.to_string_lossy().into_owned()),
         restore_point_label: Some(format!(
-            "Automatic backup failed: {}. {next}",
+            "Automatic backup failed: {}.{next}",
             problem.trim_end_matches('.')
         )),
         refused_by_system: refused.then_some(true),
@@ -480,6 +484,7 @@ fn take_if_due(
     if same_pc && looked.noted == Some(fingerprint.as_str()) {
         return Ok(Due::Unchanged);
     }
+    crate::db::dangling::ensure_none(db)?;
     let sequence = next_in_line(&app_context.app_dir, looked.seen)?;
     Taken::take(db, asset_manager, app_context, fingerprint, sequence)
         .map(|taken| Due::Taken(Box::new(taken)))
@@ -809,7 +814,10 @@ pub fn back_up_before_merge(
 /// one is taken again while it holds what this one would. The oldest of its
 /// sort goes only once the restore went through, see `note_before_restore`,
 /// as it may be the backup the restore restores. A database without games
-/// and sessions, like a new one, has nothing to keep. The restore holds the
+/// and sessions, like a new one, has nothing to keep. Rows that point at
+/// nothing do not stop it, see `db::dangling::ensure_none`, as the restore
+/// is the way out of a repair that keeps failing. No restore takes it then,
+/// but it still keeps what the restore replaces. The restore holds the
 /// ledger lock already.
 pub(crate) fn back_up_before_restore(
     db: &Database,

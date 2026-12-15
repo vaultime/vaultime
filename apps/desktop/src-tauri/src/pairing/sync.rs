@@ -319,7 +319,7 @@ fn hand_over<S: Read + Write>(
         // Play this side may not share yet, as its ledger's key waits, stays
         // here, which its pin says, and the other side hears that nothing
         // is newer.
-        Err(kept @ VaultimeError::Locked(_)) => {
+        Err(kept) if crate::integrity::ledger::keeps_play(&kept) => {
             return channel.send(NOTHING_NEWER, &[]).map(|()| Err(kept));
         }
         outgoing => outgoing?,

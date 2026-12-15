@@ -113,9 +113,10 @@ pub fn list(db: &Database, app: &AppContext) -> Result<Vec<PairedDevice>> {
 }
 
 /// `note` without what a sync said of play this device kept back for its
-/// ledger's key, which a sync adds last, none when nothing else is left.
+/// ledger's key or the repair it owes, which a sync adds last, none when
+/// nothing else is left.
 fn shared_again(note: &str) -> Option<String> {
-    let left = [ledger::KEY_WAITS, ledger::KEY_UNKEPT]
+    let left = [ledger::KEY_WAITS, ledger::KEY_UNKEPT, ledger::REPAIR_OWED]
         .into_iter()
         .find_map(|kept| note.strip_suffix(kept))
         .unwrap_or(note)

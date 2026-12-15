@@ -140,7 +140,7 @@ fn run(holder: &Holder, app_dir: &Path, side: &Arc<dyn PhoneSide>, limits: &Limi
         sync_paired(&core, side, limits);
         owed |= merge(&core, limits);
     } else {
-        log::info!("play stays on this device until its ledger key reads, so the pass shares none");
+        log::info!("play stays on this device until its ledger may share, so the pass shares none");
     }
     upkeep(&core, limits);
     if owed { Outcome::Owed } else { Outcome::Done }
@@ -574,6 +574,51 @@ mod tests {
         signed_in(&address);
         let holder = Holder::new();
         holder.open_quietly(&dir).unwrap().unwrap();
+        ledger::let_key_wait();
+        let side = snapshot(now_ms);
+        pass(&holder, &dir, &side, &Limits::new(&never, BUDGET));
+        assert!(ledger::may_share().unwrap());
+        assert_eq!(served.join().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn waiting_key_repairs_first() {
+        let (dir, now_ms) = settled("pass-repairs");
+        let db_path = dir.join(DATABASE_FILE);
+        let stray = "SELECT COUNT(*) FROM game_assets WHERE id = 'stray'";
+        let (address, served) = crate::cloud::fake::serve_with(
+            vec![
+                ("500 Internal Server Error", "{}".into()),
+                ("500 Internal Server Error", "{}".into()),
+            ],
+            move |request| {
+                if request == 0 {
+                    let read = rusqlite::Connection::open_with_flags(
+                        &db_path,
+                        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                    )
+                    .unwrap();
+                    let left: i64 = read.query_row(stray, [], |row| row.get(0)).unwrap();
+                    assert_eq!(left, 0, "the repair came first");
+                }
+            },
+        );
+        signed_in(&address);
+        let holder = Holder::new();
+        let core = holder.open_quietly(&dir).unwrap().unwrap();
+        // An image of a game the library lacks, as a restore of an older
+        // version left it, which no device takes.
+        core.database
+            .with_conn(|conn| {
+                conn.execute_batch(
+                    "PRAGMA foreign_keys=OFF;
+                     INSERT INTO game_assets (id, game_id, asset_type, source, file_path)
+                         VALUES ('stray', 'gone', 'cover', 'local_import', 'cover.png');
+                     PRAGMA foreign_keys=ON;",
+                )
+                .map_err(crate::db::repo::map_db)
+            })
+            .unwrap();
         ledger::let_key_wait();
         let side = snapshot(now_ms);
         pass(&holder, &dir, &side, &Limits::new(&never, BUDGET));

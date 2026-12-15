@@ -149,11 +149,6 @@ pub fn boot(app_dir: PathBuf, ask: impl FnOnce(&str, &Path) -> bool) -> Result<C
     {
         log::warn!("the keys of the PC that let this phone in wait for the next start: {error}");
     }
-    // Before the player's changes and the slices are read from them and
-    // anything is backed up, see `db::dangling`.
-    if let Err(error) = crate::secure_storage::quietly(|| db::dangling::repair(&database)) {
-        log::warn!("rows that point at nothing stay until the next start: {error}");
-    }
     if let Err(error) =
         database.with_conn(|conn| db::repo::settings::note_changes_from_before(conn, &device_id))
     {
@@ -295,7 +290,9 @@ fn begin_ledger(database: &Database, restored: Option<&str>) -> Result<(), Stop>
         }
     }
     // What an earlier run that waited for the key left to sign goes in
-    // before anything is shared. Should it fail, the key waits again and
+    // before anything is shared, and so do the removals of rows that point
+    // at nothing, see `db::dangling`, before the player's changes and the
+    // slices are read from them. Should it fail, the key waits again and
     // the next try signs it.
     if let Err(error) =
         crate::secure_storage::quietly(|| integrity::ledger::settle_at_start(database))
@@ -551,9 +548,11 @@ pub(crate) fn keep_looking(
 
 /// Reads this device's ledger key again quietly every
 /// `LEDGER_KEY_RETRY_INTERVAL` while it waits for the credential store, the
-/// store did not take it yet or play waits to be signed, on a thread of its
-/// own for as long as Vaultime runs, as a ledger that fails its check and
-/// cannot go on under a new key lets the key wait at any time.
+/// store did not take it yet, play waits to be signed or the removal of
+/// rows that point at nothing failed, see `integrity::ledger::may_share`,
+/// on a thread of its own for as long as Vaultime runs, as a ledger that
+/// fails its check and cannot go on under a new key lets the key wait at
+/// any time.
 pub fn start_key_retries(pages: impl Tell, database: Arc<Database>) {
     let spawned = std::thread::Builder::new()
         .name("vaultime-ledger-key".into())
@@ -582,11 +581,17 @@ pub fn retry_key(pages: &impl Tell, database: &Database) {
 
 /// Reads this device's ledger key quietly once, see
 /// `integrity::ledger::read_key`, and says whether that changed where it
-/// stands, also for a pass in the background, where no window reads it.
+/// stands or whether it shares, as a repair that failed before may go
+/// through, also for a pass in the background, where no window reads it.
 pub fn read_key_again(database: &Database) -> bool {
-    let before = integrity::ledger::key_state().ok();
+    let stands = || {
+        integrity::ledger::key_state()
+            .ok()
+            .zip(integrity::ledger::may_share().ok())
+    };
+    let before = stands();
     match crate::secure_storage::quietly(|| integrity::ledger::read_key(database, false)) {
-        Ok(after) if Some(after) != before => {
+        Ok(after) if stands() != before => {
             info!("the ledger key of this device is {after:?} now");
             // The pins owed went in, which copies of phone play rank by.
             database.ask_look();
@@ -1722,12 +1727,13 @@ mod tests {
         integrity::ledger::act_as(None);
     }
 
-    #[test]
-    fn start_drops_dangling_session() {
-        let dir = crate::test_support::scratch("dangling-start");
+    /// A data folder in the scratch folder `name` whose session lost its
+    /// game, as a restore of an older version left it, with foreign keys
+    /// off, and that session.
+    fn orphaned_folder(name: &str) -> (crate::test_support::Scratch, String) {
+        let dir = crate::test_support::scratch(name);
         let first = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
         let session = played_once(&first.database, &first.context.device_id);
-        // As a restore of an older version left it, with foreign keys off.
         execute(
             &first.database,
             &format!(
@@ -1737,8 +1743,14 @@ mod tests {
             ),
         );
         drop(first);
-        // A start whose store keeps the key locked leaves it.
         crate::secure_storage::forget_held();
+        (dir, session)
+    }
+
+    #[test]
+    fn start_drops_dangling_session() {
+        let (dir, session) = orphaned_folder("dangling-start");
+        // A start whose store keeps the key locked leaves it.
         crate::secure_storage::lock_quietly(true);
         let locked = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
         crate::secure_storage::lock_quietly(false);
@@ -1752,6 +1764,71 @@ mod tests {
             .with_conn(integrity::ledger::report)
             .unwrap();
         assert_eq!(report.missing_sessions, 0);
+        integrity::ledger::act_as(None);
+    }
+
+    #[test]
+    fn late_key_drops_dangling_session() {
+        let (dir, session) = orphaned_folder("dangling-late-key");
+        crate::secure_storage::lock_quietly(true);
+        let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert!(owner_of(&started.database, &session).is_some());
+        assert!(!integrity::ledger::may_share().unwrap());
+        // The store opens while Vaultime runs, and a retry reads the key.
+        crate::secure_storage::lock_quietly(false);
+        assert!(read_key_again(&started.database));
+        assert_eq!(owner_of(&started.database, &session), None);
+        assert!(integrity::ledger::may_share().unwrap());
+        let report = started
+            .database
+            .with_conn(integrity::ledger::report)
+            .unwrap();
+        assert_eq!(report.missing_sessions, 0);
+        integrity::ledger::act_as(None);
+    }
+
+    /// Whether the binding in the data folder `dir` says its key owes
+    /// something.
+    fn binding_owes(dir: &Path) -> bool {
+        let binding = fs::read_to_string(dir.join(DEVICE_KEY_BINDING_FILE)).unwrap();
+        serde_json::from_str::<serde_json::Value>(&binding).unwrap()["owes"] == true
+    }
+
+    #[test]
+    fn upgrade_drops_dangling_session() {
+        // The key reads at the start, and the binding owes nothing.
+        let (dir, session) = orphaned_folder("dangling-upgrade");
+        assert!(!binding_owes(&dir));
+        let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert_eq!(owner_of(&started.database, &session), None);
+        assert!(integrity::ledger::may_share().unwrap());
+        assert!(!binding_owes(&dir));
+        integrity::ledger::act_as(None);
+    }
+
+    #[test]
+    fn failed_repair_tried_at_start() {
+        let (dir, session) = orphaned_folder("dangling-repair-fails");
+        // The removal fails, as on a failing disk.
+        rusqlite::Connection::open(dir.join(DATABASE_FILE))
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER refused BEFORE DELETE ON sessions
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+            )
+            .unwrap();
+        let failed = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert!(owner_of(&failed.database, &session).is_some());
+        assert!(!integrity::ledger::may_share().unwrap());
+        assert!(binding_owes(&dir));
+        execute(&failed.database, "DROP TRIGGER refused");
+        drop(failed);
+        crate::secure_storage::forget_held();
+
+        let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert_eq!(owner_of(&started.database, &session), None);
+        assert!(integrity::ledger::may_share().unwrap());
+        assert!(!binding_owes(&dir));
         integrity::ledger::act_as(None);
     }
 

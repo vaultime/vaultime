@@ -45,12 +45,16 @@ how each step works.
   against its plan. A restore adopts only sessions that pass this way or
   that this PC's earlier pins confirm up to their newest timing event.
 - A library that took in rows pointing at nothing before that check
-  drops them at the first start that holds the ledger key
-  (`db::dangling`). A session whose game or device is gone goes with a
-  `removed` entry, as its check reads neither, so it may be pinned. The
-  rows of a gone session or game go without one, and the history of
-  backups names no device the library lacks. Every foreign key needs its
-  fix there, which a test asks for.
+  drops them once it holds the ledger key, at a start or as a key that
+  waited reads (`ledger::waiting`), and shares nothing before, as
+  `may_share` waits for it, while its automatic and saved backups and
+  the merges the player starts wait too (`dangling::ensure_none`), as no
+  restore takes their backups. Only the backup before a restore goes, as
+  the restore is the way out. A session whose game or device is gone goes
+  with a `removed` entry, as its check reads neither, so it may be
+  pinned. The rows of a gone session or game go without one, and the
+  history of backups names no device the library lacks. Every foreign key
+  needs its fix there, which a test asks for.
 - Each merge record keeps `made_at` (`merged::made_after`), which Home
   shows for each other device, and nothing decides by it.
 - A fresh install (`ledger::fresh_install`) that restores another PC's

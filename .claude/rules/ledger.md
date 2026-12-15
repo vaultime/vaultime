@@ -42,8 +42,12 @@ The ledger of each PC signs the pins of its sessions. The docs of
   `signed_later` (`ledger/pins.rs`). The key is read again quietly every
   `LEDGER_KEY_RETRY_INTERVAL` and the first time the window comes in front
   in a run (`credentials::on_front`), and by Unlock. Once it reads, the
-  owed pins go in as `pinned_late` entries. Steps the player starts read
-  the key as the player first.
+  owed pins go in as `pinned_late` entries, then the rows that point at
+  nothing go (`db::dangling`), and only then may it share. A repair that
+  fails keeps `owes` set, also in the binding, so the next read or start
+  tries again. Steps the player starts read the key as the player first,
+  Save backup only while such rows wait for it, and a merge refuses while
+  they stay (`dangling::ensure_none`).
 
 ## Starts, breaks and copies
 

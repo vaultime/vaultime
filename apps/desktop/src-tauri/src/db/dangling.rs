@@ -6,15 +6,20 @@
 //! copies tables with them off, and before backups were checked for such
 //! rows, a restore of a damaged or made-up backup could leave some. Every
 //! backup of such a library is refused, see `backup::checks`, and a
-//! migration that rebuilds their table could not carry them over, so a start
-//! removes them once, see `repair`.
+//! migration that rebuilds their table could not carry them over, so they
+//! go once this device holds its ledger key, see `repair`: at a start, or as
+//! soon as a key that waited reads, while Vaultime runs, see
+//! `ledger::waiting`, and nothing is shared before. Backups and the merges
+//! the player starts wait meanwhile, see `ensure_none`, as no restore would
+//! take their backups.
 //!
 //! A session whose game or device is gone goes with a `removed` entry, as
 //! its check reads neither, so this PC may have pinned or adopted it, and
-//! the entry explains its absence as for a game the player removed. The
-//! rows of a session or a game that is gone hold no play and go without
-//! one: a session that went before stays missing in the ledger, which an
-//! entry now would hide.
+//! the entry explains its absence as for a game the player removed. That
+//! entry is why the repair waits for the key. The rows of a session or a
+//! game that is gone hold no play and go without one: a session that went
+//! before stays missing in the ledger, which an entry now would hide. All
+//! of it goes in one transaction, so a library is never half repaired.
 
 use std::collections::BTreeMap;
 
@@ -154,15 +159,15 @@ pub enum Repair {
 /// transaction with the slices built again for what is left, as removed
 /// sessions and links change what counts beside them. A clean library pays
 /// one look along the index of each foreign key. The removals are signed,
-/// so while this device's ledger key waits, nothing changes until a start
-/// that reads it.
+/// so while this device's ledger key waits, nothing changes until it reads,
+/// whose read runs this again, see `ledger::waiting`.
 pub fn repair(db: &Database) -> Result<Repair> {
     if !db.with_conn(points_at_nothing)? {
         return Ok(Repair::Clean);
     }
     if !ledger::holds_key()? {
         warn!(
-            "rows that point at a game, a session or a device the library lacks wait for a start that reads the ledger key"
+            "rows that point at a game, a session or a device the library lacks wait for the ledger key"
         );
         return Ok(Repair::Waits);
     }
@@ -192,6 +197,62 @@ fn points_at_nothing(conn: &Connection) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// What a backup says while rows point at nothing.
+const BACKUP_WAITS: &str = "The library holds rows that point at a game, a session or a device it lacks, which no restore takes, so backups wait until they go.";
+
+/// How they go while this device's ledger key waits.
+const GO_WITH_KEY: &str = concat!(
+    "They go once this ",
+    device!(),
+    "'s ledger key reads. Unlock it under Settings, This ",
+    device!(),
+    "."
+);
+
+/// Fails while a row of the library points at nothing, as every check
+/// refuses a backup that holds one, this device's own restore included.
+/// So the automatic backups, those the player saves and the merges the
+/// player starts, whose backup before undoes them, wait for `repair`
+/// instead of making backups that never restore. It pays the look a start
+/// pays. The backup before a restore goes without it, as a restore is the
+/// way out of a repair that keeps failing.
+pub(crate) fn ensure_none(db: &Database) -> Result<()> {
+    if !db.with_conn(points_at_nothing)? {
+        return Ok(());
+    }
+    if ledger::holds_key()? {
+        // Its removal failed, which is why the key still owes it.
+        return Err(VaultimeError::Integrity(ledger::REPAIR_OWED.into()));
+    }
+    Err(VaultimeError::Locked(format!(
+        "{BACKUP_WAITS} {GO_WITH_KEY}"
+    )))
+}
+
+/// Reads this device's ledger key as the player asked while it waits and
+/// rows that point at nothing wait for it, so a backup the player saves
+/// goes on once the read removed them. Fails as `ensure_none` does while
+/// the key still waits. A store that would ask is asked only then, as a
+/// clean library needs no key for a backup.
+pub(crate) fn repair_as_player(db: &Database) -> Result<()> {
+    if ledger::holds_key()? {
+        return Ok(());
+    }
+    match ensure_none(db) {
+        Err(waits) if waits.kind() == "locked" => match ledger::read_key(db, true)? {
+            ledger::KeyState::Waiting => Err(waits),
+            _ => Ok(()),
+        },
+        checked => checked,
+    }
+}
+
+/// Whether `message`, as the page shows an error, is one of `ensure_none`'s,
+/// which say themselves how the rows go.
+pub(crate) fn waits_for_repair(message: &str) -> bool {
+    message.starts_with(BACKUP_WAITS) || message == ledger::REPAIR_OWED
 }
 
 /// Whether SQLite's own check finds a row of `conn` that points at nothing,
@@ -361,8 +422,24 @@ mod tests {
             let found = pc.db.with_conn(|conn| reference.names_nothing(conn));
             assert!(found.unwrap(), "{}.{}", reference.table, reference.column);
         }
-        let refused = crate::backup::open_staged_database(&pc.back_up().join(DATABASE_FILE));
+        // A copy of it is refused, so the player saves none.
+        let exports = pc.context.app_dir.join("copies");
+        std::fs::create_dir_all(&exports).unwrap();
+        let copy = crate::backup::export_backup_to(
+            &pc.db,
+            &pc.assets,
+            &pc.context,
+            &exports,
+            "copy",
+            None,
+            None,
+        )
+        .unwrap();
+        let copy = std::path::Path::new(&copy.backup_path).join(DATABASE_FILE);
+        let refused = crate::backup::open_staged_database(&copy);
         assert!(refused.err().unwrap().to_string().contains("point at"));
+        let saved = crate::backup::export_local_backup(&pc.db, &pc.assets, &pc.context, &exports);
+        assert_eq!(saved.unwrap_err().user_message(), ledger::REPAIR_OWED);
 
         pc.act();
         let Repair::Done(removed) = repair(&pc.db).unwrap() else {
@@ -406,9 +483,10 @@ mod tests {
         assert_eq!(pc.db.revision(), revision);
     }
 
-    #[test]
-    fn waiting_key_changes_nothing() {
-        let pc = Pc::new("desktop-waits");
+    /// A PC named `name` whose only session lost its game, as a restore of
+    /// an older version left it, and that session.
+    fn orphaned(name: &str) -> (Pc, String) {
+        let pc = Pc::new(name);
         let game = pc.game("Hades", None);
         let session = pc.play(&game, 10);
         execute(
@@ -419,18 +497,173 @@ mod tests {
                  PRAGMA foreign_keys=ON;"
             ),
         );
+        (pc, session)
+    }
+
+    #[test]
+    fn waiting_key_changes_nothing() {
+        let (pc, session) = orphaned("desktop-waits");
         let entries = "SELECT COUNT(*) FROM ledger_entries";
         let before = count(&pc.db, entries);
         ledger::let_key_wait();
         assert_eq!(repair(&pc.db).unwrap(), Repair::Waits);
         assert_eq!(count(&pc.db, entries), before);
         assert!(pc.db.with_conn(points_at_nothing).unwrap());
-        // Once the key reads it goes, and the backups of a device whose only
-        // play went stay worth sharing.
+        // No backup takes them meanwhile.
+        let waits = ensure_none(&pc.db).unwrap_err();
+        assert_eq!(waits.kind(), "locked");
+        assert!(waits.to_string().contains(GO_WITH_KEY), "{waits}");
+        // The read of the key removes them, and the backups of a device
+        // whose only play went stay worth sharing.
         ledger::read_key(&pc.db, false).unwrap();
-        assert!(matches!(repair(&pc.db).unwrap(), Repair::Done(_)));
+        assert_eq!(repair(&pc.db).unwrap(), Repair::Clean);
         assert_eq!(removals(&pc, &session), [REMOVED_GAME_MISSING]);
         assert!(crate::backup::holds_own(&pc.db).unwrap());
+        ensure_none(&pc.db).unwrap();
+    }
+
+    #[test]
+    fn every_late_read_repairs() {
+        type Read = fn(&Database) -> Result<ledger::KeyState>;
+        let reads: [(&str, Read); 3] = [
+            // The quiet retries, the window in front and a phone's pass.
+            ("quiet", |db| ledger::read_key(db, false)),
+            // Unlock and every step of the player.
+            ("player", |db| ledger::read_key(db, true)),
+            // A new key in place of one the store lost.
+            ("new-key", |db| ledger::begin_anew(db, true)),
+        ];
+        for (read, run) in reads {
+            let (pc, session) = orphaned(&format!("desktop-read-{read}"));
+            ledger::let_key_wait();
+            assert!(!ledger::may_share().unwrap(), "{read}");
+            assert_eq!(run(&pc.db).unwrap(), ledger::KeyState::Ready, "{read}");
+            assert_eq!(removals(&pc, &session), [REMOVED_GAME_MISSING], "{read}");
+            assert!(!pc.db.with_conn(points_at_nothing).unwrap(), "{read}");
+            assert!(ledger::may_share().unwrap(), "{read}");
+        }
+    }
+
+    #[test]
+    fn failed_repair_shares_nothing() {
+        let (pc, session) = orphaned("desktop-repair-fails");
+        ledger::let_key_wait();
+        execute(
+            &pc.db,
+            "CREATE TRIGGER refused BEFORE DELETE ON sessions
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        );
+        // The key reads and its pins go in, while the rows stay.
+        let read = ledger::read_key(&pc.db, false).unwrap();
+        assert_eq!(read, ledger::KeyState::Ready);
+        assert!(!ledger::may_share().unwrap());
+        let kept = ledger::ensure_shareable().unwrap_err();
+        assert!(kept.to_string().contains(ledger::REPAIR_OWED), "{kept}");
+        assert!(ledger::keeps_play(&kept));
+        let waits = ensure_none(&pc.db).unwrap_err();
+        assert_eq!(waits.user_message(), ledger::REPAIR_OWED);
+        assert!(waits_for_repair(&waits.user_message()));
+
+        // The next quiet read tries again, which the pages hear of.
+        execute(&pc.db, "DROP TRIGGER refused");
+        assert!(crate::boot::read_key_again(&pc.db));
+        assert_eq!(removals(&pc, &session), [REMOVED_GAME_MISSING]);
+        assert!(ledger::may_share().unwrap());
+    }
+
+    #[test]
+    fn failed_repair_refuses_merges() {
+        let laptop = Pc::new("laptop-merge-refused");
+        let tunic = laptop.game("Tunic", None);
+        laptop.play(&tunic, 15);
+        let theirs = laptop.back_up();
+        let (pc, _) = orphaned("desktop-merge-refused");
+        ledger::let_key_wait();
+        execute(
+            &pc.db,
+            "CREATE TRIGGER refused BEFORE DELETE ON sessions
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        );
+        // The player's merge reads the key, whose repair fails again.
+        ledger::read_key_for_player(&pc.db).unwrap();
+        let merged =
+            crate::backup::merge::apply(&pc.db, &pc.assets, &pc.context, &theirs, &[], false);
+        assert_eq!(merged.unwrap_err().user_message(), ledger::REPAIR_OWED);
+        let folder = pc.context.app_dir.join(crate::constants::AUTO_BACKUP_DIR);
+        let saved = |prefix: &str| {
+            std::fs::read_dir(&folder).map_or(0, |entries| {
+                entries
+                    .flatten()
+                    .filter(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
+                    .count()
+            })
+        };
+        // It left no backup to undo it, which no restore would take.
+        assert_eq!(saved("vaultime-"), 0);
+
+        // A restore stays the way out while the rows wait, and keeps what it
+        // replaces, once what failed the removal, which would fail the
+        // restore too, is gone.
+        execute(&pc.db, "DROP TRIGGER refused");
+        assert!(pc.db.with_conn(points_at_nothing).unwrap());
+        crate::backup::import_local_backup(&pc.db, &pc.assets, &pc.context, &theirs, false)
+            .unwrap();
+        assert_eq!(saved("vaultime-before-restore"), 1);
+        assert!(!pc.db.with_conn(points_at_nothing).unwrap());
+        assert!(crate::boot::read_key_again(&pc.db));
+        assert!(ledger::may_share().unwrap());
+    }
+
+    #[test]
+    fn saving_reads_key_first() {
+        // A clean library needs no key, so the store is not asked.
+        let clean = Pc::new("desktop-save-clean");
+        ledger::let_key_wait();
+        repair_as_player(&clean.db).unwrap();
+        assert_eq!(ledger::key_state().unwrap(), ledger::KeyState::Waiting);
+
+        let (pc, session) = orphaned("desktop-save-reads");
+        ledger::let_key_wait();
+        // A keyring that answers the player alone.
+        crate::secure_storage::lock_quietly(true);
+        let exports = pc.context.app_dir.join("saved");
+        std::fs::create_dir_all(&exports).unwrap();
+        let save = || crate::backup::export_local_backup(&pc.db, &pc.assets, &pc.context, &exports);
+        assert_eq!(save().unwrap_err().kind(), "locked");
+        // Save backup reads it as the player, which removes them first.
+        repair_as_player(&pc.db).unwrap();
+        crate::secure_storage::lock_quietly(false);
+        assert_eq!(removals(&pc, &session), [REMOVED_GAME_MISSING]);
+        let saved = save().unwrap();
+        let saved = std::path::Path::new(&saved.backup_path).join(DATABASE_FILE);
+        crate::backup::open_staged_database(&saved).unwrap();
+    }
+
+    #[test]
+    fn backups_wait_for_repair() {
+        let (pc, _) = orphaned("desktop-backup-waits");
+        ledger::let_key_wait();
+        let backup = || {
+            crate::backup::auto::back_up_if_due(
+                &pc.db,
+                &pc.assets,
+                &pc.context,
+                std::time::Duration::ZERO,
+            )
+        };
+        let waits = backup().unwrap_err();
+        assert!(waits.to_string().contains(BACKUP_WAITS), "{waits}");
+        // The history says how they go, and no other folder helps.
+        let failed = crate::backup::auto::failed_check(&pc.db, &pc.context.app_dir);
+        let shown = failed.unwrap().restore_point_label.unwrap();
+        assert!(shown.ends_with(GO_WITH_KEY), "{shown}");
+        let folder = pc.context.app_dir.join(crate::constants::AUTO_BACKUP_DIR);
+        let written = || std::fs::read_dir(&folder).map_or(0, Iterator::count);
+        assert_eq!(written(), 0);
+        ledger::read_key(&pc.db, false).unwrap();
+        let made = backup().unwrap().unwrap();
+        let made = std::path::Path::new(&made.backup_path).join(DATABASE_FILE);
+        crate::backup::open_staged_database(&made).unwrap();
     }
 
     #[test]

@@ -87,18 +87,42 @@ pub(crate) const KEY_UNKEPT: &str = concat!(
     "."
 );
 
+/// Why nothing goes to other devices, is merged or backed up while rows that
+/// point at nothing stay though this PC holds its key, see `repair_owed`
+/// and `db::dangling::ensure_none`, and what the player can do.
+pub(crate) const REPAIR_OWED: &str = concat!(
+    "Rows of this ",
+    device!(),
+    "'s library that point at a game, a session or a device it lacks could not be removed, and no restore takes a backup that holds them, so backups, merges and sharing with other devices or the cloud wait until they go. Vaultime tries again by itself and at every start. If it keeps failing, restore an earlier backup under Settings, Local backups. The log under Settings, About says what failed."
+);
+
 /// Fails unless this PC may hand its play to another device or the cloud,
 /// or merge theirs by itself, now, see `may_share`, as those would
 /// otherwise know a key, or vouch with one, that its next start may no
-/// longer have, or come with play whose pins it still owes.
+/// longer have, or come with play whose pins it still owes, or with rows
+/// that every check refuses.
 pub(crate) fn ensure_shareable() -> Result<()> {
     if may_share()? {
         return Ok(());
     }
-    if key_state()? == KeyState::Unkept {
-        return Err(VaultimeError::Locked(KEY_UNKEPT.into()));
+    match key_state()? {
+        KeyState::Unkept => Err(VaultimeError::Locked(KEY_UNKEPT.into())),
+        KeyState::Waiting => Err(key_waits()),
+        // Held where the next start finds it, with every pin in, so what it
+        // still owes is the repair.
+        KeyState::Ready | KeyState::InFile => Err(VaultimeError::Integrity(REPAIR_OWED.into())),
     }
-    Err(key_waits())
+}
+
+/// Whether `error` is one of `ensure_shareable`'s, which keeps this PC's
+/// play here until it may share, so a sync with a paired device goes on
+/// and takes the other side's.
+pub(crate) fn keeps_play(error: &VaultimeError) -> bool {
+    match error {
+        VaultimeError::Locked(_) => true,
+        VaultimeError::Integrity(message) => message == REPAIR_OWED,
+        _ => false,
+    }
 }
 
 /// Reads the key as the player asked, see `read_key_for_player`, which
@@ -329,7 +353,8 @@ pub fn key_state() -> Result<KeyState> {
 }
 
 /// Whether this PC hands its play to others by itself now: it holds its
-/// key, kept where the next start finds it, and owes no pin.
+/// key, kept where the next start finds it, owes no pin and holds no row
+/// that points at nothing, see `repair_owed`.
 pub(crate) fn may_share() -> Result<bool> {
     with_identity(|identity| {
         identity.key.is_some()
@@ -495,7 +520,10 @@ pub fn begin_anew(db: &Database, as_player: bool) -> Result<KeyState> {
 /// Signs what this PC owes with `key` once it reads: the pins of this run
 /// at the hashes it held, and, after a run that waited and closed first,
 /// the sessions it left to sign late at the state they have now. The key
-/// counts as read only once they are in.
+/// counts as read only once they are in. Every way from a key that waits
+/// to one held passes here, also a start that read it as the player, see
+/// `settle_at_start`, so the repair that waited for it runs here too,
+/// before this PC shares, see `repair_owed`.
 fn settle(db: &Database, key: SigningKey) -> Result<()> {
     let taken = RefCell::new(Vec::new());
     let settled = db.with_transaction(|conn| {
@@ -528,14 +556,12 @@ fn settle(db: &Database, key: SigningKey) -> Result<()> {
             if let Err(error) = begun.keep() {
                 warn!("the ledger of this PC's key began, which the next start notes: {error}");
             }
-            with_identity(|identity| identity.owes = false)?;
-            write_binding();
             // The pins that went in rank copies of phone play, on every
             // way the key reads: a retry, Unlock or a step of the player.
             if pinned {
                 db.ask_look();
             }
-            Ok(())
+            repair_owed(db)
         }
         Err(error) => {
             with_identity(|identity| {
@@ -550,13 +576,41 @@ fn settle(db: &Database, key: SigningKey) -> Result<()> {
 }
 
 /// Signs at a start what an earlier run that waited for the key left, once
-/// this start read it, before anything is shared.
+/// this start read it, and removes the rows that point at nothing, before
+/// anything is shared. A key that waits does both once it reads.
 pub fn settle_at_start(db: &Database) -> Result<()> {
-    let key = with_identity(|identity| identity.key.clone().filter(|_| identity.owes))?;
+    let (key, owes) = with_identity(|identity| (identity.key.clone(), identity.owes))?;
     match key {
-        Some(key) => settle(db, key),
+        Some(key) if owes => settle(db, key),
+        Some(_) => repair_owed(db),
         None => Ok(()),
     }
+}
+
+/// Removes the rows of the library that point at nothing, see
+/// `db::dangling`, once this PC holds the key that signs their removal, and
+/// only then lets it share, as every device refuses a backup that holds
+/// one. A repair that fails leaves `owes` set, also in the binding, which
+/// keeps this PC from sharing, see `may_share`, until a later read of the
+/// key, as the quiet retries, a step of the player and the next start make,
+/// gets it through.
+fn repair_owed(db: &Database) -> Result<()> {
+    let repaired = match crate::db::dangling::repair(db) {
+        Ok(crate::db::dangling::Repair::Waits) => false,
+        Ok(_) => true,
+        Err(error) => {
+            warn!(
+                "rows that point at nothing stay, so this PC shares nothing until a later read of its key removes them: {error}"
+            );
+            false
+        }
+    };
+    let changed =
+        with_identity(|identity| std::mem::replace(&mut identity.owes, !repaired) == repaired)?;
+    if changed {
+        write_binding();
+    }
+    Ok(())
 }
 
 /// Makes the PC this test thread acts as wait for its key, which the

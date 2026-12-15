@@ -53,7 +53,8 @@ pub(super) struct Identity {
     /// The pins the ledger owes while the key waits, see `super::waiting`.
     pub(super) owed: Vec<super::waiting::Owed>,
     /// Whether a run waited for the key and may have left sessions to sign
-    /// late, see `binding::Binding::owes`.
+    /// late, or the removal of rows that point at nothing failed, see
+    /// `binding::Binding::owes`.
     pub(super) owes: bool,
     /// The PC whose copied data folder this one came from, see
     /// `backup::copied`.

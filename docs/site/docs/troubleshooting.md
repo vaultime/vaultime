@@ -175,7 +175,7 @@ Vaultime reads backups of a newer version, from a file, a sync folder or the clo
 
 ### A backup holds rows that point at games, sessions or devices it does not hold
 
-No Vaultime writes such rows, so the backup is damaged or was made by hand. Vaultime neither restores nor merges it, as such a row could stop a later version from opening the library, and your library stays as it was. Pick another backup. A device on an earlier version that restored such a backup holds those rows too, so its own backups are refused the same way. Update Vaultime there to 0.9 or later, which drops the rows at its next start that reads the key of its ledger, so its backups pass again. A session of a game or a device that library does not hold goes with a note in the ledger, as a session of a removed game does.
+No Vaultime writes such rows, so the backup is damaged or was made by hand. Vaultime neither restores nor merges it, as such a row could stop a later version from opening the library, and your library stays as it was. Pick another backup. A device on an earlier version that restored such a backup holds those rows too, so its own backups are refused the same way. Update Vaultime there to 0.9 or later, which drops the rows as soon as it reads the key of its ledger, so its backups pass again. Until then it makes no backup, as none would restore, merges nothing and shares nothing, and its backup history says why. Only the backup before a restore is still saved. Should the removal fail there, Vaultime tries again by itself and at every start, and restoring an earlier backup replaces those rows too. A session of a game or a device that library does not hold goes with a note in the ledger, as a session of a removed game does.
 
 ## Starting
 

@@ -511,7 +511,8 @@ pub(crate) fn preview_from_cloud(
 /// Merges the backup at `backup_path`, with the player's choice for each
 /// game that comes along. With `trust_new_keys`, the player vouches that new
 /// keys claiming the backup's PC are its own. Saves a backup of this PC
-/// first.
+/// first, so it refuses while rows of this PC's library point at nothing,
+/// see `db::dangling::ensure_none`.
 pub fn apply(
     db: &Database,
     asset_manager: &AssetManager,
@@ -599,6 +600,10 @@ pub(crate) fn apply_via(
     trust_new_keys: bool,
     via: Via,
 ) -> Result<MergeSummary> {
+    // Its backup before, which undoes it, would hold rows that point at
+    // nothing, which no restore takes. The player's step read the key
+    // first, which tried to remove them.
+    crate::db::dangling::ensure_none(db)?;
     // A restore swaps the database, which a merge must not plan on before
     // and copy into after.
     let ledger = crate::backup::ledger_moves(db);

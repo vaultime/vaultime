@@ -1226,3 +1226,50 @@ fn waiting_key_noted_on_row() {
     assert!(noted(&guest).contains(&waits));
     crate::integrity::ledger::act_as(None);
 }
+
+#[test]
+fn owed_repair_noted_on_row() {
+    let (host, guest, listener) = paired([41; 32]);
+    guest.act();
+    // A row a restore of an older version left, whose removal fails, as on
+    // a failing disk, once the key that waited reads.
+    let execute = |sql: &str| {
+        guest
+            .local
+            .db
+            .with_conn(|conn| conn.execute_batch(sql).map_err(map_db))
+            .unwrap();
+    };
+    execute(
+        "PRAGMA foreign_keys=OFF;
+         INSERT INTO game_assets (id, game_id, asset_type, source, file_path)
+             VALUES ('stray', 'gone', 'cover', 'local_import', 'cover.png');
+         PRAGMA foreign_keys=ON;
+         CREATE TRIGGER refused BEFORE DELETE ON game_assets
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    );
+    crate::integrity::ledger::let_key_wait();
+    crate::integrity::ledger::read_key(&guest.local.db, false).unwrap();
+    let owed = crate::integrity::ledger::REPAIR_OWED;
+    // Its play stays here, and the sync goes on.
+    let refused = thread::scope(|scope| {
+        let served = scope.spawn(|| {
+            host.act();
+            let (stream, _) = listener.accept().unwrap();
+            host::serve_one(stream, &host.local, &guest.public())
+        });
+        let refused = device::sync_with(&guest.local, &host.id, Reading::Background).unwrap_err();
+        served.join().unwrap().unwrap();
+        refused
+    });
+    assert_eq!(refused.user_message(), owed);
+    assert!(noted(&guest).contains(owed), "{}", noted(&guest));
+    // Once the repair went through, the row says so no more.
+    execute("DROP TRIGGER refused");
+    crate::integrity::ledger::read_key(&guest.local.db, false).unwrap();
+    assert!(crate::integrity::ledger::may_share().unwrap());
+    let listed = device::list(&guest.local.db, &guest.local.app).unwrap();
+    let said = listed[0].last_error.clone().unwrap_or_default();
+    assert!(!said.contains(owed), "{said}");
+    crate::integrity::ledger::act_as(None);
+}

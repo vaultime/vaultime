@@ -66,18 +66,26 @@ pub fn list_backup_snapshots(
     Ok(snapshots)
 }
 
-#[tauri::command(async)]
-pub fn export_local_backup(
-    db: State<'_, Arc<Database>>,
-    asset_manager: State<'_, AssetManager>,
-    app_context: State<'_, AppContext>,
+/// Saves a backup the player asked for into the folder `destination_dir`.
+#[tauri::command]
+pub async fn export_local_backup(
+    app: AppHandle,
     destination_dir: String,
 ) -> Result<LocalBackupSummary, VaultimeError> {
+    on_blocking_pool(move || save_into(&app, &destination_dir)).await
+}
+
+/// `export_local_backup` on the blocking pool, as the credential store may
+/// ask the player.
+fn save_into(app: &AppHandle, destination_dir: &str) -> Result<LocalBackupSummary, VaultimeError> {
+    let db = app.state::<Arc<Database>>();
+    // As every step of the player reads a key that waits as the player.
+    crate::db::dangling::repair_as_player(&db)?;
     let summary = backup::export_local_backup(
         &db,
-        &asset_manager,
-        &app_context,
-        Path::new(&destination_dir),
+        &app.state::<AssetManager>(),
+        &app.state::<AppContext>(),
+        Path::new(destination_dir),
     )?;
 
     record_snapshot(
@@ -94,14 +102,22 @@ pub fn export_local_backup(
 /// Saves a backup of everything as one file at `destination`. The history
 /// lists it only once `record_saved_backup` says it reached its place, as a
 /// phone copies the file there afterwards.
-#[tauri::command(async)]
-pub fn export_backup_file(
-    db: State<'_, Arc<Database>>,
-    asset_manager: State<'_, AssetManager>,
-    app_context: State<'_, AppContext>,
+#[tauri::command]
+pub async fn export_backup_file(
+    app: AppHandle,
     destination: String,
 ) -> Result<LocalBackupSummary, VaultimeError> {
-    backup::packed::export_backup_file(&db, &asset_manager, &app_context, Path::new(&destination))
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        crate::db::dangling::repair_as_player(&db)?;
+        backup::packed::export_backup_file(
+            &db,
+            &app.state::<AssetManager>(),
+            &app.state::<AppContext>(),
+            Path::new(&destination),
+        )
+    })
+    .await
 }
 
 /// Lists a backup file in the history once it reached the place the player
