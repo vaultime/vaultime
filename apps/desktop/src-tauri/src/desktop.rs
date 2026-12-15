@@ -157,6 +157,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         tell(note);
     }
     let database = Arc::clone(&core.database);
+    // A plugin of the Steam Deck starts the Vaultime this names in Game
+    // Mode. Development builds leave it alone.
+    #[cfg(target_os = "linux")]
+    if !cfg!(debug_assertions) {
+        crate::game_mode::write_launch(&core.context.app_dir);
+    }
     app.manage(window_look::WindowLookState::load(&database));
     app.manage(window_size::SavedSize::load(&database));
     app.manage(tray::CloseToTray::load(&database));

@@ -40,6 +40,9 @@ Inside the data folder:
 `device-id`, `device-keys`, `device-key-binding`
 : This PC's random id, the list of keys it has signed its ledger with, and which key signs now and which ones restores replaced, with a mark of this machine made from its id that never leaves it. The keys themselves are in the system's credential store, and on a machine without one in `device-key` next to the binding. See [The ledger and integrity](ledger.md).
 
+`launch.json`
+: On Linux, the program and version of the Vaultime that started last in Desktop Mode, which a plugin of the Steam Deck starts in Game Mode, see [Steam Deck Game Mode](steam-deck.md). No backup carries it.
+
 `paired-devices.json`
 : The devices this PC paired with at home: their id, name and system, the key each one proves itself with, the address of each PC among them, the networks where this device reached it, by their range and the hardware address of their router where the system tells it, and when they last synced. No backup carries it.
 

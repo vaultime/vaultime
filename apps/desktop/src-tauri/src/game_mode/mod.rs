@@ -14,9 +14,10 @@
 //! gamescope's display stops answering, as at the end of Game Mode. The
 //! plugin's panel reads its status from a socket, see `socket`. A start
 //! in Desktop Mode waits for the Vaultime of Game Mode to end, see
-//! `handover`.
+//! `handover`, and names its own program for the plugin, see `launch`.
 
 mod handover;
+mod launch;
 mod logfile;
 mod runner;
 mod socket;
@@ -115,6 +116,14 @@ pub(crate) fn asked() -> bool {
 /// session bus.
 fn bus_name(identifier: &str) -> String {
     format!("{identifier}{SINGLE_INSTANCE_SUFFIX}")
+}
+
+/// Names this Vaultime's program in the data folder `app_dir` for a plugin
+/// that starts it in Game Mode, see `launch`.
+pub(crate) fn write_launch(app_dir: &Path) {
+    if let Err(error) = launch::write(app_dir) {
+        log::warn!("a plugin of Game Mode does not find this Vaultime: {error}");
+    }
 }
 
 /// The process of a Vaultime of Game Mode that still runs at a desktop

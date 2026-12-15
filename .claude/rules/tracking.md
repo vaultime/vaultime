@@ -119,6 +119,13 @@ each step works.
   other up to `GAME_MODE_HANDOVER_WAIT_SECS`, and then names how to end it,
   by its service of the account's systemd where the plugin started it
   there, and quits.
+- Each desktop start on Linux but a development build writes `launch.json`
+  in the data folder whole (`game_mode/launch.rs`): its program and
+  version, which the plugin starts. For the AppImage that is `$APPIMAGE`,
+  taken only while the running program lies in `$APPDIR`, the AppImage's
+  own mount, as any program started from another AppImage inherits both.
+  Any program of the account may change the file, so the docs for plugin
+  authors forbid a plugin that runs as root.
 - On Linux SIGTERM, SIGHUP and SIGINT quit Vaultime as the tray's Quit
   does (`platform/quit_signals.rs`), so a logout or a shutdown closes the
   running sessions. The same signal again ends it at once. The AppImage's

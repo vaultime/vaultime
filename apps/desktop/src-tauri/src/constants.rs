@@ -309,6 +309,10 @@ pub const PHONE_PASS_OWED: i32 = 1;
 
 /// File next to the database that holds this PC's device id.
 pub const DEVICE_ID_FILE: &str = "device-id";
+/// File next to the database that names the program and version of the
+/// Vaultime that started last in Desktop Mode on Linux, which a plugin of
+/// the Steam Deck starts in Game Mode. Backups leave it out.
+pub const LAUNCH_FILE: &str = "launch.json";
 /// File next to the database that holds the key this PC signs its ledger
 /// with. Backups leave it out.
 pub const DEVICE_KEY_FILE: &str = "device-key";

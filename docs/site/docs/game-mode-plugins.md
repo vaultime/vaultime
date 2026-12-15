@@ -2,6 +2,20 @@
 
 How a plugin of the Steam Deck starts Vaultime in Game Mode, stops it and tells the player why it did not start. Vaultime ships no plugin and no code of one. A plugin uses only the command line on this page, so its author picks its license.
 
+## Which Vaultime to start
+
+Each start of Vaultime in Desktop Mode writes `~/.local/share/com.vaultime.app/launch.json`, whole, with the program to start and its version:
+
+```json
+{"path":"/home/deck/Vaultime.AppImage","version":"0.9.0"}
+```
+
+For the AppImage it names the AppImage itself. Start the program it names, so Game Mode runs the copy the player keeps up to date in Desktop Mode, never a second one with an older database or its own updates. Without the file, Vaultime never ran in Desktop Mode, and a start would end with code 10 anyway.
+
+Its type for TypeScript is in [`apps/desktop/src/lib/bindings/GameModeLaunch.ts`](https://github.com/vaultime/vaultime/blob/main/apps/desktop/src/lib/bindings/GameModeLaunch.ts).
+
+Any program of the player's account may change this file, so the plugin must never run with the `root` flag of `plugin.json`: a backend that runs as root would start whatever the file names as root.
+
 ## Starting
 
 Start Vaultime as a transient unit of the player's own systemd user manager, tied to the graphical session, with `--game-mode`:
@@ -10,7 +24,7 @@ Start Vaultime as a transient unit of the player's own systemd user manager, tie
 systemd-run --user --unit=vaultime-game-mode --collect --wait \
   -p PartOf=graphical-session.target -p KillMode=mixed \
   --setenv=DISPLAY=:0 \
-  -- /home/deck/Vaultime.AppImage --game-mode
+  -- "$path_from_launch_json" --game-mode
 ```
 
 - Run it as the player's account. A plugin backend of Decky Loader drops to it unless its `plugin.json` asks for root, and gets no `XDG_RUNTIME_DIR` or `DBUS_SESSION_BUS_ADDRESS`, so set both for `systemd-run`: `/run/user/<uid>` and `unix:path=/run/user/<uid>/bus`.
