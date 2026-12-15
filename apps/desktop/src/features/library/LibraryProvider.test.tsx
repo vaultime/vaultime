@@ -105,6 +105,23 @@ describe("the library", () => {
     expect(listGames).toHaveBeenCalledTimes(2);
   });
 
+  it("reloads at the next mark", async () => {
+    // At the load the running game still needed a minute for its next hour mark.
+    const evening = { id: "evening", game_id: "hades", ended_at_wall: null, integrity_status: "local", counted_runtime_ms: 600_000 } as Session;
+    const marks = { hades: { reached: [], next: { hours: 10, from_hours: 0, left_ms: 60_000 } } };
+    vi.mocked(listSessions).mockImplementation(async (days, checked) => ({ ...(await listed(days, checked)), sessions: [evening], milestones: marks }));
+    running = [evening];
+    start();
+    await wait();
+    const loads = vi.mocked(listGames).mock.calls.length;
+    running = [{ ...evening, counted_runtime_ms: 630_000 }];
+    await wait(ACTIVE_POLL_MS);
+    expect(listGames).toHaveBeenCalledTimes(loads);
+    running = [{ ...evening, counted_runtime_ms: 660_000 }];
+    await wait(ACTIVE_POLL_MS);
+    expect(listGames).toHaveBeenCalledTimes(loads + 1);
+  });
+
   it("reloads when a session ends", async () => {
     // Also before the revision the core read shows the end.
     start();

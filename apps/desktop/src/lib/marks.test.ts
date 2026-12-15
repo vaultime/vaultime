@@ -3,8 +3,17 @@
 
 import { describe, expect, it } from "vitest";
 import { HOUR_MS } from "@/lib/constants";
-import type { Milestone } from "@/lib/types";
-import { heroMark, lineKey, lineMarkPhrase, lineMarks, marksBySession, type LineMark } from "./marks";
+import type { Milestone, Session } from "@/lib/types";
+import {
+  heroMark,
+  lineKey,
+  lineMarkPhrase,
+  lineMarks,
+  marksBySession,
+  passedNextMark,
+  watchNextMarks,
+  type LineMark,
+} from "./marks";
 
 /** An hour mark the core found, passed by `sessionId` on `day`. */
 const hours = (sessionId: string, day: string, count: number): Milestone => ({
@@ -17,6 +26,27 @@ const hours = (sessionId: string, day: string, count: number): Milestone => ({
 /** What each line shows, by its key, a mark as its hours or its kind. */
 const shown = (found: Map<string, LineMark[]>) =>
   Object.fromEntries([...found].map(([key, marks]) => [key, marks.map((mark) => (mark.kind === "hours" ? mark.hours : mark.kind))]));
+
+describe("the next mark while a game runs", () => {
+  /** A session of `gameId` that counted `minutes`, open while `open`. */
+  const session = (id: string, gameId: string, minutes: number, open = true) =>
+    ({ id, game_id: gameId, ended_at_wall: open ? null : "2026-10-13T20:00:00Z", counted_runtime_ms: minutes * 60_000 }) as Session;
+  const marks = { hades: { reached: [], next: { hours: 10, from_hours: 0, left_ms: 5 * 60_000 } } };
+
+  it("waits for the time it needs", () => {
+    const watch = watchNextMarks([session("a", "hades", 60), session("old", "hades", 90, false)], marks);
+    expect(passedNextMark(watch, [session("a", "hades", 64)])).toBe(false);
+    expect(passedNextMark(watch, [session("a", "hades", 65)])).toBe(true);
+  });
+
+  it("adds up linked copies", () => {
+    // The list and the poll give a linked install's session the game it shows as.
+    const watch = watchNextMarks([session("a", "hades", 60), session("b", "hades", 10)], marks);
+    expect(passedNextMark(watch, [session("a", "hades", 63), session("b", "hades", 12)])).toBe(true);
+    // A session the load did not hold waits for the reload its start brings.
+    expect(passedNextMark(watch, [session("c", "hades", 30)])).toBe(false);
+  });
+});
 
 describe("the marks of a line", () => {
   it("keeps the highest per line", () => {

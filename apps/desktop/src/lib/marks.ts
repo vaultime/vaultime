@@ -24,7 +24,7 @@ import {
   formatHoursShort,
   parseVaultimeDate,
 } from "@/lib/time";
-import type { GameMilestones, Milestone } from "@/lib/types";
+import type { GameMilestones, Milestone, Session } from "@/lib/types";
 import { amountWords, capitalize } from "@/lib/words";
 
 /**
@@ -173,6 +173,49 @@ export function shelfMarks(marks: GameMilestones | undefined): Milestone[] {
   const reached = (marks?.reached ?? []).filter((mark) => mark.what.kind !== "longest_year");
   const standing = reached.filter((mark) => mark.what.kind === "longest_game").at(-1);
   return reached.filter((mark) => mark.what.kind !== "longest_game" || mark === standing);
+}
+
+/** The running sessions of a load and how far their games were from their next hour marks then, see `passedNextMark`. */
+export interface NextMarkWatch {
+  /** Each open session's counted time at the load, by session. */
+  counted: Map<string, number>;
+  /** The game each of them shows as. */
+  gameOf: Map<string, string>;
+  /** What each of those games still needed for its next hour mark. */
+  leftOf: Map<string, number>;
+}
+
+/**
+ * What `passedNextMark` measures from: the open sessions of a loaded list,
+ * each already of the game it shows as, and the marks it came with.
+ */
+export function watchNextMarks(sessions: Session[], marks: Record<string, GameMilestones>): NextMarkWatch {
+  const watch: NextMarkWatch = { counted: new Map(), gameOf: new Map(), leftOf: new Map() };
+  for (const session of sessions) {
+    const game = session.game_id;
+    const next = marks[game]?.next;
+    if (session.ended_at_wall !== null || !next) continue;
+    watch.counted.set(session.id, session.counted_runtime_ms);
+    watch.gameOf.set(session.id, game);
+    watch.leftOf.set(game, next.left_ms);
+  }
+  return watch;
+}
+
+/**
+ * Whether the time the `running` sessions counted since the load of `watch`
+ * takes a game to its next hour mark, so the pages load its marks again and
+ * agree with its time.
+ */
+export function passedNextMark(watch: NextMarkWatch, running: Session[]): boolean {
+  const gained = new Map<string, number>();
+  for (const session of running) {
+    const before = watch.counted.get(session.id);
+    const game = watch.gameOf.get(session.id);
+    if (before === undefined || game === undefined) continue;
+    gained.set(game, (gained.get(game) ?? 0) + session.counted_runtime_ms - before);
+  }
+  return [...gained].some(([game, ms]) => ms >= (watch.leftOf.get(game) ?? Infinity));
 }
 
 /** The words under a mark on a game page: what it is, and when, "Back after two months" and "3 Jul". */

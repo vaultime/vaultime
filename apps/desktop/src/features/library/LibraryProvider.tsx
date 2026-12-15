@@ -13,6 +13,7 @@ import { tintForTitle, tintFromArt, type GameTint } from "@/lib/game-tint";
 import { compareTitles } from "@/lib/game-sort";
 import { isFavorite } from "@/lib/game-metadata";
 import { launcherKey, launchersOfGame } from "@/lib/launchers";
+import { passedNextMark, watchNextMarks, type NextMarkWatch } from "@/lib/marks";
 import { listen } from "@/lib/platform";
 import { SETTINGS } from "@/lib/settings";
 import { NOTHING_FOLDED, type FoldedCopies } from "@/lib/sessions";
@@ -128,12 +129,15 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
 
   // The newest load, which one it overtook ends with.
   const latest = useRef<Promise<void>>(Promise.resolve());
+  // How far the running games were from their next hour marks at the load.
+  const markWatch = useRef<NextMarkWatch>(watchNextMarks([], {}));
 
   const loadLibrary = useCallback(async (load: number) => {
     // Read before the lists, so a change that lands meanwhile moves it again.
     loadedDay.current = toDayKey(new Date());
     loadedRevision.current = await api.getLibraryRevision().catch(() => null);
     const showHistory = (history: SessionList) => {
+      markWatch.current = watchNextMarks(history.sessions, history.milestones);
       setSessions(history.sessions);
       setFolded({
         lines: history.copies,
@@ -263,13 +267,17 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
           // day began, which moves the recent counts. A window shown while a
           // game runs takes in the totals it counted meanwhile. A session that
           // ended after the core read the revision shows in the running list
-          // first, and its line would show it as just started until then.
+          // first, and its line would show it as just started until then. A
+          // running game that reached its next hour mark brings its marks.
           if (
             revision !== loadedRevision.current ||
             runningMoved ||
             toDayKey(new Date()) !== loadedDay.current ||
-            (shownAgain && next.length > 0)
+            (shownAgain && next.length > 0) ||
+            passedNextMark(markWatch.current, next)
           ) {
+            // Once is enough until the load watches anew.
+            markWatch.current = watchNextMarks([], {});
             refresh().catch(() => {});
           }
         })
