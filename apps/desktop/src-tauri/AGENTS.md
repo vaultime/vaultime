@@ -1,5 +1,9 @@
 Rules for `apps/desktop/src-tauri/`, the core. They add to the root `AGENTS.md`.
 
+## Invariants of the core
+
+- Only Android packages link by themselves, never a PC game or a title.
+
 ## Schema and migrations
 
 - A shipped migration never changes. A test makes a migration that changes
@@ -10,15 +14,37 @@ Rules for `apps/desktop/src-tauri/`, the core. They add to the root `AGENTS.md`.
   it gives rows that point at nothing their stand-ins (`db::dangling`).
   One that makes `sessions` or `earlier_playtime` anew adds the stand-ins
   of their games and devices first, so no play goes.
+- Every foreign key needs its fix in the stand-in fill of `db::dangling`,
+  which a test asks for.
 
 ## Stand-ins
 
+- The staged copy of every backup, and at every start, with or without
+  the ledger key, a library that took in rows pointing at nothing before
+  the foreign key check of Checks in
+  `apps/desktop/src-tauri/src/backup/AGENTS.md`, give them stand-ins
+  (`db::dangling`): a game for each game id that sessions name, with the
+  same id, a fixed title, no program, folder or launcher and `stand_in` in
+  its metadata, and a device for each device id that sessions name, of the
+  platform `unknown` and merged. A session's check reads neither row, so
+  its hashes and pins stay, and nothing is signed, removed or noted as the
+  player's. Only rows that still point at nothing go, unsigned: the events,
+  notes, slices and spans of a session not rebuilt and the images,
+  statuses and links of a game nothing names, and the history of backups
+  names no device the library lacks.
 - Rows that point at nothing get their stand-ins at every start, with or
   without the ledger key, as that signs nothing (`db::dangling`). A fill
   that fails keeps `owes` set, also in the binding, so the next read or
   start tries again, and until then nothing is shared, backed up or
-  merged. A backup or merge tries the fill again first
-  (`dangling::ensure_none`).
+  merged: while a library's fill fails, `may_share` waits, and so do its
+  automatic and saved backups and the merges the player starts. A backup
+  or merge tries the fill again first (`dangling::ensure_none`). Only the
+  backup before a restore goes, as the restore is the way out.
+- A staged stand-in game is the backup's own where its device played it,
+  else it comes from the device of its first session, and a restore or
+  merge places it as any game of the backup. A stand-in matches no title
+  in a merge's suggestions or discovery. Renaming a stand-in or pointing it
+  at a program clears its flag, so what the player chose stays.
 - Before the stand-ins, earlier playtime of a game the library lacks goes,
   as the launcher's next import brings it again and a stand-in's would
   count beside the game. Then a session whose row is gone comes back from
@@ -42,3 +68,6 @@ Rules for `apps/desktop/src-tauri/`, the core. They add to the root `AGENTS.md`.
   and the Copied data folders of
   `apps/desktop/src-tauri/src/backup/AGENTS.md`, and `recovery.rs` the
   Starts and breaks and the Keys of the first.
+- `db/repo/games.rs` and `db/repo/clock.rs` follow the Merges of
+  `apps/desktop/src-tauri/src/backup/AGENTS.md`, where a restore and a
+  merge put known rows in place of stand-ins and links travel.

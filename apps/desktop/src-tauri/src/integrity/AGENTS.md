@@ -53,12 +53,35 @@ Stand-ins of rows that point at nothing follow `apps/desktop/src-tauri/AGENTS.md
 
 ## Trust
 
+- A session is taken in, with an `adopted` entry, only after it passes its
+  check with the keys that count for the PC that recorded it
+  (`ledger::Trust`): this PC's own for its own sessions and for a backup
+  that claims to be this PC, the keys trusted for a PC, those alone, with
+  those they handed over to in a sound ledger, for a PC seen without keys
+  of its own those of the backup's PC if that one was trusted before, and
+  the backup's keys for a PC never seen, which its first merge trusts in
+  `trusted` entries. Any other new key counts only once the player
+  confirms it, which also vouches for its sessions that came in unvouched.
+- Play relayed from a trusted PC counts only with that PC's own pins,
+  whose sound ledgers a merge takes in byte for byte
+  (`ledger::relayed_keys`).
 - `trusted` and `took_over` entries count from an own ledger that passes
   its check and, each by its own signature, from one that fails
   (`checks::signed_payloads`). The pins of a failing one vouch for nothing.
 
 ## Takeovers
 
+- A fresh install (`ledger::fresh_install`) that restores another PC's
+  backup with a sound ledger takes that PC over (`ledger::Takeover`),
+  unless the player turns it off in the restore preview, and the restore
+  then runs as on a PC with history. It continues as that PC, whose keys
+  in the backup count as its own beside its new key, in a signed
+  `took_over` entry that a start completes from
+  (`ledger::taken_over_from`). A session the backup left running stays
+  open and counts up to its last event (`ledger::left_by_takeover`). A PC
+  with history never takes over, and neither does a phone.
+- A backup that holds no real row of its own PC offers no takeover
+  (`ledger::plan_takeover`), as a stand-in hides whether it is a phone.
 - A PC whose data folder is a copy from another machine, while it holds
   nothing of the player's own, may take over the PC it came from like a
   fresh install (`ledger::continues_copy`).
