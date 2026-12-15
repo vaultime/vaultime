@@ -78,7 +78,10 @@ The cloud client and server, phone links and pairing at home. The docs of
   or join (`outbox_has_room`). A slot goes `SIGN_OUT_RETRY_DAYS` past the
   end its server named, counted at most `SIGN_OUT_END_MAX_DAYS` from when
   it was kept, so a server that names a later end holds no slot for ever
-  (`PendingSignOut::new`).
+  (`PendingSignOut::new`). A store that does not give the record or its
+  authority's key fails the sign-out and keeps both, while a record that
+  does not read, a newer Vaultime's or a damaged one, goes, as nothing
+  could end it (`record::to_end`).
 - Every write to the credential store is read back and compared, and on
   Android an empty commit of the store's file says whether the disk took
   it, as the store keeps no answer of its own (`secure_storage.rs`). So a

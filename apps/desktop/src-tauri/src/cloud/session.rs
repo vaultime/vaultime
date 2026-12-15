@@ -313,12 +313,11 @@ pub fn forget() -> Result<Option<Stored>> {
 /// also when a delete failed, as its token may be gone from this device.
 /// The sign-out goes into a slot first, so the token is never lost, and
 /// where the store takes no slot, the server is told at once before the
-/// sign-in goes.
+/// sign-in goes. A store that does not give the sign-in fails it, and the
+/// sign-in stays for another try.
 pub fn forget_and_end() -> Result<()> {
-    let kept = record::read(&record::writing())
-        .ok()
-        .flatten()
-        .and_then(|kept| Some((kept.stored()?, kept.trust)));
+    let kept =
+        record::to_end(&record::writing())?.and_then(|kept| Some((kept.stored()?, kept.trust)));
     let Some((ended, trust)) = kept else {
         return forget_kept(&record::writing()).1;
     };
@@ -347,17 +346,18 @@ pub fn forget_and_end() -> Result<()> {
         }
     };
     let writing = record::writing();
-    // A sign-in kept meanwhile is not this one.
-    let same = record::read(&writing)
-        .ok()
-        .flatten()
-        .and_then(|kept| kept.stored())
-        .is_some_and(|now| now.refresh_token == ended.refresh_token);
-    let forgotten = if same {
-        forget_kept(&writing).1
-    } else {
-        Ok(())
-    };
+    // A sign-in kept meanwhile is not this one, and one the store does not
+    // give now stays as well, while its server hears of the sign-out.
+    let forgotten = record::read(&writing).and_then(|now| {
+        let same = now
+            .and_then(|kept| kept.stored())
+            .is_some_and(|now| now.refresh_token == ended.refresh_token);
+        if same {
+            forget_kept(&writing).1
+        } else {
+            Ok(())
+        }
+    });
     drop(writing);
     if let Some(slot) = slot
         && told(&pending)
@@ -1931,6 +1931,28 @@ mod tests {
         let requests = served.join().unwrap();
         assert!(requests[0].head.starts_with("POST /v2/auth/logout "));
         assert!(pending_sign_outs().unwrap().is_empty());
+    }
+
+    #[test]
+    fn unread_sign_in_stays() {
+        // A store that gives neither the record nor its authority's key
+        // fails the sign-out and keeps both, while a record that does not
+        // read goes, as nothing could end it.
+        signed_in("http://127.0.0.1:9", TimeDelta::minutes(15));
+        let mut record = kept_record().unwrap().unwrap();
+        let authority = super::super::fake::TestAuthority::new();
+        record.trust = Trust::Anchor(super::super::anchor::of_root(&authority.root()));
+        record::write(&record::writing(), &record).unwrap();
+        for skip in [0, 1] {
+            secure_storage::fail_after(skip, 1, true);
+            forget_and_end().unwrap_err();
+            secure_storage::fail_next(0, false);
+            assert_eq!(kept_record().unwrap(), Some(record.clone()));
+        }
+        assert!(pending_sign_outs().unwrap().is_empty());
+        secure_storage::store_sign_in(b"{}").unwrap();
+        forget_and_end().unwrap();
+        assert_eq!(secure_storage::load_sign_in().unwrap(), None);
     }
 
     #[test]

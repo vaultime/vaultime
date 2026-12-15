@@ -436,6 +436,18 @@ pub fn reads(writing: &Writing) -> Result<bool> {
     }
 }
 
+/// The record a sign-out ends, None where none is kept or the one kept
+/// does not read, as one of a newer Vaultime or a damaged one, whose token
+/// no server could be told. Only a store that does not read fails it, so a
+/// sign-out never drops a token its server could hear of.
+pub fn to_end(writing: &Writing) -> Result<Option<Record>> {
+    match secure_storage::load_sign_in()?.map(|bytes| parse(&bytes)) {
+        Some(Parsed::Reads(record)) => trusting(*record).map(Some),
+        Some(Parsed::Newer | Parsed::Damaged(_)) => Ok(None),
+        None => moved_from_old(writing),
+    }
+}
+
 /// `written` with what it trusts: an authority by the key its entry keeps
 /// where that matches the pin. Only a store that does not read fails it.
 fn trusting(written: Record<Written>) -> Result<Record> {
