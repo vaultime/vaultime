@@ -184,8 +184,10 @@ Rules that span the core. They add to the invariants of the root.
   keeps the plain handler.
 - `main_thread` watches the window's thread on a desktop: a probe every
   `MAIN_THREAD_PROBE_SECS` that ran past `MAIN_THREAD_STALL_WARN_MS` goes
-  into the log with how long and from when, and while it lasts. It leaves
-  out time the PC slept.
+  into the log with how long and from when, and while it lasts. A command
+  that held the lane, and so every command after it, past
+  `COMMAND_LANE_WARN_MS` goes in by its name and time, never its arguments
+  or answer. Both leave out time the PC slept.
 
 ## Logs
 

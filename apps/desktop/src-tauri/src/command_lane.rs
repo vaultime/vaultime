@@ -26,9 +26,12 @@
 //! answered with an error and the lane goes on, while a panic in an async
 //! command or on the window's thread is not caught here, and a command sent
 //! to a lane that ended is answered with an error at once, so the page
-//! never waits for an answer that cannot come. Android runs these commands
-//! on the webview's thread for requests, not on the one that draws, so the
-//! phone has no lane.
+//! never waits for an answer that cannot come. A command that held the lane
+//! past `COMMAND_LANE_WARN_MS`, and so every command after it, goes into the
+//! log by its name and time, never with its arguments or answer, which can
+//! hold keys and notes, and time the PC slept never counts. Android runs
+//! these commands on the webview's thread for requests, not on the one that
+//! draws, so the phone has no lane.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SendError, Sender, SyncSender};
@@ -39,7 +42,8 @@ use log::warn;
 use tauri::ipc::{Invoke, InvokeResolver};
 use tauri::{AppHandle, Manager, Runtime};
 
-use crate::constants::COMMAND_LANE_QUIT_WAIT_SECS;
+use crate::constants::{COMMAND_LANE_QUIT_WAIT_SECS, COMMAND_LANE_WARN_MS};
+use crate::main_thread::{Reading, past};
 
 /// What the lane carries: a job with a name for the log, which can be
 /// answered once it failed.
@@ -113,7 +117,9 @@ fn work<J: Job>(taken: &Receiver<Item<J>>, mut run: impl FnMut(J) -> Result<(), 
         match item {
             // Whatever one job does, the lane goes on with the next.
             Item::Job(job) => {
-                let _ = catch_unwind(AssertUnwindSafe(|| take(job, &mut run)));
+                let _ = catch_unwind(AssertUnwindSafe(|| {
+                    take(job, &mut run, COMMAND_LANE_WARN_MS)
+                }));
             }
             // The wait may have run out and gone.
             Item::Mark(reached) => {
@@ -124,10 +130,16 @@ fn work<J: Job>(taken: &Receiver<Item<J>>, mut run: impl FnMut(J) -> Result<(), 
 }
 
 /// Runs `job`, and answers it with an error when `run` did not take it or
-/// it panicked, which the panic hook logs with this thread's name.
-fn take<J: Job>(job: J, run: &mut impl FnMut(J) -> Result<(), String>) {
+/// it panicked, which the panic hook logs with this thread's name. Notes a
+/// job that held the lane past `warn_ms` and returns how long it did.
+fn take<J: Job>(
+    job: J,
+    run: &mut impl FnMut(J) -> Result<(), String>,
+    warn_ms: u64,
+) -> Option<u64> {
     let name = job.name();
     let answer = job.answer();
+    let start = Reading::now();
     let failed = if let Ok(taken) = catch_unwind(AssertUnwindSafe(|| run(job))) {
         taken.err()
     } else {
@@ -139,6 +151,11 @@ fn take<J: Job>(job: J, run: &mut impl FnMut(J) -> Result<(), String>) {
     if let Some(why) = failed {
         J::fail(answer, why);
     }
+    let held = past(start.until(&Reading::now()), warn_ms);
+    if let Some(held) = held {
+        warn!("the command {name} held the page's later commands for {held} ms");
+    }
+    held
 }
 
 impl<R: Runtime> Job for Invoke<R> {
@@ -355,6 +372,24 @@ mod tests {
             next(&reports),
             Done::Failed(4, "Command step4 not found".into())
         );
+    }
+
+    #[test]
+    fn notes_slow_command() {
+        let (done, _reports) = mpsc::channel();
+        let mut run = |step: Step| {
+            if step.id == 1 {
+                std::thread::sleep(Duration::from_millis(60));
+            }
+            Ok(())
+        };
+        let step = |id| Step {
+            id,
+            done: done.clone(),
+        };
+        // Windows reads its clocks to about 16 ms.
+        assert!(take(step(1), &mut run, 20).is_some_and(|held| held > 20));
+        assert_eq!(take(step(2), &mut run, 1_000), None);
     }
 
     #[test]

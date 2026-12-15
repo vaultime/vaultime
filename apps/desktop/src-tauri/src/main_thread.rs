@@ -26,9 +26,10 @@ use crate::constants::{
 use crate::error::VaultimeError;
 use crate::platform::clock;
 
-/// A reading of the clocks a hold is measured by.
+/// A reading of the clocks a hold is measured by, here and on the command
+/// lane.
 #[derive(Debug, Clone, Copy)]
-struct Reading {
+pub(crate) struct Reading {
     at: Instant,
     /// The time the PC was awake since it started, none where the system
     /// does not tell it.
@@ -36,7 +37,7 @@ struct Reading {
 }
 
 impl Reading {
-    fn now() -> Self {
+    pub(crate) fn now() -> Self {
         Self {
             at: Instant::now(),
             awake_ms: clock::since_boot_ms()
@@ -48,7 +49,7 @@ impl Reading {
     /// The milliseconds from this reading to `later` the PC was awake: by
     /// the clocks that leave sleep out where both readings have them, else
     /// by the monotonic clock.
-    fn until(&self, later: &Reading) -> u64 {
+    pub(crate) fn until(&self, later: &Reading) -> u64 {
         match (self.awake_ms, later.awake_ms) {
             (Some(before), Some(after)) => u64::try_from(after - before).unwrap_or(0),
             _ => u64::try_from(later.at.saturating_duration_since(self.at).as_millis())
@@ -58,7 +59,7 @@ impl Reading {
 }
 
 /// `took_ms` when it ran past `limit_ms`, which the log notes.
-fn past(took_ms: u64, limit_ms: u64) -> Option<u64> {
+pub(crate) fn past(took_ms: u64, limit_ms: u64) -> Option<u64> {
     (took_ms > limit_ms).then_some(took_ms)
 }
 

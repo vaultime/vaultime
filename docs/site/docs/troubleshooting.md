@@ -233,6 +233,8 @@ Vaultime opens its window when you ask for it: from the tray, from the menu bar 
 
 When the window and the tray answer nothing for several seconds, the log notes from when, while it lasts, and for how long once it ended, see [Where to look first](#where-to-look-first).
 
+When the window answers but a change takes a while to come, the change waits for your library, as while a backup or a merge holds it, and what you ask of Vaultime after it starts once it is stored, in the order you asked. The log names each change that held up those after it for more than half a second, by its name and how long, never with what it carried.
+
 ### The window shows a blank page
 
 Vaultime's pages run in a process of the system's web view, WebView2 on Windows and WebKit on macOS and Linux. When that process crashes, runs out of memory or is ended, and on Windows also when it stopped answering and still has not answered half a minute later, Vaultime loads the page again by itself. After three reloads within ten minutes, a page that fails again waits until you next open the window. When WebView2's main process fails, it takes the page along, and Vaultime builds its window again where it stood, at its size and maximized if it was. It comes back without taking the focus, unless you opened it meanwhile or it was just opening, then it comes to the front. These rebuilds count with the reloads. A window in the tray stays there while it does, and the log notes which process ended and why, see [Where to look first](#where-to-look-first).

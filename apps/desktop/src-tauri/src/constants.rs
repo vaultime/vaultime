@@ -1803,6 +1803,10 @@ pub const MAIN_THREAD_QUIT_LOOK_MS: u64 = 50;
 /// start gives a quitting Vaultime and the 90 seconds systemd gives a
 /// stopping program, with room left to close the sessions and back up.
 pub const COMMAND_LANE_QUIT_WAIT_SECS: u64 = 30;
+/// How long a command of the page may hold the command lane, and so every
+/// command the page sent after it, before the log names it, in
+/// milliseconds. A page that waits half a second for an answer feels stuck.
+pub const COMMAND_LANE_WARN_MS: u64 = 500;
 /// Size the tray icon is drawn at, the size Tauri takes from `icons/icon.ico`.
 pub const WINDOW_ICON_PX: u32 = 256;
 /// Size the menu bar glyph of a Mac is drawn at: twice the 22 points of the
