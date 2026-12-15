@@ -27,6 +27,11 @@ export const HOURS_PER_DAY = 24;
 export const DAYS_PER_WEEK = 7;
 /** Months in a year. */
 export const MONTHS_PER_YEAR = 12;
+/**
+ * Least time played a month or a year needs to tell of its play, to share it
+ * and to open from its bar, in milliseconds. Less reads as nothing played.
+ */
+export const PERIOD_MIN_PLAYED_MS = MINUTE_MS;
 /** Monday to Friday. The week starts on Monday. */
 export const WORKING_DAYS_PER_WEEK = 5;
 /** Saturday and Sunday, the last days of the week. */

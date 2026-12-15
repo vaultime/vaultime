@@ -4,7 +4,7 @@
 // The recap of a month, worked out from the stats page's month, so it counts
 // play exactly as the page does, in the voice of Year in games.
 
-import { MINUTE_MS } from "@/lib/constants";
+import { MINUTE_MS, PERIOD_MIN_PLAYED_MS } from "@/lib/constants";
 import { habitOf, type Phrase } from "@/lib/sentences";
 import { daysOfMonthSoFar, type MonthStats } from "@/lib/stats";
 import { formatDate, formatDayAndMonth, type DayPart } from "@/lib/time";
@@ -113,7 +113,7 @@ export function monthName(year: number, month: number, now = new Date()): string
  * A month the history begins in says since when it counts.
  */
 export function monthSentence(recap: MonthRecap, titleOf: (gameId: string) => GameName, now = new Date()): Phrase {
-  if (recap.playedMs < MINUTE_MS) {
+  if (recap.playedMs < PERIOD_MIN_PLAYED_MS) {
     return { before: recap.current ? "Nothing played this month yet." : `Nothing played in ${monthName(recap.year, recap.month, now)}.` };
   }
   const since = recap.startedOn ? ` since Vaultime began counting on ${formatDayAndMonth(recap.startedOn)}` : "";

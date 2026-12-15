@@ -124,6 +124,16 @@ describe("the month view", () => {
     });
   });
 
+  it("opens month from year bars", { timeout: 20_000 }, async () => {
+    // This month has play in the sample data, so its bar is a button that opens it.
+    await openStats();
+    const bar = within(screen.getByRole("list", { name: /^Active and idle time for each month of / })).getAllByRole(
+      "listitem",
+    )[new Date().getMonth()];
+    fireEvent.click(within(bar).getByRole("button", { name: /\. Enter opens this month$/ }));
+    await heading("This month");
+  });
+
   it("says nothing was played", { timeout: 20_000 }, async () => {
     // A month long before the sample data's first play.
     openApp("/stats?month=2020-01");

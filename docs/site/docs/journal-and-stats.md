@@ -99,7 +99,7 @@ Games
 : The eight games you played most that month or year, or of all time, each with its part of your playtime. Time two games shared is split between them, so the parts add up to your playtime. The game played most is the one with the largest part of your active time, and the line above the games and the sentence at the top of the page quote that part, so a game left running while you were away does not lead.
 
 Month by month
-: Only for a year: each month's hours, active below and idle above. Point at a month to see its games.
+: Only for a year: each month's hours, active below and idle above. Point at a month to see its games, and click a month you played in or press Enter on it to open it.
 
 Year by year
 : Only in All time, in place of the calendar and the months: each year's hours since your first session. Point at a year to see its games. Streaks there run across New Year.

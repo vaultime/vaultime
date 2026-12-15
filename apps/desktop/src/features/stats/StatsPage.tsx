@@ -152,6 +152,10 @@ export function StatsPage() {
     const key = monthKey(year, month);
     setPickedMonth(key === monthKey(thisMonth.year, thisMonth.month) ? null : key);
   };
+  const openMonth = (year: number, month: number) => {
+    goToMonth(year, month);
+    setView("month");
+  };
   // The play on the page, which stays until the next comes, so the header
   // and its steps stay while another month or year is read.
   const [play, setPlay] = useState<{ key: string; play: YearPlay; month: MonthPlay | null } | null>(null);
@@ -597,6 +601,8 @@ export function StatsPage() {
                   columns={monthColumns(yearShown)}
                   label={`Active and idle time for each month of ${year}`}
                   labelOf={labelOf}
+                  onOpen={(month) => openMonth(yearShown.year, month)}
+                  openHints={{ click: "Click to open this month", key: "Enter opens this month" }}
                 />
               </PageSection>
             )}
