@@ -186,7 +186,7 @@ fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<StatusItems<R>> {
                     warn!("could not show the games found: {error}");
                 }
             }
-            "quit" => app.exit(0),
+            "quit" => crate::desktop::quit(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {

@@ -155,6 +155,19 @@ each step works.
   own mount, as any program started from another AppImage inherits both.
   Any program of the account may change the file, so the docs for plugin
   authors forbid a plugin that runs as root.
+- A notice to quit, the tray's Quit or a signal, first lets go of the
+  single instance name, as `RunEvent::Exit` does, so a start meanwhile
+  waits for the lock instead of being handed to the Vaultime that quits
+  (`in_quit_order` and its test hold the order). Then it closes the
+  running sessions on the thread that got the notice, each end with its
+  pin in one write,
+  before the quit goes to GTK's main loop (`desktop::quit`), which may never
+  get to it, as GTK ends the process once the display goes. The tracker's
+  state sits behind the lock every tick holds, so any thread closes, and
+  `shutdown` is safe to call twice: `RunEvent::Exit` then finds nothing to
+  close and backs up. A backup cut short costs only itself, as a backup
+  counts once its manifest is in place. Game Mode's runner closes on its
+  main thread before its backup too.
 - On Linux SIGTERM, SIGHUP and SIGINT quit Vaultime as the tray's Quit
   does (`platform/quit_signals.rs`), so a logout or a shutdown closes the
   running sessions. The same signal again ends it at once. The AppImage's

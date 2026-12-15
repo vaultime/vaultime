@@ -353,14 +353,41 @@ fn keep_out_of_app_nap() {
     info!("kept out of App Nap while Vaultime runs");
 }
 
+/// Quits from the thread that got the notice, as the tray's Quit or a
+/// signal: lets go of the single instance name first, so a start from then
+/// on waits for the lock this quit holds, see `core_lock`, instead of being
+/// handed to this Vaultime as it ends, closes the running sessions there,
+/// then hands the quit to GTK's main loop, whose `RunEvent::Exit` in
+/// `lib.rs` backs up. A process that ends before that loop gets there, as
+/// when the display goes at a logout, still leaves its sessions closed.
+/// Before the setup handed the tracker to the app, the quit waits for the
+/// setup and `RunEvent::Exit` closes them.
+pub(crate) fn quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    in_quit_order(
+        || tauri_plugin_single_instance::destroy(app),
+        || {
+            if let Some(engine) = app.try_state::<TrackingEngine>() {
+                engine.shutdown();
+            }
+        },
+        || app.exit(0),
+    );
+}
+
+/// Runs the steps of `quit` in their order.
+fn in_quit_order(let_go: impl FnOnce(), close: impl FnOnce(), exit: impl FnOnce()) {
+    let_go();
+    close();
+    exit();
+}
+
 /// Quits as the tray's Quit does once Linux asks Vaultime to end, as at a
 /// logout or a shutdown, so the running sessions close as they do then.
-/// Before the tracker starts, so it covers its first session, as the quit
-/// waits for the setup, which hands the tracker to the app.
+/// Before the tracker starts, so it covers its first session.
 #[cfg(target_os = "linux")]
 fn quit_on_signals(app: &tauri::AppHandle) {
     let app = app.clone();
-    if let Err(error) = crate::platform::quit_signals::watch(move || app.exit(0)) {
+    if let Err(error) = crate::platform::quit_signals::watch(move || quit(&app)) {
         log::warn!("a logout or a shutdown would leave the running sessions to recover: {error}");
     }
 }
@@ -572,6 +599,17 @@ fn desktop_entry_off(entry: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quit_lets_go_first() {
+        let steps = std::cell::RefCell::new(Vec::new());
+        in_quit_order(
+            || steps.borrow_mut().push("let go"),
+            || steps.borrow_mut().push("close"),
+            || steps.borrow_mut().push("exit"),
+        );
+        assert_eq!(steps.into_inner(), ["let go", "close", "exit"]);
+    }
 
     #[test]
     fn spots_login_item_turned_off() {

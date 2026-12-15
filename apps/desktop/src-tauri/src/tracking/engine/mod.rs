@@ -345,12 +345,45 @@ enum Front {
 pub struct TrackingEngine {
     running: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
-    /// Held for the duration of every tick, so `pause` can wait for one to finish.
-    tick_lock: Arc<Mutex<()>>,
+    /// What the tracker writes and keeps, None for an engine without one.
+    work: Option<Arc<Work>>,
     /// Held through a restore, so a second one waits and the first cannot
     /// let tracking go on while the second still swaps the history.
     restoring: Mutex<()>,
+    /// Held through a shutdown, so a second one returns only once the
+    /// tracker's thread ended.
     thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// What the tracker writes to and what it keeps between ticks, which any
+/// thread may close, see `close`.
+struct Work {
+    db: Arc<Database>,
+    live: Arc<LiveSessions>,
+    /// Held for the duration of every tick, so `pause` waits for one to
+    /// finish and a close never meets a tick halfway.
+    tracker: Mutex<Tracker>,
+}
+
+impl Work {
+    fn tracker(&self) -> std::sync::MutexGuard<'_, Tracker> {
+        self.tracker.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Ends every running session on this thread, each end event with its
+    /// pin in one write, once a tick under way finished.
+    fn close(&self) {
+        let mut tracker = self.tracker();
+        let active = std::mem::take(&mut tracker.active);
+        as_tracker(|| end_all_sessions(&self.db, &self.live, active));
+    }
+}
+
+/// Runs `work` as the tracker's thread does: quietly, as nothing in the
+/// background asks the player, and as the recorder whose pins wait while
+/// the key does.
+fn as_tracker<T>(work: impl FnOnce() -> T) -> T {
+    crate::secure_storage::quietly(|| crate::integrity::ledger::recording(work))
 }
 
 impl TrackingEngine {
@@ -367,34 +400,23 @@ impl TrackingEngine {
     ) -> Self {
         let running = Arc::new(AtomicBool::new(true));
         let paused = Arc::new(AtomicBool::new(false));
-        let tick_lock = Arc::new(Mutex::new(()));
+        let work = Arc::new(Work {
+            db,
+            live,
+            tracker: Mutex::new(Tracker {
+                seen: SeenPrograms::asking(look_again),
+                ..Tracker::default()
+            }),
+        });
 
         let thread = {
             let running = Arc::clone(&running);
             let paused = Arc::clone(&paused);
-            let tick_lock = Arc::clone(&tick_lock);
+            let work = Arc::clone(&work);
             std::thread::Builder::new()
                 .name("vaultime-tracker".into())
-                // Quietly, as nothing in the background asks the player,
-                // and as the recorder whose pins wait while the key does.
                 .spawn(move || {
-                    crate::secure_storage::quietly(|| {
-                        crate::integrity::ledger::recording(|| {
-                            let tracker = Tracker {
-                                seen: SeenPrograms::asking(look_again),
-                                ..Tracker::default()
-                            };
-                            poll_loop(
-                                &db,
-                                &live,
-                                &after_play,
-                                &running,
-                                &paused,
-                                &tick_lock,
-                                tracker,
-                            );
-                        });
-                    });
+                    as_tracker(|| poll_loop(&work, &after_play, &running, &paused));
                 })
                 .expect("failed to spawn tracking thread")
         };
@@ -403,7 +425,7 @@ impl TrackingEngine {
         Self {
             running,
             paused,
-            tick_lock,
+            work: Some(work),
             restoring: Mutex::new(()),
             thread: Mutex::new(Some(thread)),
         }
@@ -416,22 +438,24 @@ impl TrackingEngine {
         Self {
             running: Arc::new(AtomicBool::new(false)),
             paused: Arc::new(AtomicBool::new(false)),
-            tick_lock: Arc::new(Mutex::new(())),
+            work: None,
             restoring: Mutex::new(()),
             thread: Mutex::new(None),
         }
     }
 
-    /// Stops the tracker and waits until it has closed the running sessions,
-    /// so a quit does not leave them to be recovered on the next start.
+    /// Stops the tracker for good, closes the running sessions on this
+    /// thread and waits for the tracker's thread to end, so a quit leaves
+    /// none to be recovered on the next start, whatever ends the process
+    /// after. A second call, also one from another thread meanwhile, finds
+    /// nothing left to do and returns once the first is done.
     pub fn shutdown(&self) {
         self.running.store(false, Ordering::SeqCst);
-        let thread = self
-            .thread
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(thread) = thread {
+        if let Some(work) = &self.work {
+            work.close();
+        }
+        let mut thread = self.thread.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(thread) = thread.take() {
             thread.thread().unpark();
             if thread.join().is_err() {
                 error!("tracking thread panicked during shutdown");
@@ -442,11 +466,9 @@ impl TrackingEngine {
     /// Stops tracking and returns once no tick is in progress.
     pub fn pause(&self) {
         self.paused.store(true, Ordering::SeqCst);
-        drop(
-            self.tick_lock
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
+        if let Some(work) = &self.work {
+            drop(work.tracker());
+        }
         info!("tracking paused");
     }
 
@@ -511,21 +533,14 @@ fn wait_for_next_tick(running: &AtomicBool) {
     }
 }
 
-fn poll_loop(
-    db: &Database,
-    live: &LiveSessions,
-    after_play: &Arc<AfterPlay>,
-    running: &AtomicBool,
-    paused: &AtomicBool,
-    tick_lock: &Mutex<()>,
-    mut tracker: Tracker,
-) {
+fn poll_loop(work: &Work, after_play: &Arc<AfterPlay>, running: &AtomicBool, paused: &AtomicBool) {
     while running.load(Ordering::SeqCst) {
         if !paused.load(Ordering::SeqCst) {
-            let _tick = tick_lock.lock().unwrap_or_else(PoisonError::into_inner);
-            // Checked again because `pause` may have won the race for the lock.
-            if !paused.load(Ordering::SeqCst) {
-                tracker.tick(db, live);
+            let mut tracker = work.tracker();
+            // Checked again, as `pause` or a shutdown may have won the race
+            // for the lock, and no tick may open a session after its close.
+            if running.load(Ordering::SeqCst) && !paused.load(Ordering::SeqCst) {
+                tracker.tick(&work.db, &work.live);
                 after_play.tick(!tracker.active.is_empty());
             }
         }
@@ -533,7 +548,7 @@ fn poll_loop(
         wait_for_next_tick(running);
     }
 
-    end_all_sessions(db, live, tracker.active);
+    work.close();
     platform::activity::let_go();
     info!("tracking engine stopped");
 }

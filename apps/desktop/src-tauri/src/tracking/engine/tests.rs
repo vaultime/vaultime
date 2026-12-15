@@ -908,10 +908,9 @@ fn tick_timings() {
     });
 }
 
-#[test]
-fn shutdown_closes_sessions_at_once() {
-    // Running sessions close without waiting for a tick.
-    // The test binary itself is the running "game".
+/// An engine that tracks the test binary itself as a game, with its session
+/// open. Returns the database, the engine and the game's id.
+fn tracking_this_binary() -> (Arc<Database>, TrackingEngine, String) {
     let db = Arc::new(Database::open_in_memory().unwrap());
     devices::ensure_device(&db, ENGINE_PC, "test", "0.1.0").unwrap();
     let exe = std::env::current_exe()
@@ -943,6 +942,22 @@ fn shutdown_closes_sessions_at_once() {
         assert!(Instant::now() < deadline, "no session started");
         std::thread::sleep(Duration::from_millis(20));
     }
+    (db, engine, game.id)
+}
+
+/// The ends recorded of the sessions of `game_id`.
+fn ends_of(db: &Database, game_id: &str) -> usize {
+    session_events::list_events_for_game(db, game_id)
+        .unwrap()
+        .iter()
+        .filter(|event| event.event_type == "ended")
+        .count()
+}
+
+#[test]
+fn shutdown_closes_sessions_at_once() {
+    // Running sessions close without waiting for a tick.
+    let (db, engine, game_id) = tracking_this_binary();
 
     let started = Instant::now();
     engine.shutdown();
@@ -952,9 +967,43 @@ fn shutdown_closes_sessions_at_once() {
             .unwrap()
             .is_empty()
     );
-    let closed = &sessions::list_sessions_for_game(&db, &game.id).unwrap()[0];
+    let closed = &sessions::list_sessions_for_game(&db, &game_id).unwrap()[0];
     assert!(closed.closed_cleanly);
     assert_eq!(closed.integrity_status, "local");
+}
+
+#[test]
+fn quit_notice_closes_first() {
+    // Two notices at once, as a signal and the tray's Quit, each on its own
+    // thread, then the quit's end on this one, which backs up after it.
+    let (db, engine, game_id) = tracking_this_binary();
+    std::thread::scope(|scope| {
+        let notices: Vec<_> = (0..2)
+            .map(|_| {
+                scope.spawn(|| {
+                    engine.shutdown();
+                    // Closed once this thread is done with it.
+                    sessions::get_active_sessions(&db, ENGINE_PC)
+                        .unwrap()
+                        .is_empty()
+                })
+            })
+            .collect();
+        for notice in notices {
+            assert!(notice.join().unwrap(), "closed before the notice returned");
+        }
+    });
+    let closed = sessions::list_sessions_for_game(&db, &game_id).unwrap();
+    assert_eq!(ends_of(&db, &game_id), 1);
+
+    let started = Instant::now();
+    engine.shutdown();
+    assert!(started.elapsed() < POLL_INTERVAL);
+    assert_eq!(ends_of(&db, &game_id), 1, "nothing left to do");
+    let again = sessions::list_sessions_for_game(&db, &game_id).unwrap();
+    assert_eq!(again[0].ended_at_wall, closed[0].ended_at_wall);
+    assert!(closed[0].closed_cleanly);
+    assert!(!engine.is_running());
 }
 
 struct Fixture {
