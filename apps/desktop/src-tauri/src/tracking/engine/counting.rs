@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::{ActiveSession, GameObservation, TrackingSettings};
+use super::{ActiveSession, Front, GameObservation, TrackingSettings};
 use crate::constants::{
     CHECKPOINT_INTERVAL, CLOCK_DRIFT_PPM, CLOCK_OFFSET_MAX_MS, CLOCK_STEP_RECORD_MS,
     FOREGROUND_GRACE, MAX_TICK_GAP_MS, PAUSE_SYNC_WINDOW_MS, PER_MILLION, POLL_INTERVAL,
@@ -160,7 +160,7 @@ pub(super) fn apply_observation(
     // As of the capture that saw them, so a wait for the database after it
     // does not stretch the grace that follows them. The CPU use measured
     // across a pause may be from before it, so it proves nothing after it.
-    if observation.has_foreground_window {
+    if observation.front == Front::Shown {
         session.last_foreground_at = Some(activity_snapshot.captured_at);
     }
 
@@ -767,15 +767,19 @@ fn window_counts(
     }
 
     if activity_snapshot.foreground_supported {
-        if observation.has_foreground_window {
+        if observation.front == Front::Shown {
             return true;
         }
 
         // On Wayland a game that never showed up as the X11 window in front
         // runs as a Wayland window, and whether it has the focus cannot be
-        // told. While no X11 window has it, input alone decides for it. A game
-        // that had the X11 focus before has lost it to a Wayland app.
-        if !activity_snapshot.foreground_known && session.last_foreground_at.is_none() {
+        // told, nor which program has it inside gamescope's window while a
+        // launcher or another game runs there beside the game. Then input
+        // alone decides for a game never seen in front. One seen in front
+        // before has lost the focus.
+        if (!activity_snapshot.foreground_known || observation.front == Front::Unknown)
+            && session.last_foreground_at.is_none()
+        {
             return true;
         }
 

@@ -316,6 +316,26 @@ fn proc_file(pid: u32, file: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// The parent of process `pid`, None once it ended and outside Linux, where
+/// no program a game runs nested in is read.
+pub fn parent_of(pid: u32) -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    return parent_in_stat(&proc_file(pid, "stat")?);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// The parent in the stat line of a process, which follows its name in
+/// brackets, and that name may hold any character.
+#[cfg(any(target_os = "linux", test))]
+fn parent_in_stat(stat: &str) -> Option<u32> {
+    let (_, rest) = stat.rsplit_once(')')?;
+    rest.split_whitespace().nth(1)?.parse().ok()
+}
+
 /// The processes of `ids`, those of `known` kept where their id still names
 /// the same program. Processes that ended since the list was taken, and those
 /// that run no program file, like the system's own, are left out. The path of
@@ -887,6 +907,14 @@ fn names_equal(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stat_names_parent() {
+        assert_eq!(parent_in_stat("4242 (game) S 4200 4242 4242 0"), Some(4200));
+        // A name with brackets and spaces of its own.
+        assert_eq!(parent_in_stat("7 (a) b (c)) R 1 7 7"), Some(1));
+        assert_eq!(parent_in_stat("garbage"), None);
+    }
 
     #[test]
     fn full_path_match() {

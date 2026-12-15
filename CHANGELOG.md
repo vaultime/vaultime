@@ -38,6 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Put a game on hold.** A game you set aside to come back to can be marked On hold, beside Backlog, Playing, Finished and Dropped, on its page, in the command palette and in the library's filter and groups. The journal notes the day you put it on hold. A device with an older Vaultime takes in the backups of this version once it is updated.
 
+### Tracking
+
+- **A game in gamescope counts while its window is in front.** A game that gamescope runs in a window of its own on the desktop, as with `gamescope -- %command%` in Steam's launch options, showed as gamescope in front, so it counted as in the background on X11. It now counts as in front while gamescope's window is, also where gamescope has file capabilities, which hide its program. When gamescope runs a launcher too, as with `gamescope -e -- steam -gamepadui`, or more than one game, which of them you use inside it cannot be told, so a game there counts while you use the PC and gamescope's window is in front.
+
 ### Interface
 
 - **Xbox, HoYoPlay and Amazon Games get symbols of their own.** The library's launchers in the rail show a gamepad for Xbox, sparkles for HoYoPlay and a parcel for Amazon Games, where all three showed the same shop before. Their owners allow no such use of their logos, so these are plain symbols.

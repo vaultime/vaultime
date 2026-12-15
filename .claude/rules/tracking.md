@@ -33,6 +33,12 @@ each step works.
   evdev on Linux, and GameController's extended gamepads on macOS, read on
   the main queue only (`platform/controller/`). Never open keyboards or
   mice directly.
+- gamescope shows the game it runs inside its own window, so its window in
+  front counts for a game whose process runs below it (`observe::fronts`),
+  gamescope known by its program, or by its name where file capabilities
+  hide the program. A launcher or another game below the same gamescope
+  leaves the focus inside it unknown (`Front::Unknown`), so input decides
+  as without a known focus. Launchers start games too and never count so.
 - On Linux SIGTERM, SIGHUP and SIGINT quit Vaultime as the tray's Quit
   does (`platform/quit_signals.rs`), so a logout or a shutdown closes the
   running sessions. The same signal again ends it at once. The AppImage's

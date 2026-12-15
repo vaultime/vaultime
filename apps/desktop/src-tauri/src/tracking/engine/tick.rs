@@ -3,7 +3,7 @@
 
 use super::counting::{Clocks, apply_observation, parse_wall_timestamp, store_pending_flag};
 use super::observe::observe_games;
-use super::{ActiveSession, GameObservation, Kept, Library, TrackingSettings};
+use super::{ActiveSession, Front, GameObservation, Kept, Library, TrackingSettings};
 use crate::constants::MISSED_TICKS_BEFORE_END;
 use crate::db::connection::Database;
 use crate::db::models::Session;
@@ -110,7 +110,7 @@ pub(super) fn act_on(
     } = looked;
     let game_in_front = observed
         .values()
-        .any(|observation| observation.has_foreground_window);
+        .any(|observation| observation.front == Front::Shown);
     seen.note(db, processes, activity, game_in_front, &library.programs);
     seen.look_for_new(processes, |process| library.index.claims(process));
     start_sessions(db, device_id, withheld, live, active, observed);
@@ -151,7 +151,7 @@ pub(super) fn start_sessions(
                 Ok(session) => {
                     info!("session started for game {game_id}: {}", session.id);
                     let active_session =
-                        opened(session, game_id, &at, observation.has_foreground_window);
+                        opened(session, game_id, &at, observation.front == Front::Shown);
                     live.update(
                         &active_session.session_id,
                         active_session.counters(),

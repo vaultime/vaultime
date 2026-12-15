@@ -36,9 +36,9 @@ When Vaultime cannot tell which window is in front or whether you are there, it 
 
 Vaultime reads every device the system reports as a gamepad or joystick under `/dev/input`. It never opens keyboards or mice. Most desktops give the person at the PC access to game controllers. A controller that does not open at first, as before the desktop gave access to it, is tried again at every check. If yours never gives access, controller input is not seen and the log file says so.
 
-## Flatpak and Proton
+## Flatpak, Proton and gamescope
 
-Steam, Heroic, Lutris and itch.io installed through Flatpak are found by discovery, and Vaultime finds the real program of games that run inside a Flatpak sandbox. Games that run through Proton or Wine are recognized by the game's own program, not by Wine's.
+Steam, Heroic, Lutris and itch.io installed through Flatpak are found by discovery, and Vaultime finds the real program of games that run inside a Flatpak sandbox. Games that run through Proton or Wine are recognized by the game's own program, not by Wine's. A game that gamescope runs in a window of its own on your desktop, as with `gamescope -- %command%` in Steam's launch options, counts as in front while gamescope's window is. When gamescope runs a launcher too, as with `gamescope -e -- steam -gamepadui`, or more than one game, Vaultime cannot tell which of them you use inside it, so a game there counts while you use the PC and gamescope's window is in front, also while you browse the launcher.
 
 ## Tray and keyring
 

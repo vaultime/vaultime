@@ -1,16 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::GameObservation;
+use super::{Front, GameObservation};
 use crate::constants::{
     FOLDER_MATCH_LAUNCHERS, INSTALL_FOLDER_REFRESH, PROCESS_ACTIVITY_CPU_PERCENT,
+    PROCESS_ANCESTRY_MAX,
 };
 use crate::db::models::Game;
 use crate::discovery::metadata::is_likely_game_executable;
 use crate::paths::file_name;
 use crate::platform::activity::ActivitySnapshot;
 use crate::platform::process::{
-    ExecutableIndex, FolderIndex, InstallFolder, Mounts, ProcessList, RunningProcess,
+    self, ExecutableIndex, FolderIndex, InstallFolder, Mounts, ProcessList, RunningProcess,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -45,15 +46,81 @@ pub(super) fn observe_games(
         list.cpu_usage(&pids)
     };
 
+    let fronts = fronts(
+        &matched,
+        processes,
+        activity_snapshot.foreground_pid,
+        process::parent_of,
+    );
     matched
         .into_iter()
-        .map(|(game_id, found)| {
+        .zip(fronts)
+        .map(|((game_id, found), front)| {
             (
                 game_id.to_owned(),
-                observe_game_processes(&found, activity_snapshot, &cpu),
+                observe_game_processes(&found, front, &cpu),
             )
         })
         .collect()
+}
+
+/// The programs that show the games they run inside a window of their own,
+/// by the file names of their programs. One whose program cannot be read,
+/// as gamescope given file capabilities, which keep others from reading its
+/// program, goes by its name, which its main thread may take from its
+/// threads, as gamescope's takes `gamescope-wl`.
+const NESTING_PROGRAMS: [&str; 1] = ["gamescope"];
+
+/// The launchers whose games Vaultime finds, by the file names of their
+/// programs, whatever their case: the Linux clients, and the Windows ones
+/// as Wine runs them. Inside gamescope's window their library may have the
+/// focus while a game they started runs there.
+const LAUNCHER_PROGRAMS: [&str; 15] = [
+    "steam",
+    "heroic",
+    "lutris",
+    "itch",
+    "battle.net.exe",
+    "epicgameslauncher.exe",
+    "galaxyclient.exe",
+    "eadesktop.exe",
+    "upc.exe",
+    "ubisoftconnect.exe",
+    "riot client.exe",
+    "riotclientservices.exe",
+    "amazon games.exe",
+    "itch.exe",
+    "wgc.exe",
+];
+
+fn runs_nesting_program(process: &RunningProcess) -> bool {
+    match process.exe_path.as_deref() {
+        Some(path) => file_name(path).is_some_and(|name| NESTING_PROGRAMS.contains(&name)),
+        None => NESTING_PROGRAMS.iter().any(|program| {
+            process
+                .name
+                .strip_prefix(program)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+        }),
+    }
+}
+
+/// Whether `process` runs a launcher, by its program, the Windows program
+/// Wine runs, which its command line names, or its name, by which a script
+/// goes.
+fn runs_launcher(process: &RunningProcess) -> bool {
+    [
+        process.exe_path.as_deref().and_then(file_name),
+        process.command.as_deref().and_then(file_name),
+        Some(process.name.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|name| {
+        LAUNCHER_PROGRAMS
+            .iter()
+            .any(|launcher| name.eq_ignore_ascii_case(launcher))
+    })
 }
 
 /// The programs of the library's games and the install folders of their
@@ -274,22 +341,16 @@ impl FolderCache {
     }
 }
 
+/// What a game whose processes are `matched_processes` does, with `front`
+/// where the window in front leaves it.
 fn observe_game_processes(
     matched_processes: &[&RunningProcess],
-    activity_snapshot: &ActivitySnapshot,
+    front: Front,
     cpu: &HashMap<u32, f32>,
 ) -> GameObservation {
     if matched_processes.is_empty() {
         return GameObservation::default();
     }
-
-    let has_foreground_window = activity_snapshot
-        .foreground_pid
-        .is_some_and(|foreground_pid| {
-            matched_processes
-                .iter()
-                .any(|process| process.pid == foreground_pid)
-        });
 
     let has_process_activity = matched_processes.iter().any(|process| {
         cpu.get(&process.pid)
@@ -298,7 +359,75 @@ fn observe_game_processes(
 
     GameObservation {
         is_running: true,
-        has_foreground_window,
+        front,
         has_process_activity,
     }
+}
+
+/// Where the window in front, of process `front`, leaves each of `games` by
+/// its processes: shown where it is a window of the game's own, or the
+/// window of a program that shows the games it runs nested in it, of
+/// `processes`, with the game running below it by `parent_of`, which names
+/// each process's parent. Launchers start the games they run too, so only
+/// such a program counts for the programs below it, and a launcher or
+/// another game below it makes which of them has the focus there unknown.
+pub(super) fn fronts(
+    games: &[(&str, Vec<&RunningProcess>)],
+    processes: &[RunningProcess],
+    front: Option<u32>,
+    parent_of: impl Fn(u32) -> Option<u32>,
+) -> Vec<Front> {
+    let own = |found: &[&RunningProcess]| {
+        front.is_some_and(|front| found.iter().any(|process| process.pid == front))
+    };
+    let nesting = front.filter(|&front| {
+        processes
+            .iter()
+            .any(|process| process.pid == front && runs_nesting_program(process))
+    });
+    let Some(nesting) = nesting else {
+        return games
+            .iter()
+            .map(|(_, found)| {
+                if own(found) {
+                    Front::Shown
+                } else {
+                    Front::Hidden
+                }
+            })
+            .collect();
+    };
+    let below = |pid| descends_from(pid, nesting, &parent_of);
+    let nested: Vec<bool> = games
+        .iter()
+        .map(|(_, found)| found.iter().any(|process| below(process.pid)))
+        .collect();
+    let alone = nested.iter().filter(|&&nested| nested).count() == 1
+        && !processes
+            .iter()
+            .any(|process| runs_launcher(process) && below(process.pid));
+    games
+        .iter()
+        .zip(nested)
+        .map(|((_, found), nested)| match (own(found), nested) {
+            (true, _) => Front::Shown,
+            (false, true) if alone => Front::Shown,
+            (false, true) => Front::Unknown,
+            (false, false) => Front::Hidden,
+        })
+        .collect()
+}
+
+/// Whether process `pid` runs below `ancestor`, looking up to
+/// `PROCESS_ANCESTRY_MAX` parents.
+fn descends_from(pid: u32, ancestor: u32, parent_of: impl Fn(u32) -> Option<u32>) -> bool {
+    let mut current = pid;
+    for _ in 0..PROCESS_ANCESTRY_MAX {
+        match parent_of(current) {
+            Some(parent) if parent == ancestor => return true,
+            Some(parent) if parent != 0 && parent != current => current = parent,
+            _ => return false,
+        }
+    }
+    false
 }

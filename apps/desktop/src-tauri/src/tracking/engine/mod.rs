@@ -70,6 +70,8 @@ pub use observe::FolderMatch;
 use observe::GameIndex;
 pub use observe::folder_match;
 #[cfg(test)]
+use observe::fronts;
+#[cfg(test)]
 use observe::observe_games;
 #[cfg(test)]
 use observe::own_folder;
@@ -321,8 +323,22 @@ struct Kept {
 #[derive(Debug, Clone, Copy, Default)]
 struct GameObservation {
     is_running: bool,
-    has_foreground_window: bool,
+    front: Front,
     has_process_activity: bool,
+}
+
+/// Where the window in front leaves a game.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Front {
+    /// It shows the game.
+    Shown,
+    /// It may show the game, as the window of gamescope with the game in it
+    /// beside a launcher or another game, which of them has the focus there
+    /// not told.
+    Unknown,
+    /// It shows another program, or none is in front.
+    #[default]
+    Hidden,
 }
 
 /// Handle to the background tracker thread.

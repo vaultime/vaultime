@@ -75,6 +75,10 @@ pub const FOLDER_MATCH_LAUNCHERS: [&str; 14] = [
 ];
 /// Grace period so a quick alt-tab does not count as idle.
 pub const FOREGROUND_GRACE: Duration = Duration::from_secs(15);
+/// How many parents up from a game's process Vaultime looks for the
+/// program it runs nested in, far more than gamescope, Steam's launch
+/// wrapper, Proton and Wine put between them.
+pub const PROCESS_ANCESTRY_MAX: usize = 32;
 /// How long the tracker reuses install folders with their links resolved
 /// before it asks the file system again.
 pub const INSTALL_FOLDER_REFRESH: Duration = Duration::from_mins(10);

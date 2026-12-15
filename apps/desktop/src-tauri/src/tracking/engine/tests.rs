@@ -13,7 +13,7 @@ const ENGINE_PC: &str = "test-pc";
 /// A game in front that uses the CPU.
 const PLAYING: GameObservation = GameObservation {
     is_running: true,
-    has_foreground_window: true,
+    front: Front::Shown,
     has_process_activity: true,
 };
 
@@ -1906,7 +1906,7 @@ fn wayland_counts_never_focused_games() {
     let f = fixture();
     let session = session_after(&f, Duration::from_secs(5), chrono::Duration::seconds(5));
     let behind = GameObservation {
-        has_foreground_window: false,
+        front: Front::Hidden,
         ..PLAYING
     };
     let wayland_window_in_front = ActivitySnapshot {
@@ -1936,6 +1936,153 @@ fn wayland_counts_never_focused_games() {
 }
 
 #[test]
+fn nested_game_shows_in_front() {
+    // gamescope (10) runs Steam's wrapper (20), which runs the game (30).
+    // Steam (5) started gamescope.
+    const STEAM: u32 = 5;
+    const GAMESCOPE: u32 = 10;
+    let parents = HashMap::from([(30, 20), (20, GAMESCOPE), (GAMESCOPE, STEAM), (STEAM, 1)]);
+    let parent_of = |pid| parents.get(&pid).copied();
+    let game = running(30, "game", Some("/games/game"));
+    let processes = [
+        running(STEAM, "steam", Some("/steam/ubuntu12_32/steam")),
+        running(GAMESCOPE, "gamescope-wl", Some("/usr/bin/gamescope")),
+        running(20, "reaper", Some("/steam/ubuntu12_32/reaper")),
+        game.clone(),
+    ];
+    let games = [("game", vec![&game])];
+    let front = |pid| fronts(&games, &processes, pid, parent_of);
+    assert_eq!(front(Some(30)), [Front::Shown]);
+    assert_eq!(front(Some(GAMESCOPE)), [Front::Shown]);
+    // A launcher started the game too, but shows no game in its window.
+    assert_eq!(front(Some(STEAM)), [Front::Hidden]);
+    assert_eq!(front(None), [Front::Hidden]);
+    // gamescope in front with another game nested.
+    let elsewhere = HashMap::from([(30, STEAM)]);
+    assert_eq!(
+        fronts(&games, &processes, Some(GAMESCOPE), |pid| elsewhere
+            .get(&pid)
+            .copied()),
+        [Front::Hidden]
+    );
+}
+
+/// A process of `pid` running the program at `path`, named `name`.
+fn running(pid: u32, name: &str, path: Option<&str>) -> RunningProcess {
+    RunningProcess::new(pid, name.into(), path.map(str::to_owned), None)
+}
+
+#[test]
+fn unreadable_gamescope_goes_by_name() {
+    // With file capabilities gamescope's program cannot be read.
+    const GAMESCOPE: u32 = 10;
+    let parent_of = |pid| (pid == 30).then_some(GAMESCOPE);
+    let game = running(30, "game", Some("/games/game"));
+    let games = [("game", vec![&game])];
+    for (name, shown) in [
+        ("gamescope", true),
+        ("gamescope-wl", true),
+        ("gamescopereaper", false),
+        ("steam", false),
+    ] {
+        let processes = [running(GAMESCOPE, name, None), game.clone()];
+        let expected = if shown { Front::Shown } else { Front::Hidden };
+        assert_eq!(
+            fronts(&games, &processes, Some(GAMESCOPE), parent_of),
+            [expected],
+            "{name}"
+        );
+    }
+    // A program that can be read goes by it, whatever its name.
+    let renamed = [
+        running(GAMESCOPE, "gamescope", Some("/usr/bin/sh")),
+        game.clone(),
+    ];
+    assert_eq!(
+        fronts(&games, &renamed, Some(GAMESCOPE), parent_of),
+        [Front::Hidden]
+    );
+}
+
+#[test]
+fn shared_gamescope_leaves_focus_unknown() {
+    // gamescope (10) runs Steam (20), which runs two games (30 and 40). The
+    // other game (50) runs outside.
+    const GAMESCOPE: u32 = 10;
+    const STEAM: u32 = 20;
+    let parents = HashMap::from([(STEAM, GAMESCOPE), (30, STEAM), (40, STEAM), (50, 1)]);
+    let parent_of = |pid| parents.get(&pid).copied();
+    let (a, b, outside) = (
+        running(30, "a", Some("/games/a")),
+        running(40, "b.exe", Some("/wine/wine64-preloader")),
+        running(50, "c", Some("/games/c")),
+    );
+    let gamescope = running(GAMESCOPE, "gamescope-wl", Some("/usr/bin/gamescope"));
+    let steam = running(STEAM, "steam", Some("/steam/ubuntu12_32/steam"));
+    let wrapper = running(STEAM, "reaper", Some("/steam/ubuntu12_32/reaper"));
+    let games = [
+        ("a", vec![&a]),
+        ("b", vec![&b]),
+        ("outside", vec![&outside]),
+    ];
+    let processes = [gamescope.clone(), steam.clone(), a.clone(), b.clone()];
+    assert_eq!(
+        fronts(&games, &processes, Some(GAMESCOPE), parent_of),
+        [Front::Unknown, Front::Unknown, Front::Hidden]
+    );
+    // One game beside Steam's library.
+    let one = [("a", vec![&a])];
+    let with_steam = [gamescope.clone(), steam, a.clone()];
+    assert_eq!(
+        fronts(&one, &with_steam, Some(GAMESCOPE), parent_of),
+        [Front::Unknown]
+    );
+    // A launcher Wine runs, named by its command line.
+    let galaxy = RunningProcess::new(
+        STEAM,
+        "GalaxyClient.ex".into(),
+        Some("/wine/wine64-preloader".into()),
+        Some(r"C:\Program Files (x86)\GOG Galaxy\GalaxyClient.exe".into()),
+    );
+    let with_galaxy = [gamescope.clone(), galaxy, a.clone()];
+    assert_eq!(
+        fronts(&one, &with_galaxy, Some(GAMESCOPE), parent_of),
+        [Front::Unknown]
+    );
+    // Alone in it behind a launch wrapper, the game has the focus there.
+    let alone = [gamescope, wrapper, a.clone()];
+    assert_eq!(
+        fronts(&one, &alone, Some(GAMESCOPE), parent_of),
+        [Front::Shown]
+    );
+}
+
+#[test]
+fn unknown_focus_asks_input() {
+    let f = fixture();
+    let session = session_after(&f, Duration::from_secs(5), chrono::Duration::seconds(5));
+    let (settings, now) = (settings(), Instant::now());
+    let unknown = GameObservation {
+        front: Front::Unknown,
+        ..PLAYING
+    };
+    let working = desktop_at(now, Duration::ZERO);
+    assert!(should_count_as_active(
+        &session, unknown, &settings, &working, now
+    ));
+    let away = desktop_at(now, settings.idle_threshold);
+    assert!(!should_count_as_active(
+        &session, unknown, &settings, &away, now
+    ));
+    // Seen in front before, it has lost the focus once the grace ran out.
+    let mut seen = session;
+    seen.last_foreground_at = now.checked_sub(FOREGROUND_GRACE + Duration::from_secs(1));
+    assert!(!should_count_as_active(
+        &seen, unknown, &settings, &working, now
+    ));
+}
+
+#[test]
 fn signals_decide_activity_as_documented() {
     let f = fixture();
     let mut session = session_after(&f, Duration::from_secs(5), chrono::Duration::seconds(5));
@@ -1944,7 +2091,7 @@ fn signals_decide_activity_as_documented() {
     let quiet = settings.idle_threshold + Duration::from_secs(1);
     let in_front = PLAYING;
     let behind = GameObservation {
-        has_foreground_window: false,
+        front: Front::Hidden,
         ..in_front
     };
     let still = GameObservation {
@@ -2610,7 +2757,7 @@ fn long_tick_active_near_input() {
     assert_eq!(back_late, [(false, ms(8)), (true, ms(2))]);
     // A game not in front at its end is idle, as when it left is not known.
     let behind = GameObservation {
-        has_foreground_window: false,
+        front: Front::Hidden,
         ..PLAYING
     };
     let behind = parts(&session, behind, &read_at_end(minutes(2)));
@@ -2715,7 +2862,7 @@ fn wait_counts_from_seen_play() {
     // A game seen played before a tick that waited.
     // It left the front during the wait, while input went on elsewhere.
     let behind = GameObservation {
-        has_foreground_window: false,
+        front: Front::Hidden,
         ..PLAYING
     };
     let windowed = |at| desktop_at(at, Duration::ZERO);
