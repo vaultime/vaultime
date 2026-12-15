@@ -209,11 +209,18 @@ jobs:
             apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage*
           if-no-files-found: error
 
+  # The AppImage mounts itself over FUSE as on a desktop, which needs the
+  # device, the right to mount and no AppArmor profile that forbids it, so
+  # its runs check that it runs from its copy while the mount goes. The
+  # smoke test gives it a home of its own, as the job's belongs to the
+  # runner's user.
   linux-smoke:
     name: Smoke test (${{ matrix.image }})
     needs: linux
     runs-on: ubuntu-24.04
-    container: ${{ matrix.image }}
+    container:
+      image: ${{ matrix.image }}
+      options: ${{ matrix.options }}
     strategy:
       fail-fast: false
       matrix:
@@ -226,8 +233,10 @@ jobs:
             package: rpm
           - image: archlinux:latest
             package: AppImage
+            options: --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined
           - image: opensuse/tumbleweed
             package: AppImage
+            options: --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined
     defaults:
       run:
         shell: bash

@@ -7,6 +7,10 @@
 #
 #   scripts/linux-package.sh            build and test
 #   scripts/linux-package.sh --test     only test the bundles in dist-linux/
+#
+# The AppImage's check needs a Docker host that gives containers FUSE, and
+# stops before the build where it gives none. VAULTIME_PACKAGE_WITHOUT_FUSE=1
+# checks the AppImage extracted alone there, which leaves its copy unchecked.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && { pwd -W 2>/dev/null || pwd; })"
@@ -16,6 +20,21 @@ export MSYS_NO_PATHCONV=1
 # shellcheck source=scripts/docker-worktree.sh
 . "$(dirname "$0")/docker-worktree.sh"
 tag=$(worktree_tag "$repo")
+
+# The AppImage mounts itself through FUSE as on a desktop, so the check
+# sees its mount end at the logout while Vaultime quits from its copy.
+fuse=(--device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined)
+if ! probe=$(docker run --rm "${fuse[@]}" archlinux:latest test -c /dev/fuse 2>&1); then
+  why="this Docker host gives containers no FUSE: ${probe:-no /dev/fuse in the container}"
+  if [ "${VAULTIME_PACKAGE_WITHOUT_FUSE:-}" != 1 ]; then
+    echo "$why" >&2
+    echo "The AppImage's check needs it to see the AppImage run from its copy. Set VAULTIME_PACKAGE_WITHOUT_FUSE=1 to check it extracted alone." >&2
+    exit 1
+  fi
+  echo "$why"
+  echo "The AppImage is checked extracted alone, as VAULTIME_PACKAGE_WITHOUT_FUSE asks, which leaves its copy unchecked."
+  fuse=()
+fi
 
 if [ "${1:-}" != "--test" ]; then
   image=$(docker build -q -t vaultime-linux-build "$repo/packaging/linux")
@@ -66,10 +85,6 @@ smoke() {
     --mount "type=bind,source=$repo/packaging/linux/smoke-test.sh,target=/smoke-test.sh,readonly" \
     "$1" bash /smoke-test.sh "/pkg/$2" || status=1
 }
-
-# The AppImage mounts itself through FUSE as on a desktop, so the check
-# sees its mount end at the logout while Vaultime quits from its copy.
-fuse=(--device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined)
 
 smoke debian:12 "$deb"
 smoke ubuntu:24.04 "$deb"

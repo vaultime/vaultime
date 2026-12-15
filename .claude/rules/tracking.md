@@ -329,10 +329,12 @@ each step works.
   leaves that copy in place, sends SIGTERM to every process of its scope
   and checks that it quit as the tray's Quit does, and that a copies'
   folder another user holds sends a start to the mount with its log
-  line. `scripts/linux-package.sh` gives its containers FUSE, so the
-  mount goes there too, and one more start there has the runtime extract
-  the AppImage, which has to run in place, while the release's containers
-  have none and the AppImage runs in place there.
+  line. `scripts/linux-package.sh` and the release's smoke test give the
+  AppImage's containers FUSE, so the mount goes there too, and one more
+  start there has the runtime extract the AppImage, which has to run in
+  place. `linux-package.sh` stops before its build on a Docker host that
+  gives containers no FUSE, unless `VAULTIME_PACKAGE_WITHOUT_FUSE=1` asks
+  to check the AppImage extracted alone.
 - A Mac holds an `NSProcessInfo` activity while Vaultime runs, so App Nap
   never slows the tracker's ticks, and an observer of AppKit's activation
   reports keeps the front app for the tracker. A start from the login item

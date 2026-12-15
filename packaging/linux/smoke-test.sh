@@ -63,6 +63,11 @@ if [[ "$package" == *.AppImage ]]; then
   if [ -c /dev/fuse ]; then
     mounted=1
   fi
+  # A home of the player's own, as on a desktop, where a CI runner's may
+  # belong to another user, under which the AppImage makes no copy.
+  HOME=$(mktemp -d /root/home.XXXXXX)
+  export HOME
+  unset XDG_DATA_HOME XDG_CACHE_HOME XDG_CONFIG_HOME XDG_STATE_HOME
 else
   app=(vaultime)
 fi
@@ -94,6 +99,9 @@ out=$(mktemp)
 
 fail() {
   echo "smoke test FAILED: $1"
+  # Where the AppImage runs from and why, which the tail may leave out.
+  echo "--- the AppImage's start"
+  cat "$out" "$log_dir"/*.log 2>/dev/null | grep -F "[vaultime_lib::appimage]" | awk '!seen[$0]++' || true
   echo "--- app output"; tail -n "$log_tail_lines" "$out"
   echo "--- app log"; tail -n "$log_tail_lines" "$log_dir"/*.log 2>/dev/null || true
   exit 1

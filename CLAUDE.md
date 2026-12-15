@@ -204,7 +204,8 @@ of the scripts as `scripts/*.test.mjs` for `node --test`.
 
 - `scripts/linux-check.sh`: the Linux CI checks of both crates.
 - `scripts/linux-package.sh`: builds the Linux packages on Ubuntu 22.04 and
-  starts them on Debian, Ubuntu, Fedora, Arch and openSUSE.
+  starts them on Debian, Ubuntu, Fedora, Arch and openSUSE. The AppImage's
+  check needs FUSE in containers, or `VAULTIME_PACKAGE_WITHOUT_FUSE=1`.
 - `scripts/api-tests.sh`: every server test, also those against PostgreSQL
   (feature `db-tests`), which a plain `cargo test` leaves out.
 - `scripts/cloud-e2e.sh`: a cloud round trip of the core against the server
