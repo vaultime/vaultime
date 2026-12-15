@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 // Only as many covers as fit in one row. The columns grow with the page.
 const VISIBLE = ["", "", "", "hidden @lg:flex", "hidden @4xl:flex", "hidden @5xl:flex", "hidden @6xl:flex"];
 
-/** The games played recently, one row of covers. */
+/** The games to pick up where you left off, in their order, one row of covers. */
 export function Shelf({
   games,
   playing,
@@ -25,14 +25,14 @@ export function Shelf({
 }) {
   return (
     <section aria-labelledby="shelf-title" className="@container px-(--gutter) pt-8">
-      <div className="flex items-baseline justify-between">
+      <div className="flex items-baseline justify-between gap-4">
         <h2 id="shelf-title" className="font-display text-lg">
-          Continue playing
+          Pick up where you left off
         </h2>
         <button
           type="button"
           onClick={onShowAll}
-          className="text-sm text-accent transition-colors hover:text-text focus-visible:underline focus-visible:outline-none"
+          className="shrink-0 text-sm text-accent transition-colors hover:text-text focus-visible:underline focus-visible:outline-none"
         >
           All {totalCount} games
         </button>
@@ -55,9 +55,7 @@ export function Shelf({
               {/* When and how long on two lines where the cover is narrow. */}
               <span className="flex flex-col gap-x-2 text-ui text-faint @lg:flex-row @lg:items-baseline @lg:justify-between">
                 <span className={cn("truncate", playing.has(summary.game.id) && "text-accent")}>
-                  {playing.has(summary.game.id)
-                    ? "Playing now"
-                    : summary.lastPlayedAt && <LastPlayed at={summary.lastPlayedAt} />}
+                  {playing.has(summary.game.id) ? "Playing now" : <LastPlayed at={summary.lastPlayedAt} />}
                 </span>
                 <span className="shrink-0 tabular-nums">{formatHoursShort(summary.totalMs)}</span>
               </span>

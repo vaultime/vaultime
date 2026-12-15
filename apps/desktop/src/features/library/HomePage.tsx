@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { useHeldBack } from "@/features/phone/held-back";
 import { ReadStatus } from "@/features/phone/ReadStatus";
 import { LIVE_TOTALS_REFRESH_MS, RECENT_DAYS } from "@/lib/constants";
+import { pickUpGames } from "@/lib/pick-up";
 import { PHONE } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import type { RecentPlay } from "@/lib/types";
@@ -59,7 +60,7 @@ export function HomePage() {
     held.map((play) => visible.find((summary) => summary.game.id === play.gameId)).find(Boolean) ??
     visible.find((summary) => summary.lastPlayedAt) ??
     null;
-  const shelf = visible.filter((summary) => summary.lastPlayedAt && summary !== featured);
+  const shelf = pickUpGames(visible, featured?.game.id ?? null);
 
   // Waits for the last days too, so the hero's sentence does not change as it shows.
   if (!loaded || (featured && !recent && !recentError)) return null;

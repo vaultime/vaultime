@@ -145,6 +145,15 @@ if (params.get("quiet") === "1") {
   sessions.splice(0, sessions.length, ...kept);
 }
 
+// The fourth game, set to Playing, waits since the summer, so Home offers
+// it to pick up again. Its play of the last months went to the first game.
+const LEFT_ALONE_DAYS = 75;
+for (const session of sessions) {
+  if (session.game_id === games[3].id && Date.parse(session.started_at_wall) >= now - LEFT_ALONE_DAYS * DAY_MS) {
+    session.game_id = games[0].id;
+  }
+}
+
 if (params.get("sidebyside") === "1") {
   const midnight = new Date(now);
   midnight.setHours(0, 0, 0, 0);

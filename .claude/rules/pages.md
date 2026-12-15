@@ -62,6 +62,9 @@ The pages, their design system, their tests and the website.
   The palette leaves out the notes of hidden games and of copies no line
   of their game shows, and dates and sorts a note by the line that shows
   it.
+- Home's row comes from `lib/pick-up.ts`: games in progress first, each by
+  the later of its last play and its launcher's last played day from an
+  import, and never a Finished or Dropped game.
 
 ## Design
 

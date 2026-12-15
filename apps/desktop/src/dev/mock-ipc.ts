@@ -218,6 +218,7 @@ let statusChanges: GameStatusChange[] =
   scenario === "empty"
     ? []
     : [
+        { id: "status-0", game_id: "game-4", status: "playing", changed_at: iso(now - 200 * DAY_MS) },
         { id: "status-1", game_id: "game-5", status: "backlog", changed_at: iso(now - 30 * DAY_MS) },
         { id: "status-2", game_id: "game-6", status: "playing", changed_at: iso(now - 20 * DAY_MS) },
         { id: "status-3", game_id: "game-2", status: "finished", changed_at: iso(now - DAY_MS - 3 * HOUR_MS) },
