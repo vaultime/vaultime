@@ -25,6 +25,8 @@ vi.mock("@/lib/tauri", () => ({
   listSettings: vi.fn(),
   setSetting: vi.fn(async () => {}),
   getBackgroundImage: vi.fn(async () => null),
+  setBackgroundImage: vi.fn(async () => "data:image/jpeg;base64,cGljdHVyZQ=="),
+  clearBackgroundImage: vi.fn(async () => true),
   setWindowLook: vi.fn(async () => true),
 }));
 vi.mock("@/lib/game-tint", async (original) => ({
@@ -212,6 +214,52 @@ describe("a start", () => {
       </SettingsProvider>,
     );
     expect((await screen.findByLabelText("Backdrop")).textContent).toBe("/covers/orange.jpg");
+  });
+});
+
+/** Picks a picture and removes it, and shows the picture the page holds. */
+function PictureProbe() {
+  const { background, chooseBackground, clearBackground } = useAppearance();
+  return (
+    <>
+      <output aria-label="Picture">{background ?? "none"}</output>
+      <button type="button" onClick={() => void chooseBackground("C:/pictures/sky.png")}>
+        Choose
+      </button>
+      <button type="button" onClick={() => void clearBackground()}>
+        Remove
+      </button>
+    </>
+  );
+}
+
+describe("the background picture", () => {
+  it("removes it after its import", async () => {
+    // The core still imports the picture as the player removes it.
+    vi.mocked(api.listSettings).mockResolvedValueOnce([]);
+    let imported: (picture: string) => void = () => {};
+    vi.mocked(api.setBackgroundImage).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          imported = resolve;
+        }),
+    );
+    vi.mocked(api.clearBackgroundImage).mockClear();
+    render(
+      <SettingsProvider>
+        <AppearanceProvider>
+          <PictureProbe />
+        </AppearanceProvider>
+      </SettingsProvider>,
+    );
+    await waitFor(() => expect(api.getBackgroundImage).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "Choose" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(api.setBackgroundImage).toHaveBeenCalled());
+    expect(api.clearBackgroundImage).not.toHaveBeenCalled();
+    await act(async () => imported("data:image/jpeg;base64,cGljdHVyZQ=="));
+    await waitFor(() => expect(api.clearBackgroundImage).toHaveBeenCalledOnce());
+    await waitFor(() => expect(screen.getByLabelText("Picture").textContent).toBe("none"));
   });
 });
 

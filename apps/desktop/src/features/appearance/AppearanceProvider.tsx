@@ -324,10 +324,19 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     }
   });
 
+  // The core imports a picture off its lane of commands but removes it on
+  // the lane, so a removal sent while an import runs would end first. Each
+  // call of the picture waits for the one before it, so the last one wins.
+  const lastPictureCall = useRef<Promise<unknown>>(Promise.resolve());
+  const inTurn = useCallback(<T,>(call: () => Promise<T>): Promise<T> => {
+    const sent = lastPictureCall.current.then(call);
+    lastPictureCall.current = sent.catch(() => {});
+    return sent;
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
-    api
-      .getBackgroundImage()
+    inTurn(() => api.getBackgroundImage())
       .then((picture) => {
         if (cancelled) return;
         setBackground(picture);
@@ -337,28 +346,28 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [inTurn]);
 
   const chooseBackground = useCallback(
     async (path: string) => {
-      setBackground(await api.setBackgroundImage(path));
+      setBackground(await inTurn(() => api.setBackgroundImage(path)));
       change({ source: "picture" });
     },
-    [change],
+    [change, inTurn],
   );
 
   const pickGameBackground = useCallback(
     async (gameId: string) => {
-      setBackground(await api.setBackgroundFromGame(gameId));
+      setBackground(await inTurn(() => api.setBackgroundFromGame(gameId)));
       change({ source: "picture" });
     },
-    [change],
+    [change, inTurn],
   );
 
   const clearBackground = useCallback(async () => {
-    await api.clearBackgroundImage();
+    await inTurn(() => api.clearBackgroundImage());
     setBackground(null);
-  }, []);
+  }, [inTurn]);
 
   const value = useMemo<AppearanceState>(
     () => ({
