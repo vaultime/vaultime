@@ -43,11 +43,45 @@ static ON_QUIT: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
 /// From then on the others wait for the quit, and the same signal once more
 /// insists, as a second Ctrl+C does, and ends Vaultime at once. A signal
 /// the process started out ignoring, as under `nohup`, stays ignored. A
-/// second call does nothing.
+/// second call does nothing. Signals `hold_back` kept waiting come once they
+/// are caught, also where that fails, then as by default.
 pub fn watch(early: impl FnOnce(libc::c_int) + Send + 'static) -> io::Result<()> {
     if WATCHING.swap(true, Ordering::SeqCst) {
         return Ok(());
     }
+    let caught = catch(early);
+    let let_through = mask(libc::SIG_UNBLOCK);
+    caught.and(let_through)
+}
+
+/// Keeps the signals to quit waiting on this thread, and through an exec
+/// in the program it runs, until `watch` catches them there, as a start
+/// does from the mark it leaves in its copy of the `AppImage` on, see
+/// `appimage`. Calls only what a hook before an exec may call.
+pub fn hold_back() -> io::Result<()> {
+    mask(libc::SIG_BLOCK)
+}
+
+/// Blocks or lets through, by `how`, the signals to quit on this thread,
+/// with what a hook before an exec may call alone.
+fn mask(how: libc::c_int) -> io::Result<()> {
+    // SAFETY: an all zero set is a valid one, which the calls fill and read
+    // while it lives, and the calls are safe in a hook before an exec.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut set);
+        for signal in QUIT_SIGNALS {
+            libc::sigaddset(&raw mut set, signal);
+        }
+        match libc::pthread_sigmask(how, &raw const set, std::ptr::null_mut()) {
+            0 => Ok(()),
+            failed => Err(io::Error::from_raw_os_error(failed)),
+        }
+    }
+}
+
+/// What `watch` does on its first call.
+fn catch(early: impl FnOnce(libc::c_int) + Send + 'static) -> io::Result<()> {
     let (mut reader, writer) = UnixStream::pair()?;
     // The handler never waits on a full buffer, which drops a signal instead.
     writer.set_nonblocking(true)?;
@@ -115,11 +149,18 @@ fn end_at_once(signal: libc::c_int) {
     end_as(signal);
 }
 
-/// Ends Vaultime as `signal` does by default.
+/// Ends Vaultime as `signal` does by default, also on a thread that holds
+/// it back, as the watcher does that started while `hold_back` held.
 fn end_as(signal: libc::c_int) {
-    // SAFETY: puts back the default of a quit signal, which ends the process.
+    // SAFETY: puts back the default of a quit signal, which ends the process
+    // once this thread lets it through, on a set that lives through the
+    // calls.
     unsafe {
         libc::signal(signal, libc::SIG_DFL);
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut set);
+        libc::sigaddset(&raw mut set, signal);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const set, std::ptr::null_mut());
         libc::raise(signal);
     }
 }
@@ -197,6 +238,11 @@ mod tests {
     /// What a copy prints as a signal ends it before it runs, with the
     /// signal after it.
     const ENDING: &str = "ends before it runs:";
+    /// Set in a copy of this test that gets a signal while it holds the
+    /// signals back, as a start through the exec of its copy.
+    const CHILD_HELD: &str = "VAULTIME_QUIT_SIGNAL_HELD";
+    /// What that copy prints once the signal waits.
+    const WAITS: &str = "the signal waits";
     /// Set in a copy of this test that gets a signal while its setup starts
     /// what a quit closes.
     const CHILD_SETUP: &str = "VAULTIME_QUIT_SIGNAL_SETUP";
@@ -339,6 +385,34 @@ mod tests {
         println!("{READY}");
         thread::sleep(POLL_INTERVAL * 4);
         panic!("no signal ended it");
+    }
+
+    /// Holds the signals back, gets one, as a start may through the exec of
+    /// its copy, and catches them.
+    fn catch_held_back() -> ! {
+        hold_back().unwrap();
+        // SAFETY: signals this thread, which holds it back.
+        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+        println!("{WAITS}");
+        watch(|signal| println!("{ENDING} {signal}")).unwrap();
+        thread::sleep(POLL_INTERVAL * 4);
+        panic!("the signal never came");
+    }
+
+    #[test]
+    fn held_back_signal_waits() {
+        if std::env::var_os(CHILD_HELD).is_some() {
+            catch_held_back();
+        }
+        let mut child = copy_of("held_back_signal_waits", CHILD_HELD, "1".as_ref());
+        let mut lines = BufReader::new(child.stdout.take().unwrap())
+            .lines()
+            .map_while(Result::ok);
+        wait_for_line(&mut lines, WAITS);
+        // Once caught, as one that came before the start is up.
+        wait_for_line(&mut lines, &format!("{ENDING} {}", libc::SIGTERM));
+        let status = child.wait().unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGTERM));
     }
 
     #[test]

@@ -807,8 +807,11 @@ fn leave_mark(ready: &Ready) -> io::Result<PathBuf> {
 /// mount into the copy, as `WebKit` starts its helpers from there. The
 /// shared lock on the copy stays through the exec, and the mark of this
 /// start goes into the copy first, named by this process, which the exec
-/// keeps. The mark stays where the exec fails, so the next start reads the
-/// copy. Returns only where the exec failed, and why.
+/// keeps. From then on the signals to quit wait, through the exec and
+/// `AppRun`, until the copy's program catches them, see
+/// `quit_signals::hold_back`, so none ends the start with its mark left.
+/// The mark stays where the exec fails, so the next start reads the copy.
+/// Returns only where the exec failed, and why.
 fn start(ready: Ready, mount: &Path, root: &Path, steps: &[String]) -> io::Error {
     // `AppRun` names the mount by the path `APPDIR` gives, the program it
     // starts and the folder it runs in by the full path.
@@ -830,6 +833,14 @@ fn start(ready: Ready, mount: &Path, root: &Path, steps: &[String]) -> io::Error
     });
     if let Some(inside) = inside {
         command.current_dir(ready.copy.join(inside));
+    }
+    if let Err(error) = crate::platform::quit_signals::hold_back() {
+        return error;
+    }
+    // SAFETY: the hook only blocks signals again, which a hook before an
+    // exec may do, should the exec let them through for its program.
+    unsafe {
+        command.pre_exec(crate::platform::quit_signals::hold_back);
     }
     let mark = match leave_mark(&ready) {
         Ok(mark) => mark,
@@ -3193,6 +3204,7 @@ mod tests {
         assert_eq!(lines[4], "true", "the steps handed over and taken out");
         assert_eq!(lines[5], "true", "the start's mark, named by the process");
         assert_eq!(lines[6], "true", "the copies' folder checked again");
+        assert_eq!(lines[7], "true", "the signals to quit wait for its catch");
         assert!(
             use_lock(&copy, Lock::Alone).unwrap().is_none(),
             "the copy's program holds it"
@@ -3207,6 +3219,19 @@ mod tests {
             !run_mark(&copy, child_pid(&lines)).exists(),
             "gone once it was up"
         );
+    }
+
+    /// Whether this thread holds back every signal to quit, by its status.
+    fn holds_back_quit_signals() -> bool {
+        let status = fs::read_to_string("/proc/thread-self/status").unwrap();
+        let blocked = status
+            .lines()
+            .find_map(|line| line.strip_prefix("SigBlk:"))
+            .unwrap();
+        let mask = u64::from_str_radix(blocked.trim(), 16).unwrap();
+        crate::platform::quit_signals::QUIT_SIGNALS
+            .iter()
+            .all(|&signal| mask & (1 << (signal - 1)) != 0)
     }
 
     /// The process a copy's report names.
@@ -3345,8 +3370,9 @@ mod tests {
             .lines()
             .any(|line| Path::new(line) == lock);
         let marked = run_mark(&copy, std::process::id()).exists();
+        let held = holds_back_quit_signals();
         let report = format!(
-            "{}\n{}\n{}\n{inherited}\n{handed}\n{marked}\n{checked}\n",
+            "{}\n{}\n{}\n{inherited}\n{handed}\n{marked}\n{checked}\n{held}\n",
             std::process::id(),
             std::env::current_dir().unwrap().display(),
             copy.display()

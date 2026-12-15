@@ -177,9 +177,12 @@ each step works.
 - On Linux SIGTERM, SIGHUP and SIGINT quit Vaultime as the tray's Quit
   does (`platform/quit_signals.rs`), so a logout or a shutdown closes the
   running sessions. A start catches them right after `run_from_copy`,
-  Game Mode's too (`desktop::catch_quit_signals`), and one that comes
-  before the core is up, as during the wait for Game Mode or for the lock
-  or the boot, ends it as an end decided before the core opens:
+  Game Mode's too (`desktop::catch_quit_signals`), and a start that
+  execs its copy holds them back from its mark on through the exec
+  (`quit_signals::hold_back`) until the copy's program catches them. One
+  that comes before the core is up, as during the wait for Game Mode or
+  for the lock or the boot, ends it as an end decided before the core
+  opens:
   `copy_works`, then the signal's own end. Once the core is up the setup
   hands them the quit (`quit_signals::quit_with`), the desktop's as it
   starts the tracker and manages it, so a signal meanwhile waits and the
@@ -297,8 +300,9 @@ each step works.
   and link. The manifest holds a hash of the content too, made while the
   copy reads the image, which a start reads the copy for only after a
   start that never got up: each start leaves `APPIMAGE_COPY_RUN_PREFIX`
-  and its process id in the copy before the exec, which the copy's
-  program removes once it shows that the copy works
+  and its process id in the copy before the exec, holding the signals to
+  quit back from then on, which the copy's program removes once it shows
+  that the copy works
   (`appimage::copy_works`): at the end of the desktop's setup, once Game
   Mode's core runs, or at any end it decides and says why, as a hand-off
   to the Vaultime that runs, a lock another one holds, a refusal of Game
