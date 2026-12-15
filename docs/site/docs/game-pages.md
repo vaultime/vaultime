@@ -74,7 +74,7 @@ Edit
 : Changes the title, the program and the install folder, for example after a game moved to another drive. On a phone, whose games are apps, it changes the title.
 
 Hide
-: Leaves the game out of the library while it is still tracked. See [Getting started](getting-started.md#hide-a-game).
+: Leaves the game out of the library while it is still tracked. See [Home and the library](library.md#hide-a-game).
 
 Delete
 : Removes the game, its other installs on this PC and all of their sessions from this PC. Games of other PCs linked to it stay with their play. Backups made earlier keep what goes, and the ledger notes the removal. Check *It is not a game* to make sure its program is never suggested or tracked again.

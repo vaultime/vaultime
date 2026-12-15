@@ -9,7 +9,7 @@ Everything Vaultime records stays on your device, in its data folder and its log
 | Library and history | `%APPDATA%\com.vaultime.app` | `~/Library/Application Support/com.vaultime.app` | `~/.local/share/com.vaultime.app` |
 | Log files | `%LOCALAPPDATA%\com.vaultime.app\logs` | `~/Library/Logs/com.vaultime.app` | `~/.local/share/com.vaultime.app/logs` |
 
-On Android both live in the app's own storage, which other apps cannot read and which uninstalling Vaultime removes. The log files name no address in your network at home and no paired device, only a short name for each device that changes every time Vaultime starts, and they write your home folder as `~`, so a path in them names no account of the PC. The AppImage on Linux also keeps a copy of itself to run from in the data folder, in `appimage`, which holds the program and none of your data, see [Getting started](getting-started.md#linux).
+On Android both live in the app's own storage, which other apps cannot read and which uninstalling Vaultime removes. The log files name no address in your network at home and no paired device, only a short name for each device that changes every time Vaultime starts, and they write your home folder as `~`, so a path in them names no account of the PC. The AppImage on Linux also keeps a copy of itself to run from in the data folder, in `appimage`, which holds the program and none of your data, see [Platforms and Linux](platforms.md#the-appimage).
 
 Inside the data folder:
 
