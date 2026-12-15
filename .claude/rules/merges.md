@@ -46,12 +46,13 @@ how each step works.
   schema, and a merge checks the rows and hashes it copied against its
   plan. A restore adopts only sessions that pass this way or that this
   PC's earlier pins confirm up to their newest timing event.
-- The staged copy of every backup, and at every start without the ledger
-  key a library that took in rows pointing at nothing before that check,
-  give them stand-ins (`db::dangling`): a game for each game id that
-  sessions name, with the same id, a fixed title, no program, folder or
-  launcher and `stand_in` in its metadata, and a device for each device id
-  that sessions name, of the platform `unknown` and merged. A session's
+- The staged copy of every backup, and at every start, with or without
+  the ledger key, a library that took in rows pointing at nothing before
+  that check, give them stand-ins (`db::dangling`): a game for each game
+  id that sessions name, with the same id, a fixed title, no program,
+  folder or launcher and `stand_in` in its metadata, and a device for
+  each device id that sessions name, of the platform `unknown` and
+  merged. A session's
   check reads neither row, so its hashes and pins stay, and nothing is
   signed, removed or noted as the player's. Only rows that still point at
   nothing go, unsigned: the events, notes, slices and spans of a session

@@ -195,8 +195,8 @@ each step works.
   same signal again ends it at once. The AppImage's
   runtime unmounts its squashfs on the same SIGTERM, which systemd sends
   to the whole scope, and offers no way to keep the mount, so the
-  AppImage runs from a copy, which also covers its quit at a logout
-  that comes without a notice, see below.
+  AppImage runs from a copy, which also covers its quit where the system
+  asks it to quit before the display goes and no notice came, see below.
 - On Linux Vaultime hears the end of the login session before it comes
   (`platform/session_end/`), silently: no inhibitor, nothing shown and no
   interaction asked for. gnome-session's client interface on the session
