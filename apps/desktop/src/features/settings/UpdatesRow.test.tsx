@@ -16,6 +16,7 @@ function renderRow(state: Partial<UpdateState>) {
   const value: UpdateState = {
     status: "current",
     version: null,
+    step: null,
     error: null,
     checkedAt: null,
     managedBy: null,
@@ -48,6 +49,24 @@ describe("UpdatesRow", () => {
     renderRow({});
     expect(screen.getByRole("button", { name: "Check now" })).toBeTruthy();
     expect(api.newerRelease).not.toHaveBeenCalled();
+  });
+
+  it("shows download progress", () => {
+    renderRow({ status: "installing", version: "0.9.0", step: { step: "downloading", percent: 42 } });
+    expect(screen.getByText("Downloading version 0.9.0, 42 %. Vaultime restarts when it is done.")).toBeTruthy();
+  });
+
+  it("downloads without known size", () => {
+    // The server names no size.
+    renderRow({ status: "installing", version: "0.9.0", step: { step: "downloading", percent: null } });
+    expect(screen.getByText("Downloading version 0.9.0. Vaultime restarts when it is done.")).toBeTruthy();
+  });
+
+  it("installs once downloaded", () => {
+    // The download is in.
+    renderRow({ status: "installing", version: "0.9.0", step: { step: "installing" } });
+    expect(screen.getByText("Installing version 0.9.0. Vaultime restarts when it is done.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Update and restart" })).toHaveProperty("disabled", true);
   });
 
   it("names package manager only", async () => {

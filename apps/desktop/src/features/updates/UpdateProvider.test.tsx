@@ -1,25 +1,29 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { relaunch } from "@tauri-apps/plugin-process";
-import { describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { check } from "@tauri-apps/plugin-updater";
 import * as api from "@/lib/tauri";
+import type { UpdateStep } from "@/lib/types";
 import { useUpdates } from "./update-context";
 import { UpdateProvider } from "./UpdateProvider";
 
-vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: vi.fn() }));
 vi.mock("@tauri-apps/plugin-updater", () => ({ check: vi.fn(async () => null) }));
-vi.mock("@/lib/tauri", () => ({ updatesManagedBy: vi.fn(async () => null) }));
+vi.mock("@/lib/tauri", () => ({
+  updatesManagedBy: vi.fn(async () => null),
+  installUpdate: vi.fn(async (): Promise<string | null> => null),
+}));
 
 function Probe() {
-  const { status, managedBy, error, install } = useUpdates();
+  const { status, version, managedBy, step, error, install } = useUpdates();
   return (
     <>
       <p>
         {status} {managedBy}
       </p>
+      <p>version {version}</p>
+      {step && <p>{step.step === "downloading" ? `${step.percent} % in` : "unpacked"}</p>}
       {error && <p role="alert">{error}</p>}
       <button type="button" onClick={() => void install()}>
         Install
@@ -28,12 +32,29 @@ function Probe() {
   );
 }
 
-/** An update the website offers, which `downloaded` lets install. */
-function offered(downloaded: () => Promise<void> = async () => {}) {
-  return { version: "0.9.0", downloadAndInstall: vi.fn(downloaded), close: vi.fn(async () => {}) } as never;
+/** An update the website offers. */
+function offered() {
+  return { version: "0.9.0", close: vi.fn(async () => {}) } as never;
+}
+
+/** Renders the provider once it found an update and clicks Install. */
+async function installOffered() {
+  vi.mocked(check).mockResolvedValue(offered());
+  render(
+    <UpdateProvider>
+      <Probe />
+    </UpdateProvider>,
+  );
+  await waitFor(() => expect(screen.getByText("available")).toBeTruthy());
+  fireEvent.click(screen.getByRole("button", { name: "Install" }));
 }
 
 describe("UpdateProvider", () => {
+  beforeEach(() => {
+    vi.mocked(check).mockReset().mockResolvedValue(null);
+    vi.mocked(api.installUpdate).mockReset().mockResolvedValue(null);
+  });
+
   it("checks when updating itself", async () => {
     // This build of Vaultime brings its own updates.
     render(
@@ -47,7 +68,6 @@ describe("UpdateProvider", () => {
 
   it("leaves updates to package manager", async () => {
     // A package manager such as the AUR installed Vaultime.
-    vi.mocked(check).mockClear();
     vi.mocked(api.updatesManagedBy).mockResolvedValueOnce("the AUR");
     render(
       <UpdateProvider>
@@ -58,32 +78,52 @@ describe("UpdateProvider", () => {
     expect(check).not.toHaveBeenCalled();
   });
 
-  it("installs and starts again", async () => {
-    const update = offered();
-    vi.mocked(check).mockResolvedValue(update);
-    render(
-      <UpdateProvider>
-        <Probe />
-      </UpdateProvider>,
-    );
-    await waitFor(() => expect(screen.getByText("available")).toBeTruthy());
+  it("shows download, then installs", async () => {
+    // The core tells each step, then restarts once installed.
+    let tell: (step: UpdateStep) => void = () => {};
+    let finish: (version: string | null) => void = () => {};
+    vi.mocked(api.installUpdate).mockImplementationOnce((onStep) => {
+      tell = onStep;
+      return new Promise((resolve) => (finish = resolve));
+    });
+    await installOffered();
+    await waitFor(() => expect(api.installUpdate).toHaveBeenCalledOnce());
+    expect(screen.getByText("installing")).toBeTruthy();
+    act(() => tell({ step: "downloading", percent: 42 }));
+    expect(screen.getByText("42 % in")).toBeTruthy();
+    act(() => tell({ step: "installing" }));
+    expect(screen.queryByText(/% in/)).toBeNull();
+    // The core found a newer version than the page did.
+    await act(async () => finish("0.9.1"));
+    expect(screen.getByText("installing")).toBeTruthy();
+    expect(screen.getByText("version 0.9.1")).toBeTruthy();
+    expect(screen.getByText("unpacked")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    // Until the restart nothing installs again.
     fireEvent.click(screen.getByRole("button", { name: "Install" }));
-    await waitFor(() => expect(relaunch).toHaveBeenCalledOnce());
-    expect((update as { downloadAndInstall: () => void }).downloadAndInstall).toHaveBeenCalledOnce();
+    expect(api.installUpdate).toHaveBeenCalledOnce();
   });
 
   it("says a failed install", async () => {
-    vi.mocked(relaunch).mockClear();
-    vi.mocked(check).mockResolvedValue(offered(async () => Promise.reject(new Error("the download broke off"))));
-    render(
-      <UpdateProvider>
-        <Probe />
-      </UpdateProvider>,
-    );
-    await waitFor(() => expect(screen.getByText("available")).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "Install" }));
+    let tell: (step: UpdateStep) => void = () => {};
+    vi.mocked(api.installUpdate).mockImplementationOnce(async (onStep) => {
+      tell = onStep;
+      onStep({ step: "downloading", percent: 7 });
+      throw { kind: "offline", message: "the download broke off" };
+    });
+    await installOffered();
     expect(await screen.findByRole("alert")).toHaveProperty("textContent", "The download broke off");
     expect(screen.getByText("failed")).toBeTruthy();
-    expect(relaunch).not.toHaveBeenCalled();
+    expect(screen.queryByText(/% in/)).toBeNull();
+    // A step that comes after the answer changes nothing.
+    act(() => tell({ step: "downloading", percent: 8 }));
+    expect(screen.queryByText(/% in/)).toBeNull();
+  });
+
+  it("finds nothing newer to install", async () => {
+    // Another check took the update away meanwhile.
+    await installOffered();
+    await waitFor(() => expect(screen.getByText("current")).toBeTruthy());
+    expect(api.installUpdate).toHaveBeenCalledOnce();
   });
 });

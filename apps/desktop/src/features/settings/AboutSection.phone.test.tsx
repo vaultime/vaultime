@@ -29,6 +29,7 @@ vi.mock("@/lib/tauri", () => ({ saveLogs: vi.fn(async () => {}) }));
 const updates: UpdateState = {
   status: "current",
   version: null,
+  step: null,
   error: null,
   checkedAt: null,
   managedBy: null,

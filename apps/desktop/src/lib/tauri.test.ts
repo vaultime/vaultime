@@ -62,3 +62,32 @@ describe("protecting the window", () => {
     expect(asked()).toEqual([false]);
   });
 });
+
+describe("installing an update", () => {
+  afterEach(() => {
+    vi.doUnmock("@tauri-apps/api/core");
+    vi.resetModules();
+  });
+
+  it("hands each step on", async () => {
+    // The core tells the steps through a channel the call carries.
+    vi.resetModules();
+    class Channel<T> {
+      onmessage: (message: T) => void;
+      constructor(onmessage: (message: T) => void) {
+        this.onmessage = onmessage;
+      }
+    }
+    const invoke = vi.fn(async (_command: string, args: { onStep: Channel<unknown> }) => {
+      args.onStep.onmessage({ step: "downloading", percent: 3 });
+      args.onStep.onmessage({ step: "installing" });
+      return "0.9.0";
+    });
+    vi.doMock("@tauri-apps/api/core", () => ({ invoke, Channel }));
+    const { installUpdate } = await import("./tauri");
+    const steps: unknown[] = [];
+    expect(await installUpdate((step) => steps.push(step))).toBe("0.9.0");
+    expect(invoke.mock.calls[0][0]).toBe("install_update");
+    expect(steps).toEqual([{ step: "downloading", percent: 3 }, { step: "installing" }]);
+  });
+});

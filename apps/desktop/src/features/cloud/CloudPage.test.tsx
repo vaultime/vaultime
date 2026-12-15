@@ -21,7 +21,6 @@ import { loadCachedBackups } from "./backups";
 import { fakeSettings } from "@/test/settings";
 
 vi.mock("@tauri-apps/plugin-log", () => ({ warn: vi.fn(async () => {}) }));
-vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: vi.fn(async () => {}) }));
 vi.mock("@/lib/tauri", () => ({ getThisPc: vi.fn() }));
 
 const ACCOUNT: CloudAccount = { server: "https://vaultime.example.com", username: "player", account_id: "account-1" };

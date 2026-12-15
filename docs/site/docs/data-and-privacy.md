@@ -46,6 +46,9 @@ Inside the data folder:
 `launch.json`
 : On Linux, the program and version of the Vaultime that started last in Desktop Mode, which a plugin of the Steam Deck starts in Game Mode, see [Steam Deck Game Mode](steam-deck.md). No backup carries it.
 
+`update-failed.txt`
+: On Windows, why the installer of an update did not start after Vaultime closed itself for it, which Vaultime says once as it starts again and then removes. No backup carries it.
+
 `paired-devices.json`
 : The devices this PC paired with at home: their id, name and system, the key each one proves itself with, the address of each PC among them, the networks where this device reached it, by their range and the hardware address of their router where the system tells it, and when they last synced. No backup carries it.
 

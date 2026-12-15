@@ -6,8 +6,6 @@
   "platforms": ["linux", "macOS", "windows"],
   "permissions": [
     "updater:allow-check",
-    "updater:allow-download-and-install",
-    "process:allow-restart",
     "autostart:allow-enable",
     "autostart:allow-disable"
   ]

@@ -3,7 +3,7 @@
 
 /**
  * What the pages ask of the system around them: file dialogs, links, the
- * log, events from the core, restarts, updates and the login item. Pages
+ * log, events from the core, the update check and the login item. Pages
  * take these from here and never from Tauri, which the lint checks, so the
  * demo and a phone can answer them their own way. A phone picks no folders
  * or programs (`CAN.useFiles`) but saves and opens single files through
@@ -201,5 +201,4 @@ async function openPicked(options: OpenFileOptions, picture: boolean): Promise<O
 }
 export { info, warn } from "@tauri-apps/plugin-log";
 export { openUrl } from "@tauri-apps/plugin-opener";
-export { relaunch } from "@tauri-apps/plugin-process";
 export { check as checkForUpdate } from "@tauri-apps/plugin-updater";

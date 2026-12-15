@@ -252,6 +252,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         keep_out_of_app_nap();
         crate::platform::activity::watch_front_app();
     }
+    // Once tracking runs, so the player's answer holds up nothing.
+    #[cfg(windows)]
+    tell_left_update_failure(&core.context);
     // The window shows at the end of the setup unless the login item started
     // Vaultime, so the first backup goes where the player picked.
     if !tray::started_minimized() {
@@ -438,7 +441,8 @@ pub(crate) fn quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 /// The steps of a quit with the backup on quit last, for a process that
 /// ends right after: at `RunEvent::Exit` in `lib.rs`, where a notice to
 /// quit left only the backup, see `quit`, while the window's last close and
-/// a restart come there first.
+/// a restart come there first, and on Windows before an update's installer
+/// ends the process, see `update_install`.
 pub(crate) fn before_end<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     wind_down(app, || boot::back_up_on_quit(app));
 }
@@ -620,6 +624,38 @@ fn tell(note: &str) {
         .set_level(MessageLevel::Info)
         .set_title(DIALOG_TITLE)
         .set_description(note)
+        .set_buttons(MessageButtons::Ok)
+        .show();
+}
+
+/// Says why the installer of an update did not start after the run before
+/// quit for it, see `update_install::left_failure`, on a thread of its own.
+/// Only Windows quits before an installer.
+#[cfg(windows)]
+fn tell_left_update_failure(context: &crate::AppContext) {
+    let Some(message) = crate::update_install::left_failure(&context.app_dir, &context.app_version)
+    else {
+        return;
+    };
+    let shown = std::thread::Builder::new()
+        .name("vaultime-update-note".into())
+        .spawn(move || tell_failure(&message));
+    if let Err(error) = shown {
+        log::warn!("could not say why the update did not install: {error}");
+    }
+}
+
+/// Says what failed of something the player asked for, as an update whose
+/// installer did not start.
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "only Windows quits before an installer")
+)]
+fn tell_failure(message: &str) {
+    MessageDialog::new()
+        .set_level(MessageLevel::Warning)
+        .set_title(DIALOG_TITLE)
+        .set_description(message)
         .set_buttons(MessageButtons::Ok)
         .show();
 }

@@ -931,6 +931,9 @@ mockIPC((cmd, payload) => {
         args.bucket as PlayBucket,
         (args.gameId as string | null) ?? null,
       );
+    case "install_update":
+      // An install ends in a restart, which the sample never gets to.
+      return new Promise(() => {});
     case "plugin:updater|check":
       return params.get("update") === "1"
         ? { rid: 1, currentVersion: "0.3.0", version: "0.3.1", date: iso(now), body: "", rawJson: {} }

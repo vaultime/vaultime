@@ -70,10 +70,12 @@ Rules that span the core. They add to the invariants of the root.
   that got the notice and then hands the quit to the event loop
   (`desktop::quit`), which on Linux may never get to it, as GTK ends the
   process once the display goes. `RunEvent::Exit` runs them with the
-  backup on quit last (`desktop::before_end`). The tracker's state sits
-  behind the lock every tick holds, so any thread closes, and each step
-  does its part once, so `RunEvent::Exit` after a notice finds nothing to
-  close and backs up.
+  backup on quit last (`desktop::before_end`), and so does an update on
+  Windows before its installer ends the process, see the updates in
+  Window, updates and bundle. The tracker's state sits behind the lock
+  every tick holds, so any thread closes, and each step does its part
+  once, so `RunEvent::Exit` after a notice finds nothing to close and
+  backs up.
 - Quit signals on Linux follow the Quit and session end of
   `apps/desktop/src-tauri/src/platform/AGENTS.md`, Game Mode's start and
   quit `apps/desktop/src-tauri/src/game_mode/AGENTS.md`.
@@ -113,6 +115,24 @@ Rules that span the core. They add to the invariants of the root.
   entries.
 - A build for an app store never offers updates from the website, which
   stores forbid.
+- The core installs an update (`update_install`), never the page, so
+  Vaultime quits as at every quit, and the updater keeps its checks of the
+  release's target and version and of the download's signature. A check or
+  download that goes `UPDATE_STALL_TIMEOUT` without a byte fails. On Windows
+  the updater starts the installer and ends the process at once, without
+  `RunEvent::Exit`, so its `on_before_exit` runs `desktop::before_end` and
+  then Tauri's `cleanup_before_exit`, as its own hook did. An installer that
+  does not start after that leaves a Vaultime that tracks nothing more, so
+  it starts again at once in the version it has, and that start says why
+  from `UPDATE_FAILURE_FILE` on a thread of its own once tracking runs.
+  macOS and Linux restart through `RunEvent::Exit` once the app is replaced.
+  `install_update` is async and installs on the blocking pool, as the quit
+  waits for the command lane and the install on macOS posts to the window's
+  thread. A program a package manager brings takes no install
+  (`updates::managed_by`), one install runs at a time, also once one
+  installed and waits for its restart, and the page hears how far the
+  download is through a channel and may only check for updates
+  (`updater:allow-check`).
 - The tray icon takes the window's accent, and the window's own icon stays
   the bundled logo.
 - The window and its webview take the window tone of the page from the

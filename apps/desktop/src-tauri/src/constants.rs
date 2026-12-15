@@ -726,6 +726,15 @@ pub const PACKAGE_MANAGER_NAME_MAX_CHARS: usize = 40;
 pub const RELEASE_MANIFEST_URL: &str = "https://vaultime.org/downloads/latest.json";
 /// Longest time asking the website for its newest version may take.
 pub const RELEASE_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+/// Longest time an update's check or download may go without a byte
+/// before it fails, so a stalled connection never holds the install.
+pub const UPDATE_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// File in the data folder that says why the installer of an update did
+/// not start after Vaultime quit for it, which the next start shows once.
+pub const UPDATE_FAILURE_FILE: &str = "update-failed.txt";
+/// Most of `UPDATE_FAILURE_FILE` a start reads, as a damaged file may be
+/// large.
+pub const UPDATE_FAILURE_MAX_BYTES: u64 = 4096;
 /// Setting that keeps Steam screenshots out of the journal with `false`.
 /// Same as `SETTINGS.journalScreenshots` in `lib/settings.ts`.
 pub const JOURNAL_SCREENSHOTS_SETTING: &str = "journal_steam_screenshots";

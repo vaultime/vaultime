@@ -3,8 +3,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { UPDATE_CHECK_INTERVAL_MS } from "@/lib/constants";
-import { checkForUpdate, relaunch } from "@/lib/platform";
+import { checkForUpdate } from "@/lib/platform";
 import * as api from "@/lib/tauri";
+import type { UpdateStep } from "@/lib/types";
 import { describeError } from "@/lib/utils";
 import { UpdateContext, type UpdateStatus } from "./update-context";
 
@@ -12,6 +13,7 @@ import { UpdateContext, type UpdateStatus } from "./update-context";
 export function UpdateProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<UpdateStatus>("unknown");
   const [version, setVersion] = useState<string | null>(null);
+  const [step, setStep] = useState<UpdateStep | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [checkedAt, setCheckedAt] = useState<Date | null>(null);
   const [managedBy, setManagedBy] = useState<string | null>(null);
@@ -80,26 +82,37 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
     busy.current = true;
     setStatus("installing");
     setError(null);
+    // A step may come after the answer, which then has the last word.
+    let answered = false;
+    let restarts = false;
     try {
-      const update = await checkForUpdate();
-      if (!update) {
+      // The core asks again. Once it installed, Vaultime restarts, on Windows before any answer.
+      const installed = await api.installUpdate((next) => {
+        if (!answered) setStep(next);
+      });
+      if (installed) {
+        // Nothing more runs here until the restart, as the old version runs until then.
+        restarts = true;
+        setVersion(installed);
+      } else {
         setVersion(null);
         setStatus("current");
-        return;
       }
-      await update.downloadAndInstall();
-      await relaunch();
     } catch (installError) {
       setStatus("failed");
       setError(describeError(installError));
     } finally {
-      busy.current = false;
+      answered = true;
+      if (!restarts) {
+        busy.current = false;
+        setStep(null);
+      }
     }
   }, []);
 
   const value = useMemo(
-    () => ({ status, version, error, checkedAt, managedBy, check, install }),
-    [status, version, error, checkedAt, managedBy, check, install],
+    () => ({ status, version, step, error, checkedAt, managedBy, check, install }),
+    [status, version, step, error, checkedAt, managedBy, check, install],
   );
   return <UpdateContext.Provider value={value}>{children}</UpdateContext.Provider>;
 }

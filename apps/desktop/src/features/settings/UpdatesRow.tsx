@@ -10,6 +10,7 @@ import { DOWNLOAD_PAGE_URL } from "@/lib/constants";
 import { openUrl } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import { formatClockTime } from "@/lib/time";
+import type { UpdateStep } from "@/lib/types";
 import { describeError, logFailure } from "@/lib/utils";
 
 /**
@@ -54,9 +55,17 @@ function ManagedUpdatesRow({ managedBy }: { managedBy: string }) {
   );
 }
 
+/** What the row says while `version` installs, by its `step`. */
+function installingHint(version: string | null, step: UpdateStep | null): string {
+  const restarts = "Vaultime restarts when it is done.";
+  if (step?.step !== "downloading") return `Installing version ${version}. ${restarts}`;
+  if (step.percent === null) return `Downloading version ${version}. ${restarts}`;
+  return `Downloading version ${version}, ${step.percent} %. ${restarts}`;
+}
+
 /** Where the update check stands, with a button to look now or to install. */
 export function UpdatesRow() {
-  const { status, version, error, checkedAt, managedBy, check, install } = useUpdates();
+  const { status, version, step, error, checkedAt, managedBy, check, install } = useUpdates();
 
   if (managedBy) return <ManagedUpdatesRow managedBy={managedBy} />;
 
@@ -64,7 +73,7 @@ export function UpdatesRow() {
     status === "checking"
       ? "Looking for a new version."
       : status === "installing"
-        ? `Installing version ${version}. Vaultime restarts when it is done.`
+        ? installingHint(version, step)
         : status === "failed"
           ? `That did not work: ${error ?? "no answer from the update server"}.`
           : status === "available"

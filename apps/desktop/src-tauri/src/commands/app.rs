@@ -51,6 +51,20 @@ pub async fn newer_release(
     on_blocking_pool(move || crate::updates::newer_release(&current)).await
 }
 
+/// Downloads the newest version, installs it and starts it, telling the
+/// page each step through `on_step`, see `update_install`. Answers the
+/// version it installs, or none when no newer one is out. Async, unlike a
+/// change the page sends, as the install's quit waits for the command lane,
+/// which an install on it would wait for itself.
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn install_update(
+    app: AppHandle,
+    on_step: tauri::ipc::Channel<crate::update_install::UpdateStep>,
+) -> Result<Option<String>, VaultimeError> {
+    crate::update_install::install(app, on_step).await
+}
+
 /// Opens the folder of the app's logs in the file manager, for a report.
 #[cfg(desktop)]
 #[tauri::command(async)]

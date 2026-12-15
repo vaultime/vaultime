@@ -94,6 +94,8 @@ pub mod status;
 pub mod tracking;
 #[cfg(desktop)]
 pub mod tray;
+#[cfg(desktop)]
+mod update_install;
 pub mod updates;
 #[cfg(desktop)]
 mod webview_process;
@@ -203,6 +205,8 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         commands::app::get_device_id,
         commands::app::updates_managed_by,
         commands::app::newer_release,
+        #[cfg(desktop)]
+        commands::app::install_update,
         #[cfg(desktop)]
         commands::app::open_log_folder,
         #[cfg(target_os = "macos")]

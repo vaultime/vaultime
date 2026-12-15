@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   ActiveSessions,
   ArtworkSource,
@@ -77,6 +77,7 @@ import type {
   TrayStatus,
   TrimPreview,
   UpdateGameInput,
+  UpdateStep,
   UsageRead,
   ClockGuess,
   WindowLook,
@@ -743,6 +744,15 @@ export async function updatesManagedBy(): Promise<string | null> {
 /** The version the website offers when it is newer, for a build whose updates come from there. */
 export async function newerRelease(): Promise<string | null> {
   return invoke<string | null>("newer_release");
+}
+
+/**
+ * Downloads the newest version, installs it and starts it, quitting first as every quit does, and tells `onStep`
+ * how it goes. Answers the version it installs, or null when none is newer. On Windows the installer ends
+ * Vaultime, so no answer comes.
+ */
+export async function installUpdate(onStep: (step: UpdateStep) => void): Promise<string | null> {
+  return invoke<string | null>("install_update", { onStep: new Channel<UpdateStep>(onStep) });
 }
 
 /** Opens the folder of the app's logs in the file manager, on a desktop. */
