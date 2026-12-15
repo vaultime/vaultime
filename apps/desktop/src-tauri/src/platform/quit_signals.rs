@@ -173,7 +173,7 @@ extern "C" fn on_signal(signal: libc::c_int) {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::process::ExitStatusExt;
     use std::path::Path;
     use std::process::{Command, Stdio};
@@ -197,6 +197,15 @@ mod tests {
     /// What a copy prints as a signal ends it before it runs, with the
     /// signal after it.
     const ENDING: &str = "ends before it runs:";
+    /// Set in a copy of this test that gets a signal while its setup starts
+    /// what a quit closes.
+    const CHILD_SETUP: &str = "VAULTIME_QUIT_SIGNAL_SETUP";
+    /// What that copy prints once what it started is in place.
+    const STARTED: &str = "started";
+    /// What it prints once its quit came.
+    const QUIT: &str = "quit";
+    /// How long that copy gives the signal to reach its watcher.
+    const SIGNAL_SETTLES: Duration = Duration::from_millis(100);
     /// What that copy prints once its quit began.
     const QUITTING: &str = "quitting";
     /// What a copy prints once it waits for signals.
@@ -252,6 +261,33 @@ mod tests {
         panic!("no signal ended it");
     }
 
+    /// Catches the signals as a start does first thing, then starts what a
+    /// quit closes once the test says a signal came, as one in the middle of
+    /// the setup. Its quit ends with `NOT_CLOSED` when it found nothing
+    /// started.
+    fn signal_in_setup() -> ! {
+        watch(|signal| println!("{ENDING} {signal}")).unwrap();
+        let started = Arc::new(AtomicBool::new(false));
+        let reached = Arc::clone(&started);
+        quit_with(
+            || {
+                println!("{READY}");
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line).unwrap();
+                thread::sleep(SIGNAL_SETTLES);
+                started.store(true, Ordering::SeqCst);
+                println!("{STARTED}");
+            },
+            move || {
+                println!("{QUIT}");
+                let found = reached.load(Ordering::SeqCst);
+                std::process::exit(if found { 0 } else { NOT_CLOSED });
+            },
+        );
+        thread::sleep(POLL_INTERVAL * 4);
+        panic!("no signal quit it");
+    }
+
     /// A copy of the test `name` of this binary, with `variable` set to
     /// `value`.
     fn copy_of(name: &str, variable: &str, value: &std::ffi::OsStr) -> std::process::Child {
@@ -260,6 +296,7 @@ mod tests {
         Command::new(std::env::current_exe().unwrap())
             .args([name, "--exact", "--nocapture", "--test-threads=1"])
             .env(variable, value)
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap()
@@ -323,6 +360,28 @@ mod tests {
             let status = child.wait().unwrap();
             assert_eq!(status.signal(), Some(signal));
         }
+    }
+
+    #[test]
+    fn signal_in_setup_waits() {
+        if std::env::var_os(CHILD_SETUP).is_some() {
+            signal_in_setup();
+        }
+        let mut child = copy_of("signal_in_setup_waits", CHILD_SETUP, "1".as_ref());
+        let mut lines = BufReader::new(child.stdout.take().unwrap())
+            .lines()
+            .map_while(Result::ok);
+        wait_for_line(&mut lines, READY);
+        let pid = libc::pid_t::try_from(child.id()).unwrap();
+        // SAFETY: signals a child of this test, which runs until it is reaped.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+        writeln!(child.stdin.as_mut().unwrap()).unwrap();
+        // The quit comes once the setup started all, and reaches it.
+        wait_for_line(&mut lines, STARTED);
+        wait_for_line(&mut lines, QUIT);
+        let status = child.wait().unwrap();
+        assert_eq!(status.signal(), None, "the signal ended it");
+        assert!(status.success(), "{status}");
     }
 
     #[test]

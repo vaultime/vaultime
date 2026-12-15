@@ -181,9 +181,10 @@ each step works.
   before the core is up, as during the wait for Game Mode or for the lock
   or the boot, ends it as an end decided before the core opens:
   `copy_works`, then the signal's own end. Once the core is up the setup
-  hands them the quit (`quit_signals::quit_with`), the desktop's before
-  the tracker starts and Game Mode's runner first thing. The same signal
-  again ends it at once. The AppImage's
+  hands them the quit (`quit_signals::quit_with`), the desktop's as it
+  starts the tracker and manages it, so a signal meanwhile waits and the
+  quit closes what it tracks, and Game Mode's runner first thing. The
+  same signal again ends it at once. The AppImage's
   runtime unmounts its squashfs on the same SIGTERM, which systemd sends
   to the whole scope, and offers no way to keep the mount, so the
   AppImage runs from a copy, which also covers its quit at a logout

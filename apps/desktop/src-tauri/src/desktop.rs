@@ -214,19 +214,25 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let live = Arc::new(LiveSessions::default());
     let after_play = after_play(app.handle(), &core);
     app.manage(Arc::clone(&after_play));
+    // Managed as it starts, so a quit from then on closes what it tracks.
+    let start_tracking = || {
+        app.manage(TrackingEngine::start(
+            Arc::clone(&database),
+            Arc::clone(&live),
+            after_play,
+            discovery::auto::look_again(),
+        ));
+    };
     // The core is up, so a signal from here on quits as the tray's Quit
-    // does, before the tracker starts, which covers its first session.
+    // does, and one while the tracker starts waits until the quit reaches
+    // it.
     #[cfg(target_os = "linux")]
     {
         let handle = app.handle().clone();
-        crate::platform::quit_signals::quit_with(|| (), move || quit(&handle));
+        crate::platform::quit_signals::quit_with(start_tracking, move || quit(&handle));
     }
-    let engine = TrackingEngine::start(
-        Arc::clone(&database),
-        Arc::clone(&live),
-        after_play,
-        discovery::auto::look_again(),
-    );
+    #[cfg(not(target_os = "linux"))]
+    start_tracking();
     #[cfg(target_os = "macos")]
     {
         keep_out_of_app_nap();
@@ -258,7 +264,6 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let pairing = Arc::clone(&app.state::<Arc<crate::pairing::device::Local>>());
     crate::pairing::listener::ensure(&pairing);
     crate::pairing::device::start_guest_syncs(pairing);
-    app.manage(engine);
     app.manage(live);
     #[cfg(target_os = "linux")]
     {
@@ -388,8 +393,8 @@ fn keep_out_of_app_nap() {
 /// then hands the quit to GTK's main loop, whose `RunEvent::Exit` in
 /// `lib.rs` backs up. A process that ends before that loop gets there, as
 /// when the display goes at a logout, still leaves its sessions closed.
-/// Before the setup handed the tracker to the app, the quit waits for the
-/// setup and `RunEvent::Exit` closes them.
+/// The setup hands the tracker to the app as it starts it, before a signal
+/// reaches this, see `setup`, and before the tray, whose Quit comes here.
 pub(crate) fn quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     in_quit_order(
         || tauri_plugin_single_instance::destroy(app),
