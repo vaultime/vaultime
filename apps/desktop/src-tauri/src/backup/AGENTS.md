@@ -89,7 +89,10 @@ so they follow the Requests of `apps/desktop/src-tauri/src/cloud/AGENTS.md`.
   holds and one near the end of the range would stop it for good. A
   change made here follows the wall clock no further than the year 3000
   (`clock::next`), far below that limit, and a rescue leaves such rows of
-  the database it set aside out (`clock::in_range`).
+  the database it set aside out (`clock::in_range`). Migration
+  `0029_clock_range` sets such numbers that an earlier version took to
+  `clock::WALL_LIMIT`, in a library and in the staged copy of an older
+  backup alike, so neither is refused for them.
 
 ## Copied data folders
 

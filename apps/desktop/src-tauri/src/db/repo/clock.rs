@@ -29,8 +29,9 @@ pub(crate) const TABLES: [&str; 5] = [
 
 /// The furthest a change made here follows the wall clock, its number at
 /// the start of the year 3000, see `USAGE_CLOCK_LIMIT_MS`, so a clock set
-/// far ahead cannot take the numbers near `LIMIT`.
-const WALL_LIMIT: i64 = of_wall_ms(USAGE_CLOCK_LIMIT_MS);
+/// far ahead cannot take the numbers near `LIMIT`. Migration 0029 sets a
+/// number out of range to it, the same value, which a test checks.
+pub(crate) const WALL_LIMIT: i64 = of_wall_ms(USAGE_CLOCK_LIMIT_MS);
 
 /// The latest number a change that comes in may carry, half the range. The
 /// clock takes the next number above the newest it holds, so one near the

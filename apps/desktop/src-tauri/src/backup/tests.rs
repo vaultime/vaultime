@@ -1178,6 +1178,68 @@ fn refuses_path_as_game_id() {
 }
 
 #[test]
+fn update_repairs_far_clocks() {
+    use crate::db::repo::clock;
+    let fixture = Fixture::new();
+    let game = &fixture.game_id;
+    let other = games::create_game(
+        &fixture.db,
+        &CreateGame {
+            title: "Other Game".into(),
+            executable_path: Some("/games/other.exe".into()),
+            install_folder: None,
+            launcher_source: None,
+        },
+    )
+    .unwrap()
+    .id;
+    let session = sessions::create_session(&fixture.db, game, &fixture.context.device_id)
+        .unwrap()
+        .id;
+    // Rows an earlier version took from a backup without checking their
+    // clocks, in a library the repair has not run on yet.
+    fixture
+        .db
+        .with_conn(|conn| {
+            conn.execute_batch(&format!(
+                "INSERT INTO game_status_changes (id, game_id, status, changed_at, clock)
+                     VALUES ('far', '{game}', 'finished', '', {max});
+                 INSERT INTO session_notes (session_id, note, updated_at, clock)
+                     VALUES ('{session}', 'A long evening', '', 1.5);
+                 INSERT INTO game_links (game_id, linked_game_id, clock)
+                     VALUES ('{other}', '{game}', 'soon');
+                 INSERT INTO game_unlinks (game_id, other_game_id, clock, device_id)
+                     VALUES ('a', 'b', {far}, 'laptop');
+                 INSERT INTO game_choices (game_id, choice, value, clock)
+                     VALUES ('{game}', 'favorite', '1', {max});
+                 DELETE FROM _migrations WHERE name = '0029_clock_range';",
+                max = i64::MAX,
+                far = clock::LIMIT + 1,
+            ))?;
+            Ok(())
+        })
+        .unwrap();
+
+    // The update opens it.
+    let db = Database::open(&fixture.context.app_dir.join("vaultime.db")).unwrap();
+    // Its backup passes staging again.
+    let exports = fixture.context.app_dir.join("exports");
+    fs::create_dir_all(&exports).unwrap();
+    let backup = export_local_backup(&db, &fixture.assets, &fixture.context, &exports).unwrap();
+    let staged = fixture.context.app_dir.join("staged.db");
+    fs::copy(
+        PathBuf::from(backup.backup_path).join(DATABASE_FILE),
+        &staged,
+    )
+    .unwrap();
+    open_staged_database(&staged, &fixture.context.device_id).unwrap();
+    // And the next change here stays far inside the range.
+    assert!(db.with_conn(clock::next).unwrap() < clock::LIMIT);
+    drop(db);
+    fixture.finish();
+}
+
+#[test]
 fn keeps_this_pcs_backup_folder() {
     let fixture = Fixture::new();
     crate::db::repo::settings::set_setting(

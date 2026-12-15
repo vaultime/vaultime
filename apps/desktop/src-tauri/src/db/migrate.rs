@@ -127,6 +127,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0028_game_choices",
         include_str!("../../migrations/0028_game_choices.sql"),
     ),
+    (
+        "0029_clock_range",
+        include_str!("../../migrations/0029_clock_range.sql"),
+    ),
 ];
 
 /// Names of all migrations this build knows about.
@@ -316,7 +320,10 @@ mod tests {
         ];
         // Each later migration that writes rows but keeps what they mean,
         // like one that removes settings nothing reads any more.
-        const KEEPS_MEANING: &[&str] = &[];
+        const KEEPS_MEANING: &[&str] = &[
+            // Numbers of the clock out of range come back, still an order.
+            "0029_clock_range",
+        ];
         assert!(known_migrations().any(|name| name == LAST_OF_VERSION_1));
         let tables = |conn: &Connection| -> Vec<(String, Option<String>)> {
             let mut stmt = conn
@@ -513,5 +520,73 @@ mod tests {
                  VALUES ('start', 'damaged', 1, 'started', '2026-11-30T20:00:00.000Z', 'not json');",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn far_clocks_come_back() {
+        use crate::db::repo::clock::{LIMIT, TABLES, WALL_LIMIT};
+        use rusqlite::types::Value;
+        // A database before the repair that took clocks from backups
+        // unchecked, as 0.8 did.
+        let conn = Connection::open_in_memory().unwrap();
+        apply_before(&conn, "0029_clock_range").unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        // How a row of each table goes in, and the column that names it.
+        let rows = |table: &str| match table {
+            "game_status_changes" => (
+                "INSERT INTO game_status_changes (id, game_id, status, changed_at, clock)
+                 VALUES (?1, 'g', 'finished', '', ?2)",
+                "id",
+            ),
+            "session_notes" => (
+                "INSERT INTO session_notes (session_id, note, updated_at, clock)
+                 VALUES (?1, 'Note', '', ?2)",
+                "session_id",
+            ),
+            "game_links" => (
+                "INSERT INTO game_links (game_id, linked_game_id, clock) VALUES (?1, 'target', ?2)",
+                "game_id",
+            ),
+            "game_unlinks" => (
+                "INSERT INTO game_unlinks (game_id, other_game_id, clock, device_id)
+                 VALUES ('a', ?1, ?2, 'pc')",
+                "other_game_id",
+            ),
+            "game_choices" => (
+                "INSERT INTO game_choices (game_id, choice, value, clock)
+                 VALUES (?1, 'favorite', '1', ?2)",
+                "game_id",
+            ),
+            other => panic!("no rows for {other}"),
+        };
+        // Each clock, and what it is once migrated.
+        let clocks = [
+            (Value::Integer(i64::MAX), WALL_LIMIT),
+            (Value::Integer(LIMIT + 1), WALL_LIMIT),
+            (Value::Real(1.5), WALL_LIMIT),
+            (Value::Text("soon".into()), WALL_LIMIT),
+            (Value::Integer(LIMIT), LIMIT),
+            (Value::Integer(7), 7),
+        ];
+        for table in TABLES {
+            for (row, (clock, _)) in clocks.iter().enumerate() {
+                conn.execute(rows(table).0, rusqlite::params![format!("k{row}"), clock])
+                    .unwrap();
+            }
+        }
+        apply_pending(&conn).unwrap();
+        for table in TABLES {
+            let key = rows(table).1;
+            for (row, (_, migrated)) in clocks.iter().enumerate() {
+                let held: Value = conn
+                    .query_row(
+                        &format!("SELECT clock FROM {table} WHERE {key} = ?1"),
+                        [format!("k{row}")],
+                        |found| found.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(held, Value::Integer(*migrated), "{table} k{row}");
+            }
+        }
     }
 }
