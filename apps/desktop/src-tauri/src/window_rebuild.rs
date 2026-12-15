@@ -517,7 +517,7 @@ fn finish<R: Runtime>(app: &AppHandle<R>, built: &WebviewWindow<R>) {
         Back::Away => tray::hide_main_window(app),
         Back::Minimized => tray::show_where_it_stood(app, true),
         Back::InPlace => tray::show_where_it_stood(app, false),
-        Back::Front => tray::show_main_window(app),
+        Back::Front => tray::show_main_window(app, tray::ShowCause::Rebuilt),
     }
 }
 

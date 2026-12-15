@@ -183,7 +183,7 @@ pub fn run() {
         // the running app to reopen and starts no second instance.
         #[cfg(target_os = "macos")]
         if let RunEvent::Reopen { .. } = event {
-            tray::show_main_window(app);
+            tray::show_main_window(app, tray::ShowCause::MacReopen);
         }
     });
 }

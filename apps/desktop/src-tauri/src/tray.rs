@@ -28,6 +28,61 @@ use crate::window_paint;
 /// Passed by the login item, so Vaultime starts in the tray.
 pub const MINIMIZED_ARG: &str = "--minimized";
 
+/// What asked the main window to show, which the log names, so a window
+/// that opens by itself says what opened it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShowCause {
+    /// A left click on the tray icon.
+    TrayClick,
+    /// Open Vaultime in the tray menu.
+    TrayOpen,
+    /// The line of the games found in the tray menu.
+    TrayFound,
+    /// A start of Vaultime while it runs, which hands over to this one.
+    SecondStart,
+    /// This start, which came without `MINIMIZED_ARG`.
+    Start,
+    /// Settings in the menu bar of a Mac.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(dead_code, reason = "only a Mac shows the menu bar of an app")
+    )]
+    MacMenu,
+    /// The Dock icon of a Mac, or opening Vaultime there while it runs.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(dead_code, reason = "only a Mac asks an app to reopen")
+    )]
+    MacReopen,
+    /// The window built again after `WebView2` failed, see
+    /// `window_rebuild`.
+    #[cfg_attr(
+        not(windows),
+        allow(dead_code, reason = "only WebView2 takes the window along")
+    )]
+    Rebuilt,
+}
+
+impl std::fmt::Display for ShowCause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ShowCause::TrayClick => f.write_str("a click on the tray icon"),
+            ShowCause::TrayOpen => f.write_str("Open Vaultime in the tray menu"),
+            ShowCause::TrayFound => f.write_str("the games found in the tray menu"),
+            ShowCause::SecondStart => f.write_str("a second start of Vaultime"),
+            ShowCause::Start => write!(f, "this start, without {MINIMIZED_ARG}"),
+            ShowCause::MacMenu => f.write_str("Settings in the menu bar"),
+            ShowCause::MacReopen => f.write_str("the Dock or opening Vaultime again"),
+            ShowCause::Rebuilt => f.write_str("the window built again"),
+        }
+    }
+}
+
+/// Notes in the log what asked the main window to show.
+fn note_show(cause: ShowCause) {
+    info!("the window is asked to show by {cause}");
+}
+
 /// Whether this start came from the login item, out of sight.
 pub fn started_minimized() -> bool {
     std::env::args().any(|arg| arg == MINIMIZED_ARG)
@@ -178,9 +233,9 @@ fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<StatusItems<R>> {
         .menu(&menu)
         .show_menu_on_left_click(MENU_BAR)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            "open" => show_main_window(app),
+            "open" => show_main_window(app, ShowCause::TrayOpen),
             FOUND_ID => {
-                show_main_window(app);
+                show_main_window(app, ShowCause::TrayFound);
                 // A window in front already tells the page nothing as it
                 // shows, so the core does.
                 if let Err(error) = app.emit(SHOW_FOUND_GAMES_EVENT, ()) {
@@ -198,7 +253,7 @@ fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<StatusItems<R>> {
                     ..
                 } = event
             {
-                show_main_window(tray.app_handle());
+                show_main_window(tray.app_handle(), ShowCause::TrayClick);
             }
         });
     if MENU_BAR && let Some(icon) = draw_menu_bar_icon() {
@@ -387,11 +442,12 @@ fn format_hours_minutes(ms: i64) -> String {
     format!("{}h {minutes:02}m", time.num_hours())
 }
 
-/// Brings the main window back from the tray or the taskbar: wakes its
-/// webview, so the page paints, and shows the window once it did, see
-/// `window_paint`. A page that failed too often loads again now, see
-/// `webview_process`.
-pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
+/// Brings the main window back from the tray or the taskbar, as `cause`
+/// asked: wakes its webview, so the page paints, and shows the window once
+/// it did, see `window_paint`. A page that failed too often loads again
+/// now, see `webview_process`.
+pub fn show_main_window<R: Runtime>(app: &AppHandle<R>, cause: ShowCause) {
+    note_show(cause);
     SHOWS.fetch_add(1, Ordering::Relaxed);
     crate::backup::guarded::note_window_shown();
     // macOS shows no window of a hidden app, and Cmd+H hides Vaultime, as
@@ -422,6 +478,7 @@ pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
 /// without the focus, see `window_rebuild`.
 #[cfg(windows)]
 pub(crate) fn show_where_it_stood<R: Runtime>(app: &AppHandle<R>, minimized: bool) {
+    note_show(ShowCause::Rebuilt);
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
@@ -527,6 +584,7 @@ fn set_webview_memory<R: Runtime>(_webview: &Webview<R>, _low: bool) {}
 /// Starts Vaultime out of sight for a login item, as `put_main_window_away`
 /// puts it.
 pub fn start_minimized<R: Runtime>(app: &AppHandle<R>) {
+    info!("the window stays out of sight, as this start came with {MINIMIZED_ARG}");
     hide_main_window(app);
 }
 
@@ -774,6 +832,27 @@ mod tests {
         assert_eq!(state(true, false).status(), TrayStatus::Hidden);
         assert_eq!(state(false, false).status(), TrayStatus::None);
         assert_eq!(state(false, true).status(), TrayStatus::None);
+    }
+
+    #[test]
+    fn names_what_opens_window() {
+        let causes = [
+            ShowCause::TrayClick,
+            ShowCause::TrayOpen,
+            ShowCause::TrayFound,
+            ShowCause::SecondStart,
+            ShowCause::Start,
+            ShowCause::MacMenu,
+            ShowCause::MacReopen,
+            ShowCause::Rebuilt,
+        ];
+        let names: std::collections::HashSet<String> =
+            causes.iter().map(ToString::to_string).collect();
+        assert_eq!(names.len(), causes.len());
+        assert_eq!(
+            ShowCause::Start.to_string(),
+            "this start, without --minimized"
+        );
     }
 
     #[test]

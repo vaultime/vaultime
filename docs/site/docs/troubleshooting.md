@@ -225,6 +225,10 @@ A newer version of Vaultime changed the database, and an older one would not kee
 
 Settings, Window picks a fixed size from Compact at 1024 by 640 to Extra large at 1920 by 1200. A size that does not fit the screen steps down to the next one. **Free** lets you resize and maximize the window yourself.
 
+### The window opened by itself
+
+Vaultime opens its window when you ask for it: from the tray, from the menu bar or the Dock on a Mac, by starting Vaultime again, or as it starts, unless the login item started it. On Windows it also brings the window back by itself, as it stood, when it builds it again after WebView2's main process failed, see [The window shows a blank page](#the-window-shows-a-blank-page). Each time the log notes what asked for it, like a click on the tray icon, a second start of Vaultime or the window built again, so when the window opens by itself, the log of that moment tells what opened it, see [Where to look first](#where-to-look-first).
+
 ### The window shows a blank page
 
 Vaultime's pages run in a process of the system's web view, WebView2 on Windows and WebKit on macOS and Linux. When that process crashes, runs out of memory or is ended, and on Windows also when it stopped answering and still has not answered half a minute later, Vaultime loads the page again by itself. After three reloads within ten minutes, a page that fails again waits until you next open the window. When WebView2's main process fails, it takes the page along, and Vaultime builds its window again where it stood, at its size and maximized if it was. It comes back without taking the focus, unless you opened it meanwhile or it was just opening, then it comes to the front. These rebuilds count with the reloads. A window in the tray stays there while it does, and the log notes which process ended and why, see [Where to look first](#where-to-look-first).

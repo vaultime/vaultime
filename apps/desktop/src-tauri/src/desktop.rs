@@ -101,8 +101,13 @@ pub(crate) fn builder(log: tauri::plugin::TauriPlugin<tauri::Wry>) -> tauri::Bui
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // A login item that starts a second time stays out of sight, as
             // the first start does.
-            if !args.iter().any(|arg| arg == tray::MINIMIZED_ARG) {
-                tray::show_main_window(app);
+            if args.iter().any(|arg| arg == tray::MINIMIZED_ARG) {
+                info!(
+                    "a second start of Vaultime came with {}, so the window stays as it is",
+                    tray::MINIMIZED_ARG
+                );
+            } else {
+                tray::show_main_window(app, tray::ShowCause::SecondStart);
             }
         }))
         .plugin(log)
@@ -173,7 +178,7 @@ mod app_menu {
         if event.id().as_ref() != SETTINGS {
             return;
         }
-        tray::show_main_window(app);
+        tray::show_main_window(app, tray::ShowCause::MacMenu);
         if let Err(error) = app.emit(OPEN_SETTINGS_EVENT, ()) {
             log::warn!("could not open Settings: {error}");
         }
@@ -297,7 +302,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if tray::started_minimized() {
         tray::start_minimized(app.handle());
     } else {
-        tray::show_main_window(app.handle());
+        tray::show_main_window(app.handle(), tray::ShowCause::Start);
     }
     boot::start_upkeep(app.handle().clone(), database);
     // Up, so a crash after, as at the quit, says nothing of its copy.

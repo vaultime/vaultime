@@ -42,14 +42,15 @@ The pages, their design system, their tests and the website.
   first frame: `backgroundColor` in the config holds the default look's,
   which a test keeps, and `window_look` paints the look the page tells the
   core, so no window shows white before its page drew.
-- While the window waits in the tray its webview is hidden too, so the
-  page draws and polls nothing. Every show the player asks for goes through
-  `tray::show_main_window`, which wakes the webview first and, on Windows,
-  shows the window once the page said it painted (`usePaintReport`,
-  `window_paint`), at most `WINDOW_PAINT_WAIT_MS`. A page that paints
-  later still answers, and the log keeps how long it took, as a warning
-  after the run's first show, which loads the page. WebKit draws nothing in
-  a hidden window, so macOS and Linux show it at once.
+- While the window waits in the tray its webview is hidden too, so the page
+  draws and polls nothing. Every show the player asks for goes through
+  `tray::show_main_window` with its `ShowCause`, which the log names, so a
+  window that opened by itself says what opened it. It wakes the webview
+  first and, on Windows, shows the window once the page said it painted
+  (`usePaintReport`, `window_paint`), at most `WINDOW_PAINT_WAIT_MS`. A page
+  that paints later still answers, and the log keeps how long it took, as a
+  warning after the run's first show, which loads the page. WebKit draws
+  nothing in a hidden window, so macOS and Linux show it at once.
 - A page whose process ended loads again (`webview_process`), on a Mac
   through Tauri's `on_web_content_process_terminate`, without showing a
   window that was in the tray. On Windows one that stopped answering does
