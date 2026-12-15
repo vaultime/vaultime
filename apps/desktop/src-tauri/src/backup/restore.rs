@@ -11,7 +11,7 @@ use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::constants::{ASSET_CACHE_DIR, DATABASE_FILE};
 use crate::db::connection::Database;
-use crate::db::repo::{devices, sessions};
+use crate::db::repo::{devices, games, sessions};
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
 use crate::tracking::usage;
@@ -59,7 +59,7 @@ pub(super) fn restore_from_staging(
     // Everything that can still fail runs on the staged copy, so swapping the
     // artwork and the database is the last step.
     let cache_dir = asset_manager.cache_dir();
-    let staged = open_staged_database(&staged_db)?;
+    let staged = open_staged_database(&staged_db, &manifest.source_device_id)?;
     // Once the backup opened, and while this PC is still the PC it was, so
     // restoring this one undoes the restore.
     let before = super::auto::back_up_before_restore(db, asset_manager, app_context)?;
@@ -341,9 +341,11 @@ fn take_in_restored(
             )?;
         }
         // Trust this PC had stays, the restored ledger may not hold it. So do
-        // the PCs it has seen, so none of them counts as new again.
+        // the PCs it has seen, so none of them counts as new again, and what
+        // it knows of the games and PCs the backup lacked.
         trust.record(conn, true)?;
         integrity::ledger::keep_seen(conn, &seen)?;
+        games::keep_known(conn, db, &this)?;
         merge::after_restore(
             conn,
             merged_before,

@@ -39,23 +39,34 @@ how each step works.
   merged here by any way (`ledger::comes_after`), so no older copy brings
   back play removed there. A restore keeps these records true to the
   library it brings (`merge::after_restore`).
-- A backup must pass SQLite's integrity check and its foreign key check,
-  as a restore copies tables with foreign keys off, and match a fresh
-  database's schema, and a merge checks the rows and hashes it copied
-  against its plan. A restore adopts only sessions that pass this way or
-  that this PC's earlier pins confirm up to their newest timing event.
-- A library that took in rows pointing at nothing before that check gives
-  them stand-ins at every start, without the ledger key (`db::dangling`):
-  a game for each game id that sessions name, with the same id, a fixed
-  title, no program, folder or launcher and `stand_in` in its metadata,
-  and a device for each device id that sessions name, of the platform
-  `unknown` and merged. A session's check reads neither row, so its hashes
-  and pins stay, and nothing is signed, removed or noted as the player's.
-  Only rows that still point at nothing go, unsigned: the events, notes,
-  slices and spans of a session not rebuilt and the images, statuses and
-  links of a game nothing names, and the history of backups names no
-  device the library lacks. While a fill fails, `may_share` waits, and so
-  do its automatic and saved backups and the merges the player starts
+- A backup must pass SQLite's integrity check and, once its staged copy
+  got its stand-ins (`dangling::fill_staged`, on the schema of its own
+  version, before its migrations), its foreign key check, as a restore
+  copies tables with foreign keys off, and match a fresh database's
+  schema, and a merge checks the rows and hashes it copied against its
+  plan. A restore adopts only sessions that pass this way or that this
+  PC's earlier pins confirm up to their newest timing event.
+- The staged copy of every backup, and at every start without the ledger
+  key a library that took in rows pointing at nothing before that check,
+  give them stand-ins (`db::dangling`): a game for each game id that
+  sessions name, with the same id, a fixed title, no program, folder or
+  launcher and `stand_in` in its metadata, and a device for each device id
+  that sessions name, of the platform `unknown` and merged. A session's
+  check reads neither row, so its hashes and pins stay, and nothing is
+  signed, removed or noted as the player's. Only rows that still point at
+  nothing go, unsigned: the events, notes, slices and spans of a session
+  not rebuilt and the images, statuses and links of a game nothing names,
+  and the history of backups names no device the library lacks. A staged
+  stand-in game is the backup's own where its device played it, else it
+  comes from the device of its first session, and a restore or merge
+  places it as any game of the backup. A backup that holds no real row of
+  its own PC offers no takeover (`ledger::plan_takeover`), as a stand-in
+  hides whether it is a phone. A restore puts what this PC knows of a
+  device or a game in place of its stand-in (`ledger::keep_seen`,
+  `devices::ensure_device`, `games::keep_known`), a program, folder or
+  launcher only from a game of this PC or for play it did not record.
+  While a library's fill fails, `may_share` waits, and so do its automatic
+  and saved backups and the merges the player starts
   (`dangling::ensure_none`). Only the backup before a restore goes, as the
   restore is the way out. Every foreign key needs its fix there, which a
   test asks for.

@@ -30,10 +30,13 @@
 //! it, see `ledger::settle_at_start`, without waiting for the ledger key. A
 //! fill that fails is tried again with each read of the key and at the next
 //! start, and nothing is shared, backed up or merged meanwhile, see
-//! `ensure_none`. All of it goes in one transaction, so a library is never
-//! half filled.
+//! `ensure_none`. The staged copy of every backup is filled too, on the
+//! schema of the version that made it, before its check, see `fill_staged`,
+//! so a restore, a copied data folder and a merge take it in with all its
+//! play. All of it goes in one transaction, so nothing is ever half filled.
 
 use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
 
 use log::warn;
 use rusqlite::{Connection, ToSql, params};
@@ -449,6 +452,55 @@ pub fn fill(db: &Database) -> Result<Filled> {
     Ok(Filled::Done(filled))
 }
 
+/// Gives the rows of the staged copy of a backup at `path` that point at
+/// nothing what they name, as `fill` does, on the tables and columns of
+/// the version that made it, before its foreign key check and its
+/// migrations, see `backup::checks`, as a migration that makes a table anew
+/// takes only the rows whose parents are there. A copy without such rows
+/// pays the look a start pays. A stand-in game is the own game of the
+/// backup's device, `source`, where that played it, as that device's own
+/// games are, else it comes from the device of its first session, and the
+/// restore or merge places it as any game of the backup. Returns whether it
+/// filled any, see `merge_staged`.
+pub(crate) fn fill_staged(path: &Path, source: &str) -> Result<bool> {
+    let mut conn = Connection::open(path)?;
+    if !points_at_nothing(&conn)? {
+        return Ok(false);
+    }
+    let transaction = conn.transaction()?;
+    let filled = fill_in(&transaction, Some(source))?;
+    transaction.commit()?;
+    let listed: Vec<String> = filled
+        .iter()
+        .map(|(table, count)| format!("{table} {count}"))
+        .collect();
+    warn!(
+        "gave rows of a backup that pointed at a game, a session or a device it lacks stand-ins and removed what still pointed at nothing: {}",
+        listed.join(", ")
+    );
+    Ok(true)
+}
+
+/// Marks the stand-in devices of the staged backup `staged`, once its
+/// migrations ran, as merged and names them, see `number_stand_ins`, where
+/// `fill_staged` could not, as the version that made it kept no such mark
+/// or name.
+pub(crate) fn merge_staged(staged: &Database) -> Result<()> {
+    staged.with_conn(|conn| {
+        conn.execute(
+            "UPDATE devices SET merged_at = ?2 WHERE platform = ?1 AND merged_at IS NULL",
+            rusqlite::params![STAND_IN_PLATFORM, integrity::now_timestamp()],
+        )?;
+        let unnamed: Vec<String> = {
+            let mut stmt =
+                conn.prepare("SELECT id FROM devices WHERE platform = ?1 AND name IS NULL")?;
+            let rows = stmt.query_map([STAND_IN_PLATFORM], |row| row.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        number_stand_ins(conn, Numbered::Devices, &unnamed)
+    })
+}
+
 /// Whether a row of `conn` points at nothing, by every foreign key its
 /// tables hold.
 fn points_at_nothing(conn: &Connection) -> Result<bool> {
@@ -757,7 +809,7 @@ mod tests {
             let found = pc.db.with_conn(|conn| reference.names_nothing(conn));
             assert!(found.unwrap(), "{}.{}", reference.table, reference.column);
         }
-        // A copy of it is refused.
+        // A copy of it gets the same stand-ins where it is taken in.
         let exports = pc.context.app_dir.join("copies");
         std::fs::create_dir_all(&exports).unwrap();
         let copy = crate::backup::export_backup_to(
@@ -771,8 +823,10 @@ mod tests {
         )
         .unwrap();
         let copy = std::path::Path::new(&copy.backup_path).join(DATABASE_FILE);
-        let refused = crate::backup::open_staged_database(&copy);
-        assert!(refused.err().unwrap().to_string().contains("point at"));
+        let staged = crate::backup::open_staged_database(&copy, &pc.context.device_id).unwrap();
+        let copied = games::get_game(&staged, &celeste).unwrap();
+        assert!(games::is_stand_in(&copied));
+        drop(staged);
 
         pc.act();
         let Filled::Done(filled) = fill(&pc.db).unwrap() else {
@@ -831,7 +885,11 @@ mod tests {
         let snapshot = "SELECT COUNT(*) FROM backup_snapshots
                         WHERE id = 'snapshot' AND source_device_id IS NULL";
         assert_eq!(count(&pc.db, snapshot), 1);
-        crate::backup::open_staged_database(&pc.back_up().join(DATABASE_FILE)).unwrap();
+        crate::backup::open_staged_database(
+            &pc.back_up().join(DATABASE_FILE),
+            &pc.context.device_id,
+        )
+        .unwrap();
         assert_eq!(fill(&pc.db).unwrap(), Filled::Clean);
     }
 
@@ -1322,7 +1380,7 @@ mod tests {
         assert_eq!(fill(&pc.db).unwrap(), Filled::Clean);
         let made = backup().unwrap().unwrap();
         let made = std::path::Path::new(&made.backup_path).join(DATABASE_FILE);
-        crate::backup::open_staged_database(&made).unwrap();
+        crate::backup::open_staged_database(&made, &pc.context.device_id).unwrap();
     }
 
     #[test]

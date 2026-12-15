@@ -7,6 +7,7 @@ use super::lifecycle::{Head, backup_head, holds};
 use super::pins::{StoredPin, pin_matches, pin_point, pins_vouch_for_time, session_pins};
 use super::{ENTRY_PINNED, ENTRY_TRUSTED, NOT_IN_LEDGER};
 use super::{append, ledger_error, signed_by};
+use crate::constants::STAND_IN_PLATFORM;
 use crate::db::models::{Session, SessionEvent};
 use crate::error::Result;
 use rusqlite::Connection;
@@ -227,7 +228,8 @@ pub(crate) fn seen_pcs(conn: &Connection) -> Result<Vec<SeenPc>> {
 /// Keeps `seen` PCs seen in `conn`, a database that may not know them, as
 /// after a restore of an older backup. Rows it has stay as they are, but a
 /// PC merged here stays merged, also when the backup is that PC's own, so
-/// its sessions are still corrected only there.
+/// its sessions are still corrected only there, and a stand-in for a PC
+/// known here, see `db::dangling`, takes what is known of it.
 pub(crate) fn keep_seen(conn: &Connection, seen: &[SeenPc]) -> Result<()> {
     let now = crate::integrity::now_timestamp();
     for (id, platform, app_version, name, merged_at) in seen {
@@ -235,6 +237,12 @@ pub(crate) fn keep_seen(conn: &Connection, seen: &[SeenPc]) -> Result<()> {
             "INSERT OR IGNORE INTO devices (id, platform, app_version, name, merged_at)
              VALUES (?1, ?2, ?3, ?4, COALESCE(?5, ?6))",
             rusqlite::params![id, platform, app_version, name, merged_at, now],
+        )
+        .map_err(ledger_error)?;
+        conn.execute(
+            "UPDATE devices SET platform = ?2, app_version = ?3, name = ?4
+             WHERE id = ?1 AND platform = ?5 AND ?2 != ?5",
+            rusqlite::params![id, platform, app_version, name, STAND_IN_PLATFORM],
         )
         .map_err(ledger_error)?;
         conn.execute(

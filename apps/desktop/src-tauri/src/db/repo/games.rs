@@ -507,6 +507,105 @@ pub(crate) fn is_stand_in(game: &Game) -> bool {
 pub(crate) const STAND_IN_SQL: &str = "COALESCE(CASE WHEN json_valid(games.metadata_json)
      THEN json_extract(games.metadata_json, '$.stand_in') END, 0) = 1";
 
+/// The metadata of a stand-in's real row, `theirs`, with what the player
+/// chose for the stand-in, `ours`: a favorite, a game that counts only
+/// alone, and the cover picked with its cut. A choice made on either side
+/// holds.
+pub(crate) fn keep_stand_in_choices(ours: GameMetadata, mut theirs: GameMetadata) -> GameMetadata {
+    theirs.favorite |= ours.favorite;
+    theirs.steps_aside |= ours.steps_aside;
+    if let Some(cover) = ours.preferred_cover_asset_id {
+        if let Some(crop) = ours.cover_crops.get(&cover) {
+            theirs.cover_crops.insert(cover.clone(), *crop);
+        }
+        theirs.preferred_cover_asset_id = Some(cover);
+    }
+    theirs
+}
+
+/// The ids of the stand-ins in `conn`, see `db::dangling`.
+pub(crate) fn stand_in_ids(conn: &rusqlite::Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(&format!("SELECT id FROM games WHERE {STAND_IN_SQL}"))?;
+    let rows = stmt.query_map([], |row| row.get(0))?;
+    rows.collect::<rusqlite::Result<_>>().map_err(map_db)
+}
+
+/// The rows in `conn` of the games `ids` that are no stand-ins.
+fn real_rows_in(conn: &rusqlite::Connection, ids: &[String]) -> Result<Vec<Game>> {
+    let mut stmt = conn.prepare("SELECT * FROM games WHERE id = ?1")?;
+    let mut rows = Vec::new();
+    for id in ids {
+        let row = stmt.query_row([id], row_to_game).optional()?;
+        rows.extend(row.filter(|game| !is_stand_in(game)));
+    }
+    Ok(rows)
+}
+
+/// Puts the rows of the games this PC knew before a restore, in `local`,
+/// in place of the stand-ins of their ids in `conn`, the restored library,
+/// as the restore keeps what this PC knows of a device, see
+/// `ledger::keep_seen`. Each keeps where the backup says it comes from, the
+/// backup's artwork, which the restore takes, and what the player chose for
+/// the stand-in, see `keep_stand_in_choices`. A program, folder or launcher
+/// comes along only from a game of this PC, `this`, or for a stand-in of
+/// play this PC did not record, so the tracker never watches for this PC's
+/// own play what another device named.
+pub(crate) fn keep_known(conn: &rusqlite::Connection, local: &Database, this: &str) -> Result<()> {
+    let stand_ins = stand_in_ids(conn)?;
+    if stand_ins.is_empty() {
+        return Ok(());
+    }
+    let known = local.with_conn(|local| real_rows_in(local, &stand_ins))?;
+    let read = |json: &str| serde_json::from_str::<GameMetadata>(json).unwrap_or_default();
+    for game in &known {
+        let Some(stand_in) = conn
+            .query_row("SELECT * FROM games WHERE id = ?1", [&game.id], row_to_game)
+            .optional()?
+            .filter(is_stand_in)
+        else {
+            continue;
+        };
+        let own_play: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE game_id = ?1 AND device_id = ?2)",
+            params![game.id, this],
+            |row| row.get(0),
+        )?;
+        let ours = game
+            .origin_device_id
+            .as_deref()
+            .is_none_or(|origin| origin == this);
+        let program = ours || !own_play;
+        let mut theirs = read(&game.metadata_json);
+        theirs.preferred_cover_asset_id = None;
+        theirs.cover_crops.clear();
+        if !program {
+            theirs.launcher_id = None;
+        }
+        let metadata = serde_json::to_string(&keep_stand_in_choices(
+            read(&stand_in.metadata_json),
+            theirs,
+        ))
+        .map_err(|error| VaultimeError::Database(format!("invalid metadata json: {error}")))?;
+        let taken = |value: &Option<String>| value.clone().filter(|_| program);
+        conn.execute(
+            "UPDATE games SET title = ?2, executable_path = ?3, install_folder = ?4,
+                 launcher_source = ?5, metadata_json = ?6, is_hidden = ?7, created_at = ?8
+             WHERE id = ?1",
+            params![
+                game.id,
+                game.title,
+                taken(&game.executable_path),
+                taken(&game.install_folder),
+                taken(&game.launcher_source),
+                metadata,
+                stand_in.is_hidden || game.is_hidden,
+                game.created_at,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 /// The launcher's own id for a game, when it was imported from a launcher.
 pub fn launcher_id(game: &Game) -> Option<String> {
     serde_json::from_str::<GameMetadata>(&game.metadata_json)
@@ -556,6 +655,48 @@ mod tests {
 
     fn test_db() -> Database {
         Database::open_in_memory().expect("in-memory db")
+    }
+
+    #[test]
+    fn others_program_stays_out() {
+        // A restored library with a stand-in of this PC's play, and this
+        // PC's library before, which knew the game as one of the laptop's.
+        let restored = test_db();
+        let local = test_db();
+        restored
+            .with_conn(|conn| {
+                conn.execute_batch(
+                    r#"INSERT INTO devices (id, platform, app_version) VALUES ('desktop', 'linux', '');
+                     INSERT INTO games (id, title, metadata_json, origin_device_id)
+                         VALUES ('tunic', 'Game not in the backup', '{"stand_in":true}', NULL);
+                     INSERT INTO sessions (id, game_id, device_id, started_at_wall)
+                         VALUES ('own', 'tunic', 'desktop', '2026-12-01T20:00:00.000Z');"#,
+                )
+                .map_err(map_db)
+            })
+            .unwrap();
+        local
+            .with_conn(|conn| {
+                conn.execute_batch(
+                    r#"INSERT INTO devices (id, platform, app_version) VALUES ('laptop', 'linux', '');
+                     INSERT INTO games (id, title, executable_path, launcher_source,
+                                        metadata_json, origin_device_id)
+                         VALUES ('tunic', 'Tunic', '/games/Tunic.exe', 'steam',
+                                 '{"launcher_id":"553420"}', 'laptop');"#,
+                )
+                .map_err(map_db)
+            })
+            .unwrap();
+        restored
+            .with_conn(|conn| keep_known(conn, &local, "desktop"))
+            .unwrap();
+        // It takes the title, and no program, folder or launcher another PC
+        // named for this PC's own play.
+        let game = get_game(&restored, "tunic").unwrap();
+        assert!(!is_stand_in(&game));
+        assert_eq!(launcher_id(&game), None);
+        assert_eq!(game.title, "Tunic");
+        assert_eq!((game.executable_path, game.launcher_source), (None, None));
     }
 
     #[test]

@@ -7523,3 +7523,50 @@ fn shared_play_names_merged_devices() {
         ]
     );
 }
+
+/// The platform of the device `id` of `pc` and whether it counts as merged.
+fn platform_of(pc: &Pc, id: &str) -> (String, bool) {
+    pc.db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT platform, merged_at IS NOT NULL FROM devices WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(crate::db::repo::map_db)
+        })
+        .unwrap()
+}
+
+#[test]
+fn merge_brings_stand_ins() {
+    // A backup of the laptop whose library a restore with an earlier version
+    // left without the rows of its game and of the laptop itself.
+    let laptop = Pc::new("laptop-stand-ins");
+    let tunic = laptop.game("Tunic", None);
+    let session = laptop.play(&tunic, 15);
+    let backup = laptop.back_up();
+    rewrite(&backup, |conn| {
+        conn.execute_batch(&format!(
+            "PRAGMA foreign_keys=OFF;
+             DELETE FROM games WHERE id = '{tunic}';
+             DELETE FROM devices WHERE id = 'laptop-stand-ins';"
+        ))
+        .unwrap();
+    });
+    let desktop = Pc::new("desktop-stand-ins");
+    let preview = desktop.preview(&backup).unwrap();
+    assert_eq!(preview.new_sessions, 1);
+    assert_eq!(preview.games.len(), 1);
+    assert_eq!(preview.games[0].title, crate::db::dangling::STAND_IN_TITLE);
+    desktop.merge(&backup, &[]);
+    // Its play comes in vouched for, under stand-ins of the laptop's.
+    assert_eq!(desktop.status(&session), STATUS_LOCAL);
+    let game = games::get_game(&desktop.db, &tunic).unwrap();
+    assert!(games::is_stand_in(&game));
+    assert_eq!(game.origin_device_id.as_deref(), Some("laptop-stand-ins"));
+    assert_eq!(
+        platform_of(&desktop, "laptop-stand-ins"),
+        (crate::constants::STAND_IN_PLATFORM.to_owned(), true)
+    );
+}

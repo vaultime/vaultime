@@ -165,6 +165,18 @@ fn apply_pending(conn: &Connection) -> Result<()> {
     apply(conn, MIGRATIONS)
 }
 
+/// Applies the migrations before `name` to `conn`, as a database of the
+/// version they made up to, for tests of what reads one.
+#[cfg(test)]
+pub(crate) fn apply_before(conn: &Connection, name: &str) -> Result<()> {
+    let ran: Vec<(&str, &str)> = MIGRATIONS
+        .iter()
+        .copied()
+        .take_while(|(each, _)| *each < name)
+        .collect();
+    apply(conn, &ran)
+}
+
 /// Applies each of `migrations` that has not run yet, in order.
 fn apply(conn: &Connection, migrations: &[(&str, &str)]) -> Result<()> {
     conn.execute_batch(

@@ -816,9 +816,8 @@ pub fn back_up_before_merge(
 /// as it may be the backup the restore restores. A database without games
 /// and sessions, like a new one, has nothing to keep. Rows that point at
 /// nothing do not stop it, see `db::dangling::ensure_none`, as the restore
-/// is the way out of a fill that keeps failing. No restore takes it then,
-/// but it still keeps what the restore replaces. The restore holds the
-/// ledger lock already.
+/// is the way out of a fill that keeps failing, and a restore of it gives
+/// them stand-ins. The restore holds the ledger lock already.
 pub(crate) fn back_up_before_restore(
     db: &Database,
     asset_manager: &AssetManager,

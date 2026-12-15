@@ -554,7 +554,9 @@ pub struct Takeover {
 /// `staged`, would bring this PC in `local`. None unless this PC may take
 /// over, `source` is another PC and the backup holds a sound ledger that
 /// names it. Never for a phone's backup, as the phone goes on reading its
-/// usage history under its id.
+/// usage history under its id, nor for one that lacks the row of its
+/// device or holds only a stand-in of it, see `db::dangling`, which hides
+/// whether it is a phone.
 pub(crate) fn plan_takeover(
     local: &Connection,
     staged: &Connection,
@@ -563,6 +565,7 @@ pub(crate) fn plan_takeover(
     if source == this_device()?
         || !(may_take_over(local)? || continues_copy(local, source)?)
         || is_phone(staged, source)?
+        || !crate::db::repo::devices::says_what_device(staged, source)?
     {
         return Ok(None);
     }

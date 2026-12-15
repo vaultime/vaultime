@@ -442,7 +442,10 @@ impl Staged {
         fs::copy(staged.backup_dir.join(DATABASE_FILE), &staged.db_path).map_err(|error| {
             VaultimeError::Backup(format!("failed to stage the backup database: {error}"))
         })?;
-        staged.db = Some(open_staged_database(&staged.db_path)?);
+        staged.db = Some(open_staged_database(
+            &staged.db_path,
+            &staged.manifest.source_device_id,
+        )?);
         Ok(staged)
     }
 

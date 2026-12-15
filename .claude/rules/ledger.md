@@ -59,7 +59,8 @@ The ledger of each PC signs the pins of its sessions. The docs of
 - A stand-in gets its title or name when it is made, in the order of its
   first session, numbered from the second on after the highest number in
   use (`dangling::number_stand_ins`), so several are told apart and none
-  changes its name later.
+  changes its name later. A merge names the stand-ins it brings the same
+  way after those here.
 
 ## Starts, breaks and copies
 

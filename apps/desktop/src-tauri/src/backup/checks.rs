@@ -12,12 +12,18 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 /// Opens the staged copy of a backup database at `path` once it passed
-/// every check: no parts of its own, intact, no row that points at nothing,
-/// the schema this version creates once migrated, and game ids that are
-/// plain names.
-pub(crate) fn open_staged_database(path: &Path) -> Result<Database> {
+/// every check: no parts of its own, intact, game ids that are plain names,
+/// its rows that point at nothing given stand-ins, see
+/// `db::dangling::fill_staged` as stand-ins of the backup of `source`, and
+/// then none left, the schema this version creates once migrated, and the
+/// ids of the stand-ins plain names too.
+pub(crate) fn open_staged_database(path: &Path, source: &str) -> Result<Database> {
     check_plain_schema(path)?;
     check_integrity(path)?;
+    // Before the fill removes a row that names no game, as such an id is
+    // no damage but a backup made to reach outside the artwork cache.
+    check_restored_ids(path)?;
+    let filled = crate::db::dangling::fill_staged(path, source)?;
     check_references(path)?;
     let newer = forget_newer_migrations(path)?;
     let staged = Database::open(path)?;
@@ -29,6 +35,9 @@ pub(crate) fn open_staged_database(path: &Path) -> Result<Database> {
         }
     })?;
     check_restored_ids(path)?;
+    if filled {
+        crate::db::dangling::merge_staged(&staged)?;
+    }
     Ok(staged)
 }
 
@@ -131,10 +140,11 @@ fn check_integrity(database_path: &Path) -> Result<()> {
 }
 
 /// Refuses a backup database with a row that points at a game, a session or
-/// a device it does not hold, which no Vaultime writes, as it keeps foreign
-/// keys on. A restore copies tables with them off, so such a row would stay
-/// in the library, where a later migration that rebuilds its table could
-/// not carry it over and the database would no longer open.
+/// a device it does not hold once its stand-ins went in, which only a
+/// foreign key no fill knows leaves, see `db::dangling`. A restore copies
+/// tables with foreign keys off, so such a row would stay in the library,
+/// where a later migration that rebuilds its table could not carry it over
+/// and the database would no longer open.
 fn check_references(database_path: &Path) -> Result<()> {
     let conn =
         Connection::open_with_flags(database_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)

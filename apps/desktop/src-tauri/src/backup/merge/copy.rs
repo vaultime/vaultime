@@ -187,11 +187,15 @@ pub(super) fn copy_in(
         .map(|planned| planned.session.device_id.as_str())
         .filter(|device| *device != this)
         .collect();
-    copy_devices(conn, &json_list(devices), source)?;
+    let devices = json_list(devices);
+    let arriving = absent_devices(conn, &devices)?;
+    copy_devices(conn, &devices, source)?;
     // From now on, only these keys count for that PC.
     plan.trust.record(conn, false)?;
     copy_games(conn, plan, links, source)?;
     copy_sessions(conn, plan)?;
+    let new_games = json_list(plan.new_games.iter().map(String::as_str));
+    name_arriving_stand_ins(conn, &new_games, &arriving)?;
     copy_annotations(conn)?;
     // What came in has to be what was checked, event by event.
     for planned in &plan.sessions {
@@ -307,6 +311,43 @@ fn carry_over(
         params![new, title, hidden, metadata],
     )?;
     Ok(carried)
+}
+
+/// Those of the devices of the JSON list `devices` that are not here yet.
+fn absent_devices(conn: &Connection, devices: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT value FROM json_each(?1) WHERE value NOT IN (SELECT id FROM main.devices)",
+    )?;
+    let rows = stmt.query_map([devices], |row| row.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Names the stand-ins, see `db::dangling`, among the games of the JSON list
+/// `games` and the devices `devices` that came in after those here, as the
+/// backup numbered them after its own.
+fn name_arriving_stand_ins(conn: &Connection, games: &str, devices: &[String]) -> Result<()> {
+    use crate::db::dangling::{Numbered, number_stand_ins};
+    let ids = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Result<Vec<String>> {
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map(params, |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    };
+    let games = ids(
+        &format!(
+            "SELECT id FROM main.games WHERE id {IN_LIST} AND {}",
+            crate::db::repo::games::STAND_IN_SQL
+        ),
+        &[&games],
+    )?;
+    number_stand_ins(conn, Numbered::Games, &games)?;
+    let devices = ids(
+        &format!("SELECT id FROM main.devices WHERE id {IN_LIST} AND platform = ?2"),
+        &[
+            &json_list(devices.iter().map(String::as_str)),
+            &crate::constants::STAND_IN_PLATFORM,
+        ],
+    )?;
+    number_stand_ins(conn, Numbered::Devices, &devices)
 }
 
 /// The PCs of the sessions, marked as merged, so only they may change their

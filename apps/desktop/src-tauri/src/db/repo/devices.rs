@@ -5,7 +5,7 @@
 
 use rusqlite::{Row, params};
 
-use crate::constants::DEVICE_NAME_MAX_CHARS;
+use crate::constants::{DEVICE_NAME_MAX_CHARS, STAND_IN_PLATFORM};
 use crate::db::connection::Database;
 use crate::db::models::Device;
 use crate::db::repo::map_db;
@@ -50,6 +50,17 @@ pub fn merged_pc_name(conn: &rusqlite::Connection, device_id: &str) -> Result<Op
     .map_err(map_db)
 }
 
+/// Whether `conn` holds a row of the device `id` that says what device it
+/// is, which a stand-in, see `db::dangling`, does not.
+pub(crate) fn says_what_device(conn: &rusqlite::Connection, id: &str) -> Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM devices WHERE id = ?1 AND platform != ?2)",
+        params![id, STAND_IN_PLATFORM],
+        |row| row.get(0),
+    )
+    .map_err(map_db)
+}
+
 /// The name of the device `device_id`, its id where it has none, or `None`
 /// for one the database does not know.
 pub fn name_of(conn: &rusqlite::Connection, device_id: &str) -> Result<Option<String>> {
@@ -64,6 +75,9 @@ pub fn name_of(conn: &rusqlite::Connection, device_id: &str) -> Result<Option<St
 }
 
 /// Registers this PC on its first start and keeps its app version current.
+/// A stand-in for it, see `db::dangling`, takes its platform, gives up the
+/// stand-in's name for its own and counts as merged no more, so this PC
+/// corrects its own play.
 pub fn ensure_device(db: &Database, id: &str, platform: &str, app_version: &str) -> Result<Device> {
     db.with_conn(|conn| {
         conn.execute(
@@ -73,8 +87,12 @@ pub fn ensure_device(db: &Database, id: &str, platform: &str, app_version: &str)
         )?;
 
         conn.execute(
-            "UPDATE devices SET app_version = ?1 WHERE id = ?2",
-            params![app_version, id],
+            "UPDATE devices SET app_version = ?1,
+                 platform = CASE WHEN platform = ?3 THEN ?4 ELSE platform END,
+                 name = CASE WHEN platform = ?3 THEN NULL ELSE name END,
+                 merged_at = CASE WHEN platform = ?3 THEN NULL ELSE merged_at END
+             WHERE id = ?2",
+            params![app_version, id, STAND_IN_PLATFORM, platform],
         )?;
 
         conn.query_row("SELECT * FROM devices WHERE id = ?1", [id], row_to_device)
@@ -204,6 +222,26 @@ mod tests {
         assert_eq!(clean_name("  Desk\u{7}top\n "), "Desktop");
         let long = "x".repeat(DEVICE_NAME_MAX_CHARS * 2);
         assert_eq!(clean_name(&long).chars().count(), DEVICE_NAME_MAX_CHARS);
+    }
+
+    #[test]
+    fn own_stand_in_replaced() {
+        // A stand-in for this PC, merged as one of another PC would be.
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO devices (id, platform, app_version, name, merged_at)
+                 VALUES ('pc', ?1, '', 'PC not in the backup', '2026-12-01T20:00:00.000Z')",
+                [STAND_IN_PLATFORM],
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+        let device = ensure_device(&db, "pc", "linux", "0.8.0").unwrap();
+        assert_eq!(
+            (device.platform.as_str(), device.name, device.merged_at),
+            ("linux", None, None)
+        );
     }
 
     #[test]

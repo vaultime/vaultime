@@ -1524,6 +1524,59 @@ mod tests {
         integrity::ledger::act_as(None);
     }
 
+    #[test]
+    fn copied_dangling_folder_keeps_play() {
+        let dir = crate::test_support::scratch("copy-dangling");
+        let first = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let old = first.context.device_id.clone();
+        let session = played_once(&first.database, &old);
+        drop(first);
+        // As a restore with an earlier version left its game and device out,
+        // before a start of this version on that machine filled them.
+        rusqlite::Connection::open(dir.join(DATABASE_FILE))
+            .unwrap()
+            .execute_batch(&format!(
+                "PRAGMA foreign_keys=OFF;
+                 DELETE FROM games WHERE id = (SELECT game_id FROM sessions WHERE id = '{session}');
+                 DELETE FROM devices WHERE id = '{old}';"
+            ))
+            .unwrap();
+        integrity::ledger::act_on_machine(Some("other-machine"));
+        let copy = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert_ne!(copy.context.device_id, old);
+        assert!(
+            integrity::ledger::copied_from()
+                .unwrap()
+                .is_some_and(|from| from.restored)
+        );
+        // All its play came in as the old PC's, under stand-ins that came
+        // from that PC.
+        assert_eq!(
+            owner_of(&copy.database, &session).as_deref(),
+            Some(old.as_str())
+        );
+        assert!(stood_in(&copy.database, &session));
+        assert_eq!(problem_of(&copy.database, &session), None);
+        let (origin, platform): (Option<String>, String) = copy
+            .database
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT games.origin_device_id, devices.platform FROM sessions
+                     JOIN games ON games.id = sessions.game_id
+                     JOIN devices ON devices.id = sessions.device_id
+                     WHERE sessions.id = ?1",
+                    [&session],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(db::repo::map_db)
+            })
+            .unwrap();
+        assert_eq!(origin.as_deref(), Some(old.as_str()));
+        assert_eq!(platform, crate::constants::STAND_IN_PLATFORM);
+        integrity::ledger::act_on_machine(Some("test-machine"));
+        integrity::ledger::act_as(None);
+    }
+
     /// A PC that played once, its id and key, the session and a backup of
     /// it, in a folder that stays while the first value lives.
     fn backed_up_pc(name: &str) -> (crate::test_support::Scratch, [String; 3], PathBuf) {

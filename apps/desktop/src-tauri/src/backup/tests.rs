@@ -465,7 +465,7 @@ fn newer_backup_moving_indexes_opens() {
         ours[0]
     ));
 
-    let staged = open_staged_database(&path).unwrap();
+    let staged = open_staged_database(&path, "backup-device").unwrap();
     assert_eq!(index_names(&staged), ours);
     let migrations = list_applied_migrations(&staged).unwrap();
     assert_eq!(
@@ -474,31 +474,354 @@ fn newer_backup_moving_indexes_opens() {
     );
 }
 
+/// The stand-in game `id` of the staged backup `staged`, if it is one, and
+/// the platform of the device `device` with whether it counts as merged.
+fn stand_ins(staged: &Database, id: &str, device: &str) -> (bool, (String, bool)) {
+    let game = games::get_game(staged, id).is_ok_and(|game| {
+        game.title == crate::db::dangling::STAND_IN_TITLE && games::is_stand_in(&game)
+    });
+    let device = staged
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT platform, merged_at IS NOT NULL FROM devices WHERE id = ?1",
+                [device],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(crate::db::repo::map_db)
+        })
+        .unwrap();
+    (game, device)
+}
+
+/// Rows of a session whose game and device a backup does not hold, and an
+/// image of a game it never held, which only a database written with
+/// foreign keys off can keep, and the session's game id `game`.
+fn dangling_rows(game: &str) -> String {
+    format!(
+        "PRAGMA foreign_keys=OFF;
+         INSERT INTO sessions (id, game_id, device_id, started_at_wall)
+             VALUES ('session-1', '{game}', 'gone-device', '2026-12-01T20:00:00.000Z');
+         INSERT INTO session_events (id, session_id, sequence, event_type, event_time_wall)
+             VALUES ('event-1', 'session-1', 1, 'started', '2026-12-01T20:00:00.000Z');
+         INSERT INTO game_assets (id, game_id, asset_type, source, file_path)
+             VALUES ('asset-1', 'never', 'cover', 'local_import', 'cover.png');"
+    )
+}
+
 #[test]
-fn dangling_rows_are_refused() {
-    // An image of a game the backup does not hold, which only a database
-    // written with foreign keys off can keep.
+fn dangling_rows_get_stand_ins() {
     let folder = crate::test_support::scratch("dangling-backup");
     fs::create_dir_all(&folder).unwrap();
     let path = folder.join(DATABASE_FILE);
     drop(Database::open(&path).unwrap());
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute_batch(
-            "PRAGMA foreign_keys=OFF;
-             INSERT INTO game_assets (id, game_id, asset_type, source, file_path)
-             VALUES ('asset-1', 'gone', 'cover', 'local_import', 'cover.png');",
-        )
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch(&dangling_rows("gone-game")).unwrap();
+    drop(raw);
+    let staged = open_staged_database(&path, "backup-device").unwrap();
+    let platform = crate::constants::STAND_IN_PLATFORM.to_owned();
+    assert_eq!(
+        stand_ins(&staged, "gone-game", "gone-device"),
+        (true, (platform, true))
+    );
+    // The image of a game nothing else names goes, and the session stays.
+    let counts: (i64, i64) = staged
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT (SELECT COUNT(*) FROM game_assets),
+                        (SELECT COUNT(*) FROM session_events WHERE session_id = 'session-1')",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(crate::db::repo::map_db)
+        })
         .unwrap();
-    let refused = open_staged_database(&path).err().unwrap().to_string();
-    assert!(refused.contains("point at"), "{refused}");
+    assert_eq!(counts, (0, 1));
+
+    // A game id that is no plain name stays refused as a stand-in too.
+    let odd = folder.join("odd.db");
+    drop(Database::open(&odd).unwrap());
+    let raw = rusqlite::Connection::open(&odd).unwrap();
+    raw.execute_batch(&dangling_rows("../gone")).unwrap();
+    drop(raw);
+    let refused = open_staged_database(&odd, "backup-device")
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(refused.contains("game id"), "{refused}");
+}
+
+#[test]
+fn old_backup_gets_stand_ins() {
+    // A database of a version before earlier playtime, links between games
+    // and merged PCs, which lacks their tables and columns.
+    let folder = crate::test_support::scratch("dangling-old-backup");
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(DATABASE_FILE);
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    crate::db::migrate::apply_before(&raw, "0005").unwrap();
+    raw.execute_batch(&dangling_rows("gone-game")).unwrap();
+    drop(raw);
+    let staged = open_staged_database(&path, "backup-device").unwrap();
+    let platform = crate::constants::STAND_IN_PLATFORM.to_owned();
+    assert_eq!(
+        stand_ins(&staged, "gone-game", "gone-device"),
+        (true, (platform, true))
+    );
+    let game = games::get_game(&staged, "gone-game").unwrap();
+    assert_eq!(game.origin_device_id, None);
+    // Named once the version that had no names was migrated.
+    let name = staged.with_conn(|conn| devices::name_of(conn, "gone-device"));
+    assert_eq!(
+        name.unwrap(),
+        Some(crate::db::dangling::stand_in_device_name())
+    );
+}
+
+#[test]
+fn restore_takes_known_devices() {
+    use crate::backup::testing::{Pc, reseal};
+    let laptop = Pc::new("laptop-known");
+    let tunic = laptop.game("Tunic", None);
+    laptop.play(&tunic, 15);
+    let deck = Pc::new("deck-known");
+    let celeste = deck.game("Celeste", None);
+    deck.play(&celeste, 20);
+    let desktop = Pc::new("desktop-known");
+    desktop.merge(&laptop.back_up(), &[]);
+    desktop.merge(&deck.back_up(), &[]);
+    let hades = desktop.game("Hades", None);
+    desktop.play(&hades, 10);
+    // The deck has no name here.
+    desktop
+        .db
+        .with_conn(|conn| {
+            conn.execute("UPDATE devices SET name = NULL WHERE id = 'deck-known'", [])
+                .map_err(crate::db::repo::map_db)
+        })
+        .unwrap();
+    // Its own backup, which a restore with an earlier version left without
+    // the rows of all three PCs.
+    let backup = desktop.back_up();
+    let raw = rusqlite::Connection::open(backup.join(DATABASE_FILE)).unwrap();
+    raw.execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM devices;")
+        .unwrap();
+    drop(raw);
+    reseal(&backup);
+    desktop.act();
+    import_local_backup(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        false,
+    )
+    .unwrap();
+    // The stand-ins take what this PC knew of the laptop and of itself.
+    let listed = devices::list_devices(&desktop.db).unwrap();
+    let platform = |id: &str| {
+        let device = listed.iter().find(|device| device.id == id).unwrap();
+        (device.platform.clone(), device.merged_at.is_some())
+    };
+    assert_eq!(platform("laptop-known"), ("linux".to_owned(), true));
+    assert_eq!(
+        platform("desktop-known"),
+        (std::env::consts::OS.to_owned(), false)
+    );
+    // Their names too, not those of stand-ins.
+    let name = |id: &str| {
+        let device = listed.iter().find(|device| device.id == id).unwrap();
+        device.name.clone().unwrap()
+    };
+    assert_eq!(name("laptop-known"), "laptop-known");
+    assert!(!name("desktop-known").contains("not in the backup"));
+    let deck = listed.iter().find(|device| device.id == "deck-known");
+    assert_eq!(deck.unwrap().name, None);
+}
+
+/// The row of the session `id` in `db`.
+fn stored(db: &Database, id: &str) -> crate::db::models::Session {
+    db.with_conn(|conn| sessions::stored_session(conn, id).map_err(crate::db::repo::map_db))
+        .unwrap()
+}
+
+#[test]
+fn merge_rebuilds_relayed_play() {
+    use crate::backup::testing::{Pc, reseal};
+    // The laptop's backup lost the row of a session, which the laptop's
+    // ledger in it still pins.
+    let laptop = Pc::new("laptop-relayed");
+    let tunic = laptop.game("Tunic", None);
+    let session = laptop.play(&tunic, 15);
+    let runtime = stored(&laptop.db, &session).runtime_ms;
+    let backup = laptop.back_up();
+    let raw = rusqlite::Connection::open(backup.join(DATABASE_FILE)).unwrap();
+    raw.execute_batch(&format!(
+        "PRAGMA foreign_keys=OFF; DELETE FROM sessions WHERE id = '{session}';"
+    ))
+    .unwrap();
+    drop(raw);
+    reseal(&backup);
+    // The desktop takes the session in as the laptop recorded it.
+    let desktop = Pc::new("desktop-relayed");
+    desktop.merge(&backup, &[]);
+    let merged = stored(&desktop.db, &session);
+    assert_eq!(
+        (merged.game_id.as_str(), merged.runtime_ms),
+        (tunic.as_str(), runtime)
+    );
+    assert_eq!(desktop.status(&session), crate::integrity::STATUS_LOCAL);
+}
+
+/// A backup of `pc` that a restore with an earlier version left without
+/// the rows of its game `game` and of `pc` itself.
+fn backup_lacking(pc: &crate::backup::testing::Pc, game: &str) -> PathBuf {
+    let backup = pc.back_up();
+    let raw = rusqlite::Connection::open(backup.join(DATABASE_FILE)).unwrap();
+    raw.execute_batch(&format!(
+        "PRAGMA foreign_keys=OFF;
+         DELETE FROM games WHERE id = '{game}';
+         DELETE FROM devices WHERE id = '{}';",
+        pc.context.device_id
+    ))
+    .unwrap();
+    drop(raw);
+    crate::backup::testing::reseal(&backup);
+    backup
+}
+
+#[test]
+fn merged_stand_ins_numbered() {
+    use crate::backup::testing::Pc;
+    let desktop = Pc::new("desktop-numbered");
+    // Its own play of a game the library lacks has a stand-in already.
+    let hades = desktop.game("Hades", None);
+    desktop.play(&hades, 10);
+    desktop
+        .db
+        .with_conn(|conn| {
+            conn.execute_batch(&format!(
+                "PRAGMA foreign_keys=OFF; DELETE FROM games WHERE id = '{hades}'; PRAGMA foreign_keys=ON;"
+            ))
+            .map_err(crate::db::repo::map_db)
+        })
+        .unwrap();
+    crate::db::dangling::fill(&desktop.db).unwrap();
+    // Two PCs whose backups each name their stand-ins from the first on.
+    let mut merged = Vec::new();
+    for name in ["laptop-numbered", "deck-numbered"] {
+        let pc = Pc::new(name);
+        let game = pc.game("Tunic", None);
+        pc.play(&game, 15);
+        desktop.merge(&backup_lacking(&pc, &game), &[]);
+        merged.push(game);
+    }
+    let title = |id: &str| games::get_game(&desktop.db, id).unwrap().title;
+    let name = |id: &str| {
+        desktop
+            .db
+            .with_conn(|conn| devices::name_of(conn, id))
+            .unwrap()
+            .unwrap()
+    };
+    let first = crate::db::dangling::STAND_IN_TITLE;
+    let first_pc = crate::db::dangling::stand_in_device_name();
+    // Here they follow those that were here before them.
+    assert_eq!(title(&hades), first);
+    assert_eq!(title(&merged[0]), format!("{first} 2"));
+    assert_eq!(title(&merged[1]), format!("{first} 3"));
+    assert_eq!(name("laptop-numbered"), first_pc);
+    assert_eq!(name("deck-numbered"), format!("{first_pc} 2"));
+}
+
+#[test]
+fn staged_stand_in_takes_backup_device() {
+    let folder = crate::test_support::scratch("dangling-origin");
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(DATABASE_FILE);
+    drop(Database::open(&path).unwrap());
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    // Play of one game on another device first and later on the backup's,
+    // and of another game on the other device alone.
+    raw.execute_batch(
+        "PRAGMA foreign_keys=OFF;
+         INSERT INTO sessions (id, game_id, device_id, started_at_wall) VALUES
+             ('first', 'shared-game', 'other-device', '2026-12-01T20:00:00.000Z'),
+             ('later', 'shared-game', 'backup-device', '2026-12-02T20:00:00.000Z'),
+             ('alone', 'other-game', 'other-device', '2026-12-03T20:00:00.000Z');",
+    )
+    .unwrap();
+    drop(raw);
+    let staged = open_staged_database(&path, "backup-device").unwrap();
+    let origin = |id: &str| games::get_game(&staged, id).unwrap().origin_device_id;
+    assert_eq!(origin("shared-game"), None);
+    assert_eq!(origin("other-game").as_deref(), Some("other-device"));
+}
+
+#[test]
+fn no_takeover_of_stand_in() {
+    use crate::backup::testing::{Pc, reseal};
+    // A phone's backup without the phone's row, so its stand-in hides that
+    // it is a phone, which goes on under its id.
+    let phone = Pc::phone("phone-hidden");
+    phone.pick("com.example.drift");
+    let backup = phone.back_up();
+    let raw = rusqlite::Connection::open(backup.join(DATABASE_FILE)).unwrap();
+    raw.execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM devices WHERE id = 'phone-hidden';")
+        .unwrap();
+    drop(raw);
+    reseal(&backup);
+    let fresh = Pc::new("fresh-hidden");
+    fresh.act();
+    let inspected = inspect_local_backup(&fresh.db, &backup).unwrap();
+    assert_eq!(inspected.continues_as, None);
+    let restored =
+        import_local_backup(&fresh.db, &fresh.assets, &fresh.context, &backup, true).unwrap();
+    assert_eq!(restored.continues_as, None);
+    fresh.act();
+    assert_eq!(
+        crate::integrity::ledger::this_device().unwrap(),
+        "fresh-hidden"
+    );
+}
+
+#[test]
+fn restore_takes_known_games() {
+    use crate::backup::testing::Pc;
+    let desktop = Pc::new("desktop-known-games");
+    let hades = desktop.game("Hades", None);
+    desktop.play(&hades, 10);
+    let backup = backup_lacking(&desktop, &hades);
+    desktop.act();
+    import_local_backup(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        false,
+    )
+    .unwrap();
+    // The stand-in took what this PC knew of its own game, so it stays
+    // tracked here.
+    let game = games::get_game(&desktop.db, &hades).unwrap();
+    assert!(!games::is_stand_in(&game));
+    assert_eq!(
+        (
+            game.title.as_str(),
+            game.executable_path.as_deref(),
+            game.origin_device_id.as_deref()
+        ),
+        ("Hades", Some("/games/Hades.exe"), None)
+    );
 }
 
 #[test]
 fn newer_changed_table_is_refused() {
     // It is refused as the backup of a newer Vaultime.
     let (_scratch, path) = newer_database("ALTER TABLE games ADD COLUMN future TEXT;");
-    let refused = open_staged_database(&path).err().unwrap().to_string();
+    let refused = open_staged_database(&path, "backup-device")
+        .err()
+        .unwrap()
+        .to_string();
     assert!(refused.contains("newer Vaultime"), "{refused}");
 }
 
