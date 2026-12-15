@@ -48,7 +48,6 @@ import {
 } from "@/lib/time";
 import { DEVICE } from "@/lib/platform";
 import type { PlayBefore, Session } from "@/lib/types";
-import { markWords, marksBetween } from "@/lib/milestones";
 import { stableHash } from "@/lib/utils";
 import { capitalize, DAY_PART_WORDS, numberWords } from "@/lib/words";
 
@@ -84,8 +83,8 @@ export interface SessionContext {
   gameTitle?: string;
   /**
    * What the game's play before it holds, as the core read it with the
-   * session. It tells a first session, an hour mark, a return or a record
-   * from a plain one.
+   * session. It tells a first session, a return or a record from a plain
+   * one.
    */
   before?: PlayBefore;
 }
@@ -204,16 +203,6 @@ function standoutWordings(session: Session, context: SessionContext, words: Line
       : [[[`A first ${words.noun} in `, ""], `The first ${words.noun}`]];
   }
 
-  const playedBefore = before.counted_ms + before.earlier_ms;
-  const mark = marksBetween(playedBefore, playedBefore + counted).at(-1);
-  if (mark !== undefined) {
-    const hours = markWords(mark);
-    return [
-      [["", ` passed ${hours}`], `Past ${hours}`],
-      [[`Past ${hours} in `, ""], `${capitalize(hours)} reached`],
-    ];
-  }
-
   const previousEnd = before.previous_end ? parseVaultimeDate(before.previous_end) : null;
   if (previousEnd && started.getTime() - previousEnd.getTime() >= SESSION_RETURN_MIN_MS) {
     const away = awayWords(previousEnd, started);
@@ -271,8 +260,8 @@ function standoutWordings(session: Session, context: SessionContext, words: Line
 /**
  * "A long evening", "Forty minutes in the morning", "Playing now". With a
  * title, the title is the italic part: "A long evening in *Elden Ring*". With
- * the other sessions of the game it also notes a first session, an hour mark,
- * a return, a record or a late night. The wording varies between sessions and stays the
+ * the other sessions of the game it also notes a first session, a return,
+ * a record or a late night. The wording varies between sessions and stays the
  * same for each one.
  */
 export function describeSession(session: Session, context: SessionContext = {}): Phrase {

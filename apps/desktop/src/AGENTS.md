@@ -68,6 +68,13 @@ is in the Window, updates and bundle of `apps/desktop/src-tauri/AGENTS.md`.
   note, or else reads as its line in the journal (`describeSession` with
   the core's `before`), with its time through `partAmount`, which never
   breaks a time across lines.
+- The core finds every mark in a game's history and the day it fell on
+  (`playtime::milestones`), and pages only pick and word them through
+  `lib/marks.ts`, never from counted sums. Code and the core call them
+  milestones, pages and their words call them marks, apart from a game's
+  mark, its color in the journal. A mark beside its sentence takes
+  `SealLine`, which puts the seal on the middle of the first line's
+  capitals, and the layout check measures it there.
 
 ## Design
 
@@ -129,8 +136,8 @@ Premium and image-rich while open. Never ship stock component styling.
   Ring"), not tables, like a journal, with wording that varies from session
   to session but stays the same for each. Show integrity state clearly
   without exaggerated security claims.
-- **Marks.** A game's title in entries takes its journal mark, which
-  `lib/game-tint.ts` works out.
+- **Game colors.** A game's title in entries takes its journal mark, its
+  color, which `lib/game-tint.ts` works out.
 - A launcher whose owner allows no use of its logo as a mark in
   `launcher-marks.json` gets a plain symbol in lines from
   `launcher-symbols.json` in the rail and on the website, never a likeness

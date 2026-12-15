@@ -3,6 +3,7 @@
 
 import { expect, type Page, type TestInfo } from "@playwright/test";
 import { TEXT_SIZE_CHOICES_PERCENT } from "../src/lib/constants";
+import type { SessionList } from "../src/lib/types";
 import { CARD_ROOT, POPUP_ROOT, type SamplePopup } from "./popups";
 import { focusStop, probe, scrolled, settled, type Finding } from "./probe";
 
@@ -157,6 +158,37 @@ export function withTextScales(pass: AndroidPass, n: number): Size[] {
 
 /** The evening every sample page is opened on, so times and relative dates stay put. */
 const SAMPLE_TIME = "2026-11-28T20:14:00+01:00";
+
+/** What a page asks the sample core for, through the mock of Tauri's calls. */
+interface SampleCore {
+  __TAURI_INTERNALS__?: { invoke: (command: string) => Promise<SessionList> };
+}
+
+/**
+ * The journal on the day of the newest hour mark of the sample library in
+ * `state`, as its core works them out at the sample evening, so a page of
+ * the journal with a mark under a line follows the sample history. It asks
+ * in a page of its own, as the loads of another address would run on into
+ * those the check counts on `page`.
+ */
+export async function markedJournal(page: Page, state: string): Promise<string> {
+  const scout = await page.context().newPage();
+  await scout.clock.setFixedTime(new Date(SAMPLE_TIME));
+  await scout.goto(withState("/journal", state));
+  const day = await scout.waitForFunction(async () => {
+    const core = (window as SampleCore).__TAURI_INTERNALS__;
+    if (!core) return null;
+    const list = await core.invoke("list_sessions");
+    const days = Object.values(list.milestones)
+      .flatMap((game) => game.reached)
+      .flatMap((mark) => (mark.what.kind === "hours" && mark.day ? [mark.day] : []))
+      .sort();
+    return days.at(-1) ?? null;
+  });
+  const path = `/journal?day=${(await day.jsonValue()) as string}`;
+  await scout.close();
+  return path;
+}
 // A page that loaded or changed size has settled once its document stayed
 // unchanged this long, also after the last frame below, as observers of its
 // size may wait on timers.

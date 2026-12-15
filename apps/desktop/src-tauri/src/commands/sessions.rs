@@ -127,6 +127,7 @@ pub(crate) fn session_list(
             shown_as: &shown_as,
             earlier_ms: &earlier,
             shared_at: &sharing.shared_at,
+            marked: None,
         };
         let milestones = milestones_in(conn, live, &chrono::Local, &read, now.timestamp_millis())?;
         sessions::show_running_elsewhere_in(conn, &this_device, &mut listing.sessions)?;

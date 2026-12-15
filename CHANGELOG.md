@@ -42,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Pick up where you left off.** Home's row of games, Continue playing before, shows the games you set to Playing or On hold first, then the other games you played, the newest first. Finished and dropped games stay off it, also when you played them lately. Under each cover it says how you left the game: its status, when you played it, and the note of its last session, or else that session's line from the journal, like "A return after three weeks, 1h 23m". A game set to Playing that you left alone for 60 days says quietly since when, like "Not played since Sept".
 - **Put a game on hold.** A game you set aside to come back to can be marked On hold, beside Backlog, Playing, Finished and Dropped, on its page, in the command palette and in the library's filter and groups. The journal notes the day you put it on hold. A device with an older Vaultime takes in the backups of this version once it is updated.
 
+### Journal
+
+- **Marks under the lines.** When a session takes a game past ten, a hundred or a thousand hours, the mark now stands under its line with a seal of its own, on the day the game's time passed it, so one passed after midnight shows under the next day's line. The week's longest session stands there too. Vaultime works marks out each time from your sessions, so a correction, a merge or a link between games moves them.
+
 ### Interface
 
 - **Search in notes.** The command palette finds the notes you left on sessions from two letters on, up to six of them with the newest lines first, each with the words around the match marked, its game and the day of its line. Picking one opens the journal at that session's line. The search runs over the notes Vaultime holds already, and notes of hidden games and notes no line shows stay out.

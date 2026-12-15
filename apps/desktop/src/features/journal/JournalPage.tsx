@@ -15,6 +15,7 @@ import { useHistoryState } from "@/features/shell/history";
 import { useStepKeys } from "@/features/shell/shortcuts";
 import { DAYS_PER_WEEK, JOURNAL_LINK_FLASH_MS, LIVE_TOTALS_REFRESH_MS } from "@/lib/constants";
 import { markColors, tintForTitle } from "@/lib/game-tint";
+import { lineKey, lineMarks, type LineMark } from "@/lib/marks";
 import { weekSentence } from "@/lib/sentences";
 import { SETTINGS } from "@/lib/settings";
 import * as api from "@/lib/tauri";
@@ -34,6 +35,7 @@ import {
   journalDays,
   jumpEntry,
   leadingShare,
+  linesOfDays,
   longestSession,
   weekStart,
   weeksBack,
@@ -46,6 +48,7 @@ import {
 const HAS_DATE_PICKER = typeof navigator !== "undefined" && /Chrome\//.test(navigator.userAgent);
 
 const NO_SHARES: DayShare[] = [];
+const NO_MARKS: LineMark[] = [];
 
 /** The Monday of the week of `day` ("2026-09-28"), not after this week's, or this week's without a day. */
 function mondayOf(day: string | null): string {
@@ -271,7 +274,23 @@ export function JournalPage() {
   }, [weekGames, byGame, accentHues, mode]);
 
   const onCorrected = useCallback(() => void refresh(), [refresh]);
-  const longestId = useMemo(() => longestSession(days, sessionsById), [days, sessionsById]);
+  // The marks under each line, picked from those the core found with the week.
+  const shownMarks = useMemo(() => {
+    const copies = shown?.play.copies ?? {};
+    const lineOfCopy = new Map(Object.entries(copies).flatMap(([line, folded]) => folded.map((copy) => [copy, line])));
+    return lineMarks(shown?.play.milestones ?? [], linesOfDays(days, sessionsById, sharesOf), {
+      weekLongest: longestSession(days, sessionsById),
+      startDay: (sessionId) => {
+        const session = sessionsById.get(sessionId);
+        return session ? toDayKey(parseVaultimeDate(session.started_at_wall)) : null;
+      },
+      lineOf: (sessionId) => lineOfCopy.get(sessionId) ?? sessionId,
+    });
+  }, [shown, days, sessionsById, sharesOf]);
+  const marksOf = useCallback(
+    (sessionId: string, dayKey: string) => shownMarks.get(lineKey(sessionId, dayKey)) ?? NO_MARKS,
+    [shownMarks],
+  );
 
   // Events explain flagged sessions and skipped sleep. Only the sessions of this week are loaded.
   const weekIds = [
@@ -514,7 +533,7 @@ export function JournalPage() {
             notes={notes}
             onSaveNote={saveNote}
             onCorrected={onCorrected}
-            longestId={longestId}
+            marksOf={marksOf}
             screenshotsOf={screenshotsOf}
             onOpenScreenshot={openScreenshot}
             flashed={flashedDay === toDayKey(day.start)}

@@ -88,6 +88,9 @@ pub(crate) struct PlayRead<'a> {
     /// Where the time each session counts with another copy of its game
     /// fell, as `totals::show_counted_in` found it with `sessions`.
     pub(crate) shared_at: &'a SharedAt,
+    /// The sessions whose hour marks are asked for, every one where none,
+    /// as finding the day of a mark reads the play of its session.
+    pub(crate) marked: Option<&'a HashSet<&'a str>>,
 }
 
 /// The counted time of `hours`, in milliseconds.
@@ -337,7 +340,12 @@ pub(crate) fn milestones_in<Tz: TimeZone>(
     for game in games {
         let play = order.get(game).map_or(&[][..], Vec::as_slice);
         let earlier = read.earlier_ms.get(game).copied().unwrap_or(0);
-        found.push((game, hours_of(play, earlier)));
+        let (before, mut crossings, played) = hours_of(play, earlier);
+        crossings.retain(|each| {
+            read.marked
+                .is_none_or(|marked| marked.contains(each.session.id.as_str()))
+        });
+        found.push((game, (before, crossings, played)));
     }
     let mut crossing: Vec<&Session> = Vec::new();
     let mut seen = HashSet::new();
@@ -428,6 +436,7 @@ mod tests {
                 shown_as: &links,
                 earlier_ms: &earlier,
                 shared_at: &sharing.shared_at,
+                marked: None,
             };
             milestones_in(conn, live, &Berlin, &read, now_ms)
         })

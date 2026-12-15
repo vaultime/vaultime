@@ -5,24 +5,9 @@
 // core finds the marks a game passed and its next one, see
 // `playtime::milestones`. The pages put them in words.
 
-import { HOUR_MS, MILESTONE_HOURS, MILESTONE_STEP_HOURS } from "@/lib/constants";
+import { HOUR_MS } from "@/lib/constants";
 import type { NextHourMark } from "@/lib/types";
 import { numberWords } from "@/lib/words";
-
-/** The first hour mark past `hours`. */
-export function markAfter(hours: number): number {
-  return (
-    MILESTONE_HOURS.find((mark) => mark > hours) ??
-    (Math.floor(hours / MILESTONE_STEP_HOURS) + 1) * MILESTONE_STEP_HOURS
-  );
-}
-
-/** The hour marks past `fromMs` up to and including `toMs`, the smallest first. */
-export function marksBetween(fromMs: number, toMs: number): number[] {
-  const marks: number[] = [];
-  for (let mark = markAfter(fromMs / HOUR_MS); mark * HOUR_MS <= toMs; mark = markAfter(mark)) marks.push(mark);
-  return marks;
-}
 
 /** How far a game has come from the hour mark before its next one to that one, from 0 to 1. */
 export function nextProgress(next: NextHourMark): number {

@@ -23,6 +23,10 @@ import { AddSessionDialog } from "@/features/game-details/AddSessionDialog";
 import { GameHistory } from "@/features/game-details/GameHistory";
 import { FavoriteButton, StatusPicker } from "@/features/game-details/StatusPicker";
 import { SessionLine } from "@/features/sessions/components/SessionLine";
+import { MarkRows } from "@/components/marks/MarkRows";
+import { useAppearance } from "@/features/appearance/appearance-context";
+import { markColors } from "@/lib/game-tint";
+import { marksBySession } from "@/lib/marks";
 import { ANDROID_LAUNCHER, GAME_RECENT_SESSIONS, MINUTE_MS } from "@/lib/constants";
 import { COUNTED_ON_ANDROID } from "@/lib/launchers";
 import { countedBySteam, launchersOf, whereFrom } from "@/lib/links";
@@ -90,6 +94,12 @@ function GamePage({ gameId }: { gameId: string }) {
     [allSessions, folded, gameId],
   );
   const playing = usePlaying().has(gameId);
+  const { accentHues, mode } = useAppearance();
+  const gameMarks = milestones[gameId];
+  const sessionMarks = useMemo(() => {
+    const lineOfCopy = new Map(Object.entries(folded.lines).flatMap(([line, copies]) => copies.map((copy) => [copy, line])));
+    return marksBySession(gameMarks, (sessionId) => lineOfCopy.get(sessionId) ?? sessionId);
+  }, [gameMarks, folded]);
 
   // Events explain flagged sessions. Reload them whenever the sessions change, and on Try again.
   const [eventsError, setEventsError] = useState<string | null>(null);
@@ -181,6 +191,8 @@ function GamePage({ gameId }: { gameId: string }) {
   }
 
   const { game, art, tint, checking } = summary;
+  // The game's color, as the journal draws it.
+  const markColor = markColors([tint.colors], accentHues, mode)[0].color;
   const shown = showAll ? sessions : sessions.slice(0, GAME_RECENT_SESSIONS);
 
   function onAssetsChanged(next: GameAssetView[]) {
@@ -365,6 +377,7 @@ function GamePage({ gameId }: { gameId: string }) {
                     session={session}
                     events={events}
                     before={before[session.id]}
+                    marks={<MarkRows marks={sessionMarks.get(session.id) ?? []} title={game.title} color={markColor} />}
                     copies={copies}
                     ownCopy={ownCopyOf(session.id)}
                     corrections={folded.corrects}

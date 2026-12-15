@@ -20,6 +20,7 @@ use crate::earlier::shown_earlier_playtime_in;
 use crate::error::Result;
 use crate::integrity;
 use crate::playtime::extent::{Ends, play_ends};
+use crate::playtime::milestones::{Milestone, PlayRead, milestones_in};
 use crate::playtime::slices::{Span, apportion, slice_of, span_columns, span_from, wall_ms};
 use crate::playtime::strip::{PlayRun, SideBySideGroup, StripPart, play_runs, side_by_side};
 use crate::playtime::totals::{
@@ -160,13 +161,17 @@ pub struct JournalWeek {
     /// too, or play a clock set back placed before it, see
     /// `totals::first_line_ms`.
     pub first_start: Option<String>,
+    /// The marks the week's sessions made on its days, oldest first, read
+    /// with the rest, see `playtime::milestones`. A mark of a copy folded
+    /// into another line shows under that line, see `copies`.
+    pub milestones: Vec<Milestone>,
 }
 
 /// What the play of a session's game, as shown, held before the session
 /// began, see `before_lines`: the sessions that are play and began
 /// earlier, a first look where there are none and no playtime from before
-/// Vaultime, an hour mark the session passes, a record or a return. The
-/// journal's lines and the list of every session take it from the core.
+/// Vaultime, a record or a return. The journal's lines and the list of every
+/// session take it from the core.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct PlayBefore {
@@ -196,6 +201,7 @@ struct WeekRead {
     sharing: Sharing,
     before: BTreeMap<String, PlayBefore>,
     first_start: Option<String>,
+    milestones: Vec<Milestone>,
 }
 
 /// A session as the journal places it.
@@ -1026,7 +1032,16 @@ fn read_week<Tz: TimeZone>(
         .filter(|each| !copies.contains(&each.session.id))
         .map(|each| &each.session)
         .collect();
-    let before = play_before(conn, live, &links, &started, now_ms)?;
+    let around: Vec<&Session> = placed.iter().map(|each| &each.session).collect();
+    let (before, milestones) = play_before(
+        conn,
+        live,
+        tz,
+        &links,
+        (&around, &started),
+        &dates[..dates.len() - 1],
+        now_ms,
+    )?;
     let first_start = first_line_ms(conn, live)?
         .and_then(DateTime::from_timestamp_millis)
         .map(integrity::format_timestamp);
@@ -1040,6 +1055,7 @@ fn read_week<Tz: TimeZone>(
         sharing,
         before,
         first_start,
+        milestones,
     })
 }
 
@@ -1071,6 +1087,7 @@ pub fn journal_week<Tz: TimeZone>(
         sharing,
         before,
         first_start,
+        milestones,
     } = db.with_transaction(|conn| {
         read_week(conn, live, tz, &dates, (week_start, week_end), now_ms)
     })?;
@@ -1156,28 +1173,34 @@ pub fn journal_week<Tz: TimeZone>(
         sessions,
         before,
         first_start,
+        milestones,
     })
 }
 
-/// What the play of the game of each of `started`, as shown by `links`,
-/// held before it began, see `before_lines`. The sessions of those games
-/// that began before the last of them are read and counted as every page
-/// counts them, running ones up to the tracker's latest tick.
-fn play_before(
+/// The week's lines weighed against the play before them: what the play of
+/// the game of each of `started`, as shown by `links`, held before it began,
+/// see `before_lines`, and the marks of the sessions `placed` made on the
+/// local days `days` of the week, see `JournalWeek::milestones`. The
+/// sessions of those games that began before the last of `placed` are read
+/// and counted as every page counts them, running ones up to the tracker's
+/// latest tick.
+fn play_before<Tz: TimeZone>(
     conn: &Connection,
     live: &LiveSessions,
+    tz: &Tz,
     links: &HashMap<String, String>,
-    started: &[&Session],
+    (placed, started): (&[&Session], &[&Session]),
+    days: &[NaiveDate],
     now_ms: i64,
-) -> Result<BTreeMap<String, PlayBefore>> {
+) -> Result<(BTreeMap<String, PlayBefore>, Vec<Milestone>)> {
     let shown = |game: &str| links.get(game).map_or(game, String::as_str).to_owned();
-    let games: BTreeSet<String> = started.iter().map(|line| shown(&line.game_id)).collect();
-    let Some(last_ms) = started
+    let games: BTreeSet<String> = placed.iter().map(|line| shown(&line.game_id)).collect();
+    let Some(last_ms) = placed
         .iter()
         .filter_map(|line| wall_ms(&line.started_at_wall))
         .max()
     else {
-        return Ok(BTreeMap::new());
+        return Ok((BTreeMap::new(), Vec::new()));
     };
     // Read with a day to spare, as stored times may differ in form, then
     // checked on the clock.
@@ -1205,20 +1228,41 @@ fn play_before(
     for session in &mut earlier {
         live.apply(session);
     }
-    show_counted_in(conn, live, &mut earlier, now_ms)?;
+    let sharing = show_counted_in(conn, live, &mut earlier, now_ms)?;
     let ends = Ends::new(conn, now_ms, Some(live))?;
     let ended = play_ends(
         conn,
         earlier.iter().filter(|each| each.counts_as_play),
         &ends,
     )?;
-    Ok(before_lines(
-        started,
-        &earlier,
-        links,
-        &earlier_by_game(conn)?,
-        &ended,
-    ))
+    let earlier_ms = earlier_by_game(conn)?;
+    let before = before_lines(started, &earlier, links, &earlier_ms, &ended);
+    // Only the marks the week's sessions made on its days, as the read
+    // leaves out the later play of other weeks.
+    let ids: HashSet<&str> = placed.iter().map(|line| line.id.as_str()).collect();
+    let read = PlayRead {
+        sessions: &earlier,
+        shown_as: links,
+        earlier_ms: &earlier_ms,
+        shared_at: &sharing.shared_at,
+        marked: Some(&ids),
+    };
+    let days: HashSet<String> = days
+        .iter()
+        .map(|day| day.format("%Y-%m-%d").to_string())
+        .collect();
+    let mut milestones: Vec<Milestone> = milestones_in(conn, live, tz, &read, now_ms)?
+        .into_values()
+        .flat_map(|game| game.reached)
+        .filter(|mark| {
+            mark.session_id
+                .as_deref()
+                .is_some_and(|id| ids.contains(id))
+                && mark.day.as_ref().is_some_and(|day| days.contains(day))
+        })
+        .collect();
+    milestones.sort_by(|a, b| a.day.cmp(&b.day));
+    Ok((before, milestones))
 }
 
 /// A game's sessions that are play in order, see `before_lines`, with what
@@ -1540,6 +1584,25 @@ mod tests {
             ms(week.before[&later].previous_end.as_deref()),
             Some(utc("2026-09-26T22:20:00Z").timestamp_millis())
         );
+    }
+
+    #[test]
+    fn week_keeps_marks_of_its_days() {
+        let db = database();
+        let one = game(&db, "One");
+        played(&db, &one, "2026-10-01T08:00:00Z", 450);
+        // Sunday 22:00 in Berlin to Monday 01:00, ten hours at 00:30.
+        let late = played(&db, &one, "2026-10-04T20:00:00Z", 180);
+        let week = week_of(&db, &Berlin, "2026-10-05", "2026-10-07T10:00:00Z");
+        let marks: Vec<(Option<&str>, Option<&str>)> = week
+            .milestones
+            .iter()
+            .map(|mark| (mark.session_id.as_deref(), mark.day.as_deref()))
+            .collect();
+        assert_eq!(marks, [(Some(late.as_str()), Some("2026-10-05"))]);
+        // The week the session began holds no part of the mark's day.
+        let before = week_of(&db, &Berlin, "2026-09-28", "2026-10-07T10:00:00Z");
+        assert!(before.milestones.is_empty());
     }
 
     #[test]

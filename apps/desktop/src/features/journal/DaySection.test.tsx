@@ -4,8 +4,9 @@
 import type { ContextType, ReactNode } from "react";
 import { act, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { LibraryContext, RunningStore, RunningStoreContext } from "@/features/library/library-context";
+import { LibraryContext, RunningStore, RunningStoreContext, type GameSummary } from "@/features/library/library-context";
 import { HOUR_MS, MINUTE_MS } from "@/lib/constants";
+import type { LineMark } from "@/lib/marks";
 import { continuedAmounts } from "@/lib/session-lines";
 import { formatSpanOnDay, startOfDay, toDayKey } from "@/lib/time";
 import type { DayShare, Session } from "@/lib/types";
@@ -47,7 +48,8 @@ function dayOf(
     copies = [],
     corrections,
     notes = {},
-  }: { copies?: Session[]; corrections?: Record<string, string>; notes?: Record<string, string> } = {},
+    marks = [],
+  }: { copies?: Session[]; corrections?: Record<string, string>; notes?: Record<string, string>; marks?: LineMark[] } = {},
 ) {
   const library = { devices: [], thisDeviceId: "desktop", links: [], unchecked: new Set<string>() };
   const here = shares.find((each) => each.day === toDayKey(day));
@@ -66,7 +68,7 @@ function dayOf(
             changes: [],
             playedMs: 0,
           }}
-          byGame={new Map()}
+          byGame={new Map([[played.game_id, { game: { title: "Hades" } } as GameSummary]])}
           beforeOf={() => undefined}
           sessionsById={new Map([[played.id, played]])}
           sharesOf={() => shares}
@@ -79,7 +81,7 @@ function dayOf(
           notes={notes}
           onSaveNote={async () => {}}
           onCorrected={() => {}}
-          longestId={null}
+          marksOf={(id, dayKey) => (id === played.id && dayKey === toDayKey(day) ? marks : [])}
           screenshotsOf={() => undefined}
           onOpenScreenshot={() => {}}
           flashed={false}
@@ -171,6 +173,36 @@ describe("a line with a copy folded in", () => {
     corrected.unmount();
     day({});
     expect(screen.getByText("Read again after a restore, counted once.")).toBeTruthy();
+  });
+});
+
+describe("the marks of a line", () => {
+  const mark = { kind: "hours", hours: 250, mark: { game_id: "game", session_id: "evening", day: "2026-11-18", what: { kind: "hours", hours: 250 } } } as const;
+  // The sentence of each row, past its seal, a drawing whose number screen readers skip.
+  const items = () => screen.queryAllByRole("listitem").map((item) => item.lastElementChild?.textContent);
+
+  it("hang under the line", () => {
+    const played = { ...evening, ended_at_wall: new Date(2026, 10, 17, 23, 50).toISOString() };
+    dayOf(new Date(2026, 10, 17), played, [share("2026-11-17", 30 * MINUTE_MS, false)], true, {
+      marks: [mark, { kind: "longest_week" }],
+    });
+    expect(screen.getByRole("list", { name: "Marks" })).toBeTruthy();
+    expect(items()).toEqual(["You passed two hundred fifty hours in Hades.", "The longest session of the week."]);
+  });
+
+  it("hang under the later day", () => {
+    // Passed after midnight, the mark hangs under the line of the 18th.
+    const late = { ...evening, ended_at_wall: new Date(2026, 10, 18, 0, 20).toISOString() };
+    const parts = [share("2026-11-17", 40 * MINUTE_MS, false), share("2026-11-18", 20 * MINUTE_MS, true)];
+    const { container } = dayOf(new Date(2026, 10, 18), late, parts, false, { marks: [mark] });
+    expect(container.textContent).toContain("Still in");
+    expect(items()).toEqual(["You passed two hundred fifty hours in Hades."]);
+  });
+
+  it("leave unmarked lines alone", () => {
+    const played = { ...evening, ended_at_wall: new Date(2026, 10, 17, 23, 50).toISOString() };
+    dayOf(new Date(2026, 10, 17), played, [share("2026-11-17", 30 * MINUTE_MS, false)], true);
+    expect(screen.queryByRole("list", { name: "Marks" })).toBeNull();
   });
 });
 

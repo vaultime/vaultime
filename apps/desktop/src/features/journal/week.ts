@@ -5,7 +5,7 @@ import { DAY_MS, DAYS_PER_WEEK, JOURNAL_RECORD_MIN_SESSIONS } from "@/lib/consta
 import { countsAsPlay } from "@/lib/sessions";
 import { shareOf } from "@/lib/shares";
 import { compareTimes, parseVaultimeDate, startOfDay, startOfWeek, toDayKey } from "@/lib/time";
-import type { JournalWeekPlay, PlayRun, Session, SideBySideGroup, StripPart, WeekStatusChange } from "@/lib/types";
+import type { DayShare, JournalWeekPlay, PlayRun, Session, SideBySideGroup, StripPart, WeekStatusChange } from "@/lib/types";
 
 /** One day of the journal, as the core worked it out, with the status changes on it. */
 export interface JournalDay {
@@ -43,6 +43,39 @@ export function jumpEntry(
   const shown = line && (days.find((day) => day.sessionIds.includes(line)) ?? days.find((day) => hasSession(day, line)));
   if (!line || !shown) return { id: entryId(sessionId, dayKey), sessionId };
   return { id: entryId(line, toDayKey(shown.start)), sessionId: line };
+}
+
+/**
+ * The sessions with parts on `day` that began on another day and count
+ * time on it, see `sharesOf`, by when they began, each with a line that
+ * leads back to it.
+ */
+export function continuedOn(
+  day: JournalDay,
+  sessionsById: Map<string, Session>,
+  sharesOf: (sessionId: string) => DayShare[],
+): Session[] {
+  const started = new Set(day.sessionIds);
+  const dayKey = toDayKey(day.start);
+  const ids = new Set(day.parts.map((part) => part.session_id).filter((id) => !started.has(id)));
+  return [...ids]
+    .flatMap((id) => {
+      const session = sessionsById.get(id);
+      return session && sharesOf(id).some((share) => share.day === dayKey) ? [session] : [];
+    })
+    .sort((a, b) => compareTimes(a.started_at_wall, b.started_at_wall));
+}
+
+/** Each day's lines in the order they show, continued lines first, by the session whose line it is. */
+export function linesOfDays(
+  days: JournalDay[],
+  sessionsById: Map<string, Session>,
+  sharesOf: (sessionId: string) => DayShare[],
+): { dayKey: string; sessionIds: string[] }[] {
+  return days.map((day) => ({
+    dayKey: toDayKey(day.start),
+    sessionIds: [...continuedOn(day, sessionsById, sharesOf).map((session) => session.id), ...day.sessionIds],
+  }));
 }
 
 /** Whether a session has an entry or a part on the day. */

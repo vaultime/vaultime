@@ -306,6 +306,43 @@ test.describe("the probe", () => {
     expect(await broken(page, row(3, "font-family: serif"))).toEqual([]);
   });
 
+  test("finds seal off its capitals", async ({ page }) => {
+    // The ink of capitals and of the number in the page's fonts, as a seal measures them.
+    await page.setContent("<!doctype html><body></body>");
+    const { caps, figures } = await page.evaluate(() => {
+      const context = document.createElement("canvas").getContext("2d")!;
+      context.font = "400 16px sans-serif";
+      const capital = context.measureText("H");
+      context.font = "700 20px sans-serif";
+      const number = context.measureText("25");
+      return { caps: capital.actualBoundingBoxAscent, figures: number.actualBoundingBoxAscent - number.actualBoundingBoxDescent };
+    });
+    // A 28px seal of a 48 unit drawing, hung from the first line's baseline.
+    const seal = (shift: number, numberShift = 0) =>
+      `<p data-seal-line style="display: flex; align-items: flex-start; gap: 10px; width: 400px">
+        <span style="width: 28px; flex-shrink: 0"><span style="position: relative; display: inline-block; width: 0; height: 0">
+          <span style="position: absolute; left: 0; top: ${shift - caps / 2 - 14}px">
+            <svg data-seal viewBox="0 0 48 48" width="28" height="28" style="display: block">
+              <circle data-seal-ring cx="24" cy="24" r="21" fill="none" stroke="black" />
+              <text data-seal-number x="24" y="${24 + figures / 2 + numberShift}" text-anchor="middle" font-size="20" font-weight="700" font-family="sans-serif">25</text>
+            </svg>
+          </span>
+        </span></span>
+        <span>You passed twenty-five hours in <em>Hades</em>, a line long enough to wrap onto a second one here.</span>
+      </p>`;
+    expect(await broken(page, seal(0))).toEqual([]);
+    expect(await broken(page, seal(2))).toEqual(["off-center"]);
+    expect(await broken(page, seal(0, 3))).toEqual(["off-center"]);
+    // A seal of its own, as on a game's line of marks, has its number measured too.
+    const alone = (numberShift: number) =>
+      `<svg data-seal viewBox="0 0 48 48" width="52" height="52" style="display: block">
+        <circle data-seal-ring cx="24" cy="24" r="21" fill="none" stroke="black" />
+        <text data-seal-number x="24" y="${24 + figures / 2 + numberShift}" text-anchor="middle" font-size="20" font-weight="700" font-family="sans-serif">25</text>
+      </svg>`;
+    expect(await broken(page, alone(0))).toEqual([]);
+    expect(await broken(page, alone(3))).toEqual(["off-center"]);
+  });
+
   test("exceptions need a reason", async ({ page }) => {
     const strip = (allow: string) =>
       `<ul ${allow} style="width: 200px; overflow-x: auto; display: flex; margin: 0; padding: 0">${'<li style="flex: none; width: 120px">Cover</li>'.repeat(5)}</ul>`;

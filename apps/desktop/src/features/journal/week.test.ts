@@ -5,12 +5,13 @@ import { describe, expect, it } from "vitest";
 import { DAYS_PER_WEEK } from "@/lib/constants";
 import { toDayKey } from "@/lib/time";
 import { at, session } from "@/test/sessions";
-import type { JournalWeekPlay, WeekStatusChange } from "@/lib/types";
+import type { DayShare, JournalWeekPlay, StripPart, WeekStatusChange } from "@/lib/types";
 import {
   entryId,
   journalDays,
   jumpEntry,
   leadingShare,
+  linesOfDays,
   longestSession,
   weekStart,
   weeksBack,
@@ -25,6 +26,7 @@ function change(changedAt: string, status: WeekStatusChange["status"]): WeekStat
 }
 
 const EMPTY_WEEK: JournalWeekPlay = {
+  milestones: [],
   days: [],
   shares: {},
   games: [],
@@ -96,6 +98,26 @@ describe("longestSession", () => {
     const launcher = session(at(2026, 10, 5, 17), 30, { id: "launcher", set_aside_ms: 30 * 60_000 });
     const sessions = byId(launcher, session(at(2026, 10, 5, 18), 40, { id: "a" }), session(at(2026, 10, 5, 20), 90, { id: "b" }));
     expect(longestSession([day(["launcher", "a", "b"])], sessions)).toBeNull();
+  });
+});
+
+describe("linesOfDays", () => {
+  it("skips lines without time there", () => {
+    // Both ran on from Monday, only one counts time on Tuesday.
+    const part = (id: string): StripPart => ({ session_id: id, game_id: "game-1", start_ms: 0, end_ms: 0, open_start: true, open_end: false });
+    const tuesday: JournalDay = {
+      start: new Date(2026, 9, 6),
+      sessionIds: ["c"],
+      parts: [part("a"), part("b")],
+      runs: [],
+      groups: [],
+      changes: [],
+      playedMs: 0,
+    };
+    const sessions = new Map(["a", "b", "c"].map((id) => [id, session(at(2026, 10, 5, 23), 60, { id })]));
+    const counted = { day: "2026-10-06", start_ms: 0, end_ms: 0, runtime_ms: 1, from_before: true, into_next: false } as DayShare;
+    const sharesOf = (id: string) => (id === "a" ? [counted] : []);
+    expect(linesOfDays([tuesday], sessions, sharesOf)).toEqual([{ dayKey: "2026-10-06", sessionIds: ["a", "c"] }]);
   });
 });
 

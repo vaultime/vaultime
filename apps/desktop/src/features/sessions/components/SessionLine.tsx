@@ -3,7 +3,7 @@
 
 import { useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import { Award, NotebookPen, Scissors } from "lucide-react";
+import { NotebookPen, Scissors } from "lucide-react";
 import { EntryRow } from "@/components/layout/EntryRow";
 import { PhraseText } from "@/components/media/PhraseText";
 import { IntegrityBadge } from "@/components/status/IntegrityBadge";
@@ -73,7 +73,7 @@ export function SessionLine({
   when,
   cover,
   highlighted = false,
-  record,
+  marks,
   pictures,
   amountsNote,
   copies = [],
@@ -105,8 +105,8 @@ export function SessionLine({
   cover?: ReactNode;
   /** Marks the line, its time in the title color, while another part of the page points at it. */
   highlighted?: boolean;
-  /** A record the session holds, said under its numbers. */
-  record?: string;
+  /** The marks the session made, under its numbers, see `MarkRows`. */
+  marks?: ReactNode;
   /** Pictures from the session, under its numbers. */
   pictures?: ReactNode;
   /** Said after the amounts, like how much of the session counts on a later day. */
@@ -265,12 +265,7 @@ export function SessionLine({
         )}
         {trustNote && <span className="text-soft"> {trustNote}</span>}
       </div>
-      {record && (
-        <p className="mt-1.5 flex items-center gap-1.5 text-xs text-soft">
-          <Award className="size-3.5 shrink-0" style={{ color: titleColor }} aria-hidden="true" />
-          {record}
-        </p>
-      )}
+      {marks}
       {editing ? (
         <form className="mt-2.5 flex flex-wrap items-center gap-2" onSubmit={(event) => void save(event)}>
           <Input

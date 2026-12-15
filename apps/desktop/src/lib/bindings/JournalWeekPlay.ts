@@ -2,6 +2,7 @@
 import type { DayShare } from "./DayShare";
 import type { GameTime } from "./GameTime";
 import type { JournalDayPlay } from "./JournalDayPlay";
+import type { Milestone } from "./Milestone";
 import type { OwnCopy } from "./OwnCopy";
 import type { PlayBefore } from "./PlayBefore";
 import type { Session } from "./Session";
@@ -99,4 +100,10 @@ before: { [key in string]: PlayBefore },
  * too, or play a clock set back placed before it, see
  * `totals::first_line_ms`.
  */
-first_start: string | null, };
+first_start: string | null, 
+/**
+ * The marks the week's sessions made on its days, oldest first, read
+ * with the rest, see `playtime::milestones`. A mark of a copy folded
+ * into another line shows under that line, see `copies`.
+ */
+milestones: Array<Milestone>, };

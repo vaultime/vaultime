@@ -450,6 +450,16 @@ export function estimateJournalWeek(
       (first, session) => (!first || session.started_at_wall < first ? session.started_at_wall : first),
       null,
     ),
+    milestones: Object.values(estimateMilestones(sessions, earlierMs, now)).flatMap((game) =>
+      game.reached.filter(
+        (mark) =>
+          mark.session_id !== null &&
+          spans.some((span) => span.session.id === mark.session_id) &&
+          mark.day !== null &&
+          mark.day >= toDayKey(start) &&
+          mark.day < toDayKey(end),
+      ),
+    ),
   };
 }
 

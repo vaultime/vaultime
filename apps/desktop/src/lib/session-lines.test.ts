@@ -116,19 +116,13 @@ describe("describeSession", () => {
       );
     });
 
-    it("notes hour mark passed", () => {
-      // Play from before Vaultime counts toward the mark.
+    it("leaves hour marks to rows", () => {
+      // The core finds the mark, and a row under the line says it.
       const before = session(at(2026, 9, 25, 20, 0), 9 * 60);
       const past = session(at(2026, 9, 29, 20, 0), 90);
-      expect(wordings(past, { gameTitle, gameSessions: [before, past] })).toEqual(
-        new Set(["Hades II passed ten hours", "Past ten hours in Hades II"]),
-      );
-      expect(wordings(past, { gameSessions: [before, past], earlierMs: 90 * HOUR_MS })).toEqual(
-        new Set(["Past a hundred hours", "A hundred hours reached"]),
-      );
-      // Time a copy shared with another one counts once, as in the totals.
-      const shared = { ...past, counted_runtime_ms: 30 * MINUTE_MS };
-      expect(wordings(shared, { gameTitle, gameSessions: [before, shared] })).not.toContain("Hades II passed ten hours");
+      const said = [...wordings(past, { gameTitle, gameSessions: [before, past] })];
+      expect(said.length).toBeGreaterThan(0);
+      expect(said.filter((each) => /ten hours/i.test(each))).toEqual([]);
     });
 
     it("notes a return after a break", () => {

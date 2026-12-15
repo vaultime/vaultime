@@ -12,6 +12,7 @@ import {
   DESKTOP_STATES,
   DESKTOP_TEXT_SCALES,
   DESKTOP_WORST_TEXT,
+  markedJournal,
   popupSizes,
   startingAt,
   withDesktopTextScales,
@@ -61,6 +62,14 @@ FIRST_PLAY_PAGES.forEach(([path, text], index) => {
     await checkPage(page, info, withState(path, "mock=empty"), text, startingAt(DESKTOP_SIZES, index), { phone: false, gate: true });
     await checkFocus(page, withState(path, "mock=empty"), text, standard);
   });
+});
+
+// A day of the journal with a mark under a line, its seal on the line's
+// capitals, at every window size and the largest text.
+test("journal with a mark", async ({ page }, info) => {
+  const path = await markedJournal(page, DESKTOP_STATES[0]);
+  const sizes = [...DESKTOP_SIZES, DESKTOP_WORST_TEXT];
+  await checkPage(page, info, withState(path, DESKTOP_STATES[0]), "You passed", sizes, { phone: false, gate: true });
 });
 
 // The bar while only the timer for play away runs, which a running session

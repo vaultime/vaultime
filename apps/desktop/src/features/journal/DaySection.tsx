@@ -4,12 +4,14 @@
 import { Fragment, memo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { CARD_WIDTH_PX, cardPosition } from "@/components/charts/play-card";
 import { EntryRow } from "@/components/layout/EntryRow";
+import { MarkRows } from "@/components/marks/MarkRows";
 import { Cover } from "@/components/media/Cover";
 import { PhraseText } from "@/components/media/PhraseText";
 import { GameStatusIcon } from "@/components/status/GameStatusIcon";
 import { useRunningSession, type GameSummary } from "@/features/library/library-context";
 import { SessionLine } from "@/features/sessions/components/SessionLine";
 import { DAYS_PER_WEEK } from "@/lib/constants";
+import type { LineMark } from "@/lib/marks";
 import { sideBySideSentence, statusSentence } from "@/lib/sentences";
 import { afterMidnightLead, continuedAmounts, continuedPhrase, sessionAmounts, setBackLead } from "@/lib/session-lines";
 import { foldedNotes } from "@/lib/sessions";
@@ -29,7 +31,7 @@ import { cn } from "@/lib/utils";
 import { PlayBlock } from "./PlayBlock";
 import { ScreenshotStrip } from "./ScreenshotStrip";
 import { BLEED_PX, HIT_SLOP_PX, hatch, OUTLINE_GAP_PX, placeOnDay, TICKS, type Place } from "./strip";
-import { dayId, entryId, type JournalDay } from "./week";
+import { continuedOn, dayId, entryId, type JournalDay } from "./week";
 
 /** A session's part on a day's strip, with whether it runs in from or out to midnight. */
 interface StripPart {
@@ -194,7 +196,7 @@ export const DaySection = memo(function DaySection({
   notes,
   onSaveNote,
   onCorrected,
-  longestId,
+  marksOf,
   screenshotsOf,
   onOpenScreenshot,
   flashed,
@@ -223,8 +225,8 @@ export const DaySection = memo(function DaySection({
   notes: Record<string, string>;
   onSaveNote: (sessionId: string, note: string) => Promise<void>;
   onCorrected: () => void;
-  /** The week's longest session, which says so under its entry. */
-  longestId: string | null;
+  /** The marks a line shows under it, by its session and the day it shows on, see `lineMarks`. */
+  marksOf: (sessionId: string, dayKey: string) => LineMark[];
   /** The Steam screenshots taken during a session. */
   screenshotsOf: (sessionId: string) => SessionScreenshots | undefined;
   onOpenScreenshot: (sessionId: string, index: number) => void;
@@ -263,10 +265,7 @@ export const DaySection = memo(function DaySection({
 
   // Sessions that began on an earlier day get a quiet line that leads back
   // to their entry, one per session however many parts it has here.
-  const startedToday = new Set(day.sessionIds);
-  const continued = [...new Map(parts.map((part) => [part.session.id, part.session])).values()]
-    .filter((session) => !startedToday.has(session.id))
-    .sort((a, b) => compareTimes(a.started_at_wall, b.started_at_wall));
+  const continued = continuedOn(day, sessionsById, sharesOf);
 
   /** Pointing at or focusing a session's line marks all its parts, on this day and others. */
   const linkProps = (sessionId: string) => ({
@@ -443,6 +442,7 @@ export const DaySection = memo(function DaySection({
               <div className="mt-1 text-ui text-faint">
                 <ContinuedAmounts share={share} stored={session} />
               </div>
+              <MarkRows marks={marksOf(session.id, dayKey)} title={titleOf(session.game_id)} color={mark} />
             </EntryRow>
           );
         })}
@@ -502,7 +502,13 @@ export const DaySection = memo(function DaySection({
                   when={formatSpanOnDay(parseVaultimeDate(session.started_at_wall), ended, day.start)}
                   cover={<EntryCover summary={byGame.get(session.game_id)} title={titleOf(session.game_id)} />}
                   highlighted={linked === session.id}
-                  record={session.id === longestId ? "The longest session of the week" : undefined}
+                  marks={
+                    <MarkRows
+                      marks={marksOf(session.id, dayKey)}
+                      title={titleOf(session.game_id)}
+                      color={markOf(session.game_id)}
+                    />
+                  }
                   pictures={
                     screenshots && (
                       <ScreenshotStrip

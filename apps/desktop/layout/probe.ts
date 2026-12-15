@@ -422,6 +422,21 @@ export function probe(options: ProbeOptions): ProbeResult {
   const ICON_ROW_PX = 8;
   const ICON_MIN_OFF_PX = 1.5;
   const ICON_MAX_OFF_PX = 6;
+  // A mark's seal sits on the middle of its sentence's capitals, and its
+  // number on the middle of its ring, both within this.
+  const SEAL_OFF_MAX_PX = 0.5;
+  // Percentages of font-stretch by the keywords a canvas takes.
+  const STRETCH_KEYWORDS: Record<string, CanvasFontStretch> = {
+    "50%": "ultra-condensed",
+    "62.5%": "extra-condensed",
+    "75%": "condensed",
+    "87.5%": "semi-condensed",
+    "100%": "normal",
+    "112.5%": "semi-expanded",
+    "125%": "expanded",
+    "150%": "extra-expanded",
+    "200%": "ultra-expanded",
+  };
   // How far out a block's alignment is looked for through wrappers it fills.
   const ANCHOR_DEPTH = 4;
   const ALLOW = "data-layout-allow";
@@ -515,6 +530,21 @@ export function probe(options: ProbeOptions): ProbeResult {
     const box = r ? { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) } : null;
     const allowed = rule === "bad-allow" ? null : (allowOf(el, rule) ?? allowOf(also, rule));
     findings.push({ rule, detail, path: pathOf(el), box, allowed });
+  }
+
+  let inkCanvas: CanvasRenderingContext2D | null = null;
+  /**
+   * How far the ink of `text` in the font of `el` reaches above and below
+   * its baseline, times `scale`, as a drawing's text grows with the drawing.
+   */
+  function ink(el: Element, text: string, scale = 1): { ascent: number; descent: number } {
+    inkCanvas ??= document.createElement("canvas").getContext("2d");
+    if (!inkCanvas) return { ascent: 0, descent: 0 };
+    const style = css(el);
+    inkCanvas.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    inkCanvas.fontStretch = STRETCH_KEYWORDS[style.fontStretch] ?? "normal";
+    const metrics = inkCanvas.measureText(text);
+    return { ascent: metrics.actualBoundingBoxAscent * scale, descent: metrics.actualBoundingBoxDescent * scale };
   }
 
   /** Whether `el` shows: the engine draws it, nothing hides it and it has a size. */
@@ -1102,9 +1132,52 @@ export function probe(options: ProbeOptions): ProbeResult {
       }
     }
 
+    // A seal beside its sentence, measured on the ink, as the eye sees it.
+    for (const line of scope.querySelectorAll("[data-seal-line]")) {
+      const seal = line.querySelector("[data-seal]");
+      const ring = seal?.querySelector("[data-seal-ring]");
+      const words = line.lastElementChild;
+      if (!seal || !ring || !words || !shown(seal)) continue;
+      const first = document.createTreeWalker(words, NodeFilter.SHOW_TEXT, {
+        acceptNode: (node) => (node.textContent?.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT),
+      }).nextNode();
+      const host = first?.parentElement;
+      if (!first || !host) continue;
+      const r = ring.getBoundingClientRect();
+      const middle = (r.top + r.bottom) / 2;
+      // An empty inline-block's bottom is the baseline of the line it sits in.
+      const mark = document.createElement("span");
+      mark.style.cssText = "display: inline-block; width: 0; height: 0; vertical-align: baseline";
+      host.insertBefore(mark, first);
+      const baseline = mark.getBoundingClientRect().bottom;
+      mark.remove();
+      const caps = ink(host, "H");
+      const off = Math.abs(baseline - caps.ascent / 2 - middle);
+      if (off > SEAL_OFF_MAX_PX) {
+        add("off-center", seal, `seal ${off.toFixed(2)}px off the middle of the capitals of "${(first.textContent ?? "").trim().slice(0, 40)}"`);
+      }
+    }
+
+    // The number of every seal, beside a sentence or not, on the middle of its ring.
+    for (const seal of scope.querySelectorAll("[data-seal]")) {
+      const ring = seal.querySelector("[data-seal-ring]");
+      if (!ring || !shown(seal)) continue;
+      const r = ring.getBoundingClientRect();
+      const middle = (r.top + r.bottom) / 2;
+      const number = seal.querySelector<SVGTextElement>("[data-seal-number]");
+      const matrix = number?.getScreenCTM();
+      if (!number || !matrix) continue;
+      const at = new DOMPoint(number.x.baseVal[0]?.value ?? 0, number.y.baseVal[0]?.value ?? 0).matrixTransform(matrix);
+      const figures = ink(number, number.textContent ?? "", Math.hypot(matrix.a, matrix.b));
+      const numberOff = Math.abs(at.y - (figures.ascent - figures.descent) / 2 - middle);
+      if (numberOff > SEAL_OFF_MAX_PX) {
+        add("off-center", number, `number ${numberOff.toFixed(2)}px off the middle of its ring`);
+      }
+    }
+
     // Icons beside their label.
     for (const icon of scope.querySelectorAll("svg")) {
-      if (!shown(icon)) continue;
+      if (!shown(icon) || icon.closest("[data-seal]")) continue;
       const r = icon.getBoundingClientRect();
       if (r.width < ICON_MIN_PX || r.width > ICON_MAX_PX || r.height > ICON_MAX_PX) continue;
       if (area(r) - area(cut(r, windowOf(icon)) ?? { ...r, width: 0, height: 0 }) >= 1) continue;

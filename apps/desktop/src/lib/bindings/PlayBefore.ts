@@ -4,8 +4,8 @@
  * What the play of a session's game, as shown, held before the session
  * began, see `before_lines`: the sessions that are play and began
  * earlier, a first look where there are none and no playtime from before
- * Vaultime, an hour mark the session passes, a record or a return. The
- * journal's lines and the list of every session take it from the core.
+ * Vaultime, a record or a return. The journal's lines and the list of every
+ * session take it from the core.
  */
 export type PlayBefore = { sessions_count: number, 
 /**

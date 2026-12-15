@@ -8,6 +8,7 @@ import {
   checkFocus,
   checkPage,
   checkPopup,
+  markedJournal,
   PHONE_STATES,
   popupSizes,
   TEXT_SCALES,
@@ -26,6 +27,18 @@ for (const pass of ANDROID_PASSES) {
           await checkPage(page, info, withState(path, state), text, sizes, { phone: pass.touch, gate: pass.gate });
         });
       }
+    });
+  });
+}
+
+// A day of the journal with a mark under a line, its seal on the line's capitals, in every pass.
+for (const pass of ANDROID_PASSES) {
+  test.describe(pass.name, () => {
+    test.use({ isMobile: pass.touch, hasTouch: pass.touch, deviceScaleFactor: pass.deviceScale });
+    test("journal with a mark", async ({ page }, info) => {
+      const path = await markedJournal(page, PHONE_STATES[0]);
+      const sizes = withTextScales(pass, 0);
+      await checkPage(page, info, withState(path, PHONE_STATES[0]), "You passed", sizes, { phone: pass.touch, gate: pass.gate });
     });
   });
 }
