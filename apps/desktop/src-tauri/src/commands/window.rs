@@ -49,27 +49,47 @@ fn main_window(app: &AppHandle) -> Result<tauri::WebviewWindow, VaultimeError> {
         .ok_or_else(|| VaultimeError::Invalid("the Vaultime window is not open".into()))
 }
 
-/// Whether the system keeps a protected window out of screenshots,
-/// recordings and shared screens. Linux desktops have no such protection,
-/// and the screen capture of macOS 15 and later passes over it.
-const KEEPS_WINDOW_OUT_OF_CAPTURE: bool = cfg!(target_os = "windows");
-
 /// Keeps the window out of screenshots, recordings and shared screens while
 /// it shows something secret, like the code a phone joins the account with.
-/// Says whether the window is kept out of them now, which only Windows
-/// does. Waits for the main thread to protect it, as the page shows the
-/// secret once this answers.
+/// Says whether the window is kept out of them now, as the system has it
+/// once the change was made. Waits for the main thread to protect it, as
+/// the page shows the secret once this answers.
 #[tauri::command]
 pub fn protect_window(app: AppHandle, protected: bool) -> Result<bool, VaultimeError> {
     let handle = app.clone();
     run_waiting(&app, move || {
-        main_window(&handle)?
-            .set_content_protected(protected)
-            .map_err(|error| {
-                VaultimeError::Invalid(format!("the window could not be protected: {error}"))
-            })
-    })?;
-    Ok(protected && KEEPS_WINDOW_OUT_OF_CAPTURE)
+        let window = main_window(&handle)?;
+        window.set_content_protected(protected).map_err(|error| {
+            VaultimeError::Invalid(format!("the window could not be protected: {error}"))
+        })?;
+        Ok(kept_out_of_capture(&window))
+    })
+}
+
+/// Whether Windows keeps the window out of capture now, read back, as tao
+/// sets it without looking whether Windows took it. Windows 10 before
+/// version 2004 shows such a window black in a capture (`WDA_MONITOR`),
+/// which keeps it out too. Runs on the window's thread.
+#[cfg(windows)]
+fn kept_out_of_capture(window: &tauri::WebviewWindow) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR,
+    };
+
+    let Ok(hwnd) = window.hwnd() else {
+        return false;
+    };
+    let mut affinity = 0;
+    // SAFETY: a live window of Vaultime's own, and a value it only writes.
+    let read = unsafe { GetWindowDisplayAffinity(hwnd.0, &raw mut affinity) };
+    read != 0 && matches!(affinity, WDA_EXCLUDEFROMCAPTURE | WDA_MONITOR)
+}
+
+/// Linux desktops keep no window out of capture, and the screen capture of
+/// macOS 15 and later passes over the protection.
+#[cfg(not(windows))]
+fn kept_out_of_capture(_window: &tauri::WebviewWindow) -> bool {
+    false
 }
 
 /// The show of the window that waits for the page to paint, which the page
