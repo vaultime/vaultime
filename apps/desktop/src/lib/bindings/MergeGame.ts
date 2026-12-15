@@ -28,4 +28,11 @@ counts_as: string | null, counts_as_title: string | null,
  * Whether `counts_as` is another device's game of the same Android
  * app, rather than the game it counts as on its PC.
  */
-same_app: boolean, };
+same_app: boolean, 
+/**
+ * Whether it is hidden there, or the game it counts as or most likely
+ * is, there or here, so the preview names it only in a count, as the
+ * library leaves hidden games out, see `linking::mark_hidden`. Its
+ * `title` and `counts_as_title` are then blank.
+ */
+hidden: boolean, };

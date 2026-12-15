@@ -40,6 +40,7 @@ export const mergePreview: MergePreview = {
       counts_as: null,
       counts_as_title: null,
       same_app: false,
+      hidden: false,
     },
     {
       game_id: "laptop-celeste-gog",
@@ -52,6 +53,7 @@ export const mergePreview: MergePreview = {
       counts_as: "laptop-celeste",
       counts_as_title: "Celeste",
       same_app: false,
+      hidden: false,
     },
     {
       game_id: "laptop-tunic",
@@ -64,6 +66,7 @@ export const mergePreview: MergePreview = {
       counts_as: null,
       counts_as_title: null,
       same_app: false,
+      hidden: false,
     },
   ],
 };

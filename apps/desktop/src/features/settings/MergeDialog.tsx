@@ -42,7 +42,12 @@ export function MergeDialog({
   onMerged: (message: string) => void;
 }) {
   const { games } = useLibrary();
-  const ours = useMemo(() => games.filter(ownLinkTarget), [games]);
+  // Hidden games stay out by name, as in the library: a game here in the
+  // picker, and one that comes along in a count, which still counts as the
+  // game it most likely is, so it stays out of sight as before.
+  const ours = useMemo(() => games.filter((game) => ownLinkTarget(game) && !game.is_hidden), [games]);
+  const listed = preview.games.filter((game) => !game.hidden);
+  const hiddenCount = preview.games.length - listed.length;
   const [choices, setChoices] = useState<Record<string, string | null>>(() =>
     Object.fromEntries(preview.games.map((game) => [game.game_id, game.suggested_game_id])),
   );
@@ -133,7 +138,7 @@ export function MergeDialog({
                 pickers' focus ring. */}
             <div className="-mx-1 flex max-h-72 flex-col overflow-y-auto px-1">
               <p className="label-small pt-3 pb-1">Games that come along</p>
-              {preview.games.map((game) => (
+              {listed.map((game) => (
                 <div key={game.game_id} className="flex items-center justify-between gap-4 border-b border-rule py-2.5">
                   <div className="min-w-0">
                     <p className="truncate text-sm text-text">{game.title}</p>
@@ -161,6 +166,13 @@ export function MergeDialog({
                   )}
                 </div>
               ))}
+              {hiddenCount > 0 && (
+                <p className="py-2.5 text-ui text-faint">
+                  {listed.length > 0
+                    ? `And ${plural(hiddenCount, "hidden game")}`
+                    : plural(hiddenCount, "hidden game")}
+                </p>
+              )}
             </div>
           </div>
         )}

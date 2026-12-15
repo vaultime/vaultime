@@ -109,6 +109,7 @@ pub(super) fn games_coming(
         };
         games.push(MergeGame {
             counts_as_title,
+            hidden: false,
             same_app: same_app.is_some(),
             counts_as: counts_as.or(same_app),
             game_id: game.id,
@@ -120,6 +121,7 @@ pub(super) fn games_coming(
             suggested_because,
         });
     }
+    mark_hidden(&mut games, local, staged, &their_links, shown_here)?;
     games.sort_by_key(|game| std::cmp::Reverse(game.runtime_ms));
     let new_games = games.iter().map(|game| game.game_id.clone()).collect();
     Ok(Coming {
@@ -127,6 +129,75 @@ pub(super) fn games_coming(
         new_games,
         moved,
     })
+}
+
+/// Marks the games that come along that show as a hidden game, see
+/// `Hidden::shows`, with `their_links` the backup's links, and leaves out
+/// their titles, as the preview names those only in a count.
+fn mark_hidden(
+    games: &mut [MergeGame],
+    local: &Database,
+    staged: &Database,
+    their_links: &HashMap<String, String>,
+    shown_here: impl Fn(&String) -> String,
+) -> Result<()> {
+    let hidden = Hidden {
+        here: local.with_conn(hidden_ids)?,
+        there: staged.with_conn(hidden_ids)?,
+    };
+    for game in games {
+        game.hidden = hidden.shows(game, their_links.get(&game.game_id), &shown_here);
+        if game.hidden {
+            game.title.clear();
+            game.counts_as_title = None;
+        }
+    }
+    Ok(())
+}
+
+/// The games the library leaves out as hidden, here and in the backup.
+struct Hidden {
+    here: HashSet<String>,
+    there: HashSet<String>,
+}
+
+impl Hidden {
+    /// Whether `game`, which comes along, shows as a hidden game: itself
+    /// there, the game the backup links it to, `linked_there`, also one the
+    /// merge does not follow, or the game it counts as or most likely is,
+    /// there or here, where it shows as the game `shown_here` gives. Its
+    /// title would then name a hidden game.
+    fn shows(
+        &self,
+        game: &MergeGame,
+        linked_there: Option<&String>,
+        shown_here: impl Fn(&String) -> String,
+    ) -> bool {
+        [
+            Some(&game.game_id),
+            linked_there,
+            game.counts_as.as_ref(),
+            game.suggested_game_id.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|id| {
+            self.there.contains(id) || self.here.contains(id) || self.here.contains(&shown_here(id))
+        })
+    }
+}
+
+/// The games of `conn` the library leaves out as hidden, by the row that
+/// shows them, and those not there yet whose choice to hide them waits
+/// there, see `choices`.
+fn hidden_ids(conn: &Connection) -> Result<HashSet<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM games WHERE is_hidden = 1
+         UNION SELECT game_id FROM game_choices
+         WHERE choice = 'hidden' AND value = '1' AND game_id NOT IN (SELECT id FROM games)",
+    )?;
+    let rows = stmt.query_map([], |row| row.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Links the games `replaced`, stand-ins that took the rows a backup holds,

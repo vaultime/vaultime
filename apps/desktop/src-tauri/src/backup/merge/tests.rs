@@ -7895,6 +7895,64 @@ fn stand_in_shows_game_choices() {
 }
 
 #[test]
+fn preview_marks_hidden_games() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    // Hidden on the desktop, which the laptop's game of its title would name.
+    let mine = desktop.game("Tunic", None);
+    hide_game(&desktop, &mine);
+    let [hades, celeste, tunic, dredge] =
+        ["Hades", "Celeste", "Tunic", "Dredge"].map(|title| laptop.game(title, None));
+    for game in [&hades, &celeste, &tunic, &dredge] {
+        laptop.play(game, 20);
+    }
+    hide_game(&laptop, &hades);
+    // A demo of a game hidden there that brings no play, so the merge does
+    // not follow its link.
+    let (farer, demo) = (laptop.game("Spiritfarer", None), laptop.game("Demo", None));
+    laptop.play(&demo, 20);
+    laptop.act();
+    games::link_game(&laptop.db, &demo, Some(&farer)).unwrap();
+    hide_game(&laptop, &farer);
+    // Hidden on the desktop as part of a game that never came, so it waits.
+    let clock = crate::db::repo::clock::of_wall_ms(Utc::now().timestamp_millis());
+    desktop
+        .db
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO game_choices (game_id, choice, value, clock)
+                 VALUES (?1, 'hidden', '1', ?2)",
+                params![dredge, clock],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let preview = desktop.preview(&laptop.back_up()).unwrap();
+    // Nothing names a hidden one.
+    for game in preview.games.iter().filter(|game| game.hidden) {
+        assert_eq!(
+            (game.title.as_str(), game.counts_as_title.as_deref()),
+            ("", None)
+        );
+    }
+    let hidden: HashMap<String, bool> = preview
+        .games
+        .into_iter()
+        .map(|game| (game.game_id, game.hidden))
+        .collect();
+    assert_eq!(
+        hidden,
+        HashMap::from([
+            (hades, true),
+            (celeste, false),
+            (tunic, true),
+            (dredge, true),
+            (demo, true),
+        ])
+    );
+}
+
+#[test]
 fn failed_slices_keep_merge_out() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");

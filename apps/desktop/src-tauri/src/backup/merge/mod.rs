@@ -235,6 +235,11 @@ pub struct MergeGame {
     /// Whether `counts_as` is another device's game of the same Android
     /// app, rather than the game it counts as on its PC.
     pub same_app: bool,
+    /// Whether it is hidden there, or the game it counts as or most likely
+    /// is, there or here, so the preview names it only in a count, as the
+    /// library leaves hidden games out, see `linking::mark_hidden`. Its
+    /// `title` and `counts_as_title` are then blank.
+    pub hidden: bool,
 }
 
 /// A session that stays as it is here.
