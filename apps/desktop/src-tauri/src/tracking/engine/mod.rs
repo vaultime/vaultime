@@ -56,6 +56,7 @@ use counting::apply_observation;
 use counting::close_orphaned_sessions;
 #[cfg(test)]
 use counting::parse_wall_timestamp;
+use counting::save_checkpoint;
 #[cfg(test)]
 use counting::should_count_as_active;
 #[cfg(test)]
@@ -356,10 +357,13 @@ pub struct TrackingEngine {
 }
 
 /// What the tracker writes to and what it keeps between ticks, which any
-/// thread may close, see `close`.
+/// thread may close or note, see `close` and `checkpoint`.
 struct Work {
     db: Arc<Database>,
     live: Arc<LiveSessions>,
+    /// Set by a close, so no tick opens a session after it, also once a
+    /// restore lets tracking go on.
+    held: AtomicBool,
     /// Held for the duration of every tick, so `pause` waits for one to
     /// finish and a close never meets a tick halfway.
     tracker: Mutex<Tracker>,
@@ -370,12 +374,66 @@ impl Work {
         self.tracker.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Ticks once, unless a shutdown, a pause or a close stops tracking.
+    fn tick(&self, after_play: &Arc<AfterPlay>, running: &AtomicBool, paused: &AtomicBool) {
+        let tracks = || {
+            running.load(Ordering::SeqCst)
+                && !paused.load(Ordering::SeqCst)
+                && !self.held.load(Ordering::SeqCst)
+        };
+        if !tracks() {
+            return;
+        }
+        let mut tracker = self.tracker();
+        // Checked again, as `pause`, a close or a shutdown may have won the
+        // race for the lock, and no tick may open a session after a close.
+        if tracks() {
+            tracker.tick(&self.db, &self.live);
+            after_play.tick(!tracker.active.is_empty());
+        }
+    }
+
     /// Ends every running session on this thread, each end event with its
-    /// pin in one write, once a tick under way finished.
+    /// pin in one write, once a tick under way finished, and holds
+    /// tracking.
     fn close(&self) {
         let mut tracker = self.tracker();
+        self.held.store(true, Ordering::SeqCst);
         let active = std::mem::take(&mut tracker.active);
         as_tracker(|| end_all_sessions(&self.db, &self.live, active));
+    }
+
+    /// Stores a checkpoint of each running session on this thread, with its
+    /// counters as of the last tick, unless the database holds them already.
+    fn checkpoint(&self) {
+        let mut tracker = self.tracker();
+        if tracker.active.is_empty() {
+            return;
+        }
+        let device_id = match integrity::ledger::this_device() {
+            Ok(device_id) => device_id,
+            Err(error) => {
+                error!("no checkpoint, as the PC does not read: {error}");
+                return;
+            }
+        };
+        let clocks = Clocks::read().on_pc(&device_id);
+        as_tracker(|| {
+            // The counters show in the live views, so the library stays loaded.
+            Database::live_writes(|| {
+                for session in tracker.active.values_mut() {
+                    let wall = session.last_wall_at;
+                    if let Err(error) =
+                        save_checkpoint(&self.db, session, wall, clocks.now, &clocks)
+                    {
+                        error!(
+                            "failed to store a checkpoint of session {}: {error}",
+                            session.session_id
+                        );
+                    }
+                }
+            });
+        });
     }
 }
 
@@ -403,6 +461,7 @@ impl TrackingEngine {
         let work = Arc::new(Work {
             db,
             live,
+            held: AtomicBool::new(false),
             tracker: Mutex::new(Tracker {
                 seen: SeenPrograms::asking(look_again),
                 ..Tracker::default()
@@ -463,6 +522,26 @@ impl TrackingEngine {
         }
     }
 
+    /// Closes the running sessions on this thread and holds tracking until
+    /// `resume`, as the end of the login session or a shutdown comes, which
+    /// the quit follows. A game that still runs once tracking goes on gets
+    /// a session of its own.
+    pub fn close_sessions(&self) {
+        if let Some(work) = &self.work {
+            work.close();
+        }
+        info!("tracking holds, its sessions closed");
+    }
+
+    /// Stores a checkpoint of each running session on this thread now, with
+    /// the time of the last tick, as an end that may come soon, like a
+    /// logout, would leave the time since the last one to recover.
+    pub fn checkpoint(&self) {
+        if let Some(work) = &self.work {
+            work.checkpoint();
+        }
+    }
+
     /// Stops tracking and returns once no tick is in progress.
     pub fn pause(&self) {
         self.paused.store(true, Ordering::SeqCst);
@@ -479,7 +558,8 @@ impl TrackingEngine {
 
     /// Runs a restore with tracking paused. Refuses while a game of this PC
     /// is being tracked, because the restore replaces the session tables.
-    /// Tracking goes on after it, as the PC a takeover made this one.
+    /// Tracking goes on after it, as the PC a takeover made this one,
+    /// unless a close holds it, see `close_sessions`.
     pub fn while_paused<T>(
         &self,
         db: &Database,
@@ -503,7 +583,8 @@ impl TrackingEngine {
         result
     }
 
-    /// True while the tracker thread runs and is not paused.
+    /// True while the tracker thread runs and neither a pause nor a close
+    /// holds it.
     pub fn is_running(&self) -> bool {
         let alive = self
             .thread
@@ -511,7 +592,19 @@ impl TrackingEngine {
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
             .is_some_and(|thread| !thread.is_finished());
-        alive && self.running.load(Ordering::SeqCst) && !self.paused.load(Ordering::SeqCst)
+        let held = self
+            .work
+            .as_ref()
+            .is_some_and(|work| work.held.load(Ordering::SeqCst));
+        alive && self.running.load(Ordering::SeqCst) && !self.paused.load(Ordering::SeqCst) && !held
+    }
+
+    /// Ticks once on this thread, as the tracker's thread does.
+    #[cfg(test)]
+    fn tick_once(&self) {
+        if let Some(work) = &self.work {
+            as_tracker(|| work.tick(&Arc::default(), &self.running, &self.paused));
+        }
     }
 }
 
@@ -535,16 +628,7 @@ fn wait_for_next_tick(running: &AtomicBool) {
 
 fn poll_loop(work: &Work, after_play: &Arc<AfterPlay>, running: &AtomicBool, paused: &AtomicBool) {
     while running.load(Ordering::SeqCst) {
-        if !paused.load(Ordering::SeqCst) {
-            let mut tracker = work.tracker();
-            // Checked again, as `pause` or a shutdown may have won the race
-            // for the lock, and no tick may open a session after its close.
-            if running.load(Ordering::SeqCst) && !paused.load(Ordering::SeqCst) {
-                tracker.tick(&work.db, &work.live);
-                after_play.tick(!tracker.active.is_empty());
-            }
-        }
-
+        work.tick(after_play, running, paused);
         wait_for_next_tick(running);
     }
 

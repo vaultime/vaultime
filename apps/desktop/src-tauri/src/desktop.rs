@@ -241,6 +241,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     crate::pairing::device::start_guest_syncs(pairing);
     app.manage(engine);
     app.manage(live);
+    #[cfg(target_os = "linux")]
+    crate::platform::session_end::watch(
+        &app.config().identifier,
+        Arc::new(SessionEnd(app.handle().clone())),
+    );
 
     // New installs start with the system, so the first game of the day counts.
     // Later starts point a login item at this executable, so it never keeps
@@ -379,6 +384,30 @@ fn in_quit_order(let_go: impl FnOnce(), close: impl FnOnce(), exit: impl FnOnce(
     let_go();
     close();
     exit();
+}
+
+/// What the notices of the login session's end do on a Linux desktop, see
+/// `platform::session_end`.
+#[cfg(target_os = "linux")]
+struct SessionEnd(tauri::AppHandle);
+
+#[cfg(target_os = "linux")]
+impl crate::platform::session_end::Ending for SessionEnd {
+    fn checkpoint(&self) {
+        if let Some(engine) = self.0.try_state::<TrackingEngine>() {
+            engine.checkpoint();
+        }
+    }
+
+    fn close(&self) {
+        if let Some(engine) = self.0.try_state::<TrackingEngine>() {
+            engine.close_sessions();
+        }
+    }
+
+    fn quit(&self) {
+        quit(&self.0);
+    }
 }
 
 /// Quits as the tray's Quit does once Linux asks Vaultime to end, as at a

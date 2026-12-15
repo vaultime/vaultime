@@ -682,7 +682,7 @@ fn mark_flagged(db: &Database, session: &mut ActiveSession) {
 /// Stores the counters as of the last counted tick, which happened at
 /// `wall`, and where it lies on the PC's timeline in the start of
 /// `clocks`, unless the database has them already, as of `now`.
-fn save_checkpoint(
+pub(super) fn save_checkpoint(
     db: &Database,
     session: &mut ActiveSession,
     wall: DateTime<Utc>,

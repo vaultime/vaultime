@@ -61,7 +61,7 @@ fn locked_on(bus: &Connection) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::front::tests::Bus;
+    use crate::test_support::Bus;
 
     /// logind's session, with its lock screen up or not.
     struct FakeSession {

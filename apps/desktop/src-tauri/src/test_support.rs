@@ -65,6 +65,66 @@ impl Drop for Xvfb {
     }
 }
 
+/// A bus of a test's own, as the session's or the system's would let the
+/// test reach the desktop it runs on, ended when it drops.
+#[cfg(target_os = "linux")]
+pub(crate) struct Bus {
+    daemon: std::process::Child,
+    address: String,
+    _folder: Scratch,
+}
+
+#[cfg(target_os = "linux")]
+impl Bus {
+    /// How long a call on a test's bus may take.
+    const CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+    pub(crate) fn start() -> Self {
+        use std::io::BufRead;
+
+        let folder = scratch("bus");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut daemon = std::process::Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address=1"])
+            .arg(format!(
+                "--address=unix:path={}",
+                folder.join("bus").display()
+            ))
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("dbus-daemon runs the test's bus");
+        let mut address = String::new();
+        std::io::BufReader::new(daemon.stdout.take().unwrap())
+            .read_line(&mut address)
+            .unwrap();
+        Self {
+            daemon,
+            address: address.trim().to_owned(),
+            _folder: folder,
+        }
+    }
+
+    pub(crate) fn address(&self) -> &str {
+        &self.address
+    }
+
+    pub(crate) fn connect(&self) -> zbus::blocking::Connection {
+        zbus::blocking::connection::Builder::address(self.address())
+            .unwrap()
+            .method_timeout(Self::CALL_TIMEOUT)
+            .build()
+            .unwrap()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Bus {
+    fn drop(&mut self) {
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
+    }
+}
+
 pub(crate) fn scratch(name: &str) -> Scratch {
     Scratch(std::env::temp_dir().join(format!("vaultime-{name}-{}", uuid::Uuid::new_v4())))
 }

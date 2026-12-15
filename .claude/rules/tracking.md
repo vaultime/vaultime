@@ -174,6 +174,22 @@ each step works.
   runtime unmounts its squashfs on the same SIGTERM, which systemd sends
   to the whole scope, so there a quit may fault on code not yet read in.
   Accepted and said in the docs: only the runtime could keep the mount.
+- On Linux Vaultime hears the end of the login session before it comes
+  (`platform/session_end/`), silently: no inhibitor, nothing shown and no
+  interaction asked for. gnome-session's client interface on the session
+  bus, which GNOME, Budgie, Cinnamon and MATE serve: Vaultime registers,
+  answers `QueryEndSession` within `SESSION_END_CHECKPOINT_WAIT` after a
+  fresh checkpoint (`TrackingEngine::checkpoint`), as a logout called off
+  must not split a session and gnome-session lists a client that answers
+  after a second as not responding, and at `EndSession` closes the
+  sessions and holds tracking (`close_sessions`), also through a restore
+  that ends after, so no tick opens a session before the quit, answers within
+  `SESSION_END_CLOSE_WAIT` and quits. Only a notice of the owner of
+  gnome-session's name counts, on the client's path, MATE's sent to the
+  client's name alone. tao leaves GtkApplication's `register-session` off
+  and GTK 3 speaks no X session protocol, so nothing registers on the
+  app's behalf. The tests run a fake gnome-session on a `dbus-daemon` of
+  their own.
 - A Mac holds an `NSProcessInfo` activity while Vaultime runs, so App Nap
   never slows the tracker's ticks, and an observer of AppKit's activation
   reports keeps the front app for the tracker. A start from the login item

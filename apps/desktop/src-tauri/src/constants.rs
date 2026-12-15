@@ -165,6 +165,17 @@ pub const KWIN_UNLOAD_POLL: Duration = Duration::from_millis(50);
 /// How long a call to logind over the system bus may take, as the tracker
 /// asks it at every tick whether the session's lock screen is up.
 pub const LOGIND_CALL_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long a call to the session manager over the session bus may take, as
+/// when Vaultime registers with gnome-session or answers it.
+pub const SESSION_MANAGER_CALL_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a notice that the login session may end waits for the fresh
+/// checkpoint before Vaultime answers anyway, well within the second
+/// gnome-session gives before it lists Vaultime as not responding.
+pub const SESSION_END_CHECKPOINT_WAIT: Duration = Duration::from_millis(500);
+/// How long the end of the login session waits for the running sessions to
+/// close before Vaultime answers anyway, below the 10 seconds gnome-session
+/// waits for the answer.
+pub const SESSION_END_CLOSE_WAIT: Duration = Duration::from_secs(5);
 /// How often connected controllers are read on Windows. `XInput` only reports
 /// the current state, so this has to be short enough to catch a quick press.
 pub const CONTROLLER_SAMPLE_INTERVAL: Duration = Duration::from_millis(250);

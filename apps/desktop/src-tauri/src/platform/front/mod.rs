@@ -373,71 +373,12 @@ fn within(path: &Path, folder: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufRead, BufReader};
-    use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
-    use zbus::blocking::Connection;
-
     use super::*;
-    use crate::test_support::{Scratch, scratch};
 
     /// How long a test waits for a reader to take in what it was sent.
     const WAIT: Duration = Duration::from_secs(5);
-    /// How long a call on a test's bus may take.
-    const CALL_TIMEOUT: Duration = Duration::from_secs(2);
-
-    /// A bus of the test's own, as the session's or the system's would let
-    /// the test reach the desktop it runs on.
-    pub(super) struct Bus {
-        daemon: Child,
-        address: String,
-        _folder: Scratch,
-    }
-
-    impl Bus {
-        pub(super) fn start() -> Self {
-            let folder = scratch("bus");
-            std::fs::create_dir_all(&folder).unwrap();
-            let mut daemon = Command::new("dbus-daemon")
-                .args(["--session", "--nofork", "--print-address=1"])
-                .arg(format!(
-                    "--address=unix:path={}",
-                    folder.join("bus").display()
-                ))
-                .stdout(Stdio::piped())
-                .spawn()
-                .expect("dbus-daemon runs the test's bus");
-            let mut address = String::new();
-            BufReader::new(daemon.stdout.take().unwrap())
-                .read_line(&mut address)
-                .unwrap();
-            Self {
-                daemon,
-                address: address.trim().to_owned(),
-                _folder: folder,
-            }
-        }
-
-        pub(super) fn address(&self) -> &str {
-            &self.address
-        }
-
-        pub(super) fn connect(&self) -> Connection {
-            zbus::blocking::connection::Builder::address(self.address())
-                .unwrap()
-                .method_timeout(CALL_TIMEOUT)
-                .build()
-                .unwrap()
-        }
-    }
-
-    impl Drop for Bus {
-        fn drop(&mut self) {
-            let _ = self.daemon.kill();
-            let _ = self.daemon.wait();
-        }
-    }
 
     /// Waits until `done` holds, failing after `WAIT`.
     pub(super) fn wait_for(done: impl Fn() -> bool) {

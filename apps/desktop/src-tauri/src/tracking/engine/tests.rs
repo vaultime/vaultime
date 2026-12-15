@@ -1006,6 +1006,107 @@ fn quit_notice_closes_first() {
     assert!(!engine.is_running());
 }
 
+#[test]
+fn close_holds_tracking() {
+    // As a logout ends the login session, before the quit.
+    let (db, engine, game_id) = tracking_this_binary();
+    engine.close_sessions();
+    let none_open = || {
+        sessions::get_active_sessions(&db, ENGINE_PC)
+            .unwrap()
+            .is_empty()
+    };
+    assert!(none_open());
+    assert!(!engine.is_running());
+    // The game still runs, and a tick opens no session for it.
+    engine.tick_once();
+    assert!(none_open());
+    engine.shutdown();
+    assert_eq!(ends_of(&db, &game_id), 1);
+}
+
+#[test]
+fn hold_outlasts_restore() {
+    // A restore that ends after a close, as the shutdown goes on.
+    let (db, engine, game_id) = tracking_this_binary();
+    engine.close_sessions();
+    assert_eq!(engine.while_paused(&db, || Ok(7)).unwrap(), 7);
+    assert!(!engine.is_running());
+    engine.tick_once();
+    assert!(
+        sessions::get_active_sessions(&db, ENGINE_PC)
+            .unwrap()
+            .is_empty()
+    );
+    engine.shutdown();
+    assert_eq!(ends_of(&db, &game_id), 1);
+}
+
+#[test]
+fn checkpoint_stores_last_tick() {
+    let (db, game_id) = library_with("Saved Game");
+    let db = Arc::new(db);
+    let started = Utc::now() - chrono::Duration::minutes(1);
+    let open = sessions::create_session_at(&db, &game_id, "device", started).unwrap();
+    let ago = Duration::from_secs(5);
+    let mut session = ActiveSession::new(
+        open.id.clone(),
+        game_id.clone(),
+        Instant::now().checked_sub(ago).unwrap(),
+        Utc::now() - chrono::Duration::from_std(ago).unwrap(),
+        integrity::STATUS_LOCAL.into(),
+    );
+    // A tick that counts, too soon after the start for a checkpoint.
+    apply_observation(
+        &db,
+        &mut session,
+        PLAYING,
+        &settings(),
+        &desktop(Duration::ZERO),
+        &Clocks {
+            now: Instant::now(),
+            wall: Utc::now(),
+            since_boot_ms: None,
+            asleep_ms: None,
+            waited_ms: 0,
+            boot: OnceCell::from(None),
+            device_id: None,
+        },
+    )
+    .unwrap();
+    let counted = session.runtime_ms;
+    assert!(counted > 0);
+    let work = Work {
+        db: Arc::clone(&db),
+        live: Arc::default(),
+        held: AtomicBool::new(false),
+        tracker: Mutex::new(Tracker {
+            active: HashMap::from([(game_id.clone(), session)]),
+            ..Tracker::default()
+        }),
+    };
+    let checkpoints = || {
+        db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM session_events WHERE session_id = ?1 AND event_type = 'heartbeat'",
+                [&open.id],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(crate::db::repo::map_db)
+        })
+        .unwrap()
+    };
+    let before = checkpoints();
+
+    work.checkpoint();
+    assert_eq!(checkpoints(), before + 1);
+    let stored = &sessions::list_sessions_for_game(&db, &game_id).unwrap()[0];
+    assert_eq!(stored.runtime_ms, counted);
+    // The database holds them now.
+    work.checkpoint();
+    assert_eq!(checkpoints(), before + 1);
+}
+
 struct Fixture {
     db: Database,
     game_id: String,

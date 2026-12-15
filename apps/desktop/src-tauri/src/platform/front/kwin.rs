@@ -397,8 +397,8 @@ mod tests {
 
     use super::*;
     use crate::platform::front::Backend;
-    use crate::platform::front::tests::{Bus, wait_for};
-    use crate::test_support::scratch;
+    use crate::platform::front::tests::wait_for;
+    use crate::test_support::{Bus, scratch};
 
     /// The plugin name of the tests.
     const TEST_PLUGIN: &str = "vaultime-front-test";
