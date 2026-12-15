@@ -41,9 +41,9 @@ how each step works.
   library it brings (`merge::after_restore`).
 - A backup must pass SQLite's integrity check and its foreign key check,
   as a restore copies tables with foreign keys off, and match a fresh
-  database's schema, and a merge checks the rows and hashes it copied against its
-  plan. A restore adopts only sessions that pass this way or that this
-  PC's earlier pins confirm up to their newest timing event.
+  database's schema, and a merge checks the rows and hashes it copied
+  against its plan. A restore adopts only sessions that pass this way or
+  that this PC's earlier pins confirm up to their newest timing event.
 - A library that took in rows pointing at nothing before that check
   drops them at the first start that holds the ledger key
   (`db::dangling`). A session whose game or device is gone goes with a
