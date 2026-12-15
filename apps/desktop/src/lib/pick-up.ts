@@ -4,8 +4,10 @@
 // The games Home offers to pick up where you left off: those set to Playing
 // or On hold first, then the others played before, never those called done.
 
+import { describeSession, partAmount } from "@/lib/session-lines";
+import { foldedNotes } from "@/lib/sessions";
 import { parseVaultimeDate } from "@/lib/time";
-import type { EarlierPlaytime, GameStatus } from "@/lib/types";
+import type { EarlierPlaytime, GameStatus, PlayBefore, Session } from "@/lib/types";
 
 /** What the choice needs of a game, as a game's summary holds it. */
 export interface PickUpSource {
@@ -53,4 +55,43 @@ export function pickUpGames<T extends PickUpSource>(games: T[], featured: string
   const started = shown.filter(inProgress).sort(byLastPlayed);
   const others = shown.filter((game) => !inProgress(game) && game.lastPlayedAt).sort(byLastPlayed);
   return [...started, ...others];
+}
+
+/** How a game was left: the newest line the journal shows of its play, and the note on it. */
+export interface LeftOff {
+  line: Session;
+  /** The line's own note, else one on a copy of its play folded into it, which the line shows too. */
+  note: string | null;
+}
+
+/**
+ * How each game was left, by its id, from the journal's `lines` of play,
+ * newest first, with the copies folded into each and the player's notes.
+ * Only lines that ended count, as an open one reads as playing now, which
+ * it may no longer be: its game may have ended a moment before the lines
+ * are read again, and one of another device stays open until its end comes.
+ */
+export function leftOffByGame(
+  lines: Session[],
+  copiesOf: (sessionId: string) => Session[],
+  notes: Record<string, string>,
+): Map<string, LeftOff> {
+  const left = new Map<string, LeftOff>();
+  for (const line of lines) {
+    if (!line.ended_at_wall || left.has(line.game_id)) continue;
+    const note = notes[line.id] ?? foldedNotes(line, copiesOf(line.id), notes)[0] ?? null;
+    left.set(line.game_id, { line, note });
+  }
+  return left;
+}
+
+/**
+ * The words under a cover for how its game was left: the note in quotes,
+ * else the journal's line of that session without its title and the time
+ * it counts, "A return after three weeks, 1h 23m". `before` is what the
+ * play of the game held before it, as the core read it with the lines.
+ */
+export function leftOffWords({ line, note }: LeftOff, before: PlayBefore | undefined): string {
+  if (note) return `“${note}”`;
+  return `${describeSession(line, { before }).before}, ${partAmount(line.counted_runtime_ms, false)}`;
 }

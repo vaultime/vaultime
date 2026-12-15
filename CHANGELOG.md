@@ -39,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Library
 
-- **Pick up where you left off.** Home's row of games, Continue playing before, shows the games you set to Playing or On hold first, then the other games you played, the newest first. Finished and dropped games stay off it, also when you played them lately.
+- **Pick up where you left off.** Home's row of games, Continue playing before, shows the games you set to Playing or On hold first, then the other games you played, the newest first. Finished and dropped games stay off it, also when you played them lately. Under each cover it says how you left the game: its status, when you played it, and the note of its last session, or else that session's line from the journal, like "A return after three weeks, 1h 23m".
 - **Put a game on hold.** A game you set aside to come back to can be marked On hold, beside Backlog, Playing, Finished and Dropped, on its page, in the command palette and in the library's filter and groups. The journal notes the day you put it on hold. A device with an older Vaultime takes in the backups of this version once it is updated.
 
 ### Interface

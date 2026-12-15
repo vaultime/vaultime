@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import { ErrorLine } from "@/components/layout/ErrorLine";
 import { Notice } from "@/components/layout/Page";
@@ -9,7 +9,8 @@ import { Button } from "@/components/ui/button";
 import { useHeldBack } from "@/features/phone/held-back";
 import { ReadStatus } from "@/features/phone/ReadStatus";
 import { LIVE_TOTALS_REFRESH_MS, RECENT_DAYS } from "@/lib/constants";
-import { pickUpGames } from "@/lib/pick-up";
+import { leftOffByGame, pickUpGames } from "@/lib/pick-up";
+import { countsAsPlay, sessionLines } from "@/lib/sessions";
 import { PHONE } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import type { RecentPlay } from "@/lib/types";
@@ -23,7 +24,7 @@ import { useLibrary, usePlaying } from "./library-context";
 
 /** The game you play now or last, the last days in numbers and the games to go back to. */
 export function HomePage() {
-  const { summaries, visible, sessions, today, loaded, error, refresh } = useLibrary();
+  const { summaries, visible, sessions, folded, before, notes, today, loaded, error, refresh } = useLibrary();
   const playing = usePlaying();
   const held = useHeldBack();
   const navigate = useNavigate();
@@ -61,6 +62,11 @@ export function HomePage() {
     visible.find((summary) => summary.lastPlayedAt) ??
     null;
   const shelf = pickUpGames(visible, featured?.game.id ?? null);
+  // How each game was left, from the journal's lines of play, as the journal words them.
+  const leftOff = useMemo(() => {
+    const { lines, copiesOf } = sessionLines(sessions, folded, countsAsPlay);
+    return leftOffByGame(lines, copiesOf, notes);
+  }, [sessions, folded, notes]);
 
   // Waits for the last days too, so the hero's sentence does not change as it shows.
   if (!loaded || (featured && !recent && !recentError)) return null;
@@ -120,7 +126,14 @@ export function HomePage() {
       )}
 
       {shelf.length > 0 && (
-        <Shelf games={shelf} playing={playing} totalCount={visible.length} onShowAll={() => void navigate("/library")} />
+        <Shelf
+          games={shelf}
+          playing={playing}
+          leftOff={leftOff}
+          before={before}
+          totalCount={visible.length}
+          onShowAll={() => void navigate("/library")}
+        />
       )}
     </div>
   );

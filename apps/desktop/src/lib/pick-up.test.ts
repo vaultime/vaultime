@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { describe, expect, it } from "vitest";
-import type { GameStatus } from "@/lib/types";
-import { pickUpGames, type PickUpSource } from "./pick-up";
+import { DAY_MS, HOUR_MS } from "@/lib/constants";
+import { describeSession } from "@/lib/session-lines";
+import type { GameStatus, PlayBefore, Session } from "@/lib/types";
+import { at, session } from "@/test/sessions";
+import { leftOffByGame, leftOffWords, pickUpGames, type PickUpSource } from "./pick-up";
 
 /** A game played last at `lastPlayedAt`, with a launcher's date from before Vaultime in `earlier`. */
 const game = (id: string, status: GameStatus | null, lastPlayedAt: string | null, earlier: string | null = null) =>
@@ -68,5 +71,70 @@ describe("pickUpGames", () => {
       game("older", "on_hold", "2026-08-01T20:00:00.000Z", "2026-02-01T20:00:00+00:00"),
     ];
     expect(ids(pickUpGames(games, null))).toEqual(["launcher", "tracked", "older"]);
+  });
+});
+
+describe("leftOffByGame", () => {
+  // Lines newest first, as the journal's list of every session.
+  const newer = session(at(2026, 12, 10, 20), 83, { id: "newer" });
+  const older = session(at(2026, 12, 3, 20), 40, { id: "older" });
+  const other = session(at(2026, 12, 1, 20), 30, { id: "other", game_id: "game-2" });
+  const lines = [newer, older, other];
+  const copy = session(at(2026, 12, 10, 20), 80, { id: "copy", counts_as_play: false });
+  const copiesOf = (id: string): Session[] => (id === "newer" ? [copy] : []);
+
+  it("takes each game's newest line", () => {
+    const left = leftOffByGame(lines, copiesOf, { older: "An older note." });
+    expect(left.get("game-1")).toEqual({ line: newer, note: null });
+    expect(left.get("game-2")).toEqual({ line: other, note: null });
+  });
+
+  it("prefers the line's own note", () => {
+    const left = leftOffByGame(lines, copiesOf, { newer: "Its own.", copy: "On the copy." });
+    expect(left.get("game-1")?.note).toBe("Its own.");
+  });
+
+  it("takes a folded copy's note", () => {
+    expect(leftOffByGame(lines, copiesOf, { copy: "On the copy." }).get("game-1")?.note).toBe("On the copy.");
+  });
+
+  it("skips another game's copy", () => {
+    // One phone app can stand for two games.
+    const stray = { ...copy, game_id: "game-2" };
+    const left = leftOffByGame(lines, (id) => (id === "newer" ? [stray] : []), { copy: "On the copy." });
+    expect(left.get("game-1")?.note).toBeNull();
+  });
+
+  it("skips open lines", () => {
+    // Its game ended a moment ago, and the lines are not read again yet.
+    const open = { ...session(at(2026, 12, 12, 20), 30, { id: "open" }), ended_at_wall: null };
+    expect(leftOffByGame([open, ...lines], copiesOf, { open: "Still here." }).get("game-1")).toEqual({
+      line: newer,
+      note: null,
+    });
+  });
+});
+
+describe("leftOffWords", () => {
+  const line = session(at(2026, 12, 10, 20), 83, { id: "line" });
+  // Three weeks away from the game before it.
+  const before: PlayBefore = {
+    sessions_count: 4,
+    counted_ms: 5 * HOUR_MS,
+    longest_ms: 3 * HOUR_MS,
+    previous_start: new Date(Date.parse(line.started_at_wall) - 21 * DAY_MS - HOUR_MS).toISOString(),
+    previous_end: new Date(Date.parse(line.started_at_wall) - 21 * DAY_MS).toISOString(),
+    earlier_ms: 0,
+  };
+
+  it("lets the note win", () => {
+    expect(leftOffWords({ line, note: "At the bridge." }, before)).toBe("“At the bridge.”");
+  });
+
+  it("words the line as the journal", () => {
+    // Without the title, with the time it counts kept on one line.
+    const words = leftOffWords({ line, note: null }, before);
+    expect(words).toBe(`${describeSession(line, { before }).before}, 1h\u00a023m`);
+    expect(words).toMatch(/ after three weeks, /);
   });
 });

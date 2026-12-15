@@ -18,7 +18,7 @@ async function pickUp(): Promise<string[]> {
   const row = await screen.findByRole("region", { name: "Pick up where you left off" }, { timeout: 8000 });
   return within(row)
     .getAllByRole("link")
-    .map((link) => link.querySelector(".sr-only")?.textContent ?? "");
+    .map((link) => document.getElementById(link.getAttribute("aria-labelledby") ?? "")?.textContent ?? "");
 }
 
 describe("Home", () => {
@@ -30,6 +30,15 @@ describe("Home", () => {
     expect(titles).toContain("Celeste");
     expect(titles).not.toContain("Hades II");
     expect(titles).not.toContain("Outer Wilds");
+  });
+
+  it("tells how a game was left", { timeout: 20_000 }, async () => {
+    // The sample data leaves a note on the newest session of the fourth game, set to Playing.
+    openApp("/home");
+    await pickUp();
+    const link = screen.getByRole("link", { name: "Hollow Knight" });
+    const caption = document.getElementById(link.getAttribute("aria-describedby") ?? "")?.textContent;
+    expect(caption).toMatch(/^Playing, .+“Left off at the bridge in the marsh, the lantern quest is still open\.”$/);
   });
 
   it("reads failed recent days again", { timeout: 20_000 }, async () => {

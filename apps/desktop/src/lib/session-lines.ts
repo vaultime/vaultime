@@ -347,7 +347,7 @@ export function continuedPhrase(
 }
 
 /** "2h 15m" kept on one line, or "Under a minute" at the start of a sentence. */
-function partAmount(ms: number, start: boolean): string {
+export function partAmount(ms: number, start: boolean): string {
   if (ms >= MINUTE_MS) return formatHoursMinutes(ms).replaceAll(" ", NO_BREAK_SPACE);
   return start ? "Under a minute" : "under a minute";
 }

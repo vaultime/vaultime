@@ -65,6 +65,10 @@ The pages, their design system, their tests and the website.
 - Home's row comes from `lib/pick-up.ts`: games in progress first, each by
   the later of its last play and its launcher's last played day from an
   import, and never a Finished or Dropped game.
+- Under a cover on Home, the game's last session that ended shows its
+  note, or else reads as its line in the journal (`describeSession` with
+  the core's `before`), with its time through `partAmount`, which never
+  breaks a time across lines.
 
 ## Design
 
@@ -126,7 +130,9 @@ Premium and image-rich while open. Never ship stock component styling.
 - **Narrow boxes** change a part's shape, decided by the box measured
   against its text (`em` or `useTextWidth`), so a larger text size changes
   it too. Rows keep a least height, never a fixed one, and pixel caps grow
-  with `--body-growth`.
+  with `--body-growth`. Prose wraps only where its box holds 20 characters
+  of its type at the default size, and stays on one line in a narrower
+  one, as under Home's covers by container queries in `ch` and px.
 - **Words.** Write about play in plain sentences ("A long evening in Elden
   Ring"), not tables, like a journal, with wording that varies from session
   to session but stays the same for each. Show integrity state clearly
