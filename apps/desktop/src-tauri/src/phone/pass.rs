@@ -2,13 +2,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! One pass in the background while Vaultime is closed, which a worker of
-//! `WorkManager` starts in the app's process once it copied the usage
-//! journal. It takes the process's core, reads play from the journal,
-//! uploads the cloud backup when due, syncs with the paired computers at
-//! home, merges the newer backups of the other devices and makes the daily
-//! local backup, in that order, as each later step carries what the read
-//! wrote and other devices see the phone's play before a large merge takes
-//! the time. Each step starts only while `WorkManager` did not stop the pass
+//! `WorkManager`, `PhoneSyncWorker`, starts in the app's process once it
+//! copied the usage journal: hourly and once
+//! `PHONE_CLOUD_BACKUP_INTERVAL_SECS` after Vaultime left the screen, with
+//! a network and a battery that is not low, once the journal copy found new
+//! play, after closing or while work is owed. It takes the process's core,
+//! reads a ledger key that waits, quietly, reads play from the journal up
+//! to where the copy ended, uploads the cloud backup when due, syncs with
+//! the paired computers at home, merges the newer backups of the other
+//! devices and makes the daily local backup, in that order, as each later
+//! step carries what the read wrote and other devices see the phone's play
+//! before a large merge takes the time. Each step starts only while `WorkManager` did not stop the pass
 //! and its budget lasts, well within the ten minutes Android gives a job.
 //! It never asks the player, shows nothing and leaves whatever needs the
 //! player to the app.

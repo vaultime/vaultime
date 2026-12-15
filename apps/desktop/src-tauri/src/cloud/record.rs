@@ -9,7 +9,10 @@
 //! answer, first or sent again under the request's id, completes it. Every
 //! write puts the whole record and counts once the store gave it back, so
 //! no step leaves part of a sign-in behind. The sign-in of 0.8, kept in two
-//! entries, moves into it once.
+//! entries, moves into it once. While signed in it holds the certificate
+//! or, on a phone that joined through a PC, the authority its server is
+//! trusted by, `Server::trusting` reaches the server by it, and the address
+//! entry serves Connect.
 //!
 //! The authority a phone trusts takes more room than the record has, as a
 //! key of RSA does, so the record names it by the pin of its key, and the
@@ -17,7 +20,8 @@
 //! read back before the record. A read takes the key only where it matches
 //! the pin. Only one sign-in is kept at a time, and a renewal keeps its
 //! authority, so a crash between the two writes leaves only a key no record
-//! names, which the next write replaces and a sign-out deletes.
+//! names, which the next write replaces and a sign-out deletes. A record of
+//! a development build that holds the key whole still reads.
 
 use std::io;
 use std::sync::{Mutex, MutexGuard, PoisonError};

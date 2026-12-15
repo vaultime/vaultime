@@ -5,7 +5,8 @@ Rules for `apps/desktop/src-tauri/src/backup/`, backups, merges, restores, copie
 keys count for a session that comes in. A restore and a copied data folder
 give the PC a new key or take another PC's place (`restore.rs`,
 `copied.rs`, `plan_takeover`), so they follow its Keys, Starts and breaks
-and Takeovers too.
+and Takeovers too. `remote.rs` and `server.rs` reach the account's server,
+so they follow the Requests of `apps/desktop/src-tauri/src/cloud/AGENTS.md`.
 
 ## Merges
 
@@ -64,6 +65,16 @@ and Takeovers too.
 
 ## After play
 
+- A PC hands its play over once a session ended and `AFTER_PLAY_SETTLE`
+  passed with none running (`backup/after_play.rs`), so nothing goes out
+  while a game runs: a guest syncs with its hosts, and the cloud upload
+  goes once the newest cloud backup is `CLOUD_AFTER_PLAY_INTERVAL_SECS`
+  old. A start counts as play that ended. The pages run that check where
+  they run (`AFTER_PLAY_EVENT`), merges first. Where none run, as in Game
+  Mode, the core runs the upload alone (`after_play::CloudHand::Core`,
+  through the same `commands::cloud::back_up_if_due`, after the quiet
+  finish of an account step as the pages run it), one at a time, again
+  after `CLOUD_CORE_CHECK_RETRY` once one failed, so no upload goes twice.
 - After play a PC copies its play into the sync folder at the start of the
   next hour by its clock (`auto::hand_over_after_play`), once no game runs
   then, so the times its files change show the hour, never the minute.
@@ -71,6 +82,13 @@ and Takeovers too.
   ones (`folder::Sort`), and History leaves them out. A merge or a restore
   takes the newest of either sort by its ledger, and a copy never prunes
   the one it just put there.
+
+## Paired backups
+
+- A sync hands each side the other's newer backup and the images it lacks
+  into `paired-backups/` (`backup/paired.rs`), where it merges as a sync
+  folder backup does, only when it is the pinned device's own. The rest of
+  a sync follows `apps/desktop/src-tauri/src/pairing/AGENTS.md`.
 
 ## Sync folder key
 

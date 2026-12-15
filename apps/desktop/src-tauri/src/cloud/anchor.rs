@@ -14,6 +14,15 @@
 //! pin, and an entry of its own keeps it. The limits a root sets on names
 //! stay with the PC, which checks the server's name against them, as the
 //! phone takes a chain for that one name alone.
+//!
+//! A root the list of the system's roots lacks, as it may one a Windows
+//! policy or a Mac profile adds, one that ran out and a key past
+//! `AUTHORITY_KEY_MAX_BYTES` leave none. The phone's check leaves the key
+//! usage of an intermediate aside, as only the authority's key makes one
+//! that may sign, and asks for no revocation for an authority its system
+//! does not list, as an authority at home publishes no list as a rule.
+//! `rsa_8192` keeps a chain of a key of RSA of 8192 bits for the tests, as
+//! making one takes seconds.
 
 use std::sync::Arc;
 use std::time::Duration;

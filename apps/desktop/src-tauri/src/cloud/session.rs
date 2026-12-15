@@ -4,8 +4,16 @@
 //! The sign-in of this device: its tokens and the account key, kept in the
 //! system's credential store as one record, see `record`, never in the
 //! page. A request whose token the server refuses renews the sign-in once
-//! and goes again, and a renewal the server refuses signs this device out. Work in the background renews only
-//! while the store can keep the new tokens without asking.
+//! and goes again, and a renewal the server refuses signs this device out.
+//! Work in the background renews only while the store can keep the new
+//! tokens without asking.
+//!
+//! Sign-outs a server has not heard of wait in `SIGN_OUT_SLOTS` slots of
+//! the credential store, each a whole entry with its server, path, refresh
+//! token, end and trusted certificate or authority, kept as bytes, as
+//! Windows keeps text as UTF-16 in twice the room. A new one takes the
+//! first free slot, telling deletes only its own, and the places 0.8 filled
+//! read as slots, also as the UTF-16 Windows kept them in.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};

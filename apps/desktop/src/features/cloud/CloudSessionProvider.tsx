@@ -46,7 +46,9 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
   // Backs up and merges while this PC is signed in, at once and then on
   // every check. Turning automatic backups on checks at once too. A phone
   // syncs through it while Vaultime is in front, at once each time it
-  // comes back, as Android stops the page behind other apps.
+  // comes back, as Android stops the page behind other apps, and every
+  // PHONE_CLOUD_CHECK_MS, and backs up once something changed and its
+  // newest backup is PHONE_CLOUD_BACKUP_INTERVAL_SECS old.
   const accountId = state.account?.account_id ?? null;
   const visible = usePageVisible();
   const awake = !PHONE || visible;

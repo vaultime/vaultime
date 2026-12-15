@@ -5,7 +5,10 @@
 //! in the background calls it only `quietly`, which never lets the store ask
 //! the player to unlock it, and finds what this run read or wrote while the
 //! store stays locked. Every write but one on a Mac reads back what it
-//! wrote, as a store may say done for a write it did not keep.
+//! wrote, as a store may say done for a write it did not keep. A Mac's
+//! keychain names the build that wrote an entry by its code hash, also for
+//! an app signed alike, so after an update a quiet read finds the entry
+//! locked until the player lets the new build in.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;

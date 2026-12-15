@@ -69,6 +69,17 @@ Stand-ins of rows that point at nothing follow `apps/desktop/src-tauri/AGENTS.md
   its check and, each by its own signature, from one that fails
   (`checks::signed_payloads`). The pins of a failing one vouch for nothing.
 
+## Claims
+
+- In a pairing each side signs the handshake's hash with the ledger keys
+  it names, the one it signs with and as many others as a server keeps for
+  a PC (`ledger::claims`). A device whose id the other trusts keys for
+  counts as it only with a signature by one of them, else it pairs with its
+  keys left for the player to confirm, never in place of a pin with another
+  key.
+- When a phone joins an account by a PC's code, each side's claim to its
+  id is signed and weighed as in a pairing (`cloud/link.rs`).
+
 ## Takeovers
 
 - A fresh install (`ledger::fresh_install`) that restores another PC's

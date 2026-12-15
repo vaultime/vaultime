@@ -4,6 +4,27 @@ Rules for `apps/desktop/src-tauri/`, the core. They add to the root `AGENTS.md`.
 
 - Only Android packages link by themselves, never a PC game or a title.
 
+## Credential store
+
+- Every write to the credential store is read back and compared, and on
+  Android an empty commit of the store's file says whether the disk took
+  it, as the store keeps no answer of its own (`secure_storage.rs`). So a
+  sign-in a full disk dropped fails at once instead of going missing at
+  the next start. A Mac reads nothing back, as the keychain says itself
+  when a write fails and a read would ask a player who allowed Vaultime
+  only once a second time.
+- A Mac's keychain names the build that wrote an entry by its code hash,
+  so after an update a quiet read finds the entry locked: `would_ask` in
+  `secure_storage.rs` counts that answer as locked, as it does a locked
+  keychain's.
+- Work in the background reads the static key of pairing without asking
+  and never makes one (`credentials.rs`).
+
+## Window, updates and bundle
+
+- macOS asks before pairing or a server at home reach the network at home,
+  and `src-tauri/Info.plist` says why.
+
 ## Schema and migrations
 
 - A shipped migration never changes. A test makes a migration that changes

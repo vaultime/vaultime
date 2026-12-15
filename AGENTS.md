@@ -87,20 +87,25 @@ and a file of `.claude/rules/` once a file its `paths` name is read or
 edited.
 
 - `apps/desktop/src-tauri/AGENTS.md`: the core, its migrations and
-  stand-ins, which games link by themselves.
+  stand-ins, which games link by themselves, the credential store.
+- `apps/desktop/src-tauri/gen/android/AGENTS.md`: the Android project.
 - `apps/desktop/src-tauri/src/tracking/AGENTS.md`: the play a phone reads
   and its copies.
 - `apps/desktop/src-tauri/src/playtime/AGENTS.md`: play slices and spans,
   what pages read.
 - `apps/desktop/src-tauri/src/integrity/AGENTS.md`: the ledger, its keys
-  and pins, starts and breaks, which keys count, takeovers.
+  and pins, starts and breaks, which keys count, claims, takeovers.
 - `apps/desktop/src-tauri/src/backup/AGENTS.md`: merges, their checks,
-  restores, copied data folders, the sync folder's key, the player's steps
-  on it, copies and ways in.
-- `apps/desktop/src-tauri/src/cloud/AGENTS.md`: the cloud client.
+  restores, copied data folders, after play, paired backups, the sync
+  folder's key, the player's steps on it, copies and ways in.
+- `apps/desktop/src-tauri/src/cloud/AGENTS.md`: the cloud client, phone
+  links.
+- `apps/desktop/src-tauri/src/pairing/AGENTS.md`: pairing at home.
+- `apps/desktop/src-tauri/src/phone/AGENTS.md`: the phone shell, its pass.
 - `apps/desktop/src/AGENTS.md`: the pages.
-- `apps/api/AGENTS.md`: the server, its migrations.
-- `cloud-pairing.md`: the cloud client and server, phone links, pairing.
+- `apps/api/AGENTS.md`: the server.
+- `.github/AGENTS.md`: CI and the release.
+- `docs/site/AGENTS.md`: the website and the user docs.
 - `tracking.md`: activity on each platform, macOS, Game Mode, the clock and
   timeline.
 - `pages.md`: platforms on pages, the design system, frontend checks, site.
