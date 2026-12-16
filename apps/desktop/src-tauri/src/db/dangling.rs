@@ -605,7 +605,7 @@ pub(crate) fn ensure_none(db: &Database) -> Result<()> {
     if db.with_conn(points_at_nothing)? {
         ledger::fill_owed(db)?;
         if db.with_conn(points_at_nothing)? {
-            return Err(VaultimeError::Integrity(ledger::REPAIR_OWED.into()));
+            return Err(VaultimeError::RepairOwed);
         }
     }
     Ok(())

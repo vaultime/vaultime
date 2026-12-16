@@ -112,7 +112,7 @@ pub(crate) fn ensure_shareable() -> Result<()> {
         KeyState::Waiting => Err(key_waits()),
         // Held where the next start finds it, with every pin in, so what it
         // still owes is the fill.
-        KeyState::Ready | KeyState::InFile => Err(VaultimeError::Integrity(REPAIR_OWED.into())),
+        KeyState::Ready | KeyState::InFile => Err(VaultimeError::RepairOwed),
     }
 }
 
@@ -120,11 +120,7 @@ pub(crate) fn ensure_shareable() -> Result<()> {
 /// play here until it may share, so a sync with a paired device goes on
 /// and takes the other side's.
 pub(crate) fn keeps_play(error: &VaultimeError) -> bool {
-    match error {
-        VaultimeError::Locked(_) => true,
-        VaultimeError::Integrity(message) => message == REPAIR_OWED,
-        _ => false,
-    }
+    matches!(error, VaultimeError::Locked(_) | VaultimeError::RepairOwed)
 }
 
 /// Reads the key as the player asked, see `read_key_for_player`, which

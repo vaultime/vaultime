@@ -76,6 +76,9 @@ pub enum VaultimeError {
     },
     /// What the page asked about is gone, like a game deleted meanwhile.
     NotFound(String),
+    /// Rows of the library that point at nothing wait for their stand-ins,
+    /// so nothing is shared, backed up or merged, see `db::dangling`.
+    RepairOwed,
     /// Another program holds the database for longer than a connection waits.
     Busy(String),
     /// The credential store would have asked the player to unlock it, which
@@ -118,6 +121,11 @@ impl fmt::Display for VaultimeError {
                 write!(f, "untrusted certificate: {fingerprint}{pinned}")
             }
             Self::NotFound(msg) => write!(f, "not found: {msg}"),
+            Self::RepairOwed => write!(
+                f,
+                "integrity error: {}",
+                crate::integrity::ledger::REPAIR_OWED
+            ),
             Self::Busy(msg) => write!(f, "busy: {msg}"),
             Self::Locked(msg) => write!(f, "locked: {msg}"),
             Self::Invalid(msg) | Self::Refused(msg) | Self::PickLeft(msg) => write!(f, "{msg}"),
@@ -135,7 +143,7 @@ impl VaultimeError {
             Self::Database(_) => "database",
             Self::Backup(_) => "backup",
             Self::Tracking(_) => "tracking",
-            Self::Integrity(_) => "integrity",
+            Self::Integrity(_) | Self::RepairOwed => "integrity",
             Self::Asset(_) => "asset",
             // The page tells them apart by nothing but the message.
             Self::Cloud(_) | Self::NoStore(_) => "cloud",
@@ -163,6 +171,7 @@ impl VaultimeError {
                 }
                 .into();
             }
+            Self::RepairOwed => crate::integrity::ledger::REPAIR_OWED,
             Self::Database(message)
             | Self::Backup(message)
             | Self::Tracking(message)
@@ -178,7 +187,7 @@ impl VaultimeError {
             | Self::Locked(message)
             | Self::Invalid(message)
             | Self::Refused(message)
-            | Self::PickLeft(message) => message,
+            | Self::PickLeft(message) => message.as_str(),
         };
         let mut chars = message.chars();
         chars.next().map_or_else(String::new, |first| {
