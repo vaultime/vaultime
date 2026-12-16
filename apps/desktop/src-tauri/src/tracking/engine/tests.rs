@@ -1301,6 +1301,23 @@ fn restore_waits_for_running_games() {
 }
 
 #[test]
+fn panicked_restore_lets_tracking_on() {
+    // The blocking pool catches the panic, so Vaultime runs on.
+    let (db, _) = library_with("Broken Restore");
+    let engine = TrackingEngine::idle();
+    let restored = catch_unwind(AssertUnwindSafe(|| {
+        engine.while_paused(&db, || -> crate::error::Result<()> {
+            assert!(engine.is_paused());
+            panic!("the import breaks")
+        })
+    }));
+    assert!(restored.is_err());
+    assert!(!engine.is_paused());
+    // The next restore is not held up either.
+    assert_eq!(engine.while_paused(&db, || Ok(7)).unwrap(), 7);
+}
+
+#[test]
 fn restore_refused_once_shut_down() {
     // A restore that downloaded its backup as Vaultime quit, its game
     // closed by the shutdown.

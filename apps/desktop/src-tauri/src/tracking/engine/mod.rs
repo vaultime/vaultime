@@ -660,12 +660,10 @@ impl TrackingEngine {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         self.pause();
-        let result = self
-            .goes_on()
-            .and_then(|()| Self::none_tracked(db))
-            .and_then(|()| restore());
-        self.resume();
-        result
+        let _paused = Paused(self);
+        self.goes_on()?;
+        Self::none_tracked(db)?;
+        restore()
     }
 
     /// Fails once `shutdown` ended the tracker. A phone's engine has none.
@@ -727,6 +725,16 @@ impl TrackingEngine {
         if let Some(work) = &self.work {
             as_tracker(|| work.tick(&Arc::default(), &self.running, &self.paused));
         }
+    }
+}
+
+/// The pause of a restore, which ends as it drops, so tracking goes on also
+/// after a restore that panicked.
+struct Paused<'a>(&'a TrackingEngine);
+
+impl Drop for Paused<'_> {
+    fn drop(&mut self) {
+        self.0.resume();
     }
 }
 
