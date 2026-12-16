@@ -11,11 +11,10 @@ Rules for `.github/`, CI, the release and their actions. They add to the root `A
   Layout (Windows) runs on main and in releases only, as WebKit caught each
   of its findings too.
 - A pull request's run is keyed by its number, never by its ref. Work lands
-  by a local fast-forward right after its pull request opens, so that run
-  often starts once its merge ref is gone, on main's ref, where it would
-  cancel main's own run. Its jobs skip there, through the Changes job, as
-  main's push run checks the commit and the branch passed its dispatched
-  run before.
+  by a local fast-forward once its run passed, so a run that starts later,
+  as for a push to its branch, may start once its merge ref is gone, on
+  main's ref, where it would cancel main's own run. Its jobs skip there,
+  through the Changes job, as main's push run checks the commit.
 - The caches of Rust, Gradle, the emulator and the server image save from
   main's own runs only, never from a pull request's run, also one on main's
   ref, and every branch and tag restores them. Rust is set up by

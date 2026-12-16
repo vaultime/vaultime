@@ -184,11 +184,11 @@ of the scripts as `scripts/*.test.mjs` for `node --test`.
 - A commit holds one behavior with its tests and docs, and builds and passes
   the checks on its own. A larger feature lands as a series of such steps,
   split where the behavior splits, never by line count.
-- Work reaches `main` only through a branch: push it, run
-  `gh workflow run ci.yml --ref <branch>`, and once it passes open a pull
-  request that says what changed, why, and how it was checked. Author and
-  committer are the local git identity, so merge by fast-forwarding `main`
-  locally and pushing, as GitHub's merge buttons replace the committer.
+- Work reaches `main` only through a branch: push it and open a pull
+  request that says what changed, why, and how it was checked. Its CI run
+  is the gate. Once it passed, fast-forward `main` locally and push, as
+  GitHub's merge buttons replace the committer, and author and committer
+  stay the local git identity.
 - Ask the maintainer before every `v*` tag push: a tag publishes the update to
   every installed app and the server image, and a ruleset keeps `v*` tags from
   being moved or deleted. A release follows the Releases of `scripts/AGENTS.md`.
