@@ -124,6 +124,49 @@ fn hand_play_beside_held_counts() {
     assert_eq!(counted_at(&db, &added.id, 120), 30 * MINUTE);
 }
 
+#[test]
+fn number_corrects_no_session() {
+    let (db, ids) = phone_with(&[GAME]);
+    // A closed session of play read before, its start naming a number where
+    // a copy names the session it corrects, which no Vaultime writes.
+    let id = uuid::Uuid::new_v4().to_string();
+    let played_ms = 20 * MINUTE;
+    db.with_transaction(|conn| {
+        conn.execute(
+            "INSERT INTO sessions (id, game_id, device_id, started_at_wall, ended_at_wall,
+                                   elapsed_monotonic_ms, runtime_ms, active_ms, closed_cleanly)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?6, 1)",
+            rusqlite::params![id, ids[0], PHONE, wall(0), wall(20), played_ms],
+        )?;
+        let mut start = serde_json::json!({
+            "game_id": ids[0], "device_id": PHONE, "source": USAGE_SOURCE, "package": GAME,
+        });
+        start[CORRECTS_FIELD] = 5.into();
+        let end = serde_json::json!({
+            "runtime_ms": played_ms, "active_ms": played_ms, "idle_ms": 0,
+            "integrity_status": integrity::STATUS_LOCAL, "closed_cleanly": true,
+        });
+        for (kind, minutes, payload) in [("started", 0, start), ("ended", 20, end)] {
+            integrity::append_session_event(
+                conn,
+                &id,
+                kind,
+                &wall(minutes),
+                Some(minutes * MINUTE),
+                &payload.to_string(),
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(db.with_conn(|conn| copies::sound(conn, &id)).unwrap());
+    // So it covers the play it lies in whole, as any closed session does,
+    // where a copy that corrects another covers only up to its end.
+    let history = [resumed(at(0), GAME), paused(at(30), GAME)];
+    assert_eq!(read_at(&db, &history, 40).sessions, 0);
+    assert_eq!(all_sessions(&db).len(), 1);
+}
+
 /// A read of `events` on this phone, fetched from where the last read stopped.
 fn read_at(db: &Database, events: &[RawUsageEvent], minutes: i64) -> UsageRead {
     read_as(db, PHONE, events, minutes)

@@ -1239,7 +1239,7 @@ fn covered(
         "SELECT started.event_time_wall, ending.event_time_wall,
                 json_extract(started.payload_json, '$.{READ_CLOCK_FIELD}'),
                 sessions.ended_at_wall IS NULL, sessions.device_id = ?2, sessions.id,
-                json_extract(started.payload_json, '$.{CORRECTS_FIELD}') IS NOT NULL
+                json_type(started.payload_json, '$.{CORRECTS_FIELD}') IS 'text'
            FROM sessions
            JOIN session_events AS started
              ON started.session_id = sessions.id AND started.sequence = 1
