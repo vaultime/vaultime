@@ -446,6 +446,28 @@ pub(crate) fn quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     });
 }
 
+/// The tray's Quit, which comes on the window's thread: quits on a thread
+/// of its own, as a signal does, so the window and the tray answer while
+/// the quit waits for the page's commands and the tracker.
+pub(crate) fn quit_apart<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    apart(|| {
+        let app = app.clone();
+        move || quit(&app)
+    });
+}
+
+/// Runs what `quit` makes on a thread of its own, or on this one where no
+/// thread starts.
+fn apart<Q: FnOnce() + Send + 'static>(quit: impl Fn() -> Q) {
+    let started = std::thread::Builder::new()
+        .name("vaultime-quit".into())
+        .spawn(quit());
+    if let Err(error) = started {
+        log::warn!("no thread of its own started for the quit, so it runs here: {error}");
+        quit()();
+    }
+}
+
 /// The steps of a quit with the backup on quit last, for a process that
 /// ends right after: at `RunEvent::Exit` in `lib.rs`, where a notice to
 /// quit left only the backup, see `quit`, while the window's last close and
@@ -833,6 +855,20 @@ mod tests {
             steps.into_inner(),
             ["mark", "let go", "wait", "close", "end"]
         );
+    }
+
+    #[test]
+    fn tray_quit_runs_apart() {
+        let (ran, on) = std::sync::mpsc::channel();
+        apart(|| {
+            let ran = ran.clone();
+            move || {
+                let thread = std::thread::current();
+                let _ = ran.send(thread.name().map(str::to_owned));
+            }
+        });
+        let name = on.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert_eq!(name.as_deref(), Some("vaultime-quit"));
     }
 
     #[test]

@@ -65,18 +65,18 @@ Rules that span the core. They add to the invariants of the root.
   quit and lets go of the single instance name first, so a start meanwhile
   waits for the lock instead of being handed to the Vaultime that quits,
   waits for the command lane, closes the running sessions, each end with its
-  pin in one write, and then takes its own last step. A notice to quit, the
-  tray's Quit or a signal, runs them on the thread that got the notice and
-  then hands the quit to the event loop (`desktop::quit`), which on Linux
-  may never get to it, as GTK ends the process once the display goes.
-  `RunEvent::Exit` runs them with the backup on quit last
-  (`desktop::before_end`), and so does an update on Windows before its
-  installer ends the process, see the updates in Window, updates and bundle.
-  The tracker's state sits behind the lock every tick holds, so any thread
-  closes, and each step does its part once, so `RunEvent::Exit` after a
-  notice finds nothing to close and backs up. A tick that holds the tracker
-  past `TRACKER_QUIT_WAIT_SECS`, as one that waits for an X server that
-  stopped answering, leaves the sessions to the next start.
+  pin in one write, and then takes its own last step. A notice to quit or a
+  signal runs them on the thread that got it, the tray's Quit on a thread of
+  its own (`desktop::quit_apart`), and then hands the quit to the event loop
+  (`desktop::quit`), which on Linux may never get to it, as GTK ends the
+  process once the display goes. `RunEvent::Exit` runs them with the backup
+  on quit last (`desktop::before_end`), and so does an update on Windows
+  before its installer ends the process, see the updates in Window, updates
+  and bundle. The tracker's state sits behind the lock every tick holds, so
+  any thread closes, and each step does its part once, so `RunEvent::Exit`
+  after a notice finds nothing to close and backs up. A tick that holds the
+  tracker past `TRACKER_QUIT_WAIT_SECS`, as one that waits for an X server
+  that stopped answering, leaves the sessions to the next start.
 - Quit signals on Linux follow the Quit and session end of
   `apps/desktop/src-tauri/src/platform/AGENTS.md`, Game Mode's start and
   quit `apps/desktop/src-tauri/src/game_mode/AGENTS.md`.
