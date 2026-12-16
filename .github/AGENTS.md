@@ -15,10 +15,10 @@ Rules for `.github/`, CI, the release and their actions. They add to the root `A
   as for a push to its branch, may start once its merge ref is gone, on
   main's ref, where it would cancel main's own run. Its jobs skip there,
   through the Changes job, as main's push run checks the commit.
-- The caches of Rust, Gradle, the emulator and the server image save from
-  main's own runs only, never from a pull request's run, also one on main's
-  ref, and every branch and tag restores them. Rust is set up by
-  `.github/actions/rust`, which installs the pinned toolchain.
+- Caches save from main's own runs only, never from a pull request's run,
+  also one on main's ref, and every branch and tag restores them. Rust is
+  set up by `.github/actions/rust`, which installs the pinned toolchain,
+  and the pages' packages by `.github/actions/npm`.
 - Every job and long step has a timeout of about three times its longest
   run with main's caches, noted beside it. Network steps retry with bounds:
   apt, the emulator's install, and the Android build after a failed

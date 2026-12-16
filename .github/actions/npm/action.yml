@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Sets up Node and installs the pages' packages in apps/desktop with npm ci,
+# from a cache of npm's downloads that main's own runs save, as the other
+# caches do. The key names the lock file, so an entry never grows with
+# packages the lock left.
+
+name: Install the pages' packages
+description: Sets up Node and runs npm ci in apps/desktop, with a cache that main's runs save.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+      with:
+        node-version: 26
+        package-manager-cache: false
+    - name: Find npm's cache
+      id: npm
+      shell: bash
+      run: echo "path=$(npm config get cache)" >> "$GITHUB_OUTPUT"
+    - name: Restore npm's cache
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.npm.outputs.path }}
+        key: npm-${{ runner.os }}-${{ hashFiles('apps/desktop/package-lock.json') }}
+    - name: Install the packages
+      shell: bash
+      working-directory: apps/desktop
+      run: npm ci
+    # Saved from main's own runs only, and only when the lock changed. A pull
+    # request's run that starts after its branch landed runs on main's ref
+    # too, but may not save.
+    - name: Keep npm's cache
+      if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.npm.outputs.path }}
+        key: npm-${{ runner.os }}-${{ hashFiles('apps/desktop/package-lock.json') }}

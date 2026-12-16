@@ -113,17 +113,9 @@ jobs:
     timeout-minutes: 45 # runs 16 min
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: 26
-          cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: ./.github/actions/npm
 
       - uses: ./.github/actions/rust
-
-      - name: Install frontend dependencies
-        working-directory: apps/desktop
-        run: npm ci
 
       - uses: ./.github/actions/tauri-build
         timeout-minutes: 40 # runs 14 min
@@ -180,18 +172,10 @@ jobs:
             > /etc/apt/apt.conf.d/80-retries
           bash packaging/linux/install-build-deps.sh
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: 26
-          cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: ./.github/actions/npm
 
       # The container brings no Rust, so the action installs rustup first.
       - uses: ./.github/actions/rust
-
-      - name: Install frontend dependencies
-        working-directory: apps/desktop
-        run: npm ci
 
       - uses: ./.github/actions/tauri-build
         timeout-minutes: 25 # runs 8.5 min
@@ -273,11 +257,7 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: 26
-          cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: ./.github/actions/npm
       - uses: ./.github/actions/gradle
       # The cache of CI's Android app job on main, whose x86_64 build is a
       # release build too. Its workspaces are CI's, as the cache's paths
@@ -478,19 +458,11 @@ jobs:
       CARGO_PROFILE_RELEASE_STRIP: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: 26
-          cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: ./.github/actions/npm
 
       - uses: ./.github/actions/rust
         with:
           targets: aarch64-apple-darwin x86_64-apple-darwin
-
-      - name: Install frontend dependencies
-        working-directory: apps/desktop
-        run: npm ci
 
       # Every version is signed by the same certificate of Vaultime's own,
       # which the designated requirement names, so macOS takes each update
