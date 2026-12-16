@@ -171,7 +171,8 @@ struct Row {
 struct Library {
     rows: Vec<Row>,
     links: HashMap<String, String>,
-    registers: HashMap<(String, Choice), Register>,
+    /// By game, in the order of `Choice::ALL`.
+    registers: HashMap<String, [Option<Register>; Choice::ALL.len()]>,
 }
 
 impl Library {
@@ -209,11 +210,13 @@ impl Library {
                     row.get::<_, i64>(3)?,
                 ))
             })?;
-            let mut registers = HashMap::new();
+            let mut registers: HashMap<String, [Option<Register>; Choice::ALL.len()]> =
+                HashMap::new();
             for row in rows {
                 let (game, choice, value, clock) = row?;
                 if let Some(choice) = Choice::named(&choice) {
-                    registers.insert((game, choice), Register { value, clock });
+                    registers.entry(game).or_default()[choice.index()] =
+                        Some(Register { value, clock });
                 }
             }
             registers
@@ -226,7 +229,7 @@ impl Library {
     }
 
     fn register(&self, game: &str, choice: Choice) -> Option<&Register> {
-        self.registers.get(&(game.to_owned(), choice))
+        self.registers.get(game)?[choice.index()].as_ref()
     }
 
     /// The values `row` holds of its own: its registers, else its row. A
