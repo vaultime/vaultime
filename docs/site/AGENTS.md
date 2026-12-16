@@ -24,6 +24,9 @@ version of the Mac in `apps/desktop/src-tauri/AGENTS.md`.
   (sidebar `DOCS_NAV` in `scripts/build-site.py`), the launcher guides the
   same in `docs/site/guides` (`GUIDES_NAV`).
 - The docs of backups (`backups.md`) say plainly how long a phone trusts
-  the certificate of a server at home: a server key that leaks works until
-  its certificate ends, so short lifetimes are advised, and renewing often
-  keeps no certificate short-lived by itself.
+  a server at home: a server's own certificate, which never runs out,
+  until the phone signs out, an authority's certificate or one kept alone
+  until it runs out, and an authority until its own certificate does. A
+  server key that leaks works as long as its certificate is trusted, so
+  short lifetimes are advised for an authority's certificates, and
+  renewing often keeps no certificate short-lived by itself.
