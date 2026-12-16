@@ -11,8 +11,16 @@ Needs `npm ci` in apps/desktop first for the font files and the demo. The
 fonts are served with the site, so visitors make no requests to font services.
 The demo in /demo is the app's frontend with its sample data, built with
 VITE_DEMO, which leaves out what needs files, other PCs or the internet.
-The landing page draws the launcher marks of launcher-marks.json like the
-app's rail.
+
+The pictures that explain the app are built here for the landing page and
+the docs alike: the bar of the three kinds of time of a sample session
+(<!--times-->), the trust labels as the badges the app shows, the launcher
+marks of launcher-marks.json as the app's rail draws them (<!--launchers-->
+and over each guide to a launcher) and the line icons of
+docs/site/icons.json, which scripts/site-icons.mjs writes (<!--icon:name-->
+and beside each page of the docs). The build fails on a link to a section a
+page does not have, a page of the docs without an icon and a guide to a
+launcher without its mark.
 
 The documentation lives in docs/site/docs, one Markdown file per page. Its
 sidebar, page order and groups come from DOCS_NAV below, so a new page is a
