@@ -46,10 +46,9 @@ vi.mock("@/lib/platform", async (original) => {
   };
 });
 
-/** The dialog for `year`, or for its `month`, January as 0, as of 18 November 2026. */
-function show(year = 2026, month: number | null = null) {
-  const stats = month === null ? ({ year } as YearStats) : ({ year, month } as MonthStats);
-  const dialog = (open: boolean) => (
+/** The dialog of `stats`, open or not, as of 18 November 2026. */
+function dialogOf(stats: YearStats | MonthStats, open: boolean) {
+  return (
     <AppearanceContext.Provider
       value={{ appearance: { ground: "graphite" }, mode: "dark", accentHues: [], accent: "#d1d1d1" } as never}
     >
@@ -58,8 +57,13 @@ function show(year = 2026, month: number | null = null) {
       </LibraryContext.Provider>
     </AppearanceContext.Provider>
   );
-  const view = render(dialog(true));
-  return { reopen: () => (view.rerender(dialog(false)), view.rerender(dialog(true))) };
+}
+
+/** The dialog for `year`, or for its `month`, January as 0, as of 18 November 2026. */
+function show(year = 2026, month: number | null = null) {
+  const stats = month === null ? ({ year } as YearStats) : ({ year, month } as MonthStats);
+  const view = render(dialogOf(stats, true));
+  return { reopen: () => (view.rerender(dialogOf(stats, false)), view.rerender(dialogOf(stats, true))) };
 }
 
 /** Saves that failed before the one waited for, which never reach the save call. */
@@ -124,6 +128,25 @@ describe("saving the card of the year", () => {
 });
 
 describe("the card of a year", () => {
+  it("builds no card while closed", async () => {
+    // The page keeps the dialog while its play moves on every minute, as while a game runs.
+    vi.mocked(buildShareCard).mockClear();
+    const minute = (playedMs: number) => ({ year: 2026, playedMs }) as YearStats;
+    const view = render(dialogOf(minute(1), false));
+    view.rerender(dialogOf(minute(2), false));
+    expect(buildShareCard).not.toHaveBeenCalled();
+    view.rerender(dialogOf(minute(3), true));
+    await screen.findByRole("img", { name: /^2026 in play: / });
+    expect(vi.mocked(buildShareCard).mock.calls.at(-1)?.[0].stats).toEqual(minute(3));
+    // Once it has closed, the next minutes build nothing.
+    view.rerender(dialogOf(minute(3), false));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    vi.mocked(buildShareCard).mockClear();
+    view.rerender(dialogOf(minute(4), false));
+    view.rerender(dialogOf(minute(5), false));
+    expect(buildShareCard).not.toHaveBeenCalled();
+  });
+
   it("names its play in words", async () => {
     show();
     expect(await screen.findByRole("img", { name: "2026 in play: forty minutes of active play on 1 day." })).toBeTruthy();

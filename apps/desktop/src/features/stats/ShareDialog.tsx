@@ -94,18 +94,24 @@ export function ShareDialog({
   now: Date;
 }) {
   const { summaries, covers } = useLibrary();
-  // The year or month as it was when the dialog opened, so the card holds still while a game runs.
+  // The year or month as it was when the dialog opened, so the card holds
+  // still while a game runs, until the dialog has closed. The card is worked
+  // out from it alone, so a page that keeps the dialog closed while its play
+  // moves on works out none.
   const [held, setHeld] = useState<{ stats: YearStats | MonthStats; now: Date } | null>(null);
+  const [wasOpen, setWasOpen] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  if (open && held === null) {
-    setHeld({ stats, now });
-    setMessage(null);
-    setError(null);
-    setCopied(false);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
+      setHeld({ stats, now });
+      setMessage(null);
+      setError(null);
+      setCopied(false);
+    }
   }
-  if (!open && held !== null) setHeld(null);
   const shown = held ?? { stats, now };
   const month = "month" in shown.stats ? shown.stats.month : null;
   // How the dialog names what it shares: "2026", "November" or "November 2025".
@@ -160,6 +166,7 @@ export function ShareDialog({
 
   const options: ShareOptions = { format, showGames, showCalendar, showPcName, mode: cardMode };
   const gameInfo = useMemo(() => {
+    if (!held) return null;
     const byGame = new Map(summaries.map((summary) => [summary.game.id, summary]));
     return (gameId: string): ShareGameInfo | undefined => {
       const summary = byGame.get(gameId);
@@ -171,11 +178,13 @@ export function ShareDialog({
         colors: summary.tint.colors,
       };
     };
-  }, [summaries, covers]);
+  }, [held, summaries, covers]);
   const card = useMemo(
     () =>
+      held &&
+      gameInfo &&
       buildShareCard({
-        stats: shown.stats,
+        stats: held.stats,
         // A game left off counts as a hidden one: in the hours, never named.
         gameInfo: (gameId) => {
           const info = gameInfo(gameId);
@@ -184,13 +193,13 @@ export function ShareDialog({
         pcName,
         accentHues,
         options: { showGames, showPcName, mode: cardMode },
-        now: shown.now,
+        now: held.now,
       }),
-    [shown.stats, shown.now, gameInfo, leftOff, pcName, accentHues, showGames, showPcName, cardMode],
+    [held, gameInfo, leftOff, pcName, accentHues, showGames, showPcName, cardMode],
   );
   const choices = useMemo(
-    () => shareChoices(shown.stats, gameInfo, SHARE_TOP_GAMES[format], leftOff),
-    [shown.stats, gameInfo, format, leftOff],
+    () => (held && gameInfo ? shareChoices(held.stats, gameInfo, SHARE_TOP_GAMES[format], leftOff) : []),
+    [held, gameInfo, format, leftOff],
   );
 
   function toggleLeftOff(gameId: string) {
@@ -272,7 +281,12 @@ export function ShareDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      // The card stays while the dialog fades out, and goes once it is closed, unless it opened again meanwhile.
+      onOpenChangeComplete={(settledOpen) => !settledOpen && !open && setHeld(null)}
+    >
       <DialogContent className="@container h-[min(760px,calc(100dvh-2rem))] w-[min(1180px,calc(100%-2rem))] max-w-none grid-cols-1 grid-rows-[minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:max-w-none [&>[data-slot=dialog-close]]:z-20">
         {/* In a narrow window, as on a phone, the card stands over the options. */}
         <div className="grid min-h-0 grid-cols-[minmax(0,1fr)_300px] @max-2xl:grid-cols-1 @max-2xl:grid-rows-[minmax(0,2fr)_minmax(0,3fr)]">
