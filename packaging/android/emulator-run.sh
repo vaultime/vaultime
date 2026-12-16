@@ -3,15 +3,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Runs smoke-test.sh on the emulator CI started for each APK named, the
-# first with the test server of VAULTIME_TEST_SERVER carried to it when one
-# is set, each next one on a fresh install without it, as the first already
-# backed up. Screenshots of a next one carry its name. Once all started,
-# clock-check.sh sets the clock while the last one is closed and restarts
-# the emulator, to see Android tell it of both. When a check fails,
-# it says whether the emulator still runs, what adb sees, how much memory
-# and disk the runner has left and what the kernel ended for memory, so the
-# log tells an emulator that died, whose own output stands above, from a
-# fault of the app. It never runs a check again.
+# first with the test server of VAULTIME_TEST_SERVER when one is set, each
+# next one on a fresh install without it, as the first already backed up.
+# The emulator reaches a server on this machine at 10.0.2.2 by itself, a
+# server at localhost through a port adb carries back. Screenshots of a
+# next one carry its name. Once all started, clock-check.sh sets the clock
+# while the last one is closed and restarts the emulator, to see Android
+# tell it of both. When a check fails, it says whether the emulator still
+# runs, what adb sees, how much memory and disk the runner has left and
+# what the kernel ended for memory, so the log tells an emulator that died,
+# whose own output stands above, from a fault of the app. It never runs a
+# check again.
 #
 #   packaging/android/emulator-run.sh <screenshot.png> <apk> [apk ...]
 set -euo pipefail
@@ -67,7 +69,9 @@ first() {
   if [ -n "${VAULTIME_TEST_SERVER:-}" ]; then
     local port=${VAULTIME_TEST_SERVER##*:}
     await_server "$port" || return
-    adb reverse "tcp:$port" "tcp:$port" || return
+    case $VAULTIME_TEST_SERVER in
+      localhost:* | 127.0.0.1:*) adb reverse "tcp:$port" "tcp:$port" || return ;;
+    esac
   fi
   bash "$here/smoke-test.sh" "$1" "$shot"
 }

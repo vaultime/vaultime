@@ -6,7 +6,9 @@ Rules for `.github/`, CI, the release and their actions. They add to the root `A
   feature `google-play`, and runs the APK in the emulator, including a
   cloud backup against a server with a certificate of its own, and a
   release runs its own APKs there before it publishes them
-  (`.github/actions/android-emulator`). Gradle is set up by
+  (`.github/actions/android-emulator`). The emulator reaches the server at
+  10.0.2.2, never through a port adb carries back, which adb drops when it
+  loses the device for a moment. Gradle is set up by
   `.github/actions/gradle`, which puts Google's mirror of Maven Central
   first for CI alone.
 - A pull request's run is keyed by its number, never by its ref. Work

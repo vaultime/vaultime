@@ -24,7 +24,8 @@
 # the window ran in, each time opening Vaultime in that process after.
 # Saves what the screen shows at the start to the second argument, and the
 # library beside it with -home and with -large-text in its name, and the
-# Cloud page with -cloud.
+# Cloud page with -cloud. An emulator reaches a server on this machine at
+# 10.0.2.2, a phone at localhost through a port adb carries back.
 #
 #   packaging/android/smoke-test.sh <apk> [screenshot.png]
 set -euo pipefail
@@ -106,11 +107,19 @@ device_here() {
     timeout "$device_return_wait" adb wait-for-device >/dev/null 2>&1
 }
 
-# Carries the test server's port back to the runner, which adb drops
-# whenever it loses the device for a moment, so the page would find no
-# server after that.
+# Whether the phone reaches the test server through a port adb carries
+# back to this machine, which adb drops whenever it loses the device for
+# a moment, so a page would find no server after that. The emulator
+# reaches this machine at 10.0.2.2 without adb.
+carried=false
+case ${VAULTIME_TEST_SERVER:-} in
+  localhost:* | 127.0.0.1:*) carried=true ;;
+esac
+
+# Carries the test server's port back to this machine again, after adb
+# lost the device.
 carry_port() {
-  [ -n "${VAULTIME_TEST_SERVER:-}" ] || return 0
+  $carried || return 0
   local port=${VAULTIME_TEST_SERVER##*:}
   command adb reverse "tcp:$port" "tcp:$port" >/dev/null 2>&1 || true
 }
@@ -425,13 +434,14 @@ type_into() {
   hide_keyboard
 }
 
-# Waits for the fingerprint of the test server's certificate. adb sometimes
-# loses the port it carries back to the runner right after the emulator
-# booted, and the page then finds no server, so a first try that shows none
-# carries the port again and connects once more.
+# Waits for the fingerprint of the test server's certificate. Through a
+# port adb carries, which adb may lose right after the emulator booted,
+# a first try that shows none carries the port again and connects once
+# more.
 show_fingerprint() {
   local fingerprint=${VAULTIME_TEST_FINGERPRINT:-no fingerprint}
   show_node "$(named "$fingerprint")" down "$change_budget" && return 0
+  $carried || return 1
   carry_port
   tap_node "$(named Connect)" && show_node "$(named "$fingerprint")" down "$change_budget"
 }

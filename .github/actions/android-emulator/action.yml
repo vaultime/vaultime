@@ -7,7 +7,7 @@
 # clock and restarts the emulator with clock-check.sh. CI and the
 # release share it. The job brings the pinned Rust, for the server, the
 # PostgreSQL service at DATABASE_URL and VAULTIME_TEST_SERVER, where the
-# phone reaches the server through adb reverse.
+# phone reaches the server.
 
 name: Start the APKs in the emulator
 description: Starts a Vaultime server, then the APKs in the emulator, the first of which backs up to it.

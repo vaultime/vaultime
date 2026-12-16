@@ -307,8 +307,9 @@ jobs:
           --health-retries 15
     env:
       DATABASE_URL: postgres://vaultime:tests@127.0.0.1:5432/vaultime
-      # Where the phone reaches that server, through adb reverse.
-      VAULTIME_TEST_SERVER: localhost:8443
+      # Where the phone reaches that server: the emulator's own address of
+      # this machine, which needs no port adb carries back and loses.
+      VAULTIME_TEST_SERVER: 10.0.2.2:8443
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
