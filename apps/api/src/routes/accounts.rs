@@ -527,8 +527,8 @@ mod tests {
     use crate::constants::{
         ANONYMOUS_SHARE, DEFAULT_KDF_MEMORY_KIB, LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT,
         LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT, MAX_DEVICES_PER_ACCOUNT,
-        MAX_REQUESTS_PER_ACCOUNT, MAX_REQUESTS_PER_DEVICE, REPLACED_TOKEN_GRACE_SECS,
-        SIGN_IN_FAILURES_BEFORE_WAIT,
+        MAX_REQUESTS_PER_ACCOUNT, MAX_REQUESTS_PER_DEVICE, REFRESH_TOKEN_TTL_DAYS,
+        REPLACED_TOKEN_GRACE_SECS, SIGN_IN_FAILURES_BEFORE_WAIT,
     };
     use crate::failures;
     use crate::keys::{LoginKind, login_hash};
@@ -1395,6 +1395,26 @@ mod tests {
         drop(busy);
         let (status, answer) = server
             .send(Method::POST, RENEWAL_PATH, Some(&late), renew())
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+
+    #[sqlx::test]
+    async fn late_resend_counts_with_device(db: PgPool) {
+        // A renewal's answer stays until the token it handed out runs out,
+        // so its resend may send a token that ran out a refresh token's
+        // life before.
+        let server = Server::new(db.clone());
+        let pc = server.sign_up_device(&NewAccount::new("anna")).await;
+        let ago = Duration::days(REFRESH_TOKEN_TTL_DAYS) + Duration::hours(1);
+        let late = ran_out_since(&server.state.config, &pc.access, ago);
+        let share = &server.state.limits.anonymous;
+        let _full: Vec<_> = (0..ANONYMOUS_SHARE)
+            .map(|_| share.hold(()).unwrap())
+            .collect();
+        let renew = Some(json!({ "refresh_token": pc.refresh }));
+        let (status, answer) = server
+            .send(Method::POST, RENEWAL_PATH, Some(&late), renew)
             .await;
         assert_eq!(status, StatusCode::OK, "{answer}");
     }

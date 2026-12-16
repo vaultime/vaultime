@@ -708,18 +708,22 @@ const _: () = assert!(
 /// 0.7, stays stored for a resend, in seconds, so a device that lost the
 /// answer learns it also after a night switched off.
 pub const REPLAY_DEVICE_KEEP_SECS: i64 = 24 * SECS_PER_HOUR;
-/// How long the answer of a renewal, a sign-up, a registration, a
-/// recovered password or a phone's claim stays stored for a resend, in
-/// seconds. An app resends within minutes, and a claim's answer outlives
-/// its link.
+/// How long the answer of a sign-up, a registration, a recovered password
+/// or a phone's claim stays stored for a resend, in seconds. An app resends
+/// within minutes, and a claim's answer outlives its link. A renewal's
+/// answer stays instead until the token it handed out is used or runs out
+/// (`rotate`), as in a strict family only the resend of a renewal renews
+/// the token it replaced, so a device that lost the answer and comes back
+/// days later would else find its sign-in ended.
 pub const REPLAY_PUBLIC_KEEP_SECS: i64 = 15 * SECS_PER_MINUTE;
 /// How long after it ran out the access token a renewal replaces still
 /// counts the renewal among its device's places, in seconds: the life of
-/// the refresh token issued with it and the time a renewal's answer stays
-/// stored, as no renewal with that token works or gets its answer again
-/// later.
-pub const REPLACED_TOKEN_GRACE_SECS: i64 =
-    REFRESH_TOKEN_TTL_DAYS * 24 * SECS_PER_HOUR + REPLAY_PUBLIC_KEEP_SECS;
+/// the refresh token issued with it, by the end of which its renewal came,
+/// and that of the token the renewal handed out, until which the renewal's
+/// answer stays stored, as no renewal with that token works or gets its
+/// answer again later. So a resend of a renewal never counts among the
+/// requests without a sign-in, which a flood may fill.
+pub const REPLACED_TOKEN_GRACE_SECS: i64 = 2 * REFRESH_TOKEN_TTL_DAYS * 24 * SECS_PER_HOUR;
 const _: () = assert!(
     REPLAY_PUBLIC_KEEP_SECS > LINK_LIFETIME_SECS,
     "a claim's answer outlives its link"
