@@ -15,7 +15,7 @@ import { Cover } from "@/components/media/Cover";
 import { PhraseText } from "@/components/media/PhraseText";
 import { Button } from "@/components/ui/button";
 import { useAppearance } from "@/features/appearance/appearance-context";
-import { useLibrary, usePlaying, type GameSummary } from "@/features/library/library-context";
+import { useLibrary, usePlaying, type GameLook } from "@/features/library/library-context";
 import { useHistoryState } from "@/features/shell/history";
 import { useStepKeys } from "@/features/shell/shortcuts";
 import {
@@ -123,7 +123,7 @@ function yearColumns(stats: AllTimeStats): PeriodColumn[] {
 
 /** A month or a year of play, or all of it, in numbers and sentences. */
 export function StatsPage() {
-  const { sessions, summaries, covers, statusChanges, today, loaded } = useLibrary();
+  const { sessions, summaries, looks, covers, statusChanges, today, loaded } = useLibrary();
   const playing = usePlaying().size > 0;
   const { accentHues, mode } = useAppearance();
   const navigate = useNavigate();
@@ -199,7 +199,8 @@ export function StatsPage() {
     };
   }, [key, sessions, refreshed, attempt]);
 
-  const byGame = useMemo(() => new Map(summaries.map((summary) => [summary.game.id, summary])), [summaries]);
+  // Only titles and tints show here, which stay while a running game's time moves.
+  const byGame = looks;
   const nameOf = useCallback((gameId: string) => gameName(byGame.get(gameId)?.game.title), [byGame]);
   // As a label or at the start of a sentence.
   const titleOf = useCallback((gameId: string) => nameOf(gameId).start, [nameOf]);
@@ -719,7 +720,7 @@ function GameRow({
   share,
 }: {
   game: GamePlay;
-  summary: GameSummary | undefined;
+  summary: GameLook | undefined;
   cover: string | null;
   topMs: number;
   share: number;

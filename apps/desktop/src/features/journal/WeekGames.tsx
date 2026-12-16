@@ -3,7 +3,7 @@
 
 import { Link } from "react-router";
 import { Cover } from "@/components/media/Cover";
-import type { GameSummary } from "@/features/library/library-context";
+import type { GameLook } from "@/features/library/library-context";
 import { JOURNAL_WEEK_BAR_MIN_SHARE, JOURNAL_WEEK_GAMES } from "@/lib/constants";
 import { formatDate, formatHoursMinutes, parseVaultimeDate } from "@/lib/time";
 import type { GameTime } from "@/lib/types";
@@ -18,7 +18,7 @@ export function WeekGames({
   onDay,
 }: {
   games: GameTime[];
-  byGame: Map<string, GameSummary>;
+  byGame: ReadonlyMap<string, GameLook>;
   /** The game's mark, as its title and strip show it. */
   fillOf: (gameId: string) => string;
   longestDay: { day: string; playedMs: number } | null;

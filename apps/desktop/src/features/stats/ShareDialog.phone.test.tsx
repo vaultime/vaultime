@@ -56,7 +56,7 @@ describe("the card of the year on a phone", () => {
       <AppearanceContext.Provider
         value={{ appearance: { ground: "graphite" }, mode: "dark", accentHues: [], accent: "#d1d1d1" } as never}
       >
-        <LibraryContext.Provider value={{ summaries: [], covers: {} } as never}>
+        <LibraryContext.Provider value={{ summaries: [], looks: new Map(), covers: {} } as never}>
           <ShareDialog open onOpenChange={() => {}} stats={{ year: 2026 } as YearStats} now={new Date(2026, 10, 18)} />
         </LibraryContext.Provider>
       </AppearanceContext.Provider>,

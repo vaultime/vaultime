@@ -13,6 +13,7 @@ import { useSettings } from "@/features/settings/settings-context";
 import { tintForTitle, tintFromArt, type GameTint } from "@/lib/game-tint";
 import { compareTitles } from "@/lib/game-sort";
 import { isFavorite } from "@/lib/game-metadata";
+import { keepEntries, keepItems, useKept } from "@/lib/kept";
 import { launcherKey, launchersOfGame } from "@/lib/launchers";
 import { passedNextMark, watchNextMarks, type NextMarkWatch } from "@/lib/marks";
 import { listen } from "@/lib/platform";
@@ -48,6 +49,7 @@ import {
   RunningContext,
   RunningStore,
   RunningStoreContext,
+  type GameLook,
   type GameSummary,
 } from "./library-context";
 
@@ -83,6 +85,11 @@ function tintsOfCovers(assets: GameAssetView[], current: Record<string, ArtTintO
   const same =
     games.length === Object.keys(current).length && games.every((gameId) => current[gameId] === next[gameId]);
   return same ? current : next;
+}
+
+/** `next`, each game's summary kept from `previous` while it holds the same, see `keepItems`. */
+function keepSummaries(previous: GameSummary[], next: GameSummary[]): GameSummary[] {
+  return keepItems(previous, next, (summary) => summary.game.id);
 }
 
 /** Games, sessions, covers and the live session, shared by the shell and pages. */
@@ -355,7 +362,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
 
   const artRead = loaded && error === null;
 
-  const summaries = useMemo(() => {
+  const freshSummaries = useMemo(() => {
     const totalsByGame = new Map(totals.map((total) => [total.game_id, total]));
     // The core shows a linked install's sessions as the game it counts as.
     const checkingGames = new Set(
@@ -423,6 +430,18 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       return compareTitles(a.game.title, b.game.title);
     });
   }, [games, totals, launcherTimes, covers, arts, artTints, earlier, statusChanges, links, sessions, unchecked]);
+  // A summary stays the same object while it holds the same, so the minute
+  // read of a running game's time draws again only what shows that game.
+  const summaries = useKept(freshSummaries, keepSummaries);
+  // What pages show of a game beside its time, the same while no game's changes.
+  const freshLooks = useMemo(
+    () =>
+      new Map<string, GameLook>(
+        summaries.map(({ game, cover, art, tint }) => [game.id, { game, cover, art, tint }]),
+      ),
+    [summaries],
+  );
+  const looks = useKept<ReadonlyMap<string, GameLook>>(freshLooks, keepEntries);
 
   const setStatus = useCallback(
     async (gameId: string, status: GameStatus | "none") => {
@@ -466,6 +485,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       idleThresholdSeconds,
       summaries,
       visible,
+      looks,
       statusChanges,
       notes,
       devices,
@@ -492,6 +512,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       idleThresholdSeconds,
       summaries,
       visible,
+      looks,
       statusChanges,
       notes,
       devices,

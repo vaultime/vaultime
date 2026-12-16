@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { ArrowRight, Share, X } from "lucide-react";
 import { Notice } from "@/components/layout/Page";
@@ -115,9 +115,8 @@ function Recap({
   putAwayError: string | null;
   onPutAway: () => void;
 }) {
-  const { summaries, covers, statusChanges } = useLibrary();
+  const { looks: byGame, covers, statusChanges } = useLibrary();
   const [sharing, setSharing] = useState(false);
-  const byGame = useMemo(() => new Map(summaries.map((summary) => [summary.game.id, summary])), [summaries]);
   const recap = monthRecap({
     stats,
     statusChanges,

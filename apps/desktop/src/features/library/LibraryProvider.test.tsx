@@ -8,7 +8,7 @@ import { SettingsContext } from "@/features/settings/settings-context";
 import { ACTIVE_POLL_MS, LIBRARY_CHANGED_EVENT, LIVE_TOTALS_REFRESH_MS } from "@/lib/constants";
 import { listGameLinks, listGames, listSessions, listStatusChanges } from "@/lib/tauri";
 import type { Game, GameStatusChange, GameTotals, Session, SessionList } from "@/lib/types";
-import { useLibrary } from "./library-context";
+import { useLibrary, type GameSummary } from "./library-context";
 import { LibraryProvider } from "./LibraryProvider";
 import { fakeSettings } from "@/test/settings";
 
@@ -178,6 +178,40 @@ describe("the library", () => {
     await act(async () => finish(late));
     await wait();
     expect(screen.getByText("3ms")).toBeTruthy();
+  });
+
+  it("keeps summaries a read leaves", async () => {
+    // A minute read moves the running game's time alone, so only its summary is new.
+    vi.mocked(listGames).mockImplementation(async () => [
+      { id: "hades", title: "Hades", metadata_json: "{}" } as Game,
+      { id: "celeste", title: "Celeste", metadata_json: "{}" } as Game,
+    ]);
+    running = [{ id: "evening", game_id: "hades", ended_at_wall: null, integrity_status: "local" } as Session];
+    let runtimeMs = 1;
+    vi.mocked(listSessions).mockImplementation(async (days, checked) => ({
+      ...(await listed(days, checked)),
+      games: [
+        { game_id: "hades", runtime_ms: runtimeMs } as GameTotals,
+        { game_id: "celeste", runtime_ms: 7 } as GameTotals,
+      ],
+    }));
+    let library!: ReturnType<typeof useLibrary>;
+    function Grab() {
+      library = useLibrary();
+      return null;
+    }
+    start(<Grab />);
+    await wait();
+    const before = library;
+    runtimeMs = 2;
+    await wait(LIVE_TOTALS_REFRESH_MS);
+    const byId = (summaries: GameSummary[], id: string) => summaries.find((summary) => summary.game.id === id);
+    expect(byId(library.summaries, "hades")?.runtimeMs).toBe(2);
+    expect(byId(library.summaries, "hades")).not.toBe(byId(before.summaries, "hades"));
+    expect(byId(library.summaries, "hades")?.tint).toBe(byId(before.summaries, "hades")?.tint);
+    expect(byId(library.summaries, "celeste")).toBe(byId(before.summaries, "celeste"));
+    // Titles, covers and tints stayed, so pages that show only those keep their memos.
+    expect(library.looks).toBe(before.looks);
   });
 
   it("reads nothing while hidden", async () => {

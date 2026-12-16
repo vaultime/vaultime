@@ -82,7 +82,7 @@ function lineDay(line: Session): string {
 /** Play history week by week, one sentence per session. */
 export function JournalPage() {
   // A running session's line takes its times from the poll on its own.
-  const { sessions, folded, summaries, statusChanges, notes, saveNote, refresh, today, loaded } = useLibrary();
+  const { sessions, folded, summaries, looks, statusChanges, notes, saveNote, refresh, today, loaded } = useLibrary();
   const playing = usePlaying().size > 0;
   const { get: setting } = useSettings();
   const { accentHues, mode } = useAppearance();
@@ -160,7 +160,8 @@ export function JournalPage() {
     };
   }, [monday, sessions, statusChanges, today, refreshed, attempt, recapKey]);
 
-  const byGame = useMemo(() => new Map(summaries.map((summary) => [summary.game.id, summary])), [summaries]);
+  // Only titles, covers and tints show here, which stay while a running game's time moves.
+  const byGame = looks;
   // What each line's wording weighs it against, read with the week, so a line never compares it with another read.
   const beforeOf = useCallback((sessionId: string) => shown?.play.before[sessionId], [shown]);
   // The week's sessions as the core read them with the week, so its lines and its numbers agree.

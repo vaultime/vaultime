@@ -75,7 +75,7 @@ export function GameGrid({
   const { get, save } = useSettings();
   const [sort, setSort] = useState(() => get(SETTINGS.librarySort));
   const [group, setGroup] = useState(() => get(SETTINGS.libraryGroup));
-  const { links, devices, thisDeviceId } = useLibrary();
+  const { links, devices, thisDeviceId, setFavorite } = useLibrary();
   const minute = useMinute();
   const [filter, setFilter] = useState<GameStatus | "all">("all");
   const [query, setQuery] = useState("");
@@ -292,6 +292,7 @@ export function GameGrid({
                 key={summary.game.id}
                 summary={summary}
                 playing={playing.has(summary.game.id)}
+                onFavorite={setFavorite}
                 onEdit={onEdit}
                 onDelete={onDelete}
               />
@@ -360,22 +361,24 @@ function launcherSentence(summaries: GameSummary[], launcher: string, parts: Lau
   return launcherPlaytime(launcherWhere(launcher), trackedMs, top, { launcher: launcherTitle(launcher), ms: earlierMs });
 }
 
-// Its props stay the same across the grid's minute tick, so a tile draws again only for its own change.
+// Its props stay the same across the grid's minute tick and a running game's minute read, so a tile draws
+// again only for its own change. It reads no context of the library, whose every change would draw it.
 const GameTile = memo(function GameTile({
   summary,
   playing,
+  onFavorite,
   onEdit,
   onDelete,
 }: {
   summary: GameSummary;
   playing: boolean;
+  onFavorite: (gameId: string, favorite: boolean) => Promise<void>;
   onEdit: (game: Game) => void;
   onDelete: (game: Game) => void;
 }) {
   const { game, cover, totalMs, lastPlayedAt, recentSuspiciousCount, status, favorite } = summary;
   // A stored Recovered waits for the check, which may find the session Suspicious.
   const recentRecoveredCount = summary.checking ? 0 : summary.recentRecoveredCount;
-  const { setFavorite } = useLibrary();
   const standIn = isStandIn(game);
   const trustBadge = recentSuspiciousCount > 0 || recentRecoveredCount > 0;
 
@@ -470,7 +473,7 @@ const GameTile = memo(function GameTile({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
           <DropdownMenuItem
-            onClick={() => setFavorite(game.id, !favorite).catch(logFailure("changing a favorite from the library"))}
+            onClick={() => onFavorite(game.id, !favorite).catch(logFailure("changing a favorite from the library"))}
           >
             {favorite ? <HeartOff className="size-4" /> : <Heart className="size-4" />}
             {favorite ? "Remove from favorites" : "Add to favorites"}

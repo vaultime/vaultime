@@ -64,6 +64,9 @@ export interface GameSummary {
   lastPlayedAt: string | null;
 }
 
+/** What a page shows of a game beside its time: its record with its title, its cover, its art and its tint. */
+export type GameLook = Pick<GameSummary, "game" | "cover" | "art" | "tint">;
+
 interface LibraryState {
   games: Game[];
   sessions: Session[];
@@ -83,6 +86,12 @@ interface LibraryState {
   /** The games the library shows, without hidden ones. Hidden games are still
    * tracked, and their sessions count in the journal and the totals. */
   visible: GameSummary[];
+  /**
+   * Every game's look by its id, the same map while no game, cover or tint
+   * changed, so a page that shows only these keeps its memos while a game's
+   * time moves.
+   */
+  looks: ReadonlyMap<string, GameLook>;
   /** Every status change, oldest first. */
   statusChanges: GameStatusChange[];
   /** Session notes by session id. */

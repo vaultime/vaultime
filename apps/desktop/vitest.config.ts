@@ -31,6 +31,7 @@ const ZONE_FREE = [
   "src/lib/game-metadata.test.ts",
   "src/lib/game-tint.test.ts",
   "src/lib/ipc-commands.test.ts",
+  "src/lib/kept.test.ts",
   "src/lib/platform.test.ts",
   "src/lib/radio-group.test.ts",
   "src/lib/report.test.ts",

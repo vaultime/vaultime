@@ -8,7 +8,7 @@ import { MarkRows } from "@/components/marks/MarkRows";
 import { Cover } from "@/components/media/Cover";
 import { PhraseText } from "@/components/media/PhraseText";
 import { GameStatusIcon } from "@/components/status/GameStatusIcon";
-import { useRunningSession, type GameSummary } from "@/features/library/library-context";
+import { useRunningSession, type GameLook } from "@/features/library/library-context";
 import { SessionLine } from "@/features/sessions/components/SessionLine";
 import { DAYS_PER_WEEK } from "@/lib/constants";
 import type { LineMark } from "@/lib/marks";
@@ -116,7 +116,7 @@ export function ContinuedAmounts({ share, stored }: { share: DayShare; stored: S
 }
 
 /** A game's cover in the column between an entry's time and its sentence. */
-function EntryCover({ summary, title }: { summary: GameSummary | undefined; title: string }) {
+function EntryCover({ summary, title }: { summary: GameLook | undefined; title: string }) {
   return (
     <Cover title={title} src={summary?.cover} variant="tile" className="aspect-[2/3] w-9 self-start text-row" />
   );
@@ -205,7 +205,7 @@ export const DaySection = memo(function DaySection({
   onJump,
 }: {
   day: JournalDay;
-  byGame: Map<string, GameSummary>;
+  byGame: ReadonlyMap<string, GameLook>;
   /** What the play of a line's game held before it, as the core read it with the week. */
   beforeOf: (sessionId: string) => PlayBefore | undefined;
   sessionsById: Map<string, Session>;

@@ -93,7 +93,7 @@ export function ShareDialog({
   stats: YearStats | MonthStats;
   now: Date;
 }) {
-  const { summaries, covers } = useLibrary();
+  const { looks, covers } = useLibrary();
   // The year or month as it was when the dialog opened, so the card holds
   // still while a game runs, until the dialog has closed. The card is worked
   // out from it alone, so a page that keeps the dialog closed while its play
@@ -167,9 +167,8 @@ export function ShareDialog({
   const options: ShareOptions = { format, showGames, showCalendar, showPcName, mode: cardMode };
   const gameInfo = useMemo(() => {
     if (!held) return null;
-    const byGame = new Map(summaries.map((summary) => [summary.game.id, summary]));
     return (gameId: string): ShareGameInfo | undefined => {
-      const summary = byGame.get(gameId);
+      const summary = looks.get(gameId);
       if (!summary) return undefined;
       return {
         title: summary.game.title,
@@ -178,7 +177,7 @@ export function ShareDialog({
         colors: summary.tint.colors,
       };
     };
-  }, [held, summaries, covers]);
+  }, [held, looks, covers]);
   const card = useMemo(
     () =>
       held &&
