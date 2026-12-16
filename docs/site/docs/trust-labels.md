@@ -11,7 +11,7 @@ Suspicious
 : Something about the record does not add up: the system clock was changed by more than two minutes in all while the game ran, besides a second and 500 millionths of the session's time, Vaultime's own clocks disagreed, or the record was changed outside Vaultime. The session keeps its time, but the label stays.
 
 Recovered
-: Vaultime was closed while the game ran, for example after a crash or a power cut, and closed the session on the next start. It keeps the time up to Vaultime's last note, at most 30 seconds before the crash. Only five minutes past the last note the [ledger](ledger.md) holds count, so a session whose notes run further is Suspicious instead. A session another PC was still running when its backup was made is never closed here, see [Several PCs](several-pcs.md#running-sessions).
+: Vaultime stopped while the game ran without closing its session, for example after a crash or a power cut, and closed the session on the next start. It keeps the time up to Vaultime's last note, at most 30 seconds before the crash. Only five minutes past the last note the [ledger](ledger.md) holds count, so a session whose notes run further is Suspicious instead. A session another PC was still running when its backup was made is never closed here, see [Several PCs](several-pcs.md#running-sessions).
 
 Edited
 : Tracked, then corrected by you. The old times and your reason stay in the session's log.
