@@ -104,10 +104,8 @@ Rules for `apps/desktop/src-tauri/src/platform/`, activity on each platform, the
 
 - Tests run the compositor readers against fake sockets and never reach
   the desktop's compositor but in the one run by hand (`REACH_DESKTOP`).
-- The tests run a fake KWin on a `dbus-daemon` of their own.
-- gamescope's tests start X servers of their own (Xvfb), run with
-  `--ignored` in the Linux check.
-- The tests run a fake gnome-session on a `dbus-daemon` of their own, and
-  a fake X session manager through libSM's own side, which an ignored test
-  runs in the Linux check.
-- The tests run a fake logind on a `dbus-daemon` of their own.
+- The tests run a fake KWin, gnome-session and logind, each on a
+  `dbus-daemon` of its own.
+- gamescope's tests start X servers of their own (Xvfb), and a fake X
+  session manager runs through libSM's own side. Both are ignored tests,
+  which the Linux check runs with `--ignored`.

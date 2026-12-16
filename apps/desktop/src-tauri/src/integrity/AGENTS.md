@@ -1,6 +1,6 @@
 Rules for `apps/desktop/src-tauri/src/integrity/`, the ledger, its keys and pins, trust and takeovers. They add to `apps/desktop/src-tauri/AGENTS.md`, `apps/desktop/AGENTS.md` and the root `AGENTS.md`.
 
-Stand-ins of rows that point at nothing follow `apps/desktop/src-tauri/AGENTS.md`.
+Stand-ins of rows that point at nothing follow `apps/desktop/src-tauri/src/db/AGENTS.md`.
 
 ## Keys
 

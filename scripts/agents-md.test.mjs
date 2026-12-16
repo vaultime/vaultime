@@ -103,7 +103,8 @@ describe("area guides", () => {
       assert.ok(marked.some((folder) => marks(guide, folder)), `the layout block of AGENTS.md does not mark ${guide}`);
     }
     for (const folder of marked) {
-      assert.ok(guides.some((guide) => marks(guide, folder)), `AGENTS.md marks ${folder}, which holds no AGENTS.md`);
+      const meant = guides.filter((guide) => marks(guide, folder));
+      assert.equal(meant.length, 1, `AGENTS.md marks ${folder}, which names ${meant.join(" and ") || "no AGENTS.md"}`);
     }
     assert.equal(marked.length, guides.length, "the layout block marks a folder twice");
   });

@@ -28,8 +28,6 @@ Rules that span the core. They add to the invariants of the root.
   folder, only once it holds something of the player's own
   (`backup::holds_own`): play it recorded or such a change. Discovery, phone
   app picks, automatic merges and restores add rows without it.
-- One Vaultime runs on a data folder: its process holds the lock on
-  `core.lock` there while it runs (`core_lock`), and a second start ends.
 - Never close or recover a session another PC recorded, never extend a
   merged PC's chain, and keep foreign games out of the tracker. A session
   of another PC that still runs stays open, out of the live views, and
@@ -49,25 +47,26 @@ Rules that span the core. They add to the invariants of the root.
 
 ## Start, lock and quit
 
-- The single instance plugin stays, as it shows the first window. A
-  desktop quit, Game Mode's too, marks itself first with a lock on
-  `core.quit`, held until the process ends, a crash included
-  (`core_lock::mark_quit`), and only then lets go of the plugin's name
-  (`tauri_plugin_single_instance::destroy`), so a start meanwhile waits
-  for the lock instead of being handed to a Vaultime that ends. A start
-  that finds the lock held looks at that mark (`core_lock::hold`), with a
-  session bus or without: it waits up to `CORE_LOCK_QUIT_WAIT_SECS` for a
-  Vaultime that quits and ends at once beside one that runs, in front with
-  a message that says which, from the login item silently. The setup takes
-  the lock before anything shows.
+- One Vaultime runs on a data folder: its process holds the lock on
+  `core.lock` there while it runs (`core_lock`), and a second start ends.
+  The single instance plugin stays, as it shows the first window. A desktop
+  quit, Game Mode's too, marks itself first with a lock on `core.quit`, held
+  until the process ends, a crash included (`core_lock::mark_quit`), and
+  only then lets go of the plugin's name
+  (`tauri_plugin_single_instance::destroy`), so a start meanwhile waits for
+  the lock instead of being handed to a Vaultime that ends. A start that
+  finds the lock held looks at that mark (`core_lock::hold`), with a session
+  bus or without: it waits up to `CORE_LOCK_QUIT_WAIT_SECS` for a Vaultime
+  that quits and ends at once beside one that runs, in front with a message
+  that says which, from the login item silently. The setup takes the lock
+  before anything shows.
 - Every quit runs one set of steps (`desktop::wind_down`, whose order
   `in_quit_order` and its test hold), never a copy of them: it marks the
-  quit and lets go of the single instance name first, so a start meanwhile
-  waits for the lock instead of being handed to the Vaultime that quits,
-  waits for the command lane, closes the running sessions, each end with its
-  pin in one write, and then takes its own last step. A notice to quit or a
-  signal runs them on the thread that got it, the tray's Quit on a thread of
-  its own (`desktop::quit_apart`), and then hands the quit to the event loop
+  quit and lets go of the plugin's name first, waits for the command lane,
+  closes the running sessions, each end with its pin in one write, and then
+  takes its own last step. A notice to quit or a signal runs them on the
+  thread that got it, the tray's Quit on a thread of its own
+  (`desktop::quit_apart`), and then hands the quit to the event loop
   (`desktop::quit`), which on Linux may never get to it, as GTK ends the
   process once the display goes. `RunEvent::Exit` runs them with the backup
   on quit last (`desktop::before_end`), and so does an update on Windows
@@ -103,8 +102,6 @@ Rules that span the core. They add to the invariants of the root.
   so after an update a quiet read finds the entry locked: `would_ask` in
   `secure_storage.rs` counts that answer as locked, as it does a locked
   keychain's.
-- Work in the background reads the static key of pairing without asking
-  and never makes one (`credentials.rs`).
 
 ## Window, updates and bundle
 
@@ -232,65 +229,6 @@ Rules that span the core. They add to the invariants of the root.
   whichever starts first sets (`logs::attach`), and the plugin is built
   without a logger.
 
-## Schema and migrations
-
-- A shipped migration never changes. A test makes a migration that changes
-  a table raise `BACKUP_VERSION`, and one that writes rows raise it or say
-  why their meaning stays.
-- A migration that copies rows into a table made anew takes only rows
-  whose parents are there, as `0026` does, since a start migrates before
-  it gives rows that point at nothing their stand-ins (`db::dangling`).
-  One that makes `sessions` or `earlier_playtime` anew adds the stand-ins
-  of their games and devices first, so no play goes.
-- Every foreign key needs its fix in the stand-in fill of `db::dangling`,
-  which a test asks for.
-- Run `scripts/cloud-e2e.sh` after a migration that raises
-  `BACKUP_VERSION`, as it changes what a backup holds.
-
-## Stand-ins
-
-- The staged copy of every backup, and at every start, with or without
-  the ledger key, a library that took in rows pointing at nothing before
-  the foreign key check of Checks in
-  `apps/desktop/src-tauri/src/backup/AGENTS.md`, give them stand-ins
-  (`db::dangling`): a game for each game id that sessions name, with the
-  same id, a fixed title, no program, folder or launcher and `stand_in` in
-  its metadata, and a device for each device id that sessions name, of the
-  platform `unknown` and merged. A session's check reads neither row, so
-  its hashes and pins stay, and nothing is signed, removed or noted as the
-  player's. Only rows that still point at nothing go, unsigned: the events,
-  notes, slices and spans of a session not rebuilt and the images,
-  statuses and links of a game nothing names, and the history of backups
-  names no device the library lacks.
-- Rows that point at nothing get their stand-ins at every start, with or
-  without the ledger key, as that signs nothing (`db::dangling`). A fill
-  that fails keeps `owes` set, also in the binding, so the next read or
-  start tries again, and until then nothing is shared, backed up or
-  merged: while a library's fill fails, `may_share` waits, and so do its
-  automatic and saved backups and the merges the player starts. A backup
-  or merge tries the fill again first (`dangling::ensure_none`). Only the
-  backup before a restore goes, as the restore is the way out.
-- A staged stand-in game is the backup's own where its device played it,
-  else it comes from the device of its first session, and a restore or
-  merge places it as any game of the backup. A stand-in matches no title
-  in a merge's suggestions or discovery. Renaming a stand-in or pointing it
-  at a program clears its flag, so what the player chose stays.
-- Before the stand-ins, earlier playtime of a game the library lacks goes,
-  as the launcher's next import brings it again and a stand-in's would
-  count beside the game. Then a session whose row is gone comes back from
-  its events where they reach and match every pin of it in an entry that
-  holds and no such entry notes it removed
-  (`integrity::session_from_events`), so no pinned play goes and none that
-  lost its end comes back. One of this PC that comes back open, also from
-  a fill after the start, is closed as Recovered by the tracker, which
-  looks for sessions it does not run each time the library changed
-  (`Tracker::tick`), as at a start.
-- A stand-in gets its title or name when it is made, in the order of its
-  first session, numbered from the second on after the highest number in
-  use (`dangling::number_stand_ins`), so several are told apart and none
-  changes its name later. A merge names the stand-ins it brings the same
-  way after those here.
-
 ## Commands
 
 - In `src-tauri`, `cargo test` writes the TypeScript types of what the core
@@ -301,7 +239,8 @@ Rules that span the core. They add to the invariants of the root.
   the core for macOS on Windows or Linux. It links nothing, so only CI's Mac
   runner builds and tests the Mac code.
 - App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows,
-  `~/.local/share/com.vaultime.app/logs` on Linux.
+  `~/.local/share/com.vaultime.app/logs` on Linux and
+  `~/Library/Logs/com.vaultime.app` on a Mac.
 
 ## Rules of other folders
 
@@ -310,12 +249,3 @@ Rules that span the core. They add to the invariants of the root.
   and the Copied data folders of
   `apps/desktop/src-tauri/src/backup/AGENTS.md`, and `recovery.rs` the
   Starts and breaks and the Keys of the first.
-- `db/repo/games.rs`, `db/repo/choices.rs` and `db/repo/clock.rs` follow
-  the Merges of `apps/desktop/src-tauri/src/backup/AGENTS.md`, where a
-  restore and a merge put known rows in place of stand-ins and links and a
-  game's choices travel.
-- `db/repo/sessions.rs` follows `apps/desktop/src-tauri/src/playtime/AGENTS.md`,
-  and `db/repo/corrections.rs` the trim in its Slices and spans and the
-  Copies of a phone's play of `apps/desktop/src-tauri/src/tracking/AGENTS.md`.
-- `db/repo/session_events.rs` follows the Clock of
-  `apps/desktop/src-tauri/src/tracking/AGENTS.md`.

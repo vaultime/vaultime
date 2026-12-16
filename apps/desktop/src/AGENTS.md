@@ -170,11 +170,6 @@ Premium and image-rich while open. Never ship stock component styling.
 
 ## Cloud, pairing and sync folder
 
-- A step of the cloud account without a recovery key to show finishes by
-  itself (`finish_quietly`), and the pages run that quiet finish before
-  their merges and backups.
-- While a renewal of the sign-in in the background waits for a store that
-  takes the new tokens without asking, the Cloud page asks for Unlock.
 - The pages of the cloud and of pairing show what the core does, so they
   follow `apps/desktop/src-tauri/src/cloud/AGENTS.md` and
   `apps/desktop/src-tauri/src/pairing/AGENTS.md`, as for the guest's Cancel

@@ -78,9 +78,6 @@ Rules that span areas. The rules of each area add to them.
   kept out of screenshots (`FLAG_SECURE` on Android). Where it cannot be,
   as on Linux and a Mac, the secret stays hidden until the player picks
   Show anyway.
-- Every schema change is a new migration, which raises `BACKUP_VERSION` when
-  it adds or changes a table, a column or what rows mean, and every table
-  and setting has its role in `db/roles.rs`.
 
 ## Layout and rules by area
 
@@ -97,7 +94,8 @@ apps/desktop/ *       Tauri app: React pages in src/ *, the Rust core in
                       src/: tracking/ * (also phone play), platform/ *,
                       game_mode/ *, appimage/ *, playtime/ *, integrity/ *
                       (ledger, trust), backup/ * (merges, sync folder),
-                      cloud/ *, pairing/ * and phone/ *
+                      db/ * (schema, stand-ins), cloud/ *, pairing/ * and
+                      phone/ *
 apps/api/ *           Cloud backup server that players run, with its Dockerfile
 deploy/server/        Its Docker Compose setup, under the rules of apps/api/
 deploy/vps/           Install script of the website and downloads on our VPS
