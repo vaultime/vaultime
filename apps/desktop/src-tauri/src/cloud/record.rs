@@ -23,6 +23,7 @@
 //! names, which the next write replaces and a sign-out deletes. A record of
 //! a development build that holds the key whole still reads.
 
+use std::cell::Cell;
 use std::io;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -59,12 +60,25 @@ static WRITES: Mutex<()> = Mutex::new(());
 
 /// The hold on the record, which its reads and writes take as proof.
 pub struct Writing {
-    _held: MutexGuard<'static, ()>,
+    held: Option<MutexGuard<'static, ()>>,
+    /// Set once a sign-out was kept under the hold, which its server hears
+    /// of once the hold ends, as no request waits under it.
+    tells: Cell<bool>,
 }
 
 pub fn writing() -> Writing {
     Writing {
-        _held: WRITES.lock().unwrap_or_else(PoisonError::into_inner),
+        held: Some(WRITES.lock().unwrap_or_else(PoisonError::into_inner)),
+        tells: Cell::new(false),
+    }
+}
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        drop(self.held.take());
+        if self.tells.get() {
+            session::end_pending_sign_outs();
+        }
     }
 }
 
@@ -593,16 +607,18 @@ fn moved_from_old(writing: &Writing) -> Result<Option<Record>> {
     };
     let (Some(old), Some(key)) = (old, key) else {
         // Nothing opens a sign-in without its key, so it ends here and on
-        // its server, and one that does not read could end nowhere.
+        // its server, once the hold ends, and one that does not read could
+        // end nowhere.
         log::warn!("the sign-in of 0.8 has no key that opens it, so it ends");
         forget_old()?;
         if let Ok(old) = serde_json::from_str::<Stored>(&json) {
-            session::end_on_server(
+            session::end_later(
                 &old.server,
                 "/v2/auth/logout",
                 &old.refresh_token,
                 old.refresh_expires_at,
             );
+            writing.tells.set(true);
         }
         return Ok(None);
     };

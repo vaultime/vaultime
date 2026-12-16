@@ -866,6 +866,19 @@ pub(super) fn end_on_server(address: &str, path: &str, refresh_token: &str, unti
     keep_for_later(pending);
 }
 
+/// Keeps the same sign-out for its server to hear of at a later call
+/// without asking it now, for a caller that holds the record, under which
+/// no request waits. The hold tells it as it ends, see `record::Writing`.
+pub(super) fn end_later(address: &str, path: &str, refresh_token: &str, until: DateTime<Utc>) {
+    keep_for_later(PendingSignOut::new(
+        address,
+        path,
+        refresh_token,
+        until,
+        &Trust::None,
+    ));
+}
+
 /// Keeps `pending` in a slot to tell its server at a later call, and in
 /// this run's memory where the credential store takes it in none.
 fn keep_for_later(pending: PendingSignOut) {
@@ -1739,8 +1752,12 @@ mod tests {
 
     #[test]
     fn keyless_old_sign_in_ends() {
-        // Its key is another account's, so nothing opens it.
-        let (address, served) = serve(vec![("200 OK", "{}".into())]);
+        // Its key is another account's, so nothing opens it. The server
+        // answers only while nothing holds the record, as the move does
+        // while it reads.
+        let (address, served) = serve_with(vec![("200 OK", "{}".into())], |_| {
+            drop(record::writing());
+        });
         let (stored, _) = signed_in(&address, TimeDelta::minutes(10));
         forget().unwrap();
         kept_by_old(&stored, &AccountKey::new().unwrap(), None);
@@ -1751,6 +1768,7 @@ mod tests {
         let requests = served.join().unwrap();
         assert!(requests[0].head.starts_with("POST /v2/auth/logout "));
         assert_eq!(requests[0].json()["refresh_token"], &*stored.refresh_token);
+        assert!(pending_sign_outs().unwrap().is_empty());
     }
 
     #[test]
