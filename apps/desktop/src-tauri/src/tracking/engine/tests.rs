@@ -1061,6 +1061,28 @@ fn close_holds_tracking() {
 }
 
 #[test]
+fn stuck_tick_never_holds_quit() {
+    // A tick that waits for an X server that stopped answering holds the
+    // tracker, here this thread.
+    let (db, engine, _) = tracking_this_binary();
+    let work = Arc::clone(engine.work.as_ref().unwrap());
+    let stuck = work.tracker();
+    let started = Instant::now();
+    engine.shutdown_within(Duration::from_millis(50));
+    assert!(started.elapsed() < POLL_INTERVAL);
+    // Left open for the next start to recover.
+    assert_eq!(
+        sessions::get_active_sessions(&db, ENGINE_PC).unwrap().len(),
+        1
+    );
+    assert!(!engine.is_running());
+    // A second quit gives up on it at once.
+    engine.shutdown();
+    assert!(started.elapsed() < POLL_INTERVAL);
+    drop(stuck);
+}
+
+#[test]
 fn failed_close_never_doubles() {
     // The end write of a close fails, and the shutdown is called off.
     let (db, engine, game_id) = tracking_this_binary();
@@ -1149,7 +1171,7 @@ fn checkpoint_stores_last_tick() {
         db: Arc::clone(&db),
         live: Arc::default(),
         held: AtomicBool::new(false),
-        tracker: Mutex::new(Tracker {
+        tracker: parking_lot::Mutex::new(Tracker {
             active: HashMap::from([(game_id.clone(), session)]),
             ..Tracker::default()
         }),

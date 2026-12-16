@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -16,7 +17,7 @@ use log::{error, info};
 use crate::backup::after_play::AfterPlay;
 use crate::constants::{
     BACKGROUND_ACTIVE_SETTING, DEFAULT_IDLE_THRESHOLD_SECS, IDLE_THRESHOLD_SETTING,
-    MIN_IDLE_THRESHOLD_SECS, POLL_INTERVAL,
+    MIN_IDLE_THRESHOLD_SECS, POLL_INTERVAL, TRACKER_QUIT_WAIT_SECS,
 };
 #[cfg(test)]
 use crate::constants::{
@@ -351,9 +352,10 @@ pub struct TrackingEngine {
     /// Held through a restore, so a second one waits and the first cannot
     /// let tracking go on while the second still swaps the history.
     restoring: Mutex<()>,
-    /// Held through a shutdown, so a second one returns only once the
-    /// tracker's thread ended.
-    thread: Mutex<Option<JoinHandle<()>>>,
+    /// The tracker's thread, with what tells that it ended, until a
+    /// shutdown takes it. Held through a shutdown, so a second one returns
+    /// only once the first is done.
+    thread: Mutex<Option<(JoinHandle<()>, Receiver<()>)>>,
 }
 
 /// What the tracker writes to and what it keeps between ticks, which any
@@ -365,13 +367,14 @@ struct Work {
     /// restore lets tracking go on.
     held: AtomicBool,
     /// Held for the duration of every tick, so `pause` waits for one to
-    /// finish and a close never meets a tick halfway.
-    tracker: Mutex<Tracker>,
+    /// finish and a close never meets a tick halfway. A quit waits for it
+    /// only so long, see `close_within`.
+    tracker: parking_lot::Mutex<Tracker>,
 }
 
 impl Work {
-    fn tracker(&self) -> std::sync::MutexGuard<'_, Tracker> {
-        self.tracker.lock().unwrap_or_else(PoisonError::into_inner)
+    fn tracker(&self) -> parking_lot::MutexGuard<'_, Tracker> {
+        self.tracker.lock()
     }
 
     /// Ticks once, unless a shutdown, a pause or a close stops tracking.
@@ -399,7 +402,21 @@ impl Work {
     /// left open, as one whose end write failed stays open while the
     /// tracker no longer runs it.
     fn close(&self) {
-        let mut tracker = self.tracker();
+        self.close_held(&mut self.tracker());
+    }
+
+    /// `close`, once a tick under way finished within `wait`. False when
+    /// none did, as a tick that waits for an X server that stopped
+    /// answering never ends, and then the sessions stay open.
+    fn close_within(&self, wait: Duration) -> bool {
+        let Some(mut tracker) = self.tracker.try_lock_for(wait) else {
+            return false;
+        };
+        self.close_held(&mut tracker);
+        true
+    }
+
+    fn close_held(&self, tracker: &mut Tracker) {
         self.held.store(true, Ordering::SeqCst);
         let active = std::mem::take(&mut tracker.active);
         tracker.tracked_as = None;
@@ -465,12 +482,14 @@ impl TrackingEngine {
             db,
             live,
             held: AtomicBool::new(false),
-            tracker: Mutex::new(Tracker {
+            tracker: parking_lot::Mutex::new(Tracker {
                 seen: SeenPrograms::asking(look_again),
                 ..Tracker::default()
             }),
         });
 
+        // The sender goes as the thread ends, a panic included.
+        let (ends, ended) = mpsc::channel();
         let thread = {
             let running = Arc::clone(&running);
             let paused = Arc::clone(&paused);
@@ -478,6 +497,7 @@ impl TrackingEngine {
             std::thread::Builder::new()
                 .name("vaultime-tracker".into())
                 .spawn(move || {
+                    let _ends: Sender<()> = ends;
                     as_tracker(|| poll_loop(&work, &after_play, &running, &paused));
                 })
                 .expect("failed to spawn tracking thread")
@@ -489,7 +509,7 @@ impl TrackingEngine {
             paused,
             work: Some(work),
             restoring: Mutex::new(()),
-            thread: Mutex::new(Some(thread)),
+            thread: Mutex::new(Some((thread, ended))),
         }
     }
 
@@ -509,19 +529,44 @@ impl TrackingEngine {
     /// Stops the tracker for good, closes the running sessions on this
     /// thread and waits for the tracker's thread to end, so a quit leaves
     /// none to be recovered on the next start, whatever ends the process
-    /// after. A second call, also one from another thread meanwhile, finds
-    /// nothing left to do and returns once the first is done.
+    /// after. A tick that holds the tracker longer than
+    /// `TRACKER_QUIT_WAIT_SECS`, as one that waits for an X server that
+    /// stopped answering, leaves the sessions open for the next start to
+    /// recover, so the quit goes on. A second call, also one from another
+    /// thread meanwhile, finds nothing left to do and returns once the
+    /// first is done.
     pub fn shutdown(&self) {
+        self.shutdown_within(Duration::from_secs(TRACKER_QUIT_WAIT_SECS));
+    }
+
+    /// `shutdown`, waiting at most `wait` for the tracker.
+    fn shutdown_within(&self, wait: Duration) {
+        let deadline = Instant::now() + wait;
         self.running.store(false, Ordering::SeqCst);
-        if let Some(work) = &self.work {
-            work.close();
-        }
         let mut thread = self.thread.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(thread) = thread.take() {
-            thread.thread().unpark();
-            if thread.join().is_err() {
-                error!("tracking thread panicked during shutdown");
-            }
+        let Some((thread, ended)) = thread.take() else {
+            return;
+        };
+        if let Some(work) = &self.work
+            && !work.close_within(wait)
+        {
+            error!(
+                "a tick still held the tracker after {} s, as a display server may not answer, so Vaultime quits with the running sessions open, which the next start recovers",
+                wait.as_secs()
+            );
+            return;
+        }
+        thread.thread().unpark();
+        let left = deadline.saturating_duration_since(Instant::now());
+        if matches!(ended.recv_timeout(left), Err(RecvTimeoutError::Timeout)) {
+            error!(
+                "the tracker's thread did not end within {} s, so Vaultime quits without it",
+                wait.as_secs()
+            );
+            return;
+        }
+        if thread.join().is_err() {
+            error!("tracking thread panicked during shutdown");
         }
     }
 
@@ -603,7 +648,7 @@ impl TrackingEngine {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            .is_some_and(|thread| !thread.is_finished());
+            .is_some_and(|(thread, _)| !thread.is_finished());
         let held = self
             .work
             .as_ref()
