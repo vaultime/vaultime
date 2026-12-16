@@ -102,6 +102,13 @@ export const UPDATE_CHECK_INTERVAL_MS = 6 * HOUR_MS;
 /** How far an update's download moves before a screen reader hears its share again, in percent, as it moves by one. */
 export const UPDATE_SPOKEN_STEP_PERCENT = 10;
 
+/**
+ * How long the page waits for the restart into an installed update before it
+ * says the restart did not come, longer than the 120 seconds a start waits
+ * for a Vaultime that quits (`CORE_LOCK_QUIT_WAIT_SECS` in constants.rs).
+ */
+export const UPDATE_RESTART_WAIT_MS = 3 * MINUTE_MS;
+
 // Tracking
 
 /** How often the UI asks for running sessions. Same as POLL_INTERVAL in constants.rs. */

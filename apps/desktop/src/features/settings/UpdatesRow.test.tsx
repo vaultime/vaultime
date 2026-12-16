@@ -4,6 +4,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { UpdateContext, type UpdateState } from "@/features/updates/update-context";
+import { PAGE_ID } from "@/lib/anchors";
 import { openUrl } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import { UpdatesRow } from "./UpdatesRow";
@@ -119,6 +120,26 @@ describe("UpdatesRow", () => {
     expect(document.activeElement).toBe(button);
     expect(button.getAttribute("aria-disabled")).toBe("true");
     expect(button).toHaveProperty("disabled", false);
+  });
+
+  it("says the restart did not come", () => {
+    // Nothing is left to do in the row, so the page takes the focus its button had.
+    const page = document.createElement("main");
+    page.id = PAGE_ID;
+    page.tabIndex = -1;
+    document.body.append(page);
+    try {
+      const { rerender } = renderRow({ status: "installing", version: "0.9.1", step: { step: "installing" } });
+      screen.getByRole("button", { name: "Update and restart" }).focus();
+      rerender({ status: "installed", version: "0.9.1" });
+      expect(screen.getByRole("status").textContent).toBe(
+        "Version 0.9.1 is installed, but Vaultime did not restart. Quit Vaultime and open it again to run it.",
+      );
+      expect(screen.queryByRole("button")).toBeNull();
+      expect(document.activeElement).toBe(page);
+    } finally {
+      page.remove();
+    }
   });
 
   it("says a failed install at once", () => {

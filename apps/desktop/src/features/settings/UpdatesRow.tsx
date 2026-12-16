@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { Download, ExternalLink, Loader2, RefreshCw } from "lucide-react";
 import { PageRow } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
-import { useUpdates } from "@/features/updates/update-context";
+import { RESTART_BY_HAND, useFocusOnceInstalled, useUpdates } from "@/features/updates/update-context";
 import { DOWNLOAD_PAGE_URL, UPDATE_SPOKEN_STEP_PERCENT } from "@/lib/constants";
 import { openUrl } from "@/lib/platform";
 import * as api from "@/lib/tauri";
@@ -67,6 +67,7 @@ function installingHint(version: string | null, step: UpdateStep | null, stepPer
 /** Where the update check stands, with a button to look now or to install. */
 export function UpdatesRow() {
   const { status, version, step, error, checkedAt, managedBy, check, install } = useUpdates();
+  useFocusOnceInstalled(status);
 
   if (managedBy) return <ManagedUpdatesRow managedBy={managedBy} />;
 
@@ -75,13 +76,15 @@ export function UpdatesRow() {
       ? "Looking for a new version."
       : status === "installing"
         ? installingHint(version, step)
-        : status === "failed"
-          ? `That did not work: ${error ?? "no answer from the update server"}.`
-          : status === "available"
-            ? `Version ${version} is ready to install.`
-            : status === "current" && checkedAt
-              ? `Vaultime is up to date. Checked at ${formatClockTime(checkedAt)}.`
-              : "Checked when Vaultime starts and every few hours.";
+        : status === "installed"
+          ? `Version ${version} is installed, but Vaultime did not restart. ${RESTART_BY_HAND}`
+          : status === "failed"
+            ? `That did not work: ${error ?? "no answer from the update server"}.`
+            : status === "available"
+              ? `Version ${version} is ready to install.`
+              : status === "current" && checkedAt
+                ? `Vaultime is up to date. Checked at ${formatClockTime(checkedAt)}.`
+                : "Checked when Vaultime starts and every few hours.";
 
   const busy = status === "checking" || status === "installing";
   return (
@@ -110,8 +113,8 @@ export function UpdatesRow() {
         </>
       }
     >
-      {/* A busy button keeps the focus, which a disabled one would drop. */}
-      {version && status !== "checking" ? (
+      {/* A busy button keeps the focus, which a disabled one would drop. An installed version leaves nothing to do here. */}
+      {status === "installed" ? undefined : version && status !== "checking" ? (
         <Button size="sm" onClick={() => void install()} disabled={busy} focusableWhenDisabled>
           {status === "installing" ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
           Update and restart

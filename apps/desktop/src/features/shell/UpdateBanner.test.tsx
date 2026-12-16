@@ -44,6 +44,15 @@ describe("the update banner", () => {
     expect(button.textContent).toBe("Installing");
   });
 
+  it("says the restart did not come", () => {
+    const { rerender } = renderBanner({ status: "installing" });
+    rerender({ status: "installed" });
+    expect(screen.getByRole("status").textContent).toBe(
+      "Vaultime v0.9.0 is installed. Quit Vaultime and open it again to run it.",
+    );
+    expect(screen.queryByRole("button", { name: /Update and restart|Installing/ })).toBeNull();
+  });
+
   it("says a failed install at once", () => {
     const { rerender } = renderBanner({ status: "installing" });
     const alert = screen.getByRole("alert");
@@ -58,5 +67,6 @@ describe("the update banner", () => {
     rerender({ status: "failed", error: "The download broke off" });
     expect(screen.getByText("The update failed: The download broke off")).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
   });
 });

@@ -1,10 +1,23 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { createContext, useContext } from "react";
+import { createContext, useContext, useLayoutEffect } from "react";
+import { focusPage } from "@/lib/anchors";
 import type { UpdateStep } from "@/lib/types";
 
-export type UpdateStatus = "unknown" | "checking" | "current" | "available" | "installing" | "failed" | "managed";
+/**
+ * Where updates stand. `installed`: the version is in place, but the restart
+ * into it did not come, so it runs once Vaultime starts again.
+ */
+export type UpdateStatus =
+  | "unknown"
+  | "checking"
+  | "current"
+  | "available"
+  | "installing"
+  | "installed"
+  | "failed"
+  | "managed";
 
 export interface UpdateState {
   status: UpdateStatus;
@@ -25,6 +38,19 @@ export interface UpdateState {
 }
 
 export const UpdateContext = createContext<UpdateState | null>(null);
+
+/** What the player does once the restart into an installed version did not come. */
+export const RESTART_BY_HAND = "Quit Vaultime and open it again to run it.";
+
+/**
+ * Gives the page the focus when an installed version took away the install
+ * button that had it, as nothing is left to do there.
+ */
+export function useFocusOnceInstalled(status: UpdateStatus) {
+  useLayoutEffect(() => {
+    if (status === "installed" && document.activeElement === document.body) focusPage();
+  }, [status]);
+}
 
 export function useUpdates(): UpdateState {
   const value = useContext(UpdateContext);

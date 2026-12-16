@@ -4,6 +4,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { check } from "@tauri-apps/plugin-updater";
+import { UPDATE_RESTART_WAIT_MS } from "@/lib/constants";
 import * as api from "@/lib/tauri";
 import type { UpdateStep } from "@/lib/types";
 import { useUpdates } from "./update-context";
@@ -102,6 +103,28 @@ describe("UpdateProvider", () => {
     // Until the restart nothing installs again.
     fireEvent.click(screen.getByRole("button", { name: "Install" }));
     expect(api.installUpdate).toHaveBeenCalledOnce();
+  });
+
+  it("says a restart that never came", async () => {
+    // The core installed the version, and the quit for its restart never ended.
+    let finish: (version: string | null) => void = () => {};
+    vi.mocked(api.installUpdate).mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    await installOffered();
+    await waitFor(() => expect(api.installUpdate).toHaveBeenCalledOnce());
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await act(async () => finish("0.9.1"));
+      act(() => vi.advanceTimersByTime(UPDATE_RESTART_WAIT_MS - 1));
+      expect(screen.getByText("installing")).toBeTruthy();
+      act(() => vi.advanceTimersByTime(1));
+      expect(screen.getByText("installed")).toBeTruthy();
+      expect(screen.getByText("version 0.9.1")).toBeTruthy();
+      // The core holds its install until the process ends, so none goes again.
+      fireEvent.click(screen.getByRole("button", { name: "Install" }));
+      expect(api.installUpdate).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("says a failed install", async () => {

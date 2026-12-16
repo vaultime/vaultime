@@ -115,6 +115,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Trust labels no longer wait after a failed check.** When the check of the sessions' chains failed after a start, their labels showed as still being checked until the library changed. Vaultime now checks again a few seconds later.
 - **A game keeps the status you set last.** Setting two statuses quickly, as from the command palette, could show the first one again when its answer came last. The newest now stays.
 - **Update and restart keeps the focus.** **Update and restart** and **Check now** dropped the keyboard's focus while they were busy, and a screen reader heard nothing when an update failed. The buttons now keep the focus, locked while busy, and a failure is said at once, in Settings and in the banner.
+- **An update that did not restart says so.** When Vaultime installed an update on macOS or Linux and the restart into it never came, Settings went on saying it was installing, with its button locked. After three minutes it now says the version is installed and to quit Vaultime and open it again.
 
 ## [0.8.0] - 2026-12-14
 
