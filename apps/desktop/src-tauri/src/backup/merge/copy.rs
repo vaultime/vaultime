@@ -263,9 +263,9 @@ pub(super) fn copy_in(
 /// as `old` did: its row takes the own values of `old`, the title, hidden or
 /// not, a favorite or not, stepping aside or not, where no newer choice of
 /// the games linked says otherwise, see `choices`, and its cover, which goes
-/// along. Its row names the
-/// file in the folder of `new`, where a restore and a merge look for it, and
-/// the cover returned goes there once the merge committed.
+/// along. Its row names the file in the folder of `new`, where a restore
+/// and a merge look for it, and the cover returned goes there once the
+/// merge committed.
 fn carry_over(
     conn: &Connection,
     old: &str,

@@ -23,9 +23,10 @@
 //!
 //! Every merge takes the registers of the backup, see `take_in`, without
 //! the flags from before of a backup made before the choices, see
-//! `forget_before`, and a restore takes the backup's in place of these. A game's own value kept
-//! while its row shows another game's choice never travels as a choice: a
-//! game that comes along takes it into its row, see `take_own_values`.
+//! `forget_before`, and a restore takes the backup's in place of these. A
+//! game's own value kept while its row shows another game's choice never
+//! travels as a choice: a game that comes along takes it into its row, see
+//! `take_own_values`.
 
 use std::collections::HashMap;
 use std::path::Path;

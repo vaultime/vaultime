@@ -4,10 +4,11 @@
 //! Rows that point at a game, a session or a device the library does not
 //! hold. Vaultime writes none, as it keeps foreign keys on, but a restore
 //! copies tables with them off, and before backups were checked for such
-//! rows, a restore of a damaged or made-up backup could leave some. Every
-//! backup check refuses them, see `backup::checks`, and a migration that
-//! rebuilds their table could not carry them over, so each row gets what it
-//! names in its place, see `fill`: a stand-in game for each game that
+//! rows, a restore of a damaged or made-up backup could leave some. The
+//! staged copy of a backup gets its stand-ins before its check, which then
+//! refuses any left, see `backup::checks`, and a migration that rebuilds
+//! their table could not carry them over, so each row gets what it names
+//! in its place, see `fill`: a stand-in game for each game that
 //! sessions name, and a stand-in device for each device that sessions name,
 //! each with the id they name. Several stand-ins are told apart by a
 //! number, see `number_stand_ins`.

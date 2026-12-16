@@ -234,6 +234,8 @@ pub(super) fn link_replaced_apps(conn: &Connection, replaced: &[String]) -> Resu
     let mut changed = Vec::new();
     let mut carried = Vec::new();
     for (game, target) in made {
+        // A removal at any number keeps the pair apart, as the player
+        // unlinked it, and only the player links it again.
         if removed_since(conn, &game, &target, i64::MIN)? {
             continue;
         }

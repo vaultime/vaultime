@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The journal's week: each day's strip and time played, the part of every
-//! session on each day it ran, and the numbers of the week's sentence.
+//! session on each day it ran, the numbers of the week's sentence, its
+//! status changes and its marks. Beside it what the other pages share with
+//! it: the play before each line, see `before_lines`, the order play is
+//! read in, see `play_order`, the folds of copies of a phone's play, see
+//! `fold_listed`, and each game's time and part of a stretch, see
+//! `game_times` and `split_times`, which the stats and a month take too.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
