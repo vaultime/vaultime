@@ -103,6 +103,9 @@ fn link_others_in(conn: &Connection, package: &str, game_id: &str) -> Result<usi
             linked += 1;
         }
     }
+    if linked > 0 {
+        crate::db::repo::choices::show_all(conn)?;
+    }
     Ok(linked)
 }
 
@@ -131,7 +134,7 @@ pub(crate) fn link_to_ours_in(conn: &Connection, other: &str, ours: &str) -> Res
     {
         return Ok(false);
     }
-    games::link_in(conn, &shown, Some(&target))?;
+    games::relink(conn, &shown, Some(&target))?;
     Ok(true)
 }
 

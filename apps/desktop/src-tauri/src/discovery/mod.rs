@@ -551,25 +551,39 @@ fn import_with(
         })
         .collect();
     let created = db.with_transaction(|conn| create_in(conn, &candidates))?;
-    let mut imported = Vec::new();
-    for (game, candidate) in created {
+    for (game, _) in &created {
         // Its own cover too, so it looks right should it be unlinked.
         if let Err(error) = assets::scan_game_assets(db, asset_manager, &game.id) {
             warn!("artwork scan failed for {}: {error}", game.title);
         }
-        if let Some(same) = &candidate.same_game {
+    }
+    // Every link in one change, the rows worked out once. A link refused
+    // writes nothing, so the others still go in.
+    let links = db.with_transaction(|conn| {
+        let mut linked = false;
+        for (game, candidate) in &created {
+            let Some(same) = &candidate.same_game else {
+                continue;
+            };
             // The game may count as another one by now, which is then the one.
-            let link = db.with_transaction(|conn| {
-                let shown = games::shown_id(conn, &same.game_id)?;
-                games::link_in(conn, &game.id, Some(&shown))
-            });
-            if let Err(error) = link {
-                warn!("{} not linked to {}: {error}", game.title, same.title);
+            let shown = games::shown_id(conn, &same.game_id)?;
+            match games::relink(conn, &game.id, Some(&shown)) {
+                Ok(()) => linked = true,
+                Err(crate::error::VaultimeError::Invalid(why)) => {
+                    warn!("{} not linked to {}: {why}", game.title, same.title);
+                }
+                Err(error) => return Err(error),
             }
         }
-        imported.push(game);
+        if linked {
+            crate::db::repo::choices::show_all(conn)?;
+        }
+        Ok(())
+    });
+    if let Err(error) = links {
+        warn!("the games found were added without their links: {error}");
     }
-    Ok(imported)
+    Ok(created.into_iter().map(|(game, _)| game).collect())
 }
 
 /// Adds each candidate that is no install of a game of this PC, see

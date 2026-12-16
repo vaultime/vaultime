@@ -178,8 +178,14 @@ pub(crate) fn link_in(
     Ok(())
 }
 
-/// `link_in` without the rows worked out again.
-fn relink(conn: &rusqlite::Connection, game_id: &str, linked_game_id: Option<&str>) -> Result<()> {
+/// `link_in` without the rows worked out again, for a caller that links
+/// several games and then runs `choices::show_all` once. A link it refuses
+/// writes nothing.
+pub(crate) fn relink(
+    conn: &rusqlite::Connection,
+    game_id: &str,
+    linked_game_id: Option<&str>,
+) -> Result<()> {
     use rusqlite::OptionalExtension;
     let this = integrity::ledger::this_device().ok();
     let game = |id: &str| -> Result<Option<(String, Option<String>)>> {
@@ -377,20 +383,26 @@ pub fn update_game(db: &Database, id: &str, input: &UpdateGame) -> Result<Game> 
             Some(title) => choices::choose(conn, id, Choice::Title, title.trim())?,
             None => false,
         };
-        if let Some(hidden) = input.is_hidden {
-            choices::choose(conn, id, Choice::Hidden, choices::flag(hidden))?;
-        }
+        let hid = match input.is_hidden {
+            Some(hidden) => choices::choose(conn, id, Choice::Hidden, choices::flag(hidden))?,
+            None => false,
+        };
         // A stand-in the player names or points at a program is the game
         // they know it as, which no merge replaces any more.
-        if renamed
-            || exe != current.executable_path
-            || folder != current.install_folder
-            || launcher != current.launcher_source.as_deref()
-        {
+        let known = is_stand_in(&current)
+            && (renamed
+                || exe != current.executable_path
+                || folder != current.install_folder
+                || launcher != current.launcher_source.as_deref());
+        if known {
             change_metadata_in(conn, id, |metadata| metadata.stand_in = false)?;
         }
         settings::note_player_change(conn)?;
-        choices::show_all(conn)?;
+        // Only a choice or a stand-in that became a game changes what rows
+        // show, not a program or a folder.
+        if renamed || hid || known {
+            choices::show_all(conn)?;
+        }
 
         conn.query_row("SELECT * FROM games WHERE id = ?1", [id], row_to_game)
             .map_err(map_db)
