@@ -23,6 +23,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # As in ci.yml, whose Android cache the Android jobs here share.
+  CARGO_INCREMENTAL: 0
   # What the release says, on GitHub and in the updater.
   RELEASE_NOTES: The changes in this version are in the changelog at https://vaultime.org/changelog.html.
 
@@ -60,6 +62,9 @@ jobs:
       contents: read
       packages: write
 
+  # The builds of the desktop apps start from scratch: no CI job builds
+  # their targets in the release profile, and a cache a tag saved would
+  # serve that tag alone.
   windows:
     name: Build (Windows)
     needs: checks
@@ -73,8 +78,6 @@ jobs:
           cache-dependency-path: apps/desktop/package-lock.json
 
       - uses: ./.github/actions/rust
-        with:
-          workspaces: apps/desktop/src-tauri
 
       - name: Install frontend dependencies
         working-directory: apps/desktop
@@ -153,8 +156,6 @@ jobs:
 
       # The container brings no Rust, so the action installs rustup first.
       - uses: ./.github/actions/rust
-        with:
-          workspaces: apps/desktop/src-tauri
 
       - name: Install frontend dependencies
         working-directory: apps/desktop
@@ -260,9 +261,15 @@ jobs:
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
       - uses: ./.github/actions/gradle
+      # The cache of CI's Android app job on main, whose x86_64 build is a
+      # release build too. Its workspaces are CI's, as the cache's paths
+      # and key name them.
       - uses: ./.github/actions/rust
         with:
-          workspaces: apps/desktop/src-tauri
+          workspaces: |
+            apps/desktop/src-tauri
+            apps/api
+          shared-key: android-app
           android-kept: true
       - name: Check the signing key
         env:
@@ -389,9 +396,15 @@ jobs:
       VAULTIME_TEST_SERVER: 10.0.2.2:8443
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # The cache of CI's Android app job on main, which built the same
+      # server for its emulator, with CI's workspaces as in the build.
       - uses: ./.github/actions/rust
         with:
-          workspaces: apps/api
+          workspaces: |
+            apps/desktop/src-tauri
+            apps/api
+          shared-key: android-app
+          android-kept: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: vaultime-android
@@ -450,7 +463,6 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           targets: aarch64-apple-darwin x86_64-apple-darwin
-          workspaces: apps/desktop/src-tauri
 
       - name: Install frontend dependencies
         working-directory: apps/desktop

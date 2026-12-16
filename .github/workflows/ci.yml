@@ -307,12 +307,14 @@ jobs:
       # Central first for what that lacks.
       - uses: ./.github/actions/gradle
         id: gradle
-      # The emulator check can fail after a good build, which stays kept.
+      # The release's Android jobs restore this cache too. The emulator
+      # check can fail after a good build, which stays kept.
       - uses: ./.github/actions/rust
         with:
           workspaces: |
             apps/desktop/src-tauri
             apps/api
+          shared-key: android-app
           android-kept: true
           cache-on-failure: true
       - name: Build the APK

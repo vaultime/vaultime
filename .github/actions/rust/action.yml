@@ -17,6 +17,11 @@ inputs:
   workspaces:
     description: The cargo workspaces whose build to cache, one per line, or none to cache nothing.
     default: ""
+  shared-key:
+    description: >-
+      Names a cache that jobs with the same name share, in place of the
+      job's own. The workflows need the same env for it.
+    default: ""
   android-kept:
     description: >-
       Whether to keep the files of packaging/android/kept-files with the
@@ -54,18 +59,29 @@ runs:
         for target in $TARGETS; do
           rustup target add "$target"
         done
-    - name: List what the Android build keeps
-      id: kept
-      if: inputs.android-kept == 'true'
+    - name: Name the cache
+      id: cache
+      if: inputs.workspaces != ''
       shell: bash
+      env:
+        SHARED: ${{ inputs.shared-key }}
+        ANDROID_KEPT: ${{ inputs.android-kept }}
       run: |
-        list=packaging/android/kept-files
-        {
-          echo "key=kept-$(sha256sum "$list" | cut -c1-12)"
-          echo "directories<<EOF"
-          tr -d '\r' < "$list" | sed -e '/^#/d' -e '/^$/d' -e 's#^#apps/desktop/src-tauri/gen/android/#'
-          echo "EOF"
-        } >> "$GITHUB_OUTPUT"
+        kept=
+        if [ "$ANDROID_KEPT" = true ]; then
+          list=packaging/android/kept-files
+          kept="kept-$(sha256sum "$list" | cut -c1-12)"
+          {
+            echo "directories<<EOF"
+            tr -d '\r' < "$list" | sed -e '/^#/d' -e '/^$/d' -e 's#^#apps/desktop/src-tauri/gen/android/#'
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+        fi
+        if [ -n "$SHARED" ]; then
+          echo "shared=$SHARED${kept:+-$kept}" >> "$GITHUB_OUTPUT"
+        else
+          echo "key=$kept" >> "$GITHUB_OUTPUT"
+        fi
     # Saved from main's own runs only, which every branch and tag restores,
     # so the caches of branches and tags never push those of main out of
     # GitHub's 10 GB. A pull request's run that starts after its branch
@@ -74,7 +90,8 @@ runs:
       if: inputs.workspaces != ''
       with:
         workspaces: ${{ inputs.workspaces }}
-        key: ${{ steps.kept.outputs.key }}
-        cache-directories: ${{ steps.kept.outputs.directories }}
+        key: ${{ steps.cache.outputs.key }}
+        shared-key: ${{ steps.cache.outputs.shared }}
+        cache-directories: ${{ steps.cache.outputs.directories }}
         cache-on-failure: ${{ inputs.cache-on-failure }}
         save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
