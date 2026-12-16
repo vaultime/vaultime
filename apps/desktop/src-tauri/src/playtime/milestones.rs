@@ -40,7 +40,7 @@
 //!
 //! The marks of one day come in the order they happened, see `sort_marks`.
 
-use std::cell::{Ref, RefCell};
+use std::cell::{OnceCell, Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, TimeZone, Utc};
@@ -380,15 +380,37 @@ fn first_tracked_by_game(
 /// What the reads of a page's marks share, each read once in its
 /// transaction: the tracked sessions of the games they weigh, see
 /// `tracked_by_game`, as its records and its marks of a return both weigh
-/// them.
+/// them, the sessions the tracker here runs and the strays, which its hour
+/// marks, its returns and its finished games weigh.
 #[derive(Default)]
 pub(crate) struct OnceRead {
     /// The games read, with or without tracked sessions.
     read: RefCell<HashSet<String>>,
     by_game: RefCell<HashMap<String, Vec<Tracked>>>,
+    running: OnceCell<HashSet<String>>,
+    strays: OnceCell<HashSet<String>>,
 }
 
 impl OnceRead {
+    /// The ids of the sessions the tracker here runs, see `running_ids`.
+    fn running(&self, conn: &Connection) -> Result<&HashSet<String>> {
+        if let Some(running) = self.running.get() {
+            return Ok(running);
+        }
+        let running = running_ids(conn)?;
+        Ok(self.running.get_or_init(|| running))
+    }
+
+    /// The sessions whose play may lie outside their start and end, see
+    /// `extent::strays`.
+    fn strays(&self, conn: &Connection) -> Result<&HashSet<String>> {
+        if let Some(strays) = self.strays.get() {
+            return Ok(strays);
+        }
+        let strays = strays(conn)?;
+        Ok(self.strays.get_or_init(|| strays))
+    }
+
     /// The tracked sessions of at least the games `shown`, by the game
     /// shown, reading those not read before.
     fn of(
@@ -487,8 +509,8 @@ fn unseen_launches(
         return Ok(launcher_last);
     }
     let shown = launcher_last.keys().map(String::as_str).collect();
+    let ends = Ends::with_running(tracked.running(conn)?.clone(), now_ms, Some(live));
     let tracked = tracked.of(conn, &shown, read.shown_as)?;
-    let ends = Ends::new(conn, now_ms, Some(live))?;
     let mut unseen = HashMap::new();
     for (game, launch_ms) in launcher_last {
         let mut seen = false;
@@ -704,13 +726,13 @@ fn counted_quarters(quarters: Vec<(i64, i64)>, elsewhere: &[(i64, i64)]) -> Vec<
 /// mark are read.
 fn crossing_parts(
     conn: &Connection,
-    live: &LiveSessions,
+    (live, once): (&LiveSessions, &OnceRead),
     crossing: &[&Session],
     shared_at: &SharedAt,
     now_ms: i64,
 ) -> Result<HashMap<String, Vec<(i64, i64)>>> {
-    let running = running_ids(conn)?;
-    let strays = strays(conn)?;
+    let running = once.running(conn)?;
+    let strays = once.strays(conn)?;
     let stored: Vec<&str> = crossing
         .iter()
         .filter(|session| !running.contains(&session.id) && !strays.contains(&session.id))
@@ -774,7 +796,7 @@ pub(crate) fn milestones_in<Tz: TimeZone>(
             }
         }
     }
-    let parts = crossing_parts(conn, live, &crossing, read.shared_at, now_ms)?;
+    let parts = crossing_parts(conn, (live, tracked), &crossing, read.shared_at, now_ms)?;
     let mut launcher_last = launcher_last_played(read.before_vaultime);
     launcher_last.retain(|game, _| asked(game));
     let unseen = unseen_launches(conn, (live, now_ms), launcher_last, (read, tracked))?;
@@ -916,14 +938,14 @@ fn first_and_returns<Tz: TimeZone>(
 /// Running sessions count up to the tracker's latest tick, at `now_ms`.
 pub(crate) fn note_finished<Tz: TimeZone>(
     conn: &Connection,
-    live: &LiveSessions,
+    (live, once): (&LiveSessions, &OnceRead),
     tz: &Tz,
     read: &PlayRead,
     milestones: &mut BTreeMap<String, GameMilestones>,
     now_ms: i64,
 ) -> Result<()> {
     let changes = counted_changes(conn)?;
-    let strays = strays(conn)?;
+    let strays = once.strays(conn)?;
     let mut play_of: HashMap<&str, Vec<&Session>> = HashMap::new();
     for session in read
         .sessions
@@ -939,7 +961,7 @@ pub(crate) fn note_finished<Tz: TimeZone>(
     // Most moments fall between sessions, which the sessions tell alone.
     let counted_at = |game: &str, moment_ms: i64| {
         let play = play_of.get(game).map_or(&[][..], Vec::as_slice);
-        match counted_before(play, read.play_ends, &strays, moment_ms) {
+        match counted_before(play, read.play_ends, strays, moment_ms) {
             Some(counted) => Ok(counted),
             None => counted_until(conn, live, read.shown_as, game, moment_ms, now_ms),
         }
@@ -1046,7 +1068,7 @@ impl ListedMarks {
     ) -> Result<Self> {
         let tracked = OnceRead::default();
         let mut milestones = milestones_in(conn, live, tz, (read, &tracked), now_ms)?;
-        note_finished(conn, live, tz, read, &mut milestones, now_ms)?;
+        note_finished(conn, (live, &tracked), tz, read, &mut milestones, now_ms)?;
         Ok(Self {
             milestones,
             records: RecordRead::read_in(

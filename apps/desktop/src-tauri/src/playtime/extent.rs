@@ -77,11 +77,21 @@ impl<'a> Ends<'a> {
             .into_iter()
             .map(|session| session.id)
             .collect();
-        Ok(Self {
+        Ok(Self::with_running(running, now_ms, live))
+    }
+
+    /// `new` with the ids of the sessions the tracker here runs, `running`,
+    /// read before in the same transaction.
+    pub(crate) fn with_running(
+        running: HashSet<String>,
+        now_ms: i64,
+        live: Option<&'a LiveSessions>,
+    ) -> Self {
+        Self {
             running,
             now_ms,
             live,
-        })
+        }
     }
 
     /// Whether the tracker here runs `session`.
