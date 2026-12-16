@@ -10,9 +10,10 @@ against them.
 The first form refuses a version whose tag exists already, here or on
 origin, as a ruleset keeps `v*` tags from moving, and one without the
 store notes of its Android version code. It writes the app, the server,
-their lock files, the AppStream releases, the sample data and the dated
-heading of CHANGELOG.md, only once every one of them matched, and leaves
-the commit to you. The second form fails when any of them names another
+their lock files, the AppStream releases, the sample data, the server
+version of deploy/server/.env.example, the example of the bug report and
+the dated heading of CHANGELOG.md, only once every one of them matched,
+and leaves the commit to you. The second form fails when any of them names another
 version or the store notes are missing, which the release workflow runs
 first, before the long builds.
 """
@@ -37,6 +38,12 @@ FIRST_ANDROID_VERSION = (0, 8, 0)
 MOCK = DESKTOP / "src/dev/mock-ipc.ts"
 MOCK_VERSION = re.compile(r'(case "get_app_version":\s*return )"([^"]+)";')
 MOCK_NEWS = re.compile(r'(params\.has\("whatsnew"\) \? )"([^"]+)" : "([^"]+)"')
+# The server version operators may stay on, as the example of its setting.
+SERVER_ENV = ROOT / "deploy/server/.env.example"
+SERVER_VERSION = re.compile(r"^(#VAULTIME_VERSION=)(\S+)$", re.M)
+# The version the bug report shows as its example.
+BUG_REPORT = ROOT / ".github/ISSUE_TEMPLATE/bug_report.yml"
+BUG_REPORT_VERSION = re.compile(r'(\bid: version\r?\n(?:[ \t]+.*\r?\n)*?[ \t]+placeholder: )"([^"]+)"')
 
 
 def read(path):
@@ -77,6 +84,8 @@ def written():
     mock = read(MOCK)
     mock_version = MOCK_VERSION.search(mock)
     mock_news = MOCK_NEWS.search(mock)
+    server = SERVER_VERSION.search(read(SERVER_ENV))
+    bug_report = BUG_REPORT_VERSION.search(read(BUG_REPORT))
     return {
         "tauri.conf.json": current(),
         "package.json": package["version"],
@@ -90,6 +99,8 @@ def written():
         "newest dated CHANGELOG.md entry": changelog.group(1) if changelog else None,
         "sample data": mock_version.group(2) if mock_version else None,
         "news the sample data has shown": mock_news.group(3) if mock_news else None,
+        "deploy/server/.env.example": server.group(2) if server else None,
+        "bug report": bug_report.group(2) if bug_report else None,
     }
 
 
@@ -165,6 +176,8 @@ def bump(version):
     swap(texts, changelog, r"^## \[Unreleased\](?=\r?$)", f"## [{version}] - {today}")
     swap(texts, MOCK, MOCK_VERSION.pattern, rf'\g<1>"{version}";')
     swap(texts, MOCK, MOCK_NEWS.pattern, rf'\g<1>"{old}" : "{version}"')
+    swap(texts, SERVER_ENV, SERVER_VERSION.pattern, rf"\g<1>{version}")
+    swap(texts, BUG_REPORT, BUG_REPORT_VERSION.pattern, rf'\g<1>"{version}"')
     for path, text in texts.items():
         write(path, text)
     check(version)
