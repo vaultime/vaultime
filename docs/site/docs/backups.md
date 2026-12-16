@@ -116,7 +116,7 @@ Vaultime refuses a backup that is damaged, holds database parts it never writes,
 
 Before every restore, from a folder, a file, the sync folder or the cloud, Vaultime saves a backup of what it replaces, also while automatic backups are off, so restoring that backup undoes a restore made by mistake. A device without games has nothing to keep and saves none. These backups stay in the `backups` folder inside the data folder, named `vaultime-before-restore`, and the newest three are kept, counted once a restore went through, so a restore of the oldest of them that fails keeps it. A restore that failed and is tried again saves no second one. **History** lists them as Before a restore.
 
-Tracking goes on while Vaultime downloads the backup from the cloud or reads it from the sync folder, and pauses only while the backup comes in. A game that runs then stops the restore, so close your games first. Play this PC recorded since the restore began stops it too, as the restore would replace that play. Vaultime says so and changes nothing, and when you start the restore again it saves that play in the backup before it.
+Tracking goes on while Vaultime downloads the backup or reads it from its folder or file, and pauses only while the backup comes in. A game that runs then stops the restore, so close your games first. Play this PC recorded since the restore began stops it too, as the restore would replace that play. Vaultime says so and changes nothing, and when you start the restore again it saves that play in the backup before it.
 
 ## Cloud backup
 

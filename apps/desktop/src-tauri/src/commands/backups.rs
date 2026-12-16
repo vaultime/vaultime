@@ -169,11 +169,21 @@ fn import(
     let db = app.state::<Arc<Database>>();
     let (asset_manager, app_context) = (app.state::<AssetManager>(), app.state::<AppContext>());
     crate::integrity::ledger::read_key_for_player(&db)?;
-    let summary = app.state::<TrackingEngine>().while_paused(&db, || {
-        backup::packed::unpacked(&app_context.app_dir, Path::new(path), |backup| {
-            backup::import_local_backup(&db, &asset_manager, &app_context, backup, take_over)
-        })
-    })?;
+    let recorded = TrackingEngine::may_restore(&db)?;
+    let engine = app.state::<TrackingEngine>();
+    let summary = backup::packed::restore(
+        &db,
+        &asset_manager,
+        &app_context,
+        Path::new(path),
+        take_over,
+        |import| {
+            engine.while_paused(&db, || {
+                recorded.check(&db)?;
+                import()
+            })
+        },
+    )?;
 
     record_snapshot(
         &db,

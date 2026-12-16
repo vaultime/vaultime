@@ -93,6 +93,12 @@ so they follow the Requests of `apps/desktop/src-tauri/src/cloud/AGENTS.md`.
   `0029_clock_range` sets such numbers that an earlier version took to
   `clock::WALL_LIMIT`, in a library and in the staged copy of an older
   backup alike, so neither is refused for them.
+- A restore looks that no game runs (`TrackingEngine::may_restore`), then
+  fetches, unpacks or copies its backup into staging with tracking going on
+  and pauses tracking for the import alone (`while_paused`). The import
+  refuses while a game runs, once this device recorded play since the
+  restore began (`Recorded::check`), as it would replace that play, and once
+  Vaultime quits.
 
 ## Copied data folders
 

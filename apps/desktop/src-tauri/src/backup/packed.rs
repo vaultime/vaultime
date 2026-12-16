@@ -9,12 +9,20 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::files::{create_archive, extract_archive, holds_archive};
-use super::manifest::not_a_backup;
-use super::{BACKUP_MANIFEST_FILE, LocalBackupSummary, cleanup_staging_dir, export_local_backup};
+use log::warn;
+
+use super::files::{
+    create_archive, extract_archive, hash_file, holds_archive, resolve_backup_dir,
+    resolve_manifest_file_path,
+};
+use super::manifest::{not_a_backup, read_manifest};
+use super::{
+    BACKUP_MANIFEST_FILE, LocalBackupSummary, cleanup_staging_dir, export_local_backup,
+    import_local_backup,
+};
 use crate::AppContext;
 use crate::assets::AssetManager;
-use crate::constants::BACKUP_FILE_STAGING_DIR;
+use crate::constants::{BACKUP_FILE_STAGING_DIR, DATABASE_FILE};
 use crate::db::connection::Database;
 use crate::error::{Result, VaultimeError};
 
@@ -81,6 +89,66 @@ pub fn unpacked(
     })
 }
 
+/// Restores the backup at `path`, a backup folder, its manifest or a backup
+/// file, `take_over` as in `import_local_backup`. Only the import runs
+/// inside `importing`, as one that pauses tracking, while the backup, which
+/// may lie on a slow drive or share, is unpacked or copied into staging
+/// before.
+pub fn restore(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_context: &AppContext,
+    path: &Path,
+    take_over: bool,
+    importing: impl FnOnce(&dyn Fn() -> Result<LocalBackupSummary>) -> Result<LocalBackupSummary>,
+) -> Result<LocalBackupSummary> {
+    let import = |staged: &Path| {
+        importing(&|| import_local_backup(db, asset_manager, app_context, staged, take_over))
+    };
+    if is_backup_file(path) {
+        return unpacked(&app_context.app_dir, path, import);
+    }
+    let folder = resolve_backup_dir(path)?;
+    let staging_dir = staging_dir(&app_context.app_dir)?;
+    let result = copy_listed(&folder, &staging_dir).and_then(|()| import(&staging_dir));
+    cleanup_staging_dir(&staging_dir);
+    Ok(LocalBackupSummary {
+        backup_path: folder.to_string_lossy().into_owned(),
+        ..result?
+    })
+}
+
+/// Copies the backup folder `from` with the files its manifest lists into
+/// `to`. An image that is no regular file or does not read stays out, as a
+/// restore goes on without one the backup lost, while one that reads and
+/// does not get there, as on a full disk, stops the restore.
+fn copy_listed(from: &Path, to: &Path) -> Result<()> {
+    let manifest = read_manifest(from)?;
+    let failed = |path: &Path, error: &std::io::Error| {
+        VaultimeError::Backup(format!("could not copy {}: {error}", path.display()))
+    };
+    let listed = from.join(BACKUP_MANIFEST_FILE);
+    fs::copy(&listed, to.join(BACKUP_MANIFEST_FILE)).map_err(|error| failed(&listed, &error))?;
+    for file in &manifest.files {
+        let source = resolve_manifest_file_path(from, &file.path)?;
+        if !fs::symlink_metadata(&source).is_ok_and(|found| found.is_file()) {
+            continue;
+        }
+        let target = resolve_manifest_file_path(to, &file.path)?;
+        let copied = target
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::copy(&source, &target));
+        if let Err(error) = copied {
+            if file.path == DATABASE_FILE || hash_file(&source).is_ok() {
+                return Err(failed(&source, &error));
+            }
+            warn!("left out {}: {error}", source.display());
+        }
+    }
+    Ok(())
+}
+
 /// Where an unpacked backup starts: the folder itself, or the one folder in
 /// it, as a system zips a backup folder with its name.
 fn backup_root(unpacked: &Path) -> PathBuf {
@@ -120,8 +188,8 @@ fn staging_dir(app_dir: &Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backup::inspect_local_backup;
     use crate::backup::testing::Pc;
-    use crate::backup::{import_local_backup, inspect_local_backup};
     use crate::constants::{ASSET_CACHE_DIR, BACKUP_VERSION};
     use crate::db::repo::{games, sessions};
 
@@ -176,6 +244,70 @@ mod tests {
         assert_eq!(games::list_all_games(&pc.db).unwrap().len(), 1);
         assert_eq!(sessions::list_all_sessions(&pc.db).unwrap().len(), 1);
         assert!(staging_is_empty(&pc));
+    }
+
+    #[test]
+    fn restore_reads_backup_first() {
+        // A folder or a file on a slow share is read before the import,
+        // which alone pauses tracking.
+        let pc = played();
+        let folder = pc.back_up();
+        let file = pc.context.app_dir.join("vaultime-backup.zip");
+        export_backup_file(&pc.db, &pc.assets, &pc.context, &file).unwrap();
+        for path in [folder.join(BACKUP_MANIFEST_FILE), file] {
+            let game = games::list_all_games(&pc.db).unwrap().remove(0);
+            games::delete_game(&pc.db, &game.id).unwrap();
+            let summary = restore(&pc.db, &pc.assets, &pc.context, &path, false, |import| {
+                if is_backup_file(&path) {
+                    fs::remove_file(&path).unwrap();
+                } else {
+                    fs::remove_dir_all(&folder).unwrap();
+                }
+                import()
+            })
+            .unwrap();
+            assert_eq!(summary.asset_file_count, 1);
+            // Where it was picked, not its copy.
+            assert!(path.starts_with(&summary.backup_path), "{summary:?}");
+            assert_eq!(sessions::list_all_sessions(&pc.db).unwrap().len(), 1);
+            assert!(staging_is_empty(&pc));
+        }
+    }
+
+    #[test]
+    fn restore_leaves_out_lost_image() {
+        // A backup folder that lost its image restores without it, and one
+        // without its database says so.
+        let pc = played();
+        let folder = pc.back_up();
+        let put_back = || {
+            restore(&pc.db, &pc.assets, &pc.context, &folder, false, |import| {
+                import()
+            })
+        };
+        fs::remove_dir_all(folder.join(ASSET_CACHE_DIR)).unwrap();
+        assert_eq!(put_back().unwrap().sessions_count, 1);
+        fs::remove_file(folder.join(DATABASE_FILE)).unwrap();
+        assert!(refusal(put_back()).contains("does not match its checksum"));
+        assert!(staging_is_empty(&pc));
+    }
+
+    #[test]
+    fn unwritten_image_stops_copy() {
+        // The image reads and its copy fails, as on a full disk, here as a
+        // folder takes its name.
+        let pc = played();
+        let folder = pc.back_up();
+        let image = read_manifest(&folder)
+            .unwrap()
+            .files
+            .into_iter()
+            .find(|file| file.path != DATABASE_FILE)
+            .unwrap();
+        let staged = staging_dir(&pc.context.app_dir).unwrap();
+        fs::create_dir_all(staged.join(&image.path)).unwrap();
+        let failed = copy_listed(&folder, &staged).unwrap_err().to_string();
+        assert!(failed.contains("could not copy"), "{failed}");
     }
 
     #[test]
