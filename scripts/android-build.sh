@@ -36,12 +36,9 @@ mkdir -p "$out"
 ignored=$(git -c core.quotepath=off -C "$repo" ls-files --others --ignored --exclude-standard --directory)
 
 # The sources are copied into the container so the Windows node_modules and
-# build folders stay untouched. Gradle and cargo keep their caches in volumes.
-# The build scripts of tauri, wry and the app write the files listed in kept
-# and build again when most of them change, so they keep their times from the
-# last build, and the build Gradle asks for after the first finds nothing to
-# do. A build that runs no script still has them, like the keep rules without
-# which R8 strips what the core calls.
+# build folders stay untouched. Gradle and cargo keep their caches in volumes,
+# and a volume keeps the files of packaging/android/kept-files, which says
+# why, with their times from the last build.
 docker run --rm \
   --mount "type=bind,source=$repo,target=/src,readonly" \
   --mount "type=bind,source=$out,target=/out" \
@@ -59,7 +56,7 @@ docker run --rm \
     tar -C /src --anchored --no-wildcards --exclude=./.git --exclude-from=/tmp/ignored \
       -cf - . | tar -C /build -xf -
     gen=/build/apps/desktop/src-tauri/gen/android
-    kept="tauri.settings.gradle app/tauri.build.gradle.kts app/proguard-tauri.pro app/src/main/java/org/vaultime/app/generated"
+    kept=$(tr -d "\r" < /build/packaging/android/kept-files | sed "/^#/d; /^$/d" | tr "\n" " ")
     # Only a full set goes back, and only the listed paths, never what an
     # older list kept beside them, like the generated code of the package
     # the app had before. Without a full set the build scripts run and write

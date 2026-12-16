@@ -1,0 +1,79 @@
+# SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Sets Rust up for CI and the release: the toolchain of rust-toolchain.toml
+# with the targets named, and the build cache. Only the pinned Rust stays,
+# as the runner's own would split the cache key whenever an image update
+# moves it. It stops being the default first, so rustup removes it without
+# a warning. A runner without rustup, like a bare container, gets it first.
+
+name: Set up Rust
+description: Installs the pinned Rust with the targets named and restores the build cache that main saved.
+
+inputs:
+  targets:
+    description: Rust targets to add, separated by spaces.
+    default: ""
+  workspaces:
+    description: The cargo workspaces whose build to cache, one per line, or none to cache nothing.
+    default: ""
+  android-kept:
+    description: >-
+      Whether to keep the files of packaging/android/kept-files with the
+      build, under a key that changes with that list, so no build starts
+      from a cache that lacks part of it.
+    default: "false"
+  cache-on-failure:
+    description: Whether to save the cache after a failed job too.
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned Rust
+      shell: bash
+      env:
+        TARGETS: ${{ inputs.targets }}
+      run: |
+        # How often curl tries rustup's download again.
+        download_retries=3
+        if ! command -v rustup >/dev/null; then
+          curl --proto '=https' --tlsv1.2 -sSf --retry "$download_retries" https://sh.rustup.rs \
+            | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
+          echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+        fi
+        rustup toolchain install
+        # Read whole first, as grep -q stops reading at its first match and
+        # pipefail would count the cut-off rustup as a miss.
+        installed=$(rustup toolchain list)
+        if grep -q '^stable' <<<"$installed"; then
+          rustup default none
+          rustup toolchain uninstall stable
+        fi
+        for target in $TARGETS; do
+          rustup target add "$target"
+        done
+    - name: List what the Android build keeps
+      id: kept
+      if: inputs.android-kept == 'true'
+      shell: bash
+      run: |
+        list=packaging/android/kept-files
+        {
+          echo "key=kept-$(sha256sum "$list" | cut -c1-12)"
+          echo "directories<<EOF"
+          tr -d '\r' < "$list" | sed -e '/^#/d' -e '/^$/d' -e 's#^#apps/desktop/src-tauri/gen/android/#'
+          echo "EOF"
+        } >> "$GITHUB_OUTPUT"
+    # Saved from main only, which every branch and tag restores, so the
+    # caches of branches and tags never push those of main out of GitHub's
+    # 10 GB.
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      if: inputs.workspaces != ''
+      with:
+        workspaces: ${{ inputs.workspaces }}
+        key: ${{ steps.kept.outputs.key }}
+        cache-directories: ${{ steps.kept.outputs.directories }}
+        cache-on-failure: ${{ inputs.cache-on-failure }}
+        save-if: ${{ github.ref == 'refs/heads/main' }}

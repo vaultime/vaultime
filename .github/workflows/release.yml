@@ -72,17 +72,9 @@ jobs:
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
 
-      # Only the pinned Rust stays, as the runner's own would split the cache
-      # key whenever an image update moves it. It stops being the default
-      # first, so rustup removes it without a warning.
-      - run: rustup toolchain install && rustup default none && rustup toolchain uninstall stable
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: ./.github/actions/rust
         with:
           workspaces: apps/desktop/src-tauri
-          # Saved from main only, which every branch restores, so the caches of
-          # branches and tags never push those of main out of GitHub's 10 GB.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install frontend dependencies
         working-directory: apps/desktop
@@ -159,19 +151,10 @@ jobs:
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
 
-      - name: Install Rust
-        run: |
-          curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
-          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
-
-      - run: rustup toolchain install
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # The container brings no Rust, so the action installs rustup first.
+      - uses: ./.github/actions/rust
         with:
           workspaces: apps/desktop/src-tauri
-          # Saved from main only, which every branch restores, so the caches of
-          # branches and tags never push those of main out of GitHub's 10 GB.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install frontend dependencies
         working-directory: apps/desktop
@@ -277,26 +260,10 @@ jobs:
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
       - uses: ./.github/actions/gradle
-      # Only the pinned Rust stays, as the runner's own would split the cache
-      # key whenever an image update moves it. It stops being the default
-      # first, so rustup removes it without a warning.
-      - run: rustup toolchain install && rustup default none && rustup toolchain uninstall stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: ./.github/actions/rust
         with:
           workspaces: apps/desktop/src-tauri
-          # Saved from main only, which every branch restores, so the caches of
-          # branches and tags never push those of main out of GitHub's 10 GB.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          # The files the build scripts write, kept with the build as in the
-          # Android app job of ci.yml, which says why. Without the keep rules
-          # R8 strips what the core calls.
-          cache-directories: |
-            apps/desktop/src-tauri/gen/android/app/src/main/java/org/vaultime/app/generated
-            apps/desktop/src-tauri/gen/android/tauri.settings.gradle
-            apps/desktop/src-tauri/gen/android/app/tauri.build.gradle.kts
-            apps/desktop/src-tauri/gen/android/app/proguard-tauri.pro
-          # Raised with the key there, whenever the list changes.
-          key: kept-3
+          android-kept: true
       - name: Check the signing key
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -422,16 +389,9 @@ jobs:
       VAULTIME_TEST_SERVER: 10.0.2.2:8443
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      # Only the pinned Rust stays, as the runner's own would split the cache
-      # key whenever an image update moves it. It stops being the default
-      # first, so rustup removes it without a warning.
-      - run: rustup toolchain install && rustup default none && rustup toolchain uninstall stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: ./.github/actions/rust
         with:
           workspaces: apps/api
-          # Saved from main only, which every branch restores, so the caches of
-          # branches and tags never push those of main out of GitHub's 10 GB.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: vaultime-android
@@ -487,21 +447,10 @@ jobs:
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
 
-      # Only the pinned Rust stays, as the runner's own would split the cache
-      # key whenever an image update moves it. It stops being the default
-      # first, so rustup removes it without a warning.
-      - run: |
-          rustup toolchain install
-          rustup default none
-          rustup toolchain uninstall stable
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: ./.github/actions/rust
         with:
+          targets: aarch64-apple-darwin x86_64-apple-darwin
           workspaces: apps/desktop/src-tauri
-          # Saved from main only, which every branch restores, so the caches of
-          # branches and tags never push those of main out of GitHub's 10 GB.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install frontend dependencies
         working-directory: apps/desktop

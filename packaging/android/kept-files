@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# What the build scripts of tauri, wry and the app write into the Android
+# project, relative to apps/desktop/src-tauri/gen/android. They build again
+# when most of these change, so a build kept from before keeps them too,
+# and the build Gradle asks for after the first one finds nothing to do. A
+# build that runs no script still has them, like the keep rules without
+# which R8 strips what the core calls. scripts/android-build.sh keeps them
+# in a volume, CI with the build cache, whose key follows this file.
+tauri.settings.gradle
+app/tauri.build.gradle.kts
+app/proguard-tauri.pro
+app/src/main/java/org/vaultime/app/generated
