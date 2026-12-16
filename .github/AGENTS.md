@@ -8,6 +8,8 @@ Rules for `.github/`, CI, the release and their actions. They add to the root `A
   and a file the core compiles in runs the core. A new job names its area
   there. Main's push run, a manual run and the release's checks run every
   job, and `CI result` passes once each job passed or was not needed.
+  Layout (Windows) runs on main and in releases only, as WebKit caught each
+  of its findings too.
 - A pull request's run is keyed by its number, never by its ref. Work lands
   by a local fast-forward right after its pull request opens, so that run
   often starts once its merge ref is gone, on main's ref, where it would

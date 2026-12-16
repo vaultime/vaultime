@@ -97,11 +97,13 @@ jobs:
 
   # Every page measured in the engine each platform ships: Edge on Windows for
   # WebView2, WebKit and Chromium on Linux for WebKitGTK and Android's
-  # WebView. The report shows each finding boxed on the page.
+  # WebView. The report shows each finding boxed on the page. Edge runs on
+  # main and in releases, never for a pull request, as WebKit caught each of
+  # its findings too.
   layout-windows:
     name: Layout (Windows)
     needs: changes
-    if: needs.changes.outputs.layout == 'true'
+    if: needs.changes.outputs.layout == 'true' && github.event_name != 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 15 # runs 3 min
     defaults:
