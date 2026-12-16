@@ -139,7 +139,7 @@ The sign-in, the certificate of a server you trusted, the key this PC pairs with
 
 ### The ledger waits for this PC's key
 
-Settings, This PC says the credential store is locked: the store that keeps the key of the ledger would have asked for its password at the start, which Vaultime leaves until you use it. This happens with a Linux keyring that does not unlock at sign-in, as with automatic login, and on a Mac after each update, as its keychain asks again for every new build. Tracking goes on, and the play waits to be signed. Pick **Unlock** there and enter the store's password. Until then nothing is shared with your other devices, the sync folder or the cloud. When the store no longer opens, as after its password was forgotten or the keyring was removed, **Sign with a new key** appears after a try. Your other devices then ask you once to confirm the new key.
+Settings, This PC, or This Mac on a Mac, says the credential store is locked: the store that keeps the key of the ledger would have asked for its password at the start, which Vaultime leaves until you use it. This happens with a Linux keyring that does not unlock at sign-in, as with automatic login, and on a Mac after each update, as its keychain asks again for every new build. Tracking goes on, and the play waits to be signed. Pick **Unlock** there and enter the store's password. Until then nothing is shared with your other devices, the sync folder or the cloud. When the store no longer opens, as after its password was forgotten or the keyring was removed, **Sign with a new key** appears after a try. Your other devices then ask you once to confirm the new key.
 
 ### This device is no longer signed in
 
