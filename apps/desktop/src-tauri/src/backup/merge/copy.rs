@@ -564,13 +564,11 @@ fn take_row_statements(conn: &Connection) -> Result<(String, String)> {
 /// so no other device names what the tracker watches here. Another comes
 /// from where `place_games` says, and a phone game of another device links
 /// by its app, see `linking::link_replaced_apps`.
-/// Returns the games it replaced or linked anew and their artwork, see
-/// `copy_artwork_rows` and `carry_over`.
 pub(super) fn replace_stand_ins(
     conn: &Connection,
     source: &str,
     asset_manager: &AssetManager,
-) -> Result<(Vec<String>, CopiedArt)> {
+) -> Result<Replaced> {
     replace_stand_in_devices(conn)?;
     let found: Vec<(String, String, bool, String, bool, String)> = {
         let mut stmt = conn.prepare(&format!(
@@ -600,7 +598,7 @@ pub(super) fn replace_stand_ins(
          FROM main.games WHERE id = ?1",
     )?;
     let read = |json: &str| serde_json::from_str::<GameMetadata>(json).unwrap_or_default();
-    let (mut replaced, mut others) = (Vec::new(), Vec::new());
+    let (mut replaced, mut others, mut titles) = (Vec::new(), Vec::new(), Vec::new());
     for (id, ours, mut hidden_here, theirs, mut hidden_there, mut title) in found {
         let mut theirs = read(&theirs);
         if theirs.stand_in {
@@ -641,10 +639,11 @@ pub(super) fn replace_stand_ins(
         if !own {
             others.push(id.clone());
         }
+        titles.push((id.clone(), title));
         replaced.push(id);
     }
     if replaced.is_empty() {
-        return Ok((replaced, CopiedArt::default()));
+        return Ok(Replaced::default());
     }
     place_games(
         conn,
@@ -660,7 +659,23 @@ pub(super) fn replace_stand_ins(
         carried.extend(carry_over(conn, old, new, asset_manager)?);
     }
     replaced.extend(linked);
-    Ok((replaced, CopiedArt { rows, carried }))
+    Ok(Replaced {
+        games: replaced,
+        titles,
+        art: CopiedArt { rows, carried },
+    })
+}
+
+/// What `replace_stand_ins` did.
+#[derive(Default)]
+pub(super) struct Replaced {
+    /// The games it replaced or linked anew.
+    pub(super) games: Vec<String>,
+    /// The title each game it replaced brought, which the merge keeps once
+    /// it took the choices in, see `choices::keep_real_titles`.
+    pub(super) titles: Vec<(String, String)>,
+    /// Their artwork, see `copy_artwork_rows` and `carry_over`.
+    pub(super) art: CopiedArt,
 }
 
 /// Status changes and notes of every game and session here, also those that

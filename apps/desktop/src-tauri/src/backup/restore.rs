@@ -359,7 +359,7 @@ fn take_in_restored(
         // it knows of the games and PCs the backup lacked.
         trust.record(conn, true)?;
         integrity::ledger::keep_seen(conn, &seen)?;
-        games::keep_known(conn, db, &this)?;
+        let titles = games::keep_known(conn, db, &this)?;
         merge::after_restore(
             conn,
             merged_before,
@@ -375,34 +375,9 @@ fn take_in_restored(
             },
             &this,
         )?;
-        // This PC's own games and sessions stay its own, also in a backup
-        // of a PC that merged them. Their links to games of that PC go.
-        // Links between games of this PC, like two installs of one game,
-        // stay, and so do links of other games to them. A phone game linked
-        // to another device's game of its package stays one game with it,
-        // linked the other way round, as when the player picks it here.
-        let phone_links = usage::games::linked_to_others_in(conn, &this)?;
-        conn.execute(
-            "DELETE FROM game_links
-             WHERE game_id IN (SELECT id FROM games WHERE origin_device_id = ?1)
-               AND linked_game_id NOT IN (SELECT id FROM games WHERE origin_device_id = ?1)",
-            [&this],
-        )?;
-        // The games of a backup of another PC are that PC's, as after a
-        // merge, so the tracker here never takes them for this PC's.
-        conn.execute(
-            "UPDATE games SET origin_device_id = ?1
-             WHERE origin_device_id IS NULL AND ?1 != ?2
-               AND id NOT IN (SELECT game_id FROM sessions WHERE device_id = ?2)",
-            rusqlite::params![manifest.source_device_id, this],
-        )?;
-        conn.execute(
-            "UPDATE games SET origin_device_id = NULL WHERE origin_device_id = ?1",
-            [&this],
-        )?;
-        for (ours, other) in &phone_links {
-            usage::games::link_to_ours_in(conn, other, ours)?;
-        }
+        settle_games(conn, &manifest.source_device_id, &this)?;
+        // By the devices and the links the games have from now on.
+        choices::keep_real_titles(conn, &titles)?;
         conn.execute("UPDATE devices SET merged_at = NULL WHERE id = ?1", [&this])?;
         // A backup of another PC leaves its sessions to that PC, as a merge
         // does, so only that PC corrects them.
@@ -412,6 +387,40 @@ fn take_in_restored(
         )?;
         devices::clean_names(conn)
     })?;
+    Ok(())
+}
+
+/// Settles whose each game of the backup the device `source` made is, as
+/// the restore takes it in on `this`, and which links between them stay.
+fn settle_games(conn: &rusqlite::Connection, source: &str, this: &str) -> Result<()> {
+    // This PC's own games and sessions stay its own, also in a backup
+    // of a PC that merged them. Their links to games of that PC go.
+    // Links between games of this PC, like two installs of one game,
+    // stay, and so do links of other games to them. A phone game linked
+    // to another device's game of its package stays one game with it,
+    // linked the other way round, as when the player picks it here.
+    let phone_links = usage::games::linked_to_others_in(conn, this)?;
+    conn.execute(
+        "DELETE FROM game_links
+         WHERE game_id IN (SELECT id FROM games WHERE origin_device_id = ?1)
+           AND linked_game_id NOT IN (SELECT id FROM games WHERE origin_device_id = ?1)",
+        [this],
+    )?;
+    // The games of a backup of another PC are that PC's, as after a
+    // merge, so the tracker here never takes them for this PC's.
+    conn.execute(
+        "UPDATE games SET origin_device_id = ?1
+         WHERE origin_device_id IS NULL AND ?1 != ?2
+           AND id NOT IN (SELECT game_id FROM sessions WHERE device_id = ?2)",
+        rusqlite::params![source, this],
+    )?;
+    conn.execute(
+        "UPDATE games SET origin_device_id = NULL WHERE origin_device_id = ?1",
+        [this],
+    )?;
+    for (ours, other) in &phone_links {
+        usage::games::link_to_ours_in(conn, other, ours)?;
+    }
     Ok(())
 }
 

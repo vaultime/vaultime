@@ -7755,6 +7755,128 @@ fn stand_in_row_keeps_choices() {
 }
 
 #[test]
+fn install_rename_spares_real_game() {
+    let desktop = Pc::new("desktop-stand-in-title");
+    let hades = own_stand_in(&desktop);
+    // An install here counted as the stand-in and named on its own.
+    let install = desktop.game("Hades", None);
+    desktop.act();
+    games::link_game(&desktop.db, &install, Some(&hades)).unwrap();
+    rename_game(&desktop, &install, "Hades, demo");
+    // A backup that holds the real row comes in.
+    let laptop = Pc::new("laptop-stand-in-title");
+    let tunic = laptop.game("Tunic", None);
+    laptop.play(&tunic, 15);
+    let backup = laptop.back_up();
+    claim_game(&backup, &hades);
+    desktop.merge(&backup, &[]);
+    assert!(!games::is_stand_in(
+        &games::get_game(&desktop.db, &hades).unwrap()
+    ));
+    assert_eq!(choices_of(&desktop, &hades).0, "Hades");
+    assert_eq!(choices_of(&desktop, &install).0, "Hades, demo");
+}
+
+/// Takes the row of `game` from the library of `pc`, which gets a stand-in
+/// for it, as at the start after a restore that lost it.
+fn lose_row(pc: &Pc, game: &str) {
+    pc.act();
+    pc.db
+        .with_conn(|conn| {
+            conn.execute_batch(&format!(
+                "PRAGMA foreign_keys=OFF; DELETE FROM games WHERE id = '{game}'; PRAGMA foreign_keys=ON;"
+            ))
+            .map_err(map_db)
+        })
+        .unwrap();
+    crate::db::dangling::fill(&pc.db).unwrap();
+}
+
+#[test]
+fn stand_in_takes_linked_rename() {
+    // The desktop lost the row of its own game, which the laptop linked to
+    // its copy before its player renamed the pair.
+    let (desktop, laptop, theirs, ours) = linked_on_the_laptop();
+    lose_row(&desktop, &theirs);
+    rename_game(&laptop, &ours, "Hades II");
+    desktop.merge(&laptop.back_up(), &[]);
+    assert_eq!(choices_of(&desktop, &theirs).0, "Hades II");
+    laptop.merge(&desktop.back_up(), &[]);
+    assert_eq!(choices_of(&laptop, &ours).0, "Hades II");
+}
+
+#[test]
+fn later_rename_beats_kept_title() {
+    use crate::db::repo::clock;
+    let desktop = Pc::new("desktop-later-rename");
+    let hades = own_stand_in(&desktop);
+    let install = desktop.game("Hades", None);
+    games::link_game(&desktop.db, &install, Some(&hades)).unwrap();
+    rename_game(&desktop, &install, "Hades, demo");
+    // The laptop, which holds the real row, renames the game after the
+    // backup that comes in here and before that merge.
+    let renamed = desktop.db.with_conn(clock::next).unwrap();
+    let laptop = Pc::new("laptop-later-rename");
+    let tunic = laptop.game("Tunic", None);
+    laptop.play(&tunic, 15);
+    let before = laptop.back_up();
+    claim_game(&before, &hades);
+    desktop.merge(&before, &[]);
+    assert_eq!(choices_of(&desktop, &hades).0, "Hades");
+
+    laptop.play(&tunic, 15);
+    let after = laptop.back_up();
+    claim_game(&after, &hades);
+    rewrite(&after, |conn| {
+        conn.execute(
+            "INSERT INTO game_choices (game_id, choice, value, clock)
+             VALUES (?1, 'title', 'Hades II', ?2)",
+            params![hades, renamed],
+        )
+        .unwrap();
+    });
+    desktop.merge(&after, &[]);
+    assert_eq!(choices_of(&desktop, &hades).0, "Hades II");
+    assert_eq!(choices_of(&desktop, &install).0, "Hades, demo");
+}
+
+#[test]
+fn restore_chooses_no_title() {
+    use crate::db::repo::choices::{self, Choice};
+    // The laptop's game shows the name the desktop's player gave their copy,
+    // and the desktop restores a backup of the laptop without its row.
+    let desktop = Pc::new("desktop-restores-title");
+    let laptop = Pc::new("laptop-restores-title");
+    let theirs = laptop.game("Hades", None);
+    laptop.play(&theirs, 20);
+    desktop.merge(&laptop.back_up(), &[]);
+    let ours = desktop.game("Hades", None);
+    desktop.play(&ours, 30);
+    rename_game(&desktop, &ours, "Hades II");
+    laptop.merge(&desktop.back_up(), &[]);
+    laptop.act();
+    games::link_game(&laptop.db, &ours, Some(&theirs)).unwrap();
+    assert_eq!(choices_of(&laptop, &theirs).0, "Hades II");
+    let backup = backup_without(&laptop, &theirs);
+
+    desktop.act();
+    import_local_backup(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        false,
+    )
+    .unwrap();
+    let held = desktop
+        .db
+        .with_conn(|conn| choices::register(conn, &theirs, Choice::Title))
+        .unwrap();
+    assert_eq!(held, None);
+    assert_eq!(choices_of(&desktop, &theirs).0, "Hades");
+}
+
+#[test]
 fn restore_takes_backup_choices() {
     let laptop = Pc::new("laptop");
     let hades = laptop.game("Hades", None);
@@ -8167,15 +8289,7 @@ fn backup_without(laptop: &Pc, game: &str) -> PathBuf {
 fn own_stand_in(pc: &Pc) -> String {
     let hades = pc.game("Hades", None);
     pc.play(&hades, 10);
-    pc.db
-        .with_conn(|conn| {
-            conn.execute_batch(&format!(
-                "PRAGMA foreign_keys=OFF; DELETE FROM games WHERE id = '{hades}'; PRAGMA foreign_keys=ON;"
-            ))
-            .map_err(map_db)
-        })
-        .unwrap();
-    crate::db::dangling::fill(&pc.db).unwrap();
+    lose_row(pc, &hades);
     hades
 }
 

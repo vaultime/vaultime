@@ -76,7 +76,7 @@ use copy::copy_from;
 use copy::copy_in;
 pub(in crate::backup) use copy::copy_notes;
 use copy::copy_relayed_ledgers;
-use copy::{CopiedArt, replace_stand_ins};
+use copy::{CopiedArt, Replaced, replace_stand_ins};
 use copy::{carry_covers, copy_artwork};
 use linking::{chosen_links, take_links};
 pub use merged::SharedPlay;
@@ -711,23 +711,24 @@ fn take_besides_sessions(
     asset_manager: &AssetManager,
 ) -> Result<(Vec<String>, CopiedArt)> {
     copy_relayed_ledgers(conn, &plan.relayed_keys)?;
-    let (replaced, art) = if stand_ins {
+    let replaced = if stand_ins {
         replace_stand_ins(conn, source, asset_manager)?
     } else {
-        (Vec::new(), CopiedArt::default())
+        Replaced::default()
     };
     let mut changed = take_links(conn)?;
-    for game in &replaced {
+    for game in &replaced.games {
         changed.push(games::shown_id(conn, game)?);
     }
     // After the links, which the rows show the choices by.
     choices::take_in(conn, SOURCE)?;
+    choices::keep_real_titles(conn, &replaced.titles)?;
     for game in choices::show_all(conn)? {
         changed.push(games::shown_id(conn, &game)?);
     }
     changed.sort();
     changed.dedup();
-    Ok((changed, art))
+    Ok((changed, replaced.art))
 }
 
 /// Copies the artwork files of `rows` from `staged` into this PC's cache,

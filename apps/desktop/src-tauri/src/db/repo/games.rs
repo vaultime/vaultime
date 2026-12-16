@@ -606,16 +606,23 @@ fn real_rows_in(conn: &rusqlite::Connection, ids: &[String]) -> Result<Vec<Game>
 /// the stand-in, see `keep_stand_in_choices`, and takes the choices of the
 /// game here where they are newer than the backup's, see `choices`, with
 /// its own values as its row's. A program, folder or launcher comes along
-/// only from a game of this PC, `this`, or for a stand-in of
-/// play this PC did not record, so the tracker never watches for this PC's
-/// own play what another device named.
-pub(crate) fn keep_known(conn: &rusqlite::Connection, local: &Database, this: &str) -> Result<()> {
+/// only from a game of this PC, `this`, or for a stand-in of play this PC
+/// did not record, so the tracker never watches for this PC's own play what
+/// another device named. Returns the title each game brought, which the
+/// restore keeps once its games say whose they are, see
+/// `choices::keep_real_titles`.
+pub(crate) fn keep_known(
+    conn: &rusqlite::Connection,
+    local: &Database,
+    this: &str,
+) -> Result<Vec<(String, String)>> {
     let stand_ins = stand_in_ids(conn)?;
     if stand_ins.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let known = local.with_conn(|local| real_rows_in(local, &stand_ins))?;
     let read = |json: &str| serde_json::from_str::<GameMetadata>(json).unwrap_or_default();
+    let mut titles = Vec::new();
     for game in &known {
         let Some(stand_in) = conn
             .query_row("SELECT * FROM games WHERE id = ?1", [&game.id], row_to_game)
@@ -688,8 +695,9 @@ pub(crate) fn keep_known(conn: &rusqlite::Connection, local: &Database, this: &s
                 game.created_at,
             ],
         )?;
+        titles.push((game.id.clone(), title));
     }
-    Ok(())
+    Ok(titles)
 }
 
 /// The launcher's own id for a game, when it was imported from a launcher.
@@ -839,6 +847,54 @@ mod tests {
         assert_eq!(held(Choice::Favorite), Some(("1".into(), at(9))));
         assert_eq!(held(Choice::Hidden), Some(("0".into(), at(4))));
         assert_eq!(held(Choice::Title), None);
+    }
+
+    #[test]
+    fn known_game_keeps_own_title() {
+        use crate::db::repo::choices;
+        // The restored library holds a stand-in with an install linked to
+        // it that the player named on its own, and this PC knew the game.
+        let restored = test_db();
+        let local = test_db();
+        restored
+            .with_conn(|conn| {
+                conn.execute_batch(
+                    r#"INSERT INTO games (id, title, metadata_json)
+                         VALUES ('tunic', 'Game not in the backup', '{"stand_in":true}'),
+                                ('demo', 'Tunic, demo', '{}');
+                     INSERT INTO game_links (game_id, linked_game_id, clock)
+                         VALUES ('demo', 'tunic', 1);"#,
+                )?;
+                conn.execute(
+                    "INSERT INTO game_choices (game_id, choice, value, clock)
+                         VALUES ('demo', 'title', 'Tunic, demo', ?1)",
+                    [clock::of_wall_ms(5)],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        local
+            .with_conn(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO games (id, title, metadata_json) VALUES ('tunic', 'Tunic', '{}');",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        restored
+            .with_conn(|conn| {
+                let titles = keep_known(conn, &local, "desktop")?;
+                choices::keep_real_titles(conn, &titles)?;
+                choices::show_all(conn).map(drop)
+            })
+            .unwrap();
+        assert_eq!(get_game(&restored, "tunic").unwrap().title, "Tunic");
+        assert_eq!(get_game(&restored, "demo").unwrap().title, "Tunic, demo");
+        // Right after the install's, so any title chosen since wins.
+        let kept = restored
+            .with_conn(|conn| choices::register(conn, "tunic", Choice::Title))
+            .unwrap();
+        assert_eq!(kept, Some(("Tunic".into(), clock::of_wall_ms(5) + 1)));
     }
 
     #[test]

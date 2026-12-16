@@ -339,6 +339,12 @@ pub(crate) fn choose(
     Ok(true)
 }
 
+/// Tells the device a game is of, this one where its row names none.
+fn device_of() -> impl Fn(&Row) -> Option<String> {
+    let this = crate::integrity::ledger::this_device().ok();
+    move |row| row.origin.clone().or_else(|| this.clone())
+}
+
 /// After the player linked games to `target`, which showed `before`: where a
 /// game of the same device as `target` that joined it would change what it
 /// shows, as an install hidden or renamed while it was a game of its own,
@@ -350,8 +356,7 @@ pub(crate) fn keep_after_link(conn: &Connection, target: &str, before: &Values) 
     let Some(row) = library.rows.iter().find(|row| row.id == target) else {
         return Ok(());
     };
-    let this = crate::integrity::ledger::this_device().ok();
-    let device = |row: &Row| row.origin.clone().or_else(|| this.clone());
+    let device = device_of();
     let members = library.members();
     let linked = members.get(target).map_or(&[][..], Vec::as_slice);
     let mut kept = Vec::new();
@@ -378,6 +383,45 @@ pub(crate) fn keep_after_link(conn: &Connection, target: &str, before: &Values) 
     }
     if !kept.is_empty() {
         show_all(conn)?;
+    }
+    Ok(())
+}
+
+/// Keeps the title each game of `real` brought, with the game, where its
+/// real row just took the place of its stand-in and an install of the same
+/// device linked to it would show a title chosen for that install in its
+/// place. Such a title names the install alone, but `choose` could keep no
+/// title of a stand-in, so the game keeps its own by a choice right after
+/// the install's, as `choose` makes one, and loses to every title chosen
+/// since on any device. A game of another device counts with its title, as
+/// in `keep_after_link`. The caller runs `show_all`.
+pub(crate) fn keep_real_titles(conn: &Connection, real: &[(String, String)]) -> Result<()> {
+    if real.is_empty() {
+        return Ok(());
+    }
+    let library = Library::read(conn)?;
+    let device = device_of();
+    let members = library.members();
+    for (game, title) in real {
+        if title.trim().is_empty() || library.links.contains_key(game) {
+            continue;
+        }
+        let Some(row) = library.rows.iter().find(|row| row.id == *game) else {
+            continue;
+        };
+        let linked = members.get(game.as_str()).map_or(&[][..], Vec::as_slice);
+        let [winner, ..] = library.winners(row, linked);
+        let Some((from, register)) = winner else {
+            continue;
+        };
+        let install = library.rows.iter().find(|other| other.id == from);
+        if from != game
+            && install.is_some_and(|install| device(install) == device(row))
+            && register.value != *title
+        {
+            let after = register.clock.saturating_add(1);
+            put(conn, game, Choice::Title, title, after)?;
+        }
     }
     Ok(())
 }

@@ -71,7 +71,12 @@ so they follow the Requests of `apps/desktop/src-tauri/src/cloud/AGENTS.md`.
   which no merge takes: a game that comes along, a stand-in's real row or
   a game an app moves to takes it into its row (`take_own_values`,
   `own_row`). A link the player makes keeps what the target showed against
-  its own device's installs (`keep_after_link`).
+  its own device's installs (`keep_after_link`), and a real row that takes
+  a stand-in's place, in a merge or a restore, keeps the title it brought
+  where a title chosen for an install of its device linked to the stand-in
+  would show in its place (`keep_real_titles`), as no choice could keep a
+  stand-in's title. That choice takes the number right after the install's,
+  so it wins over no title chosen since on any device.
 
 ## Checks
 
