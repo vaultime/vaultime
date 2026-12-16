@@ -481,9 +481,11 @@ pub(crate) fn before_end<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 }
 
 /// The steps every quit takes, on the thread it runs on: marks the quit and
-/// lets go of the single instance name first, so a start from then on
-/// waits for the lock this quit holds, see `core_lock`, instead of being
-/// handed to this Vaultime as it ends or taking it for one that runs, and
+/// lets go of the single instance name first, so the window takes no more
+/// changes and its page stays gone once its process ends, see
+/// `main_thread::note_quit`, and a start from then on waits for the lock
+/// this quit holds, see `core_lock`, instead of being handed to this
+/// Vaultime as it ends or taking it for one that runs, and
 /// closes the running sessions, as Windows at a shutdown and a logout on
 /// Linux give a quit only seconds. Then it waits for the commands the page
 /// sent before, see `command_lane::wait_at_quit`, a pairing this device
@@ -493,7 +495,10 @@ pub(crate) fn before_end<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 /// so a quit after another one only adds its `end`.
 fn wind_down<R: tauri::Runtime>(app: &tauri::AppHandle<R>, end: impl FnOnce()) {
     in_quit_order(
-        crate::core_lock::mark_quit,
+        || {
+            crate::main_thread::note_quit();
+            crate::core_lock::mark_quit();
+        },
         || tauri_plugin_single_instance::destroy(app),
         || {
             if let Some(engine) = app.try_state::<TrackingEngine>() {

@@ -8,7 +8,9 @@
 //! reload shows nothing by itself: a window in the tray stays there. A page
 //! that keeps failing never loads again in a loop: after `PAGE_RELOADS_MAX`
 //! reloads within `PAGE_RELOAD_SPAN_SECS` the next one waits until the
-//! window opens, which the log says once.
+//! window opens, which the log says once. Once Vaultime quits, a page whose
+//! process ended stays gone, as a logout on Linux ends that process along
+//! with Vaultime.
 //!
 //! On Windows `WebView2` reports each process that failed. A page whose own
 //! process ended loads again in a new one. `WebView2` reports a process
@@ -35,6 +37,7 @@ use tauri::{AppHandle, Manager, Runtime, Webview};
 #[cfg(windows)]
 use crate::constants::PAGE_UNRESPONSIVE_RELOAD_SECS;
 use crate::constants::{PAGE_RELOAD_SPAN_SECS, PAGE_RELOADS_MAX};
+use crate::main_thread::quitting;
 
 /// Watches the main window's webview for a process of its page that fails.
 pub fn watch_main<R: Runtime>(app: &AppHandle<R>) {
@@ -76,6 +79,16 @@ enum Reload {
     /// It waits until the window opens, for the `first` time since it
     /// loaded again.
     Held { first: bool },
+    /// It stays gone, as Vaultime quits.
+    Never,
+}
+
+impl Reload {
+    /// What a failure asks for that `ask` answers unless Vaultime is
+    /// `quitting`, which counts no reload.
+    fn unless(quitting: bool, ask: impl FnOnce() -> Reload) -> Reload {
+        if quitting { Reload::Never } else { ask() }
+    }
 }
 
 /// What a report of the page's process that stopped answering asks for.
@@ -157,14 +170,18 @@ impl Reloads {
     }
 }
 
+/// Whether the page of `app` loads again after a failure now.
+fn ask<R: Runtime>(app: &AppHandle<R>) -> Reload {
+    Reload::unless(quitting(), || {
+        app.try_state::<PageReloads>()
+            .map_or(Reload::Now, |reloads| reloads.reloads().ask(Instant::now()))
+    })
+}
+
 /// Loads the page of `webview` again after the failure `what`, unless it
-/// loaded again too often lately, see the module's doc.
+/// loaded again too often lately or Vaultime quits, see the module's doc.
 fn reload_after<R: Runtime>(webview: &Webview<R>, what: &str) {
-    let reload = webview
-        .app_handle()
-        .try_state::<PageReloads>()
-        .map_or(Reload::Now, |reloads| reloads.reloads().ask(Instant::now()));
-    match reload {
+    match ask(webview.app_handle()) {
         Reload::Now => {
             warn!("{what}, so the page loads again");
             reload_later(webview.clone());
@@ -176,6 +193,8 @@ fn reload_after<R: Runtime>(webview: &Webview<R>, what: &str) {
         Reload::Held { first: false } => {
             info!("{what}, the page loads again once the window opens");
         }
+        // Without the reason, as WebKit calls an end by the logout a crash.
+        Reload::Never => info!("the page's process ended while Vaultime quits"),
     }
 }
 
@@ -220,13 +239,10 @@ pub fn window_opened<R: Runtime>(app: &AppHandle<R>) -> bool {
 
 /// Whether the window is built again now after `WebView2`'s main process
 /// failed, which counts with the page's reloads, or waits until it opens,
-/// see the module's doc.
+/// see the module's doc. Never once Vaultime quits.
 #[cfg(windows)]
 pub fn may_rebuild<R: Runtime>(app: &AppHandle<R>) -> bool {
-    let reload = app
-        .try_state::<PageReloads>()
-        .map_or(Reload::Now, |reloads| reloads.reloads().ask(Instant::now()));
-    match reload {
+    match ask(app) {
         Reload::Now => true,
         Reload::Held { first: true } => {
             warn!(
@@ -237,6 +253,10 @@ pub fn may_rebuild<R: Runtime>(app: &AppHandle<R>) -> bool {
         }
         Reload::Held { first: false } => {
             info!("the window is built again once it opens");
+            false
+        }
+        Reload::Never => {
+            info!("the window stays gone, as Vaultime quits");
             false
         }
     }
@@ -603,6 +623,15 @@ mod tests {
             assert_eq!(reloads.ask(now), Reload::Now);
         }
         assert_eq!(reloads.ask(now), Reload::Held { first: true });
+    }
+
+    #[test]
+    fn quit_loads_no_page() {
+        let mut reloads = Reloads::default();
+        let now = Instant::now();
+        assert_eq!(Reload::unless(true, || reloads.ask(now)), Reload::Never);
+        assert!(reloads.recent.is_empty());
+        assert_eq!(Reload::unless(false, || reloads.ask(now)), Reload::Now);
     }
 
     #[test]

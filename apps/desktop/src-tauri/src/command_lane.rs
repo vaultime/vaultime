@@ -240,11 +240,10 @@ fn in_turn(
 /// their work on the blocking pool, at most `COMMAND_LANE_QUIT_WAIT_SECS`
 /// in all, so a change still waiting for the database is stored before
 /// Vaultime ends, and answers every later one with an error. Every way of
-/// quitting calls it, and only the first wait counts. From the start of the
-/// quit a wait for the window's thread gives up at once, as this may wait
-/// on that thread.
+/// quitting calls it, and only the first wait counts. The quit notes itself
+/// first, see `main_thread::note_quit`, so a wait for the window's thread
+/// gives up at once, as this may wait on that thread.
 pub fn wait_at_quit<R: Runtime>(app: &AppHandle<R>) {
-    crate::main_thread::note_quit();
     let Some(quit) = app.try_state::<QuitWait>() else {
         return;
     };

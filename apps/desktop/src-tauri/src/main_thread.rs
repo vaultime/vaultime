@@ -122,12 +122,14 @@ static QUITTING: AtomicBool = AtomicBool::new(false);
 /// Notes that a quit began, which may wait on the window's thread for the
 /// command lane, see `command_lane::wait_at_quit`. From then on
 /// `run_waiting` answers at once, and a task it posted before changes
-/// nothing, so neither waits for the other.
+/// nothing, so neither waits for the other, and a page whose process ends
+/// stays gone, see `webview_process`.
 pub(crate) fn note_quit() {
     QUITTING.store(true, Ordering::SeqCst);
 }
 
-fn quitting() -> bool {
+/// Whether a quit began, see `note_quit`.
+pub(crate) fn quitting() -> bool {
     QUITTING.load(Ordering::SeqCst)
 }
 
