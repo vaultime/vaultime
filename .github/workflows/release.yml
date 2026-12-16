@@ -32,19 +32,33 @@ env:
 # run.
 jobs:
   # In seconds, before the long checks: the tag has to be the version every
-  # file names, and a manual run checks that they agree.
+  # file names, on a commit main holds, and a manual run checks that the
+  # files agree.
   version:
     name: Version
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5 # runs 0.2 min
     steps:
+      # With the history of every branch, but only the files of this commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
       - name: Check the version
         run: |
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             python3 scripts/release-version.py --check "$GITHUB_REF_NAME"
           else
             python3 scripts/release-version.py --check "$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)"
+          fi
+      # A tag publishes to every installed app, so it has to name a commit
+      # that landed, which main's CI checked.
+      - name: Check the tag is on main
+        if: github.ref_type == 'tag'
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::The tag $GITHUB_REF_NAME names a commit main does not hold. Land it on main first."
+            exit 1
           fi
 
   checks:
