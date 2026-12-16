@@ -33,7 +33,7 @@ use crate::constants::{
     IPV6_RUNG_PREFIX_BITS, LINK_REQUESTS_PER_WINDOW_PER_LINK,
     LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT, LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT,
     MAX_CONCURRENT_OLD_PASSWORD_CHECKS, MAX_REQUESTS_PER_ACCOUNT, MAX_REQUESTS_PER_DEVICE,
-    RATE_LIMIT_KEYS_PER_RUNG, RATE_LIMIT_OWN_KEYS, RATE_WINDOW_SECS,
+    OLD_PASSWORD_CHECK_WAIT_SECS, RATE_LIMIT_KEYS_PER_RUNG, RATE_LIMIT_OWN_KEYS, RATE_WINDOW_SECS,
     REFRESHES_PER_WINDOW_PER_SESSION, SECS_PER_HOUR, SIGN_IN_FAILURES_FORGOTTEN_SECS,
     TOP_RUNG_PREFIX_BITS, UPLOAD_LOCK_WAIT_SECS,
 };
@@ -73,8 +73,9 @@ pub struct Limits {
     /// The requests without a checked credential in flight, all under one
     /// holder, see `places`.
     pub anonymous: InFlightCap<()>,
-    /// Checks of passwords of 0.7 that may run at once.
-    pub old_password_checks: tokio::sync::Semaphore,
+    /// Checks of passwords of 0.7 that may run at once, see
+    /// `old_password_check`.
+    old_password_checks: Arc<tokio::sync::Semaphore>,
 }
 
 impl Limits {
@@ -102,8 +103,35 @@ impl Limits {
             requests_by_account: InFlightCap::new(MAX_REQUESTS_PER_ACCOUNT),
             requests_by_device: InFlightCap::new(MAX_REQUESTS_PER_DEVICE),
             anonymous: InFlightCap::new(ANONYMOUS_SHARE),
-            old_password_checks: tokio::sync::Semaphore::new(MAX_CONCURRENT_OLD_PASSWORD_CHECKS),
+            old_password_checks: Arc::new(tokio::sync::Semaphore::new(
+                MAX_CONCURRENT_OLD_PASSWORD_CHECKS,
+            )),
         }
+    }
+
+    /// Runs `check` of a password of 0.7 on the blocking pool once one of
+    /// `MAX_CONCURRENT_OLD_PASSWORD_CHECKS` is free, after a wait of
+    /// `OLD_PASSWORD_CHECK_WAIT_SECS` at most, as each takes the memory its
+    /// hash asks for. The check holds its place until it ends, also once
+    /// its request went, as when the connection closed, so no more ever run
+    /// at once.
+    pub async fn old_password_check<T: Send + 'static>(
+        &self,
+        check: impl FnOnce() -> AppResult<T> + Send + 'static,
+    ) -> AppResult<T> {
+        let place = tokio::time::timeout(
+            Duration::from_secs(OLD_PASSWORD_CHECK_WAIT_SECS),
+            Arc::clone(&self.old_password_checks).acquire_owned(),
+        )
+        .await
+        .map_err(|_| AppError::too_many_requests())?
+        .map_err(|error| AppError::internal(format!("password checks are closed: {error}")))?;
+        tokio::task::spawn_blocking(move || {
+            let _place = place;
+            check()
+        })
+        .await
+        .map_err(|error| AppError::internal(format!("the password check failed: {error}")))?
     }
 
     /// Counts a sign-in try at `name` from `client` and refuses it while
@@ -973,6 +1001,35 @@ mod tests {
     /// The key of a client at `address` behind a proxy.
     fn from(address: &str) -> LimitKey {
         LimitKey::client(Ladder::of(address.parse().unwrap(), false))
+    }
+
+    #[tokio::test]
+    async fn dropped_check_keeps_its_place() {
+        // Its request went while the check runs, as when its connection closed.
+        let limits = Limits::new();
+        let (began, beginning) = std::sync::mpsc::channel();
+        let (finish, finishing) = std::sync::mpsc::channel::<()>();
+        let mut checking = Box::pin(limits.old_password_check(move || {
+            began.send(()).unwrap();
+            finishing.recv().ok();
+            Ok(())
+        }));
+        let running = tokio::task::spawn_blocking(move || beginning.recv());
+        tokio::select! {
+            _ = &mut checking => panic!("the check ended before it was let go"),
+            began = running => began.unwrap().unwrap(),
+        }
+        drop(checking);
+        let free = || limits.old_password_checks.available_permits();
+        assert_eq!(free(), MAX_CONCURRENT_OLD_PASSWORD_CHECKS - 1);
+        finish.send(()).unwrap();
+        for _ in 0..500 {
+            if free() == MAX_CONCURRENT_OLD_PASSWORD_CHECKS {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the check never gave its place back");
     }
 
     /// Fills `tier` of `limiter` with `count` keys of no client.

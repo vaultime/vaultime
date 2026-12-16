@@ -5,7 +5,6 @@
 //! and sends only a login key derived from it.
 
 use std::net::SocketAddr;
-use std::time::Duration;
 
 use argon2::Argon2;
 use argon2::password_hash::PasswordVerifier;
@@ -28,7 +27,6 @@ use crate::auth::{
     generate_refresh_token, hash_refresh_token, refresh_token_expiry,
 };
 use crate::challenges::{Lock, Purpose, SIGNATURE_HEADER, issue, signed_by_account};
-use crate::constants::OLD_PASSWORD_CHECK_WAIT_SECS;
 use crate::error::{AppError, AppResult};
 use crate::failures;
 use crate::keys::{
@@ -244,27 +242,21 @@ async fn check_old_password(
     Ok(())
 }
 
-/// Whether `password` is the one of `hash`, checked on the blocking pool a
-/// few at a time, as each check takes the memory its hash asks for.
+/// Whether `password` is the one of `hash`, checked a few at a time
+/// (`Limits::old_password_check`).
 async fn same_old_password(state: &AppState, hash: String, password: String) -> AppResult<bool> {
-    let _permit = tokio::time::timeout(
-        Duration::from_secs(OLD_PASSWORD_CHECK_WAIT_SECS),
-        state.limits.old_password_checks.acquire(),
-    )
-    .await
-    .map_err(|_| AppError::too_many_requests())?
-    .map_err(|error| AppError::internal(format!("password checks are closed: {error}")))?;
-    tokio::task::spawn_blocking(move || {
-        let hash = PasswordHash::new(&hash)
-            .map_err(|error| AppError::internal(format!("a kept password hash: {error}")))?;
-        match Argon2::default().verify_password(password.as_bytes(), &hash) {
-            Ok(()) => Ok(true),
-            Err(argon2::password_hash::Error::PasswordInvalid) => Ok(false),
-            Err(error) => Err(AppError::internal(format!("a kept password hash: {error}"))),
-        }
-    })
-    .await
-    .map_err(|error| AppError::internal(format!("the password check failed: {error}")))?
+    state
+        .limits
+        .old_password_check(move || {
+            let hash = PasswordHash::new(&hash)
+                .map_err(|error| AppError::internal(format!("a kept password hash: {error}")))?;
+            match Argon2::default().verify_password(password.as_bytes(), &hash) {
+                Ok(()) => Ok(true),
+                Err(argon2::password_hash::Error::PasswordInvalid) => Ok(false),
+                Err(error) => Err(AppError::internal(format!("a kept password hash: {error}"))),
+            }
+        })
+        .await
 }
 
 /// The keys an app of 0.8 made for an account, checked.
