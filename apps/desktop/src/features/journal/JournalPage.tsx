@@ -271,11 +271,9 @@ export function JournalPage() {
     // A day without play has no section, so the week stays at its top.
     if (!target) return;
     target.focus({ preventScroll: true });
-    const place: ScrollIntoViewOptions = { block: day ? "start" : "center", behavior: scrollMotion() };
-    target.scrollIntoView(place);
     // Screenshots are read after the week and can still grow the days above it.
     releaseJump.current();
-    releaseJump.current = holdInView(target, place);
+    releaseJump.current = holdInView(target, { block: day ? "start" : "center", behavior: scrollMotion() });
   });
   useEffect(
     () => () => {

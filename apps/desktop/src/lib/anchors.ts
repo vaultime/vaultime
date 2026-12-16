@@ -3,6 +3,7 @@
 
 import { useEffect } from "react";
 import { useLocation } from "react-router";
+import { JUMP_HOLD_SLACK_PX } from "@/lib/constants";
 
 /** The anchor of a page section, "Local backups" becomes "local-backups". */
 export function anchorOf(title: string): string {
@@ -33,24 +34,51 @@ export const PAGE_ID = "page";
 const PLAYER_MOVES = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
 
 /**
- * Keeps `target` where a jump scrolled it while the page still grows, as
- * when pictures read after the page come in above it, until the player
- * scrolls, points, touches or presses a key, or the target goes. Returns
- * what ends the hold.
+ * Scrolls `target` into view as `options` say and keeps it there while the
+ * page still grows, as when pictures read after the page come in above it,
+ * until the player scrolls, points, touches or presses a key, the page
+ * scrolls in a way the hold did not, as by its scrollbar, or the target
+ * goes. Returns what ends the hold.
  */
 export function holdInView(target: HTMLElement, options: ScrollIntoViewOptions): () => void {
   const scroller = document.getElementById(PAGE_ID);
-  if (!scroller) return () => {};
+  if (!scroller) {
+    target.scrollIntoView(options);
+    return () => {};
+  }
+  const page = scroller;
+  // Where the hold's last scroll set out from and where it goes, so a
+  // scroll between them is the hold's own, on its way or there.
+  let from = page.scrollTop;
+  let goal = from;
+  function place() {
+    from = page.scrollTop;
+    target.scrollIntoView({ ...options, behavior: "instant" });
+    goal = page.scrollTop;
+    // A smooth scroll sets out again from where the page stood, now that its goal is known.
+    if (options.behavior !== "smooth" || goal === from) return;
+    page.scrollTo({ top: from, behavior: "instant" });
+    page.scrollTo({ top: goal, behavior: "smooth" });
+  }
+  function scrolled() {
+    const top = page.scrollTop;
+    if (top < Math.min(from, goal) - JUMP_HOLD_SLACK_PX || top > Math.max(from, goal) + JUMP_HOLD_SLACK_PX) release();
+    // The way left narrows as a smooth scroll goes, so a step back is the player's.
+    else from = top;
+  }
   const observer = new ResizeObserver(() => {
-    if (target.isConnected) target.scrollIntoView(options);
+    if (target.isConnected) place();
     else release();
   });
   function release() {
     observer.disconnect();
-    for (const move of PLAYER_MOVES) scroller?.removeEventListener(move, release);
+    page.removeEventListener("scroll", scrolled);
+    for (const move of PLAYER_MOVES) page.removeEventListener(move, release);
   }
-  for (const move of PLAYER_MOVES) scroller.addEventListener(move, release, { passive: true });
-  for (const part of scroller.children) observer.observe(part);
+  place();
+  page.addEventListener("scroll", scrolled, { passive: true });
+  for (const move of PLAYER_MOVES) page.addEventListener(move, release, { passive: true });
+  for (const part of page.children) observer.observe(part);
   return release;
 }
 

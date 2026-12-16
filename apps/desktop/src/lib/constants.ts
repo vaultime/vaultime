@@ -370,6 +370,9 @@ export const JOURNAL_MIN_SPAN_PERCENT = 0.8;
 /** How long both parts of a session past midnight stay marked after a jump from one to the other, and a day after a jump to it. */
 export const JOURNAL_LINK_FLASH_MS = 1800;
 
+/** How far the page may stand from where a jump's hold scrolled it and still count as scrolled by the hold, as offsets round to device pixels. */
+export const JUMP_HOLD_SLACK_PX = 1;
+
 // Time phrases
 
 /** Below this a change of the clock shows its seconds, which tell it apart from the two minutes a session's clock may move. */
