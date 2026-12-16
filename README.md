@@ -35,7 +35,7 @@ Vaultime notices when a game starts, from any launcher, and keeps the time it wa
 - **Real playtime.** Runtime, active and idle time counted apart. Sleep never counts.
 - **Finds your games.** Steam, Xbox, Epic, GOG, EA, Ubisoft, Battle.net, Riot, HoYoPlay, Heroic, Lutris and more. Games you install later join your library by themselves, also while Vaultime runs, and any other game you add by hand. A game you own in two launchers can count as one.
 - **A journal of your play.** Every session written as a sentence beside its cover, week by week, with the screenshots you took in Steam.
-- **Stats for every year.** A calendar of every day, the hours you play and your games month by month, and a picture of your year to share.
+- **Stats for every month and year.** A calendar of every day, the hours you play and your games month by month, and a picture of your year or month to share.
 - **Your artwork, your look.** Covers from your own game folders, framed the way you like, and any accent color.
 - **Honest trust labels.** Clock jumps, crashes and most edits made outside Vaultime show up instead of hiding in a total.
 - **Linux and the Steam Deck.** X11 and Wayland, with the window in front seen on KDE Plasma, Hyprland, Sway and niri. The Deck in Desktop Mode, and in Game Mode through a Decky Loader plugin once one is published.
