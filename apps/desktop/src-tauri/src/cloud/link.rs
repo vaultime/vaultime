@@ -534,27 +534,37 @@ pub(crate) fn qr_rows(text: &str) -> Result<Vec<String>> {
 
 /// How the link this PC opened is going. Once a phone joined, `known` says
 /// which keys this PC trusts for the device it names, and once it got its
-/// sign-in, `trust` records its keys.
+/// sign-in, `trust` records its keys. Nothing holds the link while the
+/// server answers or the keys are recorded, so Approve and Close never
+/// wait for a poll.
 pub fn status(
     online: &Online,
     own: &OwnLedger,
     known: Known<'_>,
     trust: Trust<'_>,
 ) -> Result<LinkStatus> {
+    let Some(id) = opened().as_ref().map(|link| link.id.clone()) else {
+        return Ok(ended(LinkEnd::Expired));
+    };
+    let path = format!("/v2/links/{id}");
+    let reply = match online
+        .send::<LinkReply>(|server, token| server.request(Method::GET, &path, Some(token)))?
+    {
+        Ok(reply) => Some(reply),
+        Err(refusal) if refusal.status == StatusCode::NOT_FOUND => None,
+        Err(refusal) => return Err(refusal.into_error()),
+    };
     let mut guard = opened();
     let Some(link) = guard.as_mut() else {
         return Ok(ended(LinkEnd::Expired));
     };
-    let path = format!("/v2/links/{}", link.id);
-    let reply = match online
-        .send::<LinkReply>(|server, token| server.request(Method::GET, &path, Some(token)))?
-    {
-        Ok(reply) => reply,
-        Err(refusal) if refusal.status == StatusCode::NOT_FOUND => {
-            *guard = None;
-            return Ok(ended(LinkEnd::Expired));
-        }
-        Err(refusal) => return Err(refusal.into_error()),
+    // One opened anew meanwhile waits for a poll of its own.
+    if link.id != id {
+        return Ok(LinkStatus::Waiting);
+    }
+    let Some(reply) = reply else {
+        *guard = None;
+        return Ok(ended(LinkEnd::Expired));
     };
     let name = link
         .joined
@@ -567,8 +577,9 @@ pub fn status(
                 match read_request(link, reply.request.as_deref(), own, known)? {
                     Ok(joined) => link.joined = Some(joined),
                     Err(reason) => {
-                        end_on_server(online, &link.id);
                         *guard = None;
+                        drop(guard);
+                        end_on_server(online, &id);
                         return Ok(ended(reason));
                     }
                 }
@@ -584,15 +595,23 @@ pub fn status(
         "claimed" => {
             // The keys of a phone that only says it is a device known here
             // count once the player confirms them.
-            if let Some((request, _, stands)) = &link.joined
-                && stands.trusts()
-            {
-                trust(
-                    &request.device_id,
-                    &request.ledger_keys.iter().cloned().collect(),
-                )?;
+            let to_trust = link
+                .joined
+                .as_ref()
+                .filter(|(_, _, stands)| stands.trusts())
+                .map(|(request, ..)| {
+                    let keys: HashSet<String> = request.ledger_keys.iter().cloned().collect();
+                    (request.device_id.clone(), keys)
+                });
+            drop(guard);
+            // A write that fails leaves the link for the next poll.
+            if let Some((device, keys)) = to_trust {
+                trust(&device, &keys)?;
             }
-            *guard = None;
+            let mut guard = opened();
+            if guard.as_ref().is_some_and(|link| link.id == id) {
+                *guard = None;
+            }
             Ok(LinkStatus::Joined { name })
         }
         _ => {
@@ -1279,7 +1298,7 @@ mod tests {
 
     use super::super::certificate;
     use super::super::fake::{
-        TestAuthority, TestCertificate, serve, serve_tls_for, serve_tls_with,
+        TestAuthority, TestCertificate, serve, serve_tls_for, serve_tls_with, serve_with,
     };
     use super::*;
     use crate::cloud::record::Trust as RecordTrust;
@@ -1923,6 +1942,37 @@ mod tests {
         );
         assert_eq!(trusted, [("phone-1".to_owned(), phone.keys.clone())]);
         assert_eq!(served.join().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn poll_holds_no_link() {
+        // Approve and Close may take the link while the server answers a
+        // poll and while the phone's keys are recorded.
+        let _turn = turn();
+        let key = AccountKey::new().unwrap();
+        let link = opened_link("https://vaultime.example.com", &key, &any_pin());
+        let (_, request) = joined_by(&link, &device("phone-1", "b"));
+        let free = Arc::new(Mutex::new(Vec::new()));
+        let noted = Arc::clone(&free);
+        let (address, served) = serve_with(
+            vec![
+                state("joined", Some(&request)),
+                state("claimed", Some(&request)),
+            ],
+            move |_| noted.lock().unwrap().push(OPENED.try_lock().is_ok()),
+        );
+        let online = signed_in(&address, &key);
+        *opened() = Some(link);
+        let mut trust = |_: &str, _: &HashSet<String>| -> Result<()> {
+            free.lock().unwrap().push(OPENED.try_lock().is_ok());
+            Ok(())
+        };
+        for _ in 0..2 {
+            status(&online, &device("pc-1", "a"), &nobody, &mut trust).unwrap();
+        }
+        assert_eq!(*free.lock().unwrap(), [true, true, true]);
+        assert!(opened().is_none());
+        assert_eq!(served.join().unwrap().len(), 2);
     }
 
     #[test]
