@@ -21,9 +21,10 @@ Rules for `.github/`, CI, the release and their actions. They add to the root `A
   main's own runs only, never from a pull request's run, also one on main's
   ref, and every branch and tag restores them. Rust is set up by
   `.github/actions/rust`, which installs the pinned toolchain.
-- Network steps retry with bounds: apt, the emulator's install, and the
-  Android build after a failed download only
-  (`.github/actions/android-build`). A test never runs again.
+- Every job and long step has a timeout of about three times its longest
+  run with main's caches, noted beside it. Network steps retry with bounds:
+  apt, the emulator's install, and the Android build after a failed
+  download only (`.github/actions/android-build`). A test never runs again.
 - Windows runs the core's tests with its temp folder on the drive of the
   checkout, as the system drive made them take eight times as long.
 - The Mac runners are pinned to `macos-15`, raised on purpose as

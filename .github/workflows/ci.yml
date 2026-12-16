@@ -32,11 +32,14 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
 
+# Every job and long step has a timeout of about three times its longest
+# run with main's caches, which leaves room for a build without them.
 jobs:
   frontend:
     name: Frontend
     if: ${{ github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10 # runs 1.5 min
     defaults:
       run:
         working-directory: apps/desktop
@@ -65,6 +68,7 @@ jobs:
     name: Layout (Windows)
     if: ${{ github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/') }}
     runs-on: windows-latest
+    timeout-minutes: 15 # runs 3 min
     defaults:
       run:
         shell: bash
@@ -101,6 +105,7 @@ jobs:
       matrix:
         pass: [webkit, android]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15 # runs 4.5 min
     container:
       image: mcr.microsoft.com/playwright:v1.66.0-noble
       options: --ipc=host
@@ -135,6 +140,7 @@ jobs:
     name: Desktop core (Linux)
     if: ${{ github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 30 # runs 4.5 min, 10 without the cache
     defaults:
       run:
         shell: bash
@@ -151,7 +157,7 @@ jobs:
       # libSM and libICE the X session manager of the test of Vaultime's
       # client.
       - name: Install Linux dependencies
-        timeout-minutes: 10
+        timeout-minutes: 10 # runs 0.7 min
         run: |
           apt_opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
           # The runner's Microsoft source serves nothing the core needs, and
@@ -174,8 +180,10 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
         id: test
+        timeout-minutes: 15 # runs 2 min
         run: cargo test --locked 2>&1 | tee "$RUNNER_TEMP/core-tests.log"
       - name: X server and session manager tests
+        timeout-minutes: 5 # runs 0.2 min
         run: bash ../../../scripts/linux-check/x-tests.sh
       - name: Name the failed tests
         if: failure() && steps.test.outcome == 'failure'
@@ -217,6 +225,7 @@ jobs:
         if: steps.cloud.outputs.run == 'true'
       - name: Build the server image
         if: steps.cloud.outputs.run == 'true'
+        timeout-minutes: 15 # 0.1 min cached, 5 without
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: apps/api
@@ -226,6 +235,7 @@ jobs:
           cache-to: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'type=gha,mode=max,scope=e2e-server' || '' }}
       - name: Cloud round trip
         if: steps.cloud.outputs.run == 'true'
+        timeout-minutes: 10 # runs 0.3 min after the tests
         working-directory: .
         env:
           VAULTIME_E2E_IMAGE: vaultime-e2e-server
@@ -245,6 +255,7 @@ jobs:
           - platform: macOS
             os: macos-15
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40 # runs 5 min, Windows 12 before its tests left the system drive
     defaults:
       run:
         shell: bash
@@ -269,6 +280,7 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
         id: test
+        timeout-minutes: 20 # runs 3 min
         run: cargo test --locked 2>&1 | tee "$RUNNER_TEMP/core-tests.log"
       - name: Name the failed tests
         if: failure() && steps.test.outcome == 'failure'
@@ -281,6 +293,7 @@ jobs:
     name: Desktop core (Android)
     if: ${{ github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20 # runs 1 min
     defaults:
       run:
         working-directory: apps/desktop/src-tauri
@@ -312,6 +325,7 @@ jobs:
     name: Android app
     if: ${{ github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 45 # runs 14 min
     # With pipefail, so a failed build stops at the pipe into tee.
     defaults:
       run:
@@ -358,8 +372,10 @@ jobs:
           android-kept: true
           cache-on-failure: true
       - uses: ./.github/actions/android-emulator-boot
+        timeout-minutes: 10 # runs 1 min
       - name: Build the APK
         id: build
+        timeout-minutes: 25 # runs 5 min
         uses: ./.github/actions/android-build
         with:
           args: x86_64
@@ -392,6 +408,7 @@ jobs:
           key: ${{ steps.gradle-downloads.outputs.key }}
       # A server for the phone to back up to, and the APK in the emulator.
       - uses: ./.github/actions/android-emulator
+        timeout-minutes: 20 # runs 7 min
         with:
           apks: ${{ steps.build.outputs.apk }}
           screenshot: vaultime-android.png
@@ -421,6 +438,7 @@ jobs:
     name: Cloud API
     if: ${{ github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 15 # runs 1.6 min
     defaults:
       run:
         working-directory: apps/api
@@ -463,6 +481,7 @@ jobs:
           -c "SELECT pg_reload_conf()"
       - name: Test
         id: test
+        timeout-minutes: 10 # runs 1 min
         shell: bash
         run: cargo test --locked --features db-tests 2>&1 | tee "$RUNNER_TEMP/api-tests.log"
       - name: Name the failed tests
@@ -477,6 +496,7 @@ jobs:
     name: Scripts and workflows
     if: ${{ github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10 # runs 0.5 min
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install the linters
@@ -493,6 +513,7 @@ jobs:
     name: Licenses
     if: ${{ github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 5 # runs 0.2 min
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # Every file names its copyright and license, in its first lines or in
