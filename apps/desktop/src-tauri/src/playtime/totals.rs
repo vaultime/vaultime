@@ -11,11 +11,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Timelike, Utc};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
-use crate::constants::PLAY_SLICE_MS;
+use crate::constants::{PLAY_SLICE_MS, STORED_TIME_SLACK_MS};
 use crate::db::connection::Database;
 use crate::db::models::Session;
 use crate::db::repo::games;
@@ -72,10 +72,10 @@ pub(crate) fn first_play_ms(
     now_ms: i64,
 ) -> Result<Option<i64>> {
     let slice = first_stored_play_ms(conn, game_id)?;
-    // Read with a day to spare, as stored times may differ in form, then
+    // Read with time to spare, as stored times may differ in form, then
     // weighed on the clock, or past every stored time, which all start with
     // a four digit year.
-    let margin = TimeDelta::days(1).num_milliseconds();
+    let margin = STORED_TIME_SLACK_MS;
     let before = slice
         .and_then(|slice| DateTime::from_timestamp_millis(slice + margin))
         .map_or_else(|| "~".to_owned(), crate::integrity::format_timestamp);
@@ -131,10 +131,10 @@ pub(crate) fn first_line_ms(
             row.get(0)
         })
         .map_err(map_db)?;
-    // The starts within a day of the first as text, as stored times may
-    // differ in form, weighed on the clock, or every start where that one
-    // does not read.
-    let margin = TimeDelta::days(1).num_milliseconds();
+    // The starts near the first as text, as stored times may differ in
+    // form, weighed on the clock, or every start where that one does not
+    // read.
+    let margin = STORED_TIME_SLACK_MS;
     let bound = first_as_text
         .as_deref()
         .and_then(wall_ms)

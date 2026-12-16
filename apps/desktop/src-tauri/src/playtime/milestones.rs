@@ -49,7 +49,7 @@ use serde::Serialize;
 use crate::constants::{
     EARLIER_PLAYTIME_MIN_MS, MILESTONE_BACK_AWAY_MIN_MS, MILESTONE_HOURS, MILESTONE_LAUNCH_LEAD_MS,
     MILESTONE_STEP_HOURS, MILESTONE_YEAR_RECORD_MIN_EARLIER, SESSION_RECORD_MIN_EARLIER,
-    SESSION_RECORD_MIN_MS,
+    SESSION_RECORD_MIN_MS, STORED_TIME_SLACK_MS,
 };
 use crate::db::models::{EarlierPlaytime, Session};
 use crate::db::repo::annotations::{STATUS_FINISHED, counted_changes};
@@ -266,11 +266,10 @@ fn first_tracked_ms(conn: &Connection) -> Result<Option<i64>> {
     let Some(earliest) = earliest else {
         return Ok(None);
     };
-    // Stored times may differ in form, so those up to a day later weigh in
-    // on the clock.
-    let before =
-        DateTime::<Utc>::from_timestamp_millis(earliest + TimeDelta::days(1).num_milliseconds())
-            .map_or_else(|| "~".to_owned(), integrity::format_timestamp);
+    // Stored times may differ in form, so those a little later weigh in on
+    // the clock.
+    let before = DateTime::<Utc>::from_timestamp_millis(earliest + STORED_TIME_SLACK_MS)
+        .map_or_else(|| "~".to_owned(), integrity::format_timestamp);
     let starts = conn
         .prepare_cached(&format!(
             "SELECT started_at_wall FROM sessions WHERE started_at_wall < ?1 AND {TRACKED_SESSIONS}"

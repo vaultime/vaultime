@@ -280,6 +280,10 @@ pub const EARLIER_PLAYTIME_MIN_MS: i64 = 60 * 1_000;
 /// Days a current streak is first looked for in. A longer one is looked for
 /// in the whole history.
 pub const STREAK_FIRST_LOOK_DAYS: i64 = 400;
+/// How far apart a time stored in another form, like with an offset other
+/// than UTC, may sort from where it lies, so a read by stored times takes
+/// this much more on each side and then weighs each on the clock.
+pub const STORED_TIME_SLACK_MS: i64 = 24 * 60 * 60 * 1_000;
 /// A game's page suggests stepping aside once other games ran beside it for
 /// this share of its time on the clock.
 pub const STEPS_ASIDE_HINT_MIN_SHARE: f64 = 0.25;

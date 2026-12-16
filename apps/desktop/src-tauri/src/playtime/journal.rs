@@ -10,7 +10,9 @@ use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, TimeZone, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
-use crate::constants::{DAYS_PER_WEEK, SESSION_RECORD_MIN_MS, SESSION_SPREAD_MAX_MS};
+use crate::constants::{
+    DAYS_PER_WEEK, SESSION_RECORD_MIN_MS, SESSION_SPREAD_MAX_MS, STORED_TIME_SLACK_MS,
+};
 use crate::db::connection::Database;
 use crate::db::models::{EarlierPlaytime, Session};
 use crate::db::repo::annotations::{STATUS_NONE, counted_changes};
@@ -432,10 +434,10 @@ fn placed_between(
 /// Sessions that started between `from_ms` and `to_ms`, and those that may
 /// have counted time on the clock there, in the order they started.
 fn sessions_around(conn: &Connection, (from_ms, to_ms): (i64, i64)) -> Result<Vec<Session>> {
-    // Read with a day to spare, as stored times may differ in form, then
+    // Read with time to spare, as stored times may differ in form, then
     // checked on the clock. The end picks the sessions, as the weeks looked
     // at are mostly recent, and the start would pick nearly all of them.
-    let margin = TimeDelta::days(1).num_milliseconds();
+    let margin = STORED_TIME_SLACK_MS;
     let mut stmt = conn.prepare_cached(
         "SELECT * FROM sessions INDEXED BY idx_sessions_ended_at
              WHERE started_at_wall < ?2 AND (ended_at_wall IS NULL OR ended_at_wall >= ?1)",
@@ -1337,9 +1339,9 @@ fn play_before<Tz: TimeZone>(
     let year_ms = local_day(tz, first_ms)
         .and_then(|day| day.with_ordinal(1))
         .map_or(first_ms, |day| day_start_ms(tz, day));
-    // Read with a day to spare, as stored times may differ in form, then
+    // Read with time to spare, as stored times may differ in form, then
     // checked on the clock.
-    let margin = TimeDelta::days(1).num_milliseconds();
+    let margin = STORED_TIME_SLACK_MS;
     // Every game that shows as one of them.
     let recorded: BTreeSet<&str> = links
         .iter()
