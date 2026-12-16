@@ -31,7 +31,7 @@ import { monthName } from "@/lib/month-recap";
 import type { MonthStats, YearStats } from "@/lib/stats";
 import * as api from "@/lib/tauri";
 import type { ThemeMode } from "@/lib/theme";
-import { formatDate, formatHoursShort } from "@/lib/time";
+import { formatHoursShort, formatMonthAndYear } from "@/lib/time";
 import { cn, describeError } from "@/lib/utils";
 import { amountWords, plural } from "@/lib/words";
 import { drawShareCard, type CardLook } from "./share-card-draw";
@@ -121,7 +121,7 @@ export function ShareDialog({
     stats:
       month === null
         ? String(shown.stats.year)
-        : formatDate(new Date(shown.stats.year, month, 1), { month: "long", year: "numeric" }),
+        : formatMonthAndYear(new Date(shown.stats.year, month, 1)),
     over:
       month === null
         ? shown.stats.year < shown.now.getFullYear()

@@ -13,7 +13,7 @@ import { GAME_HISTORY_DAYS, GAME_HISTORY_MONTHS, LIVE_TOTALS_REFRESH_MS } from "
 import { markColors, type GameTint } from "@/lib/game-tint";
 import { groupByBucket } from "@/lib/play-totals";
 import * as api from "@/lib/tauri";
-import { parseVaultimeDate, startOfDay, toDayKey, UI_LOCALE, weekdayOf } from "@/lib/time";
+import { formatMonthAndYear, parseVaultimeDate, startOfDay, toDayKey, UI_LOCALE, weekdayOf } from "@/lib/time";
 import type { PlayBucket, PlayTotal, Session } from "@/lib/types";
 import { useRefreshWhile } from "@/lib/use-refresh-while";
 import { describeError } from "@/lib/utils";
@@ -32,7 +32,6 @@ const RANGES: Record<Range, string> = {
 const DAY_LABEL = new Intl.DateTimeFormat(UI_LOCALE, { day: "numeric", month: "short" });
 const DAY_NAME = new Intl.DateTimeFormat(UI_LOCALE, { weekday: "long", day: "numeric", month: "long" });
 const MONTH_LABEL = new Intl.DateTimeFormat(UI_LOCALE, { month: "short" });
-const MONTH_NAME = new Intl.DateTimeFormat(UI_LOCALE, { month: "long", year: "numeric" });
 
 function monthKey(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
@@ -77,7 +76,7 @@ function pointsOf(range: Exclude<Range, "calendar">, totals: PlayTotal[], now: D
   if (range === "months") {
     return Array.from({ length: GAME_HISTORY_MONTHS }, (_, index) => {
       const month = new Date(now.getFullYear(), now.getMonth() - (GAME_HISTORY_MONTHS - 1 - index), 1);
-      return point(monthKey(month), MONTH_LABEL.format(month), MONTH_NAME.format(month));
+      return point(monthKey(month), MONTH_LABEL.format(month), formatMonthAndYear(month));
     });
   }
   return Array.from({ length: now.getFullYear() - firstYear + 1 }, (_, index) => {

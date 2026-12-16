@@ -17,6 +17,7 @@ import {
   formatHoursMinutes,
   formatHoursShort,
   formatMomentOnDay,
+  formatMonthAndYear,
   isNearDay,
   formatNearDay,
   formatRelativeDay,
@@ -85,6 +86,13 @@ describe("formatDayRange", () => {
       Object.defineProperty(globalThis, "navigator", { value: { language: "de-DE" }, configurable: true });
       vi.resetModules();
     }
+  });
+});
+
+describe("formatMonthAndYear", () => {
+  it("names month with its year", () => {
+    expect(formatMonthAndYear(new Date(2026, 2, 14))).toBe("March 2026");
+    expect(formatMonthAndYear(new Date(2025, 11, 31, 23, 59))).toBe("December 2025");
   });
 });
 

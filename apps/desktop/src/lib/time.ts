@@ -235,6 +235,11 @@ export function formatDayAndMonth(date: Date): string {
   return formatDate(date, { day: "numeric", month: "long" });
 }
 
+/** "March 2026", the month of `date` with its year, in the order of the user's region. */
+export function formatMonthAndYear(date: Date): string {
+  return formatDate(date, { month: "long", year: "numeric" });
+}
+
 /**
  * "3 to 14 March", or "27 February to 2 March" across months, in the order
  * of the user's region, so "March 3 to 14" in the US. `withYear` adds the

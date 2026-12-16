@@ -18,7 +18,7 @@ import {
 import type { Phrase } from "@/lib/sentences";
 import { mostlyIn } from "@/lib/shares";
 import type { SessionShape, Streak } from "@/lib/stats";
-import { dayPartOf, formatDate, formatDayRange, type DayPart } from "@/lib/time";
+import { dayPartOf, formatDate, formatDayRange, formatMonthAndYear, type DayPart } from "@/lib/time";
 import { stableHash } from "@/lib/utils";
 import { amountWords, capitalize, countWords, durationWords, numberWords, type GameName } from "@/lib/words";
 
@@ -78,7 +78,7 @@ export function allTimeSentence({
   since: Date | null;
 }): Phrase {
   if (playedMs < MINUTE_MS || !topTitle || !since) return { before: "Nothing played yet." };
-  const lead = `${capitalize(amountWords(playedMs))} on ${countWords(daysPlayed, "day")} since ${formatDate(since, { month: "long", year: "numeric" })}.`;
+  const lead = `${capitalize(amountWords(playedMs))} on ${countWords(daysPlayed, "day")} since ${formatMonthAndYear(since)}.`;
   if (gamesCount === 1) return { before: `${lead} All of it in `, em: topTitle.within, after: "." };
   return { before: `${lead} `, em: topTitle.start, after: ledWith(top) };
 }

@@ -7,8 +7,8 @@
 import { MINUTE_MS, MONTH_RECAP_JOURNAL_DAYS, PERIOD_MIN_PLAYED_MS } from "@/lib/constants";
 import { habitOf, type Phrase } from "@/lib/sentences";
 import { daysOfMonthSoFar, type MonthStats } from "@/lib/stats";
-import { formatDate, formatDayAndMonth, parseVaultimeDate, type DayPart } from "@/lib/time";
-import type { GameStatusChange } from "@/lib/types";
+import { formatDate, formatDayAndMonth, formatMonthAndYear, parseVaultimeDate, type DayPart } from "@/lib/time";
+import type { Game, GameStatusChange } from "@/lib/types";
 import { amountWords, capitalize, countWords, DAY_PART_WORDS, numberWords, type GameName } from "@/lib/words";
 import { finishedBetween, longestSession, type LongestSession } from "@/lib/year-story";
 
@@ -105,6 +105,32 @@ export function monthRecap({
 }
 
 /**
+ * The recap of `stats`' month as a page tells it, which names a game only
+ * while it is in the library, by `looks`, and not hidden. Stats names
+ * hidden games in its rows and tiles, so there the sentence names the game
+ * played most too (`namesHiddenTop`), while the new and finished games
+ * leave them out.
+ */
+export function recapForPage(
+  stats: MonthStats,
+  {
+    looks,
+    statusChanges,
+    now,
+    namesHiddenTop = false,
+  }: {
+    looks: ReadonlyMap<string, { game: Pick<Game, "is_hidden"> }>;
+    statusChanges: GameStatusChange[];
+    now: Date;
+    namesHiddenTop?: boolean;
+  },
+): MonthRecap {
+  const named = (gameId: string) => looks.get(gameId)?.game.is_hidden === false;
+  const inLibrary = (gameId: string) => looks.has(gameId);
+  return monthRecap({ stats, statusChanges, named, leads: namesHiddenTop ? inLibrary : named, now });
+}
+
+/**
  * The month the journal recaps on `today` ("2026-12-03"), the month before,
  * January as 0, while `today` is among the first days of its month, else
  * null.
@@ -119,7 +145,7 @@ export function recapMonthOf(today: string): { year: number; month: number } | n
 /** "November", or "November 2025" for a month of another year than `now`'s. */
 export function monthName(year: number, month: number, now = new Date()): string {
   const date = new Date(year, month, 1);
-  return formatDate(date, year === now.getFullYear() ? { month: "long" } : { month: "long", year: "numeric" });
+  return year === now.getFullYear() ? formatDate(date, { month: "long" }) : formatMonthAndYear(date);
 }
 
 /**

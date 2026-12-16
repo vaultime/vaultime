@@ -5,7 +5,7 @@ import { memo, useCallback, useMemo, useRef, useState, type CSSProperties, type 
 import { DAYS_PER_WEEK, HEATMAP_MONTHS_BELOW_PX, MONTHS_PER_YEAR } from "@/lib/constants";
 import type { BucketPlay } from "@/lib/play-totals";
 import { heatLevel } from "@/lib/stats";
-import { startOfDay, toDayKey, UI_LOCALE, weekdayOf } from "@/lib/time";
+import { formatMonthAndYear, startOfDay, toDayKey, UI_LOCALE, weekdayOf } from "@/lib/time";
 import { useTextWidth } from "@/lib/use-width";
 import { cn } from "@/lib/utils";
 import { cardPosition, describePlay, type GameLabel } from "./play-card";
@@ -34,7 +34,6 @@ const DAY_NAME = new Intl.DateTimeFormat(UI_LOCALE, { weekday: "long", day: "num
 const DAY_NAME_AND_YEAR = new Intl.DateTimeFormat(UI_LOCALE, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 const MONTH_SHORT = new Intl.DateTimeFormat(UI_LOCALE, { month: "short" });
 const MONTH_LONG = new Intl.DateTimeFormat(UI_LOCALE, { month: "long" });
-const MONTH_AND_YEAR = new Intl.DateTimeFormat(UI_LOCALE, { month: "long", year: "numeric" });
 /** The names of the days, Monday first, from a week that starts on a Monday. */
 const weekdayNames = (weekday: "narrow" | "short") =>
   Array.from({ length: DAYS_PER_WEEK }, (_, index) =>
@@ -159,7 +158,7 @@ function Heatmap({
       <div ref={frame} className="relative">
         <div
           role="grid"
-          aria-label={`Time played on every day of ${month === null ? year : MONTH_AND_YEAR.format(first)}. Arrow keys move between days, Enter opens the day in the journal.`}
+          aria-label={`Time played on every day of ${month === null ? year : formatMonthAndYear(first)}. Arrow keys move between days, Enter opens the day in the journal.`}
           aria-activedescendant={focused ? cellId(focused) : undefined}
           tabIndex={0}
           onKeyDown={onKeyDown}

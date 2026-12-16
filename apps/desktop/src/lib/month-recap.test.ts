@@ -7,7 +7,7 @@ import { estimateMonthPlay } from "@/test/play-estimates";
 import { at, session } from "@/test/sessions";
 import type { GameStatusChange, Session } from "@/lib/types";
 import { gameName } from "@/lib/words";
-import { monthName, monthRecap, monthSentence, recapMonthOf } from "./month-recap";
+import { monthName, monthRecap, monthSentence, recapForPage, recapMonthOf } from "./month-recap";
 import type { Phrase } from "./sentences";
 import { monthStats } from "./stats";
 
@@ -131,6 +131,25 @@ describe("monthSentence", () => {
     expect(text(monthSentence(recap, titleOf, NOW))).toMatch(
       /^Two hours on two days since Vaultime began counting on 19 September\. /,
     );
+  });
+});
+
+describe("recapForPage", () => {
+  it("names games by the library", () => {
+    // The game played most is hidden, the other one shown, and a removed game is in neither.
+    const stats = monthStats(2026, 8, estimateMonthPlay(SEPTEMBER, 2026, 9, NOW.getTime()));
+    const looks = new Map([
+      ["a", { game: { is_hidden: true } }],
+      ["b", { game: { is_hidden: false } }],
+    ]);
+    const journal = recapForPage(stats, { looks, statusChanges: [], now: NOW });
+    expect(journal.game).toBeNull();
+    expect(journal.newGames.map((each) => each.gameId)).toEqual(["b"]);
+    const onStats = recapForPage(stats, { looks, statusChanges: [], now: NOW, namesHiddenTop: true });
+    expect(onStats.game?.gameId).toBe("a");
+    expect(onStats.newGames.map((each) => each.gameId)).toEqual(["b"]);
+    looks.delete("a");
+    expect(recapForPage(stats, { looks, statusChanges: [], now: NOW, namesHiddenTop: true }).game).toBeNull();
   });
 });
 

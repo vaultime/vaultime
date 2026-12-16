@@ -32,7 +32,7 @@ import {
   STATS_TOP_GAMES,
 } from "@/lib/constants";
 import { markColors, tintForTitle } from "@/lib/game-tint";
-import { monthName, monthRecap, monthSentence, type MonthRecap } from "@/lib/month-recap";
+import { monthName, monthSentence, recapForPage, type MonthRecap } from "@/lib/month-recap";
 import type { GamePlay } from "@/lib/play-totals";
 import { percentOf, rankedPart, tookPercent } from "@/lib/shares";
 import { useRefreshWhile } from "@/lib/use-refresh-while";
@@ -59,6 +59,7 @@ import {
   formatDayRange,
   formatHoursMinutes,
   formatHoursShort,
+  formatMonthAndYear,
   parseVaultimeDate,
   startOfDay,
   toDayKey,
@@ -111,7 +112,7 @@ function monthColumns(stats: YearStats): PeriodColumn[] {
     return {
       short: formatDate(month, { month: "short" }),
       narrow: formatDate(month, { month: "narrow" }),
-      long: formatDate(month, { month: "long", year: "numeric" }),
+      long: formatMonthAndYear(month),
       play,
     };
   });
@@ -309,17 +310,10 @@ export function StatsPage() {
   const year = failed ? askedYear : (yearShown?.year ?? askedYear);
   const current = year === thisYear;
   const monthCurrent = headedMonth !== null && monthIndex(headedMonth) === monthIndex(thisMonth);
+  // Hidden games count in the hours, and the sentence names the one played
+  // most, as the rows and tiles name them, while the new and finished games leave them out.
   const recap: MonthRecap | null =
-    monthShown &&
-    monthRecap({
-      stats: monthShown,
-      statusChanges,
-      // Hidden games count in the hours, and the sentence names the one played
-      // most, as the rows and tiles name them, while the new and finished games leave them out.
-      named: (gameId) => byGame.get(gameId)?.game.is_hidden === false,
-      leads: (gameId) => byGame.has(gameId),
-      now: shownAt,
-    });
+    monthShown && recapForPage(monthShown, { looks: byGame, statusChanges, now: shownAt, namesHiddenTop: true });
   // The game played most, as the core picks it, quoted by the part it ranks by.
   const top = stats.split[0];
   const ranked = rankedPart(top ?? { activeMs: 0, runtimeMs: 0 }, stats);
@@ -387,7 +381,7 @@ export function StatsPage() {
               ? `Stats, since ${all.firstDay.getFullYear()}`
               : "Stats"
             : headedMonth
-              ? `Stats, ${formatDate(new Date(headedMonth.year, headedMonth.month, 1), { month: "long", year: "numeric" })}`
+              ? `Stats, ${formatMonthAndYear(new Date(headedMonth.year, headedMonth.month, 1))}`
               : `Stats, ${year}`
         }
         title={

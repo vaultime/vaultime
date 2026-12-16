@@ -19,7 +19,7 @@ import {
   MONTH_RECAP_MIN_PLAYED_MS,
 } from "@/lib/constants";
 import { BRAND_TINT, tintWash } from "@/lib/game-tint";
-import { monthName, monthRecap, monthSentence } from "@/lib/month-recap";
+import { monthName, monthSentence, recapForPage } from "@/lib/month-recap";
 import { CAN } from "@/lib/platform";
 import { SETTINGS } from "@/lib/settings";
 import { monthKey, parseMonthKey, type MonthStats } from "@/lib/stats";
@@ -117,13 +117,8 @@ function Recap({
 }) {
   const { looks: byGame, covers, statusChanges } = useLibrary();
   const [sharing, setSharing] = useState(false);
-  const recap = monthRecap({
-    stats,
-    statusChanges,
-    // Hidden games count in the hours but are never named.
-    named: (gameId) => byGame.get(gameId)?.game.is_hidden === false,
-    now,
-  });
+  // Hidden games count in the hours but are never named.
+  const recap = recapForPage(stats, { looks: byGame, statusChanges, now });
   const name = monthName(recap.year, recap.month, now);
   const titleOf = (gameId: string) => gameName(byGame.get(gameId)?.game.title);
   const coverOf = (gameId: string) => covers[gameId] ?? null;
