@@ -17,9 +17,13 @@ cd /src/apps/desktop/src-tauri || exit 1
 rustup toolchain install >/dev/null
 run cargo fmt --check
 run cargo clippy --locked --all-targets -q -- -D warnings
-run cargo test --locked -q
-# The tests that start X servers and an X session manager of their own.
-run cargo test --locked -q -- --ignored platform::gamescope::tests game_mode::runner::tests platform::session_end::xsmp::tests
+# The tests write the TypeScript types of what the core sends into a
+# folder of their own, which has to match the ones in the checkout, as CI
+# checks against the commit.
+bindings=$(mktemp -d)
+run env TS_RS_EXPORT_DIR="$bindings" cargo test --locked -q
+run bash /src/scripts/linux-check/x-tests.sh -q
+run diff -r "$bindings" /src/apps/desktop/src/lib/bindings
 
 cd /src/apps/api || exit 1
 run cargo fmt --check

@@ -128,20 +128,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  desktop:
-    name: Desktop core (${{ matrix.platform }})
+  # The core on Linux, with the checks only Linux runs: the format, the
+  # tests that start X servers, the generated types and the cloud round
+  # trip.
+  desktop-linux:
+    name: Desktop core (Linux)
     if: ${{ github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: Linux
-            os: ubuntu-24.04
-          - platform: Windows
-            os: windows-latest
-          - platform: macOS
-            os: macos-latest
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
     defaults:
       run:
         shell: bash
@@ -153,11 +146,11 @@ jobs:
           workspaces: apps/desktop/src-tauri
       # A mirror that stalls fails the step within minutes instead of holding
       # the job for hours: apt gives up on a silent connection and tries again.
-      # dbus-daemon runs the bus of the tests' fake KWin, Xvfb the X servers
-      # of the tests of gamescope's reader, libSM and libICE the X session
-      # manager of the test of Vaultime's client.
+      # dbus-daemon runs the buses of the tests' fakes of KWin, gnome-session
+      # and logind, Xvfb the X servers of the tests of gamescope's reader,
+      # libSM and libICE the X session manager of the test of Vaultime's
+      # client.
       - name: Install Linux dependencies
-        if: runner.os == 'Linux'
         timeout-minutes: 10
         run: |
           apt_opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
@@ -168,36 +161,33 @@ jobs:
           sudo apt-get "${apt_opts[@]}" update
           sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
             libayatana-appindicator3-dev librsvg2-dev dbus-daemon xvfb libsm6 libice6
-      # The Tauri build script needs the frontend folder to exist.
-      - run: mkdir -p ../dist
+      # The Tauri build script needs the frontend folder to exist. The tests
+      # write the TypeScript types of what the core sends into a folder of
+      # their own, compared with the committed ones below.
+      - name: Prepare the build
+        run: |
+          mkdir -p ../dist
+          echo "TS_RS_EXPORT_DIR=$RUNNER_TEMP/bindings" >> "$GITHUB_ENV"
       - name: Format
-        if: runner.os == 'Linux'
         run: cargo fmt --check
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
-      # Cleared first, so a file no type writes any more shows as removed.
-      - name: Clear generated types
-        if: runner.os == 'Linux'
-        run: rm -rf ../src/lib/bindings
       - name: Test
         run: cargo test --locked
       - name: X server and session manager tests
-        if: runner.os == 'Linux'
-        run: cargo test --locked -- --ignored platform::gamescope::tests game_mode::runner::tests platform::session_end::xsmp::tests
-      # The tests write the TypeScript types of what the core sends, which
-      # have to be committed as written.
+        run: bash ../../../scripts/linux-check/x-tests.sh
       - name: Generated types
-        if: runner.os == 'Linux'
         run: |
-          stale=$(git status --porcelain -- ../src/lib/bindings)
-          test -z "$stale" || { echo "$stale"; echo "commit what cargo test wrote to src/lib/bindings"; exit 1; }
+          if ! diff -r "$TS_RS_EXPORT_DIR" ../src/lib/bindings; then
+            echo "::error::src/lib/bindings differs from what cargo test writes. Run cargo test in apps/desktop/src-tauri and commit what it wrote."
+            exit 1
+          fi
       # The cloud round trip of scripts/cloud-e2e.sh, for every release and
       # whenever the server, the cloud client, the backups, the ledger, the
       # core's database code and migrations, its constants or its crates
       # changed. It reuses the tests built above.
       - name: Look for cloud changes
         id: cloud
-        if: runner.os == 'Linux'
         working-directory: .
         env:
           EVENT: ${{ github.event_name }}
@@ -235,6 +225,34 @@ jobs:
         env:
           VAULTIME_E2E_IMAGE: vaultime-e2e-server
         run: bash scripts/cloud-e2e.sh
+
+  desktop:
+    name: Desktop core (${{ matrix.platform }})
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Windows
+            os: windows-latest
+          - platform: macOS
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/desktop/src-tauri
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/rust
+        with:
+          workspaces: apps/desktop/src-tauri
+      # The Tauri build script needs the frontend folder to exist.
+      - run: mkdir -p ../dist
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked
 
   # The core has to keep compiling for phones, where the desktop parts are
   # left out.
