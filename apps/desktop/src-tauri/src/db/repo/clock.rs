@@ -69,7 +69,9 @@ fn next_at(conn: &Connection, wall_ms: i64) -> Result<i64> {
         .prepare_cached(&NEWEST)?
         .query_row([], |row| row.get(0))?;
     let now = of_wall_ms(wall_ms).min(WALL_LIMIT);
-    Ok(now.max(newest.unwrap_or(0).saturating_add(1)))
+    // Never 0 or less, which mark the choices from before the clock, also
+    // where the wall clock reads before 1970.
+    Ok(now.max(newest.unwrap_or(0).saturating_add(1)).max(1))
 }
 
 /// A filter in SQL for the rows whose `column` holds a number the clock
@@ -156,6 +158,24 @@ mod tests {
             )?;
             // Changes made there count on, far below what a merge takes.
             assert_eq!(next_at(conn, i64::MAX)?, WALL_LIMIT + 1);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn clock_stays_above_zero() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            // A wall clock before 1970 in an empty library.
+            assert_eq!(next_at(conn, -1)?, 1);
+            // A library whose newest number is a choice of a game's own.
+            conn.execute(
+                "INSERT INTO game_choices (game_id, choice, value, clock)
+                 VALUES ('a', 'favorite', '1', ?1)",
+                [crate::constants::CHOICE_OWN_CLOCK],
+            )?;
+            assert_eq!(next_at(conn, i64::MIN)?, 1);
             Ok(())
         })
         .unwrap();
