@@ -38,7 +38,9 @@ Rules for `.github/`, CI, the release and their actions. They add to the root `A
   `.github/actions/gradle`, which puts Google's mirror of Maven Central
   first for CI alone.
 - ShellCheck and actionlint come in the versions of
-  `.github/linters/requirements.txt`.
+  `.github/linters/requirements.txt`. ShellCheck reads the bash steps of
+  the actions too, which `scripts/action-shells.mjs` writes out, as
+  actionlint reads those of the workflows only.
 
 ## Release
 

@@ -521,6 +521,12 @@ jobs:
         run: shellcheck scripts/*.sh scripts/linux-check/*.sh packaging/*/*.sh deploy/vps/install-site.sh
       - name: Workflows
         run: actionlint -shellcheck "$(command -v shellcheck)"
+      # actionlint reads the workflows' steps, never the actions'.
+      - name: Shell steps of the actions
+        run: |
+          steps="$RUNNER_TEMP/action-steps"
+          node scripts/action-shells.mjs "$steps"
+          shellcheck "$steps"/*.sh
 
   licenses:
     name: Licenses

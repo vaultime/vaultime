@@ -73,6 +73,8 @@ export const RULES = [
   [/^scripts\/linux-check\//, ["core", "lint"]],
   // The sample pages and the Android build write the notices with it.
   [/^scripts\/third-party-notices\.mjs$/, ["frontend", "layout", "android"]],
+  // The lint job checks the actions' bash steps with it.
+  [/^scripts\/action-shells(\.test)?\.mjs$/, ["frontend", "lint"]],
   [/^scripts\/[^/]+\.sh$/, ["lint"]],
   [/^scripts\//, ["frontend"]],
   [/^packaging\/android\//, ["android", "lint"]],

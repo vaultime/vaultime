@@ -40,6 +40,7 @@ const SAMPLES = [
   ["scripts/cloud-e2e.sh", ["cloud", "lint"]],
   ["scripts/linux-check/check.sh", ["core", "lint"]],
   ["scripts/third-party-notices.mjs", ["android", "frontend", "layout"]],
+  ["scripts/action-shells.mjs", ["frontend", "lint"]],
   ["scripts/mac-clippy.sh", ["lint"]],
   ["scripts/release-version.py", ["frontend"]],
   ["packaging/android/smoke-test.sh", ["android", "lint"]],
