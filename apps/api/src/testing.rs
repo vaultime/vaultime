@@ -854,6 +854,24 @@ pub async fn until_held_up(db: &PgPool) {
     panic!("no request waited for a lock");
 }
 
+/// Waits until no request id is claimed by a request that runs, as once
+/// the release of a claim, which runs on a task of its own, went through.
+pub async fn until_claims_free(db: &PgPool) {
+    for _ in 0..1000 {
+        let running: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM cloud_replays WHERE state = 'running')",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        if !running {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("a claim was never released");
+}
+
 /// Makes every delete of a row of `table` fail, as a database that breaks
 /// would, until `allow_deletes`.
 pub async fn refuse_deletes(db: &PgPool, table: &str) {

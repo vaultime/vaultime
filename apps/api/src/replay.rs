@@ -9,10 +9,11 @@
 //! drops what it made, and is told to ask again in a moment. The change
 //! stores its answer in its own transaction, so an answer is stored exactly
 //! when the change happened, and a resend gets that answer. A refusal or a
-//! rollback frees the claim, so a resend runs anew, and a server stopped mid
-//! request leaves the claim to its deadline, after which a resend takes it
-//! over. The same id with another request is refused, as only a bug sends
-//! that.
+//! rollback frees the claim, on a task of its own, so the answer waits for
+//! no database and a resend runs anew, or, in the moment before the claim
+//! went, is asked to try again. A server stopped mid request leaves the
+//! claim to its deadline, after which a resend takes it over. The same id
+//! with another request is refused, as only a bug sends that.
 //!
 //! An id is claimed in a scope: the device of a signed-in change, or the
 //! account of a move from 0.7, read from its token's signature before the
@@ -752,7 +753,8 @@ async fn replayed(db: &PgPool, status: i16, plain: &[u8]) -> AppResult<Response>
 }
 
 /// Runs the route of a request that holds `claim`, until `deadline`, and
-/// frees the claim when the route stored no answer.
+/// frees the claim when the route stored no answer, on a task of its own
+/// (`Held`), so the answer waits for no database.
 async fn run(mut held: Held, mut request: Request, next: Next, deadline: Instant) -> Response {
     if let Some(claim) = &held.0 {
         request.extensions_mut().insert(claim.clone());
@@ -762,18 +764,21 @@ async fn run(mut held: Held, mut request: Request, next: Next, deadline: Instant
         .unwrap_or_else(|_| {
             AppError::internal("a request ran past the deadline of its id").into_response()
         });
-    if let Some(claim) = &held.0
-        && !(claim.stored.load(Ordering::SeqCst) && response.status().is_success())
+    if held
+        .0
+        .as_ref()
+        .is_some_and(|claim| claim.stored.load(Ordering::SeqCst) && response.status().is_success())
     {
-        claim.free().await;
+        held.0 = None;
     }
-    held.0 = None;
     response
 }
 
-/// Frees the claim of a request dropped before its route ended, as when its
-/// connection closed, also while the claim was made. A route whose answer
-/// is stored keeps it, as the claim frees only a row that still runs.
+/// Frees the claim it holds as it drops, on a task of its own: that of a
+/// request whose route stored no answer, and of one dropped before its
+/// route ended, as when its connection closed, also while the claim was
+/// made. A route whose answer is stored keeps it, as the claim frees only a
+/// row that still runs.
 struct Held(Option<Claim>);
 
 impl Drop for Held {
@@ -1326,7 +1331,8 @@ mod db_tests {
         assert_eq!(resent.status(), StatusCode::NO_CONTENT);
         assert_eq!(resent.headers()[REPLAYED_HEADER], "true");
 
-        // The resend runs anew and is refused again, not told to wait.
+        // The resend runs anew once the claim went, and is refused again,
+        // not told to wait.
         let id = new_id();
         for _ in 0..2 {
             let refused = send("/refused", id.clone()).await.unwrap();
@@ -1335,8 +1341,67 @@ mod db_tests {
                 .unwrap();
             let body: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(error_of(&body), ("conflict", "refused after all"));
+            until_rows(&db, 1).await;
         }
-        assert_eq!(rows(&db).await, 1, "only the lost answer stays");
+    }
+
+    /// Waits until `cloud_replays` holds `count` rows, as once a claim's
+    /// release on a task of its own went through.
+    async fn until_rows(db: &PgPool, count: i64) {
+        for _ in 0..500 {
+            if rows(db).await == count {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("cloud_replays never held {count} rows");
+    }
+
+    #[sqlx::test]
+    async fn answer_waits_for_no_release(db: PgPool) {
+        // The release of a refused change's claim waits for a lock the test
+        // holds.
+        let server = Server::new(db.clone());
+        let (_, desk) = signed_up(&server).await;
+        let state = server.state.clone();
+        let device = from_fn_with_state((state.clone(), Scope::Device), claimed);
+        let routes = Router::new()
+            .route("/refused", post(refused_before_commit.layer(device)))
+            .with_state(state);
+        sqlx::query(
+            "CREATE FUNCTION held() RETURNS trigger LANGUAGE plpgsql
+             AS $$ BEGIN PERFORM pg_advisory_xact_lock(7); RETURN OLD; END $$",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER held BEFORE DELETE ON cloud_replays
+             FOR EACH ROW EXECUTE FUNCTION held()",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let mut holding = db.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(7)")
+            .execute(&mut *holding)
+            .await
+            .unwrap();
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/refused")
+            .header("authorization", format!("Bearer {}", desk.access))
+            .header(ID_HEADER, format!("\"{}\"", new_id()))
+            .body(Body::empty())
+            .unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(5), routes.oneshot(request))
+            .await
+            .expect("the answer waited for the claim's release")
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::CONFLICT);
+        assert_eq!(rows(&db).await, 1, "the claim waits for its release");
+        holding.rollback().await.unwrap();
+        until_rows(&db, 0).await;
     }
 
     /// Every row of `cloud_replays` as text, as a dump of the table holds it.
@@ -1410,7 +1475,7 @@ mod db_tests {
         }
         assert_eq!(send(Some(new_id())).await, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(send(None).await, StatusCode::BAD_REQUEST, "no id, no count");
-        assert_eq!(rows(&db).await, 0);
+        until_rows(&db, 0).await;
     }
 
     #[sqlx::test]

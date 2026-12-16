@@ -413,7 +413,9 @@ mod tests {
     use sqlx::PgPool;
 
     use crate::constants::MAX_LINK_GRANT_HEX_CHARS;
-    use crate::testing::{NewAccount, Server, Session, new_id, tag, until_held_up};
+    use crate::testing::{
+        NewAccount, Server, Session, new_id, tag, until_claims_free, until_held_up,
+    };
 
     /// The token of a link's QR code and the id the server knows it by.
     fn token(byte: u8) -> (String, String) {
@@ -596,6 +598,8 @@ mod tests {
         let waiting = ask().await;
         assert_eq!(waiting.status, StatusCode::ACCEPTED, "{}", waiting.body);
         assert!(!waiting.replayed());
+        // An ask in the moment before its claim went would be told to wait.
+        until_claims_free(&server.db).await;
         let (status, answer) =
             approve(&server, &anna, &pc, &id, &approval("phone-1", &secret)).await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
