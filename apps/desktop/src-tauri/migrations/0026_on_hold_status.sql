@@ -7,8 +7,11 @@
 -- refers to the table, so the old one may go, and its indexes with it.
 --
 -- A change whose game is gone, which only a copy made with foreign keys off
--- can leave behind, would stop the copy and keep the database from opening,
--- so it goes, as removing its game takes its changes along.
+-- can leave behind, would stop the copy and keep the database from opening.
+-- A library gets a stand-in for each game its sessions name before it
+-- migrates (`dangling::fill_before_migrating`), so such a change stays, and
+-- one of a game nothing else names goes, as removing its game takes its
+-- changes along.
 
 ALTER TABLE game_status_changes RENAME TO game_status_changes_before;
 

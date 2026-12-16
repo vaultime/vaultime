@@ -8,10 +8,12 @@ Rules for `apps/desktop/src-tauri/src/db/`, the schema, its migrations and the r
   changes. A test makes a migration that changes a table raise the version,
   and one that writes rows raise it or say why their meaning stays.
 - A migration that copies rows into a table made anew takes only rows
-  whose parents are there, as `0026` does, since a start migrates before
-  it gives rows that point at nothing their stand-ins (`db::dangling`).
-  One that makes `sessions` or `earlier_playtime` anew adds the stand-ins
-  of their games and devices first, so no play goes.
+  whose parents are there, as `0026` does. Before its migrations a library
+  gets the stand-ins of its rows that point at nothing, on its own schema
+  (`dangling::fill_before_migrating`), as a staged backup does
+  (`dangling::fill_staged`), and no migration runs where that failed. One
+  that makes `sessions` or `earlier_playtime` anew adds the stand-ins of
+  their games and devices first, so no play goes.
 - Every foreign key needs its fix in the stand-in fill of `db::dangling`,
   which a test asks for.
 - Run `scripts/cloud-e2e.sh` after a migration that raises

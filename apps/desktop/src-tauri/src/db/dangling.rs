@@ -32,20 +32,24 @@
 //! it, see `ledger::settle_at_start`, without waiting for the ledger key. A
 //! fill that fails is tried again with each read of the key and at the next
 //! start, and nothing is shared, backed up or merged meanwhile, see
-//! `ensure_none`. The staged copy of every backup is filled too, on the
-//! schema of the version that made it, before its check, see `fill_staged`,
-//! so a restore, a copied data folder and a merge take it in with all its
-//! play. All of it goes in one transaction, so nothing is ever half filled.
+//! `ensure_none`. A library that updates is filled on the schema of its
+//! version before its migrations, see `fill_before_migrating`, and the
+//! staged copy of every backup is filled too, on the schema of the version
+//! that made it, before its check, see `fill_staged`, so no migration drops
+//! a row a stand-in keeps, and a restore, a copied data folder and a merge
+//! take a backup in with all its play. All of it goes in one transaction,
+//! so nothing is ever half filled.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use log::warn;
-use rusqlite::{Connection, ToSql, params};
+use rusqlite::{Connection, ToSql, Transaction, TransactionBehavior, params};
 
-use crate::constants::STAND_IN_PLATFORM;
+use crate::constants::{PLAY_SLICES_VERSION_SETTING, STAND_IN_PLATFORM};
 use crate::db::connection::Database;
 use crate::db::models::GameMetadata;
+use crate::db::repo::clock;
 use crate::error::{Result, VaultimeError};
 use crate::integrity::{self, ledger};
 
@@ -145,6 +149,11 @@ impl Reference {
     /// version may lack with its table.
     fn present(&self, conn: &Connection) -> Result<bool> {
         Ok(columns_of(conn, self.table)?.contains(self.column))
+    }
+
+    /// Whether `conn` holds the column and a row of it names nothing.
+    fn dangles(&self, conn: &Connection) -> Result<bool> {
+        Ok(self.present(conn)? && self.names_nothing(conn)?)
     }
 
     /// Whether a row of the table names nothing. It steps from key to key
@@ -485,31 +494,100 @@ pub(crate) fn fill_staged(path: &Path, source: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// Gives the rows of the library of `conn` that point at nothing what they
+/// name, as `fill` does, on the tables and columns of its version, before
+/// the migrations that bring it to this one, as `fill_staged` does for a
+/// backup, since a migration that makes a table anew takes only the rows
+/// whose parents are there. Its slices are built again at the start, as
+/// their version goes with the fill, see `slices::ensure_version`, and a
+/// library that holds the choices shows them on its stand-ins. A fill that
+/// fails leaves the library as it was, and no migration may run over it. A
+/// library without such rows, like the staged copy of a backup once filled,
+/// keeps every remembered check.
+pub(crate) fn fill_before_migrating(conn: &Connection) -> Result<()> {
+    let mut dangling = false;
+    for reference in REFERENCES {
+        match reference.dangles(conn) {
+            Ok(found) => dangling |= found,
+            Err(VaultimeError::Busy(problem)) => return Err(VaultimeError::Busy(problem)),
+            // A damaged page alone keeps no library from its update, as the
+            // play a rescue brings would stay out with it. Where another
+            // table holds such rows, the fill meets the page and fails.
+            Err(problem) => warn!("{} did not read: {problem}", reference.table),
+        }
+    }
+    if !dangling {
+        return Ok(());
+    }
+    let this = ledger::this_device().ok();
+    let fill = || {
+        let transaction = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+        let filled = fill_in(&transaction, this.as_deref())?;
+        if columns_of(&transaction, "game_choices")?.contains("clock") {
+            // As migration 0029 does, which comes after, since one that is
+            // no whole number does not read.
+            clock::bring_table_in_range(&transaction, "main", "game_choices")?;
+            crate::db::repo::choices::show_all(&transaction)?;
+        }
+        transaction.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            [PLAY_SLICES_VERSION_SETTING],
+        )?;
+        transaction.commit()?;
+        Ok(filled)
+    };
+    let filled: Result<BTreeMap<&'static str, usize>> = fill();
+    // Remembered checks go by row numbers, which removed rows give up, also
+    // where the fill rolled back.
+    integrity::forget_checks();
+    let listed: Vec<String> = filled?
+        .iter()
+        .map(|(table, count)| format!("{table} {count}"))
+        .collect();
+    warn!(
+        "gave rows that pointed at a game, a session or a device the library lacks stand-ins before its update and removed what still pointed at nothing: {}",
+        listed.join(", ")
+    );
+    Ok(())
+}
+
 /// Marks the stand-in devices of the staged backup `staged`, once its
 /// migrations ran, as merged and names them, see `number_stand_ins`, where
 /// `fill_staged` could not, as the version that made it kept no such mark
 /// or name.
 pub(crate) fn merge_staged(staged: &Database) -> Result<()> {
-    staged.with_conn(|conn| {
-        conn.execute(
-            "UPDATE devices SET merged_at = ?2 WHERE platform = ?1 AND merged_at IS NULL",
-            rusqlite::params![STAND_IN_PLATFORM, integrity::now_timestamp()],
-        )?;
-        let unnamed: Vec<String> = {
-            let mut stmt =
-                conn.prepare("SELECT id FROM devices WHERE platform = ?1 AND name IS NULL")?;
-            let rows = stmt.query_map([STAND_IN_PLATFORM], |row| row.get(0))?;
-            rows.collect::<rusqlite::Result<_>>()?
-        };
-        number_stand_ins(conn, Numbered::Devices, &unnamed)
-    })
+    staged.with_conn(|conn| merge_stand_in_devices(conn, None))
+}
+
+/// Marks the stand-in devices of `conn` but `this` as merged and names
+/// them, see `number_stand_ins`, where the version that added them kept no
+/// such mark or name. Each migration of a library leaves this done, see
+/// `migrate`, after a fill before it.
+pub(crate) fn merge_stand_in_devices(conn: &Connection, this: Option<&str>) -> Result<()> {
+    // A database of a version before devices were merged and named.
+    let columns = columns_of(conn, "devices")?;
+    if !columns.contains("merged_at") || !columns.contains("name") {
+        return Ok(());
+    }
+    conn.execute(
+        "UPDATE devices SET merged_at = ?2
+         WHERE platform = ?1 AND merged_at IS NULL AND id IS NOT ?3",
+        rusqlite::params![STAND_IN_PLATFORM, integrity::now_timestamp(), this],
+    )?;
+    let unnamed: Vec<String> = {
+        let mut stmt =
+            conn.prepare("SELECT id FROM devices WHERE platform = ?1 AND name IS NULL")?;
+        let rows = stmt.query_map([STAND_IN_PLATFORM], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    number_stand_ins(conn, Numbered::Devices, &unnamed)
 }
 
 /// Whether a row of `conn` points at nothing, by every foreign key its
 /// tables hold.
 fn points_at_nothing(conn: &Connection) -> Result<bool> {
     for reference in REFERENCES {
-        if reference.present(conn)? && reference.names_nothing(conn)? {
+        if reference.dangles(conn)? {
             return Ok(true);
         }
     }

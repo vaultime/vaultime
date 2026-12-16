@@ -208,6 +208,7 @@ fn apply(conn: &Connection, migrations: &[(&str, &str)]) -> Result<()> {
         )));
     }
 
+    let mut pending = Vec::new();
     for &(name, sql) in migrations {
         let applied: bool = conn
             .query_row(
@@ -218,22 +219,58 @@ fn apply(conn: &Connection, migrations: &[(&str, &str)]) -> Result<()> {
             .map_err(|error| {
                 VaultimeError::Database(format!("failed to check migration {name}: {error}"))
             })?;
-
-        if applied {
-            continue;
+        if !applied {
+            pending.push((name, sql));
         }
+    }
+    let (Some(&(first, _)), Some(&(last, _))) = (pending.first(), pending.last()) else {
+        return Ok(());
+    };
+    // A library that took in rows pointing at nothing keeps them, as a
+    // migration that makes their table anew would drop them, so none runs
+    // where the fill failed.
+    let migrated_before = conn
+        .query_row("SELECT EXISTS(SELECT 1 FROM _migrations)", [], |row| {
+            row.get::<_, bool>(0)
+        })
+        .map_err(|error| VaultimeError::Database(format!("failed to read migrations: {error}")))?;
+    if migrated_before {
+        crate::db::dangling::fill_before_migrating(conn).map_err(|error| match error {
+            VaultimeError::Database(problem) => {
+                VaultimeError::Database(format!("migration {first} failed: {problem}"))
+            }
+            error => error,
+        })?;
+    }
+    let this = crate::integrity::ledger::this_device().ok();
 
+    for (name, sql) in pending {
         info!("applying migration: {name}");
         let escaped_name = name.replace('\'', "''");
+        let failed = |error: VaultimeError| {
+            let _ = conn.execute_batch("ROLLBACK;");
+            error
+        };
         conn.execute_batch(&format!(
-            "BEGIN;\n{sql}\nINSERT INTO _migrations (name) VALUES ('{escaped_name}');\nCOMMIT;"
+            "BEGIN;\n{sql}\nINSERT INTO _migrations (name) VALUES ('{escaped_name}');"
         ))
         .map_err(|error| {
-            let _ = conn.execute_batch("ROLLBACK;");
             if is_busy(&error) {
-                return busy();
+                return failed(busy());
             }
-            VaultimeError::Database(format!("migration {name} failed: {error}"))
+            failed(VaultimeError::Database(format!(
+                "migration {name} failed: {error}"
+            )))
+        })?;
+        // Stand-ins a fill gave a version that kept no mark or name of
+        // devices get them with the last migration, so none stays without.
+        if name == last {
+            crate::db::dangling::merge_stand_in_devices(conn, this.as_deref()).map_err(failed)?;
+        }
+        conn.execute_batch("COMMIT;").map_err(|error| {
+            failed(VaultimeError::Database(format!(
+                "migration {name} failed: {error}"
+            )))
         })?;
     }
 
@@ -445,6 +482,134 @@ mod tests {
         );
     }
 
+    /// Makes the empty database of `conn` a library of 0.8 whose restore lost
+    /// the row of a game its sessions and statuses still name, as one with
+    /// foreign keys off could.
+    fn lose_game(conn: &Connection) {
+        apply_before(conn, "0026_on_hold_status").unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys=OFF;
+             INSERT INTO devices (id, platform, app_version) VALUES ('pc', 'windows', '0.8.0');
+             INSERT INTO sessions (id, game_id, device_id, started_at_wall)
+                 VALUES ('evening', 'lost', 'pc', '2026-11-30T20:00:00.000Z');
+             INSERT INTO game_status_changes (id, game_id, status, changed_at, clock)
+                 VALUES ('done', 'lost', 'finished', '2026-12-01T20:00:00Z', 4);
+             INSERT INTO settings (key, value) VALUES ('play_slices_version', '1');
+             PRAGMA foreign_keys=ON;",
+        )
+        .unwrap();
+    }
+
+    /// The status changes of the game `lose_game` lost.
+    fn statuses_of_lost(conn: &Connection) -> Vec<String> {
+        conn.prepare("SELECT id FROM game_status_changes WHERE game_id = 'lost'")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn lost_game_keeps_statuses() {
+        use rusqlite::OptionalExtension;
+        let conn = Connection::open_in_memory().unwrap();
+        lose_game(&conn);
+        apply_pending(&conn).unwrap();
+        assert_eq!(statuses_of_lost(&conn), ["done"]);
+        let metadata: String = conn
+            .query_row(
+                "SELECT metadata_json FROM games WHERE id = 'lost'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(metadata.contains("stand_in"), "{metadata}");
+        // The start builds the slices again, with the session given its game.
+        let version: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'play_slices_version'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert_eq!(version, None);
+    }
+
+    #[test]
+    fn failed_fill_stops_migrations() {
+        let conn = Connection::open_in_memory().unwrap();
+        lose_game(&conn);
+        // No stand-in goes in, as on a full disk.
+        conn.execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON games
+             BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END;",
+        )
+        .unwrap();
+        let failed = apply_pending(&conn).err().unwrap().to_string();
+        assert!(
+            failed.contains("migration 0026_on_hold_status failed: database or disk is full"),
+            "{failed}"
+        );
+        // The next start tries again, with nothing lost.
+        conn.execute_batch("DROP TRIGGER full;").unwrap();
+        apply_pending(&conn).unwrap();
+        assert_eq!(statuses_of_lost(&conn), ["done"]);
+    }
+
+    #[test]
+    fn damage_stops_only_needed_fill() {
+        let folder = crate::test_support::scratch("damaged-fill");
+        std::fs::create_dir_all(&*folder).unwrap();
+        for lost in [false, true] {
+            let path = folder.join(format!("{lost}.db"));
+            let conn = Connection::open(&path).unwrap();
+            if lost {
+                lose_game(&conn);
+            } else {
+                apply_before(&conn, "0026_on_hold_status").unwrap();
+            }
+            drop(conn);
+            // The fill reads the events, the migrations from here on none.
+            crate::test_support::spoil(&path, "session_events");
+            let conn = Connection::open(&path).unwrap();
+            assert_eq!(apply_pending(&conn).is_err(), lost);
+            if lost {
+                assert_eq!(statuses_of_lost(&conn), ["done"]);
+            }
+        }
+    }
+
+    #[test]
+    fn held_library_fails_fill_busy() {
+        let folder = crate::test_support::scratch("held-fill");
+        std::fs::create_dir_all(&*folder).unwrap();
+        let path = folder.join("vaultime.db");
+        let conn = Connection::open(&path).unwrap();
+        lose_game(&conn);
+        conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let holder = Connection::open(&path).unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let failed = crate::db::dangling::fill_before_migrating(&conn);
+        assert!(matches!(failed, Err(VaultimeError::Busy(_))), "{failed:?}");
+    }
+
+    #[test]
+    fn clean_update_keeps_checks() {
+        use crate::integrity::check_generation;
+        // As the staged copy of an older backup updates. Other tests forget
+        // checks too, so one try without any of them between tells.
+        let kept = (0..20).any(|_| {
+            let conn = Connection::open_in_memory().unwrap();
+            apply_before(&conn, "0029_clock_range").unwrap();
+            let before = check_generation();
+            apply_pending(&conn).unwrap();
+            check_generation() == before
+        });
+        assert!(kept);
+    }
+
     #[test]
     fn drops_unread_seeded_settings() {
         let conn = Connection::open_in_memory().unwrap();
@@ -530,7 +695,19 @@ mod tests {
         // unchecked, as 0.8 did.
         let conn = Connection::open_in_memory().unwrap();
         apply_before(&conn, "0029_clock_range").unwrap();
-        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        // With what their rows name, but for a game, whose stand-in goes in
+        // before the repair.
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO devices (id, platform, app_version) VALUES ('pc', 'windows', '0.8.0');
+             INSERT INTO games (id, title) VALUES ('target', 'Target');
+             WITH RECURSIVE row(number) AS
+                 (SELECT 0 UNION ALL SELECT number + 1 FROM row WHERE number < 7)
+             INSERT INTO games (id, title) SELECT 'k' || number, 'Copy' FROM row;
+             INSERT INTO sessions (id, game_id, device_id, started_at_wall)
+                 SELECT id, 'g', 'pc', '2026-11-30T20:00:00.000Z' FROM games WHERE id != 'target';",
+        )
+        .unwrap();
         // How a row of each table goes in, and the column that names it.
         let rows = |table: &str| match table {
             "game_status_changes" => (
