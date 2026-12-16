@@ -19,12 +19,16 @@
 //! account of a move from 0.7, read from its token's signature before the
 //! session is looked up, so a change that ends its own session, as a
 //! deletion of the account, still answers its resend, as no foreign key
-//! takes its row along. A renewal is claimed under its family of refresh
-//! tokens, a phone's claim of its session under its link, and a sign-up, a
-//! registration or a recovered password under its route. The answer is sealed under a key that comes from the id, which the
-//! table holds only as a hash, so a copy of the database holds no token that
-//! works. No log line names an id or its hash. Requests without an id run as
-//! before.
+//! takes its row along. The deletion drops the other answers of the
+//! account's devices, sessions and links itself (`forget_account`), and the
+//! removal of a device those of its renewals (`forget_device_renewals`),
+//! while those of devices removed before stay their day. A renewal is
+//! claimed under its family of refresh tokens, a phone's claim of its
+//! session under its link, and a sign-up, a registration or a recovered
+//! password under its route. The answer is sealed under a key that comes
+//! from the id, which the table holds only as a hash, so a copy of the
+//! database holds no token that works. No log line names an id or its hash.
+//! Requests without an id run as before.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -219,6 +223,34 @@ pub async fn forget_device_renewals(
          )",
     )
     .bind(device)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Drops every answer and claim kept for the account `account_id`, whose
+/// deletion `tx` makes under `replay`: those of its devices, of the
+/// families of their sessions, of its links and of its move from 0.7. The
+/// deletion's own claim stays, so its answer alone answers a resend.
+pub async fn forget_account(
+    tx: &mut Transaction<'_, Postgres>,
+    account_id: Uuid,
+    replay: &Replay,
+) -> AppResult<()> {
+    sqlx::query(
+        "DELETE FROM cloud_replays
+         WHERE claim IS DISTINCT FROM $2 AND scope IN (
+             SELECT 'device:' || id::TEXT FROM cloud_devices WHERE account_id = $1
+             UNION ALL
+             SELECT 'family:' || family_id::TEXT FROM cloud_refresh_tokens WHERE account_id = $1
+             UNION ALL
+             SELECT 'link:' || id FROM cloud_links WHERE account_id = $1
+             UNION ALL
+             SELECT 'account:' || $1::TEXT
+         )",
+    )
+    .bind(account_id)
+    .bind(replay.0.as_ref().map(|claim| claim.token))
     .execute(&mut **tx)
     .await?;
     Ok(())

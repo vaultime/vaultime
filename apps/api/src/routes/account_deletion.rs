@@ -3,8 +3,9 @@
 
 //! Deleting an account from one of its signed-in devices, which proves
 //! the current password, and the folders of deleted accounts. Every row of
-//! the account goes in one transaction, and then the folder named by its id
-//! that keeps its backups and artwork. The database notes each account
+//! the account goes in one transaction, the answers kept for its resends
+//! too but the deletion's own, and then the folder named by its id that
+//! keeps its backups and artwork. The database notes each account
 //! that is deleted, whichever way it went, and the sweep removes the folders
 //! of those accounts only, so a database that merely lacks an account, as an
 //! empty or a wrong one does, never costs a folder.
@@ -26,7 +27,7 @@ use crate::error::{AppError, AppResult};
 use crate::files::sync_folder;
 use crate::limits::Client;
 use crate::models::KeyChangeProof;
-use crate::replay::Replay;
+use crate::replay::{Replay, forget_account};
 
 /// Deletes the account of the device's session with its devices,
 /// sessions, keys, backups and artwork. The change is signed over a
@@ -52,12 +53,14 @@ pub async fn delete_account(
     let mut tx = state.db.begin().await?;
     signed.hold(&mut tx, Lock::Update).await?;
     current.check(&mut tx, account_id).await?;
+    // While its devices, sessions and links still name them.
+    forget_account(&mut tx, account_id, &replay).await?;
     sqlx::query("DELETE FROM cloud_accounts WHERE id = $1")
         .bind(account_id)
         .execute(&mut *tx)
         .await?;
     current.passed(&state, &mut tx).await?;
-    // The answer outlives the account, as its row names none.
+    // The answer outlives the account, as its row names none, for a day.
     replay.store_status(&mut tx, StatusCode::NO_CONTENT).await?;
     tx.commit().await?;
     tracing::info!(%account_id, "an account was deleted");
@@ -291,6 +294,78 @@ mod tests {
         assert!(late.replayed());
         let bare = server.send_change(&deletion, &desk.access, None).await;
         assert_eq!(bare.status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[sqlx::test]
+    async fn deletion_drops_kept_answers(db: PgPool) {
+        // All of the account's but the deletion's own, while another
+        // account keeps its own.
+        let server = Server::new(db.clone());
+        let anna = NewAccount::new("anna");
+        let mut renewed = Vec::new();
+        for account in [&anna, &NewAccount::new("ben")] {
+            let session = server.sign_up_device(account).await;
+            let body = json!({ "refresh_token": session.refresh });
+            let path = "/v2/auth/refresh";
+            let id = new_id();
+            let sent = server
+                .request(Method::POST, path, (None, None), Some(&body), Some(&id))
+                .await;
+            assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
+            renewed.push(Session::of(&sent.body));
+        }
+        let desk = &renewed[0];
+        let token = (Some(desk.access.as_str()), None);
+        let link = json!({ "id": "ab".repeat(32) });
+        let opened = server
+            .request(
+                Method::POST,
+                "/v2/links",
+                token,
+                Some(&link),
+                Some(&new_id()),
+            )
+            .await;
+        assert_eq!(opened.status, StatusCode::CREATED, "{}", opened.body);
+        let scope = |query: &'static str| {
+            let db = &db;
+            async move {
+                sqlx::query_scalar::<_, String>(query)
+                    .fetch_one(db)
+                    .await
+                    .unwrap()
+            }
+        };
+        let desk_scope = scope(
+            "SELECT 'device:' || d.id::TEXT FROM cloud_devices d
+             JOIN cloud_accounts a ON a.id = d.account_id WHERE a.username = 'anna'",
+        )
+        .await;
+        let ben_scope = scope(
+            "SELECT DISTINCT 'family:' || t.family_id::TEXT FROM cloud_refresh_tokens t
+             JOIN cloud_accounts a ON a.id = t.account_id WHERE a.username = 'ben'",
+        )
+        .await;
+        let scopes = || {
+            let db = &db;
+            async move {
+                sqlx::query_scalar::<_, String>("SELECT scope FROM cloud_replays ORDER BY scope")
+                    .fetch_all(db)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(scopes().await.len(), 3);
+
+        let body = proof(&anna, &anna.login_key());
+        let deletion = server
+            .signed(&anna, &desk.access, Method::DELETE, PATH, Some(body))
+            .await;
+        let deleted = server
+            .send_change(&deletion, &desk.access, Some(&new_id()))
+            .await;
+        assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{}", deleted.body);
+        assert_eq!(scopes().await, [desk_scope, ben_scope]);
     }
 
     #[sqlx::test]
