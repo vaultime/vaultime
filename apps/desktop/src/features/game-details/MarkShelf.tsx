@@ -4,13 +4,12 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { MarkSeal } from "@/components/marks/MarkSeal";
+import { SHELF_SEAL_PX } from "@/components/marks/seal-sizes";
 import { nextProgress, sealOfMilestone, shelfMarks, shelfWords } from "@/lib/marks";
 import { formatHoursMinutes } from "@/lib/time";
 import type { GameMilestones } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-/** A seal on the shelf, large enough for its dial's ticks. */
-const SHELF_SEAL_PX = 52;
 /** Room above a seal, for the focus ring of its stop, in pixels. */
 const SEAL_TOP_PX = 4;
 /** The narrowest stop, in parts of its label's font size, which widens to its longest words. */

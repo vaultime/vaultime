@@ -3,6 +3,7 @@
 
 import { Flag, Footprints, History, Hourglass, type LucideIcon } from "lucide-react";
 import type { SealOf } from "@/lib/marks";
+import { SEAL_TICKS_MIN_PX } from "./seal-sizes";
 
 const GLYPHS: Partial<Record<SealOf["kind"], LucideIcon>> = {
   first: Footprints,
@@ -20,8 +21,6 @@ const RING_R = 21;
 const TICK_FROM_R = 16.2;
 const TICK_TO_R = 18.4;
 const TICKS = 12;
-/** Under this many pixels the dial's ticks would blur into the ring, so it goes without them. */
-const TICKS_MIN_PX = 34;
 /** A glyph's box, in units of the drawing. Its icons are drawn centered in their box. */
 const GLYPH_UNITS = 20;
 /**
@@ -56,6 +55,10 @@ const AHEAD_OPACITY = 0.5;
 /** The ring of a seal, and the thicker way done to the next hour mark, in units of the drawing. */
 const RING_STROKE = 1.8;
 const WAY_STROKE = 2.4;
+/** The dial's ticks, thinner than the ring, in units of the drawing. */
+const TICK_STROKE = 1.1;
+/** The lines of a glyph, in units of its icon's own box of 24. */
+const GLYPH_STROKE = 1.9;
 
 /** The font size that keeps a number of `digits` figures inside the ring, in units of the drawing. */
 function numberUnits(digits: number, ticks: boolean): number {
@@ -77,7 +80,7 @@ function numberUnits(digits: number, ticks: boolean): number {
 export function MarkSeal({ of, color, size }: { of: SealOf; color: string; size: number }) {
   const quiet = of.kind === "longest_week";
   const next = of.kind === "next";
-  const ticks = size >= TICKS_MIN_PX;
+  const ticks = size >= SEAL_TICKS_MIN_PX;
   const Glyph = GLYPHS[of.kind];
   const hours = of.kind === "hours" || of.kind === "next" ? String(of.hours) : null;
   const fontUnits = hours ? numberUnits(hours.length, ticks) : 0;
@@ -97,7 +100,7 @@ export function MarkSeal({ of, color, size }: { of: SealOf; color: string; size:
               y2={MIDDLE + TICK_TO_R * Math.sin(angle)}
               stroke={next ? "var(--faint)" : color}
               strokeOpacity={next ? AHEAD_OPACITY : QUIET_OPACITY}
-              strokeWidth={1.1}
+              strokeWidth={TICK_STROKE}
               strokeLinecap="round"
             />
           );
@@ -151,7 +154,7 @@ export function MarkSeal({ of, color, size }: { of: SealOf; color: string; size:
         </text>
       ) : (
         Glyph && (
-          <Glyph x={MIDDLE - GLYPH_UNITS / 2} y={MIDDLE - GLYPH_UNITS / 2} size={GLYPH_UNITS} color={color} strokeWidth={1.9} />
+          <Glyph x={MIDDLE - GLYPH_UNITS / 2} y={MIDDLE - GLYPH_UNITS / 2} size={GLYPH_UNITS} color={color} strokeWidth={GLYPH_STROKE} />
         )
       )}
     </svg>

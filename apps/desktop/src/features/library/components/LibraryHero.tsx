@@ -12,6 +12,7 @@ import {
 } from "@/components/layout/Tinted";
 import { MarkSeal } from "@/components/marks/MarkSeal";
 import { SealLine } from "@/components/marks/SealLine";
+import { HERO_SEAL_PX } from "@/components/marks/seal-sizes";
 import { Cover } from "@/components/media/Cover";
 import { PhraseText } from "@/components/media/PhraseText";
 import { LastPlayed } from "@/features/library/components/LastPlayed";
@@ -22,9 +23,6 @@ import { CAN, DEVICE, PHONE } from "@/lib/platform";
 import { libraryPlaytime } from "@/lib/sentences";
 import type { GameMilestones } from "@/lib/types";
 import { numberWords } from "@/lib/words";
-
-/** The seal beside the header's mark, a little larger than those under the journal's lines, as its words are. */
-const HERO_SEAL_PX = 34;
 
 type HeroProps =
   | { kind: "game"; summary: GameSummary; playing: Playing; weekRuntimeMs: number; marks?: GameMilestones }

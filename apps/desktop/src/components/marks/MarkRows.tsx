@@ -4,10 +4,8 @@
 import { PhraseText } from "@/components/media/PhraseText";
 import { lineMarkPhrase, sealOf, type LineMark } from "@/lib/marks";
 import { MarkSeal } from "./MarkSeal";
+import { ROW_SEAL_PX } from "./seal-sizes";
 import { SealLine } from "./SealLine";
-
-/** The seal under a line, a little smaller than its cover, large enough for three figures. */
-const ROW_SEAL_PX = 28;
 
 /**
  * The marks under a line of the journal or a game's page, a list inside the
