@@ -437,15 +437,21 @@ fn restore(
 ) -> Result<LocalBackupSummary, VaultimeError> {
     let db = app.state::<Arc<Database>>();
     crate::integrity::ledger::read_key_for_player(&db)?;
-    let summary = app.state::<TrackingEngine>().while_paused(&db, || {
-        folder::restore(
-            &db,
-            &app.state::<AssetManager>(),
-            &app.state::<AppContext>(),
-            device_id,
-            take_over,
-        )
-    })?;
+    let recorded = TrackingEngine::may_restore(&db)?;
+    let engine = app.state::<TrackingEngine>();
+    let summary = folder::restore(
+        &db,
+        &app.state::<AssetManager>(),
+        &app.state::<AppContext>(),
+        device_id,
+        take_over,
+        |import| {
+            engine.while_paused(&db, || {
+                recorded.check(&db)?;
+                import()
+            })
+        },
+    )?;
     let location = folder::root(&db)
         .map_or_default(|root| root.join(device_id).to_string_lossy().into_owned());
     record_snapshot(

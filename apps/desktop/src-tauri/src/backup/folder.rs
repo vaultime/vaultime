@@ -2214,17 +2214,21 @@ pub fn inspect(
 }
 
 /// Restores the backup `inspect` put together and lets it go. `take_over`
-/// works as in `import_local_backup`.
+/// works as in `import_local_backup`. Only the import runs inside
+/// `importing`, as one that pauses tracking, while the folder, which may
+/// be a share on the network, is read before.
 pub fn restore(
     db: &Database,
     asset_manager: &AssetManager,
     app_context: &AppContext,
     device_id: &str,
     take_over: bool,
+    importing: impl FnOnce(&dyn Fn() -> Result<LocalBackupSummary>) -> Result<LocalBackupSummary>,
 ) -> Result<LocalBackupSummary> {
     let _staging = staging();
     let staged = staged(db, app_context, device_id, true, key::Reading::Player)?;
-    let summary = import_local_backup(db, asset_manager, app_context, &staged, take_over);
+    let summary =
+        importing(&|| import_local_backup(db, asset_manager, app_context, &staged, take_over));
     let _ = discard_staged(app_context, device_id);
     summary
 }
@@ -3698,11 +3702,39 @@ mod tests {
             &desktop.context,
             "laptop",
             false,
+            |import| import(),
         )
         .unwrap();
         let restored = sessions::list_all_sessions(&desktop.db).unwrap();
         assert!(restored.iter().any(|session| session.id == first));
         assert!(!staging_folder(&desktop.context, "laptop").unwrap().exists());
+    }
+
+    #[test]
+    fn restore_reads_folder_first() {
+        // With no inspection that staged it, a restore reads the folder,
+        // which may be a slow share, before the import, which alone pauses
+        // tracking.
+        let (laptop, desktop, root) = two_pcs();
+        let game = laptop.game("Hades", None);
+        let first = laptop.play(&game, 30);
+        publish(&laptop.db, &back_up(&laptop)).unwrap();
+
+        desktop.act();
+        restore(
+            &desktop.db,
+            &desktop.assets,
+            &desktop.context,
+            "laptop",
+            false,
+            |import| {
+                fs::remove_dir_all(root.join("laptop")).unwrap();
+                import()
+            },
+        )
+        .unwrap();
+        let restored = sessions::list_all_sessions(&desktop.db).unwrap();
+        assert!(restored.iter().any(|session| session.id == first));
     }
 
     #[test]
