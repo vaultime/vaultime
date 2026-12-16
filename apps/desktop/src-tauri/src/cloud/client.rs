@@ -69,7 +69,8 @@ const KEY_REUSED: &str = "the server refused this change, as Vaultime sent anoth
 
 /// The client of the server this device reached last, with the checks it
 /// made for it, so the next requests there reuse its connections and the
-/// thread it runs them on.
+/// thread it runs them on. A sign-out kept for later takes a client of its
+/// own, so one that waits for another server never pushes it out.
 struct Reused {
     address: String,
     pin: Option<(String, PinnedBy)>,
@@ -78,7 +79,24 @@ struct Reused {
     refused: Refused,
 }
 
-static REUSED: Mutex<Option<Reused>> = Mutex::new(None);
+/// The client kept for the next requests.
+#[cfg(not(test))]
+fn reused() -> MutexGuard<'static, Option<Reused>> {
+    static REUSED: Mutex<Option<Reused>> = Mutex::new(None);
+    REUSED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The same for each test thread, as each reaches servers of its own.
+#[cfg(test)]
+fn reused() -> MutexGuard<'static, Option<Reused>> {
+    thread_local! {
+        static REUSED: &'static Mutex<Option<Reused>> = Box::leak(Box::default());
+    }
+    REUSED
+        .with(|reused| *reused)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
 
 /// A server at one address.
 pub struct Server {
@@ -425,13 +443,31 @@ impl Server {
         )
     }
 
+    /// The server at `address` to tell of a sign-out kept for later,
+    /// through the authority `anchor` the sign-in trusted where it names
+    /// one, else the certificate of `pin` as `with_pin` takes it, on a
+    /// client of its own, which leaves the one kept for the next requests
+    /// alone.
+    pub fn for_sign_out(
+        address: &str,
+        pin: Option<String>,
+        anchor: Option<Anchor>,
+    ) -> Result<Self> {
+        let address = checked_base_url(address)?;
+        if anchor.is_some() {
+            return Self::fresh(address, None, None, anchor);
+        }
+        let trusted = certificate::pin_for(&address, pin.clone())?;
+        Self::fresh(address, pin, trusted, None)
+    }
+
     fn pinned(
         address: String,
         code_pin: Option<String>,
         pin: Option<(String, PinnedBy)>,
         anchor: Option<Anchor>,
     ) -> Result<Self> {
-        let mut last = REUSED.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut last = reused();
         if let Some(kept) = last
             .as_ref()
             .filter(|kept| kept.address == address && kept.pin == pin && kept.anchor == anchor)
@@ -445,11 +481,7 @@ impl Server {
                 anchor,
             });
         }
-        let (tls, refused) = certificate::tls_with(pin.clone(), anchor.as_ref())?;
-        let server = Self {
-            code_pin,
-            ..Self::with_tls(address, tls, refused, pin.clone(), anchor.clone())?
-        };
+        let server = Self::fresh(address, code_pin, pin.clone(), anchor.clone())?;
         let before = last.replace(Reused {
             address: server.address.clone(),
             pin,
@@ -462,6 +494,21 @@ impl Server {
         drop(last);
         drop(before);
         Ok(server)
+    }
+
+    /// The server at `address` on a client of its own, with the checks
+    /// `pinned` names.
+    fn fresh(
+        address: String,
+        code_pin: Option<String>,
+        pin: Option<(String, PinnedBy)>,
+        anchor: Option<Anchor>,
+    ) -> Result<Self> {
+        let (tls, refused) = certificate::tls_with(pin.clone(), anchor.as_ref())?;
+        Ok(Self {
+            code_pin,
+            ..Self::with_tls(address, tls, refused, pin, anchor)?
+        })
     }
 
     /// The same server with the same checks on connections of its own, so
@@ -1022,6 +1069,15 @@ mod tests {
 
     use super::super::fake::{self, NO_ANSWER, serve};
     use super::*;
+
+    #[test]
+    fn sign_out_keeps_reused_client() {
+        // A sign-out kept for another server goes beside the sign-in's.
+        let kept = || reused().as_ref().map(|kept| kept.address.clone());
+        Server::new("https://cloud.example.com").unwrap();
+        Server::for_sign_out("https://old.example.com", None, None).unwrap();
+        assert_eq!(kept().as_deref(), Some("https://cloud.example.com"));
+    }
 
     #[test]
     fn json_body_waits_by_size() {

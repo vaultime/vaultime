@@ -1036,10 +1036,7 @@ fn told(pending: &PendingSignOut) -> bool {
     }
     // A credential store that does not read the server's certificate now
     // may read it at a later call.
-    let server = match &pending.anchor {
-        Some(anchor) => Server::trusting(&pending.server, &Trust::Anchor(anchor.clone())),
-        None => Server::with_pin(&pending.server, pending.pin.clone()),
-    };
+    let server = Server::for_sign_out(&pending.server, pending.pin.clone(), pending.anchor.clone());
     let server = match server {
         Ok(server) => server,
         Err(error) => {
