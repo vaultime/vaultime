@@ -95,6 +95,9 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const [unchecked, setUnchecked] = useState<ReadonlySet<string>>(() => new Set());
   // Counts the loads, so the checked sessions of a load never replace those of a newer one.
   const loads = useRef(0);
+  // Counts the reads of the status changes, of a load or after a status was
+  // set, so a list that comes late never replaces one read after it.
+  const statusReads = useRef(0);
   const [totals, setTotals] = useState<GameTotals[]>([]);
   const [launcherTimes, setLauncherTimes] = useState<LauncherTime[]>([]);
   const [earlier, setEarlier] = useState<EarlierPlaytime[]>([]);
@@ -157,6 +160,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       setUnchecked(new Set(history.unchecked));
     };
     let history: SessionList;
+    const statusRead = ++statusReads.current;
     try {
       // The sessions come with the chain checks the core remembers, so the
       // pages show before every chain is checked after a start.
@@ -193,7 +197,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       setGames(nextGames);
       showHistory(history);
       setEarlier(nextEarlier);
-      setStatusChanges(nextChanges);
+      if (statusRead === statusReads.current) setStatusChanges(nextChanges);
       setNotes(Object.fromEntries(nextNotes.map((note) => [note.session_id, note.note])));
       setCovers(urlsByGame(assets, "thumb_url"));
       setArts(urlsByGame(assets, "image_url"));
@@ -423,7 +427,9 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const setStatus = useCallback(
     async (gameId: string, status: GameStatus | "none") => {
       await api.setGameStatus(gameId, status);
-      setStatusChanges(await api.listStatusChanges());
+      const read = ++statusReads.current;
+      const changes = await api.listStatusChanges();
+      if (read === statusReads.current) setStatusChanges(changes);
     },
     [],
   );

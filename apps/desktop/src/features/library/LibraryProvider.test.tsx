@@ -6,8 +6,8 @@ import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingsContext } from "@/features/settings/settings-context";
 import { ACTIVE_POLL_MS, LIBRARY_CHANGED_EVENT, LIVE_TOTALS_REFRESH_MS } from "@/lib/constants";
-import { listGameLinks, listGames, listSessions } from "@/lib/tauri";
-import type { Game, GameTotals, Session, SessionList } from "@/lib/types";
+import { listGameLinks, listGames, listSessions, listStatusChanges } from "@/lib/tauri";
+import type { Game, GameStatusChange, GameTotals, Session, SessionList } from "@/lib/types";
 import { useLibrary } from "./library-context";
 import { LibraryProvider } from "./LibraryProvider";
 import { fakeSettings } from "@/test/settings";
@@ -43,6 +43,7 @@ vi.mock("@/lib/tauri", () => ({
   listSharedPlay: vi.fn(async () => []),
   listGameLinks: vi.fn(async () => []),
   getDeviceId: vi.fn(async () => "this-pc"),
+  setGameStatus: vi.fn(async () => {}),
 }));
 
 function start(page: ReactNode = <span />) {
@@ -296,6 +297,40 @@ describe("the library", () => {
     // Checked, it waits for the next change.
     await wait(ACTIVE_POLL_MS * 2);
     expect(listGames).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the newest status list", async () => {
+    vi.mocked(listGames).mockImplementation(async () => [{ id: "hades", title: "Hades" } as Game]);
+    let library!: ReturnType<typeof useLibrary>;
+    function Status() {
+      library = useLibrary();
+      return <output>{library.summaries.map((summary) => summary.status ?? "none").join(",")}</output>;
+    }
+    start(<Status />);
+    await wait();
+    const answers: ((changes: GameStatusChange[]) => void)[] = [];
+    vi.mocked(listStatusChanges).mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    const change = (status: GameStatusChange["status"]): GameStatusChange => ({
+      id: status,
+      game_id: "hades",
+      status,
+      changed_at: "2026-11-17T20:00:00Z",
+    });
+    try {
+      act(() => {
+        void library.setStatus("hades", "playing");
+        void library.setStatus("hades", "finished");
+      });
+      await wait();
+      expect(answers).toHaveLength(2);
+      // The list read after the second change answers first, the one of the first change last.
+      await act(async () => answers[1]([change("playing"), change("finished")]));
+      await act(async () => answers[0]([change("playing")]));
+      await wait();
+      expect(screen.getByText("finished")).toBeTruthy();
+    } finally {
+      vi.mocked(listStatusChanges).mockImplementation(async () => []);
+    }
   });
 
   it("overtaken load ends with newer", async () => {

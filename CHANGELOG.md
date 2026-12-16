@@ -113,6 +113,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A restore while a backup is written works on ReFS.** A backup reads its images through links to your artwork once it let go of the library. On a Windows drive formatted with ReFS an image open through such a link counted as open in the artwork too, so a restore at that moment could not set the artwork aside and failed. A backup now opens each image only while no restore swaps the artwork.
 - **The command palette follows the arrow keys.** In a list of the palette longer than its box, the arrow keys could move the choice out of sight. The list now scrolls with it.
 - **Trust labels no longer wait after a failed check.** When the check of the sessions' chains failed after a start, their labels showed as still being checked until the library changed. Vaultime now checks again a few seconds later.
+- **A game keeps the status you set last.** Setting two statuses quickly, as from the command palette, could show the first one again when its answer came last. The newest now stays.
 
 ## [0.8.0] - 2026-12-14
 
