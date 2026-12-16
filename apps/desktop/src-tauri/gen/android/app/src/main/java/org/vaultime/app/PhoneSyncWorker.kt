@@ -29,10 +29,10 @@ import org.json.JSONObject
  * Backs up, syncs and merges while Vaultime is closed, hourly as Android
  * allows and once after Vaultime left the screen, only with a network and a
  * battery that is not low. It copies the usage journal as the daily worker
- * does and hands the core one pass when new play came, after Vaultime left
- * or while work is owed, in the app's process, on the core the window
- * shares. It shows nothing: no notification, no foreground service
- * and no expedited work, which Android below 12 shows with one.
+ * does and hands the core one pass while play a copy brought waits for one,
+ * after Vaultime left or while work is owed, in the app's process, on the
+ * core the window shares. It shows nothing: no notification, no foreground
+ * service and no expedited work, which Android below 12 shows with one.
  */
 class PhoneSyncWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
   /**
@@ -47,11 +47,15 @@ class PhoneSyncWorker(context: Context, params: WorkerParameters) : Worker(conte
     // Nothing to copy either while the page reads.
     val copied = if (inFront) null else JournalCopy.copy(context)
     val afterClosing = inputData.getBoolean(AFTER_CLOSING, false)
-    val runs = PassGate.runs(inFront, copied?.gameEvents ?: 0, retry = runAttemptCount > 0, afterClosing = afterClosing)
+    val waiting = copied?.waiting
+    val runs = PassGate.runs(inFront, waiting != null, retry = runAttemptCount > 0, afterClosing = afterClosing)
     if (!runs) {
       return Result.success()
     }
     val outcome = PhoneSync.pass(context, context.dataDir.absolutePath, snapshot(context, copied), stopped)
+    if (waiting != null && PassGate.handedOn(outcome)) {
+      JournalCopy.passed(context, waiting)
+    }
     return PassGate.result(outcome, runAttemptCount)
   }
 

@@ -93,7 +93,7 @@ Before each sync, the device that took the code looks for the PC: a few short me
 While a device is paired, the PC hears for these messages on all its addresses and answers only from its address in your network at home. It takes connections only while a code shows, at the address the code shows, and for up to 20 seconds after it answered a paired device, at the address it answered from, each time on a new port from 49152 to 65535. It answers a device only while a code shows or once that device paired, and each side proves itself with a key the other one kept when they paired. A device that dials without the code learns nothing of the PC, not even its key. The connection is encrypted with the Noise protocol. The first time, your system may ask whether Vaultime may take connections. Allow it for your network at home, or a paired device cannot reach the PC. On Android 17 and later, Vaultime asks for Nearby devices when it pairs.
 
 > [!NOTE]
-> Pairing works only while both devices are in the same network at home and Vaultime runs on both. A phone also syncs while Vaultime is closed on it, about every hour once new play came. Away from home, use cloud backup.
+> Pairing works only while both devices are in the same network at home and Vaultime runs on both. A phone also syncs while Vaultime is closed on it, about every hour once new play came, and play from the way goes along once the phone is back home. Away from home, use cloud backup.
 
 ## What a backup holds
 

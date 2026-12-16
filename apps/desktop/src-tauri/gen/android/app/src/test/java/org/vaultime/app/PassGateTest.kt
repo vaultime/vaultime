@@ -14,15 +14,26 @@ import org.junit.Test
 class PassGateTest {
   @Test
   fun frontLeavesItToPage() {
-    assertFalse(PassGate.runs(inFront = true, gameEvents = 3, retry = true, afterClosing = true))
+    assertFalse(PassGate.runs(inFront = true, playWaits = true, retry = true, afterClosing = true))
   }
 
   @Test
   fun runsForPlayOrOwedWork() {
-    assertFalse(PassGate.runs(inFront = false, gameEvents = 0, retry = false, afterClosing = false))
-    assertTrue(PassGate.runs(inFront = false, gameEvents = 1, retry = false, afterClosing = false))
-    assertTrue(PassGate.runs(inFront = false, gameEvents = 0, retry = true, afterClosing = false))
-    assertTrue(PassGate.runs(inFront = false, gameEvents = 0, retry = false, afterClosing = true))
+    assertFalse(PassGate.runs(inFront = false, playWaits = false, retry = false, afterClosing = false))
+    assertTrue(PassGate.runs(inFront = false, playWaits = true, retry = false, afterClosing = false))
+    assertTrue(PassGate.runs(inFront = false, playWaits = false, retry = true, afterClosing = false))
+    assertTrue(PassGate.runs(inFront = false, playWaits = false, retry = false, afterClosing = true))
+  }
+
+  @Test
+  fun playWaitsUntilHandedOn() {
+    assertTrue(PassGate.handedOn(PhoneSync.DONE))
+    // Also once the tries of owed work ran out, as with a server at home
+    // out of reach all day.
+    assertFalse(PassGate.handedOn(PhoneSync.OWED))
+    assertFalse(PassGate.handedOn(PhoneSync.WAITS))
+    // Which waits for the next hourly run, not for a try soon after.
+    assertEquals(ListenableWorker.Result.success(), PassGate.result(PhoneSync.WAITS, 0))
   }
 
   @Test

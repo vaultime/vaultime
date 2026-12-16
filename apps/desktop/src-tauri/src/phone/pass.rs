@@ -5,18 +5,19 @@
 //! `WorkManager`, `PhoneSyncWorker`, starts in the app's process once it
 //! copied the usage journal: hourly and once
 //! `PHONE_CLOUD_BACKUP_INTERVAL_SECS` after Vaultime left the screen, with
-//! a network and a battery that is not low, once the journal copy found new
-//! play, after closing or while work is owed. It takes the process's core,
-//! reads a ledger key that waits, quietly, reads play from the journal up
-//! to where the copy ended, uploads the cloud backup when due, syncs with
-//! the paired computers at home, merges the newer backups of the other
-//! devices and makes the daily local backup, in that order, as each later
-//! step carries what the read wrote and other devices see the phone's play
-//! before a large merge takes the time. Each step starts only while `WorkManager` did not stop the pass
-//! and its budget lasts, well within the ten minutes Android gives a job.
-//! It never asks the player, shows nothing and leaves whatever needs the
-//! player to the app.
+//! a network and a battery that is not low, while play a journal copy
+//! brought waits, after closing or while work is owed. It takes the
+//! process's core, reads a ledger key that waits, quietly, reads play from
+//! the journal up to where the copy ended, uploads the cloud backup when
+//! due, syncs with the paired computers at home, merges the newer backups
+//! of the other devices and makes the daily local backup, in that order, as
+//! each later step carries what the read wrote and other devices see the
+//! phone's play before a large merge takes the time. Each step starts only
+//! while `WorkManager` did not stop the pass and its budget lasts, well
+//! within the ten minutes Android gives a job. It never asks the player,
+//! shows nothing and leaves whatever needs the player to the app.
 
+use std::cell::Cell;
 use std::path::Path;
 use std::sync::{Arc, TryLockError};
 use std::time::{Duration, Instant};
@@ -39,6 +40,12 @@ pub(crate) enum Outcome {
     /// A step failed in a way a pass soon after gets past: the network, a
     /// busy server or a backup due later, which `WorkManager` tries again.
     Owed,
+    /// The play its worker copied still waits, and trying again soon gets no
+    /// further: no paired computer took it, as while the phone is away from
+    /// home, the ledger may not share it yet, the data folder did not open,
+    /// the pass was cut short, or another pass ran, which read only up to its
+    /// own copy. The next hourly run tries again.
+    Waits,
 }
 
 /// When a pass starts no further step.
@@ -47,6 +54,8 @@ pub(crate) struct Limits<'a> {
     /// so no stop of another run reaches it or gets lost to it.
     stopped: &'a dyn Fn() -> bool,
     deadline: Instant,
+    /// Whether a step was left out, so the pass did not do all it was to.
+    cut: Cell<bool>,
 }
 
 impl<'a> Limits<'a> {
@@ -54,6 +63,7 @@ impl<'a> Limits<'a> {
         Self {
             stopped,
             deadline: Instant::now() + budget,
+            cut: Cell::new(false),
         }
     }
 
@@ -61,13 +71,13 @@ impl<'a> Limits<'a> {
     fn may(&self, step: &str) -> bool {
         if (self.stopped)() {
             log::info!("the pass in the background was stopped before {step}");
-            return false;
-        }
-        if Instant::now() >= self.deadline {
+        } else if Instant::now() >= self.deadline {
             log::info!("the pass in the background spent its time before {step}");
-            return false;
+        } else {
+            return true;
         }
-        true
+        self.cut.set(true);
+        false
     }
 }
 
@@ -86,20 +96,23 @@ pub(crate) fn pass(
         Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
         Err(TryLockError::WouldBlock) => {
             log::info!("a pass in the background runs already");
-            return Outcome::Done;
+            return Outcome::Waits;
         }
     };
     let began = Instant::now();
     log::info!("the pass in the background began");
     // Nothing in the background lets the credential store ask.
-    let outcome = secure_storage::quietly(|| run(holder, app_dir, side, limits));
+    let outcome = match secure_storage::quietly(|| run(holder, app_dir, side, limits)) {
+        Outcome::Done if limits.cut.get() => Outcome::Waits,
+        outcome => outcome,
+    };
     log::info!(
         "the pass in the background ended after {} ms{}",
         began.elapsed().as_millis(),
-        if outcome == Outcome::Owed {
-            ", with work owed"
-        } else {
-            ""
+        match outcome {
+            Outcome::Done => "",
+            Outcome::Owed => ", with work owed",
+            Outcome::Waits => ", with play that still waits",
         }
     );
     outcome
@@ -113,7 +126,7 @@ fn run(holder: &Holder, app_dir: &Path, side: &Arc<dyn PhoneSide>, limits: &Limi
         Ok(Some(core)) => core,
         Ok(None) => {
             log::info!("the data folder waits for Vaultime's start, so the pass leaves it");
-            return Outcome::Done;
+            return Outcome::Waits;
         }
         Err(Unopened::Elsewhere) => {
             log::warn!("another process holds the data folder, so the pass tries again later");
@@ -121,7 +134,7 @@ fn run(holder: &Holder, app_dir: &Path, side: &Arc<dyn PhoneSide>, limits: &Limi
         }
         Err(Unopened::Failed(message)) => {
             log::warn!("the pass in the background did not open the data folder: {message}");
-            return Outcome::Done;
+            return Outcome::Waits;
         }
     };
     // No window reads a key that waits since a start in the background,
@@ -129,6 +142,7 @@ fn run(holder: &Holder, app_dir: &Path, side: &Arc<dyn PhoneSide>, limits: &Limi
     if !integrity::ledger::may_share().unwrap_or(true) && limits.may("the ledger key") {
         integrity::ledger::without_new_keys(|| boot::read_key_again(&core.database));
     }
+    let mut waits = false;
     if limits.may("the read") {
         match side::read_in_background(side.as_ref(), &core.database, &core.context) {
             Ok(Some(read)) => log::info!(
@@ -136,7 +150,10 @@ fn run(holder: &Holder, app_dir: &Path, side: &Arc<dyn PhoneSide>, limits: &Limi
                 read.sessions
             ),
             Ok(None) => log::info!("an earlier read went past the journal, so the pass reads none"),
-            Err(error) => log::warn!("the pass did not read the usage history: {error}"),
+            Err(error) => {
+                log::warn!("the pass did not read the usage history: {error}");
+                waits = true;
+            }
         }
     }
     let mut owed = false;
@@ -145,15 +162,20 @@ fn run(holder: &Holder, app_dir: &Path, side: &Arc<dyn PhoneSide>, limits: &Limi
         if cloud {
             owed |= upload(&core, limits);
         }
-        sync_paired(&core, side, limits);
+        waits |= sync_paired(&core, side, limits);
         if cloud {
             owed |= merge(&core, limits);
         }
     } else {
         log::info!("play stays on this device until its ledger may share, so the pass shares none");
+        waits = true;
     }
     upkeep(&core, limits);
-    if owed { Outcome::Owed } else { Outcome::Done }
+    match (owed, waits) {
+        (true, _) => Outcome::Owed,
+        (false, true) => Outcome::Waits,
+        (false, false) => Outcome::Done,
+    }
 }
 
 /// Whether the pass may reach the cloud server this phone is signed in to:
@@ -223,18 +245,30 @@ fn upload(core: &Opened, limits: &Limits) -> bool {
 }
 
 /// Syncs with the computers this phone paired with, in a network at home
-/// alone, as a phone elsewhere has no network to look for one in.
-fn sync_paired(core: &Opened, side: &Arc<dyn PhoneSide>, limits: &Limits) {
+/// alone, as a phone elsewhere has no network to look for one in. Says
+/// whether play waits for them, as none took it.
+fn sync_paired(core: &Opened, side: &Arc<dyn PhoneSide>, limits: &Limits) -> bool {
+    let paired = match pairing::pins::load(&core.context.app_dir) {
+        Ok(pins) => pins.hosts().any(|host| host.removed().is_none()),
+        Err(error) => {
+            log::warn!("the pass did not read the paired computers: {error}");
+            return true;
+        }
+    };
     if side.home_networks().is_empty() || !limits.may("the syncs with the paired computers") {
-        return;
+        return paired;
     }
     let local = core.local(Arc::clone(side), Box::new(|| {}), Box::new(|| {}));
     match pairing::device::sync_all(&local) {
         Ok(synced) if !synced.is_empty() => {
             log::info!("the pass synced with {} paired computers", synced.len());
+            false
         }
-        Ok(_) => {}
-        Err(error) => log::warn!("the pass did not sync with the paired computers: {error}"),
+        Ok(_) => paired,
+        Err(error) => {
+            log::warn!("the pass did not sync with the paired computers: {error}");
+            paired
+        }
     }
 }
 
@@ -392,6 +426,7 @@ mod tests {
         for (name, value) in [
             ("DONE", crate::constants::PHONE_PASS_DONE),
             ("OWED", crate::constants::PHONE_PASS_OWED),
+            ("WAITS", crate::constants::PHONE_PASS_WAITS),
         ] {
             assert!(
                 kotlin.contains(&format!("const val {name} = {value}")),
@@ -439,12 +474,12 @@ mod tests {
         let side = snapshot(0);
         assert_eq!(
             pass(&holder, &missing, &side, &Limits::new(&never, BUDGET)),
-            Outcome::Done
+            Outcome::Waits
         );
         assert!(!missing.exists());
         assert_eq!(
             pass(&holder, &root, &side, &Limits::new(&never, BUDGET)),
-            Outcome::Done
+            Outcome::Waits
         );
         assert_eq!(fs::read_dir(&*root).unwrap().count(), 0);
     }
@@ -487,6 +522,11 @@ mod tests {
             fs::read(dir.join(crate::constants::DEVICE_KEY_BINDING_FILE)).unwrap(),
             binding
         );
+        // The play its copy brought waits for that start.
+        assert_eq!(
+            pass(&holder, &dir, &snapshot(0), &Limits::new(&never, BUDGET)),
+            Outcome::Waits
+        );
     }
 
     #[test]
@@ -498,7 +538,7 @@ mod tests {
         let side = snapshot(now_ms);
         assert_eq!(
             pass(&holder, &dir, &side, &Limits::new(&never, BUDGET)),
-            Outcome::Done
+            Outcome::Waits
         );
         assert!(!dir.join(CORE_LOCK_FILE).exists());
     }
@@ -561,9 +601,64 @@ mod tests {
         let stopped = || stop.load(Ordering::Acquire);
         assert_eq!(
             pass(&holder, &dir, &side, &Limits::new(&stopped, BUDGET)),
-            Outcome::Done
+            Outcome::Waits
         );
         assert_eq!(served.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn second_pass_leaves_play_waiting() {
+        // As the hourly worker's beside the one after closing, whose copy
+        // came later.
+        let (dir, now_ms) = settled("pass-second");
+        let holder = Holder::new();
+        let side = snapshot(now_ms);
+        let running = holder.pass.lock().unwrap();
+        assert_eq!(
+            pass(&holder, &dir, &side, &Limits::new(&never, BUDGET)),
+            Outcome::Waits
+        );
+        drop(running);
+        let core = holder.open_quietly(&dir).unwrap().unwrap();
+        assert_eq!(sessions_in(&core.database), 0);
+    }
+
+    #[test]
+    fn play_waits_for_paired_computer() {
+        let (dir, now_ms) = settled("pass-paired");
+        let mut host: pairing::pins::Pin = serde_json::from_value(serde_json::json!({
+            "role": "host",
+            "device_id": "desktop",
+            "name": "Desktop",
+            "platform": "windows",
+            "key": "",
+            "paired_at": "2026-12-03T01:00:00Z",
+        }))
+        .unwrap();
+        pairing::pins::update(&dir, |pins| pins.pin(host.clone())).unwrap();
+        let holder = Holder::new();
+        // Away from home, as a game on the way.
+        let side = snapshot(now_ms);
+        assert_eq!(
+            pass(&holder, &dir, &side, &Limits::new(&never, BUDGET)),
+            Outcome::Waits
+        );
+        // The read went on.
+        let core = holder.open_quietly(&dir).unwrap().unwrap();
+        assert_eq!(sessions_in(&core.database), 1);
+        // Nothing waits for a computer that removed this phone.
+        host.note_removed(pairing::pins::Removed::There);
+        pairing::pins::update(&dir, |pins| pins.pin(host)).unwrap();
+        assert_eq!(
+            pass(&holder, &dir, &side, &Limits::new(&never, BUDGET)),
+            Outcome::Done
+        );
+        // Pairings that do not read may hold one that waits.
+        fs::write(dir.join(pairing::pins::PINS_FILE), "no pairings").unwrap();
+        assert_eq!(
+            pass(&holder, &dir, &side, &Limits::new(&never, BUDGET)),
+            Outcome::Waits
+        );
     }
 
     #[test]
@@ -575,7 +670,7 @@ mod tests {
         let side = snapshot(now_ms);
         assert_eq!(
             pass(&holder, &dir, &side, &Limits::new(&never, Duration::ZERO)),
-            Outcome::Done
+            Outcome::Waits
         );
         assert!(served.join().unwrap().is_empty());
         let core = holder.open_quietly(&dir).unwrap().unwrap();
@@ -593,7 +688,7 @@ mod tests {
         let stopped = || true;
         assert_eq!(
             pass(&holder, &dir, &side, &Limits::new(&stopped, BUDGET)),
-            Outcome::Done
+            Outcome::Waits
         );
         assert!(served.join().unwrap().is_empty());
         let core = holder.open_quietly(&dir).unwrap().unwrap();
@@ -675,7 +770,7 @@ mod tests {
         let side = snapshot(now_ms);
         assert_eq!(
             pass(&holder, &dir, &side, &Limits::new(&never, BUDGET)),
-            Outcome::Done
+            Outcome::Waits
         );
         assert!(served.join().unwrap().is_empty());
         // The read went on, its pins owed.

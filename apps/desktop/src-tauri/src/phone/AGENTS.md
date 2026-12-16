@@ -21,6 +21,12 @@ Rules for `apps/desktop/src-tauri/src/phone/`, the phone shell in the core and i
   `RENEWAL` as a command does. It leaves the read to the window only where
   an earlier read stopped past the copy's end, which the reader would take
   for a clock that ran ahead (`ReadStart::ahead`).
+- A pass says what became of the play its worker copied: done, owed, which
+  WorkManager tries again soon, or waiting (`Outcome::Waits`), as while no
+  paired computer took it, the data folder did not open or another pass
+  ran. A pass that fails says waiting too, never done. The play keeps its
+  note until a pass is done, see Manifest and work in the background in
+  `apps/desktop/src-tauri/gen/android/AGENTS.md`.
 - While a phone may not reach a server at home, as Android 17 lets
   connections into the network at home only time out until the player
   allows Nearby devices, a pass in the background leaves the cloud alone

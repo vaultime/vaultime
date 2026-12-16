@@ -348,6 +348,9 @@ pub const PHONE_PASS_DONE: i32 = 0;
 /// The same when work is owed, which `WorkManager` tries again. Same as
 /// `OWED` in `PhoneSync.kt`.
 pub const PHONE_PASS_OWED: i32 = 1;
+/// The same when the play its copy brought still waits for a later pass.
+/// Same as `WAITS` in `PhoneSync.kt`.
+pub const PHONE_PASS_WAITS: i32 = 2;
 
 // Device
 

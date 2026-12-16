@@ -14,10 +14,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class PhoneSync {
   companion object {
-    // What a pass hands back, the same as PHONE_PASS_DONE and
-    // PHONE_PASS_OWED in the core's constants.rs, which a test checks.
+    // What a pass hands back, the same as PHONE_PASS_DONE, PHONE_PASS_OWED
+    // and PHONE_PASS_WAITS in the core's constants.rs, which a test checks.
     const val DONE = 0
     const val OWED = 1
+    const val WAITS = 2
 
     init {
       System.loadLibrary("vaultime_lib")
@@ -26,8 +27,9 @@ class PhoneSync {
     /**
      * Runs one pass on the data folder [dataDir] with what the phone told
      * in [snapshot], JSON, and returns [OWED] when work is owed, which
-     * WorkManager tries again, else [DONE]. It starts no further step once
-     * [stopped], the worker's own flag, is set. It never throws.
+     * WorkManager tries again, [WAITS] when the play its copy brought
+     * still waits for a later pass, else [DONE]. It starts no further step
+     * once [stopped], the worker's own flag, is set. It never throws.
      */
     external fun pass(context: Context, dataDir: String, snapshot: String, stopped: AtomicBoolean): Int
   }

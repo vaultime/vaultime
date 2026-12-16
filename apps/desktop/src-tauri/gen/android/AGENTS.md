@@ -14,6 +14,11 @@ Rules for `apps/desktop/src-tauri/gen/android/`, the Android project. They add t
 - None of the work in the background uses expedited work or a foreground
   service, so the manifest keeps removing FOREGROUND_SERVICE.
 - Each run of the worker hands the pass a stop flag of its own.
+- A copy of the usage journal that brought play, the daily one's too,
+  leaves a note that the play waits (`WaitingPlay`), and the hourly worker
+  runs the pass while it is there. A pass clears only the note of the copy
+  it was handed, and only once it handed the play on (`PassGate.handedOn`),
+  so play from the way reaches a PC at home once the phone is back.
 
 ## Build
 

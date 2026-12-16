@@ -19,14 +19,16 @@ use jni::{EnvUnowned, Outcome as Called, jni_sig, jni_str};
 use super::pass::{self, Limits, Outcome};
 use super::shared::CORE;
 use super::side::{PhoneSide, Snapshot};
-use crate::constants::{LOG_FOLDER, PHONE_PASS_BUDGET_SECS, PHONE_PASS_DONE, PHONE_PASS_OWED};
+use crate::constants::{
+    LOG_FOLDER, PHONE_PASS_BUDGET_SECS, PHONE_PASS_DONE, PHONE_PASS_OWED, PHONE_PASS_WAITS,
+};
 
 /// Runs one pass on the data folder `data_dir` with what the phone told in
 /// `snapshot`, JSON, see `side::Snapshot`, and the application's `context`,
 /// until the worker's own `stopped`, a `java.util.concurrent.atomic`
 /// `AtomicBoolean`, is set. Returns `PHONE_PASS_OWED` when work is owed,
-/// else `PHONE_PASS_DONE`, also after a failure or a panic, which the log
-/// says.
+/// `PHONE_PASS_WAITS` when the play its copy brought still waits, also
+/// after a failure or a panic, which the log says, else `PHONE_PASS_DONE`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_vaultime_app_PhoneSync_00024Companion_pass<'caller>(
     mut env: EnvUnowned<'caller>,
@@ -49,7 +51,7 @@ pub extern "system" fn Java_org_vaultime_app_PhoneSync_00024Companion_pass<'call
             Ok(snapshot) => Arc::new(snapshot),
             Err(error) => {
                 log::error!("the worker's snapshot does not read: {error}");
-                return Ok(Outcome::Done);
+                return Ok(Outcome::Waits);
             }
         };
         let stopped = env.new_global_ref(&stopped)?;
@@ -66,14 +68,15 @@ pub extern "system" fn Java_org_vaultime_app_PhoneSync_00024Companion_pass<'call
     });
     match called.into_outcome() {
         Called::Ok(Outcome::Owed) => PHONE_PASS_OWED,
+        Called::Ok(Outcome::Waits) => PHONE_PASS_WAITS,
         Called::Ok(Outcome::Done) => PHONE_PASS_DONE,
         Called::Err(error) => {
             log::error!("the pass in the background failed: {error}");
-            PHONE_PASS_DONE
+            PHONE_PASS_WAITS
         }
         Called::Panic(_) => {
             log::error!("the pass in the background panicked");
-            PHONE_PASS_DONE
+            PHONE_PASS_WAITS
         }
     }
 }
