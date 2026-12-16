@@ -99,7 +99,11 @@ function Heatmap({
   labelOf,
   onOpenDay,
 }: HeatmapProps & { month: number | null; beganOn?: Date | null }) {
-  const weeks = useMemo(() => weeksBetween(new Date(year, 0, 1), new Date(year, 11, 31)), [year]);
+  // Only the row of weeks of a year takes them, so a month works out none.
+  const weeks = useMemo(
+    () => (month === null ? weeksBetween(new Date(year, 0, 1), new Date(year, 11, 31)) : []),
+    [year, month],
+  );
   const today = startOfDay(now);
   const first = new Date(year, month ?? 0, 1);
   // The keys stay off the blank days before the history began.
