@@ -40,6 +40,7 @@
 //!
 //! The marks of one day come in the order they happened, see `sort_marks`.
 
+use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, TimeZone, Utc};
@@ -200,13 +201,13 @@ impl RecordRead {
     /// `show_running_elsewhere_in` ends an open one at its last event for
     /// the pages, by the local years of `tz`, with the playtime from before
     /// Vaultime `before_vaultime` of each game shown, which `shown_as` maps
-    /// the games to.
+    /// the games to, and what the page's read shares, `tracked`.
     pub(crate) fn read_in<Tz: TimeZone>(
         conn: &Connection,
         tz: &Tz,
         sessions: &[Session],
         (before_vaultime, shown_as): (&[EarlierPlaytime], &HashMap<String, String>),
-        now_ms: i64,
+        (tracked, now_ms): (&OnceRead, i64),
     ) -> Result<Self> {
         let mut open: Vec<Session> = sessions
             .iter()
@@ -226,7 +227,7 @@ impl RecordRead {
             .collect();
         let seen_from = match first_tracked_ms(conn)? {
             Some(first) => Some(
-                unseen_ends(conn, before_vaultime, shown_as, now_ms)?
+                unseen_ends(conn, before_vaultime, (shown_as, tracked), now_ms)?
                     .into_iter()
                     .fold(first, i64::max),
             ),
@@ -330,7 +331,7 @@ fn first_tracked_ms(conn: &Connection) -> Result<Option<i64>> {
 fn unseen_ends(
     conn: &Connection,
     before_vaultime: &[EarlierPlaytime],
-    shown_as: &HashMap<String, String>,
+    (shown_as, tracked): (&HashMap<String, String>, &OnceRead),
     now_ms: i64,
 ) -> Result<Vec<i64>> {
     let counted: Vec<&EarlierPlaytime> = before_vaultime
@@ -341,7 +342,7 @@ fn unseen_ends(
         return Ok(Vec::new());
     }
     let shown = counted.iter().map(|entry| entry.game_id.as_str()).collect();
-    let first = first_tracked_by_game(conn, &shown, shown_as)?;
+    let first = first_tracked_by_game(conn, &shown, shown_as, tracked)?;
     Ok(counted
         .into_iter()
         .map(|entry| {
@@ -356,16 +357,63 @@ fn unseen_ends(
 }
 
 /// When the first tracked session of each of the games `shown` began, in
-/// milliseconds, see `tracked_by_game`.
+/// milliseconds, see `tracked_by_game`, as `tracked` reads them.
 fn first_tracked_by_game(
     conn: &Connection,
     shown: &HashSet<&str>,
     shown_as: &HashMap<String, String>,
+    tracked: &OnceRead,
 ) -> Result<HashMap<String, i64>> {
-    Ok(tracked_by_game(conn, shown, shown_as)?
-        .into_iter()
-        .filter_map(|(game, tracked)| Some((game, tracked.iter().map(|each| each.start_ms).min()?)))
+    Ok(tracked
+        .of(conn, shown, shown_as)?
+        .iter()
+        .filter(|(game, _)| shown.contains(game.as_str()))
+        .filter_map(|(game, tracked)| {
+            Some((
+                game.clone(),
+                tracked.iter().map(|each| each.start_ms).min()?,
+            ))
+        })
         .collect())
+}
+
+/// What the reads of a page's marks share, each read once in its
+/// transaction: the tracked sessions of the games they weigh, see
+/// `tracked_by_game`, as its records and its marks of a return both weigh
+/// them.
+#[derive(Default)]
+pub(crate) struct OnceRead {
+    /// The games read, with or without tracked sessions.
+    read: RefCell<HashSet<String>>,
+    by_game: RefCell<HashMap<String, Vec<Tracked>>>,
+}
+
+impl OnceRead {
+    /// The tracked sessions of at least the games `shown`, by the game
+    /// shown, reading those not read before.
+    fn of(
+        &self,
+        conn: &Connection,
+        shown: &HashSet<&str>,
+        shown_as: &HashMap<String, String>,
+    ) -> Result<Ref<'_, HashMap<String, Vec<Tracked>>>> {
+        let unread: HashSet<&str> = {
+            let read = self.read.borrow();
+            shown
+                .iter()
+                .copied()
+                .filter(|game| !read.contains(*game))
+                .collect()
+        };
+        if !unread.is_empty() {
+            let found = tracked_by_game(conn, &unread, shown_as)?;
+            self.by_game.borrow_mut().extend(found);
+            self.read
+                .borrow_mut()
+                .extend(unread.into_iter().map(str::to_owned));
+        }
+        Ok(self.by_game.borrow())
+    }
 }
 
 /// A tracked session as stored, see `TRACKED_SESSIONS`.
@@ -433,13 +481,13 @@ fn unseen_launches(
     conn: &Connection,
     (live, now_ms): (&LiveSessions, i64),
     launcher_last: HashMap<String, i64>,
-    read: &PlayRead,
+    (read, tracked): (&PlayRead, &OnceRead),
 ) -> Result<HashMap<String, i64>> {
     if launcher_last.is_empty() {
         return Ok(launcher_last);
     }
     let shown = launcher_last.keys().map(String::as_str).collect();
-    let tracked = tracked_by_game(conn, &shown, read.shown_as)?;
+    let tracked = tracked.of(conn, &shown, read.shown_as)?;
     let ends = Ends::new(conn, now_ms, Some(live))?;
     let mut unseen = HashMap::new();
     for (game, launch_ms) in launcher_last {
@@ -687,12 +735,13 @@ fn crossing_parts(
 /// Each game's marks and next hour mark, by the game shown: every game with
 /// play among `read.sessions` and every game with playtime from before
 /// Vaultime. Local days are those of `tz`, running sessions count up to the
-/// tracker's latest tick, at `now_ms`.
+/// tracker's latest tick, at `now_ms`, with what the page's read shares,
+/// `tracked`.
 pub(crate) fn milestones_in<Tz: TimeZone>(
     conn: &Connection,
     live: &LiveSessions,
     tz: &Tz,
-    read: &PlayRead,
+    (read, tracked): (&PlayRead, &OnceRead),
     now_ms: i64,
 ) -> Result<BTreeMap<String, GameMilestones>> {
     let order = play_order(read.sessions, read.shown_as);
@@ -728,7 +777,7 @@ pub(crate) fn milestones_in<Tz: TimeZone>(
     let parts = crossing_parts(conn, live, &crossing, read.shared_at, now_ms)?;
     let mut launcher_last = launcher_last_played(read.before_vaultime);
     launcher_last.retain(|game, _| asked(game));
-    let unseen = unseen_launches(conn, (live, now_ms), launcher_last, read)?;
+    let unseen = unseen_launches(conn, (live, now_ms), launcher_last, (read, tracked))?;
     let format = |day: NaiveDate| day.format("%Y-%m-%d").to_string();
     let mut milestones = BTreeMap::new();
     for (game, (before, crossings, played)) in found {
@@ -995,7 +1044,8 @@ impl ListedMarks {
         read: &PlayRead,
         now_ms: i64,
     ) -> Result<Self> {
-        let mut milestones = milestones_in(conn, live, tz, read, now_ms)?;
+        let tracked = OnceRead::default();
+        let mut milestones = milestones_in(conn, live, tz, (read, &tracked), now_ms)?;
         note_finished(conn, live, tz, read, &mut milestones, now_ms)?;
         Ok(Self {
             milestones,
@@ -1004,7 +1054,7 @@ impl ListedMarks {
                 tz,
                 read.sessions,
                 (read.before_vaultime, read.shown_as),
-                now_ms,
+                (&tracked, now_ms),
             )?,
             shown_as: read.shown_as.clone(),
             earlier_ms: read.earlier_ms.clone(),
@@ -1937,9 +1987,12 @@ mod tests {
             let launch_ms = utc(launch).timestamp_millis();
             let launches = HashMap::from([(one.clone(), launch_ms)]);
             let live = LiveSessions::default();
-            db.with_conn(|conn| unseen_launches(conn, (&live, launch_ms), launches, &read))
-                .unwrap()
-                .contains_key(&one)
+            db.with_conn(|conn| {
+                let tracked = OnceRead::default();
+                unseen_launches(conn, (&live, launch_ms), launches, (&read, &tracked))
+            })
+            .unwrap()
+            .contains_key(&one)
         };
         // Up to half an hour before the session began, or while it ran.
         assert!(!unseen("2026-05-01T17:35:00Z"));

@@ -28,7 +28,8 @@ use crate::error::Result;
 use crate::integrity;
 use crate::playtime::extent::{Ends, play_ends};
 use crate::playtime::milestones::{
-    GameMilestones, Milestone, PlayRead, RecordRead, milestones_in, note_records, sort_marks,
+    GameMilestones, Milestone, OnceRead, PlayRead, RecordRead, milestones_in, note_records,
+    sort_marks,
 };
 use crate::playtime::slices::{Span, apportion, slice_of, span_columns, span_from, wall_ms};
 use crate::playtime::strip::{PlayRun, SideBySideGroup, StripPart, play_runs, side_by_side};
@@ -1375,7 +1376,15 @@ fn play_before<Tz: TimeZone>(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let generation = integrity::check_generation();
     let (unchecked, to_check) = known_checks(conn, placed, &mut earlier)?;
-    let records = RecordRead::read_in(conn, tz, &earlier, (before_vaultime, links), now_ms)?;
+    // The records and the marks share what they read.
+    let tracked = OnceRead::default();
+    let records = RecordRead::read_in(
+        conn,
+        tz,
+        &earlier,
+        (before_vaultime, links),
+        (&tracked, now_ms),
+    )?;
     for session in &mut earlier {
         live.apply(session);
     }
@@ -1403,7 +1412,7 @@ fn play_before<Tz: TimeZone>(
         marked: Some(&ids),
         play_ends: &ended,
     };
-    let found = milestones_in(conn, live, tz, &read, now_ms)?;
+    let found = milestones_in(conn, live, tz, (&read, &tracked), now_ms)?;
     let marks = WeekMarks {
         found,
         records,
