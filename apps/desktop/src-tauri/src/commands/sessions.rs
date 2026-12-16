@@ -323,7 +323,7 @@ pub fn get_away_timer(db: State<'_, Arc<Database>>) -> Result<Option<AwayTimer>,
 }
 
 /// Starts timing play of `game_id` away from this PC.
-#[tauri::command(async)]
+#[tauri::command]
 pub fn start_away_timer(
     db: State<'_, Arc<Database>>,
     game_id: String,
@@ -332,7 +332,7 @@ pub fn start_away_timer(
 }
 
 /// Stops the timer, once its play was set aside.
-#[tauri::command(async)]
+#[tauri::command]
 pub fn clear_away_timer(db: State<'_, Arc<Database>>) -> Result<(), VaultimeError> {
     away::clear(&db)
 }

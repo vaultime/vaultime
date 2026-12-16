@@ -107,7 +107,7 @@ pub fn export_backup_file(
 
 /// Lists a backup file in the history once it reached the place the player
 /// picked, under the name it got there.
-#[tauri::command(async)]
+#[tauri::command]
 pub fn record_saved_backup(db: State<'_, Arc<Database>>, checksum: String, name: String) {
     match crate::integrity::ledger::this_device() {
         Ok(device_id) => record_snapshot(&db, &device_id, &checksum, &name, "Saved backup"),

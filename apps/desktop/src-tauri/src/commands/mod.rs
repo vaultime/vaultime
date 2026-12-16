@@ -204,6 +204,63 @@ mod tests {
         Box::leak(Box::new(InFlight::new()))
     }
 
+    /// Every command of the core in the sources: the attribute that makes
+    /// it one and the line that names it, read without whitespace.
+    fn commands() -> Vec<(String, String)> {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        let mut folders = vec![src];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                let Ok(code) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                let mut attribute = None;
+                for line in code.lines().map(str::trim) {
+                    if line.starts_with(concat!("#[tauri::", "command")) {
+                        attribute = Some(line.replace(' ', ""));
+                    } else if let Some(made) = &attribute
+                        && line.starts_with("pub")
+                    {
+                        found.push((made.clone(), line.to_owned()));
+                        attribute = None;
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn small_writes_take_lane() {
+        // So two of them never swap, and a quit waits for each.
+        let commands = commands();
+        for name in [
+            "set_game_favorite",
+            "ignore_program",
+            "allow_program",
+            "keep_added_games",
+            "remember_offered_games",
+            "start_away_timer",
+            "clear_away_timer",
+            "rename_this_pc",
+            "record_saved_backup",
+        ] {
+            let named = format!("pub fn {name}(");
+            let found: Vec<_> = commands
+                .iter()
+                .filter(|(_, line)| line.starts_with(&named))
+                .collect();
+            assert_eq!(found.len(), 1, "{name}");
+            assert_eq!(found[0].0, concat!("#[tauri::", "command]"), "{name}");
+        }
+    }
+
     #[test]
     fn quit_waits_for_work() {
         let flight = flight();

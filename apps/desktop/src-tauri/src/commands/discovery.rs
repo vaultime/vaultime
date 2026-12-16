@@ -55,7 +55,7 @@ pub fn list_found_games(
 
 /// Keeps the added games the player answered about, so the window no longer
 /// asks about them.
-#[tauri::command(async)]
+#[tauri::command]
 pub fn keep_added_games(
     db: State<'_, Arc<Database>>,
     found: State<'_, FoundGames>,
@@ -78,7 +78,7 @@ pub fn link_added_game(
 /// Remembers that a list showed these games, which the look for new games
 /// offers no more and adds only once one of them runs. Returns how many
 /// marks are new.
-#[tauri::command(async)]
+#[tauri::command]
 pub fn remember_offered_games(
     db: State<'_, Arc<Database>>,
     found: State<'_, FoundGames>,
@@ -106,7 +106,7 @@ pub fn list_ignored_programs(
 }
 
 /// Never offers this program again and never counts it.
-#[tauri::command(async)]
+#[tauri::command]
 pub fn ignore_program(
     db: State<'_, Arc<Database>>,
     path: String,
@@ -116,7 +116,7 @@ pub fn ignore_program(
 }
 
 /// Lets discovery offer an ignored program again and the tracker count it.
-#[tauri::command(async)]
+#[tauri::command]
 pub fn allow_program(
     db: State<'_, Arc<Database>>,
     path_key: String,

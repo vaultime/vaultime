@@ -92,7 +92,7 @@ pub fn get_folder_match(
 }
 
 /// Makes a game one of the player's favorites, or no longer.
-#[tauri::command(async)]
+#[tauri::command]
 pub fn set_game_favorite(
     db: State<'_, Arc<Database>>,
     game_id: String,

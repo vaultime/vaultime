@@ -111,21 +111,21 @@ fn open(local: &Arc<Local>) -> Result<OpenedPairing, VaultimeError> {
 
 /// How the code this PC opened is going, none when none is open.
 #[cfg(desktop)]
-#[tauri::command(async)]
+#[tauri::command]
 pub fn pairing_status(local: State<'_, Arc<Local>>) -> Option<pair::Status> {
     local.pairing.codes.status()
 }
 
 /// The player's answer to the device that asks to pair.
 #[cfg(desktop)]
-#[tauri::command(async)]
+#[tauri::command]
 pub fn pairing_answer(local: State<'_, Arc<Local>>, allow: bool) -> Result<(), VaultimeError> {
     local.pairing.codes.answer(allow)
 }
 
 /// Ends the code this PC opened.
 #[cfg(desktop)]
-#[tauri::command(async)]
+#[tauri::command]
 pub fn pairing_close(local: State<'_, Arc<Local>>) {
     local.pairing.codes.close();
 }

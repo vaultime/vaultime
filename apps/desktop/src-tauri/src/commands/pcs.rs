@@ -143,7 +143,7 @@ pub async fn sign_with_new_key(db: State<'_, Arc<Database>>) -> Result<ThisPc, V
     .await
 }
 
-#[tauri::command(async)]
+#[tauri::command]
 pub fn rename_this_pc(db: State<'_, Arc<Database>>, name: String) -> Result<ThisPc, VaultimeError> {
     let this = ledger::this_device()?;
     devices::rename_device(&db, &this, &name)?;
