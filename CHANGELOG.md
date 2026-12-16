@@ -5,7 +5,7 @@ All notable changes to Vaultime will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.9.0] - 2026-12-17
 
 ### Tracking
 
@@ -116,6 +116,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A code shows only where Windows hides it from screenshots.** On Windows Vaultime took for granted that the window stays out of screenshots while a QR code, a typed code or a new recovery key shows. It now checks that Windows does so, and where Windows does not, the code stays hidden until you pick **Show anyway**, as on Linux and a Mac.
 - **Update and restart keeps the focus.** **Update and restart** and **Check now** dropped the keyboard's focus while they were busy, and a screen reader heard nothing when an update failed. The buttons now keep the focus, locked while busy, and a failure is said at once, in Settings and in the banner.
 - **An update that did not restart says so.** When Vaultime installed an update on macOS or Linux and the restart into it never came, Settings went on saying it was installing, with its button locked. After three minutes it now says the version is installed and to quit Vaultime and open it again.
+- **The privacy policy says what is new.** It now says that a phone copies its usage history about every hour and syncs with a paired PC while Vaultime is closed, that Vaultime keeps the ids launchers give your games, and that a server keeps its answers to changes for a resend, sealed and for a limited time.
 
 ## [0.8.0] - 2026-12-14
 
