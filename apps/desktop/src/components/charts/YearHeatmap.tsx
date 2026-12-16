@@ -31,6 +31,7 @@ const cellId = (day: Date) => `heatmap-${toDayKey(day)}`;
 
 // Made once, since a year of cells formats hundreds of dates on every render.
 const DAY_NAME = new Intl.DateTimeFormat(UI_LOCALE, { weekday: "long", day: "numeric", month: "long" });
+const DAY_NAME_AND_YEAR = new Intl.DateTimeFormat(UI_LOCALE, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 const MONTH_SHORT = new Intl.DateTimeFormat(UI_LOCALE, { month: "short" });
 const MONTH_LONG = new Intl.DateTimeFormat(UI_LOCALE, { month: "long" });
 const MONTH_AND_YEAR = new Intl.DateTimeFormat(UI_LOCALE, { month: "long", year: "numeric" });
@@ -283,7 +284,13 @@ const HeatmapRows = memo(function HeatmapRows({ weeks, year, ...props }: DayProp
             </span>
           </span>
           {weeks.map((week) => (
-            <Day key={week[weekday].getTime()} day={week[weekday]} shown={week[weekday].getFullYear() === year} {...props} />
+            <Day
+              key={week[weekday].getTime()}
+              day={week[weekday]}
+              shown={week[weekday].getFullYear() === year}
+              period={String(year)}
+              {...props}
+            />
           ))}
         </div>
       ))}
@@ -318,7 +325,7 @@ const HeatmapMonths = memo(function HeatmapMonths({ year, ...props }: DayProps &
               {weeksBetween(first, new Date(year, month + 1, 0)).map((week) => (
                 <div key={week[0].getTime()} role="row" className="contents">
                   {week.map((day) => (
-                    <Day key={day.getTime()} day={day} shown={day.getMonth() === month} {...props} />
+                    <Day key={day.getTime()} day={day} shown={day.getMonth() === month} period={MONTH_LONG.format(first)} {...props} />
                   ))}
                 </div>
               ))}
@@ -345,7 +352,14 @@ const HeatmapMonth = memo(function HeatmapMonth({ year, month, ...props }: DayPr
       {weeksBetween(first, new Date(year, month + 1, 0)).map((week) => (
         <div key={week[0].getTime()} role="row" className="contents">
           {week.map((day) => (
-            <Day key={day.getTime()} day={day} shown={day.getMonth() === month} numbered {...props} />
+            <Day
+              key={day.getTime()}
+              day={day}
+              shown={day.getMonth() === month}
+              period={MONTH_LONG.format(first)}
+              numbered
+              {...props}
+            />
           ))}
         </div>
       ))}
@@ -354,13 +368,16 @@ const HeatmapMonth = memo(function HeatmapMonth({ year, month, ...props }: DayPr
 });
 
 /**
- * One day, blank before the history began and before it came, and left out
- * where it belongs to the next or last stretch. A blank day is an empty cell
- * of its row, so a screen reader names every day under its own week.
+ * One day, blank before the history began and before it came, and empty
+ * where it belongs to the next or last stretch. Each stays a cell of its
+ * row in the accessibility tree, which leaves out a cell drawn hidden, so a
+ * screen reader names every day under its own week and weekday, and says
+ * why a day it cannot open is blank or empty.
  */
 function Day({
   day,
   shown,
+  period,
   numbered = false,
   began,
   today,
@@ -370,7 +387,14 @@ function Day({
   ringed,
   onPoint,
   onOpenDay,
-}: DayProps & { day: Date; shown: boolean; numbered?: boolean }) {
+}: DayProps & {
+  day: Date;
+  /** Whether it belongs to the stretch drawn, the year or the month. */
+  shown: boolean;
+  /** The stretch drawn, "2026" or "November", which a day of another one lies outside. */
+  period: string;
+  numbered?: boolean;
+}) {
   // A month's days show their numbers, also those still to come.
   const number = (backed: boolean) =>
     numbered &&
@@ -381,8 +405,12 @@ function Day({
     );
   const box = numbered ? "flex items-start justify-start rounded-[4px] p-1" : "rounded-[2px]";
   if (!shown || day.getTime() > today || day.getTime() < began) {
+    const label = !shown
+      ? `${DAY_NAME_AND_YEAR.format(day)}, outside ${period}`
+      : `${dayName(day)}, ${day.getTime() > today ? "still to come" : "before Vaultime began counting"}`;
+    // A day of another stretch has no fill or number, so it shows as empty room.
     return (
-      <span role="gridcell" className={cn("aspect-square", box, shown ? BLANK_DAY : "invisible")}>
+      <span role="gridcell" aria-disabled="true" aria-label={label} className={cn("aspect-square", box, shown && BLANK_DAY)}>
         {number(false)}
       </span>
     );

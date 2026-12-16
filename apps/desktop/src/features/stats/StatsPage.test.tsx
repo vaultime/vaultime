@@ -89,9 +89,12 @@ describe("the month view", () => {
       await heading("Last month");
       const days = new Date(began.getFullYear(), began.getMonth() + 1, 0).getDate() - 2;
       expect(await screen.findByText(`of ${days} days since ${formatDayAndMonth(began)}`)).toBeTruthy();
-      // The days before it stay blank in the calendar.
+      // The days before it stay blank in the calendar, and only those after it open.
       const grid = screen.getByRole("grid", { name: /^Time played on every day of / });
-      expect(within(grid).getAllByRole("gridcell", { name: /./ })).toHaveLength(days);
+      const open = within(grid)
+        .getAllByRole("gridcell")
+        .filter((day) => day.getAttribute("aria-disabled") !== "true");
+      expect(open).toHaveLength(days);
     } finally {
       internals.invoke = answer;
     }

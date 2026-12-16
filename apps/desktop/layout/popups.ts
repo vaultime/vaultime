@@ -389,8 +389,8 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     path: "/stats",
     text: "Longest streak",
     sources: ["components/charts/YearHeatmap.tsx"],
-    // A day that came, as the blank days before the first of January are cells too.
-    open: hover('[role="gridcell"][aria-label]'),
+    // A day that came, as the days around the year and those to come are cells too.
+    open: hover('[role="gridcell"][aria-label]:not([aria-disabled="true"])'),
     placed: "pointer",
   },
   {

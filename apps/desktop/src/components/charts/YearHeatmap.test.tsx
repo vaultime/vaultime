@@ -5,6 +5,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_FONT_PX, HEATMAP_MONTHS_BELOW_PX, HOUR_MS } from "@/lib/constants";
 import type { BucketPlay } from "@/lib/play-totals";
+import { UI_LOCALE } from "@/lib/time";
 import { MonthHeatmap, YearHeatmap } from "./YearHeatmap";
 
 const NOW = new Date(2026, 10, 28, 20, 0);
@@ -29,6 +30,32 @@ function show(width: number) {
 
 const at = (grid: HTMLElement) => grid.getAttribute("aria-activedescendant");
 const press = (grid: HTMLElement, key: string) => fireEvent.keyDown(grid, { key });
+
+/** The days in `root` that a click or Enter opens. */
+const openable = (root: HTMLElement) =>
+  within(root)
+    .getAllByRole("gridcell")
+    .filter((cell) => cell.getAttribute("aria-disabled") !== "true");
+
+const WEEKDAY = new Intl.DateTimeFormat(UI_LOCALE, { weekday: "long" });
+const MONTH = new Intl.DateTimeFormat(UI_LOCALE, { month: "long" });
+
+/**
+ * Checks that the cells of `row` after its header are gridcells for `days`
+ * in order, each named for its day, and none drawn hidden, which a webview
+ * leaves out of the accessibility tree, as the tests load no styles.
+ */
+function expectDays(row: HTMLElement, days: Date[]) {
+  const cells = [...row.children].filter((cell) => cell.getAttribute("role") !== "rowheader");
+  expect(cells.map((cell) => cell.getAttribute("role"))).toEqual(days.map(() => "gridcell"));
+  cells.forEach((cell, column) => {
+    const day = days[column];
+    expect(cell.className).not.toMatch(/\binvisible\b/);
+    expect(cell.getAttribute("aria-label")).toMatch(
+      new RegExp(`^${WEEKDAY.format(day)},? ${day.getDate()} ${MONTH.format(day)}`),
+    );
+  });
+}
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -57,10 +84,24 @@ describe("the year heatmap", () => {
     const firstWeek = within(months[0]).getAllByRole("row")[0];
     expect(within(firstWeek).getAllByRole("gridcell").findIndex((day) => day.id)).toBe(3);
     // Every day up to today, once.
-    const days = within(grid).getAllByRole("gridcell", { name: /./ });
+    const days = openable(grid);
     expect(days).toHaveLength(332);
     expect(new Set(days.map((day) => day.id)).size).toBe(days.length);
-    expect(within(months[11]).queryAllByRole("gridcell", { name: /./ })).toHaveLength(0);
+    expect(openable(months[11])).toHaveLength(0);
+    // Each calendar's weeks run from Monday, its days in their weekday's column.
+    months.forEach((month, index) => {
+      const lead = (new Date(2026, index, 1).getDay() + 6) % 7;
+      within(month)
+        .getAllByRole("row")
+        .forEach((week, row) =>
+          expectDays(
+            week,
+            Array.from({ length: 7 }, (_, column) => new Date(2026, index, 1 - lead + row * 7 + column)),
+          ),
+        );
+    });
+    expect(within(months[0]).getAllByRole("gridcell")[0].getAttribute("aria-label")).toMatch(/2025, outside January$/);
+    expect(within(months[11]).getAllByRole("gridcell", { name: /^Tuesday,? 1 December/ })[0].getAttribute("aria-disabled")).toBe("true");
   });
 
   it("says days open the journal", () => {
@@ -85,14 +126,23 @@ describe("the year heatmap", () => {
   });
 
   it("keeps days under their weeks", () => {
-    // Blank days stay cells of their row, so each day sits under its week's header.
+    // Days outside the year and after today stay cells of their row, so each day sits under its week's header.
     const { grid } = show(HEATMAP_MONTHS_BELOW_PX);
     const [header, ...rows] = within(grid).getAllByRole("row");
     const weeks = within(header).getAllByRole("columnheader").length - 1;
-    for (const row of rows) expect(within(row).getAllByRole("gridcell")).toHaveLength(weeks);
     // 29 December 2025 opens the first week, so 5 January stands under the second.
-    expect(within(rows[0]).getAllByRole("gridcell")[1].getAttribute("aria-label")).toMatch(/5 January/);
-    expect(within(rows[3]).getAllByRole("gridcell")[0].getAttribute("aria-label")).toMatch(/1 January/);
+    rows.forEach((row, weekday) =>
+      expectDays(
+        row,
+        Array.from({ length: weeks }, (_, week) => new Date(2025, 11, 29 + week * 7 + weekday)),
+      ),
+    );
+    expect(within(rows[0]).getAllByRole("gridcell")[0].getAttribute("aria-label")).toMatch(
+      /^Monday,? 29 December,? 2025, outside 2026$/,
+    );
+    expect(within(grid).getByRole("gridcell", { name: /^Sunday,? 29 November/ }).getAttribute("aria-label")).toMatch(
+      /, still to come$/,
+    );
   });
 
   it("wide box shows week columns", () => {
@@ -161,28 +211,35 @@ describe("the month heatmap", () => {
       "Sun",
     ]);
     // Every day up to today can be opened, and the rest show their numbers.
-    expect(within(grid).getAllByRole("gridcell", { name: /./ })).toHaveLength(28);
+    expect(openable(grid)).toHaveLength(28);
     expect(grid.textContent).toContain("30");
   });
 
   it("keeps days under their weekdays", () => {
-    // Blank cells stay in their row, so 1 November stands under Sunday.
+    // Days of October stay cells in their row, so 1 November stands under Sunday.
     const { grid } = showMonth();
     const [, ...weeks] = within(grid).getAllByRole("row");
-    for (const week of weeks) expect(within(week).getAllByRole("gridcell")).toHaveLength(7);
-    expect(within(weeks[0]).getAllByRole("gridcell")[6].getAttribute("aria-label")).toMatch(/^Sunday,? 1 November/);
+    weeks.forEach((week, row) =>
+      expectDays(
+        week,
+        Array.from({ length: 7 }, (_, column) => new Date(2026, 9, 26 + row * 7 + column)),
+      ),
+    );
+    expect(within(weeks[0]).getAllByRole("gridcell")[0].getAttribute("aria-label")).toMatch(/2026, outside November$/);
+    expect(within(weeks[0]).getAllByRole("gridcell")[0].textContent).toBe("");
     expect(within(weeks[0]).getAllByRole("gridcell")[6].textContent).toBe("1");
   });
 
   it("blanks days before history began", () => {
     // The history began on 19 November, so the days before it neither open nor take the keys.
     const { grid } = showMonth(new Date(2026, 10, 19, 21, 30));
-    const days = within(grid).getAllByRole("gridcell", { name: /./ });
+    const days = openable(grid);
     expect(days.map((day) => day.id)).toEqual(
       Array.from({ length: 10 }, (_, index) => `heatmap-2026-11-${19 + index}`),
     );
-    // The numbers of the blank days still show.
+    // The numbers of the blank days still show, and their names say why they are blank.
     expect(grid.textContent).toContain("18");
+    expect(within(grid).getByRole("gridcell", { name: /^Wednesday,? 18 November, before Vaultime began counting$/ })).toBeTruthy();
     press(grid, "Home");
     expect(at(grid)).toBe("heatmap-2026-11-19");
     press(grid, "ArrowLeft");
