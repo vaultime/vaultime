@@ -81,7 +81,15 @@ pub fn serve_with(
 pub fn serve_bytes(
     answers: Vec<(&'static str, Vec<u8>)>,
 ) -> (String, thread::JoinHandle<Vec<Request>>) {
-    answer(|_| answers, |_| {})
+    serve_bytes_with(answers, |_| {})
+}
+
+/// Like `serve_bytes`, running `meanwhile` as `serve_with` does.
+pub fn serve_bytes_with(
+    answers: Vec<(&'static str, Vec<u8>)>,
+    meanwhile: impl FnMut(usize) + Send + 'static,
+) -> (String, thread::JoinHandle<Vec<Request>>) {
+    answer(|_| answers, meanwhile)
 }
 
 fn bodies(answers: Vec<(&'static str, String)>) -> Vec<(&'static str, Vec<u8>)> {

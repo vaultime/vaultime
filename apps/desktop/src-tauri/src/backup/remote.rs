@@ -64,6 +64,7 @@ use crate::db::connection::Database;
 use crate::db::repo::{devices, settings};
 use crate::error::{Result, VaultimeError};
 use crate::integrity::ledger;
+use crate::tracking::engine::TrackingEngine;
 
 /// Where cloud transfers stage their files, and cloud backups wait between
 /// their merge preview and their merge.
@@ -1221,18 +1222,52 @@ pub fn reclaim_pc(db: &Database, online: &Online) -> Result<()> {
     )
 }
 
-/// Restores a cloud backup. `take_over` works as in `import_local_backup`.
+/// Restores a cloud backup, `take_over` as in `import_local_backup`: fetches
+/// it with tracking going on, as the download may take long, and brings it
+/// in with tracking paused, see `TrackingEngine::while_paused`.
 pub fn restore_remote_backup(
     db: &Database,
     asset_manager: &AssetManager,
     app_context: &AppContext,
+    engine: &TrackingEngine,
     cloud: &Cloud,
     backup_id: &str,
     take_over: bool,
 ) -> Result<RemoteBackupRestoreResult> {
-    let staging_dir = create_staging_dir(&app_context.app_dir, "restore")?;
+    let recorded = TrackingEngine::may_restore(db)?;
+    let fetched = fetch_for_restore(db, app_context, cloud, backup_id)?;
+    engine.while_paused(db, || {
+        recorded.check(db)?;
+        fetched.restore(db, asset_manager, app_context, take_over)
+    })
+}
 
-    let result = (|| {
+/// A cloud backup fetched for a restore into staging: downloaded, checked
+/// and decrypted, with its artwork and its record opened. Its staging
+/// folder goes as it drops.
+struct FetchedRestore {
+    staging_dir: PathBuf,
+    extracted_dir: PathBuf,
+    backup: RemoteBackupRecord,
+    /// The images that did not come.
+    missed: Vec<MissedImage>,
+}
+
+impl Drop for FetchedRestore {
+    fn drop(&mut self) {
+        cleanup_staging_dir(&self.staging_dir);
+    }
+}
+
+/// Fetches the cloud backup `backup_id` into staging for a restore.
+fn fetch_for_restore(
+    db: &Database,
+    app_context: &AppContext,
+    cloud: &Cloud,
+    backup_id: &str,
+) -> Result<FetchedRestore> {
+    let staging_dir = create_staging_dir(&app_context.app_dir, "restore")?;
+    let fetched = (|| {
         let known = Known::of(db, &cloud.0.key)?;
         let (mut backup, extracted_dir) = fetch_backup(cloud, backup_id, &staging_dir, &known)?;
         let index = read_artwork_index(&extracted_dir)?;
@@ -1241,31 +1276,51 @@ pub fn restore_remote_backup(
         let missed = missed_in(&extracted_dir, &index)?;
         let names = cloud.0.key.names_key();
         open_record(&mut backup, &names, &known);
+        Ok((backup, extracted_dir, missed))
+    })();
+    match fetched {
+        Ok((backup, extracted_dir, missed)) => Ok(FetchedRestore {
+            staging_dir,
+            extracted_dir,
+            backup,
+            missed,
+        }),
+        Err(error) => {
+            cleanup_staging_dir(&staging_dir);
+            Err(error)
+        }
+    }
+}
 
+impl FetchedRestore {
+    /// Brings the backup in, `take_over` as in `import_local_backup`.
+    fn restore(
+        &self,
+        db: &Database,
+        asset_manager: &AssetManager,
+        app_context: &AppContext,
+        take_over: bool,
+    ) -> Result<RemoteBackupRestoreResult> {
         // The manifest check in the import confirms every artwork file too.
         let local_summary = super::import_backup(
             db,
             asset_manager,
             app_context,
-            &extracted_dir,
+            &self.extracted_dir,
             take_over,
-            Some(&backup.id),
+            Some(&self.backup.id),
         )?;
         // The restored games keep the rows of the images that did not come.
-        if !missed.is_empty()
-            && let Err(error) = note_missed(db, &missed)
+        if !self.missed.is_empty()
+            && let Err(error) = note_missed(db, &self.missed)
         {
             warn!("could not note the images to fetch again: {error}");
         }
-
         Ok(RemoteBackupRestoreResult {
-            backup,
+            backup: self.backup.clone(),
             restored_summary: restore_summary_from_local(&local_summary),
         })
-    })();
-
-    cleanup_staging_dir(&staging_dir);
-    result
+    }
 }
 
 /// Field of a backup's metadata that holds its PC's name, sealed with the
@@ -2169,6 +2224,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::backup::testing::Pc;
 
     #[test]
     fn transfer_waits_by_size() {
@@ -2366,11 +2422,11 @@ mod tests {
 
     #[test]
     fn restore_notes_missed_images() {
-        use crate::cloud::fake::serve_bytes;
+        use crate::cloud::fake::serve_bytes_with;
         use crate::cloud::keys::AccountKey;
         use crate::db::repo::game_assets;
 
-        let laptop = crate::backup::testing::Pc::new("laptop-cover");
+        let laptop = Pc::new("laptop-cover");
         let game = laptop.game("Hades", None);
         let cover = laptop.assets.cache_dir().join(&game).join("cover.jpg");
         fs::create_dir_all(cover.parent().unwrap()).unwrap();
@@ -2396,13 +2452,45 @@ mod tests {
             blob_id: blob_id.clone(),
             bytes: 5,
         };
-        write_artwork_index(&backup, &[artwork]).unwrap();
-        let staging = laptop.context.app_dir.join("sealing");
+        let legacy = [5; BACKUP_KEY_BYTES];
+        let (id, mut answers) = on_server(&laptop, &backup, &[artwork], &legacy);
+        answers.push(("500 Internal Server Error", b"{}".to_vec()));
+        // Tracking goes on while the backup and its images download.
+        let engine = std::sync::Arc::new(TrackingEngine::idle());
+        let watched = std::sync::Arc::clone(&engine);
+        let (address, served) = serve_bytes_with(answers, move |_| assert!(!watched.is_paused()));
+        let key = AccountKey::keeping(&legacy).unwrap();
+        let online = crate::cloud::fake::signed_in(&address, "account", &key);
+        let desktop = Pc::new("desktop-cover");
+        desktop.act();
+
+        let (db, assets, context) = (&desktop.db, &desktop.assets, &desktop.context);
+        let cloud = Cloud(&online);
+        restore_remote_backup(db, assets, context, &engine, &cloud, &id, false).unwrap();
+        assert_eq!(served.join().unwrap().len(), 3);
+        let missed = db.with_conn(missed_images).unwrap();
+        let noted: Vec<(&str, &str, u64)> = missed
+            .iter()
+            .map(|image| (image.path.as_str(), image.blob_id.as_str(), image.bytes))
+            .collect();
+        assert_eq!(noted, [(path.as_str(), blob_id.as_str(), 5)]);
+    }
+
+    /// The backup of `pc` at `backup` with its images `artwork` as an
+    /// account of 0.7 holds it, sealed with `key`: its id and what the
+    /// server answers for its record and its file.
+    fn on_server(
+        pc: &Pc,
+        backup: &Path,
+        artwork: &[ArtworkFile],
+        key: &[u8; BACKUP_KEY_BYTES],
+    ) -> (String, Vec<(&'static str, Vec<u8>)>) {
+        write_artwork_index(backup, artwork).unwrap();
+        let staging = pc.context.app_dir.join("sealing");
         fs::create_dir_all(&staging).unwrap();
         let (archive, sealed) = (staging.join("backup.zip"), staging.join("backup.enc"));
-        create_archive(&backup, &archive, |_| true).unwrap();
-        let legacy = [5; BACKUP_KEY_BYTES];
-        crypto::encrypt_file(&archive, &sealed, &legacy).unwrap();
+        create_archive(backup, &archive, |_| true).unwrap();
+        crypto::encrypt_file(&archive, &sealed, key).unwrap();
         let id = uuid::Uuid::new_v4().to_string();
         let record = json!({
             "id": id, "label": null, "storage_key": "k",
@@ -2411,25 +2499,53 @@ mod tests {
             "backup_created_at": "2026-12-02T12:00:00Z", "uploaded_at": "2026-12-02T12:00:00Z",
             "status": "complete", "client_device_id": null, "metadata_json": null,
         });
-        let (address, served) = serve_bytes(vec![
+        let answers = vec![
             ("200 OK", record.to_string().into_bytes()),
             ("200 OK", fs::read(&sealed).unwrap()),
-            ("500 Internal Server Error", b"{}".to_vec()),
-        ]);
-        let key = AccountKey::keeping(&legacy).unwrap();
-        let online = crate::cloud::fake::signed_in(&address, "account", &key);
-        let desktop = crate::backup::testing::Pc::new("desktop-cover");
-        desktop.act();
+        ];
+        (id, answers)
+    }
 
-        let (db, assets, context) = (&desktop.db, &desktop.assets, &desktop.context);
-        restore_remote_backup(db, assets, context, &Cloud(&online), &id, false).unwrap();
-        assert_eq!(served.join().unwrap().len(), 3);
-        let missed = db.with_conn(missed_images).unwrap();
-        let noted: Vec<(&str, &str, u64)> = missed
-            .iter()
-            .map(|image| (image.path.as_str(), image.blob_id.as_str(), image.bytes))
-            .collect();
-        assert_eq!(noted, [(path.as_str(), blob_id.as_str(), 5)]);
+    #[test]
+    fn play_meanwhile_stops_restore() {
+        use crate::cloud::fake::{serve_bytes, serve_bytes_with, signed_in};
+        use crate::cloud::keys::AccountKey;
+        use crate::db::repo::sessions::list_all_sessions;
+
+        let laptop = Pc::new("laptop-meanwhile");
+        let from_laptop = laptop.play(&laptop.game("Hades", None), 30);
+        let legacy = [5; BACKUP_KEY_BYTES];
+        let (id, answers) = on_server(&laptop, &laptop.back_up(), &[], &legacy);
+        let key = AccountKey::keeping(&legacy).unwrap();
+
+        let desktop = std::sync::Arc::new(Pc::new("desktop-meanwhile"));
+        let game = desktop.game("Celeste", None);
+        desktop.play(&game, 30);
+        let restore = |address: &str| {
+            desktop.act();
+            let online = signed_in(address, "account", &key);
+            let (assets, context) = (&desktop.assets, &desktop.context);
+            let (db, engine) = (&desktop.db, TrackingEngine::idle());
+            restore_remote_backup(db, assets, context, &engine, &Cloud(&online), &id, false)
+        };
+        // A game runs and ends while the backup downloads.
+        let playing = std::sync::Arc::clone(&desktop);
+        let (address, served) = serve_bytes_with(answers.clone(), move |request| {
+            if request == 1 {
+                playing.play(&game, 20);
+            }
+        });
+        let refused = restore(&address).unwrap_err().user_message();
+        served.join().unwrap();
+        assert!(refused.contains("recorded play"), "{refused}");
+        assert_eq!(list_all_sessions(&desktop.db).unwrap().len(), 2);
+
+        // Started again, it knows of that play and goes on.
+        let (address, served) = serve_bytes(answers);
+        restore(&address).unwrap();
+        served.join().unwrap();
+        let restored = list_all_sessions(&desktop.db).unwrap();
+        assert!(restored.iter().all(|session| session.id == from_laptop));
     }
 
     #[test]
@@ -3365,7 +3481,6 @@ mod tests {
     fn phone_uploads_for_own_changes() {
         // Play that a merge brought asks for no upload.
         use crate::backup::merge::GameChoice;
-        use crate::backup::testing::Pc;
         use crate::cloud::fake::serve;
 
         let pc = Pc::new("pc");
@@ -3838,10 +3953,12 @@ mod tests {
         assert_eq!(unused, with_both, "cover-a waits for the stale age");
 
         let (other_root, other_context, other_db, other_assets) = pc("restore");
+        let engine = TrackingEngine::idle();
         restore_remote_backup(
             &other_db,
             &other_assets,
             &other_context,
+            &engine,
             &cloud,
             &third.backup.id,
             true,
@@ -3865,6 +3982,7 @@ mod tests {
             &other_db,
             &other_assets,
             &other_context,
+            &engine,
             &Cloud(&Online::open().unwrap()),
             &third.backup.id,
             true,

@@ -1301,6 +1301,47 @@ fn restore_waits_for_running_games() {
 }
 
 #[test]
+fn restore_refused_once_shut_down() {
+    // A restore that downloaded its backup as Vaultime quit, its game
+    // closed by the shutdown.
+    let (db, engine, game_id) = tracking_this_binary();
+    engine.shutdown();
+    let mut ran = false;
+    let refused = engine.while_paused(&db, || {
+        ran = true;
+        Ok(())
+    });
+    assert!(refused.unwrap_err().user_message().contains("quits"));
+    assert!(!ran);
+    assert_eq!(ends_of(&db, &game_id), 1);
+}
+
+#[test]
+fn play_meanwhile_refuses_import() {
+    integrity::ledger::act_as(Some(&integrity::ledger::test_pc("device")));
+    let (db, game_id) = library_with("Played Meanwhile");
+    let play = |device: &str| {
+        let played = sessions::create_session(&db, &game_id, device).unwrap();
+        sessions::end_session(&db, &played.id, 0, 0, 0, integrity::STATUS_LOCAL).unwrap();
+    };
+    play("device");
+    let recorded = TrackingEngine::may_restore(&db).unwrap();
+    assert!(recorded.check(&db).is_ok());
+    // Another device's play a merge brought comes again with the next one.
+    devices::ensure_device(&db, "laptop", "test", "0.1.0").unwrap();
+    play("laptop");
+    assert!(recorded.check(&db).is_ok());
+    play("device");
+    let refused = recorded.check(&db).unwrap_err().user_message();
+    assert!(
+        refused.starts_with(concat!("This ", device!(), " recorded play")),
+        "{refused}"
+    );
+    // A restore started again knows of it.
+    assert!(TrackingEngine::may_restore(&db).unwrap().check(&db).is_ok());
+}
+
+#[test]
 fn go_on_waits_for_restore() {
     // A shutdown called off while a restore swaps the history.
     let (db, engine, game_id) = tracking_this_binary();

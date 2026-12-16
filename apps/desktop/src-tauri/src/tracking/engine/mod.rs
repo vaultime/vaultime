@@ -457,6 +457,35 @@ impl Work {
     }
 }
 
+/// The sessions this PC held as a restore began, before it fetched its
+/// backup, see `TrackingEngine::may_restore`.
+#[must_use = "the import of the restore checks it"]
+pub struct Recorded(HashSet<String>);
+
+impl Recorded {
+    fn now(db: &Database) -> crate::error::Result<Self> {
+        let this = integrity::ledger::this_device()?;
+        sessions::ids_of_device(db, &this).map(Self)
+    }
+
+    /// Fails once this PC holds a session it did not hold then, as of a
+    /// game that ran and ended while the backup came, which the import would
+    /// replace.
+    pub fn check(&self, db: &Database) -> crate::error::Result<()> {
+        if Self::now(db)?.0.is_subset(&self.0) {
+            return Ok(());
+        }
+        Err(VaultimeError::Backup(
+            concat!(
+                "this ",
+                device!(),
+                " recorded play while it fetched the backup, which the restore would replace, so nothing was restored. Start the restore again to go on. It saves a backup with that play first."
+            )
+            .into(),
+        ))
+    }
+}
+
 /// Runs `work` as the tracker's thread does: quietly, as nothing in the
 /// background asks the player, and as the recorder whose pins wait while
 /// the key does.
@@ -614,9 +643,13 @@ impl TrackingEngine {
     }
 
     /// Runs a restore with tracking paused. Refuses while a game of this PC
-    /// is being tracked, because the restore replaces the session tables.
-    /// Tracking goes on after it, as the PC a takeover made this one,
-    /// unless a close holds it, see `close_sessions`.
+    /// is being tracked, because the restore replaces the session tables,
+    /// and once `shutdown` ended the tracker, as the restore would run
+    /// beside the last steps of the quit. Tracking goes on after it, as the
+    /// PC a takeover made this one, unless a close holds it, see
+    /// `close_sessions`. A restore that waits on a download or a slow folder
+    /// first fetches its backup with tracking going on, after `may_restore`,
+    /// and brings only the import here, after `Recorded::check`.
     pub fn while_paused<T>(
         &self,
         db: &Database,
@@ -627,17 +660,49 @@ impl TrackingEngine {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         self.pause();
-        let active = integrity::ledger::this_device()
-            .and_then(|this| sessions::get_active_sessions(db, &this));
-        let result = match active {
-            Ok(active) if !active.is_empty() => Err(VaultimeError::Backup(
-                "close all running games before restoring a backup".into(),
-            )),
-            Ok(_) => restore(),
-            Err(error) => Err(error),
-        };
+        let result = self
+            .goes_on()
+            .and_then(|()| Self::none_tracked(db))
+            .and_then(|()| restore());
         self.resume();
         result
+    }
+
+    /// Fails once `shutdown` ended the tracker. A phone's engine has none.
+    fn goes_on(&self) -> crate::error::Result<()> {
+        if self.work.is_some() && !self.running.load(Ordering::SeqCst) {
+            return Err(VaultimeError::Backup(
+                "the backup was not restored, as Vaultime quits".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Fails while a game of this PC is being tracked.
+    fn none_tracked(db: &Database) -> crate::error::Result<()> {
+        let active = integrity::ledger::this_device()
+            .and_then(|this| sessions::get_active_sessions(db, &this))?;
+        if active.is_empty() {
+            Ok(())
+        } else {
+            Err(VaultimeError::Backup(
+                "close all running games before restoring a backup".into(),
+            ))
+        }
+    }
+
+    /// Fails while a game of this PC is being tracked, as `while_paused`
+    /// would then, so a restore says so before it fetches its backup. Gives
+    /// what the import checks for play that came meanwhile.
+    pub fn may_restore(db: &Database) -> crate::error::Result<Recorded> {
+        Self::none_tracked(db)?;
+        Recorded::now(db)
+    }
+
+    /// Whether a pause holds tracking now.
+    #[cfg(test)]
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
     }
 
     /// True while the tracker thread runs and neither a pause nor a close

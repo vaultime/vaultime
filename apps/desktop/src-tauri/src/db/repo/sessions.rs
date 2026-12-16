@@ -3,7 +3,7 @@
 
 //! Queries for the `sessions` table. Every write also appends a session event.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::PoisonError;
 
 use chrono::{DateTime, Utc};
@@ -677,6 +677,15 @@ pub(crate) fn get_active_sessions_in(conn: &Connection, device_id: &str) -> Resu
         .collect()
 }
 
+/// The ids of every session `device_id` recorded.
+pub(crate) fn ids_of_device(db: &Database, device_id: &str) -> Result<HashSet<String>> {
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare("SELECT id FROM sessions WHERE device_id = ?1")?;
+        let rows = stmt.query_map([device_id], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    })
+}
+
 /// The open sessions a tracker of `device_id` runs or ran, as stored and
 /// unchecked, see `get_active_sessions`, for the tracker, which looks for
 /// those it does not run each time the library changed.
@@ -698,7 +707,7 @@ fn tracked_open_in(conn: &Connection, device_id: &str) -> Result<Vec<Session>> {
     let sessions = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     // Those the PC this one took over left running run nowhere here.
     let left = if sessions.is_empty() {
-        std::collections::HashSet::new()
+        HashSet::new()
     } else {
         integrity::ledger::left_by_takeover(conn, device_id)?
     };
