@@ -4,8 +4,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { MarkSeal } from "@/components/marks/MarkSeal";
-import { sealOfMilestone, shelfMarks, shelfWords } from "@/lib/marks";
-import { nextProgress } from "@/lib/milestones";
+import { nextProgress, sealOfMilestone, shelfMarks, shelfWords } from "@/lib/marks";
 import { formatHoursMinutes } from "@/lib/time";
 import type { GameMilestones } from "@/lib/types";
 import { cn } from "@/lib/utils";

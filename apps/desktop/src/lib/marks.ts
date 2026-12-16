@@ -2,18 +2,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // The marks the core finds in a game's history, which of them a line shows
-// and their words. The core finds every mark and the day it fell on, see
-// `playtime::milestones`. The pages only pick and word them, and call them
-// marks, while a game's mark is its color in the journal.
+// and their words, hour marks among them: ten hours, twenty-five, fifty, a
+// hundred and on. The core finds every mark and the day it fell on, and a
+// game's next hour mark, see `playtime::milestones`. The pages only pick
+// and word them, and call them marks, while a game's mark is its color in
+// the journal.
 
 import {
   HERO_MARK_RECENT_DAYS,
+  HOUR_MS,
   JOURNAL_DAY_MARKS_MAX,
   JOURNAL_LINE_MARKS_MAX,
   MILESTONE_NEAR_PROGRESS,
   MINUTE_MS,
 } from "@/lib/constants";
-import { markWords, nextProgress } from "@/lib/milestones";
 import type { Phrase } from "@/lib/sentences";
 import { awayWords } from "@/lib/session-lines";
 import {
@@ -24,8 +26,22 @@ import {
   formatHoursShort,
   parseVaultimeDate,
 } from "@/lib/time";
-import type { GameMilestones, Milestone, Session } from "@/lib/types";
-import { amountWords, capitalize } from "@/lib/words";
+import type { GameMilestones, Milestone, NextHourMark, Session } from "@/lib/types";
+import { amountWords, capitalize, numberWords } from "@/lib/words";
+
+/** How far a game has come from the hour mark before its next one to that one, from 0 to 1. */
+export function nextProgress(next: NextHourMark): number {
+  const span = (next.hours - next.from_hours) * HOUR_MS;
+  return span > 0 ? Math.min(1, Math.max(0, 1 - next.left_ms / span)) : 0;
+}
+
+/** "ten hours", "a hundred hours", "two thousand hours". */
+export function markWords(mark: number): string {
+  const THOUSAND = 1000;
+  const HUNDRED = 100;
+  if (mark % THOUSAND === 0) return `${mark === THOUSAND ? "a" : numberWords(mark / THOUSAND)} thousand hours`;
+  return `${mark === HUNDRED ? "a hundred" : numberWords(mark)} hours`;
+}
 
 /**
  * What a line shows under it: an hour mark or a record the core found, or
