@@ -4,7 +4,7 @@ In Desktop Mode Vaultime runs on the Steam Deck as on any Linux PC. In Game Mode
 
 ## Before you play in Game Mode
 
-1. In Desktop Mode, download `Vaultime.AppImage` from the [download section](https://vaultime.org/#download) and keep it in your home folder, as in [Getting started](getting-started.md#linux). SteamOS keeps its system folders read-only, and an update may remove what a package manager installed there, so the AppImage is the Vaultime for the Deck.
+1. In Desktop Mode, download `Vaultime.AppImage` from the [download section](https://vaultime.org/#download) and keep it in your home folder. Make it executable once, as [Getting started](getting-started.md#linux) shows. SteamOS keeps its system folders read-only, and an update may remove what a package manager installed there, so the AppImage is the Vaultime for the Deck.
 2. Open Vaultime once in Desktop Mode. It sets up its data folder, the login item and the place of its backups there, and Game Mode tracks only after that.
 3. Install a plugin for Decky Loader that starts Vaultime in Game Mode. Game Mode needs such a plugin, and none is published yet, as Vaultime has no plugin of its own. Plugin authors start it as [Game Mode for plugin authors](game-mode-plugins.md) describes.
 
@@ -22,7 +22,7 @@ Leaving Game Mode, switching to Desktop Mode or shutting the Deck down ends Vaul
 
 ## When it does not start
 
-The plugin shows why Vaultime did not start:
+A start that cannot run ends with a code that says why, which the plugin can show you:
 
 | Why | What to do |
 |---|---|
