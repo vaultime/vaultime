@@ -86,6 +86,26 @@ describe("the shelf of marks", () => {
     errors.mockRestore();
   });
 
+  it("measures again only on new shape", () => {
+    // While the game runs, the way to the next mark counts down every minute, in figures of one width.
+    const widths = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(80);
+    const later = (leftMs: number) => (
+      <MemoryRouter>
+        <MarkShelf marks={{ ...marks, next: { ...marks.next, left_ms: leftMs } }} color="red" />
+      </MemoryRouter>
+    );
+    const { rerender } = shelf();
+    const measured = widths.mock.calls.length;
+    expect(measured).toBeGreaterThan(0);
+    rerender(later(marks.next.left_ms - MINUTE_MS));
+    rerender(later(marks.next.left_ms - 2 * MINUTE_MS));
+    expect(widths).toHaveBeenCalledTimes(measured);
+    // Fewer figures change the shape.
+    rerender(later(9 * HOUR_MS));
+    expect(widths.mock.calls.length).toBeGreaterThan(measured);
+    widths.mockRestore();
+  });
+
   it("shows the next mark alone", () => {
     shelf({ reached: [], next: { hours: 10, from_hours: 0, left_ms: 6 * HOUR_MS } });
     expect(stops()).toEqual(["Next, 10 hours 6h 00m away"]);

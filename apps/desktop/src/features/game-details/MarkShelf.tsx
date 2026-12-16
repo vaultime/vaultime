@@ -100,8 +100,11 @@ export function MarkShelf({ marks, color }: { marks: GameMilestones; color: stri
   const { next } = marks;
   const away = `${formatHoursMinutes(next.left_ms)} away`;
   const count = shown.length + 1;
-  // The stops take the width of the widest words, so new words fit them anew.
-  const wordsKey = [...texts.map((text) => `${text.title} ${text.detail}`), away].join("|");
+  // The stops take the width of the widest words, measured again when their
+  // shape changes, never as the way to the next mark counts down each minute
+  // while the game runs: its figures keep their width, so only its length
+  // and the next mark's hours change it.
+  const shapeKey = [...texts.map((text) => `${text.title} ${text.detail}`), next.hours, away.length].join("|");
   const [stopPx, setStopPx] = useState<number | null>(null);
   // Which ends hide stops, so the line fades out there.
   const [hidden, setHidden] = useState({ start: false, end: false });
@@ -146,7 +149,7 @@ export function MarkShelf({ marks, color }: { marks: GameMilestones; color: stri
       gone = true;
       observer.disconnect();
     };
-  }, [count, wordsKey]);
+  }, [count, shapeKey]);
 
   useLayoutEffect(() => {
     const box = strip.current;
