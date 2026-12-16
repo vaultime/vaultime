@@ -9,9 +9,10 @@
 //! ledger, and when it passes its check again in its new place. The new
 //! ledger notes that it took them in. The choices made there come by the
 //! clock, as in a merge, see `choices`, and a game the backup lacks with
-//! its own values. Sessions that ledger notes the player
-//! removed since stay removed. Everything else stays only in the database
-//! set aside, which never changes.
+//! its own values. Its copy takes numbers of the clock a library never
+//! holds down first, see `clock::bring_in_range`. Sessions that ledger
+//! notes the player removed since stay removed. Everything else stays only
+//! in the database set aside, which never changes.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -28,7 +29,7 @@ use crate::constants::DATABASE_FILE;
 use crate::db::connection::Database;
 use crate::db::models::Session;
 use crate::db::repo::sessions::row_to_session;
-use crate::db::repo::{choices, map_db};
+use crate::db::repo::{choices, clock, map_db};
 use crate::error::{Result, VaultimeError};
 use crate::integrity::{self, ledger};
 
@@ -145,6 +146,7 @@ fn opened_current(copy: &Path) -> Result<Connection> {
 
 fn take_in_from(staged: &Database, copy: &Path, source: &str) -> Result<Rescued> {
     let damaged = opened_current(copy)?;
+    clock::bring_in_range(&damaged)?;
     let this = ledger::this_device()?;
     let keys = ledger::own_keys()?;
     let (ids, whole) = session_ids(&damaged, &this);
@@ -657,7 +659,7 @@ mod tests {
     }
 
     #[test]
-    fn far_clocks_stay_out() {
+    fn far_clocks_come_down() {
         use crate::db::models::UpdateGame;
         use crate::db::repo::choices::{self, Choice};
         use crate::db::repo::clock;
@@ -694,16 +696,27 @@ mod tests {
             ))
             .unwrap();
         });
-        // Their sessions come in, without those rows.
+        // Their sessions come in, and those rows at the year 3000, as the
+        // update to this version repairs them.
         assert_eq!(rescued.taken, 2);
-        assert_eq!(note_of(&fresh, &notes[0]), None);
-        assert_eq!(note_of(&fresh, &notes[1]), None);
+        for session in &notes {
+            assert_eq!(
+                note_of(&fresh, session),
+                Some(("After the backup".into(), clock::WALL_LIMIT))
+            );
+        }
         for choice in [Choice::Favorite, Choice::Title, Choice::Hidden] {
             let held = fresh
                 .with_conn(|conn| choices::register(conn, &game, choice))
                 .unwrap();
-            assert_eq!(held, None);
+            assert_eq!(
+                held.map(|(_, at)| at),
+                Some(clock::WALL_LIMIT),
+                "{choice:?}"
+            );
         }
+        // Changes made since count on far below what other devices refuse.
+        assert!(fresh.with_conn(clock::next).unwrap() < clock::TAKE_IN_LIMIT);
     }
 
     #[test]

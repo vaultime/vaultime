@@ -687,8 +687,9 @@ pub(super) fn copy_annotations(conn: &Connection) -> Result<()> {
 /// `INSERT` of the session notes of the database attached as `schema` that
 /// `filter` picks, so the newest on any device stays by the logical clock,
 /// the one with the larger text where two share a number. None whose clock
-/// is out of range comes in, see `clock::in_range`, which only a rescue's
-/// database set aside can hold, as staging refuses a backup with one.
+/// is out of range comes in, see `clock::in_range`, though neither a staged
+/// backup nor a rescue's copy of the database set aside holds one, see
+/// `clock::bring_in_range`.
 pub(in crate::backup) fn copy_notes(schema: &str, filter: &str) -> String {
     let in_range = clock::in_range("clock");
     format!(

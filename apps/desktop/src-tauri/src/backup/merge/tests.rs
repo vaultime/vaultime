@@ -7986,6 +7986,56 @@ fn far_clocks_refuse_backup() {
 }
 
 #[test]
+fn limit_clock_comes_down() {
+    use crate::db::repo::clock;
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let hades = laptop.game("Hades", None);
+    let session = laptop.play(&hades, 20);
+    laptop.act();
+    annotations::set_session_note(&laptop.db, &session, "A long evening").unwrap();
+    favorite(&laptop, &hades, true);
+    // A backup made to hold the latest numbers staging takes.
+    let backup = laptop.back_up();
+    rewrite(&backup, |conn| {
+        for table in ["session_notes", "game_choices"] {
+            conn.execute(
+                &format!("UPDATE {table} SET clock = ?1 WHERE clock > 0"),
+                [clock::LIMIT],
+            )
+            .unwrap();
+        }
+    });
+    let clocks = |pc: &Pc| {
+        pc.db
+            .with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT clock FROM session_notes UNION ALL
+                     SELECT clock FROM game_choices WHERE clock > 0",
+                )?;
+                let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .unwrap()
+    };
+    desktop.merge(&backup, &[]);
+    assert_eq!(clocks(&desktop), [clock::WALL_LIMIT; 2]);
+    // A change made after it, so the desktop's own backup passes staging.
+    favorite(&desktop, &hades, false);
+    assert!(desktop.db.with_conn(clock::next).unwrap() < clock::TAKE_IN_LIMIT);
+    laptop.merge(&desktop.back_up(), &[]);
+    assert_eq!(
+        games::get_game(&laptop.db, &hades).unwrap().metadata_json,
+        games::get_game(&desktop.db, &hades).unwrap().metadata_json
+    );
+    // A restore brings them down the same way.
+    let phone = Pc::new("phone");
+    phone.act();
+    import_local_backup(&phone.db, &phone.assets, &phone.context, &backup, false).unwrap();
+    assert_eq!(clocks(&phone), [clock::WALL_LIMIT; 2]);
+}
+
+#[test]
 fn failed_slices_keep_merge_out() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");

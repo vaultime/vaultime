@@ -29,17 +29,24 @@ pub(crate) const TABLES: [&str; 5] = [
 
 /// The furthest a change made here follows the wall clock, its number at
 /// the start of the year 3000, see `USAGE_CLOCK_LIMIT_MS`, so a clock set
-/// far ahead cannot take the numbers near `LIMIT`. Migration 0029 sets a
-/// number out of range to it, the same value, which a test checks.
+/// far ahead cannot take the numbers near `LIMIT`. A number a library takes
+/// in past `TAKE_IN_LIMIT` becomes it, see `bring_in_range`, and so does one
+/// migration 0029 repairs, the same value, which a test checks.
 pub(crate) const WALL_LIMIT: i64 = of_wall_ms(USAGE_CLOCK_LIMIT_MS);
 
-/// The latest number a change that comes in may carry, half the range. The
-/// clock takes the next number above the newest it holds, so one near the
-/// end of the range would stop it for good, while changes made here start
-/// from at most `WALL_LIMIT`, more numbers below it than a library makes
-/// changes.
+/// The latest number a backup may carry, half the range, as staging refuses
+/// one past it, see `holds_out_of_range`. The clock takes the next number
+/// above the newest it holds, so one near the end of the range would stop
+/// it for good.
 pub(crate) const LIMIT: i64 = i64::MAX / 2;
-const _: () = assert!(WALL_LIMIT < LIMIT / 2);
+
+/// The latest number a library keeps of those it takes in, far below
+/// `LIMIT`. A larger one comes in as `WALL_LIMIT`, see `bring_in_range`, so
+/// a library never holds a number near `LIMIT`, and the numbers it makes,
+/// one more per change than the newest it holds, stay below it for longer
+/// than a library makes changes, so every device takes its backups.
+pub(crate) const TAKE_IN_LIMIT: i64 = LIMIT / 2;
+const _: () = assert!(WALL_LIMIT < TAKE_IN_LIMIT);
 
 /// The number the wall clock at `ms` milliseconds since 1970 gives, with
 /// room below it to count changes made within one millisecond.
@@ -82,6 +89,26 @@ pub(crate) fn holds_out_of_range(conn: &Connection) -> Result<bool> {
         |row| row.get(0),
     )?;
     Ok(held)
+}
+
+/// Sets every number of the clock of `conn`, the copy of a database a
+/// library takes rows from, that is no whole number or lies past
+/// `TAKE_IN_LIMIT` to `WALL_LIMIT`, as migration 0029 does, so the library
+/// never holds a number near `LIMIT`. Such a row stays newer than every
+/// change a device makes from a clock set before the year 3000, and every
+/// device sets it alike. Returns how many rows it set.
+pub(crate) fn bring_in_range(conn: &Connection) -> Result<usize> {
+    let mut set = 0;
+    for table in TABLES {
+        set += conn.execute(
+            &format!(
+                "UPDATE {table} SET clock = {WALL_LIMIT}
+                 WHERE NOT (typeof(clock) = 'integer' AND clock <= {TAKE_IN_LIMIT})"
+            ),
+            [],
+        )?;
+    }
+    Ok(set)
 }
 
 #[cfg(test)]

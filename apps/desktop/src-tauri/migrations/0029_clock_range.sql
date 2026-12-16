@@ -3,10 +3,12 @@
 --
 -- Brings back every number of the logical clock of 0018 that an earlier
 -- version took from a backup without checking it: one past the latest a
--- backup may carry, half the range (4611686018427387903, `clock::LIMIT`),
--- or one that is no whole number. Such a number stopped the clock or made
--- it fail, and every device now refuses a backup that holds one, so a
--- library left with it could share nothing again.
+-- library takes in, a quarter of the range (2305843009213693951,
+-- `clock::TAKE_IN_LIMIT`), or one that is no whole number. Such a number
+-- stopped the clock or made it fail, or let the library count on to where
+-- every device refuses its backups (`clock::LIMIT`), so it could share
+-- nothing again. A merge, a restore and a rescue bring such numbers down
+-- the same way (`clock::bring_in_range`).
 --
 -- Each takes the number of the wall clock at the start of the year 3000
 -- (2130161172480000000, `clock::WALL_LIMIT`, which a test checks), the
@@ -23,12 +25,12 @@
 -- device keeps its own, as it did at the stuck number before, until the
 -- game is linked again anywhere.
 UPDATE game_status_changes SET clock = 2130161172480000000
-WHERE typeof(clock) != 'integer' OR clock > 4611686018427387903;
+WHERE typeof(clock) != 'integer' OR clock > 2305843009213693951;
 UPDATE session_notes SET clock = 2130161172480000000
-WHERE typeof(clock) != 'integer' OR clock > 4611686018427387903;
+WHERE typeof(clock) != 'integer' OR clock > 2305843009213693951;
 UPDATE game_links SET clock = 2130161172480000000
-WHERE typeof(clock) != 'integer' OR clock > 4611686018427387903;
+WHERE typeof(clock) != 'integer' OR clock > 2305843009213693951;
 UPDATE game_unlinks SET clock = 2130161172480000000
-WHERE typeof(clock) != 'integer' OR clock > 4611686018427387903;
+WHERE typeof(clock) != 'integer' OR clock > 2305843009213693951;
 UPDATE game_choices SET clock = 2130161172480000000
-WHERE typeof(clock) != 'integer' OR clock > 4611686018427387903;
+WHERE typeof(clock) != 'integer' OR clock > 2305843009213693951;

@@ -17,7 +17,8 @@ use std::sync::OnceLock;
 /// its rows that point at nothing given stand-ins, see
 /// `db::dangling::fill_staged` as stand-ins of the backup of `source`, and
 /// then none left, the schema this version creates once migrated, numbers
-/// of the logical clock it can count on from, and the ids of the stand-ins
+/// of the logical clock it can count on from, brought down where they lie
+/// past what a library takes in, and the ids of the stand-ins
 /// plain names too.
 pub(crate) fn open_staged_database(path: &Path, source: &str) -> Result<Database> {
     check_plain_schema(path)?;
@@ -177,12 +178,17 @@ fn check_same_schema(staged: &Database) -> Result<()> {
 /// Refuses a migrated backup database with a number of the logical clock
 /// that is no whole number or lies past `clock::LIMIT`, as a merge or a
 /// restore would carry it into the library, where the clock counts on from
-/// the newest number any of its tables holds.
+/// the newest number any of its tables holds. A number past
+/// `clock::TAKE_IN_LIMIT` it passes comes down, see `clock::bring_in_range`.
 fn check_clocks(staged: &Database) -> Result<()> {
     if staged.with_conn(clock::holds_out_of_range)? {
         return Err(VaultimeError::Refused(
             "this backup holds dates far in the future or ones Vaultime cannot read, so it looks damaged and was not used".into(),
         ));
+    }
+    let set = staged.with_conn(clock::bring_in_range)?;
+    if set > 0 {
+        log::warn!("set {set} dates of a backup far in the future to the year 3000");
     }
     Ok(())
 }

@@ -524,7 +524,7 @@ mod tests {
 
     #[test]
     fn far_clocks_come_back() {
-        use crate::db::repo::clock::{LIMIT, TABLES, WALL_LIMIT};
+        use crate::db::repo::clock::{LIMIT, TABLES, TAKE_IN_LIMIT, WALL_LIMIT};
         use rusqlite::types::Value;
         // A database before the repair that took clocks from backups
         // unchecked, as 0.8 did.
@@ -565,7 +565,9 @@ mod tests {
             (Value::Integer(LIMIT + 1), WALL_LIMIT),
             (Value::Real(1.5), WALL_LIMIT),
             (Value::Text("soon".into()), WALL_LIMIT),
-            (Value::Integer(LIMIT), LIMIT),
+            (Value::Integer(LIMIT), WALL_LIMIT),
+            (Value::Integer(TAKE_IN_LIMIT + 1), WALL_LIMIT),
+            (Value::Integer(TAKE_IN_LIMIT), TAKE_IN_LIMIT),
             (Value::Integer(7), 7),
         ];
         for table in TABLES {
