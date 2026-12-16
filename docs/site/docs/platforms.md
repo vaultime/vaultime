@@ -85,7 +85,7 @@ A newer version comes as a new download, which installs over the one you have. S
 
 One app runs on Apple silicon and Intel Macs with macOS 13.3 or later. Download `Vaultime.dmg` from the [download section](https://vaultime.org/#download), open it, drag Vaultime to Applications and open it from there.
 
-- Apple signs only the apps of its paid program, so macOS refuses Vaultime the first time you open it. Open System Settings, Privacy & Security, pick **Open Anyway** where it names Vaultime and confirm with your password. macOS asks this only once, and updates open without it. Every version carries the same certificate of Vaultime's own, which each release checks before it goes out.
+- Apple signs only the apps of its paid program, so macOS refuses Vaultime the first time you open it, until you pick **Open Anyway** as [Getting started](getting-started.md#macos) shows. Every version carries the same certificate of Vaultime's own, which each release checks before it goes out.
 - Vaultime asks macOS which app is in front and how long ago you last used the keyboard, mouse or trackpad. Neither needs a permission.
 - While it runs, Vaultime asks macOS to leave it out of App Nap, so a game counts in full while the window waits in the menu bar. Your Mac still sleeps when you leave it.
 - Controllers count as activity, also while a game is in front: Xbox, PlayStation and the other controllers macOS supports, through Apple's Game Controller framework. Their buttons, sticks and triggers count, their motion sensors do not. macOS 15.4 kept controller input from apps in the background, which macOS 15.5 fixed.

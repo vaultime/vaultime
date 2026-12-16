@@ -12,7 +12,7 @@ Windows 10 and 11 are supported. Download `Vaultime-setup.exe` and run it. It in
 
 ### macOS
 
-macOS 13.3 and later are supported, on Apple silicon and Intel Macs alike. Download `Vaultime.dmg`, open it and drag Vaultime to Applications, then open Vaultime from Applications. Apple signs only the apps of its paid program, so macOS refuses the first start. Open System Settings, Privacy & Security, pick **Open Anyway** where it names Vaultime and confirm with your password. macOS asks this only once. What works on a Mac, and what macOS asks, is on [Platforms and Linux](platforms.md#macos).
+macOS 13.3 and later are supported, on Apple silicon and Intel Macs alike. Download `Vaultime.dmg`, open it and drag Vaultime to Applications, then open Vaultime from Applications. Apple signs only the apps of its paid program, so macOS refuses the first start. Open System Settings, Privacy & Security, pick **Open Anyway** where it names Vaultime and confirm with your password. macOS asks this only once, and the updates Vaultime installs open without it. What works on a Mac, and what macOS asks, is on [Platforms and Linux](platforms.md#macos).
 
 ### Linux
 

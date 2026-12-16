@@ -181,7 +181,7 @@ A backup held play of a game, or of a device, without the row that names it, whi
 
 ### macOS refuses to open Vaultime
 
-Apple signs only the apps of its paid program, so the first time you open Vaultime, macOS says it could not check it and does not open it. Open System Settings, Privacy & Security, pick **Open Anyway** where it names Vaultime and confirm with your password. macOS asks this only once, and the updates Vaultime installs open without it.
+Apple signs only the apps of its paid program, so the first time you open Vaultime, macOS says it could not check it and does not open it. Pick **Open Anyway** once, as [Getting started](getting-started.md#macos) shows.
 
 ### Vaultime says it runs already
 
