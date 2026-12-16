@@ -22,6 +22,7 @@ use crate::constants::{
     SIGN_UP_CODE_FAILURES_PER_DAY,
 };
 use crate::error::{AppError, AppResult, whole_units};
+use crate::requests::Work;
 
 #[derive(Debug, Clone)]
 pub struct AuthenticatedAccount {
@@ -277,6 +278,31 @@ pub fn device_of_replaced_token(config: &Config, parts: &Parts) -> Option<Uuid> 
     let claims = decode_claims_by(config, bearer_token(parts).ok()?, &validation).ok()?;
     claims.sid?;
     claims.did
+}
+
+/// The family of the refresh token `presented`, which the request of `work`
+/// renews, for which it takes a place of its account (`limits::places`).
+/// Only a family that still holds a live token, so an ended one replays no
+/// tokens that no longer work, and a token of it claims nothing and holds
+/// no place. A token that `rotate` would renew is live, or was replaced by
+/// one that is.
+pub async fn family_to_renew(state: &AppState, work: &Work, presented: &str) -> AppResult<Uuid> {
+    let (family, account) = sqlx::query_as::<_, (Uuid, Uuid)>(
+        "SELECT t.family_id, t.account_id FROM cloud_refresh_tokens t
+         WHERE t.token_hash = $1 AND EXISTS (
+             SELECT 1 FROM cloud_refresh_tokens l
+             WHERE l.family_id = t.family_id AND l.revoked_at IS NULL
+               AND l.expires_at > NOW())",
+    )
+    .bind(hash_refresh_token(
+        presented,
+        &state.config.refresh_token_pepper,
+    ))
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::unauthorized("refresh token is invalid or expired"))?;
+    state.limits.hold_renewal(account, work)?;
+    Ok(family)
 }
 
 /// Checks the signature and every claim but the token's expiry.

@@ -52,7 +52,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::{
-    device_of_late_token, device_of_token, hash_refresh_token, old_account_of_token, random_bytes,
+    device_of_late_token, device_of_token, family_to_renew, old_account_of_token, random_bytes,
 };
 use crate::constants::{
     REPLAY_ANSWER_MAX_BYTES, REPLAY_CLAIM_DEADLINE_SECS, REPLAY_CLAIM_TRIES,
@@ -62,6 +62,7 @@ use crate::constants::{
 use crate::error::{AppError, AppResult};
 use crate::limits::client_key;
 use crate::models::{ClaimLinkRequest, RefreshRequest};
+use crate::requests::Work;
 use crate::routes::link_id;
 
 /// The header that carries a request's id.
@@ -135,7 +136,10 @@ impl Scope {
 
     /// The scope a request before a sign-in names with `body` or its
     /// route, or none when it names none soundly. The route then refuses
-    /// it.
+    /// it, but a renewal whose token names no family that goes on, which
+    /// is refused here as its route would refuse it, so a made-up one costs
+    /// this lookup alone. One whose family goes on takes its account's
+    /// place, so a resend counts with the account too.
     async fn of_body(
         self,
         state: &AppState,
@@ -148,21 +152,9 @@ impl Scope {
                 let Ok(renewal) = serde_json::from_slice::<RefreshRequest>(body) else {
                     return Ok(None);
                 };
-                // Only a family that still holds a live token, so an ended
-                // one replays no tokens that no longer work and a token of
-                // it claims nothing.
-                let pepper = &state.config.refresh_token_pepper;
-                sqlx::query_scalar::<_, Uuid>(
-                    "SELECT t.family_id FROM cloud_refresh_tokens t
-                     WHERE t.token_hash = $1 AND EXISTS (
-                         SELECT 1 FROM cloud_refresh_tokens l
-                         WHERE l.family_id = t.family_id AND l.revoked_at IS NULL
-                           AND l.expires_at > NOW())",
-                )
-                .bind(hash_refresh_token(&renewal.refresh_token, pepper))
-                .fetch_optional(&state.db)
-                .await?
-                .map(family_scope)
+                let work = parts.extensions.get::<Work>().cloned().unwrap_or_default();
+                let family = family_to_renew(state, &work, &renewal.refresh_token).await?;
+                Some(family_scope(family))
             }
             Self::Link => serde_json::from_slice::<ClaimLinkRequest>(body)
                 .ok()
@@ -1301,6 +1293,30 @@ mod db_tests {
             .expect("the body was read")
             .unwrap();
         assert_eq!(answer.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[sqlx::test]
+    async fn made_up_renewal_ends_early(db: PgPool) {
+        // Before its route, which would look its token up again.
+        let server = Server::new(db.clone());
+        let family = from_fn_with_state((server.state.clone(), Scope::Family), claimed);
+        let reached = || async { StatusCode::ACCEPTED };
+        let routes = Router::new().route("/renew", post(reached.layer(family)));
+        let renewal = |refresh: &str| {
+            Request::builder()
+                .method(Method::POST)
+                .uri("/renew")
+                .header(CONTENT_TYPE, "application/json")
+                .header(ID_HEADER, format!("\"{}\"", new_id()))
+                .body(Body::from(json!({ "refresh_token": refresh }).to_string()))
+                .unwrap()
+        };
+        let made_up = routes.clone().oneshot(renewal("made-up")).await.unwrap();
+        assert_eq!(made_up.status(), StatusCode::UNAUTHORIZED);
+        // A token of a sign-in that goes on reaches it.
+        let session = server.sign_up_device(&NewAccount::new("anna")).await;
+        let live = routes.oneshot(renewal(&session.refresh)).await.unwrap();
+        assert_eq!(live.status(), StatusCode::ACCEPTED);
     }
 
     #[sqlx::test]

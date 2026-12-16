@@ -698,8 +698,8 @@ impl<K: Copy + Eq + Hash> Drop for Place<K> {
 /// refresh token alone: one with the token of a device, also once that ran
 /// out (`auth::device_of_replaced_token`), takes one of that device, any
 /// other one, as of 0.7, one of the share of requests without a credential.
-/// It takes its account's place only once its refresh token renews a
-/// session of the account (`rotate` in `routes/auth.rs`), so the last token
+/// It takes its account's place only once its refresh token names a session
+/// of the account that goes on (`auth::family_to_renew`), so the last token
 /// of a device that is gone holds up no other device of its account. Each
 /// holds its places until its answer went out whole. A device or an account
 /// that holds as many as it may is told to wait with 429, a request that

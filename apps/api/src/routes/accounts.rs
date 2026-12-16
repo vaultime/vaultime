@@ -520,7 +520,7 @@ mod tests {
     use uuid::Uuid;
 
     use futures_util::future::join_all;
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use crate::auth::{ran_out, ran_out_since};
     use crate::challenges::KEYS_CHANGED;
@@ -1519,6 +1519,34 @@ mod tests {
             let closed = async { while app.write_all(renewal.as_bytes()).await.is_ok() {} };
             let closed = tokio::time::timeout(std::time::Duration::from_secs(10), closed).await;
             assert!(closed.is_ok(), "{renewal}");
+        }
+    }
+
+    #[sqlx::test]
+    async fn resent_renewal_counts_with_account(db: PgPool) {
+        // Also while the server answers it with the answer it kept.
+        let server = Server::new(db);
+        let pc = server.sign_up_device(&NewAccount::new("anna")).await;
+        let account = server.account_id("anna").await;
+        let places = &server.state.limits.requests_by_account;
+        let body = json!({ "refresh_token": pc.refresh }).to_string();
+        let id = new_id();
+        let renewal = written_renewal(&pc.access, Some(&id), &body);
+        let mut held: Vec<_> = (1..MAX_REQUESTS_PER_ACCOUNT)
+            .map(|_| places.hold(account).unwrap())
+            .collect();
+        for wanted in [StatusCode::OK, StatusCode::TOO_MANY_REQUESTS] {
+            // A first send and a resend take one place each.
+            let mut app = server.connect(64 * 1024);
+            app.write_all(renewal.as_bytes()).await.unwrap();
+            let mut answer = [0_u8; 12];
+            app.read_exact(&mut answer).await.unwrap();
+            let answer = String::from_utf8_lossy(&answer).into_owned();
+            assert_eq!(answer, format!("HTTP/1.1 {}", wanted.as_str()));
+            drop(app);
+            while let Some(place) = places.hold(account) {
+                held.push(place);
+            }
         }
     }
 

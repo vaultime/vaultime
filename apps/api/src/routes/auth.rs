@@ -10,7 +10,8 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::{
-    create_access_token, generate_refresh_token, hash_refresh_token, refresh_token_expiry,
+    create_access_token, family_to_renew, generate_refresh_token, hash_refresh_token,
+    refresh_token_expiry,
 };
 use crate::error::{AppError, AppResult};
 use crate::limits::{Client, Ladder, LimitKey};
@@ -96,9 +97,9 @@ pub(super) struct Rotated {
 /// request id stores in the same transaction. The renewal counts against
 /// its family once the token checked out, so a made-up one costs one lookup
 /// and fails, and takes a place among its account's requests in flight
-/// once the token renews a session of the account, held through `work`
-/// until its answer went out, as the token it may send along proves
-/// nothing (`limits::places`).
+/// once that lookup found the family, held through `work` until its answer
+/// went out, as the access token it may send along proves nothing
+/// (`limits::places`).
 pub(super) async fn rotate<T: Serialize>(
     state: &AppState,
     (presented, client): (&str, &Ladder),
@@ -110,10 +111,16 @@ pub(super) async fn rotate<T: Serialize>(
     let refresh_token = generate_refresh_token()?;
     let refresh_expires_at = refresh_token_expiry();
 
+    // Before any lock, so no more renewals of an account wait for one than
+    // it has places. One with a request id took its place with its claim.
+    if !replay.sent() {
+        family_to_renew(state, work, presented).await?;
+    }
     let mut tx = state.db.begin().await?;
 
     // Holds the account before the token, in the order a password change
-    // takes them, so the two never deadlock.
+    // takes them, so the two never deadlock. A token that went meanwhile is
+    // refused at once, as the lookups below would find it neither.
     sqlx::query(
         "SELECT a.id FROM cloud_refresh_tokens t
          JOIN cloud_accounts a ON a.id = t.account_id
@@ -121,8 +128,9 @@ pub(super) async fn rotate<T: Serialize>(
          FOR SHARE OF a",
     )
     .bind(&presented_hash)
-    .execute(&mut *tx)
-    .await?;
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::unauthorized("refresh token is invalid or expired"))?;
     // One renewal of a session at a time, so each sees the tokens the one
     // before it handed out and set aside.
     sqlx::query(
@@ -199,7 +207,6 @@ pub(super) async fn rotate<T: Serialize>(
     if row.access_state != "active" {
         return Err(AppError::forbidden("this account is locked"));
     }
-    state.limits.hold_renewal(row.account_id, work)?;
     if row.replaced_at.is_some() {
         sqlx::query(
             "UPDATE cloud_refresh_tokens SET revoked_at = NOW()
