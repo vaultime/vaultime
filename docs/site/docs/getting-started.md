@@ -45,7 +45,7 @@ Vaultime starts watching as soon as a game is in your library, with nothing else
 
 ## Where to go next
 
-- [Home and the library](library.md#add-your-games) shows how games come in, how to hide one, how to get around and how to change the look.
+- [Home and the library](library.md) shows how games come in, how to hide one, how to get around and how to change the look.
 - [Adding and replacing devices](devices.md) shows how several PCs and a phone share one history, and how to set up a new device in place of an old one.
 - [How playtime is counted](counting.md) explains runtime, active time and idle time.
 - [Platforms and Linux](platforms.md) says what works where, on X11 and Wayland too, what Vaultime does [in the background](platforms.md#in-the-background) and how the [Android app](platforms.md#android) installs.
