@@ -6,7 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { HOUR_MS, MONTHS_PER_YEAR } from "@/lib/constants";
 import { monthName } from "@/lib/month-recap";
 import { tookPercent } from "@/lib/shares";
-import { monthKey } from "@/lib/stats";
+import { monthKey, monthStats } from "@/lib/stats";
 import { formatDayAndMonth } from "@/lib/time";
 import type { Game, MonthPlay, YearPlay } from "@/lib/types";
 import { failing, loadSampleData, openApp } from "@/test/app";
@@ -206,6 +206,27 @@ describe("the month view", () => {
       expect(await screen.findByRole("button", { name: "Share your month" })).toBeTruthy();
     } finally {
       internals.invoke = answer;
+    }
+  });
+
+  it("names a hidden top game", { timeout: 20_000 }, async () => {
+    // Stats names hidden games everywhere, so the month's sentence names the one played most too.
+    type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    const { invoke } = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+    const now = new Date();
+    const last = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const played = (await invoke("get_month_play", { year: last.getFullYear(), month: last.getMonth() + 1 })) as MonthPlay;
+    const [top] = monthStats(last.getFullYear(), last.getMonth(), played).split;
+    const game = ((await invoke("list_games")) as Game[]).find((each) => each.id === top.gameId)!;
+    await invoke("update_game", { id: game.id, input: { is_hidden: true } });
+    try {
+      openApp(`/stats?month=${monthKey(last.getFullYear(), last.getMonth())}`);
+      const title = await heading("Last month");
+      const sentence = title.parentElement!.querySelector("p")!;
+      expect(within(sentence).getByText(game.title, { selector: "em" })).toBeTruthy();
+      expect(sentence.textContent).toContain(`${game.title} led with `);
+    } finally {
+      await invoke("update_game", { id: game.id, input: { is_hidden: false } });
     }
   });
 

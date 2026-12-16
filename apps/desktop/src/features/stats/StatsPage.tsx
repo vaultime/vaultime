@@ -313,8 +313,10 @@ export function StatsPage() {
     monthRecap({
       stats: monthShown,
       statusChanges,
-      // Hidden games count in the hours but are never named.
+      // Hidden games count in the hours, and the sentence names the one played
+      // most, as the rows and tiles name them, while the new and finished games leave them out.
       named: (gameId) => byGame.get(gameId)?.game.is_hidden === false,
+      leads: (gameId) => byGame.has(gameId),
       now: shownAt,
     });
   // The game played most, as the core picks it, quoted by the part it ranks by.

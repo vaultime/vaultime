@@ -19,13 +19,19 @@ const titleOf = (gameId: string) => gameName(TITLES[gameId]);
 /** The recap of September 2026, or of `month` of it, January as 0, as of `NOW`. */
 function recapOf(
   sessions: Session[],
-  { month = 8, hidden = [], changes = [] }: { month?: number; hidden?: string[]; changes?: GameStatusChange[] } = {},
+  {
+    month = 8,
+    hidden = [],
+    changes = [],
+    leads,
+  }: { month?: number; hidden?: string[]; changes?: GameStatusChange[]; leads?: (gameId: string) => boolean } = {},
 ) {
   const stats = monthStats(2026, month, estimateMonthPlay(sessions, 2026, month + 1, NOW.getTime()));
   return monthRecap({
     stats,
     statusChanges: changes,
     named: (gameId) => gameId in TITLES && !hidden.includes(gameId),
+    leads,
     now: NOW,
   });
 }
@@ -100,6 +106,17 @@ describe("monthSentence", () => {
     const recap = recapOf(SEPTEMBER, { hidden: ["a"] });
     expect(recap.game).toBeNull();
     expect(text(monthSentence(recap, titleOf, NOW))).toBe("Seven hours on four days, across two games.");
+  });
+
+  it("names hidden top game where asked", () => {
+    // As Stats does, which names hidden games everywhere else, while its lists still leave them out.
+    const recap = recapOf([...SEPTEMBER, session(at(2026, 9, 14, 20, 0), 30, { game_id: "c" })], {
+      hidden: ["a", "c"],
+      leads: () => true,
+    });
+    expect(recap.game?.gameId).toBe("a");
+    expect(recap.newGames.map((each) => each.gameId)).toEqual(["b"]);
+    expect(text(monthSentence(recap, titleOf, NOW))).toMatch(/\. Wild Ante led with /);
   });
 
   it("counts first month from start", () => {

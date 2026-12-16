@@ -37,7 +37,7 @@ export interface MonthRecap {
   daysOfMonth: number;
   /** Games played in the month, hidden ones included. */
   gamesCount: number;
-  /** The game played most, null when it is hidden or was active under a minute, so no other is said to be it. */
+  /** The game played most, null when it may not be named or was active under a minute, so no other is said to be it. */
   game: MonthGame | null;
   /** The longest session that started in the month, null when its game may not be named. */
   longest: LongestSession | null;
@@ -49,26 +49,30 @@ export interface MonthRecap {
   startedOn: Date | null;
 }
 
-/** The recap of `stats`' month. Hidden games count in the hours but are never named. */
+/** The recap of `stats`' month. Games `named` refuses count in the hours but are never named. */
 export function monthRecap({
   stats,
   statusChanges,
   named,
+  leads = named,
   now = new Date(),
 }: {
   stats: MonthStats;
   statusChanges: GameStatusChange[];
   /** Whether a game may be named: known and not hidden. */
   named: (gameId: string) => boolean;
+  /** Whether the game played most may be named, as `named` says unless a page names every game it counts. */
+  leads?: (gameId: string) => boolean;
   now?: Date;
 }): MonthRecap {
   const { year, month } = stats;
   const first = new Date(year, month, 1);
   const next = new Date(year, month + 1, 1);
-  // A game left running while the player was away does not lead, and a
-  // hidden one played most leaves the game out, so no other is said to be it.
+  // A game left running while the player was away does not lead, and one
+  // played most that may not be named leaves the game out, so no other is
+  // said to be it.
   const top = stats.split[0];
-  const topNamed = top !== undefined && top.activeMs >= MINUTE_MS && named(top.gameId);
+  const topNamed = top !== undefined && top.activeMs >= MINUTE_MS && leads(top.gameId);
   let days = 0;
   if (topNamed) {
     for (const play of stats.days.values()) {
