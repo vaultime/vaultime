@@ -3863,19 +3863,31 @@ mod tests {
             read();
             assert_eq!(db.takes() - before, 1, "{page}");
         };
+        // The stats check after their read the chains they did not know,
+        // which the listing remembered while no other test forgot them.
+        let once_checked = |page: &str, read: &mut dyn FnMut()| {
+            let before = db.takes();
+            read();
+            if integrity::check_generation() == generation {
+                assert_eq!(db.takes() - before, 1, "{page}");
+            }
+        };
         once("journal week", &mut || {
             journal::journal_week(&db, &live, &tz, date("2026-09-28"), now).unwrap();
         });
-        once("year", &mut || {
+        once_checked("year", &mut || {
             summaries::year_play(&db, &live, &tz, 2026, today, now).unwrap();
         });
-        once("all time", &mut || {
+        once_checked("month", &mut || {
+            summaries::month_play(&db, &live, &tz, (2026, 10), today, now).unwrap();
+        });
+        once_checked("all time", &mut || {
             summaries::all_time_play(&db, &live, &tz, today, now).unwrap();
         });
         once("launchers", &mut || {
             summaries::all_time_launchers(&db, &live, &tz, today, now).unwrap();
         });
-        once("recent play", &mut || {
+        once_checked("recent play", &mut || {
             summaries::recent_play(&db, &live, &tz, 7, today, now).unwrap();
         });
         once("range of the stats", &mut || {

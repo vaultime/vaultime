@@ -79,7 +79,7 @@ sessions_count: number,
 sessions_by_game: { [key in string]: number }, 
 /**
  * The most one of them whose length is settled counts, by the game it
- * counts as, as a game's page has it, see `longest_settled`.
+ * counts as, as a game's page has it, see `LongestRead`.
  */
 longest_by_game: { [key in string]: number }, 
 /**

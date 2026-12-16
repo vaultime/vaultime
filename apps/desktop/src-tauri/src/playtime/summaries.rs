@@ -5,10 +5,10 @@
 //! days for the library and today for the live bar and the tray. Time
 //! counts on the day it happened.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{DateTime, Months, NaiveDate, TimeDelta, TimeZone};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use serde::Serialize;
 
 use crate::constants::{
@@ -30,7 +30,7 @@ use crate::playtime::slices::{slices_from, wall_ms};
 use crate::playtime::totals::{
     Bucket, LauncherPlay, PeriodPlay, PlayTotal, StatsTotals, day_start_ms, day_totals_in,
     first_play_ms, launcher_play, placed_until, play_totals_in, running_ids, running_sessions,
-    running_spans, show_counted_in, show_linked_games, stats_totals, stored_play_before,
+    running_spans, show_counted_in, stats_totals, stored_play_before,
 };
 use crate::tracking::live::LiveSessions;
 
@@ -86,7 +86,7 @@ pub struct YearPlay {
     /// The same by the game each counts as.
     pub sessions_by_game: BTreeMap<String, usize>,
     /// The most one of them whose length is settled counts, by the game it
-    /// counts as, as a game's page has it, see `longest_settled`.
+    /// counts as, as a game's page has it, see `LongestRead`.
     pub longest_by_game: BTreeMap<String, i64>,
     /// The same by length: quick looks, short, plain, long and marathons.
     pub session_lengths: [usize; 5],
@@ -303,9 +303,10 @@ pub fn year_play<Tz: TimeZone>(
     let live = &live.snapshot();
     let first = NaiveDate::from_ymd_opt(year, 1, 1).unwrap_or(today);
     let next = NaiveDate::from_ymd_opt(year + 1, 1, 1).unwrap_or(today);
-    db.with_transaction(|conn| {
+    let (play, longest) = db.with_transaction(|conn| {
         play_between(conn, live, tz, (first, next), Bucket::Month, today, now_ms)
-    })
+    })?;
+    longest.pick_into(db, play)
 }
 
 /// Every day from the first play up to today, for the stats page's all
@@ -319,7 +320,7 @@ pub fn all_time_play<Tz: TimeZone>(
 ) -> Result<YearPlay> {
     // One copy of the counters, so a tick meanwhile moves no part of it.
     let live = &live.snapshot();
-    db.with_transaction(|conn| {
+    let (play, longest) = db.with_transaction(|conn| {
         let first = first_play_day(conn, live, tz, now_ms)?.map_or(today, |day| day.min(today));
         play_between(
             conn,
@@ -330,7 +331,8 @@ pub fn all_time_play<Tz: TimeZone>(
             today,
             now_ms,
         )
-    })
+    })?;
+    longest.pick_into(db, play)
 }
 
 /// The month `month` of `year`, January as 1, for the stats page and the
@@ -354,8 +356,9 @@ pub fn month_play<Tz: TimeZone>(
     };
     // One copy of the counters, so a tick meanwhile moves no part of it.
     let live = &live.snapshot();
-    db.with_transaction(|conn| {
-        let play = play_between(conn, live, tz, (first, next), Bucket::Month, today, now_ms)?;
+    let (month, longest) = db.with_transaction(|conn| {
+        let (play, longest) =
+            play_between(conn, live, tz, (first, next), Bucket::Month, today, now_ms)?;
         let (from_ms, to_ms) = (day_start_ms(tz, first), day_start_ms(tz, next));
         // A stored quarter hour before the month shows at once that play lies
         // before it. Only without one is the first play of all weighed, which
@@ -379,14 +382,19 @@ pub fn month_play<Tz: TimeZone>(
             Some(top) => hours_of(conn, live, tz, (first, next), &top.game_id, now_ms)?,
             None => Vec::new(),
         };
-        Ok(MonthPlay {
+        let month = MonthPlay {
             play,
             new_games,
             top_game_hours,
             began_on: began_ms
                 .and_then(|ms| local_day(tz, ms))
                 .map(|day| day.format("%Y-%m-%d").to_string()),
-        })
+        };
+        Ok((month, longest))
+    })?;
+    Ok(MonthPlay {
+        play: longest.pick_into(db, month.play)?,
+        ..month
     })
 }
 
@@ -512,7 +520,9 @@ fn first_play_day<Tz: TimeZone>(
 }
 
 /// The stats page's numbers for the local days `first` up to but not
-/// including `next`, by `period`, the months or the years.
+/// including `next`, by `period`, the months or the years, with the
+/// sessions that may be the longest, which the caller picks once it checked
+/// them after the read, see `LongestRead::pick_into`.
 fn play_between<Tz: TimeZone>(
     conn: &rusqlite::Connection,
     live: &LiveSessions,
@@ -521,7 +531,7 @@ fn play_between<Tz: TimeZone>(
     period: Bucket,
     today: NaiveDate,
     now_ms: i64,
-) -> Result<YearPlay> {
+) -> Result<(YearPlay, LongestRead)> {
     let links = games::links_in(conn)?;
     let StatsTotals {
         days: totals,
@@ -538,27 +548,17 @@ fn play_between<Tz: TimeZone>(
         .collect();
     let started = started_sessions(conn, live, tz, first, Some(next), now_ms)?;
     let mut sessions_by_game: BTreeMap<String, usize> = BTreeMap::new();
-    let mut started_by_game: BTreeMap<String, Vec<&Session>> = BTreeMap::new();
     let mut session_lengths = [0; 5];
-    for session in &started {
+    for session in &started.sessions {
         let shown = links.get(&session.game_id).unwrap_or(&session.game_id);
         *sessions_by_game.entry(shown.clone()).or_default() += 1;
-        started_by_game
-            .entry(shown.clone())
-            .or_default()
-            .push(session);
         session_lengths[length_class(session.counted_runtime_ms)] += 1;
     }
-    let mut longest_by_game: BTreeMap<String, i64> = BTreeMap::new();
-    for (game, sessions) in started_by_game {
-        if let Some(longest) = longest_settled(conn, sessions)? {
-            longest_by_game.insert(game, longest.counted_runtime_ms);
-        }
-    }
+    let longest = LongestRead::read_in(conn, &started, &links)?;
     let sum = |pick: fn(&PeriodPlay) -> i64| day_play.iter().map(pick).sum();
     let split = split_times(&totals);
     let top_game = top_game(conn, &split)?;
-    Ok(YearPlay {
+    let play = YearPlay {
         played_ms: totals.played_ms(),
         active_ms: sum(|day| day.active_ms),
         idle_ms: sum(|day| day.idle_ms),
@@ -573,13 +573,23 @@ fn play_between<Tz: TimeZone>(
         longest_streak: longest_run(&played_days),
         current_streak: current_streak(conn, live, tz, (today, now_ms), STREAK_FIRST_LOOK_DAYS)?,
         days: totals.games,
-        sessions_count: started.len(),
+        sessions_count: started.sessions.len(),
         sessions_by_game,
-        longest_by_game,
+        longest_by_game: BTreeMap::new(),
         session_lengths,
-        longest_session: longest_of(conn, &started)?,
+        longest_session: None,
         launchers,
-    })
+    };
+    Ok((play, longest))
+}
+
+/// Sessions that started in a stretch of days, see `started_sessions`.
+struct Started {
+    /// As the pages show them.
+    sessions: Vec<Session>,
+    /// Their rows as the read found them, by id, which a check after the
+    /// read compares the rows it checks with.
+    stored: HashMap<String, Session>,
 }
 
 /// Sessions with play that started from the local day `from` on, up to but
@@ -593,7 +603,7 @@ fn started_sessions<Tz: TimeZone>(
     from: NaiveDate,
     to: Option<NaiveDate>,
     now_ms: i64,
-) -> Result<Vec<Session>> {
+) -> Result<Started> {
     let wall_of = |day: NaiveDate| {
         chrono::DateTime::from_timestamp_millis(day_start_ms(tz, day))
             .map_or_else(String::new, integrity::format_timestamp)
@@ -610,6 +620,10 @@ fn started_sessions<Tz: TimeZone>(
         .query_map(params![from_wall, to_wall], row_to_session)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(map_db)?;
+    let stored = started
+        .iter()
+        .map(|session| (session.id.clone(), session.clone()))
+        .collect();
     for session in &mut started {
         live.apply(session);
     }
@@ -622,64 +636,143 @@ fn started_sessions<Tz: TimeZone>(
         let here = integrity::ledger::this_device()?;
         crate::db::repo::sessions::show_running_elsewhere_in(conn, &here, &mut started)?;
     }
-    Ok(started)
+    Ok(Started {
+        sessions: started,
+        stored,
+    })
 }
 
-/// The session that counts the most time of `sessions`, as
-/// `started_sessions` reads them, the earliest on a tie, then the smaller
-/// id, so every device names the same, by the game it counts as, as the
-/// list of every session shows it, see `longest_settled`.
-fn longest_of(conn: &rusqlite::Connection, sessions: &[Session]) -> Result<Option<Session>> {
-    let Some(longest) = longest_settled(conn, sessions)? else {
-        return Ok(None);
-    };
-    let mut shown = [longest.clone()];
-    show_linked_games(conn, &mut shown)?;
-    let [shown] = shown;
-    Ok(Some(shown))
+/// The order sessions are the longest in: the most time counted first, the
+/// earliest start on a tie, then the smaller id, so every device names the
+/// same, as the list of every session shows it.
+fn longest_first(one: &Session, other: &Session) -> std::cmp::Ordering {
+    let start = |session: &Session| wall_ms(&session.started_at_wall).unwrap_or(i64::MAX);
+    other
+        .counted_runtime_ms
+        .cmp(&one.counted_runtime_ms)
+        .then_with(|| start(one).cmp(&start(other)))
+        .then_with(|| one.id.cmp(&other.id))
 }
 
-/// The session that counts the most time of `sessions`, the earliest on a
-/// tie, then the smaller id, of those whose length is settled as a game's
-/// page has it, see `games::settled`: none that runs or a phone holds open,
-/// as it may still grow, and none that is Suspicious, as stored or as its
-/// check finds it, as its length is in doubt.
-fn longest_settled<'a>(
-    conn: &rusqlite::Connection,
-    sessions: impl IntoIterator<Item = &'a Session>,
-) -> Result<Option<&'a Session>> {
-    let mut ranked: Vec<&Session> = sessions
-        .into_iter()
-        .filter(|session| settled(session))
-        .collect();
-    ranked.sort_by_key(|session| {
-        let start = wall_ms(&session.started_at_wall).unwrap_or(i64::MAX);
-        std::cmp::Reverse((
-            session.counted_runtime_ms,
-            std::cmp::Reverse(start),
-            std::cmp::Reverse(&session.id),
-        ))
-    });
-    // Checked as stored, before the latest tick moves a running one, until
-    // one passes, mostly the first.
-    for candidate in ranked {
-        let mut stored: Vec<Session> =
-            crate::db::repo::sessions::stored_session(conn, &candidate.id)
-                .optional()
-                .map_err(map_db)?
-                .into_iter()
-                .collect();
-        crate::db::repo::sessions::show_checks_in(conn, &mut stored)?;
-        let status = stored
-            .first()
-            .map_or(&candidate.integrity_status, |stored| {
-                &stored.integrity_status
-            });
-        if status != integrity::STATUS_SUSPICIOUS {
-            return Ok(Some(candidate));
+/// A session that may be the longest of a read, see `LongestRead`.
+struct Candidate {
+    /// As the page shows it, by the game it counts as.
+    shown: Session,
+    /// Its row as the read found it.
+    stored: Session,
+    /// Whether its check passes, while it is known.
+    passes: Option<bool>,
+}
+
+/// The sessions whose length is settled as a game's page has it, see
+/// `games::settled`, that may be the longest of a read, as the read found
+/// them, so the chains of those whose check it did not know are checked
+/// after it on the readers, see `sessions::check_read`, as the list of
+/// every session and the journal check theirs.
+struct LongestRead {
+    /// By the game each counts as, the longest first, see `longest_first`.
+    by_game: BTreeMap<String, Vec<Candidate>>,
+    /// The generation of the checks the read knew.
+    generation: u64,
+}
+
+impl LongestRead {
+    /// The candidates among `started`, each shown as the game `links` maps
+    /// it to, with the checks remembered for them, read on `conn`.
+    fn read_in(
+        conn: &rusqlite::Connection,
+        started: &Started,
+        links: &HashMap<String, String>,
+    ) -> Result<Self> {
+        let generation = integrity::check_generation();
+        let mut settled: Vec<(&Session, &Session)> = started
+            .sessions
+            .iter()
+            .filter(|session| settled(session))
+            .filter_map(|session| Some((session, started.stored.get(&session.id)?)))
+            .collect();
+        settled.sort_by(|(one, _), (other, _)| longest_first(one, other));
+        let rows: Vec<Session> = settled.iter().map(|(_, row)| (*row).clone()).collect();
+        let remembered = integrity::remembered_checks(conn, &rows)?;
+        let mut by_game: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
+        for (((shown, _), stored), check) in settled.into_iter().zip(rows).zip(remembered) {
+            let mut shown = shown.clone();
+            if let Some(linked) = links.get(&shown.game_id) {
+                let recorded = std::mem::replace(&mut shown.game_id, linked.clone());
+                shown.recorded_game_id = Some(recorded);
+            }
+            by_game
+                .entry(shown.game_id.clone())
+                .or_default()
+                .push(Candidate {
+                    shown,
+                    stored,
+                    passes: check.map(|reason| reason.is_none()),
+                });
+        }
+        Ok(Self {
+            by_game,
+            generation,
+        })
+    }
+
+    /// The longest session of each game and of all, each the first of its
+    /// candidates that is not Suspicious: as remembered, or as its check on
+    /// the readers of `db` finds it, those of each game checked one after
+    /// another until one passes, mostly the first. One whose row changed
+    /// before its check keeps its status as read, as a write moves the
+    /// library's revision, which brings a new read.
+    fn pick(mut self, db: &Database) -> Result<BTreeMap<String, Session>> {
+        let mut next: BTreeMap<String, usize> = BTreeMap::new();
+        let mut longest = BTreeMap::new();
+        loop {
+            let mut to_check = Vec::new();
+            // The place of each among the candidates, as a large library
+            // holds many.
+            let mut places = Vec::new();
+            for (game, candidates) in &self.by_game {
+                if longest.contains_key(game) {
+                    continue;
+                }
+                let at = next.entry(game.clone()).or_default();
+                while let Some(candidate) = candidates.get(*at) {
+                    match candidate.passes {
+                        Some(true) => {
+                            longest.insert(game.clone(), candidate.shown.clone());
+                            break;
+                        }
+                        Some(false) => *at += 1,
+                        None => {
+                            to_check.push(candidate.stored.clone());
+                            places.push((game.clone(), *at));
+                            break;
+                        }
+                    }
+                }
+            }
+            if to_check.is_empty() {
+                return Ok(longest);
+            }
+            let reasons = crate::db::repo::sessions::check_read(db, &to_check, self.generation)?;
+            for (row, (game, at)) in to_check.iter().zip(places) {
+                let candidates = self.by_game.get_mut(&game);
+                if let Some(candidate) = candidates.and_then(|all| all.get_mut(at)) {
+                    candidate.passes = Some(reasons.get(&row.id).is_none_or(Option::is_none));
+                }
+            }
         }
     }
-    Ok(None)
+
+    /// `play` with its longest sessions, see `pick`.
+    fn pick_into(self, db: &Database, mut play: YearPlay) -> Result<YearPlay> {
+        let longest = self.pick(db)?;
+        play.longest_by_game = longest
+            .iter()
+            .map(|(game, session)| (game.clone(), session.counted_runtime_ms))
+            .collect();
+        play.longest_session = longest.into_values().min_by(longest_first);
+        Ok(play)
+    }
 }
 
 /// Which of `YearPlay::session_lengths` a session of `runtime_ms` counts in.
@@ -707,17 +800,18 @@ pub fn recent_play<Tz: TimeZone>(
     // One copy of the counters, so a tick meanwhile moves no part of it.
     let live = &live.snapshot();
     let from = recent_start(today, days);
-    let (totals, started, longest) = db.with_transaction(|conn| {
+    let (totals, sessions_count, longest) = db.with_transaction(|conn| {
         let totals = day_totals_in(conn, live, tz, from, today + TimeDelta::days(1), now_ms)?;
         let started = started_sessions(conn, live, tz, from, None, now_ms)?;
-        let longest = longest_of(conn, &started)?;
-        Ok((totals, started, longest))
+        let longest = LongestRead::read_in(conn, &started, &games::links_in(conn)?)?;
+        Ok((totals, started.sessions.len(), longest))
     })?;
+    let longest = longest.pick(db)?.into_values().min_by(longest_first);
     let games = game_times(&totals);
     Ok(RecentPlay {
         played_ms: totals.played_ms(),
         active_ms: split_times(&totals).iter().map(|part| part.active_ms).sum(),
-        sessions_count: started.len(),
+        sessions_count,
         days_count: totals.days_played().len(),
         games,
         longest_session: longest,
@@ -1696,7 +1790,6 @@ mod tests {
 
     #[test]
     fn longest_tie_takes_earliest_start() {
-        let db = database();
         let session = |id: &str, start: &str| Session {
             id: id.into(),
             started_at_wall: start.into(),
@@ -1712,9 +1805,10 @@ mod tests {
             [&same_start, &later, &early],
             [&later, &same_start, &early],
         ] {
-            let sessions: Vec<Session> = sessions.into_iter().cloned().collect();
-            let longest = db.with_conn(|conn| longest_of(conn, &sessions)).unwrap();
-            assert_eq!(longest.map(|each| each.id).as_deref(), Some("b"));
+            let longest = sessions
+                .into_iter()
+                .min_by(|one, other| longest_first(one, other));
+            assert_eq!(longest.map(|each| each.id.as_str()), Some("b"));
         }
     }
 
@@ -1732,6 +1826,32 @@ mod tests {
             .map_err(map_db)
         })
         .unwrap();
+        for longest in [year_2026(&db).longest_session, recent(&db).longest_session] {
+            assert_eq!(longest.map(|each| each.id), Some(other.clone()));
+        }
+        assert_eq!(
+            year_2026(&db).longest_by_game.get(&one),
+            Some(&(30 * MINUTE))
+        );
+    }
+
+    #[test]
+    fn failing_chain_never_longest() {
+        let db = database();
+        let one = game(&db, "One");
+        let changed = played(&db, &one, "2026-09-28T18:00:00Z", 90);
+        let other = played(&db, &one, "2026-09-29T18:00:00Z", 30);
+        // Lengthened outside Vaultime, so its row no longer matches its chain,
+        // and read first after a start, before any check of it.
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE sessions SET runtime_ms = runtime_ms + 1 WHERE id = ?1",
+                [&changed],
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+        integrity::forget_checks();
         for longest in [year_2026(&db).longest_session, recent(&db).longest_session] {
             assert_eq!(longest.map(|each| each.id), Some(other.clone()));
         }

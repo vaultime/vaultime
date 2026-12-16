@@ -629,6 +629,38 @@ fn game_write_timings(
     }
 }
 
+/// The stats page's year and month right after a start, before the
+/// library checked a chain, each read with the checks forgotten first, beside
+/// the same reads warm.
+fn cold_stats_timings(db: &Database, timed: &dyn Fn(&str, &mut dyn FnMut() -> String)) {
+    use crate::playtime::summaries;
+    let tz = chrono::Local;
+    let live = LiveSessions::default();
+    let now_ms = Utc::now().timestamp_millis();
+    let today = summaries::today_of(&tz, now_ms);
+    let month = (
+        chrono::Datelike::year(&today),
+        chrono::Datelike::month(&today),
+    );
+    for warm in [false, true] {
+        let note = if warm { "warm" } else { "checks forgotten" };
+        if !warm {
+            integrity::forget_checks();
+        }
+        timed(&format!("year play, {note}"), &mut || {
+            let play = summaries::year_play(db, &live, &tz, month.0, today, now_ms).unwrap();
+            format!("{} games with a longest", play.longest_by_game.len())
+        });
+        if !warm {
+            integrity::forget_checks();
+        }
+        timed(&format!("month play, {note}"), &mut || {
+            let play = summaries::month_play(db, &live, &tz, month, today, now_ms).unwrap();
+            format!("{} games with a longest", play.play.longest_by_game.len())
+        });
+    }
+}
+
 /// Sessions of three hours, longer than the longest of the week before,
 /// which a journal right after a start checks before it weighs a record.
 const LONG_SESSIONS: i64 = 300;
@@ -1006,6 +1038,39 @@ fn one_session_timings(
         "rebuild a launcher session with time added by hand beside it",
         &mut || rebuilt(&placed_launcher),
     );
+}
+
+/// The fills of a whole listing `listed`: the time set aside for a game
+/// that steps aside, and the overlap of copies.
+fn fill_timings(
+    db: &Database,
+    game_ids: &[String],
+    listed: &[Session],
+    timed: &dyn Fn(&str, &mut dyn FnMut() -> String),
+) {
+    timed("fill set aside, one stepping game", &mut || {
+        games::set_steps_aside(db, &game_ids[0], true).unwrap();
+        let mut copy = listed.to_vec();
+        totals::fill_set_aside(
+            db,
+            &LiveSessions::default(),
+            &mut copy,
+            Utc::now().timestamp_millis(),
+        )
+        .unwrap();
+        String::new()
+    });
+    timed("fill copy overlap", &mut || {
+        let mut copy = listed.to_vec();
+        totals::fill_copy_overlap(
+            db,
+            &LiveSessions::default(),
+            &mut copy,
+            Utc::now().timestamp_millis(),
+        )
+        .unwrap();
+        String::new()
+    });
 }
 
 /// The session listings: quick, cold, warm, and warm after a checkpoint
@@ -1413,35 +1478,14 @@ fn large_history() {
         .unwrap();
         format!("{} rows", rows.len())
     });
-    timed("fill set aside, one stepping game", &mut || {
-        games::set_steps_aside(&db, &game_ids[0], true).unwrap();
-        let mut copy = listed.clone();
-        totals::fill_set_aside(
-            &db,
-            &LiveSessions::default(),
-            &mut copy,
-            Utc::now().timestamp_millis(),
-        )
-        .unwrap();
-        String::new()
-    });
-    timed("fill copy overlap", &mut || {
-        let mut copy = listed.clone();
-        totals::fill_copy_overlap(
-            &db,
-            &LiveSessions::default(),
-            &mut copy,
-            Utc::now().timestamp_millis(),
-        )
-        .unwrap();
-        String::new()
-    });
+    fill_timings(&db, &game_ids, &listed, &timed);
     week_event_timings(&db, &timed);
     let live = page_timings(&db, &game_ids, &timed);
     marks_timings(&db, &live, &timed);
     poll_timings(&db, &game_ids, &live, &timed);
     let launcher = launcher_and_open_elsewhere_timings(&db, &game_ids, &live, &timed);
     stray_and_by_hand_timings(&db, &game_ids, &launcher, &timed);
+    cold_stats_timings(&db, &timed);
     cold_journal_timings(&db, &game_ids, &timed);
     let bytes = std::fs::metadata(&path).map_or(0, |meta| meta.len());
     println!("database file: {} MB", bytes / 1_000_000);

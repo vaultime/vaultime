@@ -74,7 +74,9 @@ How the copies of a phone's play count is in
   `each_page_takes_database_once`). The play before each line comes from
   one rule for the journal, the list of every session and a game's page
   (`journal::before_lines`). The list of every session checks the chains it
-  found unchecked after its read (`sessions::check_listed`).
+  found unchecked after its read (`sessions::check_listed`), and the stats,
+  a month and Home's recent play those of the settled sessions that may be
+  their longest, as a game's page counts it (`summaries::LongestRead`).
 - A game's marks are worked out at each read in the same transaction
   (`playtime::milestones`), never stored, from play in the order the line
   words read it (`journal::play_order`). An hour mark falls on the day the
