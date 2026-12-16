@@ -28,5 +28,6 @@ The plugin shows why Vaultime did not start:
 |---|---|
 | Vaultime has no data folder yet | Open Vaultime once in Desktop Mode. |
 | Its database does not open | Open Vaultime in Desktop Mode, which offers to restore a backup. |
-| Another Vaultime runs | Wait a moment, as one that ends still backs up. |
+| Another Vaultime runs | Nothing, as that one counts your play already. |
+| Another Vaultime is still finishing its quit | Start Vaultime again in a moment. It waited up to 120 seconds for the other one, which still closes its sessions and backs up. |
 | Something else went wrong | Its log says why, see [Troubleshooting](troubleshooting.md#where-to-look-first). |

@@ -103,8 +103,8 @@ The socket's folder is the account's alone, as is the socket, and Vaultime close
 | 10 | No data folder yet: Vaultime never ran in Desktop Mode. |
 | 11 | Its database does not open, and only a start in Desktop Mode offers a restore. |
 | 12 | No session bus answered. |
-| 13 | Another Vaultime runs for the account. Vaultime ends at once beside one that runs and waits up to 120 seconds for one that quits, as after a switch from Desktop Mode. |
+| 13 | Another Vaultime runs for the account, and this one ended at once beside it. The one that runs tracks the play, so there is nothing to wait for. |
 | 14 | `DISPLAY` is not gamescope's first Xwayland. |
-| 15 | Another Vaultime still finishes its quit after those 120 seconds, as one that backs up a large library. Start Vaultime again in a moment. |
+| 15 | Another Vaultime still finishes its quit, as one that backs up a large library after a switch from Desktop Mode. Vaultime waits up to 120 seconds for one that quits, and this one gave up after that. Start Vaultime again in a moment. |
 
 Each refused start writes its reason to the standard error, which the journal keeps: `journalctl --user -u vaultime-game-mode`. While it runs, Vaultime writes its log there too and into the same files as in Desktop Mode: `Vaultime.log` in `~/.local/share/com.vaultime.app/logs`, rotated at about 2 MB with the last three kept.
