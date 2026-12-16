@@ -13,7 +13,6 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.Data
-import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequest
@@ -111,16 +110,26 @@ class PhoneSyncWorker(context: Context, params: WorkerParameters) : Worker(conte
         .setRequiresBatteryNotLow(true)
         .build()
 
-    /** Runs the pass hourly from now on. Asking again changes nothing. */
-    fun schedule(context: Context) {
+    /** The hourly run of the pass. */
+    private fun hourly(): PeriodicWorkRequest =
       // The builder itself, as the inline one of the library cannot be
       // inlined into the app's older bytecode.
-      val request = PeriodicWorkRequest.Builder(PhoneSyncWorker::class.java, PASS_INTERVAL_SECS, TimeUnit.SECONDS)
+      PeriodicWorkRequest.Builder(PhoneSyncWorker::class.java, PASS_INTERVAL_SECS, TimeUnit.SECONDS)
         .setConstraints(constraints())
         .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, PASS_RETRY_SECS, TimeUnit.SECONDS)
         .build()
-      WorkManager.getInstance(context)
-        .enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, request)
+
+    /**
+     * Runs the pass hourly from now on. Asking again changes nothing, but
+     * where a clock set back left the next run further off, see [Periodic].
+     */
+    fun schedule(context: Context) {
+      Periodic.schedule(context, WORK_NAME, TimeUnit.SECONDS.toMillis(PASS_INTERVAL_SECS), false, ::hourly)
+    }
+
+    /** Starts the hourly run anew where the clock set back left it waiting, then calls [done]. */
+    fun followClock(context: Context, done: () -> Unit) {
+      Periodic.schedule(context, WORK_NAME, TimeUnit.SECONDS.toMillis(PASS_INTERVAL_SECS), true, ::hourly, done)
     }
 
     /**

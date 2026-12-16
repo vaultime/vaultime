@@ -12,11 +12,14 @@ import android.os.SystemClock
 import android.util.Log
 import java.io.File
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Notes in the clock log when the phone started and when its clock was
- * set, which Android tells Vaultime also while it is closed. It opens no
- * window and decides nothing, like the daily copy.
+ * set, which Android tells Vaultime also while it is closed. A set also
+ * starts the periodic work anew where the clock went back past its next
+ * run, see [Periodic]. It opens no window and decides nothing about play,
+ * like the daily copy.
  */
 class ClockReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
@@ -27,6 +30,19 @@ class ClockReceiver : BroadcastReceiver() {
       else -> return
     }
     ClockNotes.note(context, heard)
+    if (heard == ClockLog.Heard.TIME_SET) {
+      // After the note, so a copy the new work runs follows the set.
+      val pending = goAsync()
+      val left = AtomicInteger(FOLLOWING_WORKS)
+      val done = { if (left.decrementAndGet() == 0) pending.finish() }
+      PhoneSyncWorker.followClock(context, done)
+      UsageJournalWorker.followClock(context, done)
+    }
+  }
+
+  private companion object {
+    // The periodic works that follow a set of the clock.
+    const val FOLLOWING_WORKS = 2
   }
 }
 

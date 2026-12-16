@@ -19,6 +19,10 @@ Rules for `apps/desktop/src-tauri/gen/android/`, the Android project. They add t
   runs the pass while it is there. A pass clears only the note of the copy
   it was handed, and only once it handed the play on (`PassGate.handedOn`),
   so play from the way reaches a PC at home once the phone is back.
+- WorkManager runs a periodic work an interval after its last run by the
+  wall clock, so the window's start and a set of the clock start a periodic
+  work anew whose next run lies more than two intervals off (`Periodic`),
+  which only a clock set back since leaves.
 
 ## Build
 

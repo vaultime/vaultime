@@ -4,9 +4,7 @@
 package org.vaultime.app
 
 import android.content.Context
-import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequest
-import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import java.util.concurrent.TimeUnit
@@ -24,14 +22,26 @@ class UsageJournalWorker(context: Context, params: WorkerParameters) : Worker(co
 
   companion object {
     private const val WORK_NAME = "vaultime-usage-journal"
+    private val INTERVAL_MS = TimeUnit.DAYS.toMillis(1)
 
-    /** Runs the copy once a day from now on. Asking again changes nothing. */
-    fun schedule(context: Context) {
+    /** The daily copy. */
+    private fun daily(): PeriodicWorkRequest =
       // The builder itself, as the inline one of the library cannot be
       // inlined into the app's older bytecode.
-      val request = PeriodicWorkRequest.Builder(UsageJournalWorker::class.java, 1, TimeUnit.DAYS).build()
-      WorkManager.getInstance(context)
-        .enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, request)
+      PeriodicWorkRequest.Builder(UsageJournalWorker::class.java, INTERVAL_MS, TimeUnit.MILLISECONDS).build()
+
+    /**
+     * Runs the copy once a day from now on. Asking again changes nothing,
+     * but where a clock set back left the next run further off, see
+     * [Periodic].
+     */
+    fun schedule(context: Context) {
+      Periodic.schedule(context, WORK_NAME, INTERVAL_MS, false, ::daily)
+    }
+
+    /** Starts the daily copy anew where the clock set back left it waiting, then calls [done]. */
+    fun followClock(context: Context, done: () -> Unit) {
+      Periodic.schedule(context, WORK_NAME, INTERVAL_MS, true, ::daily, done)
     }
   }
 }
