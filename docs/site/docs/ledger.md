@@ -1,6 +1,6 @@
 # The ledger and integrity
 
-Each session keeps a log that only grows, and each PC keeps a signed ledger over those logs. Together they make changes made outside Vaultime visible. They cannot stop them.
+Each session keeps a log that only grows, and each PC keeps a signed ledger over those logs. Together they make most changes made outside Vaultime visible, though not every one, see [Where the checks end](#where-the-checks-end). They cannot stop them.
 
 ## The session log
 
@@ -58,9 +58,11 @@ Changed
 
 ## What the checks catch
 
+Unless a change stays within what [Where the checks end](#where-the-checks-end) lists, as a rewrite of the history and the ledger together does, the checks catch:
+
 - A session's times or events edited in the database.
 - A session whose log was rebuilt to look consistent.
-- Sessions deleted outside Vaultime.
+- Sessions deleted outside Vaultime, but for the newest ones deleted together with the newest ledger entries.
 - Changes of the system clock while a game runs, of more than two minutes in all besides a second and 500 millionths of the session's time.
 - Time added to the last saved note of a session before a restart, beyond five minutes past what the ledger holds.
 - Times below zero or longer than ten years, which only a damaged or made up record holds.

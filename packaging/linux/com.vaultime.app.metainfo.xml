@@ -12,7 +12,7 @@
       Vaultime tracks how long you play your PC games, across launchers and
       standalone games. It keeps runtime, active playtime and idle time apart
       and stores every session on your PC in a hash-linked log that shows
-      changes made outside Vaultime.
+      most changes made outside Vaultime.
     </p>
     <ul>
       <li>Detects when games in your library run and records sessions</li>
