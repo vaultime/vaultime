@@ -349,11 +349,12 @@ jobs:
 
   # The Android app, built with the runner's SDK and NDK and started in the
   # emulator, which boots while the app builds. Its APK and what the screen
-  # showed stay with the run.
+  # showed stay with the run. A release starts its own APKs in the
+  # emulator the same way, so it leaves this job out.
   android-app:
     name: Android app
     needs: changes
-    if: needs.changes.outputs.android == 'true'
+    if: needs.changes.outputs.android == 'true' && !inputs.release
     runs-on: ubuntu-24.04
     timeout-minutes: 45 # runs 14 min
     # With pipefail, so a failed build stops at the pipe into tee.
@@ -454,10 +455,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
       # The debug build, to try a branch on a phone or look into a failed
-      # check, for a few days and never in a release run, whose own APKs are
-      # the ones to install.
+      # check, for a few days.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always() && !inputs.release && steps.build.outputs.apk != ''
+        if: always() && steps.build.outputs.apk != ''
         with:
           name: android-app-debug-apk
           path: ${{ steps.build.outputs.apk }}
