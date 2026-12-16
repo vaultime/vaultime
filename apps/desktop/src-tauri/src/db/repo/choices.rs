@@ -536,14 +536,15 @@ fn write_row(conn: &Connection, row: &Row, values: &Values) -> Result<()> {
 /// take, see `forget_before`. A file that does not read predates nothing
 /// here, as the checks of the staged copy refuse it with their own words.
 pub(crate) fn predates(path: &Path) -> bool {
-    let held = Connection::open(path).and_then(|conn| {
-        conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master
+    let held = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .and_then(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master
                  WHERE type = 'table' AND name = 'game_choices')",
-            [],
-            |row| row.get::<_, bool>(0),
-        )
-    });
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+        });
     held.is_ok_and(|held| !held)
 }
 
@@ -783,6 +784,16 @@ mod tests {
     use crate::db::connection::Database;
     use crate::db::models::{CreateGame, UpdateGame};
     use crate::db::repo::map_db;
+
+    #[test]
+    fn missing_file_predates_nothing() {
+        let folder = crate::test_support::scratch("predates");
+        std::fs::create_dir_all(&*folder).unwrap();
+        let path = folder.join("staged.db");
+        assert!(!predates(&path));
+        // Read without writing, so no empty database takes its place.
+        assert!(!path.exists());
+    }
 
     fn game(db: &Database, title: &str) -> String {
         let input = CreateGame {
