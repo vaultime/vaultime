@@ -206,6 +206,24 @@ pub async fn forget_renewals(
     Ok(())
 }
 
+/// Drops the stored answers of the renewals of `device`'s sessions, which
+/// its removal in `tx` ends with their tokens, so none outlives it. No
+/// resend got them once their family ended anyway (`Scope::of_body`).
+pub async fn forget_device_renewals(
+    tx: &mut Transaction<'_, Postgres>,
+    device: Uuid,
+) -> AppResult<()> {
+    sqlx::query(
+        "DELETE FROM cloud_replays WHERE scope IN (
+             SELECT 'family:' || family_id::TEXT FROM cloud_refresh_tokens WHERE device_id = $1
+         )",
+    )
+    .bind(device)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 /// The claim a request holds on its id until its answer is stored or it
 /// ends.
 #[derive(Clone)]

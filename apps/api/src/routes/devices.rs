@@ -18,7 +18,7 @@ use crate::constants::{
 };
 use crate::error::{AppError, AppResult};
 use crate::models::{DeviceResponse, RegisterDeviceRequest};
-use crate::replay::Replay;
+use crate::replay::{Replay, forget_device_renewals};
 
 /// A device as it registers, its fields checked.
 pub(super) struct NewDevice {
@@ -178,8 +178,9 @@ pub async fn describe_current(
 
 /// Takes the account, then the links, then the device with its sessions, in
 /// the order a refresh, a claim and a new link take them, so none of them
-/// deadlocks with it. The answer outlives the device, which may be the one
-/// that asked.
+/// deadlocks with it. The answers kept for its renewals go with them, while
+/// the answer of the removal outlives the device, which may be the one that
+/// asked.
 async fn remove_row(
     db: &PgPool,
     signed: &Signed,
@@ -190,6 +191,8 @@ async fn remove_row(
     let mut tx = db.begin().await?;
     signed.hold(&mut tx, Lock::NoKeyUpdate).await?;
     super::links::end_all(&mut *tx, account_id).await?;
+    // Rolled back with the rest where the device is none of the account's.
+    forget_device_renewals(&mut tx, device_id).await?;
     let removed = sqlx::query("DELETE FROM cloud_devices WHERE id = $1 AND account_id = $2")
         .bind(device_id)
         .bind(account_id)
@@ -620,6 +623,64 @@ mod db_tests {
         let bare = server.send_change(&removal, &phone.access, None).await;
         assert_eq!(bare.status, StatusCode::UNAUTHORIZED);
         assert_eq!(listed(&server, &pc.access).await.len(), 1);
+    }
+
+    #[sqlx::test]
+    async fn removal_drops_renewal_answers(db: PgPool) {
+        // Those of the removed device's sessions, which no resend gets any
+        // more, while the PC's and the removal's own stay.
+        let server = Server::new(db.clone());
+        let anna = NewAccount::new("anna");
+        let pc = server.sign_up_device(&anna).await;
+        let phone = server.add_device(&anna, "phone-anna").await;
+        for session in [&pc, &phone] {
+            let body = json!({ "refresh_token": session.refresh });
+            let path = "/v2/auth/refresh";
+            let id = new_id();
+            let renewed = server
+                .request(Method::POST, path, (None, None), Some(&body), Some(&id))
+                .await;
+            assert_eq!(renewed.status, StatusCode::OK, "{}", renewed.body);
+        }
+        // The scopes of each device's answers, by its name.
+        let of = |name: &str| {
+            let db = &db;
+            let client_device_id = tag(name);
+            async move {
+                sqlx::query_as::<_, (String, String)>(
+                    "SELECT DISTINCT 'device:' || d.id::TEXT, 'family:' || t.family_id::TEXT
+                     FROM cloud_devices d JOIN cloud_refresh_tokens t ON t.device_id = d.id
+                     WHERE d.client_device_id = $1",
+                )
+                .bind(client_device_id)
+                .fetch_one(db)
+                .await
+                .unwrap()
+            }
+        };
+        let (pc_device, pc_family) = of("pc-anna").await;
+        let (phone_device, phone_family) = of("phone-anna").await;
+        let scopes = || {
+            let db = &db;
+            async move {
+                sqlx::query_scalar::<_, String>("SELECT scope FROM cloud_replays ORDER BY scope")
+                    .fetch_all(db)
+                    .await
+                    .unwrap()
+            }
+        };
+        let mut kept = vec![pc_family.clone(), phone_family];
+        kept.sort();
+        assert_eq!(scopes().await, kept);
+        let path = format!("/v2/devices/{}", phone_device.trim_start_matches("device:"));
+        let removal = server
+            .signed(&anna, &pc.access, Method::DELETE, &path, None)
+            .await;
+        let removed = server
+            .send_change(&removal, &pc.access, Some(&new_id()))
+            .await;
+        assert_eq!(removed.status, StatusCode::NO_CONTENT, "{}", removed.body);
+        assert_eq!(scopes().await, [pc_device, pc_family]);
     }
 
     #[sqlx::test]
