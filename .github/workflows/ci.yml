@@ -228,7 +228,7 @@ jobs:
           load: true
           tags: vaultime-e2e-server
           cache-from: type=gha,scope=e2e-server
-          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=e2e-server' || '' }}
+          cache-to: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'type=gha,mode=max,scope=e2e-server' || '' }}
       - name: Cloud round trip
         if: steps.cloud.outputs.run == 'true'
         working-directory: .
@@ -320,13 +320,13 @@ jobs:
           export JAVA_HOME="$JAVA_HOME_17_X64" NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           bash packaging/android/build.sh x86_64 | tee /tmp/android-build.log
           echo "APK=$(tail -n 1 /tmp/android-build.log)" >> "$GITHUB_ENV"
-      # Saved from main once the build passed, never after one that broke
-      # off, and only when Gradle downloaded what the entry restored lacked
-      # or removed what no build used for a month. The key names the
-      # downloads, so the newest entry holds what the build needs.
+      # Saved from main's own runs once the build passed, never after one
+      # that broke off, and only when Gradle downloaded what the entry
+      # restored lacked or removed what no build used for a month. The key
+      # names the downloads, so the newest entry holds what the build needs.
       - name: Read what Gradle downloaded
         id: gradle-downloads
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: |
           # The daemon writes the access times out as it stops.
           (cd apps/desktop/src-tauri/gen/android && JAVA_HOME="$JAVA_HOME_17_X64" ./gradlew --stop)
@@ -337,7 +337,7 @@ jobs:
           } | LC_ALL=C sort | sha256sum | cut -c1-16)
           echo "key=gradle-$RUNNER_OS-$RUNNER_ARCH-$downloads" >> "$GITHUB_OUTPUT"
       - name: Keep what Gradle downloaded
-        if: github.ref == 'refs/heads/main' && steps.gradle-downloads.outputs.key != steps.gradle.outputs.restored-key
+        if: steps.gradle-downloads.outputs.key != '' && steps.gradle-downloads.outputs.key != steps.gradle.outputs.restored-key
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           # The folders the gradle action restores, in its order, as only the

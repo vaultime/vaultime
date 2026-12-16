@@ -16,6 +16,10 @@ Rules for `.github/`, CI, the release and their actions. They add to the root `A
   that run often starts once its merge ref is gone, on main's ref, where
   it would cancel main's own run. Its jobs skip there, as main's push run
   checks the commit and the branch passed its dispatched run before.
+- The caches of Rust, Gradle, the emulator and the server image save from
+  main's own runs only, never from a pull request's run, also one on main's
+  ref, and every branch and tag restores them. Rust is set up by
+  `.github/actions/rust`, which installs the pinned toolchain.
 
 ## Release
 

@@ -66,9 +66,10 @@ runs:
           tr -d '\r' < "$list" | sed -e '/^#/d' -e '/^$/d' -e 's#^#apps/desktop/src-tauri/gen/android/#'
           echo "EOF"
         } >> "$GITHUB_OUTPUT"
-    # Saved from main only, which every branch and tag restores, so the
-    # caches of branches and tags never push those of main out of GitHub's
-    # 10 GB.
+    # Saved from main's own runs only, which every branch and tag restores,
+    # so the caches of branches and tags never push those of main out of
+    # GitHub's 10 GB. A pull request's run that starts after its branch
+    # landed runs on main's ref too, but may not save.
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       if: inputs.workspaces != ''
       with:
@@ -76,4 +77,4 @@ runs:
         key: ${{ steps.kept.outputs.key }}
         cache-directories: ${{ steps.kept.outputs.directories }}
         cache-on-failure: ${{ inputs.cache-on-failure }}
-        save-if: ${{ github.ref == 'refs/heads/main' }}
+        save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
