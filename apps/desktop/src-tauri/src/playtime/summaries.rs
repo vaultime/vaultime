@@ -29,8 +29,8 @@ use crate::playtime::journal::{
 use crate::playtime::slices::{slices_from, wall_ms};
 use crate::playtime::totals::{
     Bucket, LauncherPlay, PeriodPlay, PlayTotal, StatsTotals, day_start_ms, day_totals_in,
-    first_play_ms, launcher_play, placed_until, play_totals_in, running_ids, running_sessions,
-    running_spans, show_counted_in, stats_totals, stored_play_before,
+    first_play_ms, launcher_play, placed_until, play_totals_in, running_sessions, running_spans,
+    show_counted_in, stats_totals, stored_play_before,
 };
 use crate::tracking::live::LiveSessions;
 
@@ -179,12 +179,13 @@ fn longest_run(days: &BTreeSet<NaiveDate>) -> Option<Streak> {
     })
 }
 
-/// Days with play of the sessions the tracker here runs from the local day
-/// `from` up to but not including `to`, which keep no slices. A day has play
-/// when a quarter hour of it does, also where copies of a game share one.
+/// Days with play of `running`, the sessions the tracker here runs, from
+/// the local day `from` up to but not including `to`, which keep no slices.
+/// A day has play when a quarter hour of it does, also where copies of a
+/// game share one.
 fn open_days_with_play<Tz: TimeZone>(
     conn: &rusqlite::Connection,
-    live: &LiveSessions,
+    (live, running): (&LiveSessions, &[Session]),
     tz: &Tz,
     from: NaiveDate,
     to: NaiveDate,
@@ -192,11 +193,11 @@ fn open_days_with_play<Tz: TimeZone>(
 ) -> Result<BTreeSet<NaiveDate>> {
     let (from_ms, to_ms) = (day_start_ms(tz, from), day_start_ms(tz, to));
     let mut days = BTreeSet::new();
-    for session in running_sessions(conn, None)? {
-        if placed_until(conn, live, &session)?.is_none_or(|until| until < from_ms) {
+    for session in running {
+        if placed_until(conn, live, session)?.is_none_or(|until| until < from_ms) {
             continue;
         }
-        let spans = running_spans(conn, live, &session, now_ms)?;
+        let spans = running_spans(conn, live, session, now_ms)?;
         days.extend(
             slices_from(&spans)
                 .into_iter()
@@ -209,16 +210,17 @@ fn open_days_with_play<Tz: TimeZone>(
     Ok(days)
 }
 
-/// Local days with play in the stored slices from `from_ms` on. Quicker than
-/// totals, as only the days count.
+/// Local days with play in the stored slices from `from_ms` on, but those
+/// of `running`, the sessions the tracker here runs, which count as placed
+/// now, never by a stored row. Quicker than totals, as only the days count.
 fn stored_days_with_play<Tz: TimeZone>(
     conn: &rusqlite::Connection,
     tz: &Tz,
+    running: &[Session],
     from_ms: i64,
 ) -> Result<BTreeSet<NaiveDate>> {
-    // A session the tracker here runs counts as placed now, never by a
-    // stored row.
-    let running = serde_json::to_string(&running_ids(conn)?).unwrap_or_default();
+    let ids: Vec<&str> = running.iter().map(|session| session.id.as_str()).collect();
+    let running = serde_json::to_string(&ids).unwrap_or_default();
     let mut stmt = conn.prepare_cached(
         "SELECT DISTINCT slice_start FROM play_slices
              WHERE slice_start >= ?1 AND runtime_ms > 0
@@ -242,30 +244,26 @@ fn current_streak<Tz: TimeZone>(
     (today, now_ms): (NaiveDate, i64),
     first_look: i64,
 ) -> Result<i64> {
-    let first_open: Option<String> = conn
-        .query_row(
-            "SELECT MIN(CASE WHEN ended_at_wall IS NULL THEN started_at_wall END) FROM sessions",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(map_db)?;
     let Some(first_day) = first_play_day(conn, live, tz, now_ms)? else {
         return Ok(0);
     };
+    // Read once, as the only sessions without stored slices.
+    let running = running_sessions(conn, None)?;
     let yesterday = today - TimeDelta::days(1);
-    let open_from = first_open
-        .as_deref()
-        .and_then(wall_ms)
+    let open_from = running
+        .iter()
+        .filter_map(|session| wall_ms(&session.started_at_wall))
+        .min()
         .and_then(|ms| local_day(tz, ms))
         .map_or(yesterday, |day| day.min(yesterday));
     let mut look = first_look;
     loop {
         let from = today - TimeDelta::days(look);
-        let mut days = stored_days_with_play(conn, tz, day_start_ms(tz, from))?;
+        let mut days = stored_days_with_play(conn, tz, &running, day_start_ms(tz, from))?;
         // Days before `from` never decide the streak.
         days.extend(open_days_with_play(
             conn,
-            live,
+            (live, &running),
             tz,
             open_from.max(from),
             today + TimeDelta::days(1),
