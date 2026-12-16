@@ -5,6 +5,8 @@
 //! PostgreSQL. `scripts/api-tests.sh` runs them, CI runs them with a
 //! PostgreSQL service.
 
+use std::future::pending;
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,17 +15,21 @@ use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use axum::serve::Listener;
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use tokio::io::DuplexStream;
 use tokio::sync::oneshot;
 use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::config::Config;
+use crate::connections::{Watched, unanswered_ends};
 use crate::limits::{LimitKey, Limits, client_key};
+use crate::requests::{Deadlines, serve};
 
 /// The address every request of the tests comes from.
 const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40_000);
@@ -85,6 +91,25 @@ impl Sent {
         self.headers
             .get("idempotent-replayed")
             .is_some_and(|value| value == "true")
+    }
+}
+
+/// A listener of the one connection it holds.
+struct One(Option<DuplexStream>);
+
+impl Listener for One {
+    type Io = Watched<DuplexStream>;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, SocketAddr) {
+        match self.0.take() {
+            Some(stream) => (Watched::new(stream, unanswered_ends()), PEER),
+            None => pending().await,
+        }
+    }
+
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        Ok(PEER)
     }
 }
 
@@ -404,6 +429,20 @@ impl Server {
             state,
             backup_root,
         }
+    }
+
+    /// A connection the server serves under the deadlines of its own
+    /// certificate, with room for `buffer` bytes the client has not read.
+    pub fn connect(&self, buffer: usize) -> DuplexStream {
+        let (client, stream) = tokio::io::duplex(buffer);
+        let listener = One(Some(stream));
+        tokio::spawn(serve(
+            listener,
+            self.router(),
+            Deadlines::direct(),
+            pending(),
+        ));
+        client
     }
 
     /// The routes, for a test that sends a request of its own.

@@ -19,6 +19,7 @@ use crate::models::{
     RefreshTokenAccountRow,
 };
 use crate::replay::{Replay, forget_renewals};
+use crate::requests::Work;
 
 /// Why a sign-up is turned away while the server takes no new accounts.
 pub(super) const NO_NEW_ACCOUNTS: &str = "this server takes no new accounts";
@@ -50,12 +51,13 @@ pub(super) async fn below_account_cap<'e>(
 pub async fn refresh(
     State(state): State<AppState>,
     Client(client): Client,
+    work: Work,
     Json(payload): Json<RefreshRequest>,
 ) -> AppResult<Json<AuthResponse>> {
     let answer = rotate(
         &state,
         (&payload.refresh_token, &client),
-        (SessionKind::Legacy, &Replay::default()),
+        (SessionKind::Legacy, &Replay::default(), &work),
         |rotated| {
             auth_response(
                 &state,
@@ -93,11 +95,14 @@ pub(super) struct Rotated {
 /// its family, and gives what `answer` makes of it, which a renewal under a
 /// request id stores in the same transaction. The renewal counts against
 /// its family once the token checked out, so a made-up one costs one lookup
-/// and fails.
+/// and fails, and takes a place among its account's requests in flight
+/// once the token renews a session of the account, held through `work`
+/// until its answer went out, as the token it may send along proves
+/// nothing (`limits::places`).
 pub(super) async fn rotate<T: Serialize>(
     state: &AppState,
     (presented, client): (&str, &Ladder),
-    (kind, replay): (SessionKind, &Replay),
+    (kind, replay, work): (SessionKind, &Replay, &Work),
     answer: impl FnOnce(&Rotated) -> AppResult<T>,
 ) -> AppResult<T> {
     let pepper = &state.config.refresh_token_pepper;
@@ -194,6 +199,7 @@ pub(super) async fn rotate<T: Serialize>(
     if row.access_state != "active" {
         return Err(AppError::forbidden("this account is locked"));
     }
+    state.limits.hold_renewal(row.account_id, work)?;
     if row.replaced_at.is_some() {
         sqlx::query(
             "UPDATE cloud_refresh_tokens SET revoked_at = NOW()
@@ -380,7 +386,9 @@ mod tests {
 
     use crate::auth::signup_code_digest;
     use crate::config::Config;
-    use crate::constants::{REFRESHES_PER_WINDOW_PER_SESSION, SIGN_UP_CODE_FAILURES_PER_DAY};
+    use crate::constants::{
+        MAX_REQUESTS_PER_ACCOUNT, REFRESHES_PER_WINDOW_PER_SESSION, SIGN_UP_CODE_FAILURES_PER_DAY,
+    };
     use crate::testing::{NewAccount, Sent, Server, Session, error_of, new_id, until_held_up};
 
     fn with_code(config: &mut Config) {
@@ -654,6 +662,32 @@ mod tests {
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         let (status, _) = server.refresh(&third.refresh).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "the whole family ended");
+    }
+
+    #[sqlx::test]
+    async fn old_renewal_takes_one_place(db: PgPool) {
+        // Of its account, also when it sends an access token along.
+        let server = Server::new(db);
+        let old = server.old_account("player@example.com").await;
+        let account = server.account_id("player@example.com").await;
+        let places = &server.state.limits.requests_by_account;
+        let mut held: Vec<_> = (1..MAX_REQUESTS_PER_ACCOUNT)
+            .map(|_| places.hold(account).unwrap())
+            .collect();
+        let renew = |session: Session| {
+            let body = json!({ "refresh_token": session.refresh });
+            let (server, path) = (&server, "/v1/auth/refresh");
+            async move {
+                server
+                    .send(Method::POST, path, Some(&session.access), Some(body))
+                    .await
+            }
+        };
+        let (status, answer) = renew(old).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        held.push(places.hold(account).unwrap());
+        let (status, answer) = renew(Session::of(&answer)).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
     }
 
     #[sqlx::test]

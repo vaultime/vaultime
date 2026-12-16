@@ -40,7 +40,7 @@ use crate::constants::{
 use crate::error::{AppError, AppResult, whole_units};
 use crate::keys::keyed_hash;
 use crate::requests::{Connected, Taking, Work};
-use crate::routes::RENEWAL_PATH;
+use crate::routes::RENEWAL_PATHS;
 
 pub struct Limits {
     /// Asks for the password settings, sign-ups, sign-ins and recoveries per
@@ -162,6 +162,17 @@ impl Limits {
         ] {
             limiter.forget(&key, counted);
         }
+    }
+
+    /// Takes a place of `account`, whose session the request of `work`
+    /// renews, until its answer went out, see `places`.
+    pub fn hold_renewal(&self, account: Uuid, work: &Work) -> AppResult<()> {
+        let place = self
+            .requests_by_account
+            .hold(account)
+            .ok_or_else(AppError::account_busy)?;
+        work.renews(place);
+        Ok(())
     }
 
     /// Forgets counts whose window has passed and upload locks nobody holds.
@@ -652,20 +663,26 @@ impl<K: Copy + Eq + Hash> Drop for Place<K> {
 /// sees it, so they bound the claim of its id too (`replay`). A request
 /// whose access token's signature and expiry check takes one of its
 /// device's and one of its account's at once, or for a session of 0.7 one
-/// of its account's. So does a renewal that sends along the token it
-/// replaces, also once that ran out (`auth::device_of_replaced_token`),
-/// though that token proves nothing, as the renewal rests on its refresh
-/// token alone, and one that ran out marks no connection. Any other has no
-/// checked credential and takes a place of the share of such requests once
-/// it begins its work, as its body arrived whole (`requests::Work`), so one
-/// whose body is still on its way holds none. Each holds its places until
-/// its answer went out whole. A device or an account that holds as many as
-/// it may is told to wait with 429, a request that finds the share taken
-/// with 503, each answer at the least rate from its start
-/// (`requests::Work::refuse`). A request with a token whose expiry checks
-/// also tells its connection who sent it, so the cap of connections closes
-/// it last (`connections::Connections`). The guessing limits keep counting
-/// by address on their own.
+/// of its account's. Any other has no checked credential and takes its
+/// place once it begins its work, as its body arrived whole
+/// (`requests::Work`), so one whose body is still on its way holds none. So
+/// does a renewal, whatever token it sends along, as it rests on its
+/// refresh token alone: one with the token of a device, also once that ran
+/// out (`auth::device_of_replaced_token`), takes one of that device, any
+/// other one, as of 0.7, one of the share of requests without a credential.
+/// It takes its account's place only once its refresh token renews a
+/// session of the account (`rotate` in `routes/auth.rs`), so the last token
+/// of a device that is gone holds up no other device of its account. Each
+/// holds its places until its answer went out whole. A device or an account
+/// that holds as many as it may is told to wait with 429, a request that
+/// finds the share taken with 503, each answer at the least rate from its
+/// start (`requests::Work::refuse`). So goes the answer of a renewal that
+/// took no place of an account too, as the tokens of one account's many
+/// devices could else hold every connection with answers left unread. A
+/// request with a token whose expiry checks also tells its connection who
+/// sent it, so the cap of connections closes it last
+/// (`connections::Connections`). The guessing limits keep counting by
+/// address on their own.
 pub async fn places(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let (parts, body) = request.into_parts();
     let work = parts.extensions.get::<Work>().cloned().unwrap_or_default();
@@ -675,20 +692,12 @@ pub async fn places(State(state): State<AppState>, request: Request, next: Next)
     };
     let limits = &state.limits;
     let mut held: Vec<Box<dyn Any + Send>> = Vec::new();
-    let holder = match holder_of_token(&state.config, &parts) {
-        Some((account, who)) => {
-            if let Some(connected) = parts.extensions.get::<Connected>() {
-                connected.signed_in(who);
-            }
-            Some((account, who))
-        }
-        None if parts.method == Method::POST && parts.uri.path() == RENEWAL_PATH => {
-            device_of_replaced_token(&state.config, &parts)
-                .map(|(account, device)| (account, SignedIn::Device(device)))
-        }
-        None => None,
-    };
-    if let Some((account, who)) = holder {
+    let holder = holder_of_token(&state.config, &parts);
+    if let (Some((_, who)), Some(connected)) = (holder, parts.extensions.get::<Connected>()) {
+        connected.signed_in(who);
+    }
+    let renewal = parts.method == Method::POST && RENEWAL_PATHS.contains(&parts.uri.path());
+    if let Some((account, who)) = holder.filter(|_| !renewal) {
         if let SignedIn::Device(device) = who {
             let Some(place) = limits.requests_by_device.hold(device) else {
                 return refused(AppError::device_busy());
@@ -700,13 +709,28 @@ pub async fn places(State(state): State<AppState>, request: Request, next: Next)
         };
         held.push(Box::new(place));
     } else {
+        let renewing = if renewal {
+            // Until it takes a place of its account, see `Limits::hold_renewal`.
+            work.refuse();
+            device_of_replaced_token(&state.config, &parts)
+        } else {
+            None
+        };
         let limits = Arc::clone(&state.limits);
-        let taking: Taking = Box::new(move || {
-            let place = limits.anonymous.hold(());
-            place
-                .map(|place| Box::new(place) as Box<dyn Any + Send>)
-                .ok_or_else(|| AppError::anonymous_busy().into_response())
-        });
+        let taking: Taking = match renewing {
+            Some(device) => Box::new(move || {
+                let place = limits.requests_by_device.hold(device);
+                place
+                    .map(|place| Box::new(place) as Box<dyn Any + Send>)
+                    .ok_or_else(|| AppError::device_busy().into_response())
+            }),
+            None => Box::new(move || {
+                let place = limits.anonymous.hold(());
+                place
+                    .map(|place| Box::new(place) as Box<dyn Any + Send>)
+                    .ok_or_else(|| AppError::anonymous_busy().into_response())
+            }),
+        };
         if work.tracked() {
             if let Err(refusal) = work.take_when_begun(taking) {
                 work.refuse();

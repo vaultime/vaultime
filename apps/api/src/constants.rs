@@ -187,9 +187,10 @@ pub const IPV4_RUNG_PREFIX_BITS: [u8; 1] = [24];
 /// counts there, so nothing counts under one key for all.
 pub const TOP_RUNG_PREFIX_BITS: u8 = 16;
 /// Requests one account may have in flight at once, from the check of its
-/// access token's signature until its answer went out, so one account
-/// cannot hold every connection the server takes with slow downloads or
-/// long lists (`limits::places`). A device makes a few at a time.
+/// access token's signature, or of a renewal's refresh token, until its
+/// answer went out, so one account cannot hold every connection the server
+/// takes with slow downloads or long lists (`limits::places`). A device
+/// makes a few at a time.
 pub const MAX_REQUESTS_PER_ACCOUNT: usize = 16;
 /// Requests one device may have in flight at once, counted as those of its
 /// account, so one device leaves the others of its account room among
@@ -205,7 +206,8 @@ const _: () = assert!(
 /// unread on one connection hold the place of one request: a quarter of
 /// `MAX_OPEN_CONNECTIONS`, so a flood of them leaves the rest to signed-in
 /// devices and to connections the cap may close (`limits::places`).
-/// Sign-ins, sign-ups, renewals and the joins of phones count here.
+/// Sign-ins, sign-ups, the joins of phones and renewals that name no device
+/// count here.
 pub const ANONYMOUS_SHARE: usize = MAX_OPEN_CONNECTIONS / 4;
 /// How long a request that finds `ANONYMOUS_SHARE` taken is told to wait
 /// before it asks again, in seconds, as long as a busy account waits.

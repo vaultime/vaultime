@@ -42,6 +42,7 @@ use crate::models::{
     UpgradeRequest,
 };
 use crate::replay::Replay;
+use crate::requests::Work;
 
 /// Why a move whose password of 0.7 is wrong is refused.
 const WRONG_OLD_PASSWORD: &str = "the password of the older Vaultime is wrong";
@@ -490,12 +491,13 @@ pub async fn refresh(
     State(state): State<AppState>,
     Client(client): Client,
     replay: Replay,
+    work: Work,
     Json(payload): Json<RefreshRequest>,
 ) -> AppResult<Json<TokensResponse>> {
     let tokens = rotate(
         &state,
         (&payload.refresh_token, &client),
-        (SessionKind::Device, &replay),
+        (SessionKind::Device, &replay, &work),
         |rotated| {
             let session = DeviceSession {
                 account_id: rotated.account_id,
@@ -526,13 +528,15 @@ mod tests {
     use uuid::Uuid;
 
     use futures_util::future::join_all;
+    use tokio::io::AsyncWriteExt;
 
     use crate::auth::{ran_out, ran_out_since};
     use crate::challenges::KEYS_CHANGED;
     use crate::constants::{
         ANONYMOUS_SHARE, DEFAULT_KDF_MEMORY_KIB, LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT,
         LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT, MAX_DEVICES_PER_ACCOUNT,
-        MAX_REQUESTS_PER_DEVICE, REPLACED_TOKEN_GRACE_SECS, SIGN_IN_FAILURES_BEFORE_WAIT,
+        MAX_REQUESTS_PER_ACCOUNT, MAX_REQUESTS_PER_DEVICE, REPLACED_TOKEN_GRACE_SECS,
+        SIGN_IN_FAILURES_BEFORE_WAIT,
     };
     use crate::failures;
     use crate::keys::{LoginKind, login_hash};
@@ -1439,6 +1443,91 @@ mod tests {
             .send(Method::POST, RENEWAL_PATH, Some(&old), renew())
             .await;
         assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+
+    #[sqlx::test]
+    async fn gone_device_holds_no_account_place(db: PgPool) {
+        // Renewals with its last token, while the account's places are taken.
+        let server = Server::new(db.clone());
+        let anna = NewAccount::new("anna");
+        let pc = server.sign_up_device(&anna).await;
+        let phone = server.add_device(&anna, "phone-anna").await;
+        sqlx::query("DELETE FROM cloud_devices WHERE client_device_id = $1")
+            .bind(tag("phone-anna"))
+            .execute(&db)
+            .await
+            .unwrap();
+        let account = server.account_id("anna").await;
+        let places = &server.state.limits.requests_by_account;
+        let full: Vec<_> = (0..MAX_REQUESTS_PER_ACCOUNT)
+            .map(|_| places.hold(account).unwrap())
+            .collect();
+        let (server, config) = (&server, &server.state.config);
+        let renew = |session: &Session| {
+            let late = ran_out(config, &session.access);
+            let body = json!({ "refresh_token": session.refresh });
+            async move {
+                server
+                    .send(Method::POST, RENEWAL_PATH, Some(&late), Some(body))
+                    .await
+            }
+        };
+        let (status, answer) = renew(&phone).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{answer}");
+        // A session that goes on counts with its account once it renews.
+        let (status, answer) = renew(&pc).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+        drop(full);
+        let (status, answer) = renew(&pc).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(places.held(account), 0, "the renewal gave its place back");
+        // One with a token still good takes one place of the account too.
+        let renewed = Session::of(&answer);
+        let _most: Vec<_> = (1..MAX_REQUESTS_PER_ACCOUNT)
+            .map(|_| places.hold(account).unwrap())
+            .collect();
+        let body = json!({ "refresh_token": renewed.refresh });
+        let (status, answer) = server
+            .send(
+                Method::POST,
+                RENEWAL_PATH,
+                Some(&renewed.access),
+                Some(body),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+
+    /// A renewal as an app writes it to its connection, with `token`, the
+    /// request id `id` and `body`.
+    fn written_renewal(token: &str, id: Option<&str>, body: &str) -> String {
+        let id = id.map_or_else(String::new, |id| format!("idempotency-key: \"{id}\"\r\n"));
+        format!(
+            "POST {RENEWAL_PATH} HTTP/1.1\r\nhost: vaultime\r\nauthorization: Bearer {token}\r\n\
+             {id}content-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    #[sqlx::test]
+    async fn unread_refusal_ends_connection(db: PgPool) {
+        // Of renewals no account answers for, as the tokens of one account's
+        // many devices could else hold every connection for a minute.
+        let server = Server::new(db);
+        let pc = server.sign_up_device(&NewAccount::new("anna")).await;
+        let made_up = json!({ "refresh_token": "made-up" }).to_string();
+        for (id, body) in [
+            (None, made_up.as_str()),
+            (Some(new_id()), made_up.as_str()),
+            (None, "no renewal"),
+        ] {
+            let renewal = written_renewal(&pc.access, id.as_deref(), body);
+            // Its buffer holds less than one answer.
+            let mut app = server.connect(64);
+            let closed = async { while app.write_all(renewal.as_bytes()).await.is_ok() {} };
+            let closed = tokio::time::timeout(std::time::Duration::from_secs(10), closed).await;
+            assert!(closed.is_ok(), "{renewal}");
+        }
     }
 
     #[sqlx::test]

@@ -39,9 +39,13 @@ use crate::models::HealthResponse;
 use crate::replay::{self, Scope};
 use crate::requests::body_limit;
 
-/// The route that renews a device's sign-in, which counts among that
-/// device's places when it sends the token it replaces (`limits::places`).
+/// The route that renews a device's sign-in.
 pub const RENEWAL_PATH: &str = "/v2/auth/refresh";
+/// The route that renews a session of 0.7.
+const OLD_RENEWAL_PATH: &str = "/v1/auth/refresh";
+/// The routes of renewals, whose places follow their refresh token
+/// (`limits::places`).
+pub const RENEWAL_PATHS: [&str; 2] = [RENEWAL_PATH, OLD_RENEWAL_PATH];
 
 // No CORS headers: only the app calls the server, from its core, so no web
 // page can make the browsers of its visitors sign in or sign up. Each body
@@ -62,7 +66,7 @@ pub(crate) fn router(state: AppState) -> Router {
     let public = Router::new()
         .route("/healthz", get(health))
         // What an app of 0.8 reads of an account of 0.7 before it moves it.
-        .route("/v1/auth/refresh", post(auth::refresh))
+        .route(OLD_RENEWAL_PATH, post(auth::refresh))
         .route("/v1/auth/logout", post(auth::logout))
         .route("/v2/auth/params", post(accounts::kdf_settings))
         .route("/v2/auth/signup", post(accounts::sign_up.layer(route())))

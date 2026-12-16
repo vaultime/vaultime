@@ -264,19 +264,19 @@ pub fn device_of_late_token(config: &Config, parts: &Parts) -> Option<Uuid> {
     claims.did
 }
 
-/// The account and device of the access token a renewal replaces, which
-/// it may send along, from its signature alone, also once it ran out, up to
+/// The device of the access token a renewal replaces, which it may send
+/// along, from its signature alone, also once it ran out, up to
 /// `REPLACED_TOKEN_GRACE_SECS` ago. It reads no database and gives the
 /// renewal no authority, which its refresh token alone carries, so it only
 /// counts the renewal among its device's places (`limits::places`).
-pub fn device_of_replaced_token(config: &Config, parts: &Parts) -> Option<(Uuid, Uuid)> {
+pub fn device_of_replaced_token(config: &Config, parts: &Parts) -> Option<Uuid> {
     let validation = Validation {
         leeway: u64::try_from(REPLACED_TOKEN_GRACE_SECS).ok()?,
         ..Validation::default()
     };
     let claims = decode_claims_by(config, bearer_token(parts).ok()?, &validation).ok()?;
     claims.sid?;
-    Some((Uuid::parse_str(&claims.sub).ok()?, claims.did?))
+    claims.did
 }
 
 /// Checks the signature and every claim but the token's expiry.

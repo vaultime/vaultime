@@ -148,8 +148,8 @@ impl Connected {
     }
 
     /// `response` under the deadlines of its answer, holding its request
-    /// in flight with what `begun` holds until it went out. A refusal for
-    /// want of a place has no grace, see `Begun::refused`.
+    /// in flight with what `begun` holds until it went out. A refused one
+    /// has no grace, see `Begun::refused`.
     fn answer(&self, response: Response, begun: Begun, refused: bool) -> Response {
         let pace = Pace {
             grace: if refused {
@@ -201,9 +201,10 @@ struct Begun {
     /// The answer of a request that found no place as it began, which
     /// takes the place of the route's.
     refusal: Option<Response>,
-    /// Whether its answer is a refusal for want of a place, which goes out
-    /// at the least rate from its start, so one that a client leaves
-    /// unread holds its connection no longer than it takes.
+    /// Whether its answer goes out at the least rate from its start, so one
+    /// that a client leaves unread holds its connection no longer than it
+    /// takes: a refusal for want of a place, or the answer of a renewal
+    /// that holds none of its account, see `Work::renews`.
     refused: bool,
 }
 
@@ -280,11 +281,20 @@ impl Work {
         }
     }
 
-    /// Notes that the request's answer is a refusal for want of a place,
-    /// see `Begun::refused`.
+    /// Gives the request's answer no grace, see `Begun::refused`.
     pub fn refuse(&self) {
         if let Some(mut begun) = self.begun() {
             begun.refused = true;
+        }
+    }
+
+    /// Holds `place`, one of the account whose session the request renews,
+    /// until its answer went out, which has its grace from now on. Until
+    /// then a renewal counts as refused, as no account answers for it.
+    pub fn renews(&self, place: impl Any + Send) {
+        if let Some(mut begun) = self.begun() {
+            begun.kept.push(Box::new(place));
+            begun.refused = false;
         }
     }
 
@@ -319,7 +329,7 @@ impl Work {
         self.begun()?.refusal.take()
     }
 
-    /// Whether the request's answer is a refusal for want of a place.
+    /// Whether the request's answer has no grace, see `Begun::refused`.
     fn refused(&self) -> bool {
         self.begun().is_some_and(|begun| begun.refused)
     }
