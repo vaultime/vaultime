@@ -433,16 +433,25 @@ fn keep_out_of_app_nap() {
 /// the display goes at a logout on Linux, still leaves its sessions closed
 /// and the page's changes stored. The setup hands the tracker to the app as it
 /// starts it, before a signal reaches this, see `setup`, and before the
-/// tray, whose Quit comes here.
+/// tray, whose Quit comes here. An update's installer that began to quit
+/// on Windows ends the process itself once it started, so a quit meanwhile
+/// leaves the end to it, see `update_install::quit_ends`.
 pub(crate) fn quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
-    wind_down(app, || app.exit(0));
+    wind_down(app, || {
+        if crate::update_install::quit_ends() {
+            app.exit(0);
+        } else {
+            info!("the installer of an update ends Vaultime, so the quit leaves the end to it");
+        }
+    });
 }
 
 /// The steps of a quit with the backup on quit last, for a process that
 /// ends right after: at `RunEvent::Exit` in `lib.rs`, where a notice to
 /// quit left only the backup, see `quit`, while the window's last close and
-/// a restart come there first, and on Windows before an update's installer
-/// ends the process, see `update_install`.
+/// a restart come there first, see `update_install::at_exit`, and on
+/// Windows before an update's installer ends the process, see
+/// `update_install`.
 pub(crate) fn before_end<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     wind_down(app, || boot::back_up_on_quit(app));
 }

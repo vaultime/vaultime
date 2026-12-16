@@ -32,8 +32,8 @@ use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
 use tauri::ipc::Channel;
@@ -61,6 +61,68 @@ pub enum UpdateStep {
 
 /// Set while an install runs.
 static INSTALLING: AtomicBool = AtomicBool::new(false);
+
+/// A way the process ends that runs the steps of a quit first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ender {
+    /// A notice to quit or the window's last close, which the event loop's
+    /// exit ends.
+    Quit,
+    /// The installer of an update on Windows, which the updater starts and
+    /// then ends the process, see `before_installer`.
+    Installer,
+}
+
+/// The way that ends the process, the first that began. Either would cut
+/// the other short: an exit of the event loop before the installer starts
+/// leaves it unstarted, and an installer that starts while a quit backs up
+/// replaces Vaultime under it.
+struct Ending(Mutex<Option<Ender>>);
+
+impl Ending {
+    /// Whether `ender` ends the process, as the first that asked.
+    fn take(&self, ender: Ender) -> bool {
+        let mut taken = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *taken.get_or_insert(ender) == ender
+    }
+
+    /// Runs the `steps` before the end of `ender` where it ends the
+    /// process, else `hold`s it, as it would cut the other short.
+    fn run(&self, ender: Ender, steps: impl FnOnce(), hold: impl FnOnce()) {
+        if self.take(ender) {
+            steps();
+        } else {
+            hold();
+        }
+    }
+}
+
+static ENDING: Ending = Ending(Mutex::new(None));
+
+/// Whether a notice to quit may end the process through the event loop, as
+/// no installer of an update began to end it, which ends it itself once it
+/// started.
+pub(crate) fn quit_ends() -> bool {
+    ENDING.take(Ender::Quit)
+}
+
+/// Runs `steps` at the event loop's exit, which ends the process after
+/// them, also where no notice to quit came before, as at the window's last
+/// close or the end of a Windows session. Where the installer of an update
+/// began to end the process, the exit waits for that end instead.
+pub(crate) fn at_exit(steps: impl FnOnce()) {
+    ENDING.run(Ender::Quit, steps, || {
+        log::info!("the installer of an update ends Vaultime, so the exit waits for it");
+        wait_for_end();
+    });
+}
+
+/// Holds this thread until another one ends the process.
+fn wait_for_end() -> ! {
+    loop {
+        std::thread::park();
+    }
+}
 
 /// Holds a flag such as `INSTALLING` for one install, until it drops.
 struct Turn(&'static AtomicBool);
@@ -232,12 +294,21 @@ fn before_installer<R: Runtime>(
     began: Arc<AtomicBool>,
 ) -> impl Fn() + Send + Sync + 'static {
     move || {
-        log::info!("the installer of the update starts, so Vaultime quits first");
-        in_installer_order(
-            &began,
-            || crate::desktop::before_end(&app),
-            || app.cleanup_before_exit(),
-        );
+        let steps = || {
+            log::info!("the installer of the update starts, so Vaultime quits first");
+            in_installer_order(
+                &began,
+                || crate::desktop::before_end(&app),
+                || app.cleanup_before_exit(),
+            );
+        };
+        ENDING.run(Ender::Installer, steps, || {
+            log::info!(
+                "the update was ready to install as Vaultime quit, so the installer waits for the quit, which ends Vaultime, and the update installs at a later start"
+            );
+            // The updater starts the installer once this returns.
+            wait_for_end();
+        });
     }
 }
 
@@ -364,6 +435,52 @@ mod tests {
         assert!(Turn::take(&FLAG).is_none());
         drop(first);
         assert!(Turn::take(&FLAG).is_some());
+    }
+
+    #[test]
+    fn first_ender_ends() {
+        // A Quit while the installer quits leaves the end to it, and the
+        // other way round.
+        let ending = Ending(Mutex::new(None));
+        assert!(ending.take(Ender::Installer));
+        assert!(!ending.take(Ender::Quit));
+        assert!(ending.take(Ender::Installer));
+        let ending = Ending(Mutex::new(None));
+        assert!(ending.take(Ender::Quit));
+        assert!(ending.take(Ender::Quit));
+        assert!(!ending.take(Ender::Installer));
+    }
+
+    #[test]
+    fn exit_and_installer_exclude() {
+        // The window's last close reaches the exit without a notice to quit.
+        for (first, second) in [
+            (Ender::Quit, Ender::Installer),
+            (Ender::Installer, Ender::Quit),
+        ] {
+            let ending = Ending(Mutex::new(None));
+            let did = std::cell::RefCell::new(Vec::new());
+            for ender in [first, second, first] {
+                ending.run(
+                    ender,
+                    || did.borrow_mut().push((ender, "steps")),
+                    || did.borrow_mut().push((ender, "hold")),
+                );
+            }
+            assert_eq!(
+                did.into_inner(),
+                [(first, "steps"), (second, "hold"), (first, "steps")]
+            );
+        }
+    }
+
+    #[test]
+    fn loop_exit_claims_end() {
+        // Read from the source, as an exit ends the process.
+        let lib: String = include_str!("lib.rs").split_whitespace().collect();
+        assert!(lib.contains(
+            "ifletRunEvent::Exit=event{#[cfg(desktop)]update_install::at_exit(||desktop::before_end(app));"
+        ));
     }
 
     #[test]

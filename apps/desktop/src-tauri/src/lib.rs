@@ -181,7 +181,7 @@ pub fn run() {
         }
         if let RunEvent::Exit = event {
             #[cfg(desktop)]
-            desktop::before_end(app);
+            update_install::at_exit(|| desktop::before_end(app));
             // A phone's engine runs no tracker, see `phone::app`, and it
             // holds no quit mark, single instance name or command lane.
             #[cfg(mobile)]

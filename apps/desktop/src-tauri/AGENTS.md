@@ -125,9 +125,14 @@ Rules that span the core. They add to the invariants of the root.
   `UPDATE_STALL_TIMEOUT` without a byte fails. On Windows the updater starts
   the installer and ends the process at once, without `RunEvent::Exit`, so
   its `on_before_exit` runs `desktop::before_end` and then Tauri's
-  `cleanup_before_exit`, as its own hook did. An installer that does not
-  start after that leaves a Vaultime that tracks nothing more, so it starts
-  again at once in the version it has, and that start says why from
+  `cleanup_before_exit`, as its own hook did. Only the first of the
+  installer's quit and any other quit ends the process: a notice to quit
+  asks first (`update_install::quit_ends`), and so does `RunEvent::Exit`
+  (`update_install::at_exit`), which the window's last close and the end of
+  a Windows session reach without a notice, and which waits for the
+  installer where that one came first. An installer that does not start
+  after that leaves a Vaultime that tracks nothing more, so it starts again
+  at once in the version it has, and that start says why from
   `UPDATE_FAILURE_FILE` on a thread of its own once tracking runs. macOS and
   Linux restart through `RunEvent::Exit` once the app is replaced.
   `install_update` is async and installs on the blocking pool, as the quit
