@@ -38,6 +38,11 @@ jobs:
     name: Version
     runs-on: ubuntu-24.04
     timeout-minutes: 5 # runs 0.2 min
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      checked: ${{ steps.main-ci.outputs.checked }}
     steps:
       # With the history of every branch, but only the files of this commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -60,6 +65,23 @@ jobs:
             echo "::error::The tag $GITHUB_REF_NAME names a commit main does not hold. Land it on main first."
             exit 1
           fi
+      # Main's push run checks every job, so once one passed for this commit
+      # the jobs of the checks below skip. Without one, as for a manual run
+      # on a branch or a question GitHub did not answer, they run.
+      - name: Look for main's passed CI
+        id: main-ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          query="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main&status=success"
+          if ! passed=$(gh api "$query" --jq .total_count); then
+            echo "::warning::GitHub did not say whether CI on main passed, so the checks run."
+            passed=0
+          fi
+          if [ "$passed" -gt 0 ]; then
+            echo "checked=true" >> "$GITHUB_OUTPUT"
+            echo "CI on main passed for $GITHUB_SHA, so this release does not run its checks again." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   checks:
     name: Checks
@@ -67,6 +89,8 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       release: true
+      # Every job skips inside, so the builds still follow a passed job.
+      checked: ${{ needs.version.outputs.checked == 'true' }}
 
   # Players pull latest, so a tag whose checks or app builds fail publishes
   # no image.

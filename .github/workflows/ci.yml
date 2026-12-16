@@ -5,7 +5,8 @@ name: CI
 
 # A pull request's run is the gate a change lands through. It runs the
 # jobs of the areas its files touch (scripts/ci-changes.mjs). Main's run,
-# a manual run and the release's own checks run every job.
+# a manual run and the release's own checks run every job, and a release
+# of a commit main's run passed runs none again.
 on:
   push:
     branches: [main]
@@ -16,6 +17,10 @@ on:
     inputs:
       release:
         description: Set by the release workflow, whose builds keep their own files.
+        type: boolean
+        default: false
+      checked:
+        description: Set by the release workflow when main's run passed for the commit, so no job runs again.
         type: boolean
         default: false
 
@@ -40,10 +45,10 @@ env:
 jobs:
   # Which areas the change needs. Every other job waits for it, so a pull
   # request's run that starts after its branch landed skips here, and with
-  # it every job.
+  # it every job, as does a release's of a commit main's run passed.
   changes:
     name: Changes
-    if: ${{ github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/') }}
+    if: ${{ (github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/')) && !inputs.checked }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5 # runs 0.2 min
     outputs:
