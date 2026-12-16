@@ -33,16 +33,16 @@ pub fn spawn_maintenance(state: AppState) {
         let mut interval = tokio::time::interval(Duration::from_secs(MAINTENANCE_INTERVAL_SECS));
         loop {
             interval.tick().await;
-            if let Err(error) = run(&state).await {
-                tracing::error!(error = %error, "maintenance failed");
-            }
+            run(&state).await;
         }
     });
 }
 
-async fn run(state: &AppState) -> AppResult<()> {
+/// One round. Each step runs also when one before it failed, and each that
+/// fails says so in the log.
+async fn run(state: &AppState) {
     // Looks for one row of each account, not at every image of the server.
-    let accounts = sqlx::query_scalar::<_, Uuid>(
+    let listed = sqlx::query_scalar::<_, Uuid>(
         "SELECT a.id FROM cloud_accounts a
          WHERE a.cleanup_failed_at IS NOT NULL
             OR EXISTS (SELECT 1 FROM cloud_backups b WHERE b.account_id = a.id)
@@ -50,8 +50,14 @@ async fn run(state: &AppState) -> AppResult<()> {
             OR EXISTS (SELECT 1 FROM cloud_removed_files f WHERE f.account_id = a.id)",
     )
     .fetch_all(&state.db)
-    .await?;
-    let mut accounts: BTreeSet<Uuid> = accounts.into_iter().collect();
+    .await;
+    let mut accounts: BTreeSet<Uuid> = match listed {
+        Ok(accounts) => accounts.into_iter().collect(),
+        Err(error) => {
+            tracing::error!(error = %error, "listing the accounts to clean up failed");
+            BTreeSet::new()
+        }
+    };
     // The round goes on without the folders when they do not list.
     match account_folders(&state.config.backup_root).await {
         Ok(folders) => accounts.extend(folders),
@@ -81,11 +87,26 @@ async fn run(state: &AppState) -> AppResult<()> {
         }
     }
 
-    crate::failures::prune(&state.db).await?;
-    crate::challenges::prune(&state.db).await?;
-    crate::replay::prune(&state.db).await?;
-    super::links::prune(state).await?;
-    // Revoked tokens stay until they expire, so a copy that comes back is recognized.
+    let pruned = [
+        (
+            "counts of wrong passwords",
+            crate::failures::prune(&state.db).await,
+        ),
+        ("challenges", crate::challenges::prune(&state.db).await),
+        ("stored answers", crate::replay::prune(&state.db).await),
+        ("links", super::links::prune(state).await),
+        ("refresh tokens", prune_refresh_tokens(state).await),
+    ];
+    for (rows, result) in pruned {
+        if let Err(error) = result {
+            tracing::error!(error = %error, "pruning expired {rows} failed");
+        }
+    }
+}
+
+/// Drops refresh tokens that expired. Revoked ones stay until then, so a
+/// copy that comes back is recognized.
+async fn prune_refresh_tokens(state: &AppState) -> AppResult<()> {
     sqlx::query("DELETE FROM cloud_refresh_tokens WHERE expires_at < NOW()")
         .execute(&state.db)
         .await?;
@@ -389,7 +410,7 @@ mod db_tests {
             .unwrap();
         }
 
-        run(&server.state).await.unwrap();
+        run(&server.state).await;
         for table in ["cloud_challenges", "cloud_links", "cloud_refresh_tokens"] {
             assert_eq!(left_in(&server, table).await, ["bert"], "{table}");
         }
@@ -402,6 +423,44 @@ mod db_tests {
     }
 
     #[sqlx::test]
+    async fn failed_prune_stops_no_other(db: PgPool) {
+        // The counts of wrong passwords go first and fail.
+        let server = Server::new(db.clone());
+        sqlx::query(
+            "INSERT INTO cloud_sign_in_failures (name_hash, failures, counting_since)
+             VALUES ('stale', 1, NOW() - make_interval(secs => $1))",
+        )
+        .bind(SIGN_IN_FAILURES_FORGOTTEN_SECS + 60)
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO cloud_replays
+                 (scope, key_hash, fingerprint, claim, state, claimed_at, expires_at)
+             VALUES ('route:/v2/auth/signup', sha256(''::BYTEA), sha256(''::BYTEA),
+                 gen_random_uuid(), 'running', NOW() - INTERVAL '1 hour',
+                 NOW() - INTERVAL '1 minute')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        refuse_deletes(&db, "cloud_sign_in_failures").await;
+        run(&server.state).await;
+        let left = |table: &'static str| {
+            let db = &db;
+            async move {
+                sqlx::query_scalar::<_, i64>(AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                    .fetch_one(db)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(left("cloud_sign_in_failures").await, 1, "its prune failed");
+        assert_eq!(left("cloud_replays").await, 0, "the next ones ran");
+        allow_deletes(&db, "cloud_sign_in_failures").await;
+    }
+
+    #[sqlx::test]
     async fn removes_stale_uploads_not_running(db: PgPool) {
         // An upload that holds its account's lock stays until it lets go.
         let server = Server::new(db);
@@ -409,7 +468,7 @@ mod db_tests {
         let (busy, busy_part) = stale_upload(&server, "busy@example.com").await;
 
         let upload = server.state.limits.uploads.try_lock(busy).unwrap();
-        run(&server.state).await.unwrap();
+        run(&server.state).await;
         assert_eq!(
             (uploads(&server, idle).await, idle_part.exists()),
             (0, false)
@@ -420,7 +479,7 @@ mod db_tests {
         );
 
         drop(upload);
-        run(&server.state).await.unwrap();
+        run(&server.state).await;
         assert_eq!(
             (uploads(&server, busy).await, busy_part.exists()),
             (0, false)
@@ -436,7 +495,7 @@ mod db_tests {
         std::fs::remove_dir_all(root).unwrap();
         std::fs::write(root, b"not a folder").unwrap();
 
-        run(&server.state).await.unwrap();
+        run(&server.state).await;
         assert_eq!(uploads(&server, account).await, 0);
         std::fs::remove_file(root).unwrap();
     }
@@ -453,7 +512,7 @@ mod db_tests {
             std::fs::write(folder.join(format!("unnamed-{index}.vaultime.enc")), b"x").unwrap();
         }
 
-        run(&server.state).await.unwrap();
+        run(&server.state).await;
         let text = crate::connections::tests::text(&logged);
         assert!(text.contains(&format!("count={count}")), "{text}");
         assert_eq!(text.matches("unnamed-").count(), shown, "{text}");
@@ -475,7 +534,7 @@ mod db_tests {
             .await
             .unwrap();
 
-        run(&server.state).await.unwrap();
+        run(&server.state).await;
         let text = crate::connections::tests::text(&logged);
         assert_eq!(text.matches("knows no account").count(), 1, "{text}");
         assert!(text.contains(&unknown.to_string()), "{text}");
@@ -555,7 +614,7 @@ mod db_tests {
         let unknown = root.join(Uuid::new_v4().to_string());
         std::fs::create_dir_all(&unknown).unwrap();
         std::fs::write(unknown.join("backup.vaultime.enc"), b"kept").unwrap();
-        run(&server.state).await.unwrap();
+        run(&server.state).await;
 
         assert_eq!(files(&folder), kept);
         assert_eq!(files(&folder.join("blobs")), kept_art);
@@ -577,7 +636,7 @@ mod db_tests {
         .await
         .unwrap();
 
-        run(&server.state).await.unwrap();
+        run(&server.state).await;
         assert_eq!(files(&folder), kept);
         assert_eq!(files(&folder.join("blobs")), kept_art);
     }
@@ -611,7 +670,7 @@ mod db_tests {
         }
         assert_eq!(notes(&server).await, 3);
 
-        run(&server.state).await.unwrap();
+        run(&server.state).await;
         assert!(!files(&folder).contains(&format!("{id}.vaultime.enc")));
         assert_eq!(
             files(&folder.join("blobs")).len(),
@@ -628,7 +687,7 @@ mod db_tests {
         // Saving its row took off the note its file had before.
         assert_eq!(notes(&server).await, 0);
         let art = files(&folder.join("blobs"));
-        run(&server.state).await.unwrap();
+        run(&server.state).await;
         assert_eq!(files(&folder.join("blobs")), art);
     }
 
@@ -645,7 +704,7 @@ mod db_tests {
             .await
             .unwrap();
 
-        run(&server.state).await.unwrap();
+        run(&server.state).await;
         assert!(files(&folder).contains(&format!("{id}.vaultime.enc")));
         assert_eq!(notes(&server).await, 1, "the note waits for the row");
     }
@@ -726,7 +785,7 @@ mod db_tests {
         allow_deletes(&server.db, "cloud_backups").await;
         assert_eq!(listed(&server, &token).await, ids);
 
-        run(&server.state).await.unwrap();
+        run(&server.state).await;
         assert_eq!(listed(&server, &token).await, ids[..2]);
     }
 
@@ -743,7 +802,7 @@ mod db_tests {
         std::fs::write(&stray, b"left").unwrap();
 
         // Rotation fails, as deletes are still refused, and the sweep runs.
-        run(&server.state).await.unwrap();
+        run(&server.state).await;
         assert!(!stray.exists());
     }
 
@@ -761,7 +820,7 @@ mod db_tests {
         // The upload's own failure waits for the maintenance to try again.
         assert_eq!(failing().await, None);
 
-        run(&server.state).await.unwrap();
+        run(&server.state).await;
         // Seconds since this round, however slow the machine.
         assert!(failing().await.is_some_and(|secs| secs < 60));
         sqlx::query("UPDATE cloud_accounts SET cleanup_failed_at = NOW() - INTERVAL '2 hours'")
@@ -769,11 +828,11 @@ mod db_tests {
             .await
             .unwrap();
         // It counts from the first failure, which the next one keeps.
-        run(&server.state).await.unwrap();
+        run(&server.state).await;
         assert!(failing().await.is_some_and(|secs| secs >= 2 * 60 * 60));
 
         allow_deletes(&server.db, "cloud_backups").await;
-        run(&server.state).await.unwrap();
+        run(&server.state).await;
         assert_eq!(failing().await, None);
     }
 }
