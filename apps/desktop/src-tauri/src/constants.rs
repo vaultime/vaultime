@@ -1259,6 +1259,10 @@ pub const OPENED_PICTURE_MAX_BYTES: u64 = MAX_ARTWORK_SOURCE_BYTES;
 pub const OPENED_PHOTO_MAX_SIDE_PX: u32 = BACKGROUND_MAX_SIDE_PX;
 /// Read buffer size for hashing backup files.
 pub const HASH_BUFFER_BYTES: usize = 64 * 1024;
+/// Most of an image a backup reads at once through a link to the artwork,
+/// while the artwork cannot swap, see `backup::files::LinkedRead`. Most
+/// covers take one read.
+pub const LINKED_READ_BYTES: usize = 1024 * 1024;
 /// Plaintext size of one encrypted cloud backup chunk.
 pub const ENCRYPTION_CHUNK_BYTES: usize = 256 * 1024;
 /// The slowest the cloud server lets a body or an answer move once its

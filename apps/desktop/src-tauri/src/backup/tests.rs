@@ -1435,7 +1435,13 @@ fn backup_takes_images_not_derivatives() {
     for file in ["jpg", "thumb.jpg", "tint.json", "thumb.5e1f.tmp"] {
         fs::write(game.join(format!("{image}.{file}")), file).unwrap();
     }
-    let listed = copy_artwork(&root.join("cache"), &root.join("copy"), None).unwrap();
+    let listed = copy_artwork(
+        &root.join("cache"),
+        files::Images::Own,
+        &root.join("copy"),
+        None,
+    )
+    .unwrap();
     let copied: Vec<String> = fs::read_dir(root.join("copy").join(ASSET_CACHE_DIR).join("game"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())

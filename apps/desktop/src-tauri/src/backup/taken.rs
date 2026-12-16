@@ -13,9 +13,9 @@ use log::warn;
 use walkdir::WalkDir;
 
 use super::{
-    Described, LocalBackupManifest, LocalBackupSummary, copy_artwork, copy_hashed, create_dir,
-    export_database_snapshot, put_manifest_in_place, remove_backup_dir, summary_from_manifest,
-    write_passing_manifest,
+    Described, Images, LocalBackupManifest, LocalBackupSummary, copy_artwork, copy_hashed,
+    create_dir, export_database_snapshot, put_manifest_in_place, remove_backup_dir,
+    summary_from_manifest, write_passing_manifest,
 };
 use crate::AppContext;
 use crate::assets::AssetManager;
@@ -28,9 +28,10 @@ use crate::integrity;
 /// database, and the artwork as hard links, or as copies where links do not
 /// work, in a folder of its own beside the artwork, with what its manifest
 /// says. The links keep each image as it was, as an image only ever moves
-/// into the artwork whole, and leave no file of the artwork open, which a
-/// restore that swaps the artwork trips over on Windows. The folder goes
-/// when this drops.
+/// into the artwork whole. A link is opened only while the artwork cannot
+/// swap, to be read or deleted, see `files::LinkedRead`, as an image open
+/// through it may count as open in the artwork, which a restore that swaps
+/// the artwork trips over on Windows. The folder goes when this drops.
 pub(crate) struct Taken {
     folder: PathBuf,
     described: Described,
@@ -101,6 +102,7 @@ impl Taken {
                     }
                     let artwork = copy_artwork(
                         &self.folder.join(ASSET_CACHE_DIR),
+                        Images::Linked,
                         backup_dir,
                         previous_backup,
                     )?;
@@ -117,6 +119,7 @@ impl Taken {
 
 impl Drop for Taken {
     fn drop(&mut self) {
+        let _swap = crate::assets::swapping_cache();
         if let Err(error) = fs::remove_dir_all(&self.folder)
             && error.kind() != ErrorKind::NotFound
         {
@@ -235,6 +238,7 @@ fn snapshots(app_dir: &Path) -> PathBuf {
 /// data folder at `app_dir`, at a start, before any backup runs.
 pub(super) fn sweep(app_dir: &Path) {
     let folder = snapshots(app_dir);
+    let _swap = crate::assets::swapping_cache();
     if let Err(error) = fs::remove_dir_all(&folder)
         && error.kind() != ErrorKind::NotFound
     {
@@ -267,7 +271,7 @@ mod tests {
     }
 
     #[test]
-    fn taken_stays_without_holding_artwork() {
+    fn swap_goes_on_beside_backup() {
         // What was taken stays as it was while a restore swaps the artwork.
         let pc = Pc::new("desktop");
         let game = pc.game("Hades", None);
@@ -276,27 +280,43 @@ mod tests {
         fs::create_dir_all(&art).unwrap();
         fs::write(art.join("cover.jpg"), b"cover").unwrap();
         fs::write(art.join("cover.thumb.jpg"), b"thumbnail").unwrap();
-        let taken = {
-            let _ledger = crate::backup::ledger_moves(&pc.db);
-            let fingerprint =
-                crate::backup::fingerprint::of_backup(&pc.db, pc.assets.cache_dir()).unwrap();
-            Taken::take(&pc.db, &pc.assets, &pc.context, fingerprint, 1).unwrap()
-        };
+        let taken = take(&pc);
         let linked = taken.folder.join(ASSET_CACHE_DIR).join(&game);
         assert!(!linked.join("cover.thumb.jpg").exists());
 
-        // A restore swaps the artwork while the backup reads an image.
-        let reading = fs::File::open(linked.join("cover.jpg")).unwrap();
-        let aside = pc.context.app_dir.join("previous-artwork");
-        fs::rename(pc.assets.cache_dir(), &aside).unwrap();
-        fs::create_dir_all(pc.assets.cache_dir()).unwrap();
-        drop(reading);
-        fs::remove_dir_all(&aside).unwrap();
-        assert_eq!(fs::read(linked.join("cover.jpg")).unwrap(), b"cover");
-
         let folder = pc.context.app_dir.join("nas");
         fs::create_dir_all(&folder).unwrap();
-        let written = taken.write(&folder, "vaultime-auto", None).unwrap();
+        let written = std::thread::scope(|scope| {
+            // A restore swaps the artwork while the backup is written.
+            let swapping = crate::assets::swapping_cache();
+            let (events, event) = std::sync::mpsc::channel();
+            let (taken, folder) = (&taken, &folder);
+            let writing = scope.spawn(move || {
+                let waits = events.clone();
+                crate::assets::SWAP_WAITING.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || {
+                        let _ = waits.send(false);
+                    }));
+                });
+                let written = taken.write(folder, "vaultime-auto", None);
+                let _ = events.send(true);
+                written
+            });
+            // No image is open by any link while it swaps, which a file
+            // system that counts one open through a link in every folder
+            // that links it would refuse.
+            let read_first = event.recv().unwrap();
+            assert!(
+                !read_first,
+                "the backup read an image while the artwork swapped"
+            );
+            let aside = pc.context.app_dir.join("previous-artwork");
+            fs::rename(pc.assets.cache_dir(), &aside).unwrap();
+            fs::create_dir_all(pc.assets.cache_dir()).unwrap();
+            fs::remove_dir_all(&aside).unwrap();
+            drop(swapping);
+            writing.join().unwrap().unwrap()
+        });
         let backup = written.backup_dir.clone();
         assert!(!backup.join(crate::backup::BACKUP_MANIFEST_FILE).exists());
         let summary = written.finish().unwrap();

@@ -114,13 +114,13 @@ use files::collect_backup_files;
 use files::collect_files_beside_artwork;
 use files::compact_timestamp;
 use files::compute_overall_checksum;
-use files::copy_artwork;
 use files::copy_hashed;
 use files::hash_file;
 use files::is_artwork_path;
 use files::resolve_backup_dir;
 use files::resolve_manifest_file_path;
 use files::summary_from_manifest;
+use files::{Images, copy_artwork};
 pub(crate) use files::{move_durably, sync_dir, sync_written};
 use manifest::checks_out;
 use manifest::intact_artwork;
@@ -256,7 +256,12 @@ pub(crate) fn export_backup_to(
     let described = Described::of(db, app_context, fingerprint, sequence)?;
     let (backup_dir, manifest) = described.write_dir(destination_dir, prefix, |backup_dir| {
         export_database_snapshot(db, &backup_dir.join(DATABASE_FILE))?;
-        let artwork = copy_artwork(asset_manager.cache_dir(), backup_dir, previous_backup)?;
+        let artwork = copy_artwork(
+            asset_manager.cache_dir(),
+            Images::Own,
+            backup_dir,
+            previous_backup,
+        )?;
         let manifest = described.manifest(backup_dir, artwork)?;
         write_manifest(backup_dir, &manifest)?;
         Ok(manifest)
@@ -282,7 +287,12 @@ fn carry(
     let finished = fs::metadata(backup.join(BACKUP_MANIFEST_FILE)).and_then(|meta| meta.modified());
     let (backup_dir, ()) = described.write_dir(destination_dir, prefix, |backup_dir| {
         copy_hashed(&backup.join(DATABASE_FILE), &backup_dir.join(DATABASE_FILE))?;
-        let artwork = copy_artwork(&backup.join(ASSET_CACHE_DIR), backup_dir, previous_backup)?;
+        let artwork = copy_artwork(
+            &backup.join(ASSET_CACHE_DIR),
+            Images::Own,
+            backup_dir,
+            previous_backup,
+        )?;
         let carried = described.manifest(backup_dir, artwork)?;
         if carried.overall_checksum != manifest.overall_checksum {
             return Err(VaultimeError::Backup(

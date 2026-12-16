@@ -7,13 +7,13 @@ use super::{BACKUP_MANIFEST_FILE, BackupFileEntry, LocalBackupManifest, LocalBac
 use crate::assets::is_plain_name;
 use crate::constants::{
     ARCHIVE_ENTRY_MAX_BYTES, ARCHIVE_FILE_MODE, ARCHIVE_MAX_BYTES, ARCHIVE_MAX_ENTRIES,
-    ASSET_CACHE_DIR, HASH_BUFFER_BYTES,
+    ASSET_CACHE_DIR, HASH_BUFFER_BYTES, LINKED_READ_BYTES,
 };
 use crate::error::{Result, VaultimeError};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use walkdir::WalkDir;
@@ -95,17 +95,91 @@ fn collect_files(backup_dir: &Path, beside_artwork: bool) -> Result<Vec<BackupFi
     Ok(files)
 }
 
+/// How `copy_artwork` reads the images it copies.
+#[derive(Clone, Copy)]
+pub(super) enum Images {
+    /// Files of their own, or of the artwork while it cannot swap.
+    Own,
+    /// Links to the images of the artwork, see `taken`, read while it may
+    /// swap, see `LinkedRead`.
+    Linked,
+}
+
+impl Images {
+    fn open(self, path: &Path) -> std::io::Result<Box<dyn Read>> {
+        Ok(match self {
+            Self::Own => Box::new(File::open(path)?),
+            Self::Linked => Box::new(BufReader::with_capacity(
+                LINKED_READ_BYTES,
+                LinkedRead {
+                    path: path.to_path_buf(),
+                    offset: 0,
+                },
+            )),
+        })
+    }
+
+    fn size(self, path: &Path) -> std::io::Result<u64> {
+        // Asking for the size opens the file too.
+        let _swap = matches!(self, Self::Linked).then(crate::assets::swapping_cache);
+        fs::metadata(path).map(|metadata| metadata.len())
+    }
+
+    /// `hash_file` of the image at `path`.
+    fn hash(self, path: &Path) -> Result<(u64, String)> {
+        #[cfg(test)]
+        READS.with(|reads| reads.borrow_mut().push(path.to_path_buf()));
+        let input = self.open(path).map_err(|error| read_failed(path, &error))?;
+        hash_read(input, path)
+    }
+
+    /// `copy_hashed` of the image at `source`.
+    fn copy(self, source: &Path, target: &Path) -> Result<(u64, String)> {
+        #[cfg(test)]
+        READS.with(|reads| reads.borrow_mut().push(source.to_path_buf()));
+        let input = self
+            .open(source)
+            .map_err(|error| copy_failed(source, target, &error))?;
+        copy_read(input, source, target)
+    }
+}
+
+/// Reads the file at `path`, a link to an image of the artwork, each part
+/// opened and closed again under the lock a restore swaps the artwork with,
+/// see `assets::swapping_cache`. So no image of the artwork is open while
+/// it swaps, by any link, as a file system may count a file opened through
+/// one link as open in the folders of its other links too, and refuse to
+/// move them, as `ReFS` does. The link keeps the bytes it was taken with, as an
+/// image only ever moves into the artwork whole.
+struct LinkedRead {
+    path: PathBuf,
+    offset: u64,
+}
+
+impl Read for LinkedRead {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let _swap = crate::assets::swapping_cache();
+        let mut file = File::open(&self.path)?;
+        file.seek(SeekFrom::Start(self.offset))?;
+        let read = file.read(buffer)?;
+        self.offset += u64::try_from(read).map_err(std::io::Error::other)?;
+        Ok(read)
+    }
+}
+
 /// Copies the artwork cache at `cache_dir` into the backup at `backup_dir`,
 /// without the files made from its images, which the app makes again, and
-/// returns each file as the manifest lists it. A file that `previous_backup`
-/// holds at the same place with the same bytes is hard linked from there
-/// instead, so it is stored once however many backups share it. An image
+/// returns each file as the manifest lists it, reading its images as
+/// `images` says. A file that `previous_backup` holds at the same place
+/// with the same bytes is hard linked from there instead, so it is stored
+/// once however many backups share it. An image
 /// and its earlier copy are read once each, and the new copy never. Where
 /// links do not work, for example across drives or on FAT, the file is
 /// copied, read once. An earlier copy that went bad or missing gets the
 /// fresh one back, see `Earlier::repair`.
 pub(super) fn copy_artwork(
     cache_dir: &Path,
+    images: Images,
     backup_dir: &Path,
     previous_backup: Option<&Path>,
 ) -> Result<Vec<BackupFileEntry>> {
@@ -151,8 +225,10 @@ pub(super) fn copy_artwork(
             relative_path.to_string_lossy().replace('\\', "/")
         );
         let (bytes, sha256) = match earlier.as_mut() {
-            Some(earlier) => earlier.take(entry.path(), &path, relative_path, &target_path)?,
-            None => copy_hashed(entry.path(), &target_path)?,
+            Some(earlier) => {
+                earlier.take((entry.path(), images), &path, relative_path, &target_path)?
+            }
+            None => images.copy(entry.path(), &target_path)?,
         };
         files.push(BackupFileEntry {
             path,
@@ -348,7 +424,8 @@ impl Earlier {
         }
     }
 
-    /// Links the earlier copy of the file at `source`, listed as `path` and
+    /// Links the earlier copy of the file at `source`, read as its `Images`
+    /// say, listed as `path` and
     /// at `relative` in the artwork folder, to `target` when both hold the
     /// same bytes, else copies it, and returns its size and checksum. Both
     /// are read, as an earlier copy whose bytes went bad without a change of
@@ -358,7 +435,7 @@ impl Earlier {
     /// is noted for `repair`.
     fn take(
         &mut self,
-        source: &Path,
+        (source, images): (&Path, Images),
         path: &str,
         relative: &Path,
         target: &Path,
@@ -370,8 +447,8 @@ impl Earlier {
         let mut held_read = None;
         if self.links
             && let Some(metadata) = &held
-            && fs::metadata(source).is_ok_and(|source| source.len() == metadata.len())
-            && let (Ok(read), Ok(earlier_read)) = (hash_file(source), hash_file(&earlier))
+            && images.size(source).is_ok_and(|size| size == metadata.len())
+            && let (Ok(read), Ok(earlier_read)) = (images.hash(source), hash_file(&earlier))
         {
             if read == earlier_read {
                 self.links = fs::hard_link(&earlier, target).is_ok();
@@ -381,7 +458,7 @@ impl Earlier {
             }
             held_read = Some(earlier_read);
         }
-        let copied = copy_hashed(source, target)?;
+        let copied = images.copy(source, target)?;
         let went_bad = held.is_none_or(|metadata| {
             metadata.len() != copied.0 || held_read.is_some_and(|read| read != copied)
         });
@@ -484,14 +561,21 @@ thread_local! {
 pub(super) fn copy_hashed(source: &Path, target: &Path) -> Result<(u64, String)> {
     #[cfg(test)]
     READS.with(|reads| reads.borrow_mut().push(source.to_path_buf()));
-    let failed = |error: std::io::Error| {
-        VaultimeError::Backup(format!(
-            "failed to copy {} to {}: {error}",
-            source.display(),
-            target.display()
-        ))
-    };
-    let mut input = File::open(source).map_err(failed)?;
+    let input = File::open(source).map_err(|error| copy_failed(source, target, &error))?;
+    copy_read(input, source, target)
+}
+
+fn copy_failed(source: &Path, target: &Path, error: &std::io::Error) -> VaultimeError {
+    VaultimeError::Backup(format!(
+        "failed to copy {} to {}: {error}",
+        source.display(),
+        target.display()
+    ))
+}
+
+/// `copy_hashed` of what `input` reads of `source`.
+fn copy_read(mut input: impl Read, source: &Path, target: &Path) -> Result<(u64, String)> {
+    let failed = |error: std::io::Error| copy_failed(source, target, &error);
     let mut output = File::create(target).map_err(failed)?;
     let mut hasher = Sha256::new();
     let mut bytes = 0_u64;
@@ -758,10 +842,17 @@ pub(super) fn compute_overall_checksum(
 pub(super) fn hash_file(path: &Path) -> Result<(u64, String)> {
     #[cfg(test)]
     READS.with(|reads| reads.borrow_mut().push(path.to_path_buf()));
-    let read_error = |error: std::io::Error| {
-        VaultimeError::Backup(format!("failed to read {}: {error}", path.display()))
-    };
-    let mut file = File::open(path).map_err(read_error)?;
+    let file = File::open(path).map_err(|error| read_failed(path, &error))?;
+    hash_read(file, path)
+}
+
+fn read_failed(path: &Path, error: &std::io::Error) -> VaultimeError {
+    VaultimeError::Backup(format!("failed to read {}: {error}", path.display()))
+}
+
+/// `hash_file` of what `file` reads of `path`.
+fn hash_read(mut file: impl Read, path: &Path) -> Result<(u64, String)> {
+    let read_error = |error: std::io::Error| read_failed(path, &error);
     let mut hasher = Sha256::new();
     let mut bytes = 0_u64;
     let mut buffer = vec![0_u8; HASH_BUFFER_BYTES];
