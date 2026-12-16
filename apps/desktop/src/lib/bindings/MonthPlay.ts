@@ -12,9 +12,10 @@ export type MonthPlay = {
 play: YearPlay, 
 /**
  * Games whose first play of all lies in the month, by the game each
- * counts as, the earliest first. None with play from before Vaultime,
- * and none in the month the history begins in, which has nothing
- * before it to be new against.
+ * counts as, the earliest first. None with playtime from before
+ * Vaultime that counts as some, see `EARLIER_PLAYTIME_MIN_MS`, and none
+ * in the month the history begins in, which has nothing before it to
+ * be new against.
  */
 new_games: Array<FirstPlay>, 
 /**

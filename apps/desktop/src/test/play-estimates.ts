@@ -726,9 +726,9 @@ export function estimateYearPlay(sessions: Session[], year: number, now = Date.n
 /**
  * What `get_month_play` answers for `month` of `year`, January as 1: the
  * month counted as a year is, the games first played in it, by the start of
- * their first session, none with playtime in `earlierMs` and none in the
- * month the history begins in, the top game's runtime by hour of the day and
- * the first day with play.
+ * their first session, none with playtime in `earlierMs` of at least
+ * `EARLIER_PLAYTIME_MIN_MS` and none in the month the history begins in,
+ * the top game's runtime by hour of the day and the first day with play.
  */
 export function estimateMonthPlay(
   sessions: Session[],
@@ -749,7 +749,7 @@ export function estimateMonthPlay(
   const newGames =
     Number.isFinite(first) && first < from.getTime()
       ? [...firsts]
-          .filter(([gameId, at]) => at >= from.getTime() && at < to.getTime() && !((earlierMs[gameId] ?? 0) > 0))
+          .filter(([gameId, at]) => at >= from.getTime() && at < to.getTime() && (earlierMs[gameId] ?? 0) < EARLIER_PLAYTIME_MIN_MS)
           .sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]))
           .map(([game_id, at]) => ({ game_id, at: new Date(at).toISOString() }))
       : [];

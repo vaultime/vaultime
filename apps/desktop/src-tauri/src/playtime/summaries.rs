@@ -12,8 +12,8 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use crate::constants::{
-    SESSION_LONG_MAX_MS, SESSION_PLAIN_MAX_MS, SESSION_QUICK_MAX_MS, SESSION_SHORT_MAX_MS,
-    STREAK_FIRST_LOOK_DAYS,
+    EARLIER_PLAYTIME_MIN_MS, SESSION_LONG_MAX_MS, SESSION_PLAIN_MAX_MS, SESSION_QUICK_MAX_MS,
+    SESSION_SHORT_MAX_MS, STREAK_FIRST_LOOK_DAYS,
 };
 use crate::db::connection::Database;
 use crate::db::models::Session;
@@ -105,9 +105,10 @@ pub struct MonthPlay {
     /// The month counted as a year is, its one period the month.
     pub play: YearPlay,
     /// Games whose first play of all lies in the month, by the game each
-    /// counts as, the earliest first. None with play from before Vaultime,
-    /// and none in the month the history begins in, which has nothing
-    /// before it to be new against.
+    /// counts as, the earliest first. None with playtime from before
+    /// Vaultime that counts as some, see `EARLIER_PLAYTIME_MIN_MS`, and none
+    /// in the month the history begins in, which has nothing before it to
+    /// be new against.
     pub new_games: Vec<FirstPlay>,
     /// The runtime of the game played most in the month by hour of the day,
     /// midnight first, as a game's page counts its hours, empty without one.
@@ -389,10 +390,11 @@ pub fn month_play<Tz: TimeZone>(
 
 /// The games of `play` whose first play of all, see `first_play_ms`, lies
 /// from `from_ms` up to `to_ms`, by the game each counts as, the earliest
-/// first, then the smaller id, and none with play from before Vaultime.
-/// Every such first play is a quarter hour with time or the start of a
-/// session that is play, so the games with time in the stretch and those
-/// whose sessions with play started in it hold them all.
+/// first, then the smaller id, and none with play from before Vaultime that
+/// counts as some, as the first mark has it. Every such first play is a
+/// quarter hour with time or the start of a session that is play, so the
+/// games with time in the stretch and those whose sessions with play
+/// started in it hold them all.
 fn first_plays_in(
     conn: &rusqlite::Connection,
     live: &LiveSessions,
@@ -400,12 +402,18 @@ fn first_plays_in(
     (from_ms, to_ms): (i64, i64),
     now_ms: i64,
 ) -> Result<Vec<FirstPlay>> {
+    let earlier = earlier_by_game(&crate::earlier::shown_earlier_playtime_in(conn)?);
     let candidates: BTreeSet<&str> = play
         .games
         .iter()
         .filter(|game| game.runtime_ms > 0)
         .map(|game| game.game_id.as_str())
         .chain(play.sessions_by_game.keys().map(String::as_str))
+        .filter(|game_id| {
+            earlier
+                .get(*game_id)
+                .is_none_or(|ms| *ms < EARLIER_PLAYTIME_MIN_MS)
+        })
         .collect();
     let mut firsts = Vec::new();
     for game_id in candidates {
@@ -418,11 +426,6 @@ fn first_plays_in(
             firsts.push((at, game_id));
         }
     }
-    if firsts.is_empty() {
-        return Ok(Vec::new());
-    }
-    let earlier = earlier_by_game(&crate::earlier::shown_earlier_playtime_in(conn)?);
-    firsts.retain(|(_, game_id)| earlier.get(*game_id).is_none_or(|ms| *ms <= 0));
     firsts.sort_unstable();
     Ok(firsts
         .into_iter()
@@ -1936,6 +1939,34 @@ mod tests {
             .map(|first| first.game_id)
             .collect();
         assert_eq!(new_games, [unplayed]);
+    }
+
+    #[test]
+    fn seconds_from_before_still_new() {
+        use crate::db::models::EarlierPlaytime;
+        use crate::db::repo::earlier_playtime;
+        let db = database();
+        let (old, fresh) = (game(&db, "Old"), game(&db, "Fresh"));
+        played(&db, &old, "2026-10-20T18:00:00Z", 60);
+        played(&db, &fresh, "2026-11-05T18:00:00Z", 60);
+        // A launcher's whole minute of which Vaultime tracked all but 5 s.
+        earlier_playtime::replace_earlier_playtime(
+            &db,
+            &[EarlierPlaytime {
+                game_id: fresh.clone(),
+                source: "gog".into(),
+                launcher_minutes: 1,
+                tracked_before_ms: 55_000,
+                earlier_ms: 0,
+                last_played_at: None,
+                imported_at: "2026-11-01T10:00:00.000Z".into(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(
+            month_of(&db, 11).new_games,
+            [first_play(&fresh, "2026-11-05T18:00:00.000Z")]
+        );
     }
 
     #[test]

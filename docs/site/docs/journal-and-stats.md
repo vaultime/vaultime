@@ -89,7 +89,7 @@ Every day
 : A calendar of the year, or of the month with its days numbered, with a square for each day, brighter the more you played. Days still to come stay blank, and so do the days before Vaultime began counting in the month it began. A day counts the time the journal shows for it, games side by side once. Point at a day to see what you played, and click it to read that day in the journal. The arrow keys move between days and Enter opens one.
 
 New in your journal
-: Only for a month: the games whose first play of all lies in it, on any of your devices, an install you linked counting as the game it is linked to. A game with playtime from before Vaultime never counts, and the month Vaultime began counting in has none, as it has nothing before it. So a game counts as new in your journal, which says nothing of where you played it before.
+: Only for a month: the games whose first play of all lies in it, on any of your devices, an install you linked counting as the game it is linked to. A game with a minute or more of playtime from before Vaultime never counts, as for its first session's mark, and the month Vaultime began counting in has none, as it has nothing before it. So a game counts as new in your journal, which says nothing of where you played it before.
 
 Finished
 : Only for a month: the games you marked Finished in it. A game whose status you cleared again in the same month leaves the list.
