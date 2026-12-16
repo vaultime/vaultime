@@ -247,8 +247,17 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           workspaces: apps/desktop/src-tauri
-      # The Tauri build script needs the frontend folder to exist.
-      - run: mkdir -p ../dist
+      # The Tauri build script needs the frontend folder to exist. Windows
+      # keeps its temp folder on the runner's slow system drive, where the
+      # tests' many small databases made them take eight minutes, and one
+      # in the job's temp folder on the drive of the checkout.
+      - name: Prepare the build
+        run: |
+          mkdir -p ../dist
+          if [ "$RUNNER_OS" = Windows ]; then
+            echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+            echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          fi
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test

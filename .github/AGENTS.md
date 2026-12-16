@@ -20,6 +20,8 @@ Rules for `.github/`, CI, the release and their actions. They add to the root `A
   main's own runs only, never from a pull request's run, also one on main's
   ref, and every branch and tag restores them. Rust is set up by
   `.github/actions/rust`, which installs the pinned toolchain.
+- Windows runs the core's tests with its temp folder on the drive of the
+  checkout, as the system drive made them take eight times as long.
 
 ## Release
 
