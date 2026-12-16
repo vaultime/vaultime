@@ -13,7 +13,8 @@ use serde::Serialize;
 
 use crate::constants::STEAM_SOURCE;
 use crate::db::connection::Database;
-use crate::db::models::EarlierPlaytime;
+use crate::db::models::{EarlierPlaytime, Game};
+use crate::db::repo::earlier_playtime::App;
 use crate::db::repo::sessions::LauncherRuntime;
 use crate::db::repo::{earlier_playtime, games, sessions};
 use crate::discovery::steam::{self, SteamPlaytime};
@@ -85,14 +86,27 @@ pub fn import_steam(db: &Database) -> Result<SteamPlaytimePreview> {
 /// `game_id`. Of the games that count as the same game, only copies Steam
 /// started count with their tracked time, like the Steam copy on another
 /// PC, and a copy from another launcher only with play the player said
-/// Steam counted.
+/// Steam counted. A copy of another Steam app, like a demo linked to its
+/// full game, never does, as Steam counts its play apart.
 fn seen_by_steam(
     game_id: &str,
     runtime: &HashMap<String, LauncherRuntime>,
-    launchers: &HashMap<String, Option<String>>,
+    games: &HashMap<String, Game>,
     links: &HashMap<String, String>,
 ) -> i64 {
     let shown = links.get(game_id).map_or(game_id, String::as_str);
+    let steam_copy = |id: &str| {
+        games
+            .get(id)
+            .filter(|game| game.launcher_source.as_deref() == Some(STEAM_SOURCE))
+    };
+    let other_app = |id: &str| {
+        steam_copy(id)
+            .zip(games.get(game_id))
+            .is_some_and(|(copy, game)| {
+                App::of(copy, STEAM_SOURCE).told_apart_from(&App::of(game, STEAM_SOURCE))
+            })
+    };
     std::iter::once(shown)
         .chain(
             links
@@ -101,18 +115,18 @@ fn seen_by_steam(
                 .map(|(linked, _)| linked.as_str()),
         )
         .filter_map(|id| Some((id, runtime.get(id)?)))
+        .filter(|(id, _)| *id == game_id || !other_app(id))
         .map(|(id, counted)| {
-            let from_steam =
-                id == game_id || launchers.get(id).and_then(Option::as_deref) == Some(STEAM_SOURCE);
+            let from_steam = id == game_id || steam_copy(id).is_some();
             counted.manual_ms + if from_steam { counted.tracked_ms } else { 0 }
         })
         .sum()
 }
 
-fn launcher_of_each_game(conn: &rusqlite::Connection) -> Result<HashMap<String, Option<String>>> {
+fn games_by_id(conn: &rusqlite::Connection) -> Result<HashMap<String, Game>> {
     Ok(games::list_all_games_in(conn)?
         .into_iter()
-        .map(|game| (game.id, game.launcher_source))
+        .map(|game| (game.id.clone(), game))
         .collect())
 }
 
@@ -130,7 +144,7 @@ pub(crate) fn earlier_playtime_in(conn: &rusqlite::Connection) -> Result<Vec<Ear
     if !entries.iter().any(|entry| entry.source == STEAM_SOURCE) {
         return Ok(entries);
     }
-    let launchers = launcher_of_each_game(conn)?;
+    let games = games_by_id(conn)?;
     let links = games::links_in(conn)?;
     let mut runtime_at: HashMap<String, HashMap<String, LauncherRuntime>> = HashMap::new();
     for entry in entries
@@ -143,7 +157,7 @@ pub(crate) fn earlier_playtime_in(conn: &rusqlite::Connection) -> Result<Vec<Ear
             runtime_at.insert(entry.imported_at.clone(), runtime);
         }
         let runtime = &runtime_at[&entry.imported_at];
-        entry.tracked_before_ms = seen_by_steam(&entry.game_id, runtime, &launchers, &links);
+        entry.tracked_before_ms = seen_by_steam(&entry.game_id, runtime, &games, &links);
         entry.earlier_ms =
             earlier_playtime::earlier_ms(entry.launcher_minutes, entry.tracked_before_ms);
     }
@@ -171,7 +185,7 @@ fn candidates(
     snapshot_at: &str,
 ) -> Result<SteamPlaytimePreview> {
     let runtime = sessions::launcher_runtime_by_game(db, STEAM_SOURCE, snapshot_at)?;
-    let launchers = db.with_conn(launcher_of_each_game)?;
+    let all_games = db.with_conn(games_by_id)?;
     let links = games::links(db)?;
     let local = games::list_local_games(db)?;
     // Named as the library shows it, another install by the game it counts as.
@@ -189,7 +203,7 @@ fn candidates(
         else {
             continue;
         };
-        let tracked_before_ms = seen_by_steam(&game.id, &runtime, &launchers, &links);
+        let tracked_before_ms = seen_by_steam(&game.id, &runtime, &all_games, &links);
         let title = links
             .get(&game.id)
             .and_then(|shown| titles.get(shown))
@@ -402,6 +416,50 @@ mod tests {
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].game_id, gog_copy.id);
         assert_eq!(shown[0].earlier_ms, 7 * HOUR_MS);
+    }
+
+    #[test]
+    fn other_app_not_subtracted() {
+        // A demo linked to its full game, both played before the import.
+        const DEVICE: &str = "test-device";
+        const HOUR_MS: i64 = 3_600_000;
+        let db = Database::open_in_memory().unwrap();
+        devices::ensure_device(&db, DEVICE, "windows", "0.1.0").unwrap();
+        let create = |title: &str, app_id: &str, hours: i64| {
+            let game = games::create_game(
+                &db,
+                &CreateGame {
+                    title: title.into(),
+                    executable_path: Some(format!("C:/Steam/steamapps/common/{title}/game.exe")),
+                    install_folder: Some(format!("C:/Steam/steamapps/common/{title}")),
+                    launcher_source: Some(STEAM_SOURCE.into()),
+                },
+            )
+            .unwrap();
+            games::set_launcher_id(&db, &game.id, app_id).unwrap();
+            let session = sessions::create_session(&db, &game.id, DEVICE).unwrap();
+            let ms = hours * HOUR_MS;
+            sessions::end_session(&db, &session.id, ms, ms, 0, "local").unwrap();
+            game.id
+        };
+        let full = create("Balatro", "2379780", 3);
+        let demo = create("Balatro Demo", "2430110", 1);
+        games::link_game(&db, &demo, Some(&full)).unwrap();
+        let entry = |game_id: &str, hours: i64| EarlierPlaytime {
+            game_id: game_id.into(),
+            source: STEAM_SOURCE.into(),
+            launcher_minutes: hours * 60,
+            tracked_before_ms: 0,
+            earlier_ms: 0,
+            last_played_at: None,
+            imported_at: integrity::now_timestamp(),
+        };
+        earlier_playtime::replace_earlier_playtime(&db, &[entry(&full, 10), entry(&demo, 2)])
+            .unwrap();
+        let shown = shown_earlier_playtime(&db).unwrap();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].tracked_before_ms, (3 + 1) * HOUR_MS);
+        assert_eq!(shown[0].earlier_ms, (7 + 1) * HOUR_MS);
     }
 
     #[test]

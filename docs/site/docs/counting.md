@@ -90,6 +90,7 @@ While Vaultime may not read that history, Home says so with **Allow usage access
 Settings, Earlier playtime, **Import from Steam** reads how long Steam says you played each of your Steam games. That time counts toward each game's total and shows as **Before Vaultime** on its page, minus the time Steam and Vaultime both counted, so nothing counts twice.
 
 - Steam's number is a snapshot of the moment it was read. Sessions of a Steam copy that ended before then come off, also ones that come in later from [another PC](several-pcs.md). Sessions after it count on top.
+- Steam counts the playtime of your account in each of its games, so where two copies of one Steam game count as one, like another PC's copy a restore brought, only the number read last counts. Two Steam games you linked into one, like a demo and its full game, add up. Vaultime tells them apart by the id Steam gives each, or by the name of the folder Steam installs each in for a game you added by hand.
 - A session you corrected comes off at the length Vaultime first tracked, so a cut stays cut when you read Steam again.
 - A session you added by hand only comes off when you marked it as **Played through Steam**.
 - Imported time stays out of the journal and the stats, because Steam does not say when you played.

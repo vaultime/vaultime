@@ -15,7 +15,7 @@ use crate::error::{Result, VaultimeError};
 use crate::integrity;
 use crate::paths::folder_key;
 
-fn row_to_game(row: &Row) -> rusqlite::Result<Game> {
+pub(crate) fn row_to_game(row: &Row) -> rusqlite::Result<Game> {
     Ok(Game {
         id: row.get("id")?,
         title: row.get("title")?,
