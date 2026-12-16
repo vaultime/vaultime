@@ -7,7 +7,7 @@ import { ChevronLeft, ChevronRight, GalleryVerticalEnd, Share } from "lucide-rea
 import { ActiveIdleLegend } from "@/components/charts/PlayBars";
 import { PeriodBars, type PeriodColumn } from "@/components/charts/PeriodBars";
 import { WeekClock } from "@/components/charts/WeekClock";
-import { MonthHeatmap, YearHeatmap } from "@/components/charts/YearHeatmap";
+import { YearHeatmap } from "@/components/charts/YearHeatmap";
 import { FirstPlay } from "@/components/layout/FirstPlay";
 import { Notice, PageHeader, PageSection, StepButton } from "@/components/layout/Page";
 import { StatTiles } from "@/components/layout/StatTiles";
@@ -66,7 +66,7 @@ import {
 } from "@/lib/time";
 import type { MonthPlay, YearPlay } from "@/lib/types";
 import { describeError } from "@/lib/utils";
-import { capitalize, countWords, gameName, numberWords } from "@/lib/words";
+import { gameName, numberWords } from "@/lib/words";
 import {
   allTimeSentence,
   busiestMonthSentence,
@@ -76,6 +76,7 @@ import {
   streakSentence,
   yearSentence,
 } from "@/lib/year-sentences";
+import { MonthSections } from "./MonthSections";
 import { ShareDialog } from "./ShareDialog";
 
 const SHAPES: Record<SessionShape, { label: string; range: string }> = {
@@ -528,49 +529,16 @@ export function StatsPage() {
 
           <div className="px-(--gutter)">
             {monthShown && recap ? (
-              <>
-                <PageSection
-                  title="Every day"
-                  description={streakSentence(streak, stats.currentStreak, monthCurrent, "month")}
-                >
-                  <MonthHeatmap
-                    // A day the keyboard was on belongs to its month.
-                    key={monthKey(monthShown.year, monthShown.month)}
-                    year={monthShown.year}
-                    month={monthShown.month}
-                    beganOn={monthShown.beganOn}
-                    days={stats.days}
-                    played={stats.played}
-                    now={shownAt}
-                    labelOf={labelOf}
-                    onOpenDay={openDay}
-                  />
-                </PageSection>
-                {recap.newGames.length > 0 && (
-                  <PageSection
-                    title="New in your journal"
-                    description={`${recap.newGames.length === 1 ? "A game" : capitalize(countWords(recap.newGames.length, "game"))} that joined your journal in ${monthNamed}.`}
-                  >
-                    <CoverList
-                      games={recap.newGames.map((game) => ({ gameId: game.gameId, note: `Since ${formatDayAndMonth(game.at)}` }))}
-                      titleOf={titleOf}
-                      covers={covers}
-                    />
-                  </PageSection>
-                )}
-                {recap.finished.length > 0 && (
-                  <PageSection
-                    title={monthCurrent ? "Finished this month" : `Finished in ${monthNamed}`}
-                    description={`${recap.finished.length === 1 ? "A game" : capitalize(countWords(recap.finished.length, "game"))} you marked as finished.`}
-                  >
-                    <CoverList
-                      games={recap.finished.map((game) => ({ gameId: game.gameId, note: `On ${formatDayAndMonth(game.at)}` }))}
-                      titleOf={titleOf}
-                      covers={covers}
-                    />
-                  </PageSection>
-                )}
-              </>
+              <MonthSections
+                stats={monthShown}
+                recap={recap}
+                current={monthCurrent}
+                now={shownAt}
+                labelOf={labelOf}
+                titleOf={titleOf}
+                covers={covers}
+                onOpenDay={openDay}
+              />
             ) : all ? (
               <PageSection title="Year by year" description={busiestYearSentence(all.years) ?? undefined}>
                 <PeriodBars columns={yearColumns(all)} label="Active and idle time for each year" labelOf={labelOf} />
@@ -662,36 +630,6 @@ export function StatsPage() {
         </>
       )}
     </div>
-  );
-}
-
-/** Games as covers in a row that wraps, each with its title and a short note under it. */
-function CoverList({
-  games,
-  titleOf,
-  covers,
-}: {
-  games: { gameId: string; note: string }[];
-  titleOf: (gameId: string) => string;
-  covers: Record<string, string>;
-}) {
-  return (
-    <ul className="flex flex-wrap gap-5">
-      {games.map(({ gameId, note }) => (
-        <li key={gameId} className="w-[calc(120px*var(--body-growth))]">
-          <Link
-            to={`/library/${gameId}`}
-            className="group block rounded-md focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
-          >
-            <Cover title={titleOf(gameId)} src={covers[gameId] ?? null} className="aspect-[3/4] w-full p-2.5 text-lg" />
-            <span className="mt-2 block truncate text-ui text-soft transition-colors group-hover:text-text">
-              {titleOf(gameId)}
-            </span>
-            <span className="block text-xs text-faint">{note}</span>
-          </Link>
-        </li>
-      ))}
-    </ul>
   );
 }
 
