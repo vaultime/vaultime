@@ -349,7 +349,7 @@ const LONG_LENGTH: u8 = 0x80;
 
 /// The last second the certificate `der` is valid, since 1970, as its
 /// validity names it, if it reads as RFC 5280 writes one.
-fn not_after(der: &[u8]) -> Option<u64> {
+pub(super) fn not_after(der: &[u8]) -> Option<u64> {
     let (certificate, _) = tagged(der, SEQUENCE)?;
     let (signed, _) = tagged(certificate, SEQUENCE)?;
     // The version may be left out.

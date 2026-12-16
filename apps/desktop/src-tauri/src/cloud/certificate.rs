@@ -12,6 +12,7 @@
 
 use std::iter;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::verify_server_cert_signed_by_trust_anchor;
@@ -307,6 +308,23 @@ pub fn fingerprint(cert: &CertificateDer<'_>) -> String {
     colons(&Sha256::digest(cert.as_ref()))
 }
 
+/// Refuses `cert` once it ran out by `now`, as the system's checks would,
+/// and one whose end does not read.
+fn in_date(cert: &CertificateDer<'_>, now: UnixTime) -> std::result::Result<(), rustls::Error> {
+    match anchor::not_after(cert) {
+        Some(until) if now.as_secs() <= until => Ok(()),
+        Some(until) => Err(rustls::Error::InvalidCertificate(
+            CertificateError::ExpiredContext {
+                time: now,
+                not_after: UnixTime::since_unix_epoch(Duration::from_secs(until)),
+            },
+        )),
+        None => Err(rustls::Error::InvalidCertificate(
+            CertificateError::BadEncoding,
+        )),
+    }
+}
+
 /// The digest `digest` as a fingerprint writes it.
 pub fn colons(digest: &[u8]) -> String {
     digest
@@ -392,8 +410,14 @@ impl ServerCertVerifier for Pinned {
         let from_code = self.refused.pinned == Some(PinnedBy::Code);
         // The very certificate the player compared, or the PC that shows
         // the code saw, so no name or issuer needs to vouch for it. The
-        // handshake still proves its key.
+        // handshake still proves its key. A server's own never runs out,
+        // while one a phone kept of a chain it saw may, which then stays
+        // refused, so a key that leaked never outlives it.
         if self.pin.as_deref() == Some(print.as_str()) {
+            if let Err(error) = in_date(end_entity, now) {
+                self.refused.fail(Problem::of(&error));
+                return Err(error);
+            }
             // A phone keeps a code's certificate only where it needs it.
             let own = !from_code || self.unknown_issuer(&system(), end_entity, now);
             self.refused.saw(print, own, chain());
@@ -636,6 +660,45 @@ mod tests {
         let old = TestAuthority::of(root, key, issuer_params("Test Intermediate"));
         let ran_out = message(&old, &old.leaf("127.0.0.1"));
         assert!(ran_out.contains("scan a new code"), "{ran_out}");
+    }
+
+    #[test]
+    fn pinned_certificate_runs_out() {
+        // A server's own certificate never runs out, while the one a phone
+        // kept of a chain it saw may.
+        let (provider, system) = system().unwrap();
+        let check = |cert: CertificateDer<'static>| {
+            let pinned = Pinned {
+                system: Arc::clone(&system),
+                provider: Arc::clone(&provider),
+                pin: Some(fingerprint(&cert)),
+                anchor: None,
+                refused: Refused {
+                    pinned: Some(PinnedBy::ThisDevice),
+                    ..Refused::default()
+                },
+            };
+            let name = ServerName::try_from("127.0.0.1").unwrap();
+            pinned
+                .verify_server_cert(&cert, &[], &name, &[], UnixTime::now())
+                .map(drop)
+                .map_err(|_| {
+                    let error = pinned
+                        .refused
+                        .explain(VaultimeError::Offline(String::new()));
+                    error.user_message()
+                })
+        };
+        let own = rcgen::generate_simple_self_signed(vec!["vaultime".to_owned()]).unwrap();
+        check(CertificateDer::from(own.cert.der().to_vec())).unwrap();
+        let mut params = rcgen::CertificateParams::new(vec!["vaultime".to_owned()]).unwrap();
+        params.not_before = rcgen::date_time_ymd(2019, 1, 1);
+        params.not_after = rcgen::date_time_ymd(2020, 1, 1);
+        let ran_out = params
+            .self_signed(&rcgen::KeyPair::generate().unwrap())
+            .unwrap();
+        let said = check(CertificateDer::from(ran_out.der().to_vec())).unwrap_err();
+        assert!(said.contains("has run out. Renew it"), "{said}");
     }
 
     #[test]

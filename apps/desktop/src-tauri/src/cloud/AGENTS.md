@@ -96,9 +96,11 @@ A claim to a device's id follows the Claims of
 - A server at home may use a certificate of its own
   (`VAULTIME_OWN_CERTIFICATE`). A device trusts it only after the player
   compared its fingerprint, and then only that certificate for that
-  address, kept in the credential store (`cloud/certificate.rs`). Only a
-  refusal for an unknown issuer offers it, never one for an expired or
-  misnamed certificate. Such a refusal says what happened and what to do
+  address, kept in the credential store (`cloud/certificate.rs`), until it
+  runs out, which a server's own never does, so a phone's pin of a
+  certificate it saw never outlives it. Only a refusal for an unknown
+  issuer offers it, never one for an expired or misnamed certificate.
+  Such a refusal says what happened and what to do
   (`Refused::explain`): the certificate ran out, is not valid yet, names
   another server or breaks another rule, or a phone's authority ran out,
   never that the server could not be reached.
