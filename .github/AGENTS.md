@@ -2,21 +2,18 @@ Rules for `.github/`, CI, the release and their actions. They add to the root `A
 
 ## CI
 
-- CI clippy-checks the core for `aarch64-linux-android`, also with the
-  feature `google-play`, and runs the APK in the emulator, including a
-  cloud backup against a server with a certificate of its own, and a
-  release runs its own APKs there before it publishes them
-  (`.github/actions/android-emulator`). The emulator boots while the APK
-  builds (`.github/actions/android-emulator-boot`) and reaches the server
-  at 10.0.2.2, never through a port adb carries back, which adb drops when
-  it loses the device for a moment. Gradle is set up by
-  `.github/actions/gradle`, which puts Google's mirror of Maven Central
-  first for CI alone.
-- A pull request's run is keyed by its number, never by its ref. Work
-  lands by a local fast-forward right after its pull request opens, so
-  that run often starts once its merge ref is gone, on main's ref, where
-  it would cancel main's own run. Its jobs skip there, as main's push run
-  checks the commit and the branch passed its dispatched run before.
+- A pull request's run is the gate a change lands through. It runs the jobs
+  of the areas its files touch, which `scripts/ci-changes.mjs` works out by
+  its rules, with a test for each: a path no rule knows runs every area,
+  and a file the core compiles in runs the core. A new job names its area
+  there. Main's push run, a manual run and the release's checks run every
+  job, and `CI result` passes once each job passed or was not needed.
+- A pull request's run is keyed by its number, never by its ref. Work lands
+  by a local fast-forward right after its pull request opens, so that run
+  often starts once its merge ref is gone, on main's ref, where it would
+  cancel main's own run. Its jobs skip there, through the Changes job, as
+  main's push run checks the commit and the branch passed its dispatched
+  run before.
 - The caches of Rust, Gradle, the emulator and the server image save from
   main's own runs only, never from a pull request's run, also one on main's
   ref, and every branch and tag restores them. Rust is set up by
@@ -29,6 +26,16 @@ Rules for `.github/`, CI, the release and their actions. They add to the root `A
   checkout, as the system drive made them take eight times as long.
 - The Mac runners are pinned to `macos-15`, raised on purpose as
   `rust-toolchain.toml` is.
+- CI clippy-checks the core for `aarch64-linux-android`, also with the
+  feature `google-play`, and runs the APK in the emulator, including a
+  cloud backup against a server with a certificate of its own, and a
+  release runs its own APKs there before it publishes them
+  (`.github/actions/android-emulator`). The emulator boots while the APK
+  builds (`.github/actions/android-emulator-boot`) and reaches the server
+  at 10.0.2.2, never through a port adb carries back, which adb drops when
+  it loses the device for a moment. Gradle is set up by
+  `.github/actions/gradle`, which puts Google's mirror of Maven Central
+  first for CI alone.
 - ShellCheck and actionlint come in the versions of
   `.github/linters/requirements.txt`.
 

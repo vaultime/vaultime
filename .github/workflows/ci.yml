@@ -3,6 +3,9 @@
 
 name: CI
 
+# A pull request's run is the gate a change lands through. It runs the
+# jobs of the areas its files touch (scripts/ci-changes.mjs). Main's run,
+# a manual run and the release's own checks run every job.
 on:
   push:
     branches: [main]
@@ -35,9 +38,40 @@ env:
 # Every job and long step has a timeout of about three times its longest
 # run with main's caches, which leaves room for a build without them.
 jobs:
+  # Which areas the change needs. Every other job waits for it, so a pull
+  # request's run that starts after its branch landed skips here, and with
+  # it every job.
+  changes:
+    name: Changes
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5 # runs 0.2 min
+    outputs:
+      frontend: ${{ steps.areas.outputs.frontend }}
+      layout: ${{ steps.areas.outputs.layout }}
+      core: ${{ steps.areas.outputs.core }}
+      cloud: ${{ steps.areas.outputs.cloud }}
+      android: ${{ steps.areas.outputs.android }}
+      api: ${{ steps.areas.outputs.api }}
+      lint: ${{ steps.areas.outputs.lint }}
+    steps:
+      # The merge commit of a pull request and the main it merges into.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+      - name: Read the areas
+        id: areas
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git rev-parse -q --verify HEAD^2 >/dev/null; then
+            node scripts/ci-changes.mjs HEAD^1 HEAD
+          else
+            node scripts/ci-changes.mjs --all
+          fi
+
   frontend:
     name: Frontend
-    if: ${{ github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/') }}
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10 # runs 1.5 min
     defaults:
@@ -54,7 +88,7 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test
-      - name: Release script tests
+      - name: Script tests
         run: node --test ../../scripts/*.test.mjs
       - run: npm run build
       # The site takes its fonts from node_modules, so it builds here.
@@ -66,7 +100,8 @@ jobs:
   # WebView. The report shows each finding boxed on the page.
   layout-windows:
     name: Layout (Windows)
-    if: ${{ github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/') }}
+    needs: changes
+    if: needs.changes.outputs.layout == 'true'
     runs-on: windows-latest
     timeout-minutes: 15 # runs 3 min
     defaults:
@@ -99,7 +134,8 @@ jobs:
   # about as long as the Windows pass.
   layout-linux:
     name: Layout (Linux, ${{ matrix.pass }})
-    if: ${{ github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/') }}
+    needs: changes
+    if: needs.changes.outputs.layout == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -135,16 +171,19 @@ jobs:
 
   # The core on Linux, with the checks only Linux runs: the format, the
   # tests that start X servers, the generated types and the cloud round
-  # trip.
+  # trip. A change to the server alone runs the round trip only.
   desktop-linux:
     name: Desktop core (Linux)
-    if: ${{ github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/') }}
+    needs: changes
+    if: needs.changes.outputs.core == 'true' || needs.changes.outputs.cloud == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30 # runs 4.5 min, 10 without the cache
     defaults:
       run:
         shell: bash
         working-directory: apps/desktop/src-tauri
+    env:
+      CORE: ${{ needs.changes.outputs.core }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/rust
@@ -175,14 +214,18 @@ jobs:
           mkdir -p ../dist
           echo "TS_RS_EXPORT_DIR=$RUNNER_TEMP/bindings" >> "$GITHUB_ENV"
       - name: Format
+        if: env.CORE == 'true'
         run: cargo fmt --check
       - name: Clippy
+        if: env.CORE == 'true'
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
         id: test
+        if: env.CORE == 'true'
         timeout-minutes: 15 # runs 2 min
         run: cargo test --locked 2>&1 | tee "$RUNNER_TEMP/core-tests.log"
       - name: X server and session manager tests
+        if: env.CORE == 'true'
         timeout-minutes: 5 # runs 0.2 min
         run: bash ../../../scripts/linux-check/x-tests.sh
       - name: Name the failed tests
@@ -190,41 +233,18 @@ jobs:
         working-directory: .
         run: node scripts/cargo-test-report.mjs apps/desktop/src-tauri "$RUNNER_TEMP/core-tests.log"
       - name: Generated types
+        if: env.CORE == 'true'
         run: |
           if ! diff -r "$TS_RS_EXPORT_DIR" ../src/lib/bindings; then
             echo "::error::src/lib/bindings differs from what cargo test writes. Run cargo test in apps/desktop/src-tauri and commit what it wrote."
             exit 1
           fi
-      # The cloud round trip of scripts/cloud-e2e.sh, for every release and
-      # whenever the server, the cloud client, the backups, the ledger, the
-      # core's database code and migrations, its constants or its crates
-      # changed. It reuses the tests built above.
-      - name: Look for cloud changes
-        id: cloud
-        working-directory: .
-        env:
-          EVENT: ${{ github.event_name }}
-          REF_TYPE: ${{ github.ref_type }}
-          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          if [ "$REF_TYPE" = tag ] || [ "$EVENT" = workflow_dispatch ] \
-            || [ -z "$BEFORE" ] || [ "$BEFORE" = 0000000000000000000000000000000000000000 ] \
-            || ! git fetch -q --no-tags --depth=1 origin "$BEFORE"; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # Read whole before grep looks at it, as grep -q stops reading at
-          # its first match and pipefail would count the cut-off git as a miss.
-          changed=$(git diff --name-only "$BEFORE" HEAD)
-          if grep -qE \
-            '^(apps/api/|apps/desktop/src-tauri/(src/(backup|integrity|cloud|db)/|migrations/|src/constants\.rs|Cargo\.(toml|lock))|scripts/cloud-e2e\.sh|rust-toolchain\.toml)' \
-            <<<"$changed"; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          fi
+      # The cloud round trip of scripts/cloud-e2e.sh, against the server
+      # image as players run it. It reuses the tests built above.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        if: steps.cloud.outputs.run == 'true'
+        if: needs.changes.outputs.cloud == 'true'
       - name: Build the server image
-        if: steps.cloud.outputs.run == 'true'
+        if: needs.changes.outputs.cloud == 'true'
         timeout-minutes: 15 # 0.1 min cached, 5 without
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -234,7 +254,7 @@ jobs:
           cache-from: type=gha,scope=e2e-server
           cache-to: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'type=gha,mode=max,scope=e2e-server' || '' }}
       - name: Cloud round trip
-        if: steps.cloud.outputs.run == 'true'
+        if: needs.changes.outputs.cloud == 'true'
         timeout-minutes: 10 # runs 0.3 min after the tests
         working-directory: .
         env:
@@ -243,7 +263,8 @@ jobs:
 
   desktop:
     name: Desktop core (${{ matrix.platform }})
-    if: ${{ github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/') }}
+    needs: changes
+    if: needs.changes.outputs.core == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -291,7 +312,8 @@ jobs:
   # left out.
   android:
     name: Desktop core (Android)
-    if: ${{ github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/') }}
+    needs: changes
+    if: needs.changes.outputs.core == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20 # runs 1 min
     defaults:
@@ -323,7 +345,8 @@ jobs:
   # showed stay with the run.
   android-app:
     name: Android app
-    if: ${{ github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/') }}
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45 # runs 14 min
     # With pipefail, so a failed build stops at the pipe into tee.
@@ -436,7 +459,8 @@ jobs:
 
   api:
     name: Cloud API
-    if: ${{ github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/') }}
+    needs: changes
+    if: needs.changes.outputs.api == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15 # runs 1.6 min
     defaults:
@@ -494,7 +518,8 @@ jobs:
   # .github/linters/requirements.txt.
   lint:
     name: Scripts and workflows
-    if: ${{ github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/') }}
+    needs: changes
+    if: needs.changes.outputs.lint == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10 # runs 0.5 min
     steps:
@@ -511,7 +536,7 @@ jobs:
 
   licenses:
     name: Licenses
-    if: ${{ github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/') }}
+    needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 5 # runs 0.2 min
     steps:
@@ -519,3 +544,22 @@ jobs:
       # Every file names its copyright and license, in its first lines or in
       # REUSE.toml.
       - uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6
+
+  # One check for the whole run, which passes when every job passed or was
+  # not needed.
+  result:
+    name: CI result
+    needs: [changes, frontend, layout-windows, layout-linux, desktop-linux, desktop, android, android-app, api, lint, licenses]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5 # runs 0.1 min
+    steps:
+      - name: Check the jobs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          if jq -e 'any(.[]; .result == "failure" or .result == "cancelled")' <<<"$NEEDS" >/dev/null; then
+            echo "::error::A job failed or was cancelled."
+            exit 1
+          fi
