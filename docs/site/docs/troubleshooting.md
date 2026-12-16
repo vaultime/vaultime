@@ -241,7 +241,7 @@ Vaultime's pages run in a process of the system's web view, WebView2 on Windows 
 
 ### No tray icon on Linux
 
-Install `libayatana-appindicator3` for a tray. On GNOME you also need an AppIndicator extension for the icon. Without either, closing the window hides Vaultime, so it keeps counting, and starting Vaultime again shows it. To quit it then, turn off **Keep tracking when the window is closed** under Settings, In the background, and close the window. That section also says which of the two your desktop does.
+Install `libayatana-appindicator3` for a tray. On GNOME you also need an AppIndicator extension for the icon. [Tray and keyring](platforms.md#tray-and-keyring) says how Vaultime runs without either and how to quit it then.
 
 ## Report a problem
 
