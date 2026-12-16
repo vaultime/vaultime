@@ -395,11 +395,14 @@ impl Work {
 
     /// Ends every running session on this thread, each end event with its
     /// pin in one write, once a tick under way finished, and holds
-    /// tracking.
+    /// tracking. The first tick after it looks again for sessions this PC
+    /// left open, as one whose end write failed stays open while the
+    /// tracker no longer runs it.
     fn close(&self) {
         let mut tracker = self.tracker();
         self.held.store(true, Ordering::SeqCst);
         let active = std::mem::take(&mut tracker.active);
+        tracker.tracked_as = None;
         as_tracker(|| end_all_sessions(&self.db, &self.live, active));
     }
 

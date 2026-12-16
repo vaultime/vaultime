@@ -1061,6 +1061,40 @@ fn close_holds_tracking() {
 }
 
 #[test]
+fn failed_close_never_doubles() {
+    // The end write of a close fails, and the shutdown is called off.
+    let (db, engine, game_id) = tracking_this_binary();
+    let open = || sessions::get_active_sessions(&db, ENGINE_PC).unwrap().len();
+    // Caught up with the library, which the failed write leaves as it was.
+    engine.tick_once();
+    let tracked = engine.work.as_ref().unwrap().tracker().tracked_as.clone();
+    assert_eq!(tracked, Some((ENGINE_PC.to_owned(), db.revision())));
+    let run = |sql: &str| {
+        db.with_conn(|conn| conn.execute_batch(sql).map_err(crate::db::repo::map_db))
+            .unwrap();
+    };
+    run(
+        "CREATE TEMP TRIGGER refuse_end BEFORE UPDATE OF ended_at_wall ON sessions
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+    );
+    engine.close_sessions();
+    assert_eq!(open(), 1);
+    run("DROP TRIGGER refuse_end;");
+    engine.go_on();
+    // The session left open closes before the game gets a new one.
+    engine.tick_once();
+    assert_eq!(open(), 1);
+    engine.shutdown();
+    assert_eq!(open(), 0);
+    assert_eq!(
+        sessions::list_sessions_for_game(&db, &game_id)
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
 fn hold_outlasts_restore() {
     // A restore that ends after a close, as the shutdown goes on.
     let (db, engine, game_id) = tracking_this_binary();
