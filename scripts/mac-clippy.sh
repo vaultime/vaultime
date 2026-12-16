@@ -16,7 +16,10 @@ core="$repo/apps/desktop/src-tauri"
 out="$core/target/mac-clippy"
 
 cd "$repo"
-if ! rustup target list --installed | grep -qx "$target"; then
+# Read whole first, as grep -q stops reading at its first match and
+# pipefail would count the cut-off rustup as a miss.
+installed=$(rustup target list --installed)
+if ! grep -qx "$target" <<<"$installed"; then
   echo "adding the Rust target $target"
   rustup target add "$target"
 fi
