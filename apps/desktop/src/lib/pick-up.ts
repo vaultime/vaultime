@@ -5,6 +5,7 @@
 // or On hold first, then the others played before, never those called done.
 
 import { PICK_UP_QUIET_DAYS } from "@/lib/constants";
+import { isStandIn } from "@/lib/game-metadata";
 import { describeSession, partAmount } from "@/lib/session-lines";
 import { foldedNotes } from "@/lib/sessions";
 import { calendarDaysAgo, formatDate, parseVaultimeDate } from "@/lib/time";
@@ -12,7 +13,7 @@ import type { EarlierPlaytime, GameStatus, PlayBefore, Session } from "@/lib/typ
 
 /** What the choice needs of a game, as a game's summary holds it. */
 export interface PickUpSource {
-  game: { id: string };
+  game: { id: string; metadata_json: string };
   status: GameStatus | null;
   /** When its newest play ended, null for a game Vaultime saw no play of. */
   lastPlayedAt: string | null;
@@ -21,6 +22,15 @@ export interface PickUpSource {
 
 const IN_PROGRESS: ReadonlySet<GameStatus> = new Set(["playing", "on_hold"]);
 const DONE: ReadonlySet<GameStatus> = new Set(["finished", "dropped"]);
+
+/**
+ * Whether Home may offer the game, to pick up or as the game in front:
+ * never a stand-in, which holds the play of a game a backup lacked until the
+ * player says which game it is.
+ */
+export function offered(game: PickUpSource): boolean {
+  return !isStandIn(game.game);
+}
 
 /** Whether the player set the game to Playing or On hold. */
 export function inProgress(game: PickUpSource): boolean {
@@ -49,10 +59,12 @@ function byLastPlayed(a: PickUpSource, b: PickUpSource): number {
  * shows it: the games set to Playing or On hold by when they were played
  * last, one never played after them, then the other games Vaultime saw
  * play of, newest first. Finished and dropped games stay off, as the player
- * called them done.
+ * called them done, and so do those Home does not offer.
  */
 export function pickUpGames<T extends PickUpSource>(games: T[], featured: string | null): T[] {
-  const shown = games.filter((game) => game.game.id !== featured && !(game.status && DONE.has(game.status)));
+  const shown = games.filter(
+    (game) => offered(game) && game.game.id !== featured && !(game.status && DONE.has(game.status)),
+  );
   const started = shown.filter(inProgress).sort(byLastPlayed);
   const others = shown.filter((game) => !inProgress(game) && game.lastPlayedAt).sort(byLastPlayed);
   return [...started, ...others];

@@ -30,6 +30,8 @@ describe("Home", () => {
     expect(titles).toContain("Celeste");
     expect(titles).not.toContain("Hades II");
     expect(titles).not.toContain("Outer Wilds");
+    // Nor the stand-in of a game a backup lacked.
+    expect(titles).not.toContain("Game not in the backup");
   });
 
   it("tells how a game was left", { timeout: 20_000 }, async () => {

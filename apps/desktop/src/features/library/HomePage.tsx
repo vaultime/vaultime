@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { useHeldBack } from "@/features/phone/held-back";
 import { ReadStatus } from "@/features/phone/ReadStatus";
 import { LIVE_TOTALS_REFRESH_MS, RECENT_DAYS } from "@/lib/constants";
-import { leftOffByGame, pickUpGames } from "@/lib/pick-up";
+import { leftOffByGame, offered, pickUpGames } from "@/lib/pick-up";
 import { countsAsPlay, sessionLines } from "@/lib/sessions";
 import { PHONE } from "@/lib/platform";
 import * as api from "@/lib/tauri";
@@ -56,13 +56,15 @@ export function HomePage() {
     };
   }, [sessions, today, refreshed, attempt]);
 
-  // A phone's play its read holds open comes before the play it ended.
+  // A phone's play its read holds open comes before the play it ended. A
+  // stand-in, which waits for the player to say which game it is, stays out.
+  const offeredGames = useMemo(() => visible.filter(offered), [visible]);
   const featured =
-    visible.find((summary) => playing.has(summary.game.id)) ??
-    held.map((play) => visible.find((summary) => summary.game.id === play.gameId)).find(Boolean) ??
-    visible.find((summary) => summary.lastPlayedAt) ??
+    offeredGames.find((summary) => playing.has(summary.game.id)) ??
+    held.map((play) => offeredGames.find((summary) => summary.game.id === play.gameId)).find(Boolean) ??
+    offeredGames.find((summary) => summary.lastPlayedAt) ??
     null;
-  const shelf = pickUpGames(visible, featured?.game.id ?? null);
+  const shelf = pickUpGames(offeredGames, featured?.game.id ?? null);
   // How each game was left, from the journal's lines of play, as the journal words them.
   const leftOff = useMemo(() => {
     const { lines, copiesOf } = sessionLines(sessions, folded, countsAsPlay);

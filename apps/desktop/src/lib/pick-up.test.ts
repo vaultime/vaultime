@@ -7,12 +7,20 @@ import { describeSession } from "@/lib/session-lines";
 import { formatDate } from "@/lib/time";
 import type { GameStatus, PlayBefore, Session } from "@/lib/types";
 import { at, session } from "@/test/sessions";
-import { leftOffByGame, leftOffWords, pickUpGames, quietSince, quietWords, type PickUpSource } from "./pick-up";
+import {
+  leftOffByGame,
+  leftOffWords,
+  offered,
+  pickUpGames,
+  quietSince,
+  quietWords,
+  type PickUpSource,
+} from "./pick-up";
 
 /** A game played last at `lastPlayedAt`, with a launcher's date from before Vaultime in `earlier`. */
 const game = (id: string, status: GameStatus | null, lastPlayedAt: string | null, earlier: string | null = null) =>
   ({
-    game: { id },
+    game: { id, metadata_json: "{}" },
     status,
     lastPlayedAt,
     earlier: earlier ? { last_played_at: earlier } : null,
@@ -41,6 +49,17 @@ describe("pickUpGames", () => {
       game("other", null, "2026-12-01T20:00:00Z"),
     ];
     expect(ids(pickUpGames(games, null))).toEqual(["other"]);
+  });
+
+  it("leaves stand-ins out", () => {
+    // A stand-in holds play a backup brought without its game, also when set in progress.
+    const standIn = (id: string, status: GameStatus | null) => {
+      const each = game(id, status, "2026-12-14T20:00:00Z");
+      return { ...each, game: { ...each.game, metadata_json: JSON.stringify({ stand_in: true }) } };
+    };
+    const games = [standIn("held", "playing"), standIn("lost", null), game("other", null, "2026-12-01T20:00:00Z")];
+    expect(ids(pickUpGames(games, null))).toEqual(["other"]);
+    expect(games.filter(offered).map((each) => each.game.id)).toEqual(["other"]);
   });
 
   it("leaves the hero's game out", () => {
