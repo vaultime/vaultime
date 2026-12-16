@@ -365,7 +365,11 @@ pub(crate) fn keep_after_link(conn: &Connection, target: &str, before: &Values) 
             continue;
         };
         let joined = library.rows.iter().find(|other| other.id == game);
+        // A blank title an older version left in a row is no title to
+        // keep, as in `choose`.
+        let blank = choice == Choice::Title && before[choice.index()].trim().is_empty();
         if game != target
+            && !blank
             && joined.is_some_and(|joined| device(joined) == device(row))
             && register.value != before[choice.index()]
         {
@@ -1005,6 +1009,22 @@ mod tests {
             held(&db, &ours, Choice::Title),
             Some((" ".into(), CHOICE_OWN_CLOCK))
         );
+    }
+
+    #[test]
+    fn link_beside_blank_title() {
+        let db = Database::open_in_memory().unwrap();
+        let (ours, install) = (game(&db, "Hades"), game(&db, "Hades"));
+        rename(&db, &install, "Hades, demo");
+        // A row an older version left without a title.
+        db.with_conn(|conn| {
+            conn.execute("UPDATE games SET title = ' ' WHERE id = ?1", [&ours])?;
+            Ok(())
+        })
+        .unwrap();
+        games::link_game(&db, &install, Some(&ours)).unwrap();
+        // The game shows the install's name rather than none.
+        assert_eq!(shows(&db, &ours)[0], "Hades, demo");
     }
 
     #[test]
