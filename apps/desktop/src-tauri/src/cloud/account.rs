@@ -1326,8 +1326,9 @@ pub fn delete_account(password: &str) -> Result<()> {
 /// Signs this device out and forgets its keys. The server ends the session
 /// when it can be reached.
 pub fn sign_out() -> Result<()> {
-    // Forgotten first, so a renewal that ends meanwhile ends its own tokens.
-    // A server that cannot be reached hears of it later.
+    // Kept for the server before the sign-in goes, also through a renewal
+    // meanwhile, whose tokens end with the rest. A server that cannot be
+    // reached hears of it later.
     let ended = session::forget_and_end();
     // A sign-in of 0.7 that never moved goes as well, also when a delete
     // above failed.

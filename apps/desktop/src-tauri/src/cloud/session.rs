@@ -100,6 +100,16 @@ pub struct Stored {
     pub refresh_expires_at: DateTime<Utc>,
 }
 
+impl Stored {
+    /// Whether `other` is this sign-in, whatever a renewal swapped of its
+    /// tokens: of the same account and device on the same server.
+    fn same_sign_in(&self, other: &Self) -> bool {
+        self.server == other.server
+            && self.account_id == other.account_id
+            && self.device_id == other.device_id
+    }
+}
+
 /// Tokens of a session, as the server hands them out.
 #[derive(Debug, Deserialize)]
 pub struct Tokens {
@@ -354,12 +364,14 @@ pub fn forget_and_end() -> Result<()> {
         }
     };
     let writing = record::writing();
-    // A sign-in kept meanwhile is not this one, and one the store does not
+    // A renewal meanwhile swapped only the tokens, which the sign-out ends
+    // with the rest on the server. A sign-in of another account, device or
+    // server kept meanwhile is not this one, and one the store does not
     // give now stays as well, while its server hears of the sign-out.
     let forgotten = record::read(&writing).and_then(|now| {
         let same = now
             .and_then(|kept| kept.stored())
-            .is_some_and(|now| now.refresh_token == ended.refresh_token);
+            .is_some_and(|now| now.same_sign_in(&ended));
         if same {
             forget_kept(&writing).1
         } else {
@@ -1938,6 +1950,36 @@ mod tests {
         assert_eq!(kept().unwrap(), None);
         let requests = served.join().unwrap();
         assert!(requests[0].head.starts_with("POST /v2/auth/logout "));
+        assert!(pending_sign_outs().unwrap().is_empty());
+    }
+
+    #[test]
+    fn renewal_meanwhile_still_signs_out() {
+        // The renewal's answer lands while the server hears of the sign-out
+        // no slot took, between the sign-out's two holds of the record.
+        let secrets = secure_storage::shared();
+        let renewing = std::sync::Arc::new(Mutex::new(None::<(Stored, AccountKey)>));
+        let landing = std::sync::Arc::clone(&renewing);
+        let (address, served) = serve_with(vec![("200 OK", "{}".into())], move |index| {
+            let signed_in = landing.lock().unwrap().take();
+            if let (0, Some((stored, key))) = (index, signed_in) {
+                secure_storage::share(secrets.clone());
+                let renewed = Stored {
+                    access_token: "renewed-access".into(),
+                    refresh_token: "renewed-refresh".into(),
+                    ..stored
+                };
+                put(&renewed, &key).unwrap();
+            }
+        });
+        *renewing.lock().unwrap() = Some(signed_in(&address, TimeDelta::minutes(15)));
+        // The slot's write fails, the delete of the sign-in does not.
+        secure_storage::fail_next(1, false);
+        forget_and_end().unwrap();
+        let requests = served.join().unwrap();
+        // The family of the renewed tokens ends with the old one.
+        assert_eq!(requests[0].json()["refresh_token"], "old-refresh");
+        assert_eq!(kept_record().unwrap(), None);
         assert!(pending_sign_outs().unwrap().is_empty());
     }
 
