@@ -3314,6 +3314,94 @@ fn lowest_threshold_splits_late_ticks() {
     assert_eq!(away(10_200), [(true, 5_000), (false, 5_200)]);
 }
 
+#[test]
+fn grace_ends_inside_tick() {
+    let f = fixture();
+    let mut session = session_after(&f, Duration::ZERO, chrono::Duration::zero());
+    let start = Instant::now() + Duration::from_secs(60);
+    let end = start + POLL_INTERVAL;
+    session.last_tick_at = start;
+    let tick = POLL_INTERVAL.as_millis() as i64;
+    let behind = GameObservation {
+        front: Front::Hidden,
+        ..PLAYING
+    };
+    let parts = |session: &ActiveSession, observation, snapshot: &ActivitySnapshot| {
+        tick_parts(session, observation, &settings(), snapshot, tick)
+    };
+    let seen = |before_start_ms: u64| start.checked_sub(Duration::from_millis(before_start_ms));
+    let read = desktop_at(end, Duration::ZERO);
+
+    // Last seen in front 12 seconds before the tick began.
+    session.last_foreground_at = seen(12_000);
+    assert_eq!(
+        parts(&session, behind, &read),
+        [(true, 3_000), (false, 2_000)]
+    );
+    // A grace that lasts to its end, or ran out before it.
+    session.last_foreground_at = seen(10_000);
+    assert_eq!(parts(&session, behind, &read), [(true, tick)]);
+    session.last_foreground_at = seen(15_000);
+    assert_eq!(parts(&session, behind, &read), [(false, tick)]);
+    // Away by input already where the grace ran out.
+    session.last_foreground_at = seen(12_000);
+    let away = desktop_at(end, settings().idle_threshold + POLL_INTERVAL);
+    assert_eq!(parts(&session, behind, &away), [(false, tick)]);
+    // Without the window in front the CPU use decides for all of it, also
+    // where its last sign of life lies a threshold back within the grace.
+    let heuristic = ActivitySnapshot {
+        foreground_supported: false,
+        idle: IdleTime::Unknown,
+        ..read
+    };
+    let still = GameObservation {
+        has_process_activity: false,
+        ..behind
+    };
+    let threshold_before = start.checked_sub(settings().idle_threshold).unwrap();
+    session.last_signal_at = threshold_before + Duration::from_secs(4);
+    assert_eq!(parts(&session, still, &heuristic), [(false, tick)]);
+}
+
+#[test]
+fn real_ticks_keep_whole_grace() {
+    // Ticks a little longer than the poll interval, each reading its clocks
+    // a moment after its capture, the last that saw the game in front just
+    // before the first of them began.
+    let f = fixture();
+    let mut session = session_after(&f, Duration::ZERO, chrono::Duration::zero());
+    let start = Instant::now() + Duration::from_secs(60);
+    let period = POLL_INTERVAL + Duration::from_millis(200);
+    let capture_lead = Duration::from_millis(100);
+    session.last_tick_at = start;
+    session.last_foreground_at = start.checked_sub(capture_lead);
+    let behind = GameObservation {
+        front: Front::Hidden,
+        ..PLAYING
+    };
+    let mut active_ms = 0;
+    for _ in 0..5 {
+        let end = session.last_tick_at + period;
+        let captured_at = end.checked_sub(capture_lead).unwrap();
+        let snapshot = desktop_at(captured_at, Duration::ZERO);
+        let parts = tick_parts(
+            &session,
+            behind,
+            &settings(),
+            &snapshot,
+            period.as_millis() as i64,
+        );
+        active_ms += parts
+            .iter()
+            .filter(|(active, _)| *active)
+            .map(|(_, ms)| ms)
+            .sum::<i64>();
+        session.last_tick_at = end;
+    }
+    let grace_left = FOREGROUND_GRACE.checked_sub(capture_lead).unwrap();
+    assert_eq!(active_ms, grace_left.as_millis() as i64);
+}
+
 /// The idle time of a tick that saw `after`, following one whose capture by
 /// `seen` found the game played and that then waited six minutes for the
 /// database.

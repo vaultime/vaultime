@@ -574,7 +574,9 @@ fn count_part(
 /// it counts as active only up to the threshold after the inputs known, the
 /// last one before it and the one read at its end, and idle elsewhere. Where
 /// the game's window does not count, or the idle time at its end does not
-/// prove that no input came after it, it counts as a whole.
+/// prove that no input came after it, it counts as a whole, but for the
+/// grace after the game was last seen in front, which may run out within
+/// it, see `grace_part`.
 pub(super) fn tick_parts(
     session: &ActiveSession,
     observation: GameObservation,
@@ -602,6 +604,18 @@ pub(super) fn tick_parts(
             activity_snapshot,
             tick_at,
         );
+        if !active
+            && let Some(active_ms) = grace_part(
+                session,
+                observation,
+                tracking_settings,
+                activity_snapshot,
+                tick_at,
+            )
+            .filter(|&active_ms| active_ms < delta_ms)
+        {
+            return vec![(true, active_ms), (false, delta_ms - active_ms)];
+        }
         return vec![(active, delta_ms)];
     }
     // Where each input's active time lies, in milliseconds since the tick
@@ -639,6 +653,39 @@ pub(super) fn tick_parts(
         }
     }
     parts
+}
+
+/// The active part, in milliseconds from its start, of a tick that ends at
+/// `tick_at` with the game no longer counting, where the grace after the
+/// capture that last saw it in front ran out within the tick. When the game
+/// left the front is not known, so the grace runs from that capture. A tick
+/// counted by its end alone would cut the grace short by up to a poll
+/// interval, as it ends a little more than a poll interval after the one
+/// before.
+fn grace_part(
+    session: &ActiveSession,
+    observation: GameObservation,
+    tracking_settings: &TrackingSettings,
+    activity_snapshot: &ActivitySnapshot,
+    tick_at: Instant,
+) -> Option<i64> {
+    if !activity_snapshot.foreground_supported {
+        return None;
+    }
+    let grace_end = session.last_foreground_at?.checked_add(FOREGROUND_GRACE)?;
+    let active_ms = grace_end
+        .checked_duration_since(session.last_tick_at)?
+        .as_millis() as i64;
+    (grace_end < tick_at
+        && active_ms > 0
+        && should_count_as_active(
+            session,
+            observation,
+            tracking_settings,
+            activity_snapshot,
+            grace_end,
+        ))
+    .then_some(active_ms)
 }
 
 /// Flags the session Suspicious for the reason a clock check left pending,
