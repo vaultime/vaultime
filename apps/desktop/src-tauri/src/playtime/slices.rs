@@ -587,36 +587,49 @@ fn add(placed: &mut BTreeMap<i64, [i64; MEASURES]>, slice: i64, amounts: [i64; M
     }
 }
 
-/// Adds `amounts`, none below zero, spread evenly over the clock from
-/// `from` to `to`. Time without a stretch of clock, as when the clock went
-/// backwards or past `SESSION_SPREAD_MAX_MS`, lands in the quarter hour it
+/// The pieces of the clock from `from` to `to` in each quarter hour, each
+/// as its quarter hour, where it starts and how long it is, the weight time
+/// spread evenly over them takes. Time without a stretch of clock, as when
+/// the clock went backwards, is one piece at `to`, in the quarter hour it
 /// ended in.
+pub(crate) fn quarters(from: i64, to: i64) -> impl Iterator<Item = (i64, i64, i64)> {
+    let without = (to <= from).then(|| (slice_of(to), to, 1));
+    let mut cursor = from;
+    without.into_iter().chain(std::iter::from_fn(move || {
+        if to <= from || cursor >= to {
+            return None;
+        }
+        let slice = slice_of(cursor);
+        let stop = (slice + PLAY_SLICE_MS).min(to);
+        let piece = (slice, cursor, stop - cursor);
+        cursor = stop;
+        Some(piece)
+    }))
+}
+
+/// Adds `amounts`, none below zero, spread evenly over the clock from
+/// `from` to `to`, see `quarters`. Time without a stretch of clock, as when
+/// the clock went backwards or past `SESSION_SPREAD_MAX_MS`, lands in the
+/// quarter hour it ended in.
 fn spread(
     placed: &mut BTreeMap<i64, [i64; MEASURES]>,
     from: i64,
     to: i64,
     amounts: [i64; MEASURES],
 ) {
-    if to <= from {
-        add(placed, slice_of(to), amounts);
+    let mut pieces = quarters(from, to);
+    let Some(first) = pieces.next() else {
         return;
-    }
-    let first = slice_of(from);
-    if to <= first + PLAY_SLICE_MS {
-        add(placed, first, amounts);
+    };
+    let Some(second) = pieces.next() else {
+        // Most stretches lie in one quarter hour, which takes it all.
+        add(placed, first.0, amounts);
         return;
-    }
-    let mut overlaps = Vec::new();
-    let mut cursor = from;
-    while cursor < to {
-        let slice = slice_of(cursor);
-        let stop = (slice + PLAY_SLICE_MS).min(to);
-        overlaps.push((slice, stop - cursor));
-        cursor = stop;
-    }
-    let weights: Vec<i64> = overlaps.iter().map(|(_, overlap)| *overlap).collect();
+    };
+    let pieces: Vec<(i64, i64, i64)> = [first, second].into_iter().chain(pieces).collect();
+    let weights: Vec<i64> = pieces.iter().map(|(.., length)| *length).collect();
     for (index, amount) in amounts.into_iter().enumerate() {
-        for ((slice, _), part) in overlaps.iter().zip(apportion(&weights, amount)) {
+        for ((slice, ..), part) in pieces.iter().zip(apportion(&weights, amount)) {
             placed.entry(*slice).or_default()[index] += part;
         }
     }

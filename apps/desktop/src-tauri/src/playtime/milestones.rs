@@ -48,8 +48,8 @@ use serde::Serialize;
 
 use crate::constants::{
     EARLIER_PLAYTIME_MIN_MS, MILESTONE_BACK_AWAY_MIN_MS, MILESTONE_HOURS, MILESTONE_LAUNCH_LEAD_MS,
-    MILESTONE_STEP_HOURS, MILESTONE_YEAR_RECORD_MIN_EARLIER, PLAY_SLICE_MS,
-    SESSION_RECORD_MIN_EARLIER, SESSION_RECORD_MIN_MS,
+    MILESTONE_STEP_HOURS, MILESTONE_YEAR_RECORD_MIN_EARLIER, SESSION_RECORD_MIN_EARLIER,
+    SESSION_RECORD_MIN_MS,
 };
 use crate::db::models::{EarlierPlaytime, Session};
 use crate::db::repo::annotations::{STATUS_FINISHED, counted_changes};
@@ -58,7 +58,7 @@ use crate::error::Result;
 use crate::integrity;
 use crate::playtime::extent::{self, Ends, strays};
 use crate::playtime::journal::{local_day, play_order};
-use crate::playtime::slices::{Span, apportion, slice_of, wall_ms};
+use crate::playtime::slices::{Span, apportion, quarters, slice_of, wall_ms};
 use crate::playtime::totals::{SharedAt, counted_until, record_spans, running_ids, running_spans};
 use crate::tracking::live::LiveSessions;
 
@@ -510,33 +510,21 @@ fn hours_of<'a>(
 
 /// The counted time of a session in the order it was played, in parts that
 /// each lie in one quarter hour: its stretches `spans` in that order, each
-/// cut at the quarter hours, less what the session counted with another copy
-/// of its game in each, `elsewhere` as `Sharing::shared_at` gives it, which
-/// each part of that quarter hour gives its share of. Each part comes with
-/// where it starts on the clock.
+/// cut at the quarter hours as the slices cut it, see `slices::quarters`,
+/// less what the session counted with another copy of its game in each,
+/// `elsewhere` as `Sharing::shared_at` gives it, which each part of that
+/// quarter hour gives its share of. Each part comes with where it starts on
+/// the clock.
 fn counted_parts(spans: &[Span], elsewhere: &[(i64, i64)]) -> Vec<(i64, i64)> {
     // Each part: its quarter hour, where it starts, its runtime.
     let mut parts: Vec<(i64, i64, i64)> = Vec::new();
     for span in spans.iter().filter(|span| span.runtime_ms > 0) {
-        if span.length_ms() == 0 {
-            parts.push((slice_of(span.start_ms), span.start_ms, span.runtime_ms));
-            continue;
-        }
-        let (mut quarters, mut lengths) = (Vec::new(), Vec::new());
-        let mut quarter = slice_of(span.start_ms);
-        while quarter < span.end_ms {
-            let overlap = span.end_ms.min(quarter + PLAY_SLICE_MS) - span.start_ms.max(quarter);
-            if overlap > 0 {
-                quarters.push(quarter);
-                lengths.push(overlap);
-            }
-            quarter += PLAY_SLICE_MS;
-        }
-        for (quarter, runtime) in quarters
-            .into_iter()
-            .zip(apportion(&lengths, span.runtime_ms))
+        let pieces: Vec<(i64, i64, i64)> = quarters(span.start_ms, span.end_ms).collect();
+        let lengths: Vec<i64> = pieces.iter().map(|(.., length)| *length).collect();
+        for ((quarter, start, _), runtime) in
+            pieces.into_iter().zip(apportion(&lengths, span.runtime_ms))
         {
-            parts.push((quarter, span.start_ms.max(quarter), runtime));
+            parts.push((quarter, start, runtime));
         }
     }
     let mut shared: HashMap<i64, i64> = HashMap::new();
@@ -1107,6 +1095,32 @@ mod tests {
     use crate::tracking::live::LiveCounters;
 
     const HOUR: i64 = 60 * MINUTE;
+
+    #[test]
+    fn backward_stretch_counts_at_end() {
+        let at = |time: &str| utc(time).timestamp_millis();
+        let span = |from: &str, to: &str, minutes: i64| Span {
+            start_ms: at(from),
+            end_ms: at(to),
+            runtime_ms: minutes * MINUTE,
+            active_ms: minutes * MINUTE,
+            idle_ms: 0,
+            place: None,
+        };
+        // A stretch over a step of the clock back, then one across a quarter.
+        let spans = [
+            span("2026-11-30T20:20:00Z", "2026-11-30T20:05:00Z", 5),
+            span("2026-11-30T20:05:00Z", "2026-11-30T20:25:00Z", 20),
+        ];
+        assert_eq!(
+            counted_parts(&spans, &[]),
+            [
+                (at("2026-11-30T20:05:00Z"), 5 * MINUTE),
+                (at("2026-11-30T20:05:00Z"), 10 * MINUTE),
+                (at("2026-11-30T20:15:00Z"), 10 * MINUTE),
+            ]
+        );
+    }
 
     /// Each game's marks as the list of every session reads them, at
     /// `now`, by the days of Berlin, its records once its chains are
