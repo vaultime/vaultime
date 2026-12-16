@@ -111,6 +111,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Restore the backup keeps what you wrote since.** After a database that did not open was restored from a backup, the notes, game statuses and links you made after that backup stayed only in the renamed file, and a note came along only with a session that came back. They now come along as a merge brings them. A phone game you picked since counts as one with the copies your other devices recorded of its app, where it showed beside them before.
 - **Playtime from before Vaultime counts once per Steam game.** Steam counts the playtime of your account, so where two copies of one Steam game, as from two PCs, were linked into one, each brought the same number and the game counted it twice. The number read last now counts alone. Two Steam games linked into one, like a demo and its full game, still add up, and each now leaves out only the time Vaultime tracked of its own.
 - **A restore while a backup is written works on ReFS.** A backup reads its images through links to your artwork once it let go of the library. On a Windows drive formatted with ReFS an image open through such a link counted as open in the artwork too, so a restore at that moment could not set the artwork aside and failed. A backup now opens each image only while no restore swaps the artwork.
+- **The command palette follows the arrow keys.** In a list of the palette longer than its box, the arrow keys could move the choice out of sight. The list now scrolls with it.
 
 ## [0.8.0] - 2026-12-14
 

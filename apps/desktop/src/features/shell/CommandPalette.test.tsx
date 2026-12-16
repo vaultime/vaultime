@@ -68,6 +68,24 @@ async function pick(label: string) {
 }
 
 describe("the command palette", () => {
+  it("scrolls the active option in", { timeout: 20_000 }, async () => {
+    // The list shows only some options, so an arrow key may move past its edge.
+    const scrolled = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+    try {
+      await openPalette();
+      const search = await field();
+      fireEvent.keyDown(search, { key: "ArrowUp" });
+      const last = within(screen.getByRole("listbox")).getAllByRole("option").at(-1)!;
+      expect(last.getAttribute("aria-selected")).toBe("true");
+      expect(scrolled.mock.contexts.at(-1)).toBe(last);
+      expect(scrolled.mock.lastCall?.[0]).toEqual({ block: "nearest" });
+      fireEvent.keyDown(search, { key: "ArrowDown" });
+      expect(scrolled.mock.contexts.at(-1)).toBe(within(screen.getByRole("listbox")).getAllByRole("option")[0]);
+    } finally {
+      scrolled.mockRestore();
+    }
+  });
+
   it("links settings to their sections", { timeout: 20_000 }, async () => {
     const { at } = openApp("/settings");
     await heading("Ignored programs", 2);

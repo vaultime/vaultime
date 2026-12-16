@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useMemo, useState, type ComponentType, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useState, type ComponentType, type KeyboardEvent } from "react";
 import { matchPath, useLocation, useNavigate } from "react-router";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import {
@@ -365,6 +365,11 @@ export function CommandPalette({
   }, [query, searchedNotes, listLaunchers, summaries, everyGame, today, pageGame, setStatus, setFavorite, refresh, updates.check, updates.managedBy, cloudEnabled, location]);
 
   const active = Math.min(selected, Math.max(results.length - 1, 0));
+  // The option the arrow keys move to scrolls into the list's view.
+  const activeId = open ? results[active]?.id : undefined;
+  useEffect(() => {
+    if (activeId) document.getElementById(`command-${activeId}`)?.scrollIntoView({ block: "nearest" });
+  }, [activeId]);
 
   // Start over every time it closes, also by Ctrl+K, which the shell handles.
   const [wasOpen, setWasOpen] = useState(open);
