@@ -173,9 +173,14 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
-        run: cargo test --locked
+        id: test
+        run: cargo test --locked 2>&1 | tee "$RUNNER_TEMP/core-tests.log"
       - name: X server and session manager tests
         run: bash ../../../scripts/linux-check/x-tests.sh
+      - name: Name the failed tests
+        if: failure() && steps.test.outcome == 'failure'
+        working-directory: .
+        run: node scripts/cargo-test-report.mjs apps/desktop/src-tauri "$RUNNER_TEMP/core-tests.log"
       - name: Generated types
         run: |
           if ! diff -r "$TS_RS_EXPORT_DIR" ../src/lib/bindings; then
@@ -261,7 +266,12 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
-        run: cargo test --locked
+        id: test
+        run: cargo test --locked 2>&1 | tee "$RUNNER_TEMP/core-tests.log"
+      - name: Name the failed tests
+        if: failure() && steps.test.outcome == 'failure'
+        working-directory: .
+        run: node scripts/cargo-test-report.mjs apps/desktop/src-tauri "$RUNNER_TEMP/core-tests.log"
 
   # The core has to keep compiling for phones, where the desktop parts are
   # left out.
@@ -452,7 +462,13 @@ jobs:
           -c "ALTER SYSTEM SET full_page_writes = off"
           -c "SELECT pg_reload_conf()"
       - name: Test
-        run: cargo test --locked --features db-tests
+        id: test
+        shell: bash
+        run: cargo test --locked --features db-tests 2>&1 | tee "$RUNNER_TEMP/api-tests.log"
+      - name: Name the failed tests
+        if: failure() && steps.test.outcome == 'failure'
+        working-directory: .
+        run: node scripts/cargo-test-report.mjs apps/api "$RUNNER_TEMP/api-tests.log"
 
   licenses:
     name: Licenses
