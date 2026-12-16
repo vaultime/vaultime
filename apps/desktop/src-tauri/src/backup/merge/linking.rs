@@ -512,17 +512,8 @@ pub(in crate::backup) fn take_made(conn: &Connection, schema: &str) -> Result<Ve
         if made_here.is_some_and(|made| made >= clock) {
             continue;
         }
-        conn.execute("DELETE FROM main.game_links WHERE game_id = ?1", [&from])?;
         // Links that move along count as made with this one.
-        conn.execute(
-            "UPDATE main.game_links SET linked_game_id = ?2, clock = MAX(clock, ?3)
-             WHERE linked_game_id = ?1",
-            params![from, shown, clock],
-        )?;
-        conn.execute(
-            "INSERT INTO main.game_links (game_id, linked_game_id, clock) VALUES (?1, ?2, ?3)",
-            params![from, shown, clock],
-        )?;
+        games::write_link(conn, &from, &shown, clock)?;
         changed.push(shown);
     }
     Ok(changed)

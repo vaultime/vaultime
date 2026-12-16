@@ -7,7 +7,6 @@ use super::{Plan, Planned, SOURCE, Staged, Take};
 use crate::assets::{AssetManager, is_plain_name};
 use crate::constants::{ASSET_CACHE_DIR, STAND_IN_PLATFORM};
 use crate::db::connection::Database;
-use crate::db::models::GameMetadata;
 use crate::db::repo::{choices, clock, games, map_db};
 use crate::error::{Result, VaultimeError};
 use crate::integrity::{self, ledger};
@@ -273,18 +272,7 @@ fn carry_over(
     new: &str,
     asset_manager: &AssetManager,
 ) -> Result<Option<Carried>> {
-    let read = |id: &str| -> Result<(String, bool, GameMetadata)> {
-        let (title, hidden, metadata): (String, bool, String) = conn.query_row(
-            "SELECT title, is_hidden, metadata_json FROM main.games WHERE id = ?1",
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )?;
-        Ok((
-            title,
-            hidden,
-            serde_json::from_str(&metadata).unwrap_or_default(),
-        ))
-    };
+    let read = |id: &str| choices::row_values_of(conn, id);
     let (mut title, mut hidden, mut before) = read(old)?;
     // The row of `old` may show the choice of a game linked to it, which
     // still counts through the links, so `new` takes the own values.
@@ -336,11 +324,12 @@ fn carry_over(
             }
         }
     }
-    let metadata = serde_json::to_string(&metadata)
-        .map_err(|error| VaultimeError::Database(format!("invalid metadata json: {error}")))?;
-    conn.execute(
-        "UPDATE main.games SET title = ?2, is_hidden = ?3, metadata_json = ?4 WHERE id = ?1",
-        params![new, title, hidden, metadata],
+    choices::write_values(
+        conn,
+        new,
+        &title,
+        hidden,
+        &choices::metadata_json(&metadata)?,
     )?;
     Ok(carried)
 }
@@ -484,16 +473,7 @@ fn copy_games(
 /// counts as no other, so the map stays flat.
 pub(super) fn link_as(conn: &Connection, game: &str, target: &str, clock: i64) -> Result<()> {
     conn.execute("DELETE FROM main.game_links WHERE game_id = ?1", [target])?;
-    conn.execute(
-        "UPDATE main.game_links SET linked_game_id = ?2, clock = MAX(clock, ?3)
-         WHERE linked_game_id = ?1",
-        params![game, target, clock],
-    )?;
-    conn.execute(
-        "INSERT INTO main.game_links (game_id, linked_game_id, clock) VALUES (?1, ?2, ?3)",
-        params![game, target, clock],
-    )?;
-    Ok(())
+    games::write_link(conn, game, target, clock)
 }
 
 /// Sets where the games of the JSON list `games`, as the backup of `source`
@@ -541,10 +521,11 @@ fn replace_stand_in_devices(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// The statements that put the backup's row of a stand-in's id in its
-/// place, with the metadata, the hidden flag and the title as `?2` to `?4`:
-/// for a game of another device, and for one of this PC's own play, which
-/// keeps where it comes from, its program, folder and launcher.
+/// The statements that put the backup's row of a stand-in's id `?1` in its
+/// place but for the metadata, the hidden flag and the title, which the
+/// caller writes, see `choices::write_values`: for a game of another device,
+/// and for one of this PC's own play, which keeps where it comes from, its
+/// program, folder and launcher.
 fn take_row_statements(conn: &Connection) -> Result<(String, String)> {
     let take_row = |kept: &[&str]| -> Result<String> {
         let game_columns = table_columns(conn, "main", "games")?
@@ -554,8 +535,7 @@ fn take_row_statements(conn: &Connection) -> Result<(String, String)> {
             .join(", ");
         Ok(format!(
             "UPDATE main.games SET ({game_columns}) =
-                 (SELECT {game_columns} FROM {SOURCE}.games AS theirs WHERE theirs.id = ?1),
-                 metadata_json = ?2, is_hidden = ?3, title = ?4
+                 (SELECT {game_columns} FROM {SOURCE}.games AS theirs WHERE theirs.id = ?1)
              WHERE id = ?1"
         ))
     };
@@ -616,7 +596,7 @@ pub(super) fn replace_stand_ins(
              OR EXISTS(SELECT 1 FROM main.sessions WHERE game_id = ?1 AND device_id = ?2)
          FROM main.games WHERE id = ?1",
     )?;
-    let read = |json: &str| serde_json::from_str::<GameMetadata>(json).unwrap_or_default();
+    let read = choices::read_metadata;
     let (mut replaced, mut others, mut titles) = (Vec::new(), Vec::new(), Vec::new());
     for (id, ours, mut hidden_here, theirs, mut hidden_there, mut title) in found {
         let mut theirs = read(&theirs);
@@ -649,11 +629,13 @@ pub(super) fn replace_stand_ins(
             &mut ours,
         )?;
         choices::forget_own(conn, &id)?;
-        let metadata = serde_json::to_string(&games::keep_stand_in_choices(ours, theirs))
-            .map_err(|error| VaultimeError::Database(format!("invalid metadata json: {error}")))?;
-        conn.execute(
-            if own { &take_own } else { &take_other },
-            params![id, metadata, hidden_here || hidden_there, title],
+        conn.execute(if own { &take_own } else { &take_other }, [&id])?;
+        choices::write_values(
+            conn,
+            &id,
+            &title,
+            hidden_here || hidden_there,
+            &choices::metadata_json(&games::keep_stand_in_choices(ours, theirs))?,
         )?;
         if !own {
             others.push(id.clone());

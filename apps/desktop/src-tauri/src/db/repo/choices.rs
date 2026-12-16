@@ -93,16 +93,49 @@ fn row_values(title: &str, hidden: bool, metadata: &GameMetadata) -> Values {
 
 /// The values the row of `game_id` holds, what it shows.
 pub(crate) fn shown_values(conn: &Connection, game_id: &str) -> Result<Values> {
+    let (title, hidden, metadata) = row_values_of(conn, game_id)?;
+    Ok(row_values(&title, hidden, &metadata))
+}
+
+/// The title, hidden flag and metadata of the row of `game_id`.
+pub(crate) fn row_values_of(
+    conn: &Connection,
+    game_id: &str,
+) -> Result<(String, bool, GameMetadata)> {
     let (title, hidden, metadata): (String, bool, String) = conn.query_row(
         "SELECT title, is_hidden, metadata_json FROM main.games WHERE id = ?1",
         [game_id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
-    Ok(row_values(&title, hidden, &read_metadata(&metadata)))
+    Ok((title, hidden, read_metadata(&metadata)))
 }
 
-fn read_metadata(json: &str) -> GameMetadata {
+/// The metadata a game's row holds in `json`, the default where it does
+/// not read.
+pub(crate) fn read_metadata(json: &str) -> GameMetadata {
     serde_json::from_str(json).unwrap_or_default()
+}
+
+/// `metadata` as a game's row holds it.
+pub(crate) fn metadata_json(metadata: &GameMetadata) -> Result<String> {
+    serde_json::to_string(metadata)
+        .map_err(|error| VaultimeError::Database(format!("invalid metadata json: {error}")))
+}
+
+/// Writes `title`, `hidden` and `metadata_json` into the row of `game_id`,
+/// the rest of it as it is.
+pub(crate) fn write_values(
+    conn: &Connection,
+    game_id: &str,
+    title: &str,
+    hidden: bool,
+    metadata_json: &str,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE main.games SET title = ?2, is_hidden = ?3, metadata_json = ?4 WHERE id = ?1",
+        params![game_id, title, hidden, metadata_json],
+    )?;
+    Ok(())
 }
 
 /// Whether a register counts for the games linked with its game: a choice
@@ -484,21 +517,17 @@ fn write_row(conn: &Connection, row: &Row, values: &Values) -> Result<()> {
     let changed = metadata.favorite != row.metadata.favorite
         || metadata.steps_aside != row.metadata.steps_aside;
     let metadata_json = if changed {
-        serde_json::to_string(&metadata)
-            .map_err(|error| VaultimeError::Database(format!("invalid metadata json: {error}")))?
+        metadata_json(&metadata)?
     } else {
         row.metadata_json.clone()
     };
-    conn.execute(
-        "UPDATE main.games SET title = ?2, is_hidden = ?3, metadata_json = ?4 WHERE id = ?1",
-        params![
-            row.id,
-            values[Choice::Title.index()],
-            on(Choice::Hidden),
-            metadata_json
-        ],
-    )?;
-    Ok(())
+    write_values(
+        conn,
+        &row.id,
+        &values[Choice::Title.index()],
+        on(Choice::Hidden),
+        &metadata_json,
+    )
 }
 
 /// Whether the database at `path`, the staged copy of a backup before its
@@ -706,12 +735,7 @@ pub(crate) fn take_own_values(conn: &Connection, schema: &str, ids: &str) -> Res
         rows.collect::<rusqlite::Result<_>>()?
     };
     for game in games {
-        let (mut title, mut hidden, metadata): (String, bool, String) = conn.query_row(
-            "SELECT title, is_hidden, metadata_json FROM main.games WHERE id = ?1",
-            [&game],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )?;
-        let mut metadata = read_metadata(&metadata);
+        let (mut title, mut hidden, mut metadata) = row_values_of(conn, &game)?;
         own_row(
             conn,
             schema,
@@ -721,12 +745,7 @@ pub(crate) fn take_own_values(conn: &Connection, schema: &str, ids: &str) -> Res
             &mut hidden,
             &mut metadata,
         )?;
-        let metadata = serde_json::to_string(&metadata)
-            .map_err(|error| VaultimeError::Database(format!("invalid metadata json: {error}")))?;
-        conn.execute(
-            "UPDATE main.games SET title = ?2, is_hidden = ?3, metadata_json = ?4 WHERE id = ?1",
-            params![game, title, hidden, metadata],
-        )?;
+        write_values(conn, &game, &title, hidden, &metadata_json(&metadata)?)?;
     }
     Ok(())
 }

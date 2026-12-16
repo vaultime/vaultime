@@ -232,18 +232,28 @@ pub(crate) fn relink(
     }
     // Moving to another game removes the link to the one it counted as.
     note_unlinked(conn, game_id)?;
-    conn.execute("DELETE FROM game_links WHERE game_id = ?1", [game_id])?;
-    // The links that move along count as made now, so no removal from
-    // before this link takes them away.
-    let clock = clock::next(conn)?;
+    write_link(conn, game_id, linked, clock::next(conn)?)
+}
+
+/// Makes `game_id` count as `target`, which counts as no other, from
+/// `clock` on, in place of the game it counted as, and the games that
+/// counted as `game_id` move along, so the map stays flat. Those count as
+/// linked at `clock` too, so no removal from before it takes them away.
+pub(crate) fn write_link(
+    conn: &rusqlite::Connection,
+    game_id: &str,
+    target: &str,
+    clock: i64,
+) -> Result<()> {
+    conn.execute("DELETE FROM main.game_links WHERE game_id = ?1", [game_id])?;
     conn.execute(
-        "UPDATE game_links SET linked_game_id = ?2, clock = MAX(clock, ?3)
+        "UPDATE main.game_links SET linked_game_id = ?2, clock = MAX(clock, ?3)
          WHERE linked_game_id = ?1",
-        params![game_id, linked, clock],
+        params![game_id, target, clock],
     )?;
     conn.execute(
-        "INSERT INTO game_links (game_id, linked_game_id, clock) VALUES (?1, ?2, ?3)",
-        params![game_id, linked, clock],
+        "INSERT INTO main.game_links (game_id, linked_game_id, clock) VALUES (?1, ?2, ?3)",
+        params![game_id, target, clock],
     )?;
     Ok(())
 }
@@ -633,7 +643,7 @@ pub(crate) fn keep_known(
         return Ok(Vec::new());
     }
     let known = local.with_conn(|local| real_rows_in(local, &stand_ins))?;
-    let read = |json: &str| serde_json::from_str::<GameMetadata>(json).unwrap_or_default();
+    let read = choices::read_metadata;
     let mut titles = Vec::new();
     for game in &known {
         let Some(stand_in) = conn
@@ -689,23 +699,25 @@ pub(crate) fn keep_known(
         if !program {
             theirs.launcher_id = None;
         }
-        let metadata = serde_json::to_string(&keep_stand_in_choices(standing, theirs))
-            .map_err(|error| VaultimeError::Database(format!("invalid metadata json: {error}")))?;
         let taken = |value: &Option<String>| value.clone().filter(|_| program);
         conn.execute(
-            "UPDATE games SET title = ?2, executable_path = ?3, install_folder = ?4,
-                 launcher_source = ?5, metadata_json = ?6, is_hidden = ?7, created_at = ?8
+            "UPDATE games SET executable_path = ?2, install_folder = ?3, launcher_source = ?4,
+                 created_at = ?5
              WHERE id = ?1",
             params![
                 game.id,
-                title,
                 taken(&game.executable_path),
                 taken(&game.install_folder),
                 taken(&game.launcher_source),
-                metadata,
-                standing_hidden || hidden,
                 game.created_at,
             ],
+        )?;
+        choices::write_values(
+            conn,
+            &game.id,
+            &title,
+            standing_hidden || hidden,
+            &choices::metadata_json(&keep_stand_in_choices(standing, theirs))?,
         )?;
         titles.push((game.id.clone(), title));
     }
