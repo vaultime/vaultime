@@ -11,9 +11,7 @@
 #
 # The volumes of a worktree that is gone stay behind. List them with
 #   docker volume ls --filter name=vaultime-
-# and remove one with docker volume rm <name>. Before this, every worktree
-# shared vaultime-linux-target, vaultime-linux-bundle-target,
-# vaultime-android-target and vaultime-android-kept, which can go too.
+# and remove one with docker volume rm <name>.
 
 # Prints the name of the worktree at path $1: a short hash of its folder.
 worktree_tag() {
