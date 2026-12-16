@@ -54,9 +54,9 @@ pub fn counts_as_play(session: &Session) -> bool {
 }
 
 /// Whether the length of `session`, as the pages get it, is settled, see
-/// `GameTotals::longest_session_ms`. One shown up to its last event ended
-/// only for the pages.
-fn settled(session: &Session) -> bool {
+/// `GameTotals::longest_session_ms`, so it may be a longest session. One
+/// shown up to its last event ended only for the pages.
+pub(crate) fn settled(session: &Session) -> bool {
     session.ended_at_wall.is_some()
         && session.still_running_on.is_none()
         && session.held_on.is_none()

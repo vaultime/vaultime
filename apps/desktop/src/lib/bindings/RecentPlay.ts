@@ -28,8 +28,8 @@ days_count: number,
  */
 games: Array<GameTime>, 
 /**
- * The longest session that started in those days, the earliest on a
- * tie, then the smaller id, as the list of every session shows it, read
- * with the rest.
+ * The longest session whose length is settled that started in those
+ * days, the earliest on a tie, then the smaller id, as the list of every
+ * session shows it, read with the rest.
  */
 longest_session: Session | null, };

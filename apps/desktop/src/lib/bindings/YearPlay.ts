@@ -78,8 +78,8 @@ sessions_count: number,
  */
 sessions_by_game: { [key in string]: number }, 
 /**
- * The most one of them counts, by the game it counts as, a Suspicious
- * one left out, see `longest_unsuspicious`.
+ * The most one of them whose length is settled counts, by the game it
+ * counts as, as a game's page has it, see `longest_settled`.
  */
 longest_by_game: { [key in string]: number }, 
 /**
@@ -87,9 +87,10 @@ longest_by_game: { [key in string]: number },
  */
 session_lengths: [number, number, number, number, number], 
 /**
- * The longest session that started in the year, the earliest on a tie,
- * then the smaller id, as the list of every session shows it, read with
- * the rest, so its time is the one it was picked by.
+ * The longest session whose length is settled that started in the
+ * year, the earliest on a tie, then the smaller id, as the list of every
+ * session shows it, read with the rest, so its time is the one it was
+ * picked by.
  */
 longest_session: Session | null, 
 /**

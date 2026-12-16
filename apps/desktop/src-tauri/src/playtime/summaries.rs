@@ -22,6 +22,7 @@ use crate::db::repo::map_db;
 use crate::db::repo::sessions::row_to_session;
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
+use crate::playtime::games::settled;
 use crate::playtime::journal::{
     GameTime, TopGame, earlier_by_game, game_times, local_day, split_times, top_game,
 };
@@ -84,14 +85,15 @@ pub struct YearPlay {
     pub sessions_count: usize,
     /// The same by the game each counts as.
     pub sessions_by_game: BTreeMap<String, usize>,
-    /// The most one of them counts, by the game it counts as, a Suspicious
-    /// one left out, see `longest_unsuspicious`.
+    /// The most one of them whose length is settled counts, by the game it
+    /// counts as, as a game's page has it, see `longest_settled`.
     pub longest_by_game: BTreeMap<String, i64>,
     /// The same by length: quick looks, short, plain, long and marathons.
     pub session_lengths: [usize; 5],
-    /// The longest session that started in the year, the earliest on a tie,
-    /// then the smaller id, as the list of every session shows it, read with
-    /// the rest, so its time is the one it was picked by.
+    /// The longest session whose length is settled that started in the
+    /// year, the earliest on a tie, then the smaller id, as the list of every
+    /// session shows it, read with the rest, so its time is the one it was
+    /// picked by.
     pub longest_session: Option<Session>,
     /// Each launcher's time in the year, by the copy that recorded it, the
     /// most first.
@@ -145,9 +147,9 @@ pub struct RecentPlay {
     pub days_count: usize,
     /// Each game's time, the most first.
     pub games: Vec<GameTime>,
-    /// The longest session that started in those days, the earliest on a
-    /// tie, then the smaller id, as the list of every session shows it, read
-    /// with the rest.
+    /// The longest session whose length is settled that started in those
+    /// days, the earliest on a tie, then the smaller id, as the list of every
+    /// session shows it, read with the rest.
     pub longest_session: Option<Session>,
 }
 
@@ -549,7 +551,7 @@ fn play_between<Tz: TimeZone>(
     }
     let mut longest_by_game: BTreeMap<String, i64> = BTreeMap::new();
     for (game, sessions) in started_by_game {
-        if let Some(longest) = longest_unsuspicious(conn, sessions)? {
+        if let Some(longest) = longest_settled(conn, sessions)? {
             longest_by_game.insert(game, longest.counted_runtime_ms);
         }
     }
@@ -582,7 +584,8 @@ fn play_between<Tz: TimeZone>(
 
 /// Sessions with play that started from the local day `from` on, up to but
 /// not including `to`, see `Session::counts_as_play`, running ones as of the
-/// tracker's latest tick, each with what counts of it.
+/// tracker's latest tick, each with what counts of it and an open one no
+/// tracker here runs up to its last event, with where it was left open.
 fn started_sessions<Tz: TimeZone>(
     conn: &rusqlite::Connection,
     live: &LiveSessions,
@@ -612,34 +615,43 @@ fn started_sessions<Tz: TimeZone>(
     }
     show_counted_in(conn, live, &mut started, now_ms)?;
     started.retain(|session| session.counts_as_play);
+    if started
+        .iter()
+        .any(|session| session.ended_at_wall.is_none())
+    {
+        let here = integrity::ledger::this_device()?;
+        crate::db::repo::sessions::show_running_elsewhere_in(conn, &here, &mut started)?;
+    }
     Ok(started)
 }
 
-/// The session that counts the most time of `sessions`, the earliest on a
-/// tie, then the smaller id, so every device names the same, by the game it
-/// counts as, as the list of every session shows it: one no tracker here
-/// runs up to where it counts, with where it was left open. A Suspicious
-/// session is never the longest, see `longest_unsuspicious`.
+/// The session that counts the most time of `sessions`, as
+/// `started_sessions` reads them, the earliest on a tie, then the smaller
+/// id, so every device names the same, by the game it counts as, as the
+/// list of every session shows it, see `longest_settled`.
 fn longest_of(conn: &rusqlite::Connection, sessions: &[Session]) -> Result<Option<Session>> {
-    let Some(longest) = longest_unsuspicious(conn, sessions)? else {
+    let Some(longest) = longest_settled(conn, sessions)? else {
         return Ok(None);
     };
     let mut shown = [longest.clone()];
     show_linked_games(conn, &mut shown)?;
-    let here = integrity::ledger::this_device()?;
-    crate::db::repo::sessions::show_running_elsewhere_in(conn, &here, &mut shown)?;
     let [shown] = shown;
     Ok(Some(shown))
 }
 
 /// The session that counts the most time of `sessions`, the earliest on a
-/// tie, then the smaller id, that is not Suspicious, as stored or as its
+/// tie, then the smaller id, of those whose length is settled as a game's
+/// page has it, see `games::settled`: none that runs or a phone holds open,
+/// as it may still grow, and none that is Suspicious, as stored or as its
 /// check finds it, as its length is in doubt.
-fn longest_unsuspicious<'a>(
+fn longest_settled<'a>(
     conn: &rusqlite::Connection,
     sessions: impl IntoIterator<Item = &'a Session>,
 ) -> Result<Option<&'a Session>> {
-    let mut ranked: Vec<&Session> = sessions.into_iter().collect();
+    let mut ranked: Vec<&Session> = sessions
+        .into_iter()
+        .filter(|session| settled(session))
+        .collect();
     ranked.sort_by_key(|session| {
         let start = wall_ms(&session.started_at_wall).unwrap_or(i64::MAX);
         std::cmp::Reverse((
@@ -1730,19 +1742,31 @@ mod tests {
     }
 
     #[test]
-    fn longest_ends_at_last_event() {
+    fn longest_waits_until_settled() {
+        use crate::integrity::ledger;
+        ledger::act_as(Some(&ledger::test_pc("device")));
         let db = database();
         let one = game(&db, "One");
+        // Open on the laptop, and running here for an hour, so both may grow.
         left_open_on_laptop(&db, &one, "2026-09-28T18:00:00Z", 45);
-        played(&db, &one, "2026-09-29T18:00:00Z", 30);
-        for longest in [year_2026(&db).longest_session, recent(&db).longest_session] {
-            let longest = longest.unwrap();
-            assert_eq!(
-                longest.ended_at_wall.as_deref(),
-                Some("2026-09-28T18:45:00.000Z")
-            );
-            assert_eq!(longest.still_running_on.as_deref(), Some("laptop"));
+        let live = LiveSessions::default();
+        running_here(&db, &live, &one, "2026-09-29T18:00:00Z", 60);
+        let ended = played(&db, &one, "2026-09-27T18:00:00Z", 30);
+        let now = utc("2026-09-29T19:00:00Z").timestamp_millis();
+        let today = date("2026-09-29");
+        let year = year_play(&db, &live, &Berlin, 2026, today, now).unwrap();
+        let recent = recent_play(&db, &live, &Berlin, 7, today, now).unwrap();
+        let month = month_play(&db, &live, &Berlin, (2026, 9), today, now).unwrap();
+        for longest in [
+            year.longest_session,
+            recent.longest_session,
+            month.play.longest_session,
+        ] {
+            assert_eq!(longest.map(|each| each.id), Some(ended.clone()));
         }
+        assert_eq!(year.longest_by_game.get(&one), Some(&(30 * MINUTE)));
+        assert_eq!(year.sessions_count, 3);
+        ledger::act_as(None);
     }
 
     #[test]
@@ -1827,17 +1851,12 @@ mod tests {
             .map_err(map_db)
         })
         .unwrap();
-        // Open on the laptop, so it counts up to its last event there.
+        // Open on the laptop, so it counts up to its last event there but
+        // may still grow.
         left_open_on_laptop(&db, &one, "2026-11-14T18:00:00Z", 90);
         let november = month_of(&db, 11);
         let longest = november.play.longest_session.unwrap();
-        assert_eq!(
-            (
-                longest.counted_runtime_ms,
-                longest.still_running_on.as_deref()
-            ),
-            (90 * MINUTE, Some("laptop"))
-        );
+        assert_eq!(longest.counted_runtime_ms, 60 * MINUTE);
         // The Suspicious session still counts its time.
         assert_eq!(november.play.played_ms, 390 * MINUTE);
     }
