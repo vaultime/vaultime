@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::json;
 use tauri::plugin::{PluginHandle, TauriPlugin};
-use tauri::{AppHandle, Manager, State, Wry};
+use tauri::{AppHandle, Manager, Wry};
 
 use super::side::{self, Address, Prefix};
 use crate::cloud::home::{OnLink, at_home};
@@ -150,13 +150,17 @@ fn granted_by(app: &AppHandle, command: &str) -> Result<bool> {
 }
 
 /// Opens Vaultime's page in Android's settings.
-#[tauri::command(async)]
-pub fn open_app_settings(network: State<'_, Network>) -> Result<()> {
-    network
-        .0
-        .run_mobile_plugin::<IgnoredAny>("openAppSettings", json!({}))
-        .map_err(|error| {
-            VaultimeError::Cloud(format!("Android's settings did not open: {error}"))
-        })?;
-    Ok(())
+#[tauri::command]
+pub async fn open_app_settings(app: AppHandle) -> Result<()> {
+    on_blocking_pool(move || {
+        let network = app.state::<Network>();
+        network
+            .0
+            .run_mobile_plugin::<IgnoredAny>("openAppSettings", json!({}))
+            .map_err(|error| {
+                VaultimeError::Cloud(format!("Android's settings did not open: {error}"))
+            })?;
+        Ok(())
+    })
+    .await
 }

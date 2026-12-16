@@ -7,9 +7,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
-use super::on_blocking_pool_unwaited;
+use super::{on_blocking_pool, on_blocking_pool_unwaited};
 use crate::AppContext;
 use crate::constants::POLL_INTERVAL;
 use crate::db::connection::Database;
@@ -67,36 +67,39 @@ pub async fn install_update(
 
 /// Opens the folder of the app's logs in the file manager, for a report.
 #[cfg(desktop)]
-#[tauri::command(async)]
-pub fn open_log_folder(app: AppHandle) -> Result<(), VaultimeError> {
-    use tauri::Manager;
-    use tauri_plugin_opener::OpenerExt;
+#[tauri::command]
+pub async fn open_log_folder(app: AppHandle) -> Result<(), VaultimeError> {
+    on_blocking_pool(move || {
+        use tauri_plugin_opener::OpenerExt;
 
-    let failed = |error: &dyn std::fmt::Display| {
-        VaultimeError::Invalid(format!("could not open the log folder: {error}"))
-    };
-    let folder = app.path().app_log_dir().map_err(|error| failed(&error))?;
-    // The log makes it on its first line, which may not be written yet.
-    std::fs::create_dir_all(&folder).map_err(|error| failed(&error))?;
-    app.opener()
-        .open_path(folder.to_string_lossy(), None::<&str>)
-        .map_err(|error| failed(&error))
+        let failed = |error: &dyn std::fmt::Display| {
+            VaultimeError::Invalid(format!("could not open the log folder: {error}"))
+        };
+        let folder = app.path().app_log_dir().map_err(|error| failed(&error))?;
+        // The log makes it on its first line, which may not be written yet.
+        std::fs::create_dir_all(&folder).map_err(|error| failed(&error))?;
+        app.opener()
+            .open_path(folder.to_string_lossy(), None::<&str>)
+            .map_err(|error| failed(&error))
+    })
+    .await
 }
 
 /// Saves the app's logs into one `.txt` file at `path`, for a report from a
 /// phone, whose log folder stays inside the app. The path must be a file the
 /// app staged for Android's picker, so the page writes nowhere else.
 #[cfg(mobile)]
-#[tauri::command(async)]
-pub fn save_logs(app: AppHandle, path: String) -> Result<(), VaultimeError> {
-    use tauri::Manager;
-
-    crate::phone::documents::staged_folder(&app, &path)?;
-    let folder = app
-        .path()
-        .app_log_dir()
-        .map_err(|error| VaultimeError::Invalid(format!("could not save the log: {error}")))?;
-    crate::logs::save_logs(&folder, Path::new(&path))
+#[tauri::command]
+pub async fn save_logs(app: AppHandle, path: String) -> Result<(), VaultimeError> {
+    on_blocking_pool(move || {
+        crate::phone::documents::staged_folder(&app, &path)?;
+        let folder = app
+            .path()
+            .app_log_dir()
+            .map_err(|error| VaultimeError::Invalid(format!("could not save the log: {error}")))?;
+        crate::logs::save_logs(&folder, Path::new(&path))
+    })
+    .await
 }
 
 /// Whether this is a development build. It keeps its cloud sign-in apart
@@ -113,9 +116,13 @@ pub fn get_device_id() -> Result<String, VaultimeError> {
     crate::integrity::ledger::this_device()
 }
 
-#[tauri::command(async)]
-pub fn list_settings(db: State<'_, Arc<Database>>) -> Result<Vec<Setting>, VaultimeError> {
-    settings::list_settings(&db)
+#[tauri::command]
+pub async fn list_settings(app: AppHandle) -> Result<Vec<Setting>, VaultimeError> {
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        settings::list_settings(&db)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -156,24 +163,28 @@ pub struct TrackingDiagnostics {
     pub poll_interval_seconds: u64,
 }
 
-#[tauri::command(async)]
-pub fn get_tracking_diagnostics(
-    engine: State<'_, TrackingEngine>,
+#[tauri::command]
+pub async fn get_tracking_diagnostics(
+    app: AppHandle,
 ) -> Result<TrackingDiagnostics, VaultimeError> {
-    Ok(TrackingDiagnostics {
-        platform: std::env::consts::OS.into(),
-        arch: std::env::consts::ARCH.into(),
-        running: engine.is_running(),
-        foreground_detection: foreground_detection_strategy().into(),
-        idle_detection: idle_detection_strategy().into(),
-        controller_detection: controller::detection_strategy().into(),
-        controllers_connected: controller::connected_count(),
-        poll_interval_seconds: POLL_INTERVAL.as_secs(),
+    on_blocking_pool(move || {
+        let engine = app.state::<TrackingEngine>();
+        Ok(TrackingDiagnostics {
+            platform: std::env::consts::OS.into(),
+            arch: std::env::consts::ARCH.into(),
+            running: engine.is_running(),
+            foreground_detection: foreground_detection_strategy().into(),
+            idle_detection: idle_detection_strategy().into(),
+            controller_detection: controller::detection_strategy().into(),
+            controllers_connected: controller::connected_count(),
+            poll_interval_seconds: POLL_INTERVAL.as_secs(),
+        })
     })
+    .await
 }
 
 /// Saves the year card, a PNG image as base64, to a `.png` file.
-#[tauri::command(async)]
-pub fn save_share_image(path: String, png_base64: String) -> Result<(), VaultimeError> {
-    crate::share::save_share_image(Path::new(&path), &png_base64)
+#[tauri::command]
+pub async fn save_share_image(path: String, png_base64: String) -> Result<(), VaultimeError> {
+    on_blocking_pool(move || crate::share::save_share_image(Path::new(&path), &png_base64)).await
 }

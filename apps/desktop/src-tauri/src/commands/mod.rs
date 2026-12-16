@@ -9,14 +9,15 @@
 //! async, so the lane runs them one at a time in the order they reach the
 //! core, and a change sent once another answered wins over it. Every other
 //! command is async and does its work on the blocking pool, see
-//! `on_blocking_pool`: reads of the database or the disk, larger writes,
-//! cloud transfers, pairings and syncs with paired devices, the network
-//! checks of a phone and every step that reads a key as the player asked,
-//! which may have the OS credential store ask them. So none waits on a
-//! worker of the async runtime, which every async command answers on, none
-//! holds up the commands after it, not even while another thread holds the
-//! database, and one that panics answers with an error. A read of the store
-//! that never asks runs where its command runs.
+//! `on_blocking_pool`: reads of the database or the disk, larger writes, as
+//! those that build the slices of a game's whole history again, cloud
+//! transfers, pairings and syncs with paired devices, the network checks of
+//! a phone and every step that reads a key as the player asked, which may
+//! have the OS credential store ask them. So none waits on a worker of the
+//! async runtime, which every async command answers on, none holds up the
+//! commands after it, not even while another thread holds the database, and
+//! one that panics answers with an error. A read of the store that never
+//! asks runs where its command runs.
 
 use std::sync::{Condvar, Mutex, PoisonError};
 #[cfg(any(desktop, test))]
@@ -171,8 +172,9 @@ async fn counted<T: Send + 'static>(
 }
 
 /// `on_blocking_pool` for work a quit does not wait for: a request that
-/// only reads what a server holds, which may wait for it until its
-/// timeout.
+/// only reads what a server holds, which may wait for it until its timeout,
+/// or a change that waits for the window's thread, which a quit on that
+/// thread holds.
 pub(crate) async fn on_blocking_pool_unwaited<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, VaultimeError> + Send + 'static,
 ) -> Result<T, VaultimeError> {
@@ -237,6 +239,19 @@ mod tests {
     }
 
     #[test]
+    fn no_command_blocks_workers() {
+        // A command marked async whose function is not runs on a worker of
+        // the async runtime, where its waits take the worker from the other
+        // async commands and a panic leaves the page without an answer.
+        let commands = commands();
+        assert!(commands.len() > 100, "{}", commands.len());
+        let marked = concat!("#[tauri::", "command(async)]");
+        for (made, line) in &commands {
+            assert_ne!(made, marked, "{line}");
+        }
+    }
+
+    #[test]
     fn small_writes_take_lane() {
         // So two of them never swap, and a quit waits for each.
         let commands = commands();
@@ -258,6 +273,20 @@ mod tests {
                 .collect();
             assert_eq!(found.len(), 1, "{name}");
             assert_eq!(found[0].0, concat!("#[tauri::", "command]"), "{name}");
+        }
+    }
+
+    #[test]
+    fn history_writes_leave_lane() {
+        // They build the slices of a game's whole history again, which
+        // would hold every later command for seconds.
+        let commands = commands();
+        for name in ["link_game", "set_game_steps_aside", "link_added_game"] {
+            let named = format!("pub async fn {name}(");
+            assert!(
+                commands.iter().any(|(_, line)| line.starts_with(&named)),
+                "{name}"
+            );
         }
     }
 

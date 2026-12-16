@@ -13,7 +13,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 use super::on_blocking_pool;
 
@@ -56,12 +56,14 @@ pub async fn pairing_unlock(app_context: State<'_, AppContext>) -> Result<(), Va
 }
 
 /// The devices this one paired with.
-#[tauri::command(async)]
-pub fn pairing_devices(
-    db: State<'_, Arc<Database>>,
-    app_context: State<'_, AppContext>,
-) -> Result<Vec<PairedDevice>, VaultimeError> {
-    device::list(&db, &app_context)
+#[tauri::command]
+pub async fn pairing_devices(app: AppHandle) -> Result<Vec<PairedDevice>, VaultimeError> {
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        let app_context = app.state::<AppContext>();
+        device::list(&db, &app_context)
+    })
+    .await
 }
 
 /// Opens a code for a device to pair with this PC, in place of any open one.
@@ -307,24 +309,32 @@ pub async fn pairing_remove(
 /// Lets go of a pairing that ended at once, whether or not the other side
 /// heard it, and of what that device handed over once no pairing with it
 /// holds.
-#[tauri::command(async)]
-pub fn pairing_forget(
-    app_context: State<'_, AppContext>,
+#[tauri::command]
+pub async fn pairing_forget(
+    app: AppHandle,
     device_id: String,
     role: Role,
 ) -> Result<(), VaultimeError> {
-    device::forget(&app_context, role, &device_id, |pin| pin.removal.is_some()).map(drop)
+    on_blocking_pool(move || {
+        let app_context = app.state::<AppContext>();
+        device::forget(&app_context, role, &device_id, |pin| pin.removal.is_some()).map(drop)
+    })
+    .await
 }
 
 /// What merging the backup a paired device handed over would bring in.
-#[tauri::command(async)]
-pub fn pairing_preview_merge(
-    db: State<'_, Arc<Database>>,
-    app_context: State<'_, AppContext>,
+#[tauri::command]
+pub async fn pairing_preview_merge(
+    app: AppHandle,
     device_id: String,
     trust_new_keys: bool,
 ) -> Result<MergePreview, VaultimeError> {
-    paired::preview_merge(&db, &app_context, &device_id, trust_new_keys)
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        let app_context = app.state::<AppContext>();
+        paired::preview_merge(&db, &app_context, &device_id, trust_new_keys)
+    })
+    .await
 }
 
 /// Merges the backup the preview showed, with the player's choice for each
@@ -373,12 +383,13 @@ fn merge(
 
 /// Lets go of a backup a preview put together, and says why when it could
 /// not.
-#[tauri::command(async)]
-pub fn pairing_discard_merge(
-    app_context: State<'_, AppContext>,
-    device_id: String,
-) -> Result<(), VaultimeError> {
-    paired::discard(&app_context, &device_id)
+#[tauri::command]
+pub async fn pairing_discard_merge(app: AppHandle, device_id: String) -> Result<(), VaultimeError> {
+    on_blocking_pool(move || {
+        let app_context = app.state::<AppContext>();
+        paired::discard(&app_context, &device_id)
+    })
+    .await
 }
 
 #[cfg(test)]

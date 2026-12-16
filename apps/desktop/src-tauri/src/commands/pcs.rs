@@ -21,27 +21,39 @@ use crate::error::VaultimeError;
 use crate::integrity::ledger::{self, LedgerReport};
 
 /// Every PC this database knows, this one included.
-#[tauri::command(async)]
-pub fn list_devices(db: State<'_, Arc<Database>>) -> Result<Vec<Device>, VaultimeError> {
-    devices::list_devices(&db)
+#[tauri::command]
+pub async fn list_devices(app: AppHandle) -> Result<Vec<Device>, VaultimeError> {
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        devices::list_devices(&db)
+    })
+    .await
 }
 
 /// Up to when the play of each other device whose backups came in is here,
 /// by when the newest one merged was made, for Home.
-#[tauri::command(async)]
-pub fn list_shared_play(db: State<'_, Arc<Database>>) -> Result<Vec<SharedPlay>, VaultimeError> {
-    backup::merge::shared_play(&db, &ledger::this_device()?)
+#[tauri::command]
+pub async fn list_shared_play(app: AppHandle) -> Result<Vec<SharedPlay>, VaultimeError> {
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        backup::merge::shared_play(&db, &ledger::this_device()?)
+    })
+    .await
 }
 
 /// What merging another PC's backup would bring in.
-#[tauri::command(async)]
-pub fn preview_merge(
-    db: State<'_, Arc<Database>>,
-    app_context: State<'_, AppContext>,
+#[tauri::command]
+pub async fn preview_merge(
+    app: AppHandle,
     path: String,
     trust_new_keys: bool,
 ) -> Result<MergePreview, VaultimeError> {
-    backup::merge::preview(&db, &app_context, Path::new(&path), trust_new_keys)
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        let app_context = app.state::<AppContext>();
+        backup::merge::preview(&db, &app_context, Path::new(&path), trust_new_keys)
+    })
+    .await
 }
 
 /// Merges another PC's backup, with the player's choice for each game.
@@ -114,9 +126,13 @@ fn this_pc(db: &Database, device_id: &str) -> Result<ThisPc, VaultimeError> {
     })
 }
 
-#[tauri::command(async)]
-pub fn get_this_pc(db: State<'_, Arc<Database>>) -> Result<ThisPc, VaultimeError> {
-    this_pc(&db, &ledger::this_device()?)
+#[tauri::command]
+pub async fn get_this_pc(app: AppHandle) -> Result<ThisPc, VaultimeError> {
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        this_pc(&db, &ledger::this_device()?)
+    })
+    .await
 }
 
 /// Reads this PC's key from the credential store as the player asked, which

@@ -12,10 +12,11 @@ use std::sync::Arc;
 use base64::Engine;
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 use crate::assets::crop::decode_artwork;
 use crate::assets::{AssetManager, read_file_limited};
+use crate::commands::on_blocking_pool;
 use crate::constants::{
     BACKGROUND_FILE, BACKGROUND_JPEG_QUALITY, BACKGROUND_MAX_SIDE_PX, BACKGROUND_SOURCE_MAX_BYTES,
 };
@@ -168,29 +169,41 @@ fn failed(action: &str, error: impl std::fmt::Display) -> VaultimeError {
     VaultimeError::Asset(format!("failed to {action}: {error}"))
 }
 
-#[tauri::command(async)]
-pub fn get_background_image(
-    store: State<'_, BackgroundStore>,
+#[tauri::command]
+pub async fn get_background_image(
+    app: AppHandle,
 ) -> std::result::Result<Option<String>, VaultimeError> {
-    store.read()
+    on_blocking_pool(move || {
+        let store = app.state::<BackgroundStore>();
+        store.read()
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub fn set_background_image(
-    store: State<'_, BackgroundStore>,
+#[tauri::command]
+pub async fn set_background_image(
+    app: AppHandle,
     source_path: String,
 ) -> std::result::Result<String, VaultimeError> {
-    store.import(Path::new(&source_path))
+    on_blocking_pool(move || {
+        let store = app.state::<BackgroundStore>();
+        store.import(Path::new(&source_path))
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub fn set_background_from_game(
-    store: State<'_, BackgroundStore>,
-    db: State<'_, Arc<Database>>,
-    asset_manager: State<'_, AssetManager>,
+#[tauri::command]
+pub async fn set_background_from_game(
+    app: AppHandle,
     game_id: String,
 ) -> std::result::Result<String, VaultimeError> {
-    store.import_from_game(&db, &asset_manager, &game_id)
+    on_blocking_pool(move || {
+        let store = app.state::<BackgroundStore>();
+        let db = app.state::<Arc<Database>>();
+        let asset_manager = app.state::<AssetManager>();
+        store.import_from_game(&db, &asset_manager, &game_id)
+    })
+    .await
 }
 
 #[tauri::command]

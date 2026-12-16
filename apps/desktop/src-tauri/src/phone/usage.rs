@@ -19,6 +19,7 @@ use super::side::{self, Clocks, PhoneSide};
 use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::cloud::home::OnLink;
+use crate::commands::on_blocking_pool;
 use crate::constants::{APP_ICON_DRAW_PX, APP_ICONS_DIR};
 use crate::db::connection::Database;
 use crate::db::models::Game;
@@ -176,75 +177,102 @@ impl PhoneSide for Plugins {
 }
 
 /// Whether the player gave Vaultime usage access.
-#[tauri::command(async)]
-pub fn usage_access(usage: State<'_, Usage>) -> Result<bool> {
-    usage.access()
+#[tauri::command]
+pub async fn usage_access(app: AppHandle) -> Result<bool> {
+    on_blocking_pool(move || {
+        let usage = app.state::<Usage>();
+        usage.access()
+    })
+    .await
 }
 
 /// Opens the page of Android's settings where usage access is given.
-#[tauri::command(async)]
-pub fn open_usage_access(usage: State<'_, Usage>) -> Result<()> {
-    usage.run::<IgnoredAny>("openAccessSettings", json!({}))?;
-    Ok(())
+#[tauri::command]
+pub async fn open_usage_access(app: AppHandle) -> Result<()> {
+    on_blocking_pool(move || {
+        let usage = app.state::<Usage>();
+        usage.run::<IgnoredAny>("openAccessSettings", json!({}))?;
+        Ok(())
+    })
+    .await
 }
 
 /// Opens App info of Vaultime, where Android lets the player allow usage
 /// access for an app installed from a file.
-#[tauri::command(async)]
-pub fn open_app_info(usage: State<'_, Usage>) -> Result<()> {
-    usage.run::<IgnoredAny>("openAppInfo", json!({}))?;
-    Ok(())
+#[tauri::command]
+pub async fn open_app_info(app: AppHandle) -> Result<()> {
+    on_blocking_pool(move || {
+        let usage = app.state::<Usage>();
+        usage.run::<IgnoredAny>("openAppInfo", json!({}))?;
+        Ok(())
+    })
+    .await
 }
 
 /// Whether Android pauses Vaultime once it stays unopened for months, which
 /// stops the daily copy of the usage history.
-#[tauri::command(async)]
-pub fn pauses_when_unused(usage: State<'_, Usage>) -> Result<bool> {
-    #[derive(Deserialize)]
-    struct Pauses {
-        pauses: bool,
-    }
-    Ok(usage.run::<Pauses>("pausesWhenUnused", json!({}))?.pauses)
+#[tauri::command]
+pub async fn pauses_when_unused(app: AppHandle) -> Result<bool> {
+    on_blocking_pool(move || {
+        #[derive(Deserialize)]
+        struct Pauses {
+            pauses: bool,
+        }
+        let usage = app.state::<Usage>();
+        Ok(usage.run::<Pauses>("pausesWhenUnused", json!({}))?.pauses)
+    })
+    .await
 }
 
 /// Opens the switch in Android's settings that lets it pause Vaultime.
-#[tauri::command(async)]
-pub fn open_pause_settings(usage: State<'_, Usage>) -> Result<()> {
-    usage.run::<IgnoredAny>("openPauseSettings", json!({}))?;
-    Ok(())
+#[tauri::command]
+pub async fn open_pause_settings(app: AppHandle) -> Result<()> {
+    on_blocking_pool(move || {
+        let usage = app.state::<Usage>();
+        usage.run::<IgnoredAny>("openPauseSettings", json!({}))?;
+        Ok(())
+    })
+    .await
 }
 
 /// Reads play from the usage history since the last read.
-#[tauri::command(async)]
-pub fn read_usage(
-    app: AppHandle,
-    db: State<'_, Arc<Database>>,
-    context: State<'_, AppContext>,
-) -> Result<UsageRead> {
-    side::read_now(&Plugins(app.clone()), &db, &context)
+#[tauri::command]
+pub async fn read_usage(app: AppHandle) -> Result<UsageRead> {
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        let context = app.state::<AppContext>();
+        side::read_now(&Plugins(app.clone()), &db, &context)
+    })
+    .await
 }
 
 /// Takes away the line about play whose times a read guessed while it still
 /// names `shown`, and says what it names after.
-#[tauri::command(async)]
-pub fn hide_clock_guess(
-    db: State<'_, Arc<Database>>,
+#[tauri::command]
+pub async fn hide_clock_guess(
+    app: AppHandle,
     shown: usage::ClockGuess,
 ) -> Result<Option<usage::ClockGuess>> {
-    usage::hide_clock_guess(&db, shown)
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        usage::hide_clock_guess(&db, shown)
+    })
+    .await
 }
 
 /// The apps of the phone to pick games from, games first.
-#[tauri::command(async)]
-pub fn list_phone_apps(
-    usage: State<'_, Usage>,
-    db: State<'_, Arc<Database>>,
-) -> Result<Vec<PhoneApp>> {
-    #[derive(Deserialize)]
-    struct Apps {
-        apps: Vec<PhoneApp>,
-    }
-    games::offer(&db, usage.run::<Apps>("apps", json!({}))?.apps)
+#[tauri::command]
+pub async fn list_phone_apps(app: AppHandle) -> Result<Vec<PhoneApp>> {
+    on_blocking_pool(move || {
+        #[derive(Deserialize)]
+        struct Apps {
+            apps: Vec<PhoneApp>,
+        }
+        let usage = app.state::<Usage>();
+        let db = app.state::<Arc<Database>>();
+        games::offer(&db, usage.run::<Apps>("apps", json!({}))?.apps)
+    })
+    .await
 }
 
 /// An app the player picked as a game.
@@ -255,29 +283,30 @@ pub struct PickedApp {
 }
 
 /// Adds the apps the player picked as games, each with its icon as cover.
-#[tauri::command(async)]
-pub fn add_phone_games(
-    usage: State<'_, Usage>,
-    db: State<'_, Arc<Database>>,
-    assets: State<'_, AssetManager>,
-    context: State<'_, AppContext>,
-    apps: Vec<PickedApp>,
-) -> Result<Vec<Game>> {
-    let icons_dir = context.app_dir.join(APP_ICONS_DIR);
-    apps.iter()
-        .map(|app| {
-            let png = usage
-                .icon(&app.package)
-                .inspect_err(|error| log::warn!("{error}"))
-                .ok();
-            games::add(
-                &db,
-                &assets,
-                &icons_dir,
-                &app.package,
-                &app.label,
-                png.as_deref(),
-            )
-        })
-        .collect()
+#[tauri::command]
+pub async fn add_phone_games(app: AppHandle, apps: Vec<PickedApp>) -> Result<Vec<Game>> {
+    on_blocking_pool(move || {
+        let usage = app.state::<Usage>();
+        let db = app.state::<Arc<Database>>();
+        let assets = app.state::<AssetManager>();
+        let context = app.state::<AppContext>();
+        let icons_dir = context.app_dir.join(APP_ICONS_DIR);
+        apps.iter()
+            .map(|app| {
+                let png = usage
+                    .icon(&app.package)
+                    .inspect_err(|error| log::warn!("{error}"))
+                    .ok();
+                games::add(
+                    &db,
+                    &assets,
+                    &icons_dir,
+                    &app.package,
+                    &app.label,
+                    png.as_deref(),
+                )
+            })
+            .collect()
+    })
+    .await
 }

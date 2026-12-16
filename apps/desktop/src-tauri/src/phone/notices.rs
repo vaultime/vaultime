@@ -9,8 +9,9 @@
 use serde::Deserialize;
 use serde_json::json;
 use tauri::plugin::{PluginHandle, TauriPlugin};
-use tauri::{Manager, State, Wry};
+use tauri::{AppHandle, Manager, Wry};
 
+use crate::commands::on_blocking_pool;
 use crate::error::{Result, VaultimeError};
 
 /// The Kotlin side of the plugin.
@@ -31,15 +32,21 @@ pub(crate) fn plugin() -> TauriPlugin<Wry> {
 }
 
 /// The notices the Android build wrote, for Settings, About.
-#[tauri::command(async)]
-pub fn android_notices(notices: State<'_, Notices>) -> Result<String> {
-    #[derive(Deserialize)]
-    struct Read {
-        text: String,
-    }
-    notices
-        .0
-        .run_mobile_plugin::<Read>("read", json!({}))
-        .map(|read| read.text)
-        .map_err(|error| VaultimeError::NotFound(format!("the notices could not be read: {error}")))
+#[tauri::command]
+pub async fn android_notices(app: AppHandle) -> Result<String> {
+    on_blocking_pool(move || {
+        #[derive(Deserialize)]
+        struct Read {
+            text: String,
+        }
+        let notices = app.state::<Notices>();
+        notices
+            .0
+            .run_mobile_plugin::<Read>("read", json!({}))
+            .map(|read| read.text)
+            .map_err(|error| {
+                VaultimeError::NotFound(format!("the notices could not be read: {error}"))
+            })
+    })
+    .await
 }

@@ -21,13 +21,15 @@ use crate::error::VaultimeError;
 use crate::tracking::engine::TrackingEngine;
 
 /// The folder automatic backups go to right now.
-#[tauri::command(async)]
-pub fn get_auto_backup_folder(
-    db: State<'_, Arc<Database>>,
-    app_context: State<'_, AppContext>,
-) -> Result<String, VaultimeError> {
-    backup::auto::folder(&db, &app_context.app_dir)
-        .map(|folder| folder.to_string_lossy().into_owned())
+#[tauri::command]
+pub async fn get_auto_backup_folder(app: AppHandle) -> Result<String, VaultimeError> {
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        let app_context = app.state::<AppContext>();
+        backup::auto::folder(&db, &app_context.app_dir)
+            .map(|folder| folder.to_string_lossy().into_owned())
+    })
+    .await
 }
 
 /// Where macOS's settings let the player allow Vaultime the folders macOS
@@ -39,70 +41,88 @@ const MACOS_FILES_PRIVACY_URL: &str =
 /// Opens the pane of macOS's settings where the player allows Vaultime a
 /// folder macOS asks about.
 #[cfg(target_os = "macos")]
-#[tauri::command(async)]
-pub fn open_privacy_settings(app: tauri::AppHandle) -> Result<(), VaultimeError> {
-    use tauri_plugin_opener::OpenerExt;
+#[tauri::command]
+pub async fn open_privacy_settings(app: tauri::AppHandle) -> Result<(), VaultimeError> {
+    on_blocking_pool(move || {
+        use tauri_plugin_opener::OpenerExt;
 
-    app.opener()
-        .open_url(MACOS_FILES_PRIVACY_URL, None::<&str>)
-        .map_err(|error| {
-            VaultimeError::Invalid(format!(
-                "could not open the privacy settings of macOS: {error}"
-            ))
-        })
+        app.opener()
+            .open_url(MACOS_FILES_PRIVACY_URL, None::<&str>)
+            .map_err(|error| {
+                VaultimeError::Invalid(format!(
+                    "could not open the privacy settings of macOS: {error}"
+                ))
+            })
+    })
+    .await
 }
 
 /// The backup history, newest first, and while automatic backups fail why
 /// first.
-#[tauri::command(async)]
-pub fn list_backup_snapshots(
-    db: State<'_, Arc<Database>>,
-    app_context: State<'_, AppContext>,
-) -> Result<Vec<BackupSnapshot>, VaultimeError> {
-    let mut snapshots = backup_snapshots::list_snapshots(&db, BACKUP_HISTORY_LIMIT)?;
-    if let Some(failed) = backup::auto::failed_check(&db, &app_context.app_dir) {
-        snapshots.insert(0, failed);
-    }
-    Ok(snapshots)
+#[tauri::command]
+pub async fn list_backup_snapshots(app: AppHandle) -> Result<Vec<BackupSnapshot>, VaultimeError> {
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        let app_context = app.state::<AppContext>();
+        let mut snapshots = backup_snapshots::list_snapshots(&db, BACKUP_HISTORY_LIMIT)?;
+        if let Some(failed) = backup::auto::failed_check(&db, &app_context.app_dir) {
+            snapshots.insert(0, failed);
+        }
+        Ok(snapshots)
+    })
+    .await
 }
 
 /// Saves a backup the player asked for into the folder `destination_dir`.
-#[tauri::command(async)]
-pub fn export_local_backup(
-    db: State<'_, Arc<Database>>,
-    asset_manager: State<'_, AssetManager>,
-    app_context: State<'_, AppContext>,
+#[tauri::command]
+pub async fn export_local_backup(
+    app: AppHandle,
     destination_dir: String,
 ) -> Result<LocalBackupSummary, VaultimeError> {
-    let summary = backup::export_local_backup(
-        &db,
-        &asset_manager,
-        &app_context,
-        Path::new(&destination_dir),
-    )?;
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        let asset_manager = app.state::<AssetManager>();
+        let app_context = app.state::<AppContext>();
+        let summary = backup::export_local_backup(
+            &db,
+            &asset_manager,
+            &app_context,
+            Path::new(&destination_dir),
+        )?;
 
-    record_snapshot(
-        &db,
-        &summary.source_device_id,
-        &summary.overall_checksum,
-        &summary.backup_path,
-        "Saved backup",
-    );
+        record_snapshot(
+            &db,
+            &summary.source_device_id,
+            &summary.overall_checksum,
+            &summary.backup_path,
+            "Saved backup",
+        );
 
-    Ok(summary)
+        Ok(summary)
+    })
+    .await
 }
 
 /// Saves a backup of everything as one file at `destination`. The history
 /// lists it only once `record_saved_backup` says it reached its place, as a
 /// phone copies the file there afterwards.
-#[tauri::command(async)]
-pub fn export_backup_file(
-    db: State<'_, Arc<Database>>,
-    asset_manager: State<'_, AssetManager>,
-    app_context: State<'_, AppContext>,
+#[tauri::command]
+pub async fn export_backup_file(
+    app: AppHandle,
     destination: String,
 ) -> Result<LocalBackupSummary, VaultimeError> {
-    backup::packed::export_backup_file(&db, &asset_manager, &app_context, Path::new(&destination))
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        let asset_manager = app.state::<AssetManager>();
+        let app_context = app.state::<AppContext>();
+        backup::packed::export_backup_file(
+            &db,
+            &asset_manager,
+            &app_context,
+            Path::new(&destination),
+        )
+    })
+    .await
 }
 
 /// Lists a backup file in the history once it reached the place the player
@@ -116,15 +136,19 @@ pub fn record_saved_backup(db: State<'_, Arc<Database>>, checksum: String, name:
 }
 
 /// What the backup folder or backup file at `path` holds.
-#[tauri::command(async)]
-pub fn inspect_local_backup(
-    db: State<'_, Arc<Database>>,
-    app_context: State<'_, AppContext>,
+#[tauri::command]
+pub async fn inspect_local_backup(
+    app: AppHandle,
     path: String,
 ) -> Result<LocalBackupSummary, VaultimeError> {
-    backup::packed::unpacked(&app_context.app_dir, Path::new(&path), |backup| {
-        backup::inspect_local_backup(&db, backup)
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        let app_context = app.state::<AppContext>();
+        backup::packed::unpacked(&app_context.app_dir, Path::new(&path), |backup| {
+            backup::inspect_local_backup(&db, backup)
+        })
     })
+    .await
 }
 
 #[tauri::command]

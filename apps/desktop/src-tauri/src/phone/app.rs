@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use tauri::{AppHandle, Emitter, Manager, State, Wry};
+use tauri::{AppHandle, Emitter, Manager, Wry};
 
 use super::shared::{CORE, Opened};
 use super::side::{self, PhoneSide};
@@ -16,9 +16,11 @@ use super::{bars, documents, network, notices, usage};
 use crate::AppContext;
 use crate::appearance::BackgroundStore;
 use crate::boot::{self, StartNotice};
+use crate::commands::on_blocking_pool;
 use crate::constants::{LIBRARY_CHANGED_EVENT, PAIRING_CHANGED_EVENT};
 use crate::db::connection::Database;
 use crate::discovery::auto::FoundGames;
+use crate::error::VaultimeError;
 use crate::pairing::device::Local;
 use crate::tracking::engine::TrackingEngine;
 use crate::tracking::live::LiveSessions;
@@ -177,20 +179,28 @@ fn sync_paired(app: &AppHandle) {
 /// What the page tells the player before it shows the library. A start from
 /// a backup is told once, a problem until it is solved. Off the main thread,
 /// as it waits while `start_from_backup` restores.
-#[tauri::command(async)]
-pub fn get_start_notice(start: State<'_, Start>) -> Option<StartNotice> {
-    let mut notice = start.notice.lock().unwrap_or_else(PoisonError::into_inner);
-    tell(&mut notice)
+#[tauri::command]
+pub async fn get_start_notice(app: AppHandle) -> Result<Option<StartNotice>, VaultimeError> {
+    on_blocking_pool(move || {
+        let start = app.state::<Start>();
+        let mut notice = start.notice.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(tell(&mut notice))
+    })
+    .await
 }
 
 /// Starts from the newest automatic backup, once the player agreed to.
-#[tauri::command(async)]
-pub fn start_from_backup(app: AppHandle, start: State<'_, Start>) -> Option<StartNotice> {
-    let mut notice = start.notice.lock().unwrap_or_else(PoisonError::into_inner);
-    if let (Some(StartNotice::Asks { .. }), Some(app_dir)) = (&*notice, &start.app_dir) {
-        *notice = open_core(&app, app_dir, true);
-    }
-    tell(&mut notice)
+#[tauri::command]
+pub async fn start_from_backup(app: AppHandle) -> Result<Option<StartNotice>, VaultimeError> {
+    on_blocking_pool(move || {
+        let start = app.state::<Start>();
+        let mut notice = start.notice.lock().unwrap_or_else(PoisonError::into_inner);
+        if let (Some(StartNotice::Asks { .. }), Some(app_dir)) = (&*notice, &start.app_dir) {
+            *notice = open_core(&app, app_dir, true);
+        }
+        Ok(tell(&mut notice))
+    })
+    .await
 }
 
 fn tell(notice: &mut Option<StartNotice>) -> Option<StartNotice> {

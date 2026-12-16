@@ -27,9 +27,13 @@ use crate::tracking::engine::TrackingEngine;
 const RESTORE_LABEL: &str = "Sync folder restore";
 
 /// Where backups sync, if anywhere.
-#[tauri::command(async)]
-pub fn get_sync_folder(db: State<'_, Arc<Database>>) -> Option<String> {
-    folder::root(&db).map(|root| root.to_string_lossy().into_owned())
+#[tauri::command]
+pub async fn get_sync_folder(app: AppHandle) -> Result<Option<String>, VaultimeError> {
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        Ok(folder::root(&db).map(|root| root.to_string_lossy().into_owned()))
+    })
+    .await
 }
 
 /// Keeps backups in sync in `path`, or stops with none, which forgets the
@@ -76,11 +80,15 @@ fn pick(
 
 /// How the sync folder is encrypted, as this PC sees it, read without
 /// asking the player.
-#[tauri::command(async)]
-pub fn sync_folder_key_state(
-    db: State<'_, Arc<Database>>,
+#[tauri::command]
+pub async fn sync_folder_key_state(
+    app: AppHandle,
 ) -> Result<Option<FolderKeyState>, VaultimeError> {
-    folder::key_state(&db)
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        folder::key_state(&db)
+    })
+    .await
 }
 
 /// What a step of the player on the sync folder that still runs waits for,
@@ -136,12 +144,16 @@ pub async fn encrypt_sync_folder(app: AppHandle) -> Result<NewRecoveryKey, Vault
 }
 
 /// Deletes the plain backups of another PC from the encrypted sync folder.
-#[tauri::command(async)]
-pub fn delete_sync_folder_plain_backups(
-    db: State<'_, Arc<Database>>,
+#[tauri::command]
+pub async fn delete_sync_folder_plain_backups(
+    app: AppHandle,
     device_id: String,
 ) -> Result<(), VaultimeError> {
-    folder::delete_plain(&db, &device_id)
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        folder::delete_plain(&db, &device_id)
+    })
+    .await
 }
 
 /// Changes the key of the sync folder and returns the new recovery key to
@@ -197,11 +209,13 @@ pub async fn offer_sync_folder_code(app: AppHandle) -> Result<JoinOffer, Vaultim
 }
 
 /// What came of the code this PC shows, looked at every few seconds.
-#[tauri::command(async)]
-pub fn look_at_sync_folder_code(
-    db: State<'_, Arc<Database>>,
-) -> Result<Option<JoinOffer>, VaultimeError> {
-    folder::look_at_offer(&db)
+#[tauri::command]
+pub async fn look_at_sync_folder_code(app: AppHandle) -> Result<Option<JoinOffer>, VaultimeError> {
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        folder::look_at_offer(&db)
+    })
+    .await
 }
 
 /// Lets in the PC that typed the code this PC shows.
@@ -211,18 +225,26 @@ pub async fn let_in_sync_folder_pc(app: AppHandle) -> Result<JoinOffer, Vaultime
 }
 
 /// Ends the code this PC shows.
-#[tauri::command(async)]
-pub fn end_sync_folder_code(db: State<'_, Arc<Database>>) {
-    folder::cancel_offer(&db);
+#[tauri::command]
+pub async fn end_sync_folder_code(app: AppHandle) -> Result<(), VaultimeError> {
+    on_blocking_pool(move || {
+        folder::cancel_offer(&app.state::<Arc<Database>>());
+        Ok(())
+    })
+    .await
 }
 
 /// Takes a code another PC shows, on a PC without the folder's key.
-#[tauri::command(async)]
-pub fn take_sync_folder_code(
-    db: State<'_, Arc<Database>>,
+#[tauri::command]
+pub async fn take_sync_folder_code(
+    app: AppHandle,
     code: String,
 ) -> Result<JoinStep, VaultimeError> {
-    folder::take_code(&db, &code)
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        folder::take_code(&db, &code)
+    })
+    .await
 }
 
 /// Looks for the answer to the code this PC took, every few seconds. Once
@@ -237,53 +259,69 @@ pub async fn wait_for_sync_folder_key(app: AppHandle) -> Result<JoinStep, Vaulti
 }
 
 /// Stops waiting for the answer to a code.
-#[tauri::command(async)]
-pub fn stop_waiting_for_sync_folder_key(db: State<'_, Arc<Database>>) {
-    folder::cancel_code(&db);
+#[tauri::command]
+pub async fn stop_waiting_for_sync_folder_key(app: AppHandle) -> Result<(), VaultimeError> {
+    on_blocking_pool(move || {
+        folder::cancel_code(&app.state::<Arc<Database>>());
+        Ok(())
+    })
+    .await
 }
 
 /// Notes that the player keeps the recovery key of the sync folder the
 /// page showed, of the key whose check is `check`, so the section stops
 /// offering a new key.
-#[tauri::command(async)]
-pub fn confirm_sync_folder_recovery_key(
-    db: State<'_, Arc<Database>>,
+#[tauri::command]
+pub async fn confirm_sync_folder_recovery_key(
+    app: AppHandle,
     check: String,
 ) -> Result<(), VaultimeError> {
-    folder::confirm_recovery_key(&db, &check)
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        folder::confirm_recovery_key(&db, &check)
+    })
+    .await
 }
 
 /// Saves the recovery key of the sync folder to a text file the player
 /// picked, and returns where it went.
-#[tauri::command(async)]
-pub fn save_sync_folder_recovery_key(
-    db: State<'_, Arc<Database>>,
+#[tauri::command]
+pub async fn save_sync_folder_recovery_key(
+    app: AppHandle,
     path: String,
     recovery_key: String,
 ) -> Result<String, VaultimeError> {
-    folder::save_recovery_key(&db, Path::new(&path), &recovery_key)
-        .map(|path| path.display().to_string())
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        folder::save_recovery_key(&db, Path::new(&path), &recovery_key)
+            .map(|path| path.display().to_string())
+    })
+    .await
 }
 
 /// The newest backup of every PC in the sync folder, or why the folder
 /// cannot be read now, which the page shows in their place. Why the last
 /// backup of this PC did not get there goes on its row, on the first row
 /// while it has none there, or in their place when there are none.
-#[tauri::command(async)]
-pub fn list_sync_folder_pcs(db: State<'_, Arc<Database>>) -> Result<Vec<FolderPc>, VaultimeError> {
-    if let Some(problem) = folder::reading_problem(&db) {
-        return Err(VaultimeError::Invalid(problem));
-    }
-    let mut pcs = folder::list_pcs(&db)?;
-    if let Some(problem) = folder::publish_problem(&db) {
-        // The others stay, to merge and restore.
-        let row = pcs.iter().position(|pc| pc.this_pc).unwrap_or(0);
-        match pcs.get_mut(row) {
-            Some(row) => row.problem = Some(problem),
-            None => return Err(VaultimeError::Invalid(problem)),
+#[tauri::command]
+pub async fn list_sync_folder_pcs(app: AppHandle) -> Result<Vec<FolderPc>, VaultimeError> {
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        if let Some(problem) = folder::reading_problem(&db) {
+            return Err(VaultimeError::Invalid(problem));
         }
-    }
-    Ok(pcs)
+        let mut pcs = folder::list_pcs(&db)?;
+        if let Some(problem) = folder::publish_problem(&db) {
+            // The others stay, to merge and restore.
+            let row = pcs.iter().position(|pc| pc.this_pc).unwrap_or(0);
+            match pcs.get_mut(row) {
+                Some(row) => row.problem = Some(problem),
+                None => return Err(VaultimeError::Invalid(problem)),
+            }
+        }
+        Ok(pcs)
+    })
+    .await
 }
 
 /// What merging the newest sync folder backup of a PC would bring in.
@@ -330,36 +368,39 @@ pub async fn merge_sync_backup(
 
 /// Lets go of a sync folder backup a preview put together, and says why
 /// when it could not.
-#[tauri::command(async)]
-pub fn discard_sync_merge(
-    app_context: State<'_, AppContext>,
-    device_id: String,
-) -> Result<(), VaultimeError> {
-    folder::discard(&app_context, &device_id)
+#[tauri::command]
+pub async fn discard_sync_merge(app: AppHandle, device_id: String) -> Result<(), VaultimeError> {
+    on_blocking_pool(move || {
+        let app_context = app.state::<AppContext>();
+        folder::discard(&app_context, &device_id)
+    })
+    .await
 }
 
 /// Merges the newer sync folder backups of the PCs merged here before, as
 /// far as they need no choice of the player, and fills in the images that
 /// came after the merge that wanted them.
-#[tauri::command(async)]
-pub fn merge_due_sync_backups(
-    app: AppHandle,
-    db: State<'_, Arc<Database>>,
-    asset_manager: State<'_, AssetManager>,
-    app_context: State<'_, AppContext>,
-) -> Result<Vec<AutoMerge>, VaultimeError> {
-    // The page asks for these by itself, so they never ask the store.
-    let done =
-        crate::secure_storage::quietly(|| folder::merge_due(&db, &asset_manager, &app_context))?;
-    let filled = folder::fill_in_images(&db, &asset_manager);
-    if filled > 0
-        || done
-            .iter()
-            .any(|merge| merge.sessions_added + merge.sessions_grown > 0)
-    {
-        let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
-    }
-    Ok(done)
+#[tauri::command]
+pub async fn merge_due_sync_backups(app: AppHandle) -> Result<Vec<AutoMerge>, VaultimeError> {
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        let asset_manager = app.state::<AssetManager>();
+        let app_context = app.state::<AppContext>();
+        // The page asks for these by itself, so they never ask the store.
+        let done = crate::secure_storage::quietly(|| {
+            folder::merge_due(&db, &asset_manager, &app_context)
+        })?;
+        let filled = folder::fill_in_images(&db, &asset_manager);
+        if filled > 0
+            || done
+                .iter()
+                .any(|merge| merge.sessions_added + merge.sessions_grown > 0)
+        {
+            let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
+        }
+        Ok(done)
+    })
+    .await
 }
 
 /// The newest sync folder backup of a PC as a restore would see it.

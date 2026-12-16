@@ -605,6 +605,30 @@ fn poll_timings(
     });
 }
 
+/// What the player's switch and link of a game take, which build the
+/// slices of its whole history again, each label with `note`, and both as
+/// they were after.
+fn game_write_timings(
+    db: &Database,
+    game_ids: &[String],
+    note: &str,
+    timed: &dyn Fn(&str, &mut dyn FnMut() -> String),
+) {
+    let (game, other) = (&game_ids[6], &game_ids[7]);
+    for (what, on) in [("a game steps aside", true), ("it always counts", false)] {
+        timed(&format!("{what}{note}"), &mut || {
+            crate::library::set_steps_aside(db, game, on).unwrap();
+            String::new()
+        });
+    }
+    for (what, to) in [("link a game", Some(other.as_str())), ("unlink it", None)] {
+        timed(&format!("{what}{note}"), &mut || {
+            crate::library::link_game(db, game, to).unwrap();
+            String::new()
+        });
+    }
+}
+
 /// Sessions of three hours, longer than the longest of the week before,
 /// which a journal right after a start checks before it weighs a record.
 const LONG_SESSIONS: i64 = 300;
@@ -770,6 +794,7 @@ fn launcher_and_open_elsewhere_timings(
     timed: &dyn Fn(&str, &mut dyn FnMut() -> String),
 ) -> String {
     use crate::playtime::summaries;
+    game_write_timings(db, game_ids, "", timed);
     let years = 10;
     let launcher = add_launcher(db, years);
     leave_open_elsewhere(db, &game_ids[2], years - 1);
@@ -801,6 +826,7 @@ fn launcher_and_open_elsewhere_timings(
             format!("{} sessions", ids.len())
         },
     );
+    game_write_timings(db, game_ids, ", inside the launcher", timed);
     one_session_timings(db, game_ids, &launcher, timed);
     let now_ms = Utc::now().timestamp_millis();
     let today = summaries::today_of(&tz, now_ms);

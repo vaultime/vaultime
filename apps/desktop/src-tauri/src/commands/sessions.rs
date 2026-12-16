@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 use super::on_blocking_pool;
 use crate::AppContext;
@@ -65,14 +65,18 @@ pub struct SessionList {
 /// game, and each game's totals. Trust labels of the last `recent_days` days
 /// count as recent too. Unless `checked`, it takes only the checks it
 /// remembers, which leaves most chains unchecked after a start.
-#[tauri::command(async)]
-pub fn list_sessions(
-    db: State<'_, Arc<Database>>,
-    live: State<'_, Arc<LiveSessions>>,
+#[tauri::command]
+pub async fn list_sessions(
+    app: AppHandle,
     recent_days: u32,
     checked: bool,
 ) -> Result<SessionList, VaultimeError> {
-    session_list(&db, &live, recent_days, checked)
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        let live = app.state::<Arc<LiveSessions>>();
+        session_list(&db, &live, recent_days, checked)
+    })
+    .await
 }
 
 /// `list_sessions` on `db`. The rows and what counts of them are read in
@@ -181,12 +185,14 @@ pub struct ActiveSessions {
 }
 
 /// The running sessions as of the tracker's latest tick, and today's play.
-#[tauri::command(async)]
-pub fn get_active_sessions(
-    db: State<'_, Arc<Database>>,
-    live: State<'_, Arc<LiveSessions>>,
-) -> Result<ActiveSessions, VaultimeError> {
-    active_sessions(&db, &live)
+#[tauri::command]
+pub async fn get_active_sessions(app: AppHandle) -> Result<ActiveSessions, VaultimeError> {
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        let live = app.state::<Arc<LiveSessions>>();
+        active_sessions(&db, &live)
+    })
+    .await
 }
 
 /// `get_active_sessions` on `db`, read in one transaction.
@@ -233,40 +239,52 @@ pub fn get_library_revision(db: State<'_, Arc<Database>>) -> u64 {
 
 /// The events of a game's sessions and those of the games linked to it,
 /// newest first, without the checkpoints, which only place time.
-#[tauri::command(async)]
-pub fn get_notable_events_for_game(
-    db: State<'_, Arc<Database>>,
+#[tauri::command]
+pub async fn get_notable_events_for_game(
+    app: AppHandle,
     game_id: String,
 ) -> Result<Vec<NotableEvent>, VaultimeError> {
-    session_events::list_notable_events_for_game(&db, &game_id)
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        session_events::list_notable_events_for_game(&db, &game_id)
+    })
+    .await
 }
 
 /// The events of the sessions `session_ids` without the checkpoints, newest
 /// first, so the journal reads only those of the week it shows.
-#[tauri::command(async)]
-pub fn get_notable_events_for_sessions(
-    db: State<'_, Arc<Database>>,
+#[tauri::command]
+pub async fn get_notable_events_for_sessions(
+    app: AppHandle,
     session_ids: Vec<String>,
 ) -> Result<Vec<NotableEvent>, VaultimeError> {
-    session_events::list_notable_events_for_sessions(&db, &session_ids)
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        session_events::list_notable_events_for_sessions(&db, &session_ids)
+    })
+    .await
 }
 
 /// Saves every finished session as CSV or JSON and returns how many.
-#[tauri::command(async)]
-pub fn export_sessions(
-    db: State<'_, Arc<Database>>,
-    live: State<'_, Arc<LiveSessions>>,
-    app_context: State<'_, AppContext>,
+#[tauri::command]
+pub async fn export_sessions(
+    app: AppHandle,
     path: String,
     format: crate::export::ExportFormat,
 ) -> Result<usize, VaultimeError> {
-    crate::export::export_sessions(
-        &db,
-        &live,
-        Path::new(&path),
-        format,
-        &app_context.app_version,
-    )
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        let live = app.state::<Arc<LiveSessions>>();
+        let app_context = app.state::<AppContext>();
+        crate::export::export_sessions(
+            &db,
+            &live,
+            Path::new(&path),
+            format,
+            &app_context.app_version,
+        )
+    })
+    .await
 }
 
 /// Counts a closed session only up to `ended_at`, with a reason, in the
@@ -291,14 +309,18 @@ pub async fn trim_session(
 
 /// What a closed session would keep when it counted only up to `ended_at`,
 /// at `offset_ms` as `trim_session` reads it.
-#[tauri::command(async)]
-pub fn preview_trim(
-    db: State<'_, Arc<Database>>,
+#[tauri::command]
+pub async fn preview_trim(
+    app: AppHandle,
     session_id: String,
     ended_at: String,
     offset_ms: Option<i64>,
 ) -> Result<corrections::TrimPreview, VaultimeError> {
-    corrections::preview_trim(&db, &session_id, &ended_at, offset_ms)
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        corrections::preview_trim(&db, &session_id, &ended_at, offset_ms)
+    })
+    .await
 }
 
 /// Takes all time out of a closed session, with a reason.
@@ -317,9 +339,13 @@ pub async fn discard_session(
 }
 
 /// The timer running for play away from this PC, if any.
-#[tauri::command(async)]
-pub fn get_away_timer(db: State<'_, Arc<Database>>) -> Result<Option<AwayTimer>, VaultimeError> {
-    away::current(&db, &ledger::this_device()?)
+#[tauri::command]
+pub async fn get_away_timer(app: AppHandle) -> Result<Option<AwayTimer>, VaultimeError> {
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        away::current(&db, &ledger::this_device()?)
+    })
+    .await
 }
 
 /// Starts timing play of `game_id` away from this PC.
@@ -389,29 +415,37 @@ pub async fn add_manual_session(
     .await
 }
 
-#[tauri::command(async)]
-pub fn list_session_notes(db: State<'_, Arc<Database>>) -> Result<Vec<SessionNote>, VaultimeError> {
-    annotations::list_session_notes(&db)
+#[tauri::command]
+pub async fn list_session_notes(app: AppHandle) -> Result<Vec<SessionNote>, VaultimeError> {
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        annotations::list_session_notes(&db)
+    })
+    .await
 }
 
 /// The Steam screenshots taken during each of these sessions that this PC recorded.
-#[tauri::command(async)]
-pub fn session_screenshots(
-    db: State<'_, Arc<Database>>,
+#[tauri::command]
+pub async fn session_screenshots(
+    app: AppHandle,
     session_ids: Vec<String>,
 ) -> Result<Vec<SessionScreenshots>, VaultimeError> {
-    screenshots::for_sessions(
-        &db,
-        &ledger::this_device()?,
-        &session_ids,
-        chrono::Utc::now().timestamp_millis(),
-    )
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        screenshots::for_sessions(
+            &db,
+            &ledger::this_device()?,
+            &session_ids,
+            chrono::Utc::now().timestamp_millis(),
+        )
+    })
+    .await
 }
 
 /// One Steam screenshot in full, as a data URL.
-#[tauri::command(async)]
-pub fn steam_screenshot(app_id: String, file: String) -> Result<String, VaultimeError> {
-    screenshots::picture(&app_id, &file)
+#[tauri::command]
+pub async fn steam_screenshot(app_id: String, file: String) -> Result<String, VaultimeError> {
+    on_blocking_pool(move || screenshots::picture(&app_id, &file)).await
 }
 
 /// Sets the note of a session, an empty note clears it.

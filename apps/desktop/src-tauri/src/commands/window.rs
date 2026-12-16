@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use tauri::{AppHandle, Manager, State};
 
+use super::on_blocking_pool;
 use crate::constants::WINDOW_SIZE_SETTING;
 use crate::db::connection::Database;
 use crate::db::repo::settings;
@@ -26,9 +27,9 @@ pub fn tray_status(tray: State<'_, crate::tray::TrayState>) -> crate::tray::Tray
 }
 
 /// Whether Vaultime starts when the player logs in, as the system has it.
-#[tauri::command(async)]
-pub fn login_item(app: AppHandle) -> crate::desktop::LoginItem {
-    crate::desktop::login_item(&app)
+#[tauri::command]
+pub async fn login_item(app: AppHandle) -> Result<crate::desktop::LoginItem, VaultimeError> {
+    on_blocking_pool(move || Ok(crate::desktop::login_item(&app))).await
 }
 
 /// Opens System Settings at the login items, where only the player lets

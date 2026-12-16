@@ -11,9 +11,10 @@ use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::json;
 use tauri::plugin::{PluginHandle, TauriPlugin};
-use tauri::{Manager, State, Wry};
+use tauri::{AppHandle, Manager, Wry};
 
 use crate::color::{light_text_on, rgb};
+use crate::commands::on_blocking_pool;
 use crate::error::{Result, VaultimeError};
 
 /// The Kotlin side of the plugin.
@@ -44,29 +45,38 @@ pub struct PageLook {
 /// Colors the strips under the bars with the window tone of the page. The
 /// page sends the look it sends a desktop for its title bar. Says whether
 /// the bars took it.
-#[tauri::command(async)]
-pub fn set_window_look(bars: State<'_, Bars>, look: PageLook) -> Result<bool> {
-    let tone = rgb(&look.title_bar)
-        .ok_or_else(|| VaultimeError::Invalid("window colors must be given as #rrggbb".into()))?;
-    let painted = bars.0.run_mobile_plugin::<IgnoredAny>(
-        "paint",
-        json!({ "color": look.title_bar, "lightIcons": light_text_on(tone) }),
-    );
-    if let Err(error) = &painted {
-        warn!("failed to color the bars: {error}");
-    }
-    Ok(painted.is_ok())
+#[tauri::command]
+pub async fn set_window_look(app: AppHandle, look: PageLook) -> Result<bool> {
+    on_blocking_pool(move || {
+        let bars = app.state::<Bars>();
+        let tone = rgb(&look.title_bar).ok_or_else(|| {
+            VaultimeError::Invalid("window colors must be given as #rrggbb".into())
+        })?;
+        let painted = bars.0.run_mobile_plugin::<IgnoredAny>(
+            "paint",
+            json!({ "color": look.title_bar, "lightIcons": light_text_on(tone) }),
+        );
+        if let Err(error) = &painted {
+            warn!("failed to color the bars: {error}");
+        }
+        Ok(painted.is_ok())
+    })
+    .await
 }
 
 /// Keeps the window out of screenshots, recordings, shared screens and the
 /// picture of the recent apps while it shows something secret, like the
 /// recovery key. Says whether it is kept out of them now.
-#[tauri::command(async)]
-pub fn protect_window(bars: State<'_, Bars>, protected: bool) -> Result<bool> {
-    bars.0
-        .run_mobile_plugin::<IgnoredAny>("secure", json!({ "secure": protected }))
-        .map_err(|error| {
-            VaultimeError::Invalid(format!("the window could not be protected: {error}"))
-        })?;
-    Ok(protected)
+#[tauri::command]
+pub async fn protect_window(app: AppHandle, protected: bool) -> Result<bool> {
+    on_blocking_pool(move || {
+        let bars = app.state::<Bars>();
+        bars.0
+            .run_mobile_plugin::<IgnoredAny>("secure", json!({ "secure": protected }))
+            .map_err(|error| {
+                VaultimeError::Invalid(format!("the window could not be protected: {error}"))
+            })?;
+        Ok(protected)
+    })
+    .await
 }

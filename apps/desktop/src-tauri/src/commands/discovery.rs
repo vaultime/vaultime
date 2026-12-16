@@ -5,7 +5,9 @@
 
 use std::sync::Arc;
 
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
+
+use super::on_blocking_pool;
 
 use crate::assets::AssetManager;
 use crate::db::connection::Database;
@@ -15,42 +17,52 @@ use crate::discovery::auto::{FoundGames, NewGames};
 use crate::discovery::{self, DiscoveredGame, SeenGame};
 use crate::error::VaultimeError;
 
-#[tauri::command(async)]
-pub fn discover_games(
-    db: State<'_, Arc<Database>>,
+#[tauri::command]
+pub async fn discover_games(
+    app: AppHandle,
     paths: Vec<String>,
 ) -> Result<Vec<DiscoveredGame>, VaultimeError> {
-    discovery::offer(&db, discovery::scanner::scan_folders(&db, &paths)?)
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        discovery::offer(&db, discovery::scanner::scan_folders(&db, &paths)?)
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub fn discover_steam_games(
-    db: State<'_, Arc<Database>>,
-) -> Result<Vec<DiscoveredGame>, VaultimeError> {
-    discovery::offer_launcher_games(&db, discovery::steam::discover_steam_games(&db)?)
+#[tauri::command]
+pub async fn discover_steam_games(app: AppHandle) -> Result<Vec<DiscoveredGame>, VaultimeError> {
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        discovery::offer_launcher_games(&db, discovery::steam::discover_steam_games(&db)?)
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub fn get_default_scan_paths() -> Result<Vec<String>, VaultimeError> {
-    Ok(discovery::scanner::default_scan_paths())
+#[tauri::command]
+pub async fn get_default_scan_paths() -> Result<Vec<String>, VaultimeError> {
+    on_blocking_pool(move || Ok(discovery::scanner::default_scan_paths())).await
 }
 
 /// Games that launchers other than Steam installed here.
-#[tauri::command(async)]
-pub fn discover_launcher_games(
-    db: State<'_, Arc<Database>>,
-) -> Result<Vec<DiscoveredGame>, VaultimeError> {
-    discovery::offer_launcher_games(&db, discovery::discover_launcher_games(&db)?)
+#[tauri::command]
+pub async fn discover_launcher_games(app: AppHandle) -> Result<Vec<DiscoveredGame>, VaultimeError> {
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        discovery::offer_launcher_games(&db, discovery::discover_launcher_games(&db)?)
+    })
+    .await
 }
 
 /// The games looks offer that are still new, and the games looks added that
 /// wait for the player's answer.
-#[tauri::command(async)]
-pub fn list_found_games(
-    db: State<'_, Arc<Database>>,
-    found: State<'_, FoundGames>,
-) -> Result<NewGames, VaultimeError> {
-    discovery::auto::new_games(&db, &found)
+#[tauri::command]
+pub async fn list_found_games(app: AppHandle) -> Result<NewGames, VaultimeError> {
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        let found = app.state::<FoundGames>();
+        discovery::auto::new_games(&db, &found)
+    })
+    .await
 }
 
 /// Keeps the added games the player answered about, so the window no longer
@@ -65,14 +77,19 @@ pub fn keep_added_games(
 }
 
 /// Makes a game a look added count as the library game it seemed to be
-/// another install of, or as the game that one counts as by now.
-#[tauri::command(async)]
-pub fn link_added_game(
-    db: State<'_, Arc<Database>>,
+/// another install of, or as the game that one counts as by now, off the
+/// lane as `games::link_game`.
+#[tauri::command]
+pub async fn link_added_game(
+    app: AppHandle,
     game_id: String,
     same_game_id: String,
 ) -> Result<(), VaultimeError> {
-    crate::library::link_game_to_shown(&db, &game_id, &same_game_id)
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        crate::library::link_game_to_shown(&db, &game_id, &same_game_id)
+    })
+    .await
 }
 
 /// Remembers that a list showed these games, which the look for new games
@@ -92,17 +109,23 @@ pub fn remember_offered_games(
 
 /// Programs from the game folders that ran in front long enough, which
 /// Discover offers to add.
-#[tauri::command(async)]
-pub fn list_seen_games(db: State<'_, Arc<Database>>) -> Result<Vec<SeenGame>, VaultimeError> {
-    discovery::seen_games(&db)
+#[tauri::command]
+pub async fn list_seen_games(app: AppHandle) -> Result<Vec<SeenGame>, VaultimeError> {
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        discovery::seen_games(&db)
+    })
+    .await
 }
 
 /// Programs the player said are no game, newest first.
-#[tauri::command(async)]
-pub fn list_ignored_programs(
-    db: State<'_, Arc<Database>>,
-) -> Result<Vec<IgnoredProgram>, VaultimeError> {
-    ignored::list(&db)
+#[tauri::command]
+pub async fn list_ignored_programs(app: AppHandle) -> Result<Vec<IgnoredProgram>, VaultimeError> {
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        ignored::list(&db)
+    })
+    .await
 }
 
 /// Never offers this program again and never counts it.
@@ -126,11 +149,15 @@ pub fn allow_program(
 
 /// Adds the picked candidates. One marked as another install of a library
 /// game counts as that game.
-#[tauri::command(async)]
-pub fn import_discovered_games(
-    db: State<'_, Arc<Database>>,
-    asset_manager: State<'_, AssetManager>,
+#[tauri::command]
+pub async fn import_discovered_games(
+    app: AppHandle,
     discoveries: Vec<DiscoveredGame>,
 ) -> Result<Vec<Game>, VaultimeError> {
-    discovery::import(&db, &asset_manager, &discoveries)
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        let asset_manager = app.state::<AssetManager>();
+        discovery::import(&db, &asset_manager, &discoveries)
+    })
+    .await
 }

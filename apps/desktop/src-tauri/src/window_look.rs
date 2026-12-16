@@ -20,9 +20,10 @@ use log::warn;
 use resvg::{tiny_skia, usvg};
 use serde::{Deserialize, Serialize};
 use tauri::image::Image;
-use tauri::{AppHandle, Manager, Runtime, State};
+use tauri::{AppHandle, Manager, Runtime};
 
 use crate::color::rgb;
+use crate::commands::on_blocking_pool_unwaited;
 use crate::constants::{MENU_BAR_ICON_PX, WINDOW_ICON_PX, WINDOW_LOOK_SETTING};
 use crate::db::connection::Database;
 use crate::db::repo::settings;
@@ -303,33 +304,36 @@ pub fn paint_new_window<R: Runtime>(app: &AppHandle<R>) {
 /// Takes the colors and mode of the page for the tray icon and the title
 /// bar, and those of Home for the next start, which opens Home. Runs off the
 /// main thread, so drawing the icon never holds up the window.
-#[tauri::command(async)]
-pub fn set_window_look(
+#[tauri::command]
+pub async fn set_window_look(
     app: AppHandle,
-    db: State<'_, Arc<Database>>,
-    state: State<'_, WindowLookState>,
     look: WindowLook,
     home: WindowLook,
 ) -> Result<bool, VaultimeError> {
-    if look
-        .colors()
-        .into_iter()
-        .chain(home.colors())
-        .any(|color| rgb(color).is_none())
-    {
-        return Err(VaultimeError::Invalid(
-            "window colors must be given as #rrggbb".into(),
-        ));
-    }
-    if !state.wanted().take(look, home.clone()) {
-        return Ok(false);
-    }
-    redraw(&app);
-    let stored = serde_json::to_string(&home).map_err(|error| {
-        VaultimeError::Invalid(format!("failed to store the window colors: {error}"))
-    })?;
-    settings::set_setting(&db, WINDOW_LOOK_SETTING, &stored)?;
-    Ok(true)
+    on_blocking_pool_unwaited(move || {
+        let db = app.state::<Arc<Database>>();
+        let state = app.state::<WindowLookState>();
+        if look
+            .colors()
+            .into_iter()
+            .chain(home.colors())
+            .any(|color| rgb(color).is_none())
+        {
+            return Err(VaultimeError::Invalid(
+                "window colors must be given as #rrggbb".into(),
+            ));
+        }
+        if !state.wanted().take(look, home.clone()) {
+            return Ok(false);
+        }
+        redraw(&app);
+        let stored = serde_json::to_string(&home).map_err(|error| {
+            VaultimeError::Invalid(format!("failed to store the window colors: {error}"))
+        })?;
+        settings::set_setting(&db, WINDOW_LOOK_SETTING, &stored)?;
+        Ok(true)
+    })
+    .await
 }
 
 #[cfg(test)]
