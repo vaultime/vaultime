@@ -133,15 +133,15 @@ struct Challenge {
 /// another sign-in may have kept one meanwhile, which a new one never takes
 /// the place of. One that no longer reads goes, as nothing could end it.
 /// Says whether it wrote, as a claim beside this one may have kept the very
-/// sign-in, which the server handed to both.
+/// sign-in, which the server handed to both, and a renewal may have
+/// swapped its tokens since.
 pub fn keep(stored: &Stored, key: &AccountKey, trust: Trust) -> Result<bool> {
     let writing = record::writing();
     if record::reads(&writing)? {
-        let same = record::read(&writing).ok().flatten().is_some_and(|kept| {
-            kept.stored().is_some_and(|kept| {
-                kept.account_id == stored.account_id && kept.refresh_token == stored.refresh_token
-            })
-        });
+        let same = record::read(&writing)
+            .ok()
+            .flatten()
+            .is_some_and(|kept| kept.stored().is_some_and(|kept| kept.same_sign_in(stored)));
         if same {
             return Ok(false);
         }
@@ -2226,6 +2226,27 @@ mod tests {
             served.join().unwrap()[0].json()["refresh_token"],
             "kept-token"
         );
+    }
+
+    #[test]
+    fn claim_beside_keeps_renewed_sign_in() {
+        // Overlapping claims of one join get the same sign-in, whose tokens
+        // a renewal swapped once the first claim kept it, so the second
+        // ends nothing.
+        let (stored, key) = signed_in("https://cloud.example.com", TimeDelta::minutes(15));
+        let renewed = Stored {
+            access_token: "renewed-access".into(),
+            refresh_token: "renewed-refresh".into(),
+            ..stored.clone()
+        };
+        put(&renewed, &key).unwrap();
+        assert!(!keep(&stored, &key, Trust::None).unwrap());
+        assert_eq!(kept().unwrap(), Some(renewed));
+        let other = Stored {
+            device_id: "device-2".into(),
+            ..stored
+        };
+        keep(&other, &key, Trust::None).unwrap_err();
     }
 
     #[test]
