@@ -25,6 +25,8 @@ Rules for `.github/`, CI, the release and their actions. They add to the root `A
   (`.github/actions/android-build`). A test never runs again.
 - Windows runs the core's tests with its temp folder on the drive of the
   checkout, as the system drive made them take eight times as long.
+- The Mac runners are pinned to `macos-15`, raised on purpose as
+  `rust-toolchain.toml` is.
 - ShellCheck and actionlint come in the versions of
   `.github/linters/requirements.txt`.
 

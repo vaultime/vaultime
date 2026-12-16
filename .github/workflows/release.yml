@@ -413,7 +413,9 @@ jobs:
   macos:
     name: Build (macOS)
     needs: checks
-    runs-on: macos-latest
+    # Raised on purpose, as rust-toolchain.toml is. GitHub's newest image,
+    # macos-26 under macos-latest, left jobs without a runner.
+    runs-on: macos-15
     env:
       # The Mac app keeps its symbol table, so the crash reports macOS writes
       # name the functions while the Mac is new to Vaultime.

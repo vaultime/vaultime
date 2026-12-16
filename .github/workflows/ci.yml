@@ -240,8 +240,10 @@ jobs:
         include:
           - platform: Windows
             os: windows-latest
+          # Raised on purpose, as rust-toolchain.toml is. GitHub's newest
+          # image, macos-26 under macos-latest, left jobs without a runner.
           - platform: macOS
-            os: macos-latest
+            os: macos-15
     runs-on: ${{ matrix.os }}
     defaults:
       run:
