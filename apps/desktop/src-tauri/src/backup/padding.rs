@@ -4,11 +4,9 @@
 //! Sizes that files padded with zeros up to them tell little about what
 //! they hold, for cloud uploads.
 
-/// `len` rounded up so that only the top bits of its length show, at most
-/// about 12 % above it and less the longer it is: under 3.2 % from 64 KiB.
-/// Padmé, from "Reducing Metadata Leakage from Encrypted Files and
-/// Communication with PURBs" (Nikitin and others, 2019). None past what a
-/// file can hold.
+/// `len` rounded up by the Padmé scheme, so that only the top bits of its
+/// length show, at most about 12 % above it and less the longer it is:
+/// under 3.2 % from 64 KiB. None past what a file can hold.
 pub(crate) fn padme(len: u64) -> Option<u64> {
     if len < 2 {
         return Some(len);
