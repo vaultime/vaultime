@@ -78,7 +78,7 @@ Rules that span the core. They add to the invariants of the root.
   after a notice finds nothing to close and backs up. A tick that holds the
   tracker past `TRACKER_QUIT_WAIT_SECS`, as one that waits for an X server
   that stopped answering, leaves the sessions to the next start.
-- Quit signals on Linux follow the Quit and session end of
+- Quit signals on Linux and a Mac follow the Quit and session end of
   `apps/desktop/src-tauri/src/platform/AGENTS.md`, Game Mode's start and
   quit `apps/desktop/src-tauri/src/game_mode/AGENTS.md`.
 

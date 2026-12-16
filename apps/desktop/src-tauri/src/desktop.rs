@@ -40,7 +40,7 @@ const STILL_QUITTING: &str = "Vaultime is still finishing its quit, which closes
 
 /// What a start does before Tauri starts, for the app with `identifier`:
 /// on Linux a start from the `AppImage`'s mount runs its copy in its place,
-/// see `appimage`, then catches the signals to quit, see
+/// see `appimage`, then catches the signals to quit, as a Mac does, see
 /// `catch_quit_signals`, a start for Game Mode runs there until it ends, as
 /// Tauri would open the display, whose end at the end of Game Mode would
 /// end the process before its quit, and a desktop start waits for a
@@ -87,6 +87,8 @@ pub(crate) fn before_tauri(
             hold_data_folder(&app_dir, hands_over);
         }
     }
+    #[cfg(target_os = "macos")]
+    catch_quit_signals();
 }
 
 /// The app with the plugins and window events of the desktop, logging
@@ -240,12 +242,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // The core is up, so a signal from here on quits as the tray's Quit
     // does, and one while the tracker starts waits until the quit reaches
     // it.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let handle = app.handle().clone();
         crate::platform::quit_signals::quit_with(start_tracking, move || quit(&handle));
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     start_tracking();
     #[cfg(target_os = "macos")]
     {
@@ -562,16 +564,17 @@ impl crate::platform::session_end::Shutdown for SessionEnd {
     }
 }
 
-/// Catches the signals Linux asks Vaultime to end with, as at a logout or a
-/// shutdown, see `platform::quit_signals`. One that comes before the core
+/// Catches the signals that ask Vaultime to end, as Linux sends at a logout
+/// or a shutdown, see `platform::quit_signals`. One that comes before the core
 /// is up, as while a start waits for another Vaultime or boots, ends it as
 /// an end it decides before the core opens, which says nothing of the copy
 /// of the `AppImage` it runs from, see `appimage::copy_works`, as nothing
 /// runs yet that a quit would close. Once the setup handed them the quit,
 /// they quit as the tray's Quit does, so the running sessions close.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn catch_quit_signals() {
     let caught = crate::platform::quit_signals::watch(|signal| {
+        #[cfg(target_os = "linux")]
         crate::appimage::copy_works();
         let note = format!("signal {signal} asks Vaultime to quit before it runs, so it ends");
         info!("{note}");

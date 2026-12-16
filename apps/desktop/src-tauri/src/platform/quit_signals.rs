@@ -1,13 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The signals that ask Vaultime to quit on Linux: SIGTERM, which the
-//! system sends at a shutdown and when it ends a login session, SIGHUP,
-//! which it sends right after to the programs of a login session, and
-//! SIGINT from a terminal. Left to their default, each one ends Vaultime at
-//! once, and the next start closes the running sessions as Recovered. So a
-//! start catches them first thing, see `watch`, and quits at one once it
-//! runs, see `quit_with`.
+//! The signals that ask Vaultime to quit on Linux and a Mac: SIGTERM, which
+//! Linux sends at a shutdown and when it ends a login session, SIGHUP, which
+//! it sends right after to the programs of a login session, and SIGINT from
+//! a terminal. A Mac asks an app to quit by an event of its own at a logout
+//! and from Activity Monitor, so there they come from a terminal or a
+//! script. Left to their default, each one ends Vaultime at once, and the
+//! next start closes the running sessions as Recovered. So a start catches
+//! them first thing, see `watch`, and quits at one once it runs, see
+//! `quit_with`.
 
 use std::io::{self, Read};
 use std::os::fd::IntoRawFd;
@@ -24,6 +26,13 @@ pub const QUIT_SIGNALS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGHUP, libc::S
 /// The end of a socket pair the handler writes each signal to, which the
 /// watcher reads.
 static WAKE: AtomicI32 = AtomicI32::new(-1);
+
+/// How the handler sends, so a watcher that ended raises no SIGPIPE. A Mac
+/// has no such flag, and Rust ignores SIGPIPE in the whole process.
+#[cfg(target_os = "linux")]
+const SEND_FLAGS: libc::c_int = libc::MSG_NOSIGNAL;
+#[cfg(target_os = "macos")]
+const SEND_FLAGS: libc::c_int = 0;
 
 /// Whether `watch` ran.
 static WATCHING: AtomicBool = AtomicBool::new(false);
@@ -58,6 +67,7 @@ pub fn watch(early: impl FnOnce(libc::c_int) + Send + 'static) -> io::Result<()>
 /// in the program it runs, until `watch` catches them there, as a start
 /// does from the mark it leaves in its copy of the `AppImage` on, see
 /// `appimage`. Calls only what a hook before an exec may call.
+#[cfg(any(target_os = "linux", test))]
 pub fn hold_back() -> io::Result<()> {
     mask(libc::SIG_BLOCK)
 }
@@ -200,13 +210,16 @@ extern "C" fn on_signal(signal: libc::c_int) {
     // goes back as it was for the code the signal interrupted. A send that
     // fails drops the signal.
     unsafe {
+        #[cfg(target_os = "linux")]
         let errno = libc::__errno_location();
+        #[cfg(target_os = "macos")]
+        let errno = libc::__error();
         let before = *errno;
         libc::send(
             WAKE.load(Ordering::Relaxed),
             (&raw const byte).cast(),
             1,
-            libc::MSG_NOSIGNAL,
+            SEND_FLAGS,
         );
         *errno = before;
     }

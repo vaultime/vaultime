@@ -56,10 +56,11 @@ Rules for `apps/desktop/src-tauri/src/platform/`, activity on each platform, the
 
 ## Quit and session end
 
-- On Linux SIGTERM, SIGHUP and SIGINT quit Vaultime as the tray's Quit
-  does (`platform/quit_signals.rs`), so a logout or a shutdown closes the
-  running sessions. A start catches them right after `run_from_copy`,
-  Game Mode's too (`desktop::catch_quit_signals`), and a start that execs
+- On Linux and a Mac SIGTERM, SIGHUP and SIGINT quit Vaultime as the
+  tray's Quit does (`platform/quit_signals.rs`), so a logout or a shutdown
+  of Linux and a `kill` close the running sessions. A start catches them
+  first thing, on Linux right after `run_from_copy`, Game Mode's too
+  (`desktop::catch_quit_signals`), and a start that execs
   its copy holds them back from its mark on through the exec
   (`quit_signals::hold_back`) until the copy's program catches them. One
   that comes before the core is up, as during the wait for Game Mode or
