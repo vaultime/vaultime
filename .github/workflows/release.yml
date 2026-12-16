@@ -145,8 +145,14 @@ jobs:
       APPIMAGE_EXTRACT_AND_RUN: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # A mirror that stalls fails the step within minutes instead of holding
+      # the job for hours: apt gives up on a silent connection and tries
+      # again. A slow one took 7 minutes.
       - name: Install build dependencies
-        run: bash packaging/linux/install-build-deps.sh
+        run: |
+          printf 'Acquire::Retries "3";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' \
+            > /etc/apt/apt.conf.d/80-retries
+          bash packaging/linux/install-build-deps.sh
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
@@ -283,25 +289,23 @@ jobs:
             exit 1
           fi
       - name: Build the APK
+        id: apk
+        uses: ./.github/actions/android-build
         env:
           VAULTIME_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        with:
+          args: aarch64 x86_64
+      - name: Name the APKs
+        env:
+          LOG: ${{ steps.apk.outputs.log }}
+          BOTH: ${{ steps.apk.outputs.apk }}
         run: |
-          export JAVA_HOME="$JAVA_HOME_17_X64" NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          # A repository turns busy shared runners away now and then.
-          for attempt in 1 2 3; do
-            if bash packaging/android/build.sh aarch64 x86_64 | tee "$RUNNER_TEMP/android-build.log"; then
-              break
-            fi
-            [ "$attempt" -lt 3 ] || exit 1
-            sleep 60
-          done
           version=$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)
           mkdir -p apk
           # The APK for both keeps the name the download links point at.
-          cp "$(tail -n 1 "$RUNNER_TEMP/android-build.log")" "apk/Vaultime_${version}_android.apk"
+          cp "$BOTH" "apk/Vaultime_${version}_android.apk"
           for abi in arm64 x86_64; do
-            cp "$(grep -E "^/.*/app-$abi-release\.apk$" "$RUNNER_TEMP/android-build.log")" \
-              "apk/Vaultime_${version}_android-$abi.apk"
+            cp "$(grep -E "^/.*/app-$abi-release\.apk$" "$LOG")" "apk/Vaultime_${version}_android-$abi.apk"
           done
           ls -l apk
       # The app bundle for Google Play, from the same sources with the core's
@@ -310,21 +314,19 @@ jobs:
       # website update each other. It stays with the run, for the maintainer
       # to upload, and never goes to the website.
       - name: Build the app bundle for Google Play
+        id: bundle
+        uses: ./.github/actions/android-build
         env:
           VAULTIME_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        with:
+          args: --play aarch64 x86_64
+      - name: Name the bundle
+        env:
+          BUNDLE: ${{ steps.bundle.outputs.apk }}
         run: |
-          export JAVA_HOME="$JAVA_HOME_17_X64" NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          # A repository turns busy shared runners away now and then.
-          for attempt in 1 2 3; do
-            if bash packaging/android/build.sh --play aarch64 x86_64 | tee "$RUNNER_TEMP/play-build.log"; then
-              break
-            fi
-            [ "$attempt" -lt 3 ] || exit 1
-            sleep 60
-          done
           version=$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)
           mkdir -p play
-          cp "$(tail -n 1 "$RUNNER_TEMP/play-build.log")" "play/Vaultime_${version}_google-play.aab"
+          cp "$BUNDLE" "play/Vaultime_${version}_google-play.aab"
           ls -l play
       # A phone installs an update only over an app of the same key, so a key
       # in the secrets that is not the pinned one stops the release here,

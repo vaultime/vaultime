@@ -1,0 +1,61 @@
+# SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Builds the Android app with packaging/android/build.sh and the runner's
+# JDK 17, SDK and NDK, for CI and the release. Maven Central and other
+# servers turn busy shared runners away now and then, so a build that
+# failed to download starts again after a pause, at most three times in
+# all. A build that failed for any other reason, a failed Kotlin test
+# included, fails at once.
+
+name: Build the Android app
+description: Runs packaging/android/build.sh, again only after a failed download, and names what it built.
+
+inputs:
+  args:
+    description: The arguments of build.sh, like x86_64 or --play aarch64 x86_64.
+    required: true
+
+outputs:
+  log:
+    description: The build's output, whose lines name each APK or bundle built.
+    value: ${{ steps.build.outputs.log }}
+  apk:
+    description: The APK for every target named, or the bundle with --play.
+    value: ${{ steps.build.outputs.apk }}
+
+runs:
+  using: composite
+  steps:
+    - name: Build
+      id: build
+      shell: bash
+      env:
+        ARGS: ${{ inputs.args }}
+      run: |
+        export JAVA_HOME="$JAVA_HOME_17_X64" NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+        # How often the build runs, and the pause after a failed download.
+        tries=3
+        pause_secs=60
+        # The lines at the end of the log that say why the build failed.
+        failure_lines=80
+        # What Gradle, cargo, npm and rustup say when a download fails. A
+        # missing package fails without these.
+        download_failed='Could not (download|GET|HEAD) |Received status code (429|5[0-9][0-9])|Read timed out|Connect(ion)? timed out|Connection reset|Remote host terminated|UnknownHostException|failed to download|ECONNRESET|ETIMEDOUT|EAI_AGAIN|could not download file'
+        # What Gradle says when a test failed, which never runs again.
+        test_failed='Task :[^ ]*[tT]est[^ ]* FAILED|tests completed, [0-9]+ failed'
+        log=$(mktemp "$RUNNER_TEMP/android-build-XXXXXX")
+        echo "log=$log" >> "$GITHUB_OUTPUT"
+        for ((try = 1; ; try++)); do
+          # shellcheck disable=SC2086 # the arguments are words
+          if bash packaging/android/build.sh $ARGS 2>&1 | tee "$log"; then
+            break
+          fi
+          failure=$(tail -n "$failure_lines" "$log")
+          if ((try >= tries)) || ! grep -qE "$download_failed" <<<"$failure" || grep -qE "$test_failed" "$log"; then
+            exit 1
+          fi
+          echo "::warning::A download failed in try $try of $tries of the Android build, it starts again in $pause_secs seconds."
+          sleep "$pause_secs"
+        done
+        echo "apk=$(grep -E '^/.*\.(apk|aab)$' "$log" | tail -n 1)" >> "$GITHUB_OUTPUT"

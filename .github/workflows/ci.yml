@@ -355,10 +355,10 @@ jobs:
           android-kept: true
           cache-on-failure: true
       - name: Build the APK
-        run: |
-          export JAVA_HOME="$JAVA_HOME_17_X64" NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          bash packaging/android/build.sh x86_64 | tee /tmp/android-build.log
-          echo "APK=$(tail -n 1 /tmp/android-build.log)" >> "$GITHUB_ENV"
+        id: build
+        uses: ./.github/actions/android-build
+        with:
+          args: x86_64
       # Saved from main's own runs once the build passed, never after one
       # that broke off, and only when Gradle downloaded what the entry
       # restored lacked or removed what no build used for a month. The key
@@ -389,7 +389,7 @@ jobs:
       # A server for the phone to back up to, and the APK in the emulator.
       - uses: ./.github/actions/android-emulator
         with:
-          apks: ${{ env.APK }}
+          apks: ${{ steps.build.outputs.apk }}
           screenshot: vaultime-android.png
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
@@ -406,10 +406,10 @@ jobs:
       # check, for a few days and never in a release run, whose own APKs are
       # the ones to install.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always() && !inputs.release && env.APK != ''
+        if: always() && !inputs.release && steps.build.outputs.apk != ''
         with:
           name: android-app-debug-apk
-          path: ${{ env.APK }}
+          path: ${{ steps.build.outputs.apk }}
           if-no-files-found: ignore
           retention-days: 3
 
