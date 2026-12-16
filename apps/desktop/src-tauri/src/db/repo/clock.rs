@@ -102,15 +102,21 @@ pub(crate) fn holds_out_of_range(conn: &Connection) -> Result<bool> {
 pub(crate) fn bring_in_range(conn: &Connection) -> Result<usize> {
     let mut set = 0;
     for table in TABLES {
-        set += conn.execute(
-            &format!(
-                "UPDATE {table} SET clock = {WALL_LIMIT}
-                 WHERE NOT (typeof(clock) = 'integer' AND clock <= {TAKE_IN_LIMIT})"
-            ),
-            [],
-        )?;
+        set += bring_table_in_range(conn, "main", table)?;
     }
     Ok(set)
+}
+
+/// `bring_in_range` for `table`, one of `TABLES`, of the database attached
+/// as `schema`.
+pub(crate) fn bring_table_in_range(conn: &Connection, schema: &str, table: &str) -> Result<usize> {
+    Ok(conn.execute(
+        &format!(
+            "UPDATE {schema}.{table} SET clock = {WALL_LIMIT}
+             WHERE NOT (typeof(clock) = 'integer' AND clock <= {TAKE_IN_LIMIT})"
+        ),
+        [],
+    )?)
 }
 
 #[cfg(test)]

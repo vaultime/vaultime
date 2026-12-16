@@ -387,8 +387,8 @@ fn added(game: &Game) -> (&str, &str) {
 /// the games shown for games whose link changed, whose play is worked out
 /// again after the merge.
 pub(super) fn take_links(conn: &Connection) -> Result<Vec<String>> {
-    let mut changed = take_removals(conn)?;
-    changed.extend(take_made(conn)?);
+    let mut changed = take_removals(conn, SOURCE)?;
+    changed.extend(take_made(conn, SOURCE)?);
     changed.sort();
     changed.dedup();
     Ok(changed)
@@ -420,13 +420,14 @@ fn removed_since(conn: &Connection, one: &str, other: &str, clock: i64) -> Resul
         .unwrap_or(false))
 }
 
-/// Takes the removals of the backup and drops the links here they void.
-/// Returns the games of those links.
-fn take_removals(conn: &Connection) -> Result<Vec<String>> {
+/// Takes the removals of the library attached as `schema`, a backup's or
+/// that of the database a rescue set aside, and drops the links here they
+/// void. Returns the games of those links.
+pub(in crate::backup) fn take_removals(conn: &Connection, schema: &str) -> Result<Vec<String>> {
     conn.execute(
         &format!(
             "INSERT INTO main.game_unlinks (game_id, other_game_id, clock, device_id)
-             SELECT game_id, other_game_id, clock, device_id FROM {SOURCE}.game_unlinks
+             SELECT game_id, other_game_id, clock, device_id FROM {schema}.game_unlinks
              WHERE game_id < other_game_id
              ON CONFLICT(game_id, other_game_id) DO UPDATE
                  SET clock = excluded.clock, device_id = excluded.device_id
@@ -453,9 +454,10 @@ fn take_removals(conn: &Connection) -> Result<Vec<String>> {
     Ok(changed)
 }
 
-/// Takes the links of the backup that no removal voids and that are newer
-/// than the link of their game here. Returns the games now shown for them.
-fn take_made(conn: &Connection) -> Result<Vec<String>> {
+/// Takes the links of the library attached as `schema`, see
+/// `take_removals`, that no removal voids and that are newer than the link
+/// of their game here. Returns the games now shown for them.
+pub(in crate::backup) fn take_made(conn: &Connection, schema: &str) -> Result<Vec<String>> {
     let this = ledger::this_device().ok();
     let origin = |id: &str| -> Result<Option<Option<String>>> {
         conn.query_row(
@@ -468,7 +470,7 @@ fn take_made(conn: &Connection) -> Result<Vec<String>> {
     };
     let theirs: Vec<(String, String, i64)> = {
         let mut stmt = conn.prepare(&format!(
-            "SELECT game_id, linked_game_id, clock FROM {SOURCE}.game_links
+            "SELECT game_id, linked_game_id, clock FROM {schema}.game_links
              ORDER BY clock, game_id"
         ))?;
         let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;

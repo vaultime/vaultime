@@ -101,6 +101,12 @@ so they follow the Requests of `apps/desktop/src-tauri/src/cloud/AGENTS.md`.
   set aside, and migration `0029_clock_range` in a library and in the
   staged copy of an older backup, so the numbers a library makes after
   them stay far below the limit and no device refuses its backups.
+- A rescue (`rescue.rs`) takes in each session, and each table that holds
+  what the player wrote (`rescue::WRITTEN`), in a transaction of its own,
+  as SQLite fails everything in one after a page that does not read, so a
+  damaged page costs only its session or table. A table whose numbers of
+  the clock do not come down stays out whole, and the note after the start
+  says that part of the database did not read.
 - A restore looks that no game runs (`TrackingEngine::may_restore`), then
   fetches, unpacks or copies its backup into staging with tracking going on
   and pauses tracking for the import alone (`while_paused`). The import

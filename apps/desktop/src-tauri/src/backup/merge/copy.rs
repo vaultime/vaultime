@@ -72,12 +72,19 @@ fn attach(conn: &Connection, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `INSERT` of the given columns of `table` from the attached backup.
-fn copy_statement(conn: &Connection, table: &str, conflict: &str, filter: &str) -> Result<String> {
+/// `INSERT` of the given columns of `table` from the database attached as
+/// `schema`.
+fn copy_statement(
+    conn: &Connection,
+    schema: &str,
+    table: &str,
+    conflict: &str,
+    filter: &str,
+) -> Result<String> {
     let columns = table_columns(conn, "main", table)?.join(", ");
     Ok(format!(
         "INSERT {conflict} INTO main.{table} ({columns})
-         SELECT {columns} FROM {SOURCE}.{table} WHERE {filter}"
+         SELECT {columns} FROM {schema}.{table} WHERE {filter}"
     ))
 }
 
@@ -112,7 +119,13 @@ fn expect_rows(written: usize, expected: usize) -> Result<()> {
 pub(super) fn copy_relayed_ledgers(conn: &Connection, keys: &HashSet<String>) -> Result<()> {
     let mut sorted: Vec<&String> = keys.iter().collect();
     sorted.sort();
-    let copy = copy_statement(conn, "ledger_entries", "", "key_id = ?1 AND sequence > ?2")?;
+    let copy = copy_statement(
+        conn,
+        SOURCE,
+        "ledger_entries",
+        "",
+        "key_id = ?1 AND sequence > ?2",
+    )?;
     let mut copied = HashSet::new();
     for key in sorted {
         let ours: Option<(i64, String)> = conn
@@ -373,7 +386,13 @@ fn name_arriving_stand_ins(conn: &Connection, games: &str, devices: &[String]) -
 /// sessions. The backup's PC keeps the name it gave itself.
 fn copy_devices(conn: &Connection, devices: &str, source: &str) -> Result<()> {
     conn.execute(
-        &copy_statement(conn, "devices", "OR IGNORE", &format!("id {IN_LIST}"))?,
+        &copy_statement(
+            conn,
+            SOURCE,
+            "devices",
+            "OR IGNORE",
+            &format!("id {IN_LIST}"),
+        )?,
         [devices],
     )?;
     conn.execute(
@@ -412,7 +431,7 @@ fn copy_games(
 ) -> Result<()> {
     let games = json_list(plan.new_games.iter().map(String::as_str));
     let written = conn.execute(
-        &copy_statement(conn, "games", "", &format!("id {IN_LIST}"))?,
+        &copy_statement(conn, SOURCE, "games", "", &format!("id {IN_LIST}"))?,
         [&games],
     )?;
     expect_rows(written, plan.new_games.len())?;
@@ -678,45 +697,53 @@ pub(super) struct Replaced {
     pub(super) art: CopiedArt,
 }
 
-/// Status changes and notes of every game and session here, also those that
-/// came in before, so the newest on any PC wins by the logical clock, see
-/// `clock`. Status changes add up to a history, of notes the one written
-/// last stays, the one with the larger text where two share a number.
+/// Status changes and notes from the backup, see `copy_statuses` and
+/// `copy_notes`.
 pub(super) fn copy_annotations(conn: &Connection) -> Result<()> {
+    copy_statuses(conn, SOURCE)?;
+    copy_notes(conn, SOURCE)
+}
+
+/// Status changes of every game here from the database attached as
+/// `schema`, a backup or the database a rescue set aside, also of games
+/// that came in before. They add up to a history, whose newest on any PC
+/// wins by the logical clock, see `clock`.
+pub(in crate::backup) fn copy_statuses(conn: &Connection, schema: &str) -> Result<()> {
     conn.execute(
         &copy_statement(
             conn,
+            schema,
             "game_status_changes",
             "OR IGNORE",
             "game_id IN (SELECT id FROM main.games)",
         )?,
         [],
     )?;
-    conn.execute(
-        &copy_notes(SOURCE, "session_id IN (SELECT id FROM main.sessions)"),
-        [],
-    )?;
     Ok(())
 }
 
-/// `INSERT` of the session notes of the database attached as `schema` that
-/// `filter` picks, so the newest on any device stays by the logical clock,
-/// the one with the larger text where two share a number. None whose clock
-/// is out of range comes in, see `clock::in_range`, though neither a staged
-/// backup nor a rescue's copy of the database set aside holds one, see
-/// `clock::bring_in_range`.
-pub(in crate::backup) fn copy_notes(schema: &str, filter: &str) -> String {
+/// Notes of every session here from the database attached as `schema`, as
+/// `copy_statuses` takes the statuses. The newest on any device stays by
+/// the logical clock, the one with the larger text where two share a
+/// number. None whose clock is out of range comes in, see
+/// `clock::in_range`, though neither a staged backup nor a rescue's copy of
+/// the database set aside holds one, see `clock::bring_in_range`.
+pub(in crate::backup) fn copy_notes(conn: &Connection, schema: &str) -> Result<()> {
     let in_range = clock::in_range("clock");
-    format!(
-        "INSERT INTO main.session_notes (session_id, note, updated_at, clock)
-         SELECT session_id, note, updated_at, clock FROM {schema}.session_notes
-         WHERE ({filter}) AND {in_range}
-         ON CONFLICT(session_id) DO UPDATE SET note = excluded.note,
-             updated_at = excluded.updated_at, clock = excluded.clock
-         WHERE excluded.clock > main.session_notes.clock
-            OR (excluded.clock = main.session_notes.clock
-                AND excluded.note > main.session_notes.note)"
-    )
+    conn.execute(
+        &format!(
+            "INSERT INTO main.session_notes (session_id, note, updated_at, clock)
+             SELECT session_id, note, updated_at, clock FROM {schema}.session_notes
+             WHERE session_id IN (SELECT id FROM main.sessions) AND {in_range}
+             ON CONFLICT(session_id) DO UPDATE SET note = excluded.note,
+                 updated_at = excluded.updated_at, clock = excluded.clock
+             WHERE excluded.clock > main.session_notes.clock
+                OR (excluded.clock = main.session_notes.clock
+                    AND excluded.note > main.session_notes.note)"
+        ),
+        [],
+    )?;
+    Ok(())
 }
 
 /// Sessions and their events as they are, and the missing events of
@@ -729,12 +756,18 @@ fn copy_sessions(conn: &Connection, plan: &Plan) -> Result<()> {
         .collect();
     let new_ids = json_list(new.iter().map(|planned| planned.session.id.as_str()));
     let written = conn.execute(
-        &copy_statement(conn, "sessions", "", &format!("id {IN_LIST}"))?,
+        &copy_statement(conn, SOURCE, "sessions", "", &format!("id {IN_LIST}"))?,
         [&new_ids],
     )?;
     expect_rows(written, new.len())?;
     let written = conn.execute(
-        &copy_statement(conn, "session_events", "", &format!("session_id {IN_LIST}"))?,
+        &copy_statement(
+            conn,
+            SOURCE,
+            "session_events",
+            "",
+            &format!("session_id {IN_LIST}"),
+        )?,
         [&new_ids],
     )?;
     expect_rows(
@@ -744,6 +777,7 @@ fn copy_sessions(conn: &Connection, plan: &Plan) -> Result<()> {
     let session_columns = table_columns(conn, "main", "sessions")?.join(", ");
     let copy_newer_events = copy_statement(
         conn,
+        SOURCE,
         "session_events",
         "",
         "session_id = ?1 AND sequence >= ?2",
@@ -779,6 +813,7 @@ fn copy_artwork_rows(
     conn.execute(
         &copy_statement(
             conn,
+            SOURCE,
             "game_assets",
             "OR IGNORE",
             &format!("game_id {IN_LIST}"),

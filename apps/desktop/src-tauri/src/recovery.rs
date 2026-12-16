@@ -168,7 +168,7 @@ fn started_note(backup: &Path, aside: &Path, rescued: &backup::Rescued) -> Strin
         removed => format!(" {removed} sessions removed after the backup stay removed."),
     };
     let cut_short = if rescued.cut_short {
-        " Part of it did not read, so more play may stay only there."
+        " Part of the database it could not open did not read, so more play, notes or other changes may stay only there."
     } else {
         ""
     };
@@ -461,6 +461,20 @@ mod tests {
             note.contains(
                 "and took in the session recorded after it from the database it could not open. One session recorded after it did not read or did not pass its checks and stays only there."
             ),
+            "{note}"
+        );
+    }
+
+    #[test]
+    fn note_tells_unread_part() {
+        let rescued = backup::Rescued {
+            cut_short: true,
+            ..backup::Rescued::default()
+        };
+        // Also where no session came, so it names the database it means.
+        let note = started_note(Path::new("backup"), Path::new("aside"), &rescued);
+        assert!(
+            note.contains("Part of the database it could not open did not read, so more play, notes or other changes may stay only there."),
             "{note}"
         );
     }

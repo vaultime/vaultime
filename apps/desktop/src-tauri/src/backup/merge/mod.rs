@@ -74,11 +74,12 @@ mod plan;
 use copy::copy_annotations;
 use copy::copy_from;
 use copy::copy_in;
-pub(in crate::backup) use copy::copy_notes;
 use copy::copy_relayed_ledgers;
 use copy::{CopiedArt, Replaced, replace_stand_ins};
 use copy::{carry_covers, copy_artwork};
+pub(in crate::backup) use copy::{copy_notes, copy_statuses};
 use linking::{chosen_links, take_links};
+pub(in crate::backup) use linking::{take_made, take_removals};
 pub use merged::SharedPlay;
 #[cfg(test)]
 use merged::merged_heads;

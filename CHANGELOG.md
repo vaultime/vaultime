@@ -104,6 +104,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The days of the year heatmap sit under their weeks for a screen reader.** The empty days before 1 January and after today dropped out of their rows, so a screen reader named the days of a row under the wrong week. They now keep their places.
 - **A streak from last year is told on its own.** On the first days of a year Stats could say *No two days in a row yet* right before a streak of twenty days that began in December. It now says the streak reaches back before this year.
 - **A year card of a year still running is never quiet.** Early in a year the card called the few days so far a quiet year. It now calls them a year so far until the year is over.
+- **Restore the backup keeps what you wrote since.** After a database that did not open was restored from a backup, the notes, game statuses and links you made after that backup stayed only in the renamed file, and a note came along only with a session that came back. They now come along as a merge brings them.
 
 ## [0.8.0] - 2026-12-14
 

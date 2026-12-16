@@ -162,6 +162,35 @@ impl Drop for Scratch {
     }
 }
 
+/// Overwrites the pages `table` and its indexes begin with in the database
+/// at `path`, as a failing disk does.
+pub(crate) fn spoil(path: &Path, table: &str) {
+    use std::io::{Seek, SeekFrom, Write};
+
+    let conn = rusqlite::Connection::open(path).unwrap();
+    // So its newest writes lie in the file itself.
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        .unwrap();
+    let size: i64 = conn
+        .query_row("PRAGMA page_size", [], |row| row.get(0))
+        .unwrap();
+    let roots: Vec<i64> = conn
+        .prepare("SELECT rootpage FROM sqlite_master WHERE tbl_name = ?1")
+        .unwrap()
+        .query_map([table], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    drop(conn);
+    let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    for root in roots {
+        let start = u64::try_from((root - 1) * size).unwrap();
+        file.seek(SeekFrom::Start(start)).unwrap();
+        file.write_all(&vec![0xFF; usize::try_from(size).unwrap()])
+            .unwrap();
+    }
+}
+
 /// Removes `path` with all it holds, a path that is not there too.
 fn remove(path: &Path) -> std::io::Result<()> {
     let removed = if path.is_dir() {

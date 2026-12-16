@@ -7,12 +7,15 @@
 //! from a copy of the database set aside, each only when its events form a
 //! sound chain that this device's own keys pinned in that database's
 //! ledger, and when it passes its check again in its new place. The new
-//! ledger notes that it took them in. The choices made there come by the
-//! clock, as in a merge, see `choices`, and a game the backup lacks with
-//! its own values. Its copy takes numbers of the clock a library never
-//! holds down first, see `clock::bring_in_range`. Sessions that ledger
-//! notes the player removed since stay removed. Everything else stays only
-//! in the database set aside, which never changes.
+//! ledger notes that it took them in, and a game the backup lacks comes
+//! with its own values. What the player wrote there comes by the logical
+//! clock, as in a merge: the notes of every session here and the statuses
+//! of every game here, also of those the backup holds, the links and their
+//! removals, see `merge::take_made`, and the choices, see `choices`. Each
+//! table of these comes in on its own, see `WRITTEN`, so a damaged page
+//! costs only the table it lies in. Sessions that ledger notes the player
+//! removed since stay removed. Everything else stays only in the database
+//! set aside, which never changes.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,7 +24,7 @@ use log::warn;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
 use super::checks::{check_plain_schema, has_fresh_schema};
-use super::merge::copy_notes;
+use super::merge::{copy_notes, copy_statuses, take_made, take_removals};
 use super::restore::create_dir;
 use super::snapshot::table_columns;
 use crate::assets::is_plain_name;
@@ -50,6 +53,25 @@ const OTHER_TABLES: &str = "its tables are not the ones this Vaultime makes";
 /// database set aside notes removed.
 const REMOVED_THERE: &str = "removed_in_damaged_database";
 
+/// Takes in, as a merge does, what one table of the library attached under
+/// a name holds.
+type TakeIn = fn(&Connection, &str) -> Result<()>;
+
+/// The tables that hold what the player wrote, all those with numbers of
+/// the clock, each with what takes it in, the removals of links before the
+/// links.
+const WRITTEN: [(&str, TakeIn); clock::TABLES.len()] = [
+    ("game_status_changes", copy_statuses),
+    ("session_notes", copy_notes),
+    ("game_unlinks", |conn, schema| {
+        take_removals(conn, schema).map(drop)
+    }),
+    ("game_links", |conn, schema| {
+        take_made(conn, schema).map(drop)
+    }),
+    ("game_choices", choices::take_in),
+];
+
 /// What a start from a backup took in from the database that did not open.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Rescued {
@@ -60,7 +82,8 @@ pub struct Rescued {
     pub left: usize,
     /// Sessions the backup brought back that the player removed since.
     pub removed: usize,
-    /// Whether the list of its sessions broke off, so more may stay there.
+    /// Whether the list of its sessions broke off, or another part of it
+    /// did not read, so more may stay there.
     pub cut_short: bool,
     /// Why nothing of it read, when it did not.
     pub problem: Option<String>,
@@ -109,9 +132,9 @@ fn copied(damaged: &Path, copy: &Path) -> Result<()> {
 
 /// Opens the copy at `copy` once its parts are the ones this version makes,
 /// before any row of it is read. One whose update to this version failed,
-/// as on a full disk, takes the migrations it lacks first. Only these write
-/// to the copy, so no trigger of it runs, and one with parts that could
-/// run is refused before them.
+/// as on a full disk, takes the migrations it lacks first. One with parts
+/// that could run is refused before them, so no trigger of it runs as they
+/// or `take_written` write to the copy.
 fn opened_current(copy: &Path) -> Result<Connection> {
     let fresh = |conn: &Connection| {
         has_fresh_schema(conn).map_err(|error| {
@@ -146,7 +169,6 @@ fn opened_current(copy: &Path) -> Result<Connection> {
 
 fn take_in_from(staged: &Database, copy: &Path, source: &str) -> Result<Rescued> {
     let damaged = opened_current(copy)?;
-    clock::bring_in_range(&damaged)?;
     let this = ledger::this_device()?;
     let keys = ledger::own_keys()?;
     let (ids, whole) = session_ids(&damaged, &this);
@@ -165,18 +187,20 @@ fn take_in_from(staged: &Database, copy: &Path, source: &str) -> Result<Rescued>
             }
         }
     }
-    let removed = removed_since(&damaged, staged, &keys)?;
+    let removed = removed_since(&damaged, staged, &keys).unwrap_or_else(|problem| {
+        warn!("what the player removed there did not read: {problem}");
+        rescued.cut_short = true;
+        Vec::new()
+    });
     drop(damaged);
     staged.with_conn(|conn| {
         conn.execute(
             &format!("ATTACH DATABASE ?1 AS {DAMAGED}"),
             [copy.to_string_lossy()],
         )?;
-        let copied = copy_checked(conn, &checked, &removed, source, &mut rescued);
-        let detached = conn
-            .execute_batch(&format!("DETACH DATABASE {DAMAGED}"))
-            .map_err(map_db);
-        copied.and(detached)
+        copy_checked(conn, &checked, &removed, source, &mut rescued);
+        conn.execute_batch(&format!("DETACH DATABASE {DAMAGED}"))
+            .map_err(map_db)
     })?;
     Ok(rescued)
 }
@@ -282,27 +306,33 @@ fn event_hashes(conn: &Connection, schema: &str, id: &str) -> Result<Vec<(i64, O
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Runs `step` in a transaction of its own, which goes whole when it fails.
+/// Savepoints of one transaction would not do, as SQLite fails everything
+/// in it after a page that did not read, its commit included.
+fn in_step<T>(conn: &Connection, step: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    let transaction = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let done = step(&transaction)?;
+    transaction.commit()?;
+    Ok(done)
+}
+
 /// Copies each checked session in a step of its own, so one that does not
-/// come in as checked stays out alone.
+/// come in as checked stays out alone, then what the player wrote, each
+/// table in a step of its own too.
 fn copy_checked(
     conn: &Connection,
     checked: &[Checked],
     removed: &[String],
     source: &str,
     rescued: &mut Rescued,
-) -> Result<()> {
-    let mut transaction = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-    // The choices made there after the backup, by the clock, as a merge
-    // takes them, also of the games the backup holds.
-    choices::take_in(&transaction, DAMAGED)?;
+) {
+    let mut new_games = Vec::new();
     for found in checked {
-        let step = transaction.savepoint()?;
-        match copy_one(&step, found, source) {
-            Ok(()) => {
-                step.commit()?;
+        match in_step(conn, |conn| copy_one(conn, found, source)) {
+            Ok(new_game) => {
                 rescued.taken += 1;
+                new_games.extend(new_game);
             }
-            // Dropping the step takes back what it wrote.
             Err(problem) => {
                 warn!(
                     "session {} stays in the database that did not open: {problem}",
@@ -313,20 +343,46 @@ fn copy_checked(
         }
     }
     for id in removed {
-        let step = transaction.savepoint()?;
-        match remove_one(&step, id) {
-            Ok(()) => {
-                step.commit()?;
-                rescued.removed += 1;
+        match in_step(conn, |conn| remove_one(conn, id)) {
+            Ok(()) => rescued.removed += 1,
+            Err(problem) => {
+                warn!("session {id} stays as the backup has it: {problem}");
+                rescued.cut_short = true;
             }
-            Err(problem) => warn!("session {id} stays as the backup has it: {problem}"),
         }
     }
-    transaction.commit()?;
-    Ok(())
+    if let Err(problem) = in_step(conn, |conn| take_own_values(conn, &new_games)) {
+        warn!("the games that came in show what their rows there showed: {problem}");
+        rescued.cut_short = true;
+    }
+    // What was written there after the backup, by the clock, also for the
+    // sessions and games the backup holds.
+    for (table, take_in) in WRITTEN {
+        if let Err(problem) = in_step(conn, |conn| take_written(conn, table, take_in)) {
+            warn!("{table} stays in the database that did not open: {problem}");
+            rescued.cut_short = true;
+        }
+    }
 }
 
-fn copy_one(conn: &Connection, found: &Checked, source: &str) -> Result<()> {
+/// Gives the games `ids` that came in their own values, where their rows
+/// there showed a linked game's choice.
+fn take_own_values(conn: &Connection, ids: &[String]) -> Result<()> {
+    let listed = serde_json::to_string(ids)
+        .map_err(|error| VaultimeError::Backup(format!("game ids not listed: {error}")))?;
+    choices::take_own_values(conn, DAMAGED, &listed)
+}
+
+/// Takes in `table` of the database set aside, its numbers of the clock
+/// brought down in the copy first, so none a library never holds comes in.
+fn take_written(conn: &Connection, table: &str, take_in: TakeIn) -> Result<()> {
+    clock::bring_table_in_range(conn, DAMAGED, table)?;
+    take_in(conn, DAMAGED)
+}
+
+/// Copies the session `found`, and its game where that is not here, which
+/// it returns.
+fn copy_one(conn: &Connection, found: &Checked, source: &str) -> Result<Option<String>> {
     let id = &found.session.id;
     let game = &found.session.game_id;
     let known: bool = conn.query_row(
@@ -343,10 +399,6 @@ fn copy_one(conn: &Connection, found: &Checked, source: &str) -> Result<()> {
         }
         let games = copy_rows(conn, "games", "id = ?1", "")?;
         expect(conn.execute(&games, [game])?, 1)?;
-        // Its own values, where its row there showed a linked game's choice.
-        let listed = serde_json::to_string(&[game])
-            .map_err(|error| VaultimeError::Backup(format!("game id not listed: {error}")))?;
-        choices::take_own_values(conn, DAMAGED, &listed)?;
     }
     // A session that grew takes its newer row in place of the start of it.
     let columns = table_columns(conn, "main", "sessions")?;
@@ -377,9 +429,6 @@ fn copy_one(conn: &Connection, found: &Checked, source: &str) -> Result<()> {
         conn.execute(&events, params![id, found.from_sequence])?,
         newer,
     )?;
-    // By the logical clock, as every merge, so a note that comes in later
-    // from another device stays out where this one is newer.
-    conn.execute(&copy_notes(DAMAGED, "session_id = ?1"), [id])?;
     let changed =
         || VaultimeError::Backup("it read differently from one moment to the next".into());
     if event_hashes(conn, "main", id)? != found.hashes {
@@ -411,7 +460,7 @@ fn copy_one(conn: &Connection, found: &Checked, source: &str) -> Result<()> {
             "it did not pass its check here ({problem})"
         )));
     }
-    Ok(())
+    Ok((!known).then(|| game.clone()))
 }
 
 /// Removes session `id`, which the player removed after the backup, and
@@ -465,6 +514,7 @@ mod tests {
     use crate::backup::testing::{MINUTE, Pc};
     use crate::db::repo::{annotations, games, sessions};
     use crate::integrity::{STATUS_LOCAL, STATUS_RECOVERED};
+    use crate::test_support::spoil;
     use rusqlite::OptionalExtension;
 
     /// Starts `pc` again from `backup` in a new database, after its database
@@ -565,6 +615,81 @@ mod tests {
         assert_eq!(counted(&new), 20 * MINUTE);
     }
 
+    /// Changes each table of `WRITTEN` after a backup, with a new game
+    /// played, and starts again from it with the pages of `table` spoiled.
+    /// Returns what came in, and the tables that hold rows then.
+    fn started_without(table: &str) -> (Rescued, Vec<&'static str>) {
+        let pc = Pc::new("desktop");
+        let game = pc.game("Hades", None);
+        let before = pc.play(&game, 30);
+        let (demo, gog) = (pc.game("Hades, demo", None), pc.game("Hades GOG", None));
+        let backup = pc.back_up();
+        annotations::set_session_note(&pc.db, &before, "After the backup").unwrap();
+        annotations::set_game_status(&pc.db, &game, "finished").unwrap();
+        games::link_game(&pc.db, &demo, Some(&game)).unwrap();
+        games::link_game(&pc.db, &gog, Some(&game)).unwrap();
+        games::link_game(&pc.db, &gog, None).unwrap();
+        let later = pc.game("Celeste", None);
+        games::set_favorite(&pc.db, &later, true).unwrap();
+        pc.play(&later, 20);
+
+        let (fresh, rescued) = started_again(&pc, &backup, |damaged| spoil(damaged, table));
+        let held = clock::TABLES.into_iter().filter(|table| {
+            fresh
+                .with_conn(|conn| {
+                    conn.query_row(
+                        &format!("SELECT EXISTS(SELECT 1 FROM {table})"),
+                        [],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .map_err(map_db)
+                })
+                .unwrap()
+        });
+        (rescued, held.collect())
+    }
+
+    #[test]
+    fn bad_page_costs_one_table() {
+        for spoiled in clock::TABLES {
+            let (rescued, held) = started_without(spoiled);
+            // The player hears that part of it did not read.
+            assert_eq!(
+                rescued,
+                Rescued {
+                    taken: 1,
+                    cut_short: true,
+                    ..Rescued::default()
+                },
+                "{spoiled}"
+            );
+            let others: Vec<&str> = clock::TABLES
+                .into_iter()
+                .filter(|table| *table != spoiled)
+                .collect();
+            assert_eq!(held, others, "{spoiled}");
+        }
+    }
+
+    #[test]
+    fn bad_page_costs_sessions_alone() {
+        // No session passes its check without its pins, nor comes in
+        // without its game. The ledger also says what the player removed.
+        for (spoiled, cut_short) in [("ledger_entries", true), ("games", false)] {
+            let (rescued, held) = started_without(spoiled);
+            assert_eq!(
+                rescued,
+                Rescued {
+                    left: 1,
+                    cut_short,
+                    ..Rescued::default()
+                },
+                "{spoiled}"
+            );
+            assert_eq!(held, clock::TABLES, "{spoiled}");
+        }
+    }
+
     /// The note of session `id` in `db` with its logical clock.
     fn note_of(db: &Database, id: &str) -> Option<(String, i64)> {
         db.with_conn(|conn| {
@@ -627,6 +752,45 @@ mod tests {
                 .unwrap()
                 .favorite
         );
+    }
+
+    #[test]
+    fn later_writing_comes_in() {
+        let pc = Pc::new("desktop");
+        let game = pc.game("Hades", None);
+        let session = pc.play(&game, 30);
+        let (demo, gog, old) = (
+            pc.game("Hades, demo", None),
+            pc.game("Hades GOG", None),
+            pc.game("Hades, old", None),
+        );
+        games::link_game(&pc.db, &old, Some(&game)).unwrap();
+        let backup = pc.back_up();
+        // Written after the backup, with no play since.
+        annotations::set_session_note(&pc.db, &session, "After the backup").unwrap();
+        annotations::set_game_status(&pc.db, &game, "finished").unwrap();
+        games::link_game(&pc.db, &demo, Some(&game)).unwrap();
+        games::link_game(&pc.db, &gog, Some(&game)).unwrap();
+        games::link_game(&pc.db, &gog, None).unwrap();
+        games::link_game(&pc.db, &old, None).unwrap();
+
+        let (fresh, rescued) = started_again(&pc, &backup, |_| {});
+        assert_eq!(rescued.taken, 0);
+        assert_eq!(
+            note_of(&fresh, &session).map(|(note, _)| note),
+            Some("After the backup".into())
+        );
+        let statuses: Vec<String> = annotations::list_status_changes(&fresh)
+            .unwrap()
+            .into_iter()
+            .filter(|change| change.game_id == game)
+            .map(|change| change.status)
+            .collect();
+        assert_eq!(statuses, ["finished"]);
+        let links = games::links(&fresh).unwrap();
+        assert_eq!(links.get(&demo), Some(&game));
+        assert_eq!(links.get(&gog), None);
+        assert_eq!(links.get(&old), None);
     }
 
     #[test]
