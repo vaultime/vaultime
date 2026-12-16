@@ -28,8 +28,9 @@ name=Vaultime
 
 folder=${1:?usage: make-certificate.sh <new folder>}
 openssl=${OPENSSL:-openssl}
-if ! "$openssl" version | grep -q '^OpenSSL 3'; then
-  echo "This needs OpenSSL 3, and $openssl is $("$openssl" version)." >&2
+version=$("$openssl" version)
+if [[ $version != "OpenSSL 3"* ]]; then
+  echo "This needs OpenSSL 3, and $openssl is $version." >&2
   exit 1
 fi
 
