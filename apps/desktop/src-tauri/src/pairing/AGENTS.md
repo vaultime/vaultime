@@ -13,8 +13,8 @@ hands over the Paired backups of
 - Each side decides once (`pair.rs`, `joins.rs`): the player's first answer
   stands, and the host's closed code turns the guest away and the guest's
   Cancel counts, both until the guest accepted, also before its join
-  began. The host takes its pin back when the guest never confirms its
-  own.
+  began. A quit of the guest cancels so too. The host takes its pin back
+  when the guest never confirms its own.
 - Each side pins the other's static key in `paired-devices.json` next to
   the database, which no backup carries, keeps its own in the credential
   store, and trusts the other's ledger keys in the ledger. Work in the

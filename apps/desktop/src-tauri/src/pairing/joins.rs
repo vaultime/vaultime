@@ -145,6 +145,15 @@ impl Joins {
         true
     }
 
+    /// Ends the join that runs while it has not accepted the computer, as
+    /// Vaultime quits, which would wait for the computer's player.
+    #[cfg(any(desktop, test))]
+    pub fn cancel_running(&self) {
+        if let Some(join) = &mut self.state().running {
+            join.cancel();
+        }
+    }
+
     /// The join of `attempt` while it runs and was not cancelled.
     fn live<'a>(state: &'a mut State, attempt: &str) -> Result<&'a mut Joining> {
         state
@@ -211,6 +220,25 @@ mod tests {
             Ok(())
         });
         assert!(ran.is_ok());
+    }
+
+    #[test]
+    fn quit_ends_open_join() {
+        let joins = Joins::default();
+        let ran = joins.run("page-1", || {
+            joins.cancel_running();
+            joins.accept("page-1")
+        });
+        assert!(cancelled(ran));
+        // One that accepted is written to its end.
+        let ran = joins.run("page-2", || {
+            joins.accept("page-2")?;
+            joins.cancel_running();
+            Joins::live(&mut joins.state(), "page-2").map(drop)
+        });
+        assert!(ran.is_ok());
+        // None runs.
+        joins.cancel_running();
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::backups::record_snapshot;
-use super::on_blocking_pool;
+use super::{on_blocking_pool, on_blocking_pool_unwaited};
 use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::backup::after_play::{AfterPlay, CloudCheck};
@@ -34,7 +34,7 @@ use crate::tracking::engine::TrackingEngine;
 /// and tells servers of sign-outs kept for later meanwhile.
 #[tauri::command]
 pub async fn check_cloud_server(address: String) -> Result<ServerInfo, VaultimeError> {
-    on_blocking_pool(move || {
+    on_blocking_pool_unwaited(move || {
         crate::cloud::session::end_pending_sign_outs();
         backup::server::check(&address)
     })
@@ -64,7 +64,7 @@ pub async fn discard_cloud_merge(app: AppHandle, backup_id: String) -> Result<()
 /// The account's backups, through this device's sign-in.
 #[tauri::command]
 pub async fn cloud_backups(app: AppHandle) -> Result<Vec<RemoteBackupRecord>, VaultimeError> {
-    on_blocking_pool(move || {
+    on_blocking_pool_unwaited(move || {
         signed_in(|cloud| backup::remote::shown_backups(&app.state::<Arc<Database>>(), cloud))
     })
     .await
@@ -77,7 +77,7 @@ pub async fn cloud_delete_backup(backup_id: String) -> Result<(), VaultimeError>
 
 #[tauri::command]
 pub async fn cloud_devices() -> Result<Vec<CloudDevice>, VaultimeError> {
-    on_blocking_pool(|| cloud::devices::list(&Online::open()?)).await
+    on_blocking_pool_unwaited(|| cloud::devices::list(&Online::open()?)).await
 }
 
 /// Signs another device of the account out.
@@ -88,7 +88,7 @@ pub async fn cloud_remove_device(device_id: String) -> Result<(), VaultimeError>
 
 #[tauri::command]
 pub async fn cloud_storage() -> Result<CloudStorage, VaultimeError> {
-    on_blocking_pool(|| backup::remote::storage(&Online::open()?)).await
+    on_blocking_pool_unwaited(|| backup::remote::storage(&Online::open()?)).await
 }
 
 #[tauri::command]
@@ -116,7 +116,7 @@ pub async fn cloud_restore(
 /// The newest cloud backup of every other PC of the account.
 #[tauri::command]
 pub async fn cloud_pcs(app: AppHandle) -> Result<Vec<CloudPc>, VaultimeError> {
-    on_blocking_pool(move || signed_in(|cloud| pcs(&app, cloud))).await
+    on_blocking_pool_unwaited(move || signed_in(|cloud| pcs(&app, cloud))).await
 }
 
 /// What merging another PC's cloud backup would bring in.

@@ -19,27 +19,30 @@
 //! that changes the window makes the change on the window's thread and
 //! waits for it, see `main_thread::run_waiting`. Nothing on the window's
 //! thread waits for the lane but a quit, which waits once for the commands
-//! sent before it, at most `COMMAND_LANE_QUIT_WAIT_SECS`, so a change still
-//! waiting for the database is stored before Vaultime ends
-//! (`wait_at_quit`), and from then on a wait for the window's thread gives
-//! up at once. The lane answers every command sent after that quit with an
-//! error, so none runs beside the quit's last steps, which a quit off the
-//! window's thread leaves the page free to send, and none is cut off
-//! unanswered as the process ends. A command that is not async and panics
-//! on the lane is answered with an error and the lane goes on, while a
-//! panic in an async command or on the window's thread is not caught here,
-//! and a command sent to a lane that ended is answered with an error at
-//! once, so the page never waits for an answer that cannot come. A command
-//! that held the lane past `COMMAND_LANE_WARN_MS`, and so every command
-//! after it, goes into the log by its name and time, never with its
-//! arguments or answer, which can hold keys and notes, and time the PC
-//! slept never counts. Android runs these commands on the webview's thread
-//! for requests, not on the one that draws, so the phone has no lane.
+//! sent before it and for their work on the blocking pool, at most
+//! `COMMAND_LANE_QUIT_WAIT_SECS` in all, so a change still waiting for the
+//! database is stored before Vaultime ends (`wait_at_quit`), and from then
+//! on a wait for the window's thread gives up at once. The lane answers
+//! every command sent after that quit with an error, and the blocking pool
+//! the work that would start after it, so none runs beside the quit's last
+//! steps, which a quit off the window's thread leaves the page free to
+//! send, and none is cut off unanswered as the process ends. A command that
+//! is not async and panics on the lane is answered with an error and the
+//! lane goes on, as is one whose work panics on the blocking pool, see
+//! `commands::on_blocking_pool`, while a panic on the window's thread is
+//! not caught here, and a command sent to a lane that ended is answered
+//! with an error at once, so the page never waits for an answer that cannot
+//! come. A command that held the lane past `COMMAND_LANE_WARN_MS`, and so
+//! every command after it, goes into the log by its name and time, never
+//! with its arguments or answer, which can hold keys and notes, and time
+//! the PC slept never counts. Android runs these commands on the webview's
+//! thread for requests, not on the one that draws, so the phone has no
+//! lane.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SendError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use log::warn;
 use tauri::ipc::{Invoke, InvokeResolver};
@@ -215,12 +218,31 @@ impl QuitWait {
     }
 }
 
-/// Waits at a quit for the commands of the core sent before it, at most
-/// `COMMAND_LANE_QUIT_WAIT_SECS`, so a change still waiting for the database
-/// is stored before Vaultime ends, and answers every later one with an
-/// error. Every way of quitting calls it, and only the first wait counts.
-/// From the start of the quit a wait for the window's thread gives up at
-/// once, as this may wait on that thread.
+/// Waits for the lane with `lane`, then for the work of the commands on the
+/// blocking pool with `pool`, at most `wait` for both. Once the lane is
+/// through it handed every async command before to Tauri, which tells
+/// neither when a worker begins one nor when it ends, so the pool takes
+/// work that begins a moment later too, see `commands::wait_at_quit`. The
+/// pool closes also when the lane's wait ran out, so no work starts beside
+/// the quit's last steps. True when both got through.
+fn in_turn(
+    wait: Duration,
+    lane: impl FnOnce(Duration) -> bool,
+    pool: impl FnOnce(Duration) -> bool,
+) -> bool {
+    let deadline = Instant::now() + wait;
+    let lane = lane(wait);
+    let pool = pool(deadline.saturating_duration_since(Instant::now()));
+    lane && pool
+}
+
+/// Waits at a quit for the commands of the core sent before it and for
+/// their work on the blocking pool, at most `COMMAND_LANE_QUIT_WAIT_SECS`
+/// in all, so a change still waiting for the database is stored before
+/// Vaultime ends, and answers every later one with an error. Every way of
+/// quitting calls it, and only the first wait counts. From the start of the
+/// quit a wait for the window's thread gives up at once, as this may wait
+/// on that thread.
 pub fn wait_at_quit<R: Runtime>(app: &AppHandle<R>) {
     crate::main_thread::note_quit();
     let Some(quit) = app.try_state::<QuitWait>() else {
@@ -250,7 +272,13 @@ pub fn invoke_handler<R: Runtime>(
         }
     })?);
     let closed = Arc::clone(&lane);
-    let quit = QuitWait::new(move |wait| closed.close(wait));
+    let quit = QuitWait::new(move |wait| {
+        in_turn(
+            wait,
+            |wait| closed.close(wait),
+            crate::commands::wait_at_quit,
+        )
+    });
     Ok((
         move |invoke| {
             lane.send(invoke);
@@ -457,6 +485,34 @@ mod tests {
         release.send(()).unwrap();
         assert!(lane.close(TEST_WAIT));
         assert!(matches!(next(&reports), Done::Ran(1, ..)));
+    }
+
+    #[test]
+    fn quit_waits_lane_then_pool() {
+        let order = std::cell::RefCell::new(Vec::new());
+        let lane = |wait| {
+            order.borrow_mut().push(("lane", wait));
+            true
+        };
+        let pool = |left| {
+            order.borrow_mut().push(("pool", left));
+            true
+        };
+        assert!(in_turn(TEST_WAIT, lane, pool));
+        let order = order.into_inner();
+        assert_eq!(order[0], ("lane", TEST_WAIT));
+        assert!(order[1].0 == "pool" && order[1].1 <= TEST_WAIT);
+        // The pool closes with no time left once the lane's wait ran out.
+        let mut left = None;
+        let lane = |wait| {
+            std::thread::sleep(wait);
+            false
+        };
+        assert!(!in_turn(Duration::from_millis(20), lane, |wait| {
+            left = Some(wait);
+            true
+        }));
+        assert_eq!(left, Some(Duration::ZERO));
     }
 
     #[test]

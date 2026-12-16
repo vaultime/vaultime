@@ -9,7 +9,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use tauri::{AppHandle, State};
 
-use super::on_blocking_pool;
+use super::on_blocking_pool_unwaited;
 use crate::AppContext;
 use crate::constants::POLL_INTERVAL;
 use crate::db::connection::Database;
@@ -48,7 +48,7 @@ pub async fn newer_release(
         return Ok(None);
     }
     let current = app_context.app_version.clone();
-    on_blocking_pool(move || crate::updates::newer_release(&current)).await
+    on_blocking_pool_unwaited(move || crate::updates::newer_release(&current)).await
 }
 
 /// Downloads the newest version, installs it and starts it, telling the

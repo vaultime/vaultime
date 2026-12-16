@@ -1855,6 +1855,11 @@ pub const MAIN_THREAD_QUIT_LOOK_MS: u64 = 50;
 /// start gives a quitting Vaultime and the 90 seconds systemd gives a
 /// stopping program, with room left to close the sessions and back up.
 pub const COMMAND_LANE_QUIT_WAIT_SECS: u64 = 30;
+/// How long a quit lets work of the commands still begin once the command
+/// lane is through, in milliseconds. A command that is async counts only
+/// once a worker of the async runtime begins it, and no worker waits on
+/// anything, so it begins at once but where games load every core.
+pub const COMMAND_BEGIN_WAIT_MS: u64 = 250;
 /// How long a quit waits for the tracker to finish a tick and its thread to
 /// end, in seconds, before it leaves the running sessions to the next
 /// start, which recovers them. A tick may wait for the database while a

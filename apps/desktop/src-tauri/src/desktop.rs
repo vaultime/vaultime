@@ -481,21 +481,28 @@ pub(crate) fn before_end<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 /// The steps every quit takes, on the thread it runs on: marks the quit and
 /// lets go of the single instance name first, so a start from then on
 /// waits for the lock this quit holds, see `core_lock`, instead of being
-/// handed to this Vaultime as it ends or taking it for one that runs, waits
-/// for the commands the page sent before, see `command_lane::wait_at_quit`,
-/// closes the running sessions, then runs `end`. Each step does its part
-/// once, as a second `destroy` finds no name, the lane is waited for once
-/// and `shutdown` finds nothing more to close, so a quit after another one
-/// only adds its `end`.
+/// handed to this Vaultime as it ends or taking it for one that runs, and
+/// closes the running sessions, as Windows at a shutdown and a logout on
+/// Linux give a quit only seconds. Then it waits for the commands the page
+/// sent before, see `command_lane::wait_at_quit`, a pairing this device
+/// asked for ended, as it would wait for the other PC's player, and runs
+/// `end`. Each step does its part once, as a second `destroy` finds no name,
+/// `shutdown` finds nothing more to close and the lane is waited for once,
+/// so a quit after another one only adds its `end`.
 fn wind_down<R: tauri::Runtime>(app: &tauri::AppHandle<R>, end: impl FnOnce()) {
     in_quit_order(
         crate::core_lock::mark_quit,
         || tauri_plugin_single_instance::destroy(app),
-        || crate::command_lane::wait_at_quit(app),
         || {
             if let Some(engine) = app.try_state::<TrackingEngine>() {
                 engine.shutdown();
             }
+        },
+        || {
+            if let Some(local) = app.try_state::<Arc<crate::pairing::device::Local>>() {
+                local.pairing.joins.cancel_running();
+            }
+            crate::command_lane::wait_at_quit(app);
         },
         end,
     );
@@ -505,14 +512,14 @@ fn wind_down<R: tauri::Runtime>(app: &tauri::AppHandle<R>, end: impl FnOnce()) {
 fn in_quit_order(
     mark: impl FnOnce(),
     let_go: impl FnOnce(),
-    wait: impl FnOnce(),
     close: impl FnOnce(),
+    wait: impl FnOnce(),
     end: impl FnOnce(),
 ) {
     mark();
     let_go();
-    wait();
     close();
+    wait();
     end();
 }
 
@@ -842,18 +849,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quit_lets_go_first() {
+    fn quit_closes_before_wait() {
+        // The wait may outlast the seconds a shutdown of Windows leaves.
         let steps = std::cell::RefCell::new(Vec::new());
         in_quit_order(
             || steps.borrow_mut().push("mark"),
             || steps.borrow_mut().push("let go"),
-            || steps.borrow_mut().push("wait"),
             || steps.borrow_mut().push("close"),
+            || steps.borrow_mut().push("wait"),
             || steps.borrow_mut().push("end"),
         );
         assert_eq!(
             steps.into_inner(),
-            ["mark", "let go", "wait", "close", "end"]
+            ["mark", "let go", "close", "wait", "end"]
         );
     }
 
