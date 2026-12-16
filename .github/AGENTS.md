@@ -42,7 +42,8 @@ Rules for `.github/`, CI, the release and their actions. They add to the root `A
 
 ## Release
 
-- A tag has to name a commit main holds.
+- A tag has to name a commit main holds. It publishes only once every build
+  passed.
 - `server-image.yml` publishes the server image to GHCR for x86 and ARM
   when the release runs it for a tag, once the checks and the app builds
   passed, or as `edge` by hand.

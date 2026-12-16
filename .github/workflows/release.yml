@@ -540,11 +540,17 @@ jobs:
 
   # An app of this version turns an older server away, so the release waits
   # for the server image too. A manual run skips the image and still checks
-  # its files here.
+  # its files here. It publishes only once every build and check passed,
+  # never after one that failed, was cancelled or never got a runner.
   publish:
     name: Publish release
     needs: [windows, linux, linux-smoke, android, android-smoke, macos, server-image]
-    if: ${{ !failure() && !cancelled() }}
+    if: >-
+      !cancelled()
+      && needs.windows.result == 'success' && needs.linux.result == 'success'
+      && needs.linux-smoke.result == 'success' && needs.android.result == 'success'
+      && needs.android-smoke.result == 'success' && needs.macos.result == 'success'
+      && (needs.server-image.result == 'success' || github.event_name != 'push')
     runs-on: ubuntu-24.04
     timeout-minutes: 15 # runs 0.4 min, 2 with the upload
     permissions:
