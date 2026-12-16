@@ -135,17 +135,36 @@ export function JournalPage() {
     recapAsked && setting(SETTINGS.monthRecapPutAway) !== monthKey(recapAsked.year, recapAsked.month)
       ? monthKey(recapAsked.year, recapAsked.month)
       : null;
+  // The last read of the month, with what it was read for. Only the
+  // sessions change a past month, so the week's reads while a game runs
+  // take it as it is, still landing with the week.
+  const recapRead = useRef<{
+    key: string;
+    sessions: Session[];
+    attempt: number;
+    read: Promise<MonthRecapRead>;
+  } | null>(null);
   useEffect(() => {
     let cancelled = false;
     // A month that does not read leaves the week to show, with its notice in the recap's place.
     const asked = parseMonthKey(recapKey);
-    const recap: Promise<MonthRecapRead | null> =
-      recapKey && asked
-        ? api.getMonthPlay(asked.year, asked.month + 1).then(
-            (month) => ({ key: recapKey, stats: monthStats(asked.year, asked.month, month), now: new Date() }),
-            (error) => ({ key: recapKey, error: describeError(error) }),
-          )
-        : Promise.resolve(null);
+    let recap: Promise<MonthRecapRead | null> = Promise.resolve(null);
+    if (recapKey && asked) {
+      let last = recapRead.current;
+      if (last?.key !== recapKey || last.sessions !== sessions || last.attempt !== attempt) {
+        const read = api.getMonthPlay(asked.year, asked.month + 1).then(
+          (month): MonthRecapRead => ({ key: recapKey, stats: monthStats(asked.year, asked.month, month), now: new Date() }),
+          (error): MonthRecapRead => {
+            // A month that did not read goes again with the week's next read.
+            if (recapRead.current?.read === read) recapRead.current = null;
+            return { key: recapKey, error: describeError(error) };
+          },
+        );
+        last = { key: recapKey, sessions, attempt, read };
+        recapRead.current = last;
+      }
+      recap = last.read;
+    }
     Promise.all([api.getJournalWeek(monday), recap])
       .then(([play, month]) => {
         if (cancelled) return;

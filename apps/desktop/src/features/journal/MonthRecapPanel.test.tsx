@@ -4,7 +4,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { SETTINGS_UNREAD } from "@/features/settings/settings-context";
-import { ACTIVE_POLL_MS, HOUR_MS } from "@/lib/constants";
+import { ACTIVE_POLL_MS, HOUR_MS, LIVE_TOTALS_REFRESH_MS } from "@/lib/constants";
 import { formatHoursMinutes } from "@/lib/time";
 import type { ActiveSessions, Game, MonthPlay } from "@/lib/types";
 import { failing, loadSampleData, openApp } from "@/test/app";
@@ -146,6 +146,36 @@ describe("the recap of a month", () => {
     await act(() => vi.advanceTimersByTimeAsync(ACTIVE_POLL_MS));
     await waitFor(() => expect(screen.queryByRole("region", { name: "Your November" })).toBeNull(), { timeout: 8000 });
     expect(reads.answered).toBeGreaterThan(before);
+  });
+
+  it("reads month once while playing", { timeout: 20_000 }, async () => {
+    // A game runs, so the week is read again every minute, and the month only when the sessions change.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    changeMonth((play) => play);
+    let weeks = 0;
+    changeAnswer("get_journal_week", (week) => {
+      weeks += 1;
+      return week;
+    });
+    await openJournal();
+    await recap();
+    const [asked, read] = [reads.asked, weeks];
+    await act(() => vi.advanceTimersByTimeAsync(LIVE_TOTALS_REFRESH_MS));
+    await waitFor(() => expect(weeks).toBeGreaterThan(read));
+    await settle();
+    expect(reads.asked).toBe(asked);
+    expect(screen.getByRole("region", { name: "Your November" })).toBeTruthy();
+  });
+
+  it("reads failed month again while playing", { timeout: 20_000 }, async () => {
+    // The week's next read, a minute on, takes the month again without Try again.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    failing.add("get_month_play");
+    await openJournal();
+    expect(await screen.findByText(/^Your November could not be read: Get_month_play failed/)).toBeTruthy();
+    failing.clear();
+    await act(() => vi.advanceTimersByTimeAsync(LIVE_TOTALS_REFRESH_MS));
+    expect(await recap()).toBeTruthy();
   });
 
   it("names no hidden games", { timeout: 20_000 }, async () => {
