@@ -6,7 +6,7 @@ import { Download, ExternalLink, Loader2, RefreshCw } from "lucide-react";
 import { PageRow } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import { useUpdates } from "@/features/updates/update-context";
-import { DOWNLOAD_PAGE_URL } from "@/lib/constants";
+import { DOWNLOAD_PAGE_URL, UPDATE_SPOKEN_STEP_PERCENT } from "@/lib/constants";
 import { openUrl } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import { formatClockTime } from "@/lib/time";
@@ -55,12 +55,13 @@ function ManagedUpdatesRow({ managedBy }: { managedBy: string }) {
   );
 }
 
-/** What the row says while `version` installs, by its `step`. */
-function installingHint(version: string | null, step: UpdateStep | null): string {
+/** What the row says while `version` installs, by its `step`, the download's share rounded down to steps of `stepPercent`. */
+function installingHint(version: string | null, step: UpdateStep | null, stepPercent = 1): string {
   const restarts = "Vaultime restarts when it is done.";
   if (step?.step !== "downloading") return `Installing version ${version}. ${restarts}`;
   if (step.percent === null) return `Downloading version ${version}. ${restarts}`;
-  return `Downloading version ${version}, ${step.percent} %. ${restarts}`;
+  const percent = Math.floor(step.percent / stepPercent) * stepPercent;
+  return `Downloading version ${version}, ${percent} %. ${restarts}`;
 }
 
 /** Where the update check stands, with a button to look now or to install. */
@@ -84,7 +85,24 @@ export function UpdatesRow() {
 
   const busy = status === "checking" || status === "installing";
   return (
-    <PageRow label="Updates" hint={<span className={status === "failed" ? "text-amber" : undefined}>{hint}</span>}>
+    <PageRow
+      label="Updates"
+      hint={
+        // A screen reader hears the hint as it changes.
+        <span role="status" className={status === "failed" ? "text-amber" : undefined}>
+          {status === "installing" ? (
+            // It hears the download's share at every step, not at every percent. The
+            // spoken copy keeps its node, so a step is not said again as the percent moves on.
+            <>
+              <span aria-hidden="true">{hint}</span>
+              <span className="sr-only">{installingHint(version, step, UPDATE_SPOKEN_STEP_PERCENT)}</span>
+            </>
+          ) : (
+            hint
+          )}
+        </span>
+      }
+    >
       {version && status !== "checking" ? (
         <Button size="sm" onClick={() => void install()} disabled={busy}>
           {status === "installing" ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}

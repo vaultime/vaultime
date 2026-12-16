@@ -99,6 +99,9 @@ export const WINDOW_WAIT_EVENT = "window-wait";
 /** How often a running app looks for a new version. The first look is right at start. */
 export const UPDATE_CHECK_INTERVAL_MS = 6 * HOUR_MS;
 
+/** How far an update's download moves before a screen reader hears its share again, in percent, as it moves by one. */
+export const UPDATE_SPOKEN_STEP_PERCENT = 10;
+
 // Tracking
 
 /** How often the UI asks for running sessions. Same as POLL_INTERVAL in constants.rs. */

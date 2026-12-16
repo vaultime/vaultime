@@ -12,23 +12,28 @@ vi.mock("@tauri-apps/plugin-log", () => ({ warn: vi.fn(async () => {}) }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(async () => {}) }));
 vi.mock("@/lib/tauri", () => ({ newerRelease: vi.fn(async (): Promise<string | null> => null) }));
 
+/** The row as of `state`, with a rerender to a later one. */
 function renderRow(state: Partial<UpdateState>) {
-  const value: UpdateState = {
-    status: "current",
-    version: null,
-    step: null,
-    error: null,
-    checkedAt: null,
-    managedBy: null,
-    check: vi.fn(async () => {}),
-    install: vi.fn(async () => {}),
-    ...state,
+  const row = (next: Partial<UpdateState>) => {
+    const value: UpdateState = {
+      status: "current",
+      version: null,
+      step: null,
+      error: null,
+      checkedAt: null,
+      managedBy: null,
+      check: vi.fn(async () => {}),
+      install: vi.fn(async () => {}),
+      ...next,
+    };
+    return (
+      <UpdateContext.Provider value={value}>
+        <UpdatesRow />
+      </UpdateContext.Provider>
+    );
   };
-  render(
-    <UpdateContext.Provider value={value}>
-      <UpdatesRow />
-    </UpdateContext.Provider>,
-  );
+  const view = render(row(state));
+  return { rerender: (next: Partial<UpdateState>) => view.rerender(row(next)) };
 }
 
 describe("UpdatesRow", () => {
@@ -56,16 +61,37 @@ describe("UpdatesRow", () => {
     expect(screen.getByText("Downloading version 0.9.0, 42 %. Vaultime restarts when it is done.")).toBeTruthy();
   });
 
+  it("says download progress in steps", () => {
+    // A screen reader hears the share move, every tenth and not every percent.
+    renderRow({ status: "installing", version: "0.9.0", step: { step: "downloading", percent: 42 } });
+    expect(screen.getByRole("status").textContent).toContain("Downloading version 0.9.0, 40 %.");
+    expect(screen.getByText(/, 42 %\./).getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("says each step once", () => {
+    // The spoken copy keeps its node from the step on, or the step is said again as a new node.
+    const { rerender } = renderRow({ status: "installing", version: "0.9.0", step: { step: "downloading", percent: 10 } });
+    const spoken = screen.getByText(/, 10 %\./, { ignore: '[aria-hidden="true"]' });
+    rerender({ status: "installing", version: "0.9.0", step: { step: "downloading", percent: 11 } });
+    expect(screen.getByText(/, 10 %\./, { ignore: '[aria-hidden="true"]' })).toBe(spoken);
+  });
+
+  it("says each hint as it changes", () => {
+    // The row's words, from a check to an answer, stand in a live region.
+    renderRow({ status: "checking" });
+    expect(screen.getByRole("status").textContent).toBe("Looking for a new version.");
+  });
+
   it("downloads without known size", () => {
     // The server names no size.
     renderRow({ status: "installing", version: "0.9.0", step: { step: "downloading", percent: null } });
-    expect(screen.getByText("Downloading version 0.9.0. Vaultime restarts when it is done.")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain("Downloading version 0.9.0. Vaultime restarts when it is done.");
   });
 
   it("installs once downloaded", () => {
     // The download is in.
     renderRow({ status: "installing", version: "0.9.0", step: { step: "installing" } });
-    expect(screen.getByText("Installing version 0.9.0. Vaultime restarts when it is done.")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain("Installing version 0.9.0. Vaultime restarts when it is done.");
     expect(screen.getByRole("button", { name: "Update and restart" })).toHaveProperty("disabled", true);
   });
 
