@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Builds the desktop app with the Tauri action for the release, with the
+# updater's archives signed by the key installed apps hold when the step
+# gives TAURI_SIGNING_PRIVATE_KEY and its password in its env. A tag needs
+# the key, so installed apps can check its update. A manual run builds
+# without it.
+
+name: Build the desktop app
+description: Builds the app for the release, with the updater's archives when the signing key is there.
+
+inputs:
+  args:
+    description: More arguments for tauri build, like a target.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Check the updater's signing key
+      id: signing
+      shell: bash
+      run: |
+        if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+          echo "args=--config src-tauri/tauri.updater.conf.json" >> "$GITHUB_OUTPUT"
+        elif [ "$GITHUB_REF_TYPE" = tag ]; then
+          echo "::error::Add the TAURI_SIGNING_PRIVATE_KEY secret before tagging a release."
+          exit 1
+        fi
+    - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1
+      with:
+        projectPath: apps/desktop
+        args: ${{ inputs.args }} ${{ steps.signing.outputs.args }}

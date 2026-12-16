@@ -83,29 +83,10 @@ jobs:
         working-directory: apps/desktop
         run: npm ci
 
-      # Updater artifacts need the signing key. Tagged releases require it so
-      # installed apps can verify updates. Manual runs build without it.
-      - name: Check updater signing key
-        id: signing
-        shell: bash
+      - uses: ./.github/actions/tauri-build
         env:
-          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-        run: |
-          if [ -n "$KEY" ]; then
-            echo "args=--config src-tauri/tauri.updater.conf.json" >> "$GITHUB_OUTPUT"
-          elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
-            echo "::error::Add the TAURI_SIGNING_PRIVATE_KEY secret before tagging a release."
-            exit 1
-          fi
-
-      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          projectPath: apps/desktop
-          args: ${{ steps.signing.outputs.args }}
 
       # The MSI first, on a runner without an earlier install, as the NSIS
       # setup notes its folder where the MSI would take it from.
@@ -167,27 +148,10 @@ jobs:
         working-directory: apps/desktop
         run: npm ci
 
-      - name: Check updater signing key
-        id: signing
-        shell: bash
+      - uses: ./.github/actions/tauri-build
         env:
-          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-        run: |
-          if [ -n "$KEY" ]; then
-            echo "args=--config src-tauri/tauri.updater.conf.json" >> "$GITHUB_OUTPUT"
-          elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
-            echo "::error::Add the TAURI_SIGNING_PRIVATE_KEY secret before tagging a release."
-            exit 1
-          fi
-
-      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          projectPath: apps/desktop
-          args: ${{ steps.signing.outputs.args }}
 
       - name: Keep packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -503,25 +467,12 @@ jobs:
       # The updater installs the app from an archive of it, signed with the
       # key installed apps hold, as on Windows and Linux. The universal app
       # serves Apple silicon and Intel Macs alike.
-      - name: Check updater signing key
-        id: signing
-        env:
-          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-        run: |
-          if [ -n "$KEY" ]; then
-            echo "args=--config src-tauri/tauri.updater.conf.json" >> "$GITHUB_OUTPUT"
-          elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
-            echo "::error::Add the TAURI_SIGNING_PRIVATE_KEY secret before tagging a release."
-            exit 1
-          fi
-
-      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1
+      - uses: ./.github/actions/tauri-build
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          projectPath: apps/desktop
-          args: --target universal-apple-darwin --bundles app,dmg ${{ steps.signing.outputs.args }}
+          args: --target universal-apple-darwin --bundles app,dmg
 
       # An app of another certificate would be another app to macOS, so
       # this stops a release whose secret holds one, as the pinned digest
