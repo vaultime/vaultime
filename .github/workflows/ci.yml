@@ -306,7 +306,8 @@ jobs:
           cargo clippy --locked --target aarch64-linux-android --all-targets --features google-play -- -D warnings
 
   # The Android app, built with the runner's SDK and NDK and started in the
-  # emulator. Its APK and what the screen showed stay with the run.
+  # emulator, which boots while the app builds. Its APK and what the screen
+  # showed stay with the run.
   android-app:
     name: Android app
     if: ${{ github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/') }}
@@ -356,6 +357,7 @@ jobs:
           shared-key: android-app
           android-kept: true
           cache-on-failure: true
+      - uses: ./.github/actions/android-emulator-boot
       - name: Build the APK
         id: build
         uses: ./.github/actions/android-build

@@ -371,6 +371,8 @@ jobs:
             apps/api
           shared-key: android-app
           android-kept: true
+      # Boots while the APKs come in.
+      - uses: ./.github/actions/android-emulator-boot
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: vaultime-android

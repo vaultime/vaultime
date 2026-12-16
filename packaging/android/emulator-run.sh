@@ -12,8 +12,8 @@
 # tell it of both. When a check fails, it says whether the emulator still
 # runs, what adb sees, how much memory and disk the runner has left and
 # what the kernel ended for memory, so the log tells an emulator that died,
-# whose own output stands above, from a fault of the app. It never runs a
-# check again.
+# whose own output the job prints after, from a fault of the app. It never
+# runs a check again.
 #
 #   packaging/android/emulator-run.sh <screenshot.png> <apk> [apk ...]
 set -euo pipefail
@@ -31,7 +31,7 @@ package=org.vaultime.app
 # What the runner shows of the emulator and of its own room.
 describe_runner() {
   echo "--- the emulator"
-  pgrep -af qemu-system || echo "no emulator runs any more, its own output stands above"
+  pgrep -af qemu-system || echo "no emulator runs any more, the job prints its own output after"
   echo "--- adb"
   adb devices -l || true
   echo "--- memory"
