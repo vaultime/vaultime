@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# The linters of CI's Scripts and workflows job, pinned so a new check never
+# fails a change that did not touch what it flags. Locally:
+#   uvx --from shellcheck-py==0.12.0.1 shellcheck <scripts>
+#   uvx --from actionlint-py==1.7.12.25 actionlint
+shellcheck-py==0.12.0.1
+actionlint-py==1.7.12.25

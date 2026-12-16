@@ -440,10 +440,6 @@ jobs:
       DATABASE_URL: postgres://vaultime:tests@127.0.0.1:5432/vaultime
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      # The dev helpers, the Linux, Android, macOS and Windows package scripts and the install script of the website.
-      - name: Shell scripts
-        working-directory: .
-        run: shellcheck scripts/*.sh scripts/linux-check/check.sh packaging/linux/*.sh packaging/android/*.sh packaging/macos/*.sh packaging/windows/*.sh deploy/vps/install-site.sh
       - uses: ./.github/actions/rust
         with:
           workspaces: apps/api
@@ -469,6 +465,25 @@ jobs:
         if: failure() && steps.test.outcome == 'failure'
         working-directory: .
         run: node scripts/cargo-test-report.mjs apps/api "$RUNNER_TEMP/api-tests.log"
+
+  # The shell scripts of the repo, and the workflows with the scripts of
+  # their steps, with the ShellCheck and actionlint of
+  # .github/linters/requirements.txt.
+  lint:
+    name: Scripts and workflows
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.ref, 'refs/pull/') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install the linters
+        run: |
+          python3 -m venv "$RUNNER_TEMP/linters"
+          "$RUNNER_TEMP/linters/bin/pip" install --quiet --require-virtualenv -r .github/linters/requirements.txt
+          echo "$RUNNER_TEMP/linters/bin" >> "$GITHUB_PATH"
+      - name: Shell scripts
+        run: shellcheck scripts/*.sh scripts/linux-check/*.sh packaging/*/*.sh deploy/vps/install-site.sh
+      - name: Workflows
+        run: actionlint -shellcheck "$(command -v shellcheck)"
 
   licenses:
     name: Licenses

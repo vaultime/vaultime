@@ -84,6 +84,17 @@ updates:
       android-libraries:
         patterns: ["*"]
 
+  # The linters of CI's Scripts and workflows job.
+  - package-ecosystem: pip
+    directory: /.github/linters
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: ci
+    groups:
+      linters:
+        patterns: ["*"]
+
   # The workflows and the actions they share.
   - package-ecosystem: github-actions
     directories: ["/", "/.github/actions/*"]

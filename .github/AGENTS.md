@@ -22,6 +22,8 @@ Rules for `.github/`, CI, the release and their actions. They add to the root `A
   `.github/actions/rust`, which installs the pinned toolchain.
 - Windows runs the core's tests with its temp folder on the drive of the
   checkout, as the system drive made them take eight times as long.
+- ShellCheck and actionlint come in the versions of
+  `.github/linters/requirements.txt`.
 
 ## Release
 
