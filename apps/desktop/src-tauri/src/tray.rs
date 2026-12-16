@@ -42,6 +42,8 @@ pub enum ShowCause {
     SecondStart,
     /// This start, which came without `MINIMIZED_ARG`.
     Start,
+    /// This start, which an update the player asked for restarted.
+    Update,
     /// Settings in the menu bar of a Mac.
     #[cfg_attr(
         not(target_os = "macos"),
@@ -71,6 +73,7 @@ impl std::fmt::Display for ShowCause {
             ShowCause::TrayFound => f.write_str("the games found in the tray menu"),
             ShowCause::SecondStart => f.write_str("a second start of Vaultime"),
             ShowCause::Start => write!(f, "this start, without {MINIMIZED_ARG}"),
+            ShowCause::Update => f.write_str("the update that restarted Vaultime"),
             ShowCause::MacMenu => f.write_str("Settings in the menu bar"),
             ShowCause::MacReopen => f.write_str("the Dock or opening Vaultime again"),
             ShowCause::Rebuilt => f.write_str("the window built again"),

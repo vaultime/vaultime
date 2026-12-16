@@ -259,7 +259,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     tell_left_update_failure(&core.context);
     // The window shows at the end of the setup unless the login item started
     // Vaultime, so the first backup goes where the player picked.
-    if !tray::started_minimized() {
+    let shown_by = shown_by(&core.context);
+    if shown_by.is_some() {
         crate::backup::guarded::note_window_shown();
     }
     boot::start_automatic_backups(Arc::clone(&database), core.assets(), core.context.clone());
@@ -306,10 +307,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // Opening Vaultime again shows the window of this instance.
     app.manage(tray::create(app.handle()));
     prepare_main_window(app.handle());
-    if tray::started_minimized() {
-        tray::start_minimized(app.handle());
-    } else {
-        tray::show_main_window(app.handle(), tray::ShowCause::Start);
+    match shown_by {
+        Some(cause) => tray::show_main_window(app.handle(), cause),
+        None => tray::start_minimized(app.handle()),
     }
     boot::start_upkeep(app.handle().clone(), database);
     crate::main_thread::watch(app.handle());
@@ -318,6 +318,19 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     crate::appimage::copy_works();
 
     Ok(())
+}
+
+/// What shows the window once this start is set up, none for one from the
+/// login item, which leaves it out of sight. An update the player asked for
+/// restarts with the login item's argument too, but shows it.
+fn shown_by(context: &crate::AppContext) -> Option<tray::ShowCause> {
+    if crate::update_install::restarted(&context.app_dir, &context.app_version) {
+        Some(tray::ShowCause::Update)
+    } else if tray::started_minimized() {
+        None
+    } else {
+        Some(tray::ShowCause::Start)
+    }
 }
 
 /// Holds what the main window and its page need while Vaultime runs: its

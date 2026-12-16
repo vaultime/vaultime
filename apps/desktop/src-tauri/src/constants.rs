@@ -777,9 +777,12 @@ pub const UPDATE_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// File in the data folder that says why the installer of an update did
 /// not start after Vaultime quit for it, which the next start shows once.
 pub const UPDATE_FAILURE_FILE: &str = "update-failed.txt";
-/// Most of `UPDATE_FAILURE_FILE` a start reads, as a damaged file may be
-/// large.
-pub const UPDATE_FAILURE_MAX_BYTES: u64 = 4096;
+/// File in the data folder that names the version an update restarts into,
+/// whose start then shows the window.
+pub const UPDATE_RESTART_FILE: &str = "update-restart.txt";
+/// Most of `UPDATE_FAILURE_FILE` and `UPDATE_RESTART_FILE` a start reads, as
+/// a damaged file may be large.
+pub const UPDATE_NOTE_MAX_BYTES: u64 = 4096;
 /// Setting that keeps Steam screenshots out of the journal with `false`.
 /// Same as `SETTINGS.journalScreenshots` in `lib/settings.ts`.
 pub const JOURNAL_SCREENSHOTS_SETTING: &str = "journal_steam_screenshots";

@@ -17,7 +17,10 @@
 //! data folder (`UPDATE_FAILURE_FILE`), which that start shows
 //! (`left_failure`). On macOS and Linux the updater replaces the app in
 //! place, and Vaultime starts it through a restart, whose `RunEvent::Exit`
-//! quits as ever.
+//! quits as ever. Either way the new version gets the arguments of the start
+//! before it, so one from the login item would stay in the tray: the install
+//! notes the version it restarts into (`UPDATE_RESTART_FILE`), whose start
+//! shows the window (`restarted`).
 //!
 //! The command is async, so it leaves the command lane as it starts, and
 //! the install runs on the blocking pool: the quit waits for the lane,
@@ -42,7 +45,8 @@ use tauri_plugin_updater::{Error as UpdaterError, UpdaterExt};
 
 use crate::AppContext;
 use crate::constants::{
-    UPDATE_FAILURE_FILE, UPDATE_FAILURE_MAX_BYTES, UPDATE_STALL_TIMEOUT, WEBSITE_URL,
+    UPDATE_FAILURE_FILE, UPDATE_NOTE_MAX_BYTES, UPDATE_RESTART_FILE, UPDATE_STALL_TIMEOUT,
+    WEBSITE_URL,
 };
 use crate::error::VaultimeError;
 
@@ -259,6 +263,9 @@ pub async fn install<R: Runtime>(
         .await
         .map_err(failed)?;
     tell(&on_step, UpdateStep::Installing);
+    if let Some(context) = app.try_state::<AppContext>() {
+        note_restart(&context.app_dir, &version);
+    }
     let (quitting, installing) = (app.clone(), version.clone());
     tauri::async_runtime::spawn_blocking(move || {
         let installed = catch_unwind(AssertUnwindSafe(|| update.install(&bytes)));
@@ -336,14 +343,14 @@ fn start_again<R: Runtime>(app: &AppHandle<R>, version: &str, why: &str) -> ! {
 
 /// Leaves in the data folder `app_dir` that the installer of `version` did
 /// not start, as `why` says, for the next start, in at most
-/// `UPDATE_FAILURE_MAX_BYTES`.
+/// `UPDATE_NOTE_MAX_BYTES`.
 fn note_failure(app_dir: &Path, version: &str, why: &str) {
     let why: String = why
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     let mut note = format!("{version}\n{why}");
-    let mut end = usize::try_from(UPDATE_FAILURE_MAX_BYTES).unwrap_or(usize::MAX);
+    let mut end = usize::try_from(UPDATE_NOTE_MAX_BYTES).unwrap_or(usize::MAX);
     if note.len() > end {
         while !note.is_char_boundary(end) {
             end -= 1;
@@ -355,6 +362,41 @@ fn note_failure(app_dir: &Path, version: &str, why: &str) {
     }
 }
 
+/// Leaves in the data folder `app_dir` that the update the player asked for
+/// restarts into `version`, for `restarted`.
+fn note_restart(app_dir: &Path, version: &str) {
+    if let Err(error) = fs::write(app_dir.join(UPDATE_RESTART_FILE), version) {
+        log::warn!("the window may stay in the tray after the update: {error}");
+    }
+}
+
+/// Whether this start, of version `current`, is the restart of an update the
+/// player asked for, by the note in the data folder `app_dir`, which goes.
+/// One that names another version is of an install that failed, so a later
+/// start from the login item stays out of sight.
+pub(crate) fn restarted(app_dir: &Path, current: &str) -> bool {
+    take_note(&app_dir.join(UPDATE_RESTART_FILE)).is_some_and(|version| version == current)
+}
+
+/// Reads the note an update left at `path` and removes it, none when there
+/// was none or when it cannot be removed, as it would count at every start.
+/// One that does not read is empty.
+fn take_note(path: &Path) -> Option<String> {
+    let mut note = String::new();
+    let read = File::open(path)
+        .and_then(|file| file.take(UPDATE_NOTE_MAX_BYTES).read_to_string(&mut note));
+    match read {
+        Err(error) if error.kind() == ErrorKind::NotFound => return None,
+        Err(error) => log::warn!("the note an update left did not read: {error}"),
+        Ok(_) => {}
+    }
+    if let Err(error) = fs::remove_file(path) {
+        log::warn!("the note an update left stays: {error}");
+        return None;
+    }
+    Some(note)
+}
+
 /// What a start of version `current` says of an installer that did not
 /// start after the run before quit for it, read from the data folder
 /// `app_dir` and removed, none when there was none. A note that is damaged,
@@ -364,23 +406,7 @@ fn note_failure(app_dir: &Path, version: &str, why: &str) {
     allow(dead_code, reason = "only Windows quits before an installer")
 )]
 pub(crate) fn left_failure(app_dir: &Path, current: &str) -> Option<String> {
-    let path = app_dir.join(UPDATE_FAILURE_FILE);
-    let mut note = String::new();
-    let read = File::open(&path).and_then(|file| {
-        file.take(UPDATE_FAILURE_MAX_BYTES)
-            .read_to_string(&mut note)
-    });
-    match read {
-        Err(error) if error.kind() == ErrorKind::NotFound => return None,
-        Err(error) => {
-            log::warn!("the note of an update that did not install did not read: {error}");
-        }
-        Ok(_) => {}
-    }
-    if let Err(error) = fs::remove_file(&path) {
-        log::warn!("the note of an update that did not install stays: {error}");
-        return None;
-    }
+    let note = take_note(&app_dir.join(UPDATE_FAILURE_FILE))?;
     let (version, why) = note.split_once('\n')?;
     let version = semver::Version::parse(version).ok()?;
     let why: String = why.chars().filter(|c| !c.is_control()).collect();
@@ -528,6 +554,24 @@ mod tests {
     }
 
     #[test]
+    fn restart_shows_window_once() {
+        let dir = crate::test_support::scratch("update-restart-note");
+        fs::create_dir_all(&*dir).unwrap();
+        assert!(!restarted(&dir, "0.9.1"));
+        note_restart(&dir, "0.9.1");
+        assert!(restarted(&dir, "0.9.1"));
+        assert!(!restarted(&dir, "0.9.1"));
+        // The install failed, so the old version starts with the system.
+        note_restart(&dir, "0.9.1");
+        assert!(!restarted(&dir, "0.9.0"));
+        assert!(!dir.join(UPDATE_RESTART_FILE).exists());
+        // A damaged note goes too.
+        fs::write(dir.join(UPDATE_RESTART_FILE), [0xff, 0xfe]).unwrap();
+        assert!(!restarted(&dir, "0.9.1"));
+        assert!(!dir.join(UPDATE_RESTART_FILE).exists());
+    }
+
+    #[test]
     fn next_start_says_failure() {
         let dir = crate::test_support::scratch("update-failure-note");
         fs::create_dir_all(&*dir).unwrap();
@@ -562,11 +606,11 @@ mod tests {
         // The reason ends in a letter of two bytes across the cap.
         let dir = crate::test_support::scratch("update-failure-long");
         fs::create_dir_all(&*dir).unwrap();
-        let cap = usize::try_from(UPDATE_FAILURE_MAX_BYTES).unwrap();
+        let cap = usize::try_from(UPDATE_NOTE_MAX_BYTES).unwrap();
         let why = format!("{}\u{e4}", "x".repeat(cap - "0.9.0\n".len() - 1));
         note_failure(&dir, "0.9.0", &why);
         let written = fs::metadata(dir.join(UPDATE_FAILURE_FILE)).unwrap().len();
-        assert!(written <= UPDATE_FAILURE_MAX_BYTES, "{written}");
+        assert!(written <= UPDATE_NOTE_MAX_BYTES, "{written}");
         let said = left_failure(&dir, "0.8.0").unwrap();
         assert!(said.contains(&"x".repeat(cap - "0.9.0\n".len() - 1)));
         assert!(!said.contains('\u{e4}'));

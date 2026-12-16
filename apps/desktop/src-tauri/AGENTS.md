@@ -133,7 +133,10 @@ Rules that span the core. They add to the invariants of the root.
   after that leaves a Vaultime that tracks nothing more, so it starts again
   at once in the version it has, and that start says why from
   `UPDATE_FAILURE_FILE` on a thread of its own once tracking runs. macOS and
-  Linux restart through `RunEvent::Exit` once the app is replaced.
+  Linux restart through `RunEvent::Exit` once the app is replaced. A restart
+  hands on the arguments of the start before it, also the login item's
+  `--minimized`, so the install notes the version it restarts into
+  (`UPDATE_RESTART_FILE`), and only a start of that version shows the window.
   `install_update` is async and installs on the blocking pool, as the quit
   waits for the command lane and the install on macOS posts to the window's
   thread. A program a package manager brings takes no install
