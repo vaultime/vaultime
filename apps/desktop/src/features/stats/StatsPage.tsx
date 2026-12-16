@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { ChevronLeft, ChevronRight, GalleryVerticalEnd, Share } from "lucide-react";
 import { ActiveIdleLegend } from "@/components/charts/PlayBars";
@@ -155,9 +155,14 @@ export function StatsPage() {
     const key = monthKey(year, month);
     setPickedMonth(key === monthKey(thisMonth.year, thisMonth.month) ? null : key);
   };
+  // The title, which takes the focus from a bar of the year that opened a
+  // month, as the bar goes once the month shows.
+  const heading = useRef<HTMLHeadingElement>(null);
+  const focusHeading = useRef(false);
   const openMonth = (year: number, month: number) => {
     goToMonth(year, month);
     setView("month");
+    focusHeading.current = true;
   };
   // The play on the page, which stays until the next comes, so the header
   // and its steps stay while another month or year is read.
@@ -269,6 +274,15 @@ export function StatsPage() {
     if (nothingToShare) setSharing(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once it turns true, setSharing is new each render
   }, [nothingToShare]);
+  // The month shows its play, or why it could not be read, in place of the year's bars.
+  const monthShows = view === "month" && (fresh || playError !== null);
+  useEffect(() => {
+    // A month left before it showed takes no focus when it opens later.
+    if (view !== "month") focusHeading.current = false;
+    if (!monthShows || !focusHeading.current) return;
+    focusHeading.current = false;
+    heading.current?.focus();
+  }, [view, monthShows]);
 
   const failed = playError && (
     <Notice tone="warning">
@@ -363,6 +377,7 @@ export function StatsPage() {
   return (
     <div className="pb-16">
       <PageHeader
+        headingRef={heading}
         overline={
           allHeaded
             ? all?.firstDay

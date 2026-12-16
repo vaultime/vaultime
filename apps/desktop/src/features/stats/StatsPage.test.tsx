@@ -136,8 +136,43 @@ describe("the month view", () => {
     const bar = within(screen.getByRole("list", { name: /^Active and idle time for each month of / })).getAllByRole(
       "listitem",
     )[new Date().getMonth()];
-    fireEvent.click(within(bar).getByRole("button", { name: /\. Enter opens this month$/ }));
-    await heading("This month");
+    const open = within(bar).getByRole("button", { name: /\. Enter opens this month$/ });
+    open.focus();
+    fireEvent.click(open);
+    // The bar goes with the year, so the focus goes to the title, not to the page's body.
+    const title = await heading("This month");
+    await waitFor(() => expect(document.activeElement).toBe(title));
+  });
+
+  it("focuses no month left early", { timeout: 20_000 }, async () => {
+    // The month is still read when the player goes back to the year, so it opens later from Month.
+    type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+    const answer = internals.invoke;
+    const waiting: (() => void)[] = [];
+    internals.invoke = (cmd, args) =>
+      cmd === "get_month_play"
+        ? new Promise((resolve) => waiting.push(() => resolve(answer(cmd, args))))
+        : answer(cmd, args);
+    try {
+      await openStats();
+      const bar = within(screen.getByRole("list", { name: /^Active and idle time for each month of / })).getAllByRole(
+        "listitem",
+      )[new Date().getMonth()];
+      fireEvent.click(within(bar).getByRole("button", { name: /\. Enter opens this month$/ }));
+      await settle();
+      fireEvent.click(screen.getByRole("button", { name: "Year" }));
+      await settle();
+      const month = screen.getByRole("button", { name: "Month" });
+      month.focus();
+      fireEvent.click(month);
+      act(() => waiting.forEach((each) => each()));
+      await heading("This month");
+      await settle();
+      expect(document.activeElement).toBe(month);
+    } finally {
+      internals.invoke = answer;
+    }
   });
 
   it("shares the month", { timeout: 20_000 }, async () => {
