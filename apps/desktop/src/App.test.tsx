@@ -41,7 +41,9 @@ describe("every page", () => {
     // The page's reads have come back, so a failed one shows by now.
     await settle();
     expect(screen.queryAllByText(/did not load|could not be read|could not read/).map((line) => line.textContent)).toEqual([]);
-    expect(screen.queryAllByRole("alert").map((line) => line.textContent)).toEqual([]);
+    // An empty one only waits for what it may have to say.
+    const alerts = screen.queryAllByRole("alert").map((line) => line.textContent);
+    expect(alerts.filter((text) => text !== "")).toEqual([]);
     expect(errors).not.toHaveBeenCalled();
   });
 });

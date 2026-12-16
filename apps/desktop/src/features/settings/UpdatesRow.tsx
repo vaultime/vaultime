@@ -88,28 +88,36 @@ export function UpdatesRow() {
     <PageRow
       label="Updates"
       hint={
-        // A screen reader hears the hint as it changes.
-        <span role="status" className={status === "failed" ? "text-amber" : undefined}>
-          {status === "installing" ? (
-            // It hears the download's share at every step, not at every percent. The
-            // spoken copy keeps its node, so a step is not said again as the percent moves on.
-            <>
-              <span aria-hidden="true">{hint}</span>
-              <span className="sr-only">{installingHint(version, step, UPDATE_SPOKEN_STEP_PERCENT)}</span>
-            </>
-          ) : (
-            hint
-          )}
-        </span>
+        // Both regions are there before they fill, as words that come with their region may go unheard.
+        <>
+          {/* A screen reader hears the hint as it changes. */}
+          <span role="status">
+            {status === "installing" ? (
+              // It hears the download's share at every step, not at every percent. The
+              // spoken copy keeps its node, so a step is not said again as the percent moves on.
+              <>
+                <span aria-hidden="true">{hint}</span>
+                <span className="sr-only">{installingHint(version, step, UPDATE_SPOKEN_STEP_PERCENT)}</span>
+              </>
+            ) : (
+              status !== "failed" && hint
+            )}
+          </span>
+          {/* A failure is said at once, as it ends what the player asked for. */}
+          <span role="alert" className="text-amber">
+            {status === "failed" && hint}
+          </span>
+        </>
       }
     >
+      {/* A busy button keeps the focus, which a disabled one would drop. */}
       {version && status !== "checking" ? (
-        <Button size="sm" onClick={() => void install()} disabled={busy}>
+        <Button size="sm" onClick={() => void install()} disabled={busy} focusableWhenDisabled>
           {status === "installing" ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
           Update and restart
         </Button>
       ) : (
-        <Button variant="outline" size="sm" onClick={() => void check()} disabled={busy}>
+        <Button variant="outline" size="sm" onClick={() => void check()} disabled={busy} focusableWhenDisabled>
           {busy ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
           Check now
         </Button>

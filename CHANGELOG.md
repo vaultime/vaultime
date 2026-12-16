@@ -114,6 +114,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The command palette follows the arrow keys.** In a list of the palette longer than its box, the arrow keys could move the choice out of sight. The list now scrolls with it.
 - **Trust labels no longer wait after a failed check.** When the check of the sessions' chains failed after a start, their labels showed as still being checked until the library changed. Vaultime now checks again a few seconds later.
 - **A game keeps the status you set last.** Setting two statuses quickly, as from the command palette, could show the first one again when its answer came last. The newest now stays.
+- **Update and restart keeps the focus.** **Update and restart** and **Check now** dropped the keyboard's focus while they were busy, and a screen reader heard nothing when an update failed. The buttons now keep the focus, locked while busy, and a failure is said at once, in Settings and in the banner.
 
 ## [0.8.0] - 2026-12-14
 

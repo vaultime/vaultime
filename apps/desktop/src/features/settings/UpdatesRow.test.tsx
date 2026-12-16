@@ -82,6 +82,21 @@ describe("UpdatesRow", () => {
     expect(screen.getByRole("status").textContent).toBe("Looking for a new version.");
   });
 
+  it("keeps its regions in place", () => {
+    // A region that comes with its words may go unheard, so both are there from the start.
+    const { rerender } = renderRow({ status: "checking" });
+    const status = screen.getByRole("status");
+    const alert = screen.getByRole("alert");
+    rerender({ status: "failed", error: "no network" });
+    expect(screen.getByRole("alert")).toBe(alert);
+    expect(alert.textContent).toBe("That did not work: no network.");
+    expect(status.textContent).toBe("");
+    rerender({ status: "checking" });
+    expect(screen.getByRole("status")).toBe(status);
+    expect(status.textContent).toBe("Looking for a new version.");
+    expect(alert.textContent).toBe("");
+  });
+
   it("downloads without known size", () => {
     // The server names no size.
     renderRow({ status: "installing", version: "0.9.0", step: { step: "downloading", percent: null } });
@@ -92,7 +107,26 @@ describe("UpdatesRow", () => {
     // The download is in.
     renderRow({ status: "installing", version: "0.9.0", step: { step: "installing" } });
     expect(screen.getByRole("status").textContent).toContain("Installing version 0.9.0. Vaultime restarts when it is done.");
-    expect(screen.getByRole("button", { name: "Update and restart" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Update and restart" }).getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("keeps focus while installing", () => {
+    // The button the player pressed stays where the focus is, locked.
+    const { rerender } = renderRow({ status: "available", version: "0.9.0" });
+    const button = screen.getByRole("button", { name: "Update and restart" });
+    button.focus();
+    rerender({ status: "installing", version: "0.9.0", step: { step: "downloading", percent: 3 } });
+    expect(document.activeElement).toBe(button);
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(button).toHaveProperty("disabled", false);
+  });
+
+  it("says a failed install at once", () => {
+    const { rerender } = renderRow({ status: "installing", version: "0.9.0", step: { step: "installing" } });
+    expect(screen.getByRole("alert").textContent).toBe("");
+    rerender({ status: "failed", version: "0.9.0", error: "the download broke off" });
+    expect(screen.getByRole("alert").textContent).toBe("That did not work: the download broke off.");
+    expect(screen.getByRole("button", { name: "Update and restart" }).getAttribute("aria-disabled")).not.toBe("true");
   });
 
   it("names package manager only", async () => {
