@@ -15,8 +15,8 @@ set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 # What a run makes in Docker carries the worktree's name, see
-# docker-worktree.sh, so one never starts or removes another's server.
-# Its servers take fixed ports, so two worktrees run it one after the other.
+# docker-worktree.sh, so one never starts or removes another's server, and
+# Docker picks the ports of its servers, so worktrees run it side by side.
 # shellcheck source=scripts/docker-worktree.sh
 . "$(dirname "$0")/docker-worktree.sh"
 tag=$(worktree_tag "$repo")
@@ -25,16 +25,13 @@ image=${prebuilt:-vaultime-e2e-server-$tag}
 network=vaultime-e2e-$tag
 db=vaultime-e2e-db-$tag
 api=vaultime-e2e-api-$tag
-port=19005
 # A second API that leaves sign-ups closed, as they are by default, then
 # takes accounts only with a sign-up code.
 closed_api=vaultime-e2e-api-closed-$tag
-closed_port=19007
 signup_code=e2e-sign-up-code
 # A third API that answers over https with a certificate of its own, where
 # a phone joins an account by QR code.
 tls_api=vaultime-e2e-api-tls-$tag
-tls_port=19008
 # The port the server listens on in its image.
 api_port=8080
 # Random bytes in each test secret, as deploy/server/.env.example asks for.
@@ -43,7 +40,6 @@ secret_bytes=32
 health_wait_secs=30
 # Log lines of the API shown when something fails.
 log_tail_lines=40
-url="http://127.0.0.1:$port"
 python=$(command -v python3 || command -v python)
 
 # Removing with -v takes the /data volume of each API along.
@@ -115,19 +111,23 @@ sign_up_with() {
       \"app_version\":\"0.8.0\"}${2:-}}"
 }
 
-# Starts an API container on a host port and waits for its health check.
-# Further arguments go to docker run. Every API takes backups without a pause
-# between them and cleans up unused artwork as soon as the server allows.
+# The address of the API in container $1 on this machine, at the port
+# Docker picked, with the scheme $2.
+api_url() {
+  local port
+  port=$(docker port "$1" "$api_port/tcp" | head -n 1 | sed 's/.*://')
+  echo "$2://127.0.0.1:$port"
+}
+
+# Starts an API container on a port Docker picks and waits for its health
+# check. Further arguments go to docker run. Every API takes backups without
+# a pause between them and cleans up unused artwork as soon as the server
+# allows.
 start_api() {
-  local name=$1 host_port=$2 health=(curl -fsS)
-  shift 2
-  # One with its own certificate answers over https, which curl takes on trust here.
-  case " $* " in
-    *VAULTIME_OWN_CERTIFICATE=true*) health+=(-k "https://127.0.0.1:$host_port/healthz") ;;
-    *) health+=("http://127.0.0.1:$host_port/healthz") ;;
-  esac
+  local name=$1 health=(curl -fsS)
+  shift
   MSYS_NO_PATHCONV=1 docker run -d --name "$name" --network "$network" \
-    -p "127.0.0.1:$host_port:$api_port" \
+    -p "127.0.0.1::$api_port" \
     -e VAULTIME_DATABASE_URL="postgres://vaultime:e2e@$db:5432/vaultime" \
     -e VAULTIME_ACCESS_TOKEN_SECRET="$(secret)" \
     -e VAULTIME_REFRESH_TOKEN_PEPPER="$pepper" \
@@ -135,6 +135,11 @@ start_api() {
     -e VAULTIME_MIN_BACKUP_INTERVAL_SECONDS=0 \
     -e VAULTIME_STALE_PENDING_BACKUP_SECONDS=180 \
     "$@" "$image" >/dev/null
+  # One with its own certificate answers over https, which curl takes on trust here.
+  case " $* " in
+    *VAULTIME_OWN_CERTIFICATE=true*) health+=(-k "$(api_url "$name" https)/healthz") ;;
+    *) health+=("$(api_url "$name" http)/healthz") ;;
+  esac
   await_api "$name" "${health[@]}"
 }
 
@@ -168,8 +173,8 @@ no_errors() {
 }
 
 echo "== sign-ups closed by default"
-start_api "$closed_api" "$closed_port"
-closed_url="http://127.0.0.1:$closed_port"
+start_api "$closed_api"
+closed_url=$(api_url "$closed_api" http)
 [ "$(sign_up_with "$closed_url")" = 403 ] \
   || { echo "an API with sign-ups closed took a new account"; exit 1; }
 [ "$(curl -fsS "$closed_url/healthz" | field signups_open)" = False ] \
@@ -178,7 +183,8 @@ no_errors "$closed_api"
 docker rm -f -v "$closed_api" >/dev/null
 
 echo "== sign-ups with a code"
-start_api "$closed_api" "$closed_port" -e VAULTIME_OPEN_SIGNUPS=true -e VAULTIME_SIGNUP_CODE="$signup_code"
+start_api "$closed_api" -e VAULTIME_OPEN_SIGNUPS=true -e VAULTIME_SIGNUP_CODE="$signup_code"
+closed_url=$(api_url "$closed_api" http)
 [ "$(curl -fsS "$closed_url/healthz" | field signup_code_required)" = True ] \
   || { echo "the health check of an API with a code did not ask for it"; exit 1; }
 [ "$(sign_up_with "$closed_url")" = 403 ] || { echo "an API with a code took an account without one"; exit 1; }
@@ -190,7 +196,8 @@ no_errors "$closed_api"
 docker rm -f -v "$closed_api" >/dev/null
 
 # The round trip needs two kept backups.
-start_api "$api" "$port" -e VAULTIME_OPEN_SIGNUPS=true -e VAULTIME_MAX_COMPLETE_BACKUPS_PER_ACCOUNT=2
+start_api "$api" -e VAULTIME_OPEN_SIGNUPS=true -e VAULTIME_MAX_COMPLETE_BACKUPS_PER_ACCOUNT=2
+url=$(api_url "$api" http)
 
 echo "== refresh token reuse"
 renew() { curl -s -w '\n%{http_code}' -X POST "$url/v1/auth/refresh" \
@@ -262,24 +269,26 @@ if ! VAULTIME_E2E_API="$url" \
   exit 1
 fi
 echo "== a server with its own certificate"
-start_api "$tls_api" "$tls_port" -e VAULTIME_OWN_CERTIFICATE=true -e VAULTIME_OPEN_SIGNUPS=true
+start_api "$tls_api" -e VAULTIME_OWN_CERTIFICATE=true -e VAULTIME_OPEN_SIGNUPS=true
+tls_url=$(api_url "$tls_api" https)
 fingerprint=$(docker logs "$tls_api" 2>&1 | grep -oE "([0-9A-F]{2}:){31}[0-9A-F]{2}" | head -n 1 || true)
 [ -n "$fingerprint" ] || { echo "the API with its own certificate logged no fingerprint"; exit 1; }
-if ! VAULTIME_E2E_API="https://127.0.0.1:$tls_port" VAULTIME_E2E_FINGERPRINT="$fingerprint" \
+if ! VAULTIME_E2E_API="$tls_url" VAULTIME_E2E_FINGERPRINT="$fingerprint" \
   cargo test --lib logged_fingerprint_trusts_real_server -- --ignored --nocapture; then
   echo "== API log"
   docker logs "$tls_api" 2>&1 | tail -"$log_tail_lines"
   exit 1
 fi
 echo "== a phone joins by QR code"
-if ! VAULTIME_E2E_API="https://127.0.0.1:$tls_port" VAULTIME_E2E_FINGERPRINT="$fingerprint" \
+if ! VAULTIME_E2E_API="$tls_url" VAULTIME_E2E_FINGERPRINT="$fingerprint" \
   cargo test --lib phone_joins_through_real_server -- --ignored --nocapture; then
   echo "== API log"
   docker logs "$tls_api" 2>&1 | tail -"$log_tail_lines"
   exit 1
 fi
+# Docker may pick another port when the container starts again.
 docker restart "$tls_api" >/dev/null
-await_api "$tls_api" curl -fsSk "https://127.0.0.1:$tls_port/healthz"
+await_api "$tls_api" curl -fsSk "$(api_url "$tls_api" https)/healthz"
 [ "$(docker logs "$tls_api" 2>&1 | grep -oE "([0-9A-F]{2}:){31}[0-9A-F]{2}" | sort -u)" = "$fingerprint" ] \
   || { echo "the API made a new certificate when it started again"; exit 1; }
 
