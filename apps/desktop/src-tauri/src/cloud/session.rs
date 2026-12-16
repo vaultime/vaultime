@@ -420,10 +420,11 @@ impl Online {
     /// show, and no other request takes the change's answer's place.
     pub fn open() -> Result<Self> {
         end_pending_sign_outs();
-        if kept_record()?.is_some_and(|kept| kept.change().is_some()) {
+        let kept = kept_record()?;
+        if kept.as_ref().is_some_and(|kept| kept.change().is_some()) {
             return Err(VaultimeError::Invalid(STEP_PENDING.into()));
         }
-        let online = Self::open_as_kept()?;
+        let online = Self::of(kept)?;
         if !clock_ahead().load(Ordering::Relaxed) && runs_out_soon(&online.tokens()) {
             online.renew()?;
         }
@@ -433,7 +434,12 @@ impl Online {
     /// The sign-in with the tokens as kept, renewed only once the server
     /// refuses them.
     pub fn open_as_kept() -> Result<Self> {
-        let Some((kept, stored)) = kept_record()?.and_then(|kept| {
+        Self::of(kept_record()?)
+    }
+
+    /// The sign-in `kept` names, read once for every check of its opening.
+    fn of(kept: Option<Record>) -> Result<Self> {
+        let Some((kept, stored)) = kept.and_then(|kept| {
             let stored = kept.stored()?;
             Some((kept, stored))
         }) else {
@@ -2244,6 +2250,18 @@ mod tests {
             served.join().unwrap()[0].json()["refresh_token"],
             "kept-token"
         );
+    }
+
+    #[test]
+    fn opening_reads_record_once() {
+        signed_in("https://cloud.example.com", TimeDelta::minutes(15));
+        // No slot holds a sign-out, which the opening tells first.
+        end_pending_sign_outs();
+        // The second read of the store fails.
+        secure_storage::fail_after(1, 1, true);
+        let opened = Online::open();
+        secure_storage::fail_next(0, false);
+        opened.unwrap();
     }
 
     #[test]
