@@ -16,6 +16,7 @@ use crate::constants::{
     PROCESS_ANCESTRY_MAX,
 };
 use crate::db::models::Game;
+use crate::discovery::bundle;
 use crate::discovery::metadata::is_likely_game_executable;
 use crate::paths::file_name;
 use crate::platform::activity::ActivitySnapshot;
@@ -133,9 +134,10 @@ fn runs_launcher(process: &RunningProcess) -> bool {
     })
 }
 
-/// The programs of the library's games and the install folders of their
-/// own, indexed to match processes against. Built when the library is read
-/// and again once its folders are resolved anew.
+/// The programs of the library's games, the one inside an app bundle for a
+/// game named by its bundle, see `bundle::runs_for`, and the install
+/// folders of their own, indexed to match processes against. Built when the
+/// library is read and again once its folders are resolved anew.
 pub(super) struct GameIndex {
     games: usize,
     executables: ExecutableIndex,
@@ -156,11 +158,15 @@ impl GameIndex {
         links: &HashMap<String, String>,
         folders: &mut FolderCache,
     ) -> Self {
-        let executables = ExecutableIndex::new(
-            games
-                .iter()
-                .map(|game| game.executable_path.as_deref().unwrap_or_default()),
-        );
+        let programs: Vec<String> = games
+            .iter()
+            .map(|game| {
+                game.executable_path
+                    .as_deref()
+                    .map_or_default(bundle::runs_for)
+            })
+            .collect();
+        let executables = ExecutableIndex::new(programs.iter().map(String::as_str));
         let mut own_folders = FolderIndex::default();
         for (position, game) in games.iter().enumerate() {
             if game.executable_path.is_some()

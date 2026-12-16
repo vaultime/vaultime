@@ -10,7 +10,7 @@ mod appinfo;
 pub mod auto;
 #[cfg(windows)]
 mod battlenet;
-mod bundle;
+pub(crate) mod bundle;
 #[cfg(windows)]
 pub mod ea;
 pub mod epic;
@@ -216,6 +216,8 @@ pub(crate) fn own_folder(folder: &str, source: Option<&str>) -> bool {
 /// one game, while two programs a scan found in one folder give two, and so
 /// do two games Lutris names in `/usr/games`.
 pub(crate) struct Install {
+    /// The program that runs, so the one inside for a Mac's app bundle, as
+    /// the player may have picked the bundle and a launcher names either.
     program: Option<String>,
     folder: Option<String>,
     /// Whether a program in `folder` is part of this install.
@@ -261,7 +263,7 @@ impl Install {
         // candidate made of it.
         let listed = listed_by_launcher(source);
         Self {
-            program: named(program).map(path_key),
+            program: named(program).map(|path| path_key(&bundle::runs_for(path))),
             folder: folder_text.map(folder_key).filter(|key| !key.is_empty()),
             holds: folder_text.is_some_and(|folder| own_folder(folder, source)),
             listed,
@@ -814,12 +816,13 @@ pub(crate) fn look_up_all<T: Sync, U: Send + Sync>(
     found.into_iter().filter_map(OnceLock::into_inner).collect()
 }
 
-/// Path keys of every executable already in the library.
+/// Path keys of every executable already in the library, the one inside an
+/// app bundle for a game named by its bundle.
 fn library_executables(db: &Database) -> Result<HashSet<String>> {
     Ok(games::list_local_games(db)?
         .into_iter()
         .filter_map(|game| game.executable_path)
-        .map(|path| path_key(&path))
+        .map(|path| path_key(&bundle::runs_for(&path)))
         .collect())
 }
 
@@ -924,6 +927,39 @@ fn is_executable(path: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::db::models::CreateGame;
+
+    #[test]
+    fn picked_bundle_counts_as_added() {
+        // Added by its app, the game is found by the program inside.
+        let db = Database::open_in_memory().unwrap();
+        let folder = crate::test_support::scratch("added-bundle");
+        let app = folder.join("Celeste.app");
+        let program = bundle::write_bundle(&app, "Celeste");
+        let game = games::create_game(
+            &db,
+            &CreateGame {
+                title: "Celeste".into(),
+                executable_path: Some(app.to_string_lossy().into_owned()),
+                install_folder: None,
+                launcher_source: None,
+            },
+        )
+        .unwrap();
+        let existing = library_executables(&db).unwrap();
+        let found = DiscoveredGame::new(
+            &existing,
+            "Celeste".into(),
+            &program,
+            None,
+            "folder_scan",
+            None,
+        );
+        assert!(found.already_added);
+        // So the look offers it no second time, also once it was removed.
+        let (added, offered) = (Install::of_game(&game), Install::of_candidate(&found));
+        assert!(added.is_one_with(&offered));
+        assert_eq!(added.marks(), offered.marks());
+    }
 
     #[test]
     fn offers_seen_running_new_programs() {

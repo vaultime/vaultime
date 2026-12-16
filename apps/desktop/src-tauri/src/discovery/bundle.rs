@@ -3,7 +3,8 @@
 
 //! macOS app bundles. A Mac game is a `.app` folder, and what runs, and so
 //! what the tracker sees, is the program inside it that its `Info.plist`
-//! names. Launchers may name the bundle or that program.
+//! names. Launchers may name the bundle or that program, and a player who
+//! adds a game by hand picks the bundle, which the library keeps as picked.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -68,6 +69,13 @@ pub(crate) fn resolve(program: PathBuf) -> PathBuf {
     } else {
         program
     }
+}
+
+/// The program that runs for a game whose program the library names as
+/// `path`: `resolve` of it, as the tracker and discovery match the program
+/// inside a bundle the player picked.
+pub(crate) fn runs_for(path: &str) -> String {
+    resolve(PathBuf::from(path)).to_string_lossy().into_owned()
 }
 
 /// `folder` when it is an app bundle, else the only bundle right inside it.

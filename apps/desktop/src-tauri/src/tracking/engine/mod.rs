@@ -264,7 +264,8 @@ struct Library {
     games: Vec<Game>,
     /// The game each game counts as, by id, for the games linked to one.
     links: HashMap<String, String>,
-    /// `path_key` of each game's program.
+    /// `path_key` of each game's program, the one inside an app bundle for
+    /// a game named by its bundle.
     programs: HashSet<String>,
     /// Programs the player said are no game.
     ignored: ExecutableIndex,
@@ -305,7 +306,7 @@ impl Library {
             programs: games
                 .iter()
                 .filter_map(|game| game.executable_path.as_deref())
-                .map(path_key)
+                .map(|path| path_key(&crate::discovery::bundle::runs_for(path)))
                 .collect(),
             games,
             links,

@@ -176,6 +176,33 @@ fn games_match_one_by_one() {
 }
 
 #[test]
+fn picked_bundle_tracks_program() {
+    // A player on a Mac adds a game by its app, whose program inside runs.
+    let folder = crate::test_support::scratch("picked-bundle");
+    let bundle = folder.join("Celeste.app");
+    let program = crate::discovery::bundle::write_bundle(&bundle, "Celeste")
+        .to_string_lossy()
+        .into_owned();
+    let db = Database::open_in_memory().unwrap();
+    games::create_game(
+        &db,
+        &CreateGame {
+            title: "Celeste".into(),
+            executable_path: Some(bundle.to_string_lossy().into_owned()),
+            install_folder: None,
+            launcher_source: None,
+        },
+    )
+    .unwrap();
+    let library = Library::current(&db, None, &mut FolderCache::default()).unwrap();
+    let running = RunningProcess::new(1, "Celeste".into(), Some(program.clone()), None);
+    let found = library.index.processes_once(std::slice::from_ref(&running));
+    assert_eq!(found[0].len(), 1);
+    // So the program never shows as seen running beside the game.
+    assert!(library.programs.contains(&path_key(&program)));
+}
+
+#[test]
 fn stand_in_never_tracked() {
     // A stand-in for a game of this PC's own play, which the library lacked.
     let pc = crate::backup::testing::Pc::new("desktop-stand-in");

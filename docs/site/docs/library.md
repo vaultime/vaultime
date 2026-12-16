@@ -128,7 +128,7 @@ Title
 : How the game is called in your library. The only field you have to fill in.
 
 Program
-: The file that runs while you play. Vaultime counts time while this program runs. On Windows that is an `.exe`, on Linux any executable file or script.
+: The file that runs while you play. Vaultime counts time while this program runs. On Windows that is an `.exe`, on a Mac the game's app, and on Linux any executable file or script.
 
 Install folder
 : The game's folder. Vaultime looks in it for cover art.
