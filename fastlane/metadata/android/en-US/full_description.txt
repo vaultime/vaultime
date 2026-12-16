@@ -17,4 +17,4 @@ What it leaves out
 
 Vaultime needs no account, shows no ads and has no analytics or telemetry. It works offline. Your play leaves the phone only in the backups you make, and a cloud backup is encrypted on the phone before it reaches a server you set up.
 
-Vaultime is free software under the GNU GPL 3.0 or later. The same app runs on Windows and Linux, where it notices when a game starts from any launcher.
+Vaultime is free software under the GNU GPL 3.0 or later. The same app runs on Windows, macOS and Linux, where it notices when a game starts from any launcher.
