@@ -282,6 +282,22 @@ describe("the library", () => {
     expect(screen.getByText("main false,other false")).toBeTruthy();
   });
 
+  it("checks again after failed check", async () => {
+    // The sessions read, but their chain check failed, so their trust labels still wait for it.
+    unchecked = ["session"];
+    const checks = () => vi.mocked(listSessions).mock.calls.filter(([, checked]) => checked).length;
+    vi.mocked(listSessions).mockImplementationOnce(listed).mockRejectedValueOnce(new Error("busy"));
+    start();
+    await wait();
+    expect(checks()).toBe(1);
+    await wait(ACTIVE_POLL_MS);
+    expect(listGames).toHaveBeenCalledTimes(2);
+    expect(checks()).toBe(2);
+    // Checked, it waits for the next change.
+    await wait(ACTIVE_POLL_MS * 2);
+    expect(listGames).toHaveBeenCalledTimes(2);
+  });
+
   it("overtaken load ends with newer", async () => {
     // An older load waits until the newer one that overtook it showed.
     let library!: ReturnType<typeof useLibrary>;

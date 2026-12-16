@@ -221,6 +221,8 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       if (load === loads.current) showHistory(checked);
     } catch (checkError) {
       logFailure("checking the chains of the sessions")(checkError);
+      // The trust labels still wait for the check, so the next poll loads again.
+      if (load === loads.current) loadedRevision.current = null;
     }
   }, []);
 
