@@ -39,10 +39,14 @@ describe("the next mark while a game runs", () => {
     expect(passedNextMark(watch, [session("a", "hades", 65)])).toBe(true);
   });
 
-  it("adds up linked copies", () => {
-    // The list and the poll give a linked install's session the game it shows as.
+  it("counts linked copies once", () => {
+    // The list and the poll give a linked install's session the game it shows as, and the
+    // core counts two installs running together once, so their minutes do not add up.
     const watch = watchNextMarks([session("a", "hades", 60), session("b", "hades", 10)], marks);
-    expect(passedNextMark(watch, [session("a", "hades", 63), session("b", "hades", 12)])).toBe(true);
+    expect(passedNextMark(watch, [session("a", "hades", 64), session("b", "hades", 14)])).toBe(false);
+    expect(passedNextMark(watch, [session("a", "hades", 65), session("b", "hades", 15)])).toBe(true);
+    // One that ran on alone takes the game there by itself.
+    expect(passedNextMark(watch, [session("a", "hades", 62), session("b", "hades", 15)])).toBe(true);
     // A session the load did not hold waits for the reload its start brings.
     expect(passedNextMark(watch, [session("c", "hades", 30)])).toBe(false);
   });

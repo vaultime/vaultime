@@ -205,7 +205,9 @@ export function watchNextMarks(sessions: Session[], marks: Record<string, GameMi
 /**
  * Whether the time the `running` sessions counted since the load of `watch`
  * takes a game to its next hour mark, so the pages load its marks again and
- * agree with its time.
+ * agree with its time. Linked installs of a game that run together count
+ * their time once in the game's, so the game gains as much as the one that
+ * gained most, never their sum.
  */
 export function passedNextMark(watch: NextMarkWatch, running: Session[]): boolean {
   const gained = new Map<string, number>();
@@ -213,7 +215,7 @@ export function passedNextMark(watch: NextMarkWatch, running: Session[]): boolea
     const before = watch.counted.get(session.id);
     const game = watch.gameOf.get(session.id);
     if (before === undefined || game === undefined) continue;
-    gained.set(game, (gained.get(game) ?? 0) + session.counted_runtime_ms - before);
+    gained.set(game, Math.max(gained.get(game) ?? 0, session.counted_runtime_ms - before));
   }
   return [...gained].some(([game, ms]) => ms >= (watch.leftOf.get(game) ?? Infinity));
 }
