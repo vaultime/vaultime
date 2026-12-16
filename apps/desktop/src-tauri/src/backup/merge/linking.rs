@@ -389,8 +389,8 @@ fn added(game: &Game) -> (&str, &str) {
 /// the games shown for games whose link changed, whose play is worked out
 /// again after the merge.
 pub(super) fn take_links(conn: &Connection) -> Result<Vec<String>> {
-    let mut changed = take_removals(conn, SOURCE)?;
-    changed.extend(take_made(conn, SOURCE)?);
+    let mut changed = take_removals(conn, SOURCE, false)?;
+    changed.extend(take_made(conn, SOURCE, false)?);
     changed.sort();
     changed.dedup();
     Ok(changed)
@@ -424,8 +424,14 @@ fn removed_since(conn: &Connection, one: &str, other: &str, clock: i64) -> Resul
 
 /// Takes the removals of the library attached as `schema`, a backup's or
 /// that of the database a rescue set aside, and drops the links here they
-/// void. Returns the games of those links.
-pub(in crate::backup) fn take_removals(conn: &Connection, schema: &str) -> Result<Vec<String>> {
+/// void. Phone games link by their app alone, but in this device's own
+/// library, `own`, as its player picked and unlinked them there. Returns
+/// the games of those links.
+pub(in crate::backup) fn take_removals(
+    conn: &Connection,
+    schema: &str,
+    own: bool,
+) -> Result<Vec<String>> {
     conn.execute(
         &format!(
             "INSERT INTO main.game_unlinks (game_id, other_game_id, clock, device_id)
@@ -445,10 +451,8 @@ pub(in crate::backup) fn take_removals(conn: &Connection, schema: &str) -> Resul
     };
     let mut changed = Vec::new();
     for (game, target, clock) in here {
-        if !is_phone_game(conn, &game)?
-            && !is_phone_game(conn, &target)?
-            && removed_since(conn, &game, &target, clock)?
-        {
+        let by_app = !own && (is_phone_game(conn, &game)? || is_phone_game(conn, &target)?);
+        if !by_app && removed_since(conn, &game, &target, clock)? {
             conn.execute("DELETE FROM main.game_links WHERE game_id = ?1", [&game])?;
             changed.extend([target, game]);
         }
@@ -459,7 +463,11 @@ pub(in crate::backup) fn take_removals(conn: &Connection, schema: &str) -> Resul
 /// Takes the links of the library attached as `schema`, see
 /// `take_removals`, that no removal voids and that are newer than the link
 /// of their game here. Returns the games now shown for them.
-pub(in crate::backup) fn take_made(conn: &Connection, schema: &str) -> Result<Vec<String>> {
+pub(in crate::backup) fn take_made(
+    conn: &Connection,
+    schema: &str,
+    own: bool,
+) -> Result<Vec<String>> {
     let this = ledger::this_device().ok();
     let origin = |id: &str| -> Result<Option<Option<String>>> {
         conn.query_row(
@@ -488,8 +496,7 @@ pub(in crate::backup) fn take_made(conn: &Connection, schema: &str) -> Result<Ve
         };
         if game == target
             || linked_there.contains(&target)
-            || is_phone_game(conn, &game)?
-            || is_phone_game(conn, &target)?
+            || (!own && (is_phone_game(conn, &game)? || is_phone_game(conn, &target)?))
             || removed_since(conn, &game, &target, clock)?
         {
             continue;

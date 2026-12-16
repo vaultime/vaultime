@@ -43,7 +43,9 @@ so they follow the Requests of `apps/desktop/src-tauri/src/cloud/AGENTS.md`.
   shows for each other device, and nothing decides by it.
 - A merge links a new phone game of another device by its package alone,
   never by the backup's own link (`merge/linking.rs`), so every device
-  shows the app once, whatever way and order its games came by.
+  shows the app once, whatever way and order its games came by. A rescue
+  takes the links and removals of phone games too, as they are this
+  device's own.
 - Links between games of PCs travel: a merge takes the links of the
   backup's flat map and the links the player removed (`game_unlinks`),
   both ordered by the logical clock of `db/repo/clock.rs`, which also

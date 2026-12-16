@@ -64,10 +64,10 @@ const WRITTEN: [(&str, TakeIn); clock::TABLES.len()] = [
     ("game_status_changes", copy_statuses),
     ("session_notes", copy_notes),
     ("game_unlinks", |conn, schema| {
-        take_removals(conn, schema).map(drop)
+        take_removals(conn, schema, true).map(drop)
     }),
     ("game_links", |conn, schema| {
-        take_made(conn, schema).map(drop)
+        take_made(conn, schema, true).map(drop)
     }),
     ("game_choices", choices::take_in),
 ];
@@ -791,6 +791,34 @@ mod tests {
         assert_eq!(links.get(&demo), Some(&game));
         assert_eq!(links.get(&gog), None);
         assert_eq!(links.get(&old), None);
+    }
+
+    #[test]
+    fn phone_links_come_in() {
+        let tablet = Pc::phone("tablet");
+        let [theirs, unlinked] = ["com.example.drift", "com.example.reef"].map(|package| {
+            let game = tablet.pick(package);
+            tablet.play(&game, 10);
+            game
+        });
+        let pc = Pc::phone("phone");
+        pc.merge(&tablet.back_up(), &[]);
+        let reef = pc.pick("com.example.reef");
+        pc.play(&reef, 5);
+        assert_eq!(games::links(&pc.db).unwrap().get(&unlinked), Some(&reef));
+        let backup = pc.back_up();
+        // Picked after the backup, which takes the tablet's game of the app
+        // in, and another pair unlinked.
+        let ours = pc.pick("com.example.drift");
+        pc.play(&ours, 20);
+        games::link_game(&pc.db, &unlinked, None).unwrap();
+
+        let (fresh, rescued) = started_again(&pc, &backup, |_| {});
+        assert_eq!(rescued.taken, 1);
+        // So the library shows the app once, and the pair stays apart.
+        let links = games::links(&fresh).unwrap();
+        assert_eq!(links.get(&theirs), Some(&ours));
+        assert_eq!(links.get(&unlinked), None);
     }
 
     #[test]
