@@ -207,7 +207,7 @@ impl Listener for TlsListener {
                 (stream, peer) = accept(&self.tcp) => {
                     // Closed at once while every connection has a request
                     // in flight.
-                    let Some(mut slot) = self.connections.take(self.caps) else {
+                    let Some(mut slot) = self.connections.take(self.caps, peer.ip()) else {
                         continue;
                     };
                     let closed = slot.closed();

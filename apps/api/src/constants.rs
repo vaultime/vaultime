@@ -556,10 +556,11 @@ pub const CERTIFICATE_NAME: &str = "vaultime";
 /// Longest a client may take for its TLS handshake.
 pub const TLS_HANDSHAKE_TIMEOUT_SECS: u64 = 10;
 /// TLS handshakes the server works on at once. Past them each new
-/// connection closes the handshake that waited longest
-/// (`connections::Connections`), which frees a place among
-/// `MAX_OPEN_CONNECTIONS` too, so a flood of connections that never finish
-/// their handshake can use up neither memory nor file handles.
+/// connection closes the handshake that waited longest of the address with
+/// the most in the source with the most (`connections::Connections`), which
+/// frees a place among `MAX_OPEN_CONNECTIONS` too, so a flood of connections
+/// that never finish their handshake can use up neither memory nor file
+/// handles, and one from one address closes its own handshakes first.
 pub const MAX_PENDING_TLS_HANDSHAKES: usize = 256;
 /// Connections of clients that reach the server directly open at once,
 /// with its own certificate or past a proxy not listed in
@@ -568,14 +569,25 @@ pub const MAX_PENDING_TLS_HANDSHAKES: usize = 256;
 /// request in flight, which a request is only once its body arrived whole
 /// or an upload holds its account's lock (`requests::Work`): one that never
 /// carried a signed-in request while there is one, the least recently
-/// active, else the least recently active of the device that holds the most
-/// such connections (`connections::Connections`). While every connection
-/// has a request in flight the server closes the new one, until one of them
-/// ends, which the deadlines of each request (`requests.rs`) see to. So no
-/// flood uses up memory or file handles, one never closes the connections
-/// of signed-in devices while others are left, and no request in flight
-/// ends for a new connection.
+/// active of the address with the most such connections in the source with
+/// the most, else the least recently active of the device that holds the
+/// most such connections (`connections::Connections`). While every
+/// connection has a request in flight the server closes the new one, until
+/// one of them ends, which the deadlines of each request (`requests.rs`)
+/// see to. So no flood uses up memory or file handles, one from one address
+/// closes its own connections first, none closes the connections of
+/// signed-in devices while others are left, and no request in flight ends
+/// for a new connection.
 pub const MAX_OPEN_CONNECTIONS: usize = 512;
+/// Leading bits of an IPv6 address by which a full table of connections
+/// tells one source from another, the block a home connection usually gets,
+/// as a home could else spread a flood over the 256 networks of 64 bits in
+/// it (`connections::Connections`).
+pub const CONNECTION_SOURCE_IPV6_PREFIX_BITS: u8 = FORWARDED_IPV6_PREFIX_BITS;
+/// The same for an IPv4 address, the smallest network one is usually
+/// handed, so a host that takes addresses of its network counts as one
+/// source.
+pub const CONNECTION_SOURCE_IPV4_PREFIX_BITS: u8 = 24;
 /// Longest a connection to a server with its own certificate may go
 /// without a byte either way before the server cuts it, in seconds, as one
 /// whose request waits for its answer: the longest wait of a request for

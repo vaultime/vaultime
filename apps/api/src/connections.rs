@@ -11,15 +11,17 @@
 //! the server holds only so many connections at once, whatever their
 //! addresses, and once it holds them a new one closes a connection without
 //! a request in flight, one that never carried a signed-in request first,
-//! or is closed itself while every connection has a request in flight.
+//! of the address that holds the most in the network that does, or is
+//! closed itself while every connection has a request in flight.
 
 use std::any::Any;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Display;
 use std::future::Future;
+use std::hash::Hash;
 use std::io::{self, ErrorKind, IoSlice};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -34,7 +36,10 @@ use tokio::time::{Instant, Interval, MissedTickBehavior, Sleep};
 use tracing::{Level, info, warn};
 use uuid::Uuid;
 
-use crate::constants::{ACCEPT_RETRY_MS, LOG_REPEAT_INTERVAL_SECS, MAX_OPEN_CONNECTIONS};
+use crate::constants::{
+    ACCEPT_RETRY_MS, CONNECTION_SOURCE_IPV4_PREFIX_BITS, CONNECTION_SOURCE_IPV6_PREFIX_BITS,
+    LOG_REPEAT_INTERVAL_SECS, MAX_OPEN_CONNECTIONS,
+};
 use crate::limits::AddressRange;
 
 /// A connection's stream that notes whether the client sent something the
@@ -611,25 +616,34 @@ impl Drop for InFlight {
 /// table whatever their address, as an address tells little of the devices
 /// behind it: a home, a carrier's shared address or Docker puts many under
 /// one, and one device may come from many. The table caps them all
-/// together (`Caps`). Once it holds as many handshakes as it takes, a new
-/// connection closes the handshake that waited longest, which frees a place
-/// among the connections too. Once it holds as many connections, a new one
-/// closes one without a request in flight, in its handshake, waiting for its
-/// next request or with the head or the body of one still coming, as a
-/// request is in flight only once the server begins its work
-/// (`requests::Work`): one that never carried a signed-in request while
-/// there is one, the least recently active, so a flood of anyone who never
-/// signed in closes its own, else one of the device that holds the most
-/// such connections, again its least recently active. A connection is
-/// active when a request begins or ends on it, so one that trickles the
-/// head of a request counts from when it opened. While every connection
-/// has a request in flight, the new one is closed instead, until one of
-/// them ends, which the deadlines of each phase of a request see to
-/// (`requests`). So no flood uses up memory or file handles, one never
+/// together (`Caps`) and refuses no address its share. Only to pick the
+/// connection it closes at a cap it groups them by their source
+/// (`source_of`), the network of their address, and within the source that
+/// holds the most by their address (`first_of_flood`). So a flood from one
+/// address closes its own first, also at home, where every device shares
+/// one network, and a host that takes many addresses of its network closes
+/// those of that network before any other's. Once it holds as many
+/// handshakes as it takes, a new connection closes the handshake of that
+/// address that waited longest, which frees a place among the connections
+/// too. Once it holds as many connections, a new one closes one without a
+/// request in flight, in its handshake, waiting for its next request or
+/// with the head or the body of one still coming, as a request is in flight
+/// only once the server begins its work (`requests::Work`): while there is
+/// one that never carried a signed-in request, the least recently active of
+/// the address that holds the most of those, else one of the device that
+/// holds the most, again its least recently active. Where sources,
+/// addresses or devices hold as many, the one whose next to close waited
+/// longest goes, so with one each the table closes as it would without
+/// them. A connection is active when a request begins or ends on it, so one
+/// that trickles the head of a request counts from when it opened. While
+/// every connection has a request in flight, the new one is closed instead,
+/// until one of them ends, which the deadlines of each phase of a request
+/// see to (`requests`). So no flood uses up memory or file handles, none
 /// closes the connections of signed-in devices while others are left, and
-/// no request in flight ends for a new connection. Up to 0.8 the table
-/// counted by address and picked down a ladder of networks, which this
-/// reverses, as it shared one address among the devices behind it.
+/// no request in flight ends for a new connection.
+/// Up to 0.8 the table counted by address, refused an address past its
+/// share and picked down a ladder of networks, which shared one address
+/// among the devices behind it.
 #[derive(Clone, Default)]
 pub struct Connections(Arc<Mutex<Table>>);
 
@@ -658,13 +672,15 @@ impl Default for Table {
             closed_for_connections: Tally::new(
                 Level::WARN,
                 "the server holds as many connections as it takes, so a new one closed one \
-                 without a request in flight, one that never carried a signed-in request while \
-                 there was one, else one of the device that held the most",
+                 without a request in flight, one that never carried a signed-in request of the \
+                 address that held the most in the network that did while there was one, else \
+                 one of the device that held the most",
             ),
             closed_for_handshakes: Tally::new(
                 Level::WARN,
                 "the server works on as many handshakes as it takes, so a new connection closed \
-                 the handshake that waited longest",
+                 the handshake that waited longest of the address that held the most in the \
+                 network that did",
             ),
             full: Tally::new(
                 Level::WARN,
@@ -678,7 +694,22 @@ impl Default for Table {
 /// A connection in the table.
 struct Open {
     handshaking: bool,
+    /// The address it comes from.
+    peer: IpAddr,
     connection: Arc<Connection>,
+}
+
+/// Where a connection from `peer` comes from, as the table groups it to
+/// pick the one it closes: the network of the first
+/// `CONNECTION_SOURCE_IPV6_PREFIX_BITS` of an IPv6 address or the first
+/// `CONNECTION_SOURCE_IPV4_PREFIX_BITS` of an IPv4 one, so one host counts
+/// as one source whichever of its network's addresses it takes.
+fn source_of(peer: IpAddr) -> AddressRange {
+    let prefix = match peer {
+        IpAddr::V4(_) => CONNECTION_SOURCE_IPV4_PREFIX_BITS,
+        IpAddr::V6(_) => CONNECTION_SOURCE_IPV6_PREFIX_BITS,
+    };
+    AddressRange::first_bits(peer, prefix)
 }
 
 /// What a listener's table holds at most at once.
@@ -689,17 +720,17 @@ pub struct Caps {
 }
 
 impl Connections {
-    /// A slot for a new connection in its handshake. At one of `caps` it
-    /// first closes another connection: at the cap of handshakes the
-    /// handshake that waited longest, which frees a place among the
-    /// connections too, else one without a request in flight
+    /// A slot for a new connection from `peer` in its handshake. At one of
+    /// `caps` it first closes another connection: at the cap of handshakes
+    /// one of those (`Table::close_handshake`), which frees a place among
+    /// the connections too, else one without a request in flight
     /// (`Table::close_idle`), or, while every connection has one, it takes
     /// none.
-    pub fn take(&self, caps: Caps) -> Option<Slot> {
-        self.take_at(caps, Instant::now())
+    pub fn take(&self, caps: Caps, peer: IpAddr) -> Option<Slot> {
+        self.take_at(caps, peer, Instant::now())
     }
 
-    fn take_at(&self, caps: Caps, now: Instant) -> Option<Slot> {
+    fn take_at(&self, caps: Caps, peer: IpAddr, now: Instant) -> Option<Slot> {
         let mut table = self.table();
         if table.handshakes >= caps.handshakes {
             if table.close_handshake() {
@@ -717,6 +748,8 @@ impl Connections {
         let connection = Arc::new(Connection::default());
         let open = Open {
             handshaking: true,
+            // An IPv6 socket shows an IPv4 address as an IPv6 one.
+            peer: peer.to_canonical(),
             connection: Arc::clone(&connection),
         };
         table.open.insert(id, open);
@@ -750,11 +783,13 @@ impl Connections {
     }
 }
 
-/// A connection the cap may close: its number, who the last signed-in
-/// request on it came from, and when a request last began or ended on it.
+/// A connection the cap may close: its number, the address it comes from,
+/// who the last signed-in request on it came from, and when a request last
+/// began or ended on it.
 #[derive(Clone, Copy)]
 struct Candidate {
     id: u64,
+    peer: IpAddr,
     signed_in: Option<SignedIn>,
     active: Instant,
 }
@@ -767,46 +802,65 @@ impl Candidate {
     }
 }
 
-/// Of `candidates`, the least recently active one that never carried a
-/// signed-in request while there is one, else the least recently active
-/// one of the device that holds the most of them. Of devices that hold as
-/// many, the one whose least recently active connection is quieter goes
-/// first.
+/// Of `candidates`, while one never carried a signed-in request, the one
+/// of those that `first_of_flood` picks, the least recently active first,
+/// else the least recently active one of the device that holds the most.
 fn pick(candidates: &[Candidate]) -> Option<u64> {
     let anyone = candidates
         .iter()
         .filter(|candidate| candidate.signed_in.is_none())
-        .min_by_key(|candidate| candidate.quiet());
-    if let Some(candidate) = anyone {
-        return Some(candidate.id);
-    }
-    let mut held: HashMap<SignedIn, (usize, Reverse<(Instant, u64)>)> = HashMap::new();
-    for candidate in candidates {
-        let Some(who) = candidate.signed_in else {
-            continue;
-        };
-        let quiet = Reverse(candidate.quiet());
-        let (count, quietest) = held.entry(who).or_insert((0, quiet));
+        .map(|candidate| (candidate.peer, candidate.quiet(), candidate.id));
+    first_of_flood(anyone).or_else(|| {
+        let signed_in = candidates
+            .iter()
+            .filter_map(|candidate| Some((candidate.signed_in?, candidate.quiet(), candidate.id)));
+        first_of_most(signed_in).map(|(_, id)| id)
+    })
+}
+
+/// Of `members`, each the address a connection comes from, its place in
+/// line and the connection, the connection first in line of the address
+/// that holds the most, among those of the source that holds the most.
+fn first_of_flood<O: Copy + Ord>(
+    members: impl Iterator<Item = (IpAddr, O, u64)> + Clone,
+) -> Option<u64> {
+    let by_source = members
+        .clone()
+        .map(|(peer, place, id)| (source_of(peer), place, id));
+    let (source, _) = first_of_most(by_source)?;
+    let of_source = members.filter(|(peer, ..)| source_of(*peer) == source);
+    first_of_most(of_source).map(|(_, id)| id)
+}
+
+/// Of `members`, each a group, its place in line and a connection, the
+/// group that holds the most and its connection first in line. Of groups
+/// that hold as many, the one whose first comes earlier in line goes.
+fn first_of_most<G: Copy + Eq + Hash, O: Copy + Ord>(
+    members: impl IntoIterator<Item = (G, O, u64)>,
+) -> Option<(G, u64)> {
+    let mut held: HashMap<G, (usize, Reverse<O>, u64)> = HashMap::new();
+    for (group, place, id) in members {
+        let (count, first, first_id) = held.entry(group).or_insert((0, Reverse(place), id));
         *count += 1;
-        *quietest = (*quietest).max(quiet);
+        if Reverse(place) > *first {
+            (*first, *first_id) = (Reverse(place), id);
+        }
     }
-    let (chosen, _) = held.into_iter().max_by_key(|(_, held)| *held)?;
-    candidates
-        .iter()
-        .filter(|candidate| candidate.signed_in == Some(chosen))
-        .min_by_key(|candidate| candidate.quiet())
-        .map(|candidate| candidate.id)
+    held.into_iter()
+        .max_by_key(|(_, (count, first, _))| (*count, *first))
+        .map(|(group, (.., id))| (group, id))
 }
 
 impl Table {
-    /// Closes the handshake that waited longest, and says whether there was
-    /// one.
+    /// Closes the handshake that `first_of_flood` picks, the one that
+    /// waited longest first, and says whether there was one.
     fn close_handshake(&mut self) -> bool {
-        let oldest = self
+        let handshakes = self
             .open
             .iter()
-            .find(|(_, open)| open.handshaking)
-            .map(|(id, _)| *id);
+            .filter(|(_, open)| open.handshaking)
+            .map(|(id, open)| (open.peer, *id, *id));
+        let oldest = first_of_flood(handshakes);
         oldest.is_some_and(|id| self.close(id))
     }
 
@@ -822,6 +876,7 @@ impl Table {
                 let (signed_in, active) = open.connection.marked();
                 Candidate {
                     id: *id,
+                    peer: open.peer,
                     signed_in,
                     active,
                 }
@@ -1060,7 +1115,7 @@ impl Listener for PlainListener {
                     if self.proxies.iter().any(|proxy| proxy.contains(peer.ip())) {
                         return (watched, peer);
                     }
-                    let Some(mut slot) = self.connections.take(self.caps) else {
+                    let Some(mut slot) = self.connections.take(self.caps, peer.ip()) else {
                         continue;
                     };
                     slot.shook_hands();
@@ -1284,11 +1339,33 @@ pub(crate) mod tests {
         handshakes: 64,
     };
 
+    /// Where the connections of a test with one source come from.
+    const ONE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1));
+
+    /// An address of the network `203.0.113.0/24`, one source.
+    fn of_flood(last: u8) -> IpAddr {
+        IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, last))
+    }
+
+    #[test]
+    fn sources_by_network() {
+        let source = |address: &str| source_of(address.parse().unwrap());
+        assert_eq!(source("192.0.2.1"), source("192.0.2.254"));
+        assert_ne!(source("192.0.2.1"), source("192.0.3.1"));
+        // As an IPv6 socket shows an IPv4 address.
+        let held = Connections::default();
+        let _shown = held.take(ROOMY, "::ffff:192.0.2.1".parse().unwrap());
+        assert_eq!(held.table().open[&0].peer, ONE);
+        // The block of a home.
+        assert_eq!(source("2001:db8::1"), source("2001:db8:0:ff::1"));
+        assert_ne!(source("2001:db8::1"), source("2001:db8:0:100::1"));
+    }
+
     #[test]
     fn slots_freed_when_dropped() {
         let held = Connections::default();
-        let mut first = held.take(ROOMY).unwrap();
-        let second = held.take(ROOMY).unwrap();
+        let mut first = held.take(ROOMY, ONE).unwrap();
+        let second = held.take(ROOMY, ONE).unwrap();
         first.shook_hands();
         {
             let table = held.table();
@@ -1307,14 +1384,14 @@ pub(crate) mod tests {
             connections: 1,
             handshakes: 1,
         };
-        let mut slot = held.take(caps).unwrap();
+        let mut slot = held.take(caps, ONE).unwrap();
         slot.shook_hands();
         // A request in flight, so the cap closes nothing for a new one.
         let request = slot.connection.hand_over().unwrap();
         let stream = Watched::new(tokio::io::empty(), unanswered_ends()).holding(slot);
-        assert!(held.take(caps).is_none());
+        assert!(held.take(caps, ONE).is_none());
         drop((request, stream));
-        assert!(held.take(caps).is_some());
+        assert!(held.take(caps, ONE).is_some());
     }
 
     /// Slots that the server asked to close, by their names.
@@ -1404,15 +1481,15 @@ pub(crate) mod tests {
             handshakes: 8,
         };
         let start = Instant::now();
-        let mut busy = held.take(caps).unwrap();
+        let mut busy = held.take(caps, ONE).unwrap();
         busy.shook_hands();
         let _request = busy.connection.hand_over().unwrap();
-        let mut quiet = held.take(caps).unwrap();
+        let mut quiet = held.take(caps, ONE).unwrap();
         quiet.shook_hands();
-        let mut recent = held.take(caps).unwrap();
+        let mut recent = held.take(caps, ONE).unwrap();
         recent.shook_hands();
         // Its handshake still runs.
-        let shaking = held.take(caps).unwrap();
+        let shaking = held.take(caps, ONE).unwrap();
         active(&quiet, start, 1);
         active(&shaking, start, 2);
         active(&recent, start, 3);
@@ -1428,30 +1505,31 @@ pub(crate) mod tests {
             &["quiet", "shaking"],
             &["quiet", "recent", "shaking"],
         ] {
-            let mut new = held.take(caps).unwrap();
+            let mut new = held.take(caps, ONE).unwrap();
             new.shook_hands();
             newer.push((new.connection.hand_over(), new));
             assert_eq!(closed(&slots), names);
         }
         // Only requests in flight are left, so a new one is closed.
-        assert!(held.take(caps).is_none());
+        assert!(held.take(caps, ONE).is_none());
         assert!(!busy.connection.asked());
         assert!(!newer.iter().any(|(_, slot)| slot.connection.asked()));
     }
 
     #[test]
     fn full_closes_oldest_handshake() {
+        // Of a lone source, whose addresses take turns.
         let held = Connections::default();
         let caps = Caps {
             connections: 8,
             handshakes: 3,
         };
-        let first = held.take(caps).unwrap();
-        let mut done = held.take(caps).unwrap();
+        let first = held.take(caps, of_flood(1)).unwrap();
+        let mut done = held.take(caps, of_flood(2)).unwrap();
         done.shook_hands();
-        let second = held.take(caps).unwrap();
-        let third = held.take(caps).unwrap();
-        let _new = held.take(caps).unwrap();
+        let second = held.take(caps, of_flood(3)).unwrap();
+        let third = held.take(caps, of_flood(4)).unwrap();
+        let _new = held.take(caps, of_flood(5)).unwrap();
         let slots = [
             ("first", &first),
             ("done", &done),
@@ -1461,6 +1539,107 @@ pub(crate) mod tests {
         assert_eq!(closed(&slots), ["first"]);
         let table = held.table();
         assert_eq!((table.open.len(), table.handshakes), (4, 3));
+    }
+
+    #[test]
+    fn handshake_flood_closes_its_own() {
+        let held = Connections::default();
+        let caps = Caps {
+            connections: 64,
+            handshakes: 4,
+        };
+        // It waited longest, then a host floods from its network.
+        let waiting = held.take(caps, ONE).unwrap();
+        let flood: Vec<Slot> = (1..=20)
+            .map(|last| held.take(caps, of_flood(last)).unwrap())
+            .collect();
+        assert!(!waiting.connection.asked());
+        let closed = flood.iter().filter(|slot| slot.connection.asked());
+        assert_eq!(closed.count(), 17, "all but the newest three");
+        // Another new one of the first source closes the flood's too.
+        let _again = held.take(caps, ONE).unwrap();
+        assert!(!waiting.connection.asked());
+        assert!(flood[17].connection.asked());
+    }
+
+    #[test]
+    fn neighbors_outlast_home_flood() {
+        // One machine floods from its one address of a home's network, with
+        // handshakes or with connections that never sign in.
+        for handshaking in [true, false] {
+            let held = Connections::default();
+            let caps = Caps {
+                connections: if handshaking { 64 } else { 5 },
+                handshakes: if handshaking { 5 } else { 64 },
+            };
+            let start = Instant::now();
+            let take = |last: u8, secs: u64| {
+                let mut slot = held.take(caps, of_flood(last)).unwrap();
+                if !handshaking {
+                    slot.shook_hands();
+                }
+                active(&slot, start, secs);
+                slot
+            };
+            // They waited longest.
+            let neighbors = [take(1, 0), take(2, 1)];
+            let flood: Vec<Slot> = (2..22).map(|secs| take(9, secs)).collect();
+            assert!(!neighbors.iter().any(|slot| slot.connection.asked()));
+            let closed = flood.iter().filter(|slot| slot.connection.asked());
+            assert_eq!(closed.count(), 17, "all but the newest three");
+            // A neighbor's next one closes the flood's too.
+            let _again = take(1, 22);
+            assert!(!neighbors.iter().any(|slot| slot.connection.asked()));
+            assert!(flood[17].connection.asked());
+        }
+    }
+
+    #[test]
+    fn home_block_floods_as_one() {
+        // Each handshake from another /64 of one home's /56.
+        let held = Connections::default();
+        let caps = Caps {
+            connections: 64,
+            handshakes: 4,
+        };
+        let waiting = held.take(caps, "2001:db8:1::1".parse().unwrap()).unwrap();
+        let flood: Vec<Slot> = (0..20)
+            .map(|n| {
+                let network = format!("2001:db8:2:{n:x}::1").parse().unwrap();
+                held.take(caps, network).unwrap()
+            })
+            .collect();
+        assert!(!waiting.connection.asked());
+        let closed = flood.iter().filter(|slot| slot.connection.asked());
+        assert_eq!(closed.count(), 17, "all but the newest three");
+    }
+
+    #[test]
+    fn idle_flood_closes_its_own() {
+        // Connections past their handshake that never signed in, as on the
+        // listener of plain http.
+        let held = Connections::default();
+        let caps = Caps {
+            connections: 4,
+            handshakes: 64,
+        };
+        let start = Instant::now();
+        let mut waiting = held.take(caps, ONE).unwrap();
+        waiting.shook_hands();
+        active(&waiting, start, 0);
+        let mut flood = Vec::new();
+        for last in 1..=20 {
+            let mut slot = held.take(caps, of_flood(last)).unwrap();
+            slot.shook_hands();
+            active(&slot, start, u64::from(last));
+            flood.push(slot);
+        }
+        assert!(
+            !waiting.connection.asked(),
+            "the quietest, of another source"
+        );
+        let closed = flood.iter().filter(|slot| slot.connection.asked());
+        assert_eq!(closed.count(), 17);
     }
 
     #[test]
@@ -1475,7 +1654,7 @@ pub(crate) mod tests {
             SignedIn::Device(Uuid::new_v4()),
             SignedIn::OldAccount(Uuid::new_v4()),
         ] {
-            let mut slot = held.take(caps).unwrap();
+            let mut slot = held.take(caps, ONE).unwrap();
             slot.shook_hands();
             slot.connection.signed_in(who);
             devices.push(slot);
@@ -1483,14 +1662,14 @@ pub(crate) mod tests {
         // A flood of connections that never sign in, from anywhere.
         let mut flood = Vec::new();
         for _ in 0..40 {
-            flood.push(held.take(caps).unwrap());
+            flood.push(held.take(caps, ONE).unwrap());
         }
         assert!(!devices.iter().any(|slot| slot.connection.asked()));
         // Once no one else's is left to close, a signed-in one goes too.
         drop(flood);
         let mut busy = Vec::new();
         for _ in 0..3 {
-            let slot = held.take(caps).unwrap();
+            let slot = held.take(caps, ONE).unwrap();
             busy.push((slot.connection.hand_over(), slot));
         }
         let asked = devices.iter().filter(|slot| slot.connection.asked());
@@ -1506,7 +1685,7 @@ pub(crate) mod tests {
         };
         let start = Instant::now();
         let signed = |who: SignedIn, secs: u64| {
-            let mut slot = held.take(caps).unwrap();
+            let mut slot = held.take(caps, ONE).unwrap();
             slot.shook_hands();
             slot.connection.signed_in(who);
             active(&slot, start, secs);
@@ -1522,7 +1701,7 @@ pub(crate) mod tests {
             .collect();
         let mut newer = Vec::new();
         let mut take = || {
-            let slot = held.take(caps).unwrap();
+            let slot = held.take(caps, ONE).unwrap();
             newer.push((slot.connection.hand_over(), slot));
         };
         for _ in 0..3 {
@@ -1558,10 +1737,10 @@ pub(crate) mod tests {
             // Each new one closes the one before, so the server never holds none.
             let mut open = Vec::new();
             for _ in 0..4 {
-                open.push(held.take_at(caps, start).unwrap());
+                open.push(held.take_at(caps, ONE, start).unwrap());
             }
             assert_eq!(warned(line), 1);
-            open.push(held.take_at(caps, start + interval).unwrap());
+            open.push(held.take_at(caps, ONE, start + interval).unwrap());
             assert_eq!(warned(line), 2);
         }
         // A request in flight on the one connection the server takes.
@@ -1570,10 +1749,10 @@ pub(crate) mod tests {
             connections: 1,
             handshakes: 8,
         };
-        let busy = held.take_at(caps, start).unwrap();
+        let busy = held.take_at(caps, ONE, start).unwrap();
         let _request = busy.connection.hand_over().unwrap();
         for _ in 0..3 {
-            assert!(held.take_at(caps, start).is_none());
+            assert!(held.take_at(caps, ONE, start).is_none());
         }
         assert_eq!(warned("each with a request in flight"), 1);
         held.flush_at(start);
@@ -1599,7 +1778,7 @@ pub(crate) mod tests {
             handshakes: 1,
         };
         let (_client, server) = tokio::io::duplex(64);
-        let mut slot = held.take(caps).unwrap();
+        let mut slot = held.take(caps, ONE).unwrap();
         slot.shook_hands();
         let mut stream = Watched::new(server, unanswered_ends()).holding(slot);
         let reading = tokio::spawn(async move {
@@ -1608,7 +1787,7 @@ pub(crate) mod tests {
         });
         // The read waits for a byte that never comes.
         tokio::task::yield_now().await;
-        let _newer = held.take(caps).unwrap();
+        let _newer = held.take(caps, ONE).unwrap();
         let read = tokio::time::timeout(Duration::from_secs(5), reading)
             .await
             .unwrap()

@@ -237,7 +237,8 @@ impl LimitKey {
 /// /56, a /32 is an internet provider's, and the top has a place for every
 /// network there is. A full limiter counts a client under the narrowest of
 /// them that counts already or has room, which keeps its memory bound.
-/// Connections count by no address (`connections::Connections`).
+/// Connections count by no address, which only picks the one a full
+/// table closes (`connections::Connections`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ladder {
     /// The rung of the client alone, see `client`.
@@ -849,7 +850,7 @@ pub struct AddressRange {
 
 impl AddressRange {
     /// The range of the first `prefix` bits of `address`.
-    fn first_bits(address: IpAddr, prefix: u8) -> Self {
+    pub fn first_bits(address: IpAddr, prefix: u8) -> Self {
         let cleared = |width: u8| u32::from(width.saturating_sub(prefix));
         let network = match address {
             IpAddr::V4(address) => {
