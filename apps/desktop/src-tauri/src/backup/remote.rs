@@ -1824,7 +1824,8 @@ pub(crate) fn checked_base_url(raw: &str) -> Result<String> {
     if base_url.len() > SERVER_ADDRESS_MAX_BYTES {
         return Err(VaultimeError::Cloud(format!(
             "this server address is too long. Vaultime takes addresses of up to \
-             {SERVER_ADDRESS_MAX_BYTES} characters."
+             {SERVER_ADDRESS_MAX_BYTES} plain letters, digits and signs, where an \
+             accented or other special letter counts as two or more."
         )));
     }
     let url = reqwest::Url::parse(base_url).map_err(|_| not_an_address())?;
@@ -2150,6 +2151,14 @@ mod tests {
         assert_eq!(checked_base_url(&longest).unwrap(), longest);
         let error = checked_base_url(&format!("{longest}p")).unwrap_err();
         assert!(error.to_string().contains("too long"), "{error}");
+        // Fewer characters than the cap, which counts bytes.
+        let accented = format!("{start}{}", "é".repeat(SERVER_ADDRESS_MAX_BYTES / 2));
+        assert!(accented.chars().count() < SERVER_ADDRESS_MAX_BYTES);
+        let error = checked_base_url(&accented).unwrap_err();
+        assert!(
+            error.to_string().contains("counts as two or more"),
+            "{error}"
+        );
         for odd in [
             "https://a.example/x\ty",
             "https://a.example/\"x",
