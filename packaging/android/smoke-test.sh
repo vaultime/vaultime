@@ -98,7 +98,9 @@ test_games=("Clock com.google.android.deskclock" "Clock com.android.deskclock"
 test_user=phone-player
 test_password=correct-horse-battery-staple
 
-# Whether adb has the device, waiting a while for one that left it.
+# Whether adb has the device, waiting a while for one that left it. The
+# wait runs the adb binary, never the retries of the function below.
+# shellcheck disable=SC2033 # timeout runs the adb binary, on purpose
 device_here() {
   [ "$(command adb get-state 2>/dev/null)" = device ] ||
     timeout "$device_return_wait" adb wait-for-device >/dev/null 2>&1
@@ -119,6 +121,7 @@ carry_port() {
 # to answer again, and each retry says so and carries the server's port
 # again. A device that left adb and does not come back, as an emulator that
 # died, ends the check at once, and a call that keeps failing is named.
+# shellcheck disable=SC2032 # the two waits under timeout run the binary
 adb() {
   local code try pause=$adb_retry_pause
   for ((try = 1; try <= adb_tries; try++)); do
@@ -433,12 +436,22 @@ show_fingerprint() {
   tap_node "$(named Connect)" && show_node "$(named "$fingerprint")" down "$change_budget"
 }
 
+# The activity in front, as Android lists it. Read whole first, as grep
+# -m1 stops reading at its first match and pipefail would count the
+# cut-off adb as a failure.
+resumed_activity() {
+  local activities
+  activities=$(adb shell dumpsys activity activities | tr -d '\r') || return 0
+  grep -m1 ResumedActivity <<<"$activities" || true
+}
+
 adb wait-for-device
 adb install -r "$apk"
 # A fresh emulator still works through its boot and install broadcasts,
 # which may reset the app's ops, so usage access is given once they are
 # through: the permission, and the op for the app and its user id, as the
 # player turns it on in Android's settings.
+# shellcheck disable=SC2033 # timeout runs the adb binary, past the retries
 timeout "$idle_budget" adb shell am wait-for-broadcast-idle >/dev/null || true
 # Right after the install a call may not take yet, so each try may fail and
 # the next asks again.
@@ -497,7 +510,8 @@ margin_top=$(grep -oE "margins [0-9]+ [0-9]+" <<<"$log" | tail -n 1 | awk '{ pri
 pid=$(adb shell pidof "$package" | tr -d '\r') || true
 [ -n "$pid" ] || { echo "Vaultime is not running"; status=1; }
 # Android's own backup leaves it out, so a new phone never signs as this one.
-flags=$(adb shell dumpsys package "$package" | tr -d '\r' | grep -m1 -E "^ +flags=\[") || true
+dump=$(adb shell dumpsys package "$package" | tr -d '\r') || true
+flags=$(grep -m1 -E "^ +flags=\[" <<<"$dump") || true
 [[ -n "$flags" && "$flags" != *ALLOW_BACKUP* ]] || { echo "Android may back Vaultime up: ${flags:-no flags}"; status=1; }
 
 # The label and package of the game the test picks, set by pick_game.
@@ -691,7 +705,7 @@ if tap_text "Search games, notes and pages" && sleep "$change_wait" && grep -qE 
       break
     fi
   done
-  resumed=$(adb shell dumpsys activity activities | grep -m1 ResumedActivity | tr -d '\r') || true
+  resumed=$(resumed_activity)
   [[ $resumed == *"$package"* ]] || { echo "back left Vaultime with the search open: $resumed"; status=1; }
   $closed || { echo "back did not close the search"; status=1; }
 else
@@ -704,7 +718,7 @@ fi
 # opening it again finds the same page.
 adb shell input keyevent KEYCODE_BACK
 sleep "$back_wait"
-resumed=$(adb shell dumpsys activity activities | grep -m1 ResumedActivity | tr -d '\r') || true
+resumed=$(resumed_activity)
 echo "after back: $resumed"
 [[ $resumed == *"$package"* ]] && { echo "back on the first page did not leave Vaultime"; status=1; }
 # Android may end an app in the background to free memory, which is no fault
@@ -712,7 +726,8 @@ echo "after back: $resumed"
 kept=true
 if [ "$(adb shell pidof "$package" | tr -d '\r')" != "$pid" ]; then
   kept=false
-  ended=$(adb shell dumpsys activity exit-info "$package" | tr -d '\r' | grep -m1 -A1 " pid=$pid ") || true
+  dump=$(adb shell dumpsys activity exit-info "$package" | tr -d '\r') || true
+  ended=$(grep -m1 -A1 " pid=$pid " <<<"$dump") || true
   echo "Vaultime ended in the background: $ended"
   [[ $ended == *LOW_MEMORY* ]] || { echo "Vaultime did not keep running after back"; status=1; }
 fi
@@ -727,7 +742,7 @@ if $kept && [ -n "$launch" ]; then
   echo "opening Vaultime again started it anew: $launch"
   status=1
 fi
-resumed=$(adb shell dumpsys activity activities | grep -m1 ResumedActivity | tr -d '\r') || true
+resumed=$(resumed_activity)
 [[ $resumed == *"$package"* ]] || { echo "opening Vaultime again did not bring it to the front: $resumed"; status=1; }
 if $kept && [ "$(adb shell pidof "$package" | tr -d '\r')" != "$pid" ]; then
   echo "Vaultime did not keep running when opened again"
@@ -931,7 +946,7 @@ background_pass() {
   if [ "$process" = cold ]; then
     grep -q "page environment" <<<"$log" || { echo "the page did not paint in the worker's process"; return 1; }
   fi
-  resumed=$(adb shell dumpsys activity activities | grep -m1 ResumedActivity | tr -d '\r') || true
+  resumed=$(resumed_activity)
   [[ $resumed == *"$package"* ]] || { echo "Vaultime did not come to the front: $resumed"; return 1; }
   if crashed "$log"; then
     report_crash " opening in the worker's process" "$log"
