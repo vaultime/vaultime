@@ -823,6 +823,25 @@ pub(crate) fn show_running_elsewhere_in(
     }
 }
 
+/// Takes into `session` what `show_running_elsewhere_in` set on `shown`, a
+/// copy of it shown in the same read, so a page that read the copy shows
+/// the session alike without working it out again.
+pub(crate) fn take_shown(session: &mut Session, shown: &Session) {
+    if shown.ended_at_wall.is_some() {
+        session.ended_at_wall.clone_from(&shown.ended_at_wall);
+    }
+    if shown.left_open_on.is_some() {
+        session.left_open_on.clone_from(&shown.left_open_on);
+        session.left_by_a_restore = shown.left_by_a_restore;
+    }
+    if shown.held_on.is_some() {
+        session.held_on.clone_from(&shown.held_on);
+    }
+    if shown.still_running_on.is_some() {
+        session.still_running_on.clone_from(&shown.still_running_on);
+    }
+}
+
 /// A session running on this PC, with the title of the game it is shown as.
 #[derive(Debug, Clone)]
 pub struct RunningSession {

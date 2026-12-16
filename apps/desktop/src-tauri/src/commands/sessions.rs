@@ -140,7 +140,7 @@ pub(crate) fn session_list(
         };
         let marks =
             ListedMarks::read_in(conn, live, &chrono::Local, &read, now.timestamp_millis())?;
-        sessions::show_running_elsewhere_in(conn, &this_device, &mut listing.sessions)?;
+        marks.show_running_elsewhere(conn, &this_device, &mut listing.sessions)?;
         let launcher_of = games::launchers_in(conn)?;
         Ok((listing, folded, before, marks, launcher_of))
     })?;

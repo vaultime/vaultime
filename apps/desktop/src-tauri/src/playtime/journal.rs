@@ -1066,18 +1066,21 @@ fn status_changes_between(
 
 /// The sessions of `placed` as every page shows a session, see
 /// `JournalWeek::sessions`, with `sharing` and `beside` as the week read
-/// them.
+/// them, and an open one as the read of its marks' `records` shows it.
 fn rows_of(
     conn: &Connection,
     placed: &[Placed],
-    sharing: &Sharing,
-    beside: &HashMap<String, Vec<String>>,
+    (sharing, beside): (&Sharing, &HashMap<String, Vec<String>>),
+    records: Option<&RecordRead>,
 ) -> Result<Vec<Session>> {
     let mut sessions: Vec<Session> = placed.iter().map(|each| each.session.clone()).collect();
     name_holders_among(conn, &mut sessions, sharing, beside)?;
     show_linked_games(conn, &mut sessions)?;
     let here = integrity::ledger::this_device()?;
-    crate::db::repo::sessions::show_running_elsewhere_in(conn, &here, &mut sessions)?;
+    match records {
+        Some(records) => records.show_running_elsewhere(conn, &here, &mut sessions)?,
+        None => crate::db::repo::sessions::show_running_elsewhere_in(conn, &here, &mut sessions)?,
+    }
     Ok(sessions)
 }
 
@@ -1101,7 +1104,6 @@ fn read_week<Tz: TimeZone>(
     let totals = day_totals_in(conn, live, tz, dates[0], dates[dates.len() - 1], now_ms)?;
     let status_changes = status_changes_between(conn, live, (&links, &earlier), week, now_ms)?;
     let top_game = top_game(conn, &split_times(&totals))?;
-    let sessions = rows_of(conn, &placed, &sharing, &beside)?;
     let started: Vec<&Session> = placed
         .iter()
         .filter(|each| each.start_ms >= week_start && each.start_ms < week_end)
@@ -1118,6 +1120,8 @@ fn read_week<Tz: TimeZone>(
         &dates[..dates.len() - 1],
         now_ms,
     )?;
+    let records = milestones.as_ref().map(|marks| &marks.records);
+    let sessions = rows_of(conn, &placed, (&sharing, &beside), records)?;
     let first_start = first_line_ms(conn, live)?
         .and_then(DateTime::from_timestamp_millis)
         .map(integrity::format_timestamp);

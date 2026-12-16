@@ -53,7 +53,7 @@ use crate::constants::{
 };
 use crate::db::models::{EarlierPlaytime, Session};
 use crate::db::repo::annotations::{STATUS_FINISHED, counted_changes};
-use crate::db::repo::sessions::show_running_elsewhere_in;
+use crate::db::repo::sessions::{show_running_elsewhere_in, take_shown};
 use crate::error::Result;
 use crate::integrity;
 use crate::playtime::extent::{self, Ends, strays};
@@ -191,6 +191,8 @@ pub(crate) struct RecordRead {
     /// after its first tracked session and after every end of the play it
     /// did not see, see `unseen_ends`. None without a tracked session.
     first_whole_year: Option<i32>,
+    /// The open sessions read, as `show_running_elsewhere_in` shows them.
+    open: Vec<Session>,
 }
 
 impl RecordRead {
@@ -217,9 +219,9 @@ impl RecordRead {
             .filter(|session| session.ended_at_wall.is_some())
             .map(|session| session.id.clone())
             .chain(
-                open.into_iter()
+                open.iter()
                     .filter(|session| session.left_open_on.is_some())
-                    .map(|session| session.id),
+                    .map(|session| session.id.clone()),
             )
             .collect();
         let seen_from = match first_tracked_ms(conn)? {
@@ -236,7 +238,47 @@ impl RecordRead {
         Ok(Self {
             whole,
             first_whole_year,
+            open,
         })
+    }
+
+    /// Shows each open session of `sessions` as `show_running_elsewhere_in`
+    /// does on `conn`, as `this_device`, from what this read worked out, so
+    /// a page works it out once. One this read did not hold is worked out
+    /// now.
+    pub(crate) fn show_running_elsewhere(
+        &self,
+        conn: &Connection,
+        this_device: &str,
+        sessions: &mut [Session],
+    ) -> Result<()> {
+        let shown: HashMap<&str, &Session> = self
+            .open
+            .iter()
+            .map(|open| (open.id.as_str(), open))
+            .collect();
+        let mut unread = Vec::new();
+        for session in sessions
+            .iter_mut()
+            .filter(|session| session.ended_at_wall.is_none())
+        {
+            match shown.get(session.id.as_str()) {
+                Some(open) => take_shown(session, open),
+                None => unread.push(session.clone()),
+            }
+        }
+        if unread.is_empty() {
+            return Ok(());
+        }
+        show_running_elsewhere_in(conn, this_device, &mut unread)?;
+        let unread: HashMap<&str, &Session> =
+            unread.iter().map(|open| (open.id.as_str(), open)).collect();
+        for session in sessions.iter_mut() {
+            if let Some(open) = unread.get(session.id.as_str()) {
+                take_shown(session, open);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -931,6 +973,17 @@ pub(crate) struct ListedMarks {
 }
 
 impl ListedMarks {
+    /// See `RecordRead::show_running_elsewhere`.
+    pub(crate) fn show_running_elsewhere(
+        &self,
+        conn: &Connection,
+        this_device: &str,
+        sessions: &mut [Session],
+    ) -> Result<()> {
+        self.records
+            .show_running_elsewhere(conn, this_device, sessions)
+    }
+
     /// The marks of every game of `read` with its finished statuses, by the
     /// local days of `tz`, read from its sessions as stored and counted,
     /// before an open one held elsewhere ends at its last event for the
