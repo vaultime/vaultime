@@ -54,6 +54,22 @@ SPDX-FileCopyrightText = [
 ]
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# Files of the Android project that began as the templates' and are now
+# mostly the project's own, with the templates' part under their terms.
+# This annotation comes after the Android project's, as the later one
+# decides for these files.
+[[annotations]]
+path = [
+  "apps/desktop/src-tauri/gen/android/app/build.gradle.kts",
+  "apps/desktop/src-tauri/gen/android/app/src/main/AndroidManifest.xml",
+  "apps/desktop/src-tauri/gen/android/app/src/main/java/org/vaultime/app/MainActivity.kt",
+]
+SPDX-FileCopyrightText = [
+  "2026 Dominik Schwimmbeck",
+  "2019-2026 The Tauri Programme within The Commons Conservancy",
+]
+SPDX-License-Identifier = "GPL-3.0-or-later AND (Apache-2.0 OR MIT)"
+
 # The agent guides next to the code. This annotation comes after the Android
 # project's, as the later one decides for its guide.
 [[annotations]]
