@@ -45,6 +45,7 @@ import { GAME_STATUS_LABELS, GAME_STATUSES } from "@/lib/game-status";
 import { launcherCounts, launcherTitle } from "@/lib/launchers";
 import { CAN, ANY_DEVICE, DEVICE, PHONE, shortcutLabel, type Capabilities } from "@/lib/platform";
 import { findWords, foldText, matchesGame, matchesSearch, searchWords, snippetOf, type SnippetPart } from "@/lib/search";
+import { lineOfCopies } from "@/lib/sessions";
 import { stepsAside } from "@/lib/game-metadata";
 import * as api from "@/lib/tauri";
 import { compareTimes, formatDate, formatHoursShort, parseVaultimeDate } from "@/lib/time";
@@ -193,7 +194,7 @@ export function CommandPalette({
     if (!open) return [];
     const shown = new Set(JSON.parse(shownKey) as string[]);
     const byId = new Map(sessions.map((session) => [session.id, session]));
-    const lineOf = new Map(Object.entries(folded.lines).flatMap(([line, copies]) => copies.map((copy) => [copy, line])));
+    const lineOf = lineOfCopies(folded.lines);
     const listed = new Set<string>();
     return sessions
       .flatMap((session) => {

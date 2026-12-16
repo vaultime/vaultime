@@ -20,6 +20,11 @@ export interface FoldedCopies {
 /** No copies folded, as before the first load. */
 export const NOTHING_FOLDED: FoldedCopies = { lines: {}, unshown: new Set(), own: {}, corrects: {} };
 
+/** The line each copy folds into, by the copy's id, from `lines`, the copies by the line they fold into. */
+export function lineOfCopies(lines: Record<string, string[]>): Map<string, string> {
+  return new Map(Object.entries(lines).flatMap(([line, copies]) => copies.map((copy) => [copy, line] as const)));
+}
+
 /**
  * The lines of a list of every session that `keep` takes, newest first: a
  * copy of a phone's play that counts nothing has none of its own, the

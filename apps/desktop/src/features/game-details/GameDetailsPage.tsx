@@ -34,7 +34,7 @@ import { runtimeByHour } from "@/lib/play-totals";
 import { gamePlaytime, noSessionsYet } from "@/lib/sentences";
 import { STAND_IN_HINT, isStandIn, stepsAside } from "@/lib/game-metadata";
 import * as api from "@/lib/tauri";
-import { foldedNotes, sessionLines, showAllLines } from "@/lib/sessions";
+import { foldedNotes, lineOfCopies, sessionLines, showAllLines } from "@/lib/sessions";
 import { formatCalendarDay, formatHoursMinutes, parseVaultimeDate, startOfDay, toDayKey } from "@/lib/time";
 import type { FolderMatch, Game, GameAssetView, SessionEvent } from "@/lib/types";
 import { describeError, logFailure } from "@/lib/utils";
@@ -98,7 +98,7 @@ function GamePage({ gameId }: { gameId: string }) {
   const { accentHues, mode } = useAppearance();
   const gameMarks = milestones[gameId];
   const sessionMarks = useMemo(() => {
-    const lineOfCopy = new Map(Object.entries(folded.lines).flatMap(([line, copies]) => copies.map((copy) => [copy, line])));
+    const lineOfCopy = lineOfCopies(folded.lines);
     return marksBySession(gameMarks, (sessionId) => lineOfCopy.get(sessionId) ?? sessionId);
   }, [gameMarks, folded]);
 

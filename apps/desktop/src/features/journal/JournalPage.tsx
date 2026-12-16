@@ -22,7 +22,7 @@ import { SETTINGS } from "@/lib/settings";
 import { monthKey, monthStats, parseMonthKey } from "@/lib/stats";
 import * as api from "@/lib/tauri";
 import { formatDate, isoWeekNumber, isoWeekYear, parseVaultimeDate, startOfDay, startOfWeek, toDayKey } from "@/lib/time";
-import type { FoldedCopies } from "@/lib/sessions";
+import { lineOfCopies, type FoldedCopies } from "@/lib/sessions";
 import type { DayShare, JournalWeekPlay, Session, SessionEvent, SessionScreenshots } from "@/lib/types";
 import { useRefreshWhile } from "@/lib/use-refresh-while";
 import { holdInView, scrollMotion } from "@/lib/anchors";
@@ -70,7 +70,7 @@ function keptWeek(day: string | null): string | null {
  */
 function lineOf(sessions: Session[], folded: FoldedCopies, sessionId: string | null): Session | null {
   if (!sessionId) return null;
-  const line = Object.entries(folded.lines).find(([, copies]) => copies.includes(sessionId))?.[0] ?? sessionId;
+  const line = lineOfCopies(folded.lines).get(sessionId) ?? sessionId;
   return sessions.find((session) => session.id === line) ?? null;
 }
 
@@ -326,7 +326,7 @@ export function JournalPage() {
   // The marks under each line, picked from those the core found with the week.
   const shownMarks = useMemo(() => {
     const copies = shown?.play.copies ?? {};
-    const lineOfCopy = new Map(Object.entries(copies).flatMap(([line, folded]) => folded.map((copy) => [copy, line])));
+    const lineOfCopy = lineOfCopies(copies);
     return lineMarks(shown?.play.milestones ?? [], linesOfDays(days, sessionsById, sharesOf), {
       weekLongest: longestSession(days, sessionsById),
       startDay: (sessionId) => {

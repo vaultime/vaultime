@@ -4,7 +4,15 @@
 import { describe, expect, it } from "vitest";
 import { MINUTE_MS } from "@/lib/constants";
 import { at, session } from "@/test/sessions";
-import { countsAsPlay, sessionLines, showAllLines } from "./sessions";
+import { countsAsPlay, lineOfCopies, sessionLines, showAllLines } from "./sessions";
+
+describe("lineOfCopies", () => {
+  it("maps each copy to its line", () => {
+    const lines = lineOfCopies({ evening: ["phone-a", "phone-b"], night: ["phone-c"] });
+    expect(Object.fromEntries(lines)).toEqual({ "phone-a": "evening", "phone-b": "evening", "phone-c": "night" });
+    expect(lines.get("evening")).toBeUndefined();
+  });
+});
 
 describe("countsAsPlay", () => {
   it("reads what the core tells", () => {
