@@ -175,20 +175,22 @@ export async function markedJournal(page: Page, state: string): Promise<string> 
   const scout = await page.context().newPage();
   await scout.clock.setFixedTime(new Date(SAMPLE_TIME));
   await scout.goto(withState("/journal", state));
-  const day = await scout.waitForFunction(async () => {
-    const core = (window as SampleCore).__TAURI_INTERNALS__;
-    if (!core) return null;
-    const list = await core.invoke("list_sessions");
-    const days = Object.values(list.milestones)
+  // Waited for on its own, as waitForFunction takes the promise of an async
+  // function for its answer, also one that gives null.
+  await scout.waitForFunction(() => (window as SampleCore).__TAURI_INTERNALS__ !== undefined);
+  const day = await scout.evaluate(async () => {
+    const list = await (window as SampleCore).__TAURI_INTERNALS__!.invoke("list_sessions");
+    return Object.values(list.milestones)
       .flatMap((game) => game.reached)
       .flatMap((mark) => (mark.what.kind === "hours" && mark.day ? [mark.day] : []))
-      .sort();
-    return days.at(-1) ?? null;
+      .sort()
+      .at(-1);
   });
-  const path = `/journal?day=${(await day.jsonValue()) as string}`;
+  if (!day) throw new Error("the sample library has no hour mark");
   await scout.close();
-  return path;
+  return `/journal?day=${day}`;
 }
+
 // A page that loaded or changed size has settled once its document stayed
 // unchanged this long, also after the last frame below, as observers of its
 // size may wait on timers.
