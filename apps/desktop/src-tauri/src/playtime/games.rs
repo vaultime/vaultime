@@ -10,6 +10,7 @@ use std::hash::BuildHasher;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
+use crate::constants::{SESSION_LEFT_RUNNING_MIN_MS, SESSION_LEFT_RUNNING_MIN_PERCENT};
 use crate::db::models::Session;
 use crate::integrity::{STATUS_RECOVERED, STATUS_SUSPICIOUS, format_timestamp};
 
@@ -28,7 +29,7 @@ pub struct GameTotals {
     /// The runtime of the longest session whose length is settled: one that
     /// ended and that no other PC left running and no phone holds open, as
     /// such a one may still grow, and that is not Suspicious, as its length
-    /// is in doubt.
+    /// is in doubt. One left running is none, see `left_running`.
     pub longest_session_ms: i64,
     pub first_played_at: Option<String>,
     /// When the newest play ended, now while the game runs here.
@@ -53,14 +54,24 @@ pub fn counts_as_play(session: &Session) -> bool {
         || (session.ended_at_wall.is_none() && session.copy_overlap_ms == 0)
 }
 
-/// Whether the length of `session`, as the pages get it, is settled, see
-/// `GameTotals::longest_session_ms`, so it may be a longest session. One
-/// shown up to its last event ended only for the pages.
-pub(crate) fn settled(session: &Session) -> bool {
+/// Whether `session`, as the pages get it, may be a longest session, see
+/// `GameTotals::longest_session_ms`. One shown up to its last event ended
+/// only for the pages.
+pub(crate) fn may_be_longest(session: &Session) -> bool {
     session.ended_at_wall.is_some()
         && session.still_running_on.is_none()
         && session.held_on.is_none()
         && session.integrity_status != STATUS_SUSPICIOUS
+        && !left_running(session)
+}
+
+/// Whether a game was left running while nobody played, as overnight: most
+/// of the time that counts was idle. Same as `leftRunning` in
+/// `lib/sessions.ts`.
+pub(crate) fn left_running(session: &Session) -> bool {
+    let counted = session.counted_runtime_ms;
+    counted >= SESSION_LEFT_RUNNING_MIN_MS
+        && session.counted_idle_ms * 100 >= counted * SESSION_LEFT_RUNNING_MIN_PERCENT
 }
 
 /// Each game's totals from `sessions` as the pages get them, each shown as
@@ -86,7 +97,7 @@ pub fn game_totals(
         totals.active_ms += session.counted_active_ms;
         totals.idle_ms += session.counted_idle_ms;
         totals.sessions_count += 1;
-        if settled(session) {
+        if may_be_longest(session) {
             totals.longest_session_ms = totals.longest_session_ms.max(session.counted_runtime_ms);
         }
         let start = &session.started_at_wall;
@@ -209,6 +220,29 @@ mod tests {
             now(),
         );
         assert_eq!(totals[0].longest_session_ms, 60 * 60_000);
+    }
+
+    #[test]
+    fn longest_skips_left_running() {
+        let left = |start: &str, minutes: i64, idle: i64| {
+            let mut left = session("hades", start, minutes, "local");
+            left.counted_idle_ms = idle * 60_000;
+            left.counted_active_ms = (minutes - idle) * 60_000;
+            left
+        };
+        let night = left("2026-10-05T21:00:00.000Z", 540, 520);
+        // Mostly played, though some of it was idle.
+        let evening = left("2026-10-04T18:00:00.000Z", 200, 119);
+        let totals = game_totals(&[night.clone(), evening], cutoff(), now());
+        assert_eq!(totals[0].longest_session_ms, 200 * 60_000);
+        assert_eq!(totals[0].runtime_ms, 740 * 60_000);
+        assert_eq!(
+            game_totals(&[night], cutoff(), now())[0].longest_session_ms,
+            0
+        );
+        // From three fifths on, and never a short one.
+        assert!(left_running(&left("2026-10-04T18:00:00.000Z", 200, 120)));
+        assert!(!left_running(&left("2026-10-04T18:00:00.000Z", 29, 29)));
     }
 
     #[test]

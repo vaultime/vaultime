@@ -20,7 +20,7 @@ sessions_count: number,
  * The runtime of the longest session whose length is settled: one that
  * ended and that no other PC left running and no phone holds open, as
  * such a one may still grow, and that is not Suspicious, as its length
- * is in doubt.
+ * is in doubt. One left running is none, see `left_running`.
  */
 longest_session_ms: number, first_played_at: string | null, 
 /**

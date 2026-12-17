@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { SESSION_LEFT_RUNNING_MIN_MS, SESSION_LEFT_RUNNING_MIN_PERCENT } from "@/lib/constants";
 import { compareTimes } from "@/lib/time";
 import type { OwnCopy, Session } from "@/lib/types";
 import { plural } from "@/lib/words";
@@ -75,6 +76,16 @@ export function foldedNotes(line: Session, copies: Session[], notes: Record<stri
  */
 export function countsAsPlay(session: Session): boolean {
   return session.counts_as_play;
+}
+
+/**
+ * Whether a game was left running while nobody played, as overnight: most of
+ * the time that counts was idle. Such a session is never the longest. Same
+ * as `left_running` in the core.
+ */
+export function leftRunning(session: Session): boolean {
+  const counted = session.counted_runtime_ms;
+  return counted >= SESSION_LEFT_RUNNING_MIN_MS && session.counted_idle_ms * 100 >= counted * SESSION_LEFT_RUNNING_MIN_PERCENT;
 }
 
 /** What the button that shows every one of `lines` says, which counts those that are play, as Totals does. */

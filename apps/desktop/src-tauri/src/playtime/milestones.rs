@@ -23,7 +23,9 @@
 //! Suspicious session counts toward hours, as the totals count it, but no
 //! record is weighed against it, nor is it among the earlier sessions a
 //! record needs, as its length is in doubt. Nor is one whose check is not
-//! known yet, so a record waits for it. A game with playtime from before
+//! known yet, so a record waits for it. A session left running, see
+//! `games::left_running`, sets none either and none is weighed against it,
+//! though it is among the earlier ones. A game with playtime from before
 //! Vaultime has no record of its own, as that may hold a longer session,
 //! and a year has none unless Vaultime saw it whole, see
 //! `RecordRead::first_whole_year`.
@@ -58,6 +60,7 @@ use crate::db::repo::sessions::{show_running_elsewhere_in, take_shown};
 use crate::error::Result;
 use crate::integrity;
 use crate::playtime::extent::{self, Ends, strays};
+use crate::playtime::games::left_running;
 use crate::playtime::journal::{local_day, play_order};
 use crate::playtime::slices::{Span, apportion, quarters, slice_of, wall_ms};
 use crate::playtime::totals::{SharedAt, counted_until, record_spans, running_ids, running_spans};
@@ -1124,8 +1127,11 @@ pub(crate) fn note_records<Tz: TimeZone>(
 ) {
     let doubtful = |session: &Session| session.integrity_status == integrity::STATUS_SUSPICIOUS;
     let known = |session: &Session| !doubtful(session) && !unchecked.contains(&session.id);
+    // Whether later sessions are weighed against it.
+    let weighs = |session: &Session| !doubtful(session) && !left_running(session);
     let settled = |session: &Session| {
         known(session)
+            && weighs(session)
             && records.whole.contains(&session.id)
             && session.counted_runtime_ms >= SESSION_RECORD_MIN_MS
     };
@@ -1156,7 +1162,7 @@ pub(crate) fn note_records<Tz: TimeZone>(
                 found.push(mark(game, start_ms, session, what));
             }
             before += usize::from(known(session));
-            if !doubtful(session) {
+            if weighs(session) {
                 longest = longest.max(runtime_ms);
             }
         }
@@ -1188,7 +1194,7 @@ pub(crate) fn note_records<Tz: TimeZone>(
                 found.push(mark(game, start_ms, session, what));
             }
             *before += usize::from(known(session));
-            if !doubtful(session) {
+            if weighs(session) {
                 *longest = (*longest).max(runtime_ms);
             }
         }
@@ -1612,6 +1618,19 @@ mod tests {
             records(marks),
             [(longest_game(180, 60), running.id.as_str())]
         );
+    }
+
+    #[test]
+    fn left_running_sets_no_record() {
+        let db = database();
+        let one = game(&db, "One");
+        hours_daily(&db, &one, "2026-03-02", 4);
+        let night = [Mark::Check(20, 20, 20), Mark::Check(540, 540, 20)];
+        recorded(&db, &one, "device", "2026-03-10T21:00:00Z", &night);
+        // It is the fifth one before, but none is weighed against it.
+        let evening = played(&db, &one, "2026-03-11T18:00:00Z", 180);
+        let marks = marks_of(&db, &one);
+        assert_eq!(records(&marks), [(longest_game(180, 60), evening.as_str())]);
     }
 
     #[test]

@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Cut short merges and restores leave nothing behind.** When Vaultime ended during a merge or a restore, its working folder stayed for good, with a copy of the history in it and after a restore maybe some of your covers. The next start now puts missing covers back and clears the folder.
 - **Unfinished backups no longer pile up.** On a PC that shuts down before the backup on quit is done, each shutdown left a copy of the database behind. Vaultime now clears those after a day.
 
+### Journal
+
+- **A night left running is no longest session.** A game left open overnight could become your longest session and take the record from an evening you really played. A session that was idle for most of its time no longer counts as the longest, on every page, in the marks and on the pictures you share. Its time counts as before.
+
 ### Windows
 
 - **No white window at login.** When Vaultime started in the tray, as at login, Windows drew its window all the same. It stood there white, without a button in the taskbar, could not be closed, and only opening Vaultime or the Task Manager helped. Vaultime now keeps its window off the screen until you open it.

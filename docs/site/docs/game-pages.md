@@ -16,7 +16,7 @@ The **Event log** below lists the events in the records of the game's sessions t
 
 ## Totals
 
-The totals show the game's runtime, active and idle time, the number of sessions and how many were Suspicious or Recovered, and the longest session and when you first played it where its marks do not show them. A session counts only where it adds time, so a copy of phone play whose time counts in another copy is none, and the longest session is the settled one that counts the most time: one still running, here or on another device, or held open by a phone may still grow and waits until it ends, and a Suspicious one is left out as its length is in doubt. With playtime imported from Steam, **Before Vaultime** shows that part on its own.
+The totals show the game's runtime, active and idle time, the number of sessions and how many were Suspicious or Recovered, and the longest session and when you first played it where its marks do not show them. A session counts only where it adds time, so a copy of phone play whose time counts in another copy is none, and the longest session is the settled one that counts the most time: one still running, here or on another device, or held open by a phone may still grow and waits until it ends, and a Suspicious one is left out as its length is in doubt. So is one left running, as overnight: a session of at least 30 minutes that was idle for three fifths of its time or more. With playtime imported from Steam, **Before Vaultime** shows that part on its own.
 
 ## Marks
 

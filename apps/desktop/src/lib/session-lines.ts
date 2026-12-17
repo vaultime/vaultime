@@ -11,8 +11,6 @@ import {
   HOUR_MS,
   MINUTE_MS,
   MONTHS_PER_YEAR,
-  SESSION_LEFT_RUNNING_MIN_MS,
-  SESSION_LEFT_RUNNING_MIN_SHARE,
   SESSION_PAST_MIDNIGHT_MIN_MS,
   SESSION_RETURN_MIN_MS,
   SESSION_WORDS_MINUTE_STEP_MS,
@@ -32,7 +30,7 @@ import {
   quotedReason,
 } from "@/lib/integrity";
 import type { Phrase } from "@/lib/sentences";
-import { countsAsPlay } from "@/lib/sessions";
+import { countsAsPlay, leftRunning } from "@/lib/sessions";
 import { shapeOf, type SessionShape } from "@/lib/stats";
 import {
   calendarDaysAgo,
@@ -214,8 +212,7 @@ function standoutWordings(session: Session, context: SessionContext, words: Line
     ];
   }
 
-  const idleShare = counted > 0 ? session.counted_idle_ms / counted : 0;
-  if (counted >= SESSION_LEFT_RUNNING_MIN_MS && idleShare >= SESSION_LEFT_RUNNING_MIN_SHARE) {
+  if (leftRunning(session)) {
     const mostly: Wording = [["", " ran mostly on its own"], "Mostly left running"];
     // Only a long session can have stayed open through a whole part of the day.
     return brief || shape === "plain"

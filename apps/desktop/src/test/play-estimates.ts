@@ -19,7 +19,7 @@ import {
   SESSION_SHORT_MAX_MS,
 } from "@/lib/constants";
 import { launcherOfGame } from "@/lib/launchers";
-import { countsAsPlay } from "@/lib/sessions";
+import { countsAsPlay, leftRunning } from "@/lib/sessions";
 import { parseVaultimeDate, startOfDay, toDayKey, weekdayOf } from "@/lib/time";
 import type {
   DayShare,
@@ -548,13 +548,15 @@ const RECORD_MIN_MS = 2 * HOUR_MS;
  * game, or of every game in its year, from the year after the first session
  * not added by hand and every end of playtime from before Vaultime in
  * `earlierEnds` on. A game with playtime from before Vaultime in
- * `earlierMs` has none.
+ * `earlierMs` has none. One left running sets none, nor is one weighed
+ * against it.
  */
 function recordsOf(play: Session[], earlierMs: Record<string, number>, earlierEnds: number[]): Milestone[] {
   const doubtful = (session: Session) => session.integrity_status === "suspicious";
   const ended = (session: Session) =>
     (session.ended_at_wall !== null && !session.still_running_on && !session.held_on) || Boolean(session.left_open_on);
-  const settled = (session: Session) => !doubtful(session) && ended(session) && session.counted_runtime_ms >= RECORD_MIN_MS;
+  const settled = (session: Session) =>
+    !doubtful(session) && !leftRunning(session) && ended(session) && session.counted_runtime_ms >= RECORD_MIN_MS;
   const start = (session: Session) => parseVaultimeDate(session.started_at_wall);
   const mark = (session: Session, what: Milestone["what"]): Milestone => ({
     game_id: session.game_id,
@@ -583,7 +585,7 @@ function recordsOf(play: Session[], earlierMs: Record<string, number>, earlierEn
     // Only sessions whose length is not in doubt count as earlier ones.
     for (const sums of doubtful(session) ? [] : [game, inYear]) {
       sums.before += 1;
-      sums.longest = Math.max(sums.longest, runtime);
+      if (!leftRunning(session)) sums.longest = Math.max(sums.longest, runtime);
     }
     games.set(session.game_id, game);
     years.set(year, inYear);
@@ -913,13 +915,14 @@ function estimateSessionsBetween(
   let longest: Session | null = null;
   for (const session of started) {
     byGame[session.game_id] = (byGame[session.game_id] ?? 0) + 1;
-    if (session.integrity_status !== "suspicious") {
+    const able = session.integrity_status !== "suspicious" && !leftRunning(session);
+    if (able) {
       longestByGame[session.game_id] = Math.max(longestByGame[session.game_id] ?? 0, session.counted_runtime_ms);
     }
     const limits = [SESSION_QUICK_MAX_MS, SESSION_SHORT_MAX_MS, SESSION_PLAIN_MAX_MS, SESSION_LONG_MAX_MS];
     lengths[limits.filter((max) => session.counted_runtime_ms >= max).length] += 1;
     // A Suspicious session is never the longest, as its length is in doubt.
-    if (session.integrity_status !== "suspicious" && (!longest || session.counted_runtime_ms > longest.counted_runtime_ms)) {
+    if (able && (!longest || session.counted_runtime_ms > longest.counted_runtime_ms)) {
       longest = session;
     }
   }
@@ -972,7 +975,7 @@ export function estimateGameTotals(sessions: Session[], recentDays: number, now 
     total.sessions_count += 1;
     // Only a settled session, one that may no longer grow and is not in doubt.
     const settled = session.ended_at_wall && !session.held_on && !session.still_running_on && session.integrity_status !== "suspicious";
-    if (settled) {
+    if (settled && !leftRunning(session)) {
       total.longest_session_ms = Math.max(total.longest_session_ms, session.counted_runtime_ms);
     }
     const start = session.started_at_wall;
@@ -1003,7 +1006,7 @@ export function estimateRecentPlay(sessions: Session[], days: number, now = Date
   const started = spans.filter((span) => span.start >= from.getTime()).map((span) => span.session);
   const games = gameTimes(counting, from, to, now);
   const longest = started
-    .filter((session) => session.integrity_status !== "suspicious")
+    .filter((session) => session.integrity_status !== "suspicious" && !leftRunning(session))
     .reduce<Session | null>((best, session) => (!best || session.counted_runtime_ms > best.counted_runtime_ms ? session : best), null);
   return {
     played_ms: playedBetween(spans, from.getTime(), to.getTime()),

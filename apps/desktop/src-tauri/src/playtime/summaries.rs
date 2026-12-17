@@ -22,7 +22,7 @@ use crate::db::repo::map_db;
 use crate::db::repo::sessions::row_to_session;
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
-use crate::playtime::games::settled;
+use crate::playtime::games::may_be_longest;
 use crate::playtime::journal::{
     GameTime, TopGame, earlier_by_game, game_times, local_day, split_times, top_game,
 };
@@ -662,9 +662,8 @@ struct Candidate {
     passes: Option<bool>,
 }
 
-/// The sessions whose length is settled as a game's page has it, see
-/// `games::settled`, that may be the longest of a read, as the read found
-/// them, so the chains of those whose check it did not know are checked
+/// The sessions that may be the longest of a read as a game's page has it,
+/// see `games::may_be_longest`, as the read found them, so the chains of those whose check it did not know are checked
 /// after it on the readers, see `sessions::check_read`, as the list of
 /// every session and the journal check theirs.
 struct LongestRead {
@@ -683,17 +682,17 @@ impl LongestRead {
         links: &HashMap<String, String>,
     ) -> Result<Self> {
         let generation = integrity::check_generation();
-        let mut settled: Vec<(&Session, &Session)> = started
+        let mut able: Vec<(&Session, &Session)> = started
             .sessions
             .iter()
-            .filter(|session| settled(session))
+            .filter(|session| may_be_longest(session))
             .filter_map(|session| Some((session, started.stored.get(&session.id)?)))
             .collect();
-        settled.sort_by(|(one, _), (other, _)| longest_first(one, other));
-        let rows: Vec<Session> = settled.iter().map(|(_, row)| (*row).clone()).collect();
+        able.sort_by(|(one, _), (other, _)| longest_first(one, other));
+        let rows: Vec<Session> = able.iter().map(|(_, row)| (*row).clone()).collect();
         let remembered = integrity::remembered_checks(conn, &rows)?;
         let mut by_game: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
-        for (((shown, _), stored), check) in settled.into_iter().zip(rows).zip(remembered) {
+        for (((shown, _), stored), check) in able.into_iter().zip(rows).zip(remembered) {
             let mut shown = shown.clone();
             if let Some(linked) = links.get(&shown.game_id) {
                 let recorded = std::mem::replace(&mut shown.game_id, linked.clone());
@@ -1808,6 +1807,23 @@ mod tests {
                 .min_by(|one, other| longest_first(one, other));
             assert_eq!(longest.map(|each| each.id.as_str()), Some("b"));
         }
+    }
+
+    #[test]
+    fn left_running_is_never_longest() {
+        let db = database();
+        let one = game(&db, "One");
+        // Closed in the morning, idle but for its first twenty minutes.
+        let night = [Mark::Check(20, 20, 20), Mark::Check(540, 540, 20)];
+        recorded(&db, &one, "device", "2026-09-28T21:00:00Z", &night);
+        let evening = played(&db, &one, "2026-09-29T18:00:00Z", 90);
+        for longest in [year_2026(&db).longest_session, recent(&db).longest_session] {
+            assert_eq!(longest.map(|each| each.id), Some(evening.clone()));
+        }
+        assert_eq!(
+            year_2026(&db).longest_by_game.get(&one),
+            Some(&(90 * MINUTE))
+        );
     }
 
     #[test]

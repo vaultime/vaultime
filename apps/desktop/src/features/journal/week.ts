@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { DAY_MS, DAYS_PER_WEEK, JOURNAL_RECORD_MIN_SESSIONS } from "@/lib/constants";
-import { countsAsPlay } from "@/lib/sessions";
+import { countsAsPlay, leftRunning } from "@/lib/sessions";
 import { shareOf } from "@/lib/shares";
 import { compareTimes, parseVaultimeDate, startOfDay, startOfWeek, toDayKey } from "@/lib/time";
 import type { DayShare, JournalWeekPlay, PlayRun, Session, SideBySideGroup, StripPart, WeekStatusChange } from "@/lib/types";
@@ -101,7 +101,8 @@ export function weeksBack(day: string | null): number {
 /**
  * The finished session that ran longest among those that began in the week
  * and are play, the earlier one on a tie, then the smaller id, as the core
- * picks the longest. Null for a week with too few to call one longest.
+ * picks the longest, so one left running is none. Null for a week with too
+ * few to call one longest.
  */
 export function longestSession(days: JournalDay[], sessionsById: Map<string, Session>): string | null {
   const finished = days
@@ -112,12 +113,13 @@ export function longestSession(days: JournalDay[], sessionsById: Map<string, Ses
       const settled = session?.ended_at_wall && !session.held_on && !session.still_running_on;
       return settled && countsAsPlay(session) && session.integrity_status !== "suspicious" ? [session] : [];
     });
-  if (finished.length < JOURNAL_RECORD_MIN_SESSIONS) return null;
+  const able = finished.filter((session) => !leftRunning(session));
+  if (finished.length < JOURNAL_RECORD_MIN_SESSIONS || able.length === 0) return null;
   const before = (session: Session, best: Session) => {
     const start = compareTimes(session.started_at_wall, best.started_at_wall);
     return start < 0 || (start === 0 && session.id < best.id);
   };
-  return finished.reduce((best, session) =>
+  return able.reduce((best, session) =>
     session.counted_runtime_ms > best.counted_runtime_ms ||
     (session.counted_runtime_ms === best.counted_runtime_ms && before(session, best))
       ? session

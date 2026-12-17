@@ -93,6 +93,16 @@ describe("longestSession", () => {
     expect(longestSession([day(["a", "b"])], sessions)).toBeNull();
   });
 
+  it("passes over one left running", () => {
+    // It is one of the three a week needs, but a played evening wins.
+    const idle = { counted_active_ms: 20 * 60_000, counted_idle_ms: 520 * 60_000 };
+    const night = session(at(2026, 10, 5, 23), 540, { id: "night", ...idle });
+    const sessions = byId(night, session(at(2026, 10, 6, 18), 40, { id: "a" }), session(at(2026, 10, 7, 9), 90, { id: "b" }));
+    expect(longestSession([day(["night", "a", "b"])], sessions)).toBe("b");
+    const nights = ["x", "y", "z"].map((id) => ({ ...night, id }));
+    expect(longestSession([day(["x", "y", "z"])], byId(...nights))).toBeNull();
+  });
+
   it("passes over a Suspicious one", () => {
     // Its length is in doubt, so it neither counts nor wins.
     const doubtful = session(at(2026, 10, 5, 12), 300, { id: "doubtful", integrity_status: "suspicious" });

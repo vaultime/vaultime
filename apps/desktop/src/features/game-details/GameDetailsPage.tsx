@@ -421,7 +421,9 @@ function GamePage({ gameId }: { gameId: string }) {
             <TotalRow label="Sessions" value={String(summary.sessionsCount)} />
             <TotalRow label="Suspicious" value={checking ? "Checking" : String(summary.suspiciousCount)} />
             <TotalRow label="Recovered" value={checking ? "Checking" : String(summary.recoveredCount)} />
-            {!shelved.has("longest_game") && <TotalRow label="Longest" value={formatHoursMinutes(summary.longestSessionMs)} />}
+            {!shelved.has("longest_game") && summary.longestSessionMs > 0 && (
+              <TotalRow label="Longest" value={formatHoursMinutes(summary.longestSessionMs)} />
+            )}
             {!shelved.has("first") && (
               <TotalRow
                 label="First played"

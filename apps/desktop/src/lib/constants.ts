@@ -397,9 +397,9 @@ export const SESSION_LONG_MAX_MS = 4 * HOUR_MS;
 export const SESSION_RETURN_MIN_MS = 14 * DAY_MS;
 /** Playtime from before Vaultime under this counts as none, so a game with it can have a first session. Same as EARLIER_PLAYTIME_MIN_MS in constants.rs. */
 export const EARLIER_PLAYTIME_MIN_MS = MINUTE_MS;
-/** Share of idle time from which a session reads as left running. */
-export const SESSION_LEFT_RUNNING_MIN_SHARE = 0.6;
-/** Shortest session that can read as left running. */
+/** Share of idle time in percent from which a session reads as left running. Same as SESSION_LEFT_RUNNING_MIN_PERCENT in constants.rs. */
+export const SESSION_LEFT_RUNNING_MIN_PERCENT = 60;
+/** Shortest session that can read as left running. Same as SESSION_LEFT_RUNNING_MIN_MS in constants.rs. */
 export const SESSION_LEFT_RUNNING_MIN_MS = 30 * MINUTE_MS;
 /** Play past midnight before a session reads as going into the small hours. */
 export const SESSION_PAST_MIDNIGHT_MIN_MS = 30 * MINUTE_MS;

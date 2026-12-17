@@ -248,6 +248,12 @@ pub const SESSION_PLAIN_MAX_MS: i64 = 2 * 60 * 60 * 1_000;
 /// Longest long session, longer ones are marathons. Same as
 /// `SESSION_LONG_MAX_MS` in `lib/constants.ts`.
 pub const SESSION_LONG_MAX_MS: i64 = 4 * 60 * 60 * 1_000;
+/// Shortest session that can read as left running. Same as
+/// `SESSION_LEFT_RUNNING_MIN_MS` in `lib/constants.ts`.
+pub const SESSION_LEFT_RUNNING_MIN_MS: i64 = 30 * 60 * 1_000;
+/// Share of idle time in percent from which a session reads as left running.
+/// Same as `SESSION_LEFT_RUNNING_MIN_PERCENT` in `lib/constants.ts`.
+pub const SESSION_LEFT_RUNNING_MIN_PERCENT: i64 = 60;
 /// Hours of play in a game worth a mark, the first ones, see
 /// `playtime::milestones`.
 pub const MILESTONE_HOURS: [u32; 7] = [10, 25, 50, 100, 250, 500, 1000];

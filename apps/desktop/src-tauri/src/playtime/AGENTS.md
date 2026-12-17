@@ -89,7 +89,10 @@ How the copies of a phone's play count is in
   (`sessions::check_read`), both after the read, and the journal takes the
   other checks as the list remembered them. A Suspicious session neither
   sets one, nor is weighed against one, nor counts among the earlier
-  sessions one needs. A return counts from the latest end of the game's
+  sessions one needs. One left running (`games::left_running`, the rule of
+  the journal's line too) sets none and none is weighed against it, and it
+  is the longest session nowhere (`games::may_be_longest`, the pages'
+  `leftRunning`). A return counts from the latest end of the game's
   play before it (`extent::play_ends`), where the moment its launcher last
   saw play counts as play for the sessions after it, unless a tracked
   session of the game began at most `MILESTONE_LAUNCH_LEAD_MS` after it or
