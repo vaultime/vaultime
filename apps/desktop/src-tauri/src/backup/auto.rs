@@ -374,6 +374,9 @@ fn back_up(
     };
     if !stand_in {
         carry_over(db, app_context, &folder, &device);
+        for kind in KINDS {
+            clear_unfinished(&data, kind);
+        }
     }
     // The data folder standing in also holds the daily ones, unless the
     // player picked another folder.
@@ -1502,19 +1505,43 @@ fn prune(folder: &Path, kind: &Kind, device: &str, written: &Path) {
     prune_to(folder, kind, device, kind.keep, Some(written));
 }
 
+/// Deletes the unfinished backups of one sort that are left over, as of a
+/// PC whose shutdowns cut every backup on quit short, so none of them ever
+/// prunes the rest.
+fn clear_unfinished(folder: &Path, kind: &Kind) {
+    let _tidying = tidying(folder);
+    for backup in backups_of(folder, kind).iter().filter(|it| left_over(it)) {
+        delete_old(backup);
+    }
+}
+
+/// Whether a backup is unfinished and started long enough ago to be left
+/// over.
+fn left_over(backup: &Path) -> bool {
+    !backup.join(BACKUP_MANIFEST_FILE).is_file()
+        && started_at(backup).is_some_and(|started| {
+            (Utc::now().naive_utc() - started)
+                .to_std()
+                .is_ok_and(|age| age > AUTO_BACKUP_UNFINISHED_AGE)
+        })
+}
+
+/// Deletes a backup and what is known of it.
+fn delete_old(backup: &Path) {
+    lock(&FINISHED).remove(backup);
+    if let Err(error) = fs::remove_dir_all(backup) {
+        warn!(
+            "could not delete the old backup {}: {error}",
+            backup.display()
+        );
+    }
+}
+
 /// `prune` that keeps the newest `keep`.
 fn prune_to(folder: &Path, kind: &Kind, device: &str, keep: usize, written: Option<&Path>) {
     let _tidying = tidying(folder);
     let backups = backups_of(folder, kind);
-    let now = Utc::now().naive_utc();
-    let unfinished = backups.iter().filter(|backup| {
-        !backup.join(BACKUP_MANIFEST_FILE).is_file()
-            && started_at(backup).is_some_and(|started| {
-                (now - started)
-                    .to_std()
-                    .is_ok_and(|age| age > AUTO_BACKUP_UNFINISHED_AGE)
-            })
-    });
+    let unfinished = backups.iter().filter(|backup| left_over(backup));
     let mine: Vec<&PathBuf> = backups
         .iter()
         .filter(|backup| made_by(backup, device))
@@ -1525,13 +1552,7 @@ fn prune_to(folder: &Path, kind: &Kind, device: &str, keep: usize, written: Opti
         .filter(|backup| Some(backup.as_path()) != written)
         .take(surplus);
     for backup in unfinished.chain(oldest) {
-        lock(&FINISHED).remove(backup);
-        if let Err(error) = fs::remove_dir_all(backup) {
-            warn!(
-                "could not delete the old backup {}: {error}",
-                backup.display()
-            );
-        }
+        delete_old(backup);
     }
 }
 
@@ -1723,6 +1744,27 @@ mod tests {
         );
         drop(db);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn backups_cut_at_quit_go() {
+        let root = crate::test_support::scratch("auto-cut");
+        fs::create_dir_all(root.join("asset-cache")).unwrap();
+        let context = AppContext {
+            app_dir: root.to_path_buf(),
+            device_id: "test-device".into(),
+            app_version: "0.1.0".into(),
+        };
+        let db = Database::open(&root.join("vaultime.db")).unwrap();
+        let assets = AssetManager::new(root.join("asset-cache"));
+        let data = root.join(AUTO_BACKUP_DIR);
+        let cut = backup(&data, "vaultime-quit-20260904T010000Z", None);
+        let now = Utc::now().format("%Y%m%dT%H%M%SZ");
+        let running = backup(&data, &format!("vaultime-quit-{now}"), None);
+
+        back_up_if_due(&db, &assets, &context, Duration::from_hours(1)).unwrap();
+        assert!(!cut.exists());
+        assert!(running.exists(), "one that may still be written stays");
     }
 
     #[test]
