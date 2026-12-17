@@ -547,6 +547,9 @@ pub fn show_icon<R: Runtime>(app: &AppHandle<R>, accent: Option<&str>) {
 pub fn hide_main_window<R: Runtime>(app: &AppHandle<R>) {
     window_paint::note_hidden(app);
     if let Some(window) = app.get_webview_window("main") {
+        #[cfg(windows)]
+        crate::window_cloak::hide(&window);
+        #[cfg(not(windows))]
         let _ = window.hide();
         let webview: &Webview<R> = window.as_ref();
         let _ = webview.hide();

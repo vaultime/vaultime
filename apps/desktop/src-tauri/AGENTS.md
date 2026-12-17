@@ -167,6 +167,9 @@ Rules that span the core. They add to the invariants of the root.
   is made, at start and in `window_rebuild`, and a new way to show it calls
   `window_cloak::show`, or `uncloak` once it shows. Check such a change by
   what the screen shows, not by what Windows says of the window.
+- The window library skips a show or a hide it takes for done, and another
+  program may have hidden or minimized the window since, so on Windows the
+  main window shows and hides through `window_cloak::show` and `hide` only.
 - A window that starts out of sight on Windows, at a start in the tray or
   built again there, keeps its webview awake at the normal memory target
   until the page said it painted its first frame, at most

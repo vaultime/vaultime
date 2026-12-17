@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **No white window at login.** When Vaultime started in the tray, as at login, Windows drew its window all the same. It stood there white, without a button in the taskbar, could not be closed, and only opening Vaultime or the Task Manager helped. Vaultime now keeps its window off the screen until you open it.
 - **Login leaves the keyboard alone.** When Vaultime started in the tray, its hidden window became the active one, so what you typed right then could go nowhere. It now leaves the focus where it is.
+- **A window another program hid opens again.** When a tool that puts windows into the tray hid Vaultime's window, neither the tray icon nor a second start brought it back. Both now do. A window minimized with Win+D and closed from the taskbar also keeps its size and place.
 
 ### Website
 

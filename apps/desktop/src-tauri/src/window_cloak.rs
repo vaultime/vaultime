@@ -9,11 +9,16 @@
 //! loads in it, and its page still paints. So the window is cloaked as soon
 //! as it is made, until its first show. From then on a hide takes it off the
 //! screen for good, also when its page loads again.
+//!
+//! The window library keeps what it last did to the window and skips a step
+//! it takes for done, so `show` and `hide` ask Windows how the window stands
+//! and bring the library along first.
 
 use log::warn;
 use tauri::{AppHandle, Manager, Runtime, WebviewWindow};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
 use windows_sys::core::BOOL;
 
 /// Cloaks a main window just made, before its page loads.
@@ -27,11 +32,31 @@ pub fn cloak_main<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Shows `window`, which comes onto the screen with its page.
+/// Shows `window`, also one another program hid, as tools that put any
+/// window into the tray do, which the library takes for shown still.
 pub fn show<R: Runtime>(window: &WebviewWindow<R>) {
+    if !window.is_visible().unwrap_or(true) {
+        let _ = window.hide();
+    }
     let _ = window.show();
     if let Ok(hwnd) = window.hwnd() {
         uncloak(hwnd.0);
+    }
+}
+
+/// Hides `window`, also one the library takes for hidden already. One that
+/// Explorer minimized, as Win+D does without telling the library, is noted
+/// as minimized first, or it would lose its size and place.
+pub fn hide<R: Runtime>(window: &WebviewWindow<R>) {
+    if window.is_minimized().unwrap_or(false) {
+        let _ = window.minimize();
+    }
+    let _ = window.hide();
+    if window.is_visible().unwrap_or(false)
+        && let Ok(hwnd) = window.hwnd()
+    {
+        // SAFETY: a live window of Vaultime's own.
+        unsafe { ShowWindow(hwnd.0, SW_HIDE) };
     }
 }
 
@@ -63,8 +88,8 @@ fn cloak(hwnd: HWND, on: bool) {
 mod tests {
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, IsWindowVisible, SW_SHOWNOACTIVATE, ShowWindow,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+        CreateWindowExW, DestroyWindow, IsWindowVisible, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_POPUP,
     };
 
     use super::*;
