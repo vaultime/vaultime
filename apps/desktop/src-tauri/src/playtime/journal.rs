@@ -1785,8 +1785,7 @@ mod tests {
             played(&db, game, &(start + TimeDelta::days(day)).to_rfc3339(), 60);
         }
         let long = played(&db, &one, "2026-10-06T18:00:00Z", 180);
-        checks_known(&db);
-        let week = week_of(&db, &Berlin, "2026-10-05", "2026-10-07T10:00:00Z");
+        let week = week_with_checks(&db);
         let found: Vec<(&MilestoneWhat, Option<&str>)> = week
             .milestones
             .iter()
@@ -1818,6 +1817,26 @@ mod tests {
     fn checks_known(db: &Database) {
         let mut listing = db.with_conn(sessions::listed_in).unwrap();
         sessions::check_listed(db, &mut listing).unwrap();
+    }
+
+    /// What `read` gives in a try in which no other test forgot the
+    /// remembered checks, as they do at any time.
+    fn undisturbed<T>(mut read: impl FnMut() -> T) -> T {
+        (0..100)
+            .find_map(|_| {
+                let generation = integrity::check_generation();
+                let found = read();
+                (integrity::check_generation() == generation).then_some(found)
+            })
+            .expect("a try without another test between")
+    }
+
+    /// The week of 5 October 2026 once every check is remembered.
+    fn week_with_checks(db: &Database) -> JournalWeek {
+        undisturbed(|| {
+            checks_known(db);
+            week_of(db, &Berlin, "2026-10-05", "2026-10-07T10:00:00Z")
+        })
     }
 
     /// Whether `marks` hold a game's longest session yet.
@@ -1889,7 +1908,7 @@ mod tests {
             &[Mark::Check(30, 30, 30)],
         );
         played(&db, &one, "2026-10-06T18:00:00Z", 180);
-        let week = week_of(&db, &Berlin, "2026-10-05", "2026-10-07T10:00:00Z");
+        let week = week_with_checks(&db);
         assert!(game_record(&week.milestones));
     }
 
@@ -1904,9 +1923,7 @@ mod tests {
         played(&db, &one, "2026-10-06T18:00:00Z", 180);
         let week = week_of(&db, &Berlin, "2026-10-05", "2026-10-07T10:00:00Z");
         assert!(!game_record(&week.milestones));
-        checks_known(&db);
-        let week = week_of(&db, &Berlin, "2026-10-05", "2026-10-07T10:00:00Z");
-        assert!(game_record(&week.milestones));
+        assert!(game_record(&week_with_checks(&db).milestones));
     }
 
     #[test]
@@ -1949,8 +1966,7 @@ mod tests {
         let marks = read.milestones.unwrap().checked(&db, &Berlin).unwrap();
         assert!(!game_record(&marks));
         // Read again, the row as it is now counts.
-        let week = week_of(&db, &Berlin, "2026-10-05", "2026-10-07T10:00:00Z");
-        assert!(game_record(&week.milestones));
+        assert!(game_record(&week_with_checks(&db).milestones));
     }
 
     #[test]
@@ -1988,13 +2004,15 @@ mod tests {
         for day in 0..5 {
             played(&db, &one, &(start + TimeDelta::days(day)).to_rfc3339(), 60);
         }
-        checks_known(&db);
-        // Changed outside Vaultime, so its check finds it Suspicious, though
-        // no check of it is remembered yet.
         let changed = played(&db, &one, "2026-09-10T18:00:00Z", 300);
-        tamper(&db, &changed, MINUTE);
         let long = played(&db, &one, "2026-10-06T18:00:00Z", 180);
-        let week = week_of(&db, &Berlin, "2026-10-05", "2026-10-07T10:00:00Z");
+        let week = undisturbed(|| {
+            checks_known(&db);
+            // Changed outside Vaultime, so its check finds it Suspicious,
+            // though no check of it as it is now is remembered yet.
+            tamper(&db, &changed, MINUTE);
+            week_of(&db, &Berlin, "2026-10-05", "2026-10-07T10:00:00Z")
+        });
         let record = MilestoneWhat::LongestGame {
             runtime_ms: 180 * MINUTE,
             beaten_ms: 60 * MINUTE,
