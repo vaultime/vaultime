@@ -31,6 +31,7 @@ use crate::db::repo::{games, ignored, sessions, settings};
 use crate::discovery::auto::LookAgain;
 #[cfg(test)]
 use crate::discovery::metadata::is_likely_game_executable;
+use crate::discovery::moved::UpdatedGames;
 use crate::error::VaultimeError;
 use crate::integrity;
 use crate::paths::path_key;
@@ -270,6 +271,7 @@ struct Library {
     /// Programs the player said are no game.
     ignored: ExecutableIndex,
     index: GameIndex,
+    updated: UpdatedGames,
 }
 
 impl Library {
@@ -303,6 +305,7 @@ impl Library {
             revision,
             settings,
             index: GameIndex::new(&games, &links, folders),
+            updated: UpdatedGames::of(&games),
             programs: games
                 .iter()
                 .filter_map(|game| game.executable_path.as_deref())

@@ -31,7 +31,7 @@ Check those days in the journal. A session that shows the same play as one befor
 
 ### A game runs but no session starts
 
-- Open the game's page and check the program under Tracking. Vaultime follows a game that its launcher moved or installed again elsewhere with its next look through your launchers, or once you open **Discover**. After any other move or update the game may start from a new path, and **Edit** points it at the right one.
+- Open the game's page and check the program under Tracking. Vaultime follows a game that its launcher moved or installed again elsewhere with its next look through your launchers, or once you open **Discover**, and one you added by hand when its updater puts each version in a folder named by it, like `version-` and a hash, `app-1.4.2` or `1.4.2`. After any other move or update the game may start from a new path, and **Edit** points it at the right one.
 - Some games start through a small launcher program first. If the game came from a launcher Vaultime reads, other than Legacy Games, Big Fish and Lutris, any game program in its install folder counts. For a game of those three or one you added by hand, pick the program that runs while you play, not the launcher.
 - Check that the program is not listed under Settings, Ignored programs.
 - Games that came from another PC are never tracked here.

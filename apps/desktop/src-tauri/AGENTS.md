@@ -45,8 +45,9 @@ Rules that span the core. They add to the invariants of the root.
   exits, and keep debug visibility high, as tracking correctness is the
   biggest product risk.
 - A game keeps its row and its play when its program moves
-  (`discovery/moved.rs`), by its launcher's id and only once the old
-  program is gone, never by its title.
+  (`discovery/moved.rs`), by its launcher's id, or by a folder its
+  updater names by the version where the player added it, and only once the
+  old program is gone, never by its title.
 
 ## Start, lock and quit
 
