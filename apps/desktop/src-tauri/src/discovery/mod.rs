@@ -21,6 +21,7 @@ pub mod itch;
 #[cfg(target_os = "linux")]
 pub mod lutris;
 pub mod metadata;
+pub(crate) mod moved;
 #[cfg(windows)]
 mod protobuf;
 #[cfg(windows)]
@@ -365,8 +366,9 @@ impl Install {
     }
 }
 
-/// Marks each new candidate that has the title of exactly one library game
-/// from another launcher as another install of it. Kept conservative: a
+/// Marks each new candidate as another install of the library game that its
+/// launcher gives the same id, or else of the only one from another launcher
+/// that has its title. Kept conservative: a
 /// title that a game from the candidate's own launcher has too, that fits
 /// two games, or a candidate inside the matched game's install folder, marks
 /// nothing. A candidate that is one install with a library game, see
@@ -395,6 +397,12 @@ pub(crate) fn mark_same_games_in(
             candidate.already_added = true;
         }
     }
+    let mut by_id: HashMap<LauncherGame, Vec<&Game>> = HashMap::new();
+    for (game, install) in library.iter().zip(&installs) {
+        if let Some(id) = install.launcher_game() {
+            by_id.entry(id).or_default().push(game);
+        }
+    }
     let mut by_title: HashMap<String, Vec<&Game>> = HashMap::new();
     // A stand-in's title says only that its row was missing.
     for game in library.iter().filter(|game| !games::is_stand_in(game)) {
@@ -408,13 +416,18 @@ pub(crate) fn mark_same_games_in(
         .filter(|candidate| !candidate.already_added)
     {
         candidate.same_game = None;
-        let Some(matches) = by_title.get(&normalize(&candidate.title)) else {
+        let by_its_id = Install::of_candidate(candidate)
+            .launcher_game()
+            .and_then(|id| by_id.get(&id));
+        let Some(matches) = by_its_id.or_else(|| by_title.get(&normalize(&candidate.title))) else {
             continue;
         };
         let same_launcher = matches
             .iter()
             .any(|game| game.launcher_source.as_deref() == Some(candidate.source.as_str()));
-        if same_launcher || matches.iter().any(|game| holds(game, candidate)) {
+        if by_its_id.is_none()
+            && (same_launcher || matches.iter().any(|game| holds(game, candidate)))
+        {
             continue;
         }
         let mut shown = matches
@@ -475,13 +488,13 @@ pub fn offer(db: &Database, found: Vec<DiscoveredGame>) -> Result<Vec<Discovered
     mark_same_games(db, without_ignored(db, found)?)
 }
 
-/// What a scan of the launchers offers, see `offer`. Games already in the
-/// library learn their launcher ids from it first.
+/// What a scan of the launchers offers, see `offer`. The library learns from
+/// it first, see `learn_from_launchers`.
 pub fn offer_launcher_games(
     db: &Database,
     found: Vec<DiscoveredGame>,
 ) -> Result<Vec<DiscoveredGame>> {
-    learn_launcher_ids(db, &found);
+    learn_from_launchers(db, &found);
     offer(db, found)
 }
 
@@ -500,10 +513,15 @@ pub fn remember_shown(db: &Database, games: &[DiscoveredGame]) -> Result<usize> 
     db.with_transaction(|conn| offered::remember_in(conn, &paths, &ids))
 }
 
-/// `remember_launcher_ids` for a scan, which a failure here must not fail.
-fn learn_launcher_ids(db: &Database, found: &[DiscoveredGame]) {
+/// Takes over what a scan of the launchers tells of games in the library:
+/// their launcher ids, and then, by those, where a game lies that its
+/// launcher moved. A failure here must not fail the scan.
+fn learn_from_launchers(db: &Database, found: &[DiscoveredGame]) {
     if let Err(error) = remember_launcher_ids(db, found) {
         warn!("launcher ids not stored: {error}");
+    }
+    if let Err(error) = moved::follow_launchers(db, found) {
+        warn!("moved games not followed: {error}");
     }
 }
 

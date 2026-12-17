@@ -419,6 +419,27 @@ pub fn update_game(db: &Database, id: &str, input: &UpdateGame) -> Result<Game> 
     })
 }
 
+/// Points a game at `program` in `folder`, where Vaultime found it lies now,
+/// while it still names the program `before`. No change of the player's.
+/// Returns whether it did.
+pub(crate) fn move_program(
+    db: &Database,
+    id: &str,
+    before: &str,
+    program: &str,
+    folder: Option<&str>,
+) -> Result<bool> {
+    db.with_conn(|conn| {
+        let moved = conn.execute(
+            "UPDATE games
+             SET executable_path = ?3, install_folder = ?4, updated_at = datetime('now')
+             WHERE id = ?1 AND executable_path = ?2",
+            params![id, before, program, folder],
+        )?;
+        Ok(moved > 0)
+    })
+}
+
 /// Returns `false` when there was no such game. Other installs of this PC
 /// linked to it go too, as the library showed their sessions as its own,
 /// while games of other PCs stay with their play. The ledger notes each

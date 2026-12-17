@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Tracking
+
+- **A game you move stays one game.** When you moved a game to another drive in its launcher, or installed it again in another folder, Vaultime took it for a new game that started at 0 hours, and the old one kept its hours and stopped counting. It now goes by the launcher's id, so the game keeps its hours and its history and counts on from the new folder. A second install, as of a game you installed again while the drive with the first one was away, is offered with **Counts as** that game. Where one game became two before, **Counts as** on the game's page brings the two together.
+
 ### Windows
 
 - **No white window at login.** When Vaultime started in the tray, as at login, Windows drew its window all the same. It stood there white, without a button in the taskbar, could not be closed, and only opening Vaultime or the Task Manager helped. Vaultime now keeps its window off the screen until you open it.

@@ -533,7 +533,7 @@ fn find(db: &Database) -> Result<(Vec<DiscoveredGame>, bool)> {
         super::steam::discover_steam_games(db),
         super::discover_launcher_games(db),
     )?;
-    super::learn_launcher_ids(db, &found.0);
+    super::learn_from_launchers(db, &found.0);
     Ok(found)
 }
 
