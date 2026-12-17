@@ -45,9 +45,9 @@ use super::files::{extract_archive, holds_archive};
 use super::manifest::not_a_backup;
 use super::packed::is_backup_file;
 use super::{
-    BACKUP_MANIFEST_FILE, LocalBackupManifest, auto, cleanup_staging_dir, create_dir,
-    intact_artwork, load_and_validate_manifest, open_staged_database, resolve_backup_dir,
-    table_columns,
+    BACKUP_MANIFEST_FILE, LocalBackupManifest, MERGE_STAGING_PREFIX, auto, cleanup_staging_dir,
+    create_dir, intact_artwork, load_and_validate_manifest, open_staged_database,
+    resolve_backup_dir, table_columns,
 };
 use crate::AppContext;
 use crate::assets::AssetManager;
@@ -416,7 +416,7 @@ impl Staged {
     fn open(app_context: &AppContext, backup_path: &Path) -> Result<Self> {
         let dir = app_context
             .app_dir
-            .join(format!(".merge-{}", uuid::Uuid::new_v4()));
+            .join(format!("{MERGE_STAGING_PREFIX}{}", uuid::Uuid::new_v4()));
         create_dir(&dir)?;
         // A backup file, as a phone saves one, is unpacked into the folder.
         let read = if is_backup_file(backup_path) {

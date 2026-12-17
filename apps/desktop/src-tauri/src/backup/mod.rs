@@ -143,6 +143,10 @@ use snapshot::summarize_database;
 use snapshot::table_columns;
 
 const BACKUP_DIR_PREFIX: &str = "vaultime-backup";
+/// How the folder in the data folder begins that a restore works in.
+const RESTORE_STAGING_PREFIX: &str = ".restore-";
+/// How the one begins that a merge or its preview works in.
+const MERGE_STAGING_PREFIX: &str = ".merge-";
 /// Name ending of a file or a folder of a backup while it is written or
 /// copied in.
 const PARTIAL: &str = ".partial";
@@ -231,13 +235,44 @@ pub fn export_local_backup(
 }
 
 /// Clears the staging folders an earlier run of the cloud, the sync folder,
-/// backup files and paired devices left.
+/// backup files, paired devices, merges and restores left.
 pub fn sweep(app_dir: &Path) {
+    sweep_cut_short(app_dir);
     cloud_merge::sweep(app_dir);
     folder::sweep(app_dir);
     packed::sweep(app_dir);
     paired::sweep(app_dir);
     taken::sweep(app_dir);
+}
+
+/// Clears what merges and restores left that were cut short, which may hold
+/// another device's history. A restore sets the artwork aside just before it
+/// swaps the database, so images the cache lacks go back first.
+fn sweep_cut_short(app_dir: &Path) {
+    let Ok(entries) = fs::read_dir(app_dir) else {
+        return;
+    };
+    for entry in entries.filter_map(std::result::Result::ok) {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let restores = name.starts_with(RESTORE_STAGING_PREFIX);
+        if !(restores || name.starts_with(MERGE_STAGING_PREFIX))
+            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
+            continue;
+        }
+        let folder = entry.path();
+        if restores
+            && let Err(error) = files::move_lacking(
+                &folder.join(PREVIOUS_CACHE_DIR),
+                &app_dir.join(ASSET_CACHE_DIR),
+            )
+        {
+            warn!("the earlier artwork stays in {}: {error}", folder.display());
+            continue;
+        }
+        cleanup_staging_dir(&folder);
+    }
 }
 
 /// Writes a backup folder named `<prefix>-<timestamp>` into `destination_dir`.
@@ -562,7 +597,7 @@ fn import_with(
     // afterwards is always our own.
     let staging_dir = app_context
         .app_dir
-        .join(format!(".restore-{}", uuid::Uuid::new_v4()));
+        .join(format!("{RESTORE_STAGING_PREFIX}{}", uuid::Uuid::new_v4()));
 
     let result = restore_from_staging(
         db,

@@ -251,6 +251,27 @@ pub(super) fn copy_artwork(
     Ok(files)
 }
 
+/// Moves the files below `from` that `to` lacks there, to the same place.
+/// Does nothing without a folder `from`.
+pub(super) fn move_lacking(from: &Path, to: &Path) -> std::io::Result<()> {
+    if !from.is_dir() {
+        return Ok(());
+    }
+    for entry in WalkDir::new(from).min_depth(1) {
+        let entry = entry?;
+        let Ok(place) = entry.path().strip_prefix(from) else {
+            continue;
+        };
+        let target = to.join(place);
+        if entry.file_type().is_dir() {
+            fs::create_dir_all(&target)?;
+        } else if !target.exists() {
+            fs::rename(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
 /// Makes the file at `path` reach the disk, as a backup that counts as whole
 /// must still be whole after a power cut. Windows flushes only a file opened
 /// for writing.

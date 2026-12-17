@@ -1676,6 +1676,30 @@ mod tests {
         integrity::ledger::act_as(None);
     }
 
+    #[test]
+    fn start_clears_cut_short_restore() {
+        let dir = crate::test_support::scratch("cut-short-restore");
+        let cache = dir.join(ASSET_CACHE_DIR);
+        let put = |path: PathBuf, text: &str| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        // Down between the artwork and the database: the cover of a game
+        // the backup lacks was set aside, one both have is there.
+        let previous = dir.join(".restore-1").join("previous-asset-cache");
+        put(previous.join("mine").join("cover.jpg"), "mine");
+        put(previous.join("both").join("cover.jpg"), "old");
+        put(cache.join("both").join("cover.jpg"), "new");
+        put(dir.join(".merge-1").join(DATABASE_FILE), "theirs");
+
+        boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let read = |game: &str| fs::read_to_string(cache.join(game).join("cover.jpg")).unwrap();
+        assert_eq!((read("mine"), read("both")), ("mine".into(), "new".into()));
+        assert!(!dir.join(".restore-1").exists());
+        assert!(!dir.join(".merge-1").exists());
+        integrity::ledger::act_as(None);
+    }
+
     /// A data folder of a PC that played once, copied to another machine
     /// and started there: its folder, the old and new ids, the session and
     /// the backup of the copy.
