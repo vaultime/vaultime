@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 PackageIdentifier: Vaultime.Vaultime
-PackageVersion: 0.9.0
+PackageVersion: 0.9.1
 InstallerType: nullsoft
 Scope: user
 InstallModes:
@@ -11,7 +11,7 @@ ProductCode: Vaultime
 ReleaseDate: 2026-12-17
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/vaultime/vaultime/releases/download/v0.9.0/Vaultime_0.9.0_x64-setup.exe
-    InstallerSha256: C29F5A3EBAC803F4CB611BF6412BB8E45404B5E9A44EB4EE8D118C8208140F44
+    InstallerUrl: https://github.com/vaultime/vaultime/releases/download/v0.9.1/Vaultime_0.9.1_x64-setup.exe
+    InstallerSha256: A35C62E4AEBDED0D0005F0054635320D27726B375684AF4AD78AADDCAD761C45
 ManifestType: installer
 ManifestVersion: 1.28.0
