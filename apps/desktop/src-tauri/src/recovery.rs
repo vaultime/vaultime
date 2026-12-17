@@ -6,14 +6,17 @@
 //! before anything changes, and a database set aside stays next to the new
 //! one, so nothing is lost. The play of this device it holds beyond the
 //! backup comes along as far as it reads and checks out, see
-//! `backup::restore_after_damage`.
+//! `backup::restore_after_damage`. A file beside the database says that such
+//! a start runs, so the next one puts back what a cut short one set aside,
+//! see `undo_cut_short`, instead of going on with an empty library.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Local};
 use log::{error, info, warn};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, ErrorCode, OpenFlags};
 
 use crate::AppContext;
 use crate::assets::AssetManager;
@@ -21,10 +24,16 @@ use crate::backup::{self, BACKUP_MANIFEST_FILE, auto};
 use crate::constants::{AUTO_BACKUP_DIR, AUTO_BACKUP_FOLDER_SETTING, WEBSITE_URL};
 use crate::db::connection::Database;
 use crate::db::migrate;
+use crate::db::repo::is_busy;
 use crate::error::VaultimeError;
 
-/// The files of a database in WAL mode, besides the database itself.
-const DATABASE_SIDE_FILES: [&str; 2] = ["-wal", "-shm"];
+/// The files SQLite may keep beside a database, which it takes for those of
+/// whatever database stands there. A new one has a rollback journal until it
+/// is in WAL mode.
+const DATABASE_SIDE_FILES: [&str; 3] = ["-wal", "-shm", "-journal"];
+/// The file beside the database that holds the stamp of the one set aside
+/// while a start from a backup runs.
+const RESTORING: &str = ".restoring";
 
 /// Why Vaultime does not start after all.
 #[derive(Debug, PartialEq, Eq)]
@@ -33,6 +42,59 @@ pub enum Stop {
     Declined,
     /// What to tell the player before quitting.
     Fatal(String),
+}
+
+/// Puts back the database that a start from a backup had set aside when it
+/// was cut short, as by a power cut or a kill, so this start asks again.
+/// One whose backup already went in, which happens at once, stays.
+pub fn undo_cut_short(db_path: &Path) -> Result<(), Stop> {
+    let marker = with_suffix(db_path, RESTORING);
+    let failed = |problem: std::io::Error| {
+        Stop::Fatal(format!(
+            "A start from a backup was cut short, and Vaultime could not put its database back. {problem}\n\nA program such as a sync tool or a virus scanner may hold a file in {}. Close it, or wait a moment, and start Vaultime again.",
+            db_path.parent().unwrap_or(db_path).display()
+        ))
+    };
+    let stamp = match fs::read_to_string(&marker) {
+        Ok(stamp) => stamp,
+        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(problem) => return Err(failed(problem)),
+    };
+    // Cut short as it was written, it names none, and nothing moved yet.
+    if !stamp.is_empty() && stamp.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        let aside = aside_path(db_path, &stamp);
+        let finished = aside.exists()
+            && holds_a_device(db_path).map_err(|problem| failed(std::io::Error::other(problem)))?;
+        if finished {
+            info!("the last start from a backup was cut short once the backup was in");
+        } else {
+            warn!("the last start from a backup was cut short, so the database goes back");
+            put_back(&aside, db_path).map_err(failed)?;
+        }
+    }
+    fs::remove_file(&marker).map_err(failed)
+}
+
+/// Whether a device is registered in the database at `db_path`, as in every
+/// one a restore finished, and in none it only began. Fails while another
+/// program holds it, which tells neither.
+fn holds_a_device(db_path: &Path) -> rusqlite::Result<bool> {
+    if !db_path.exists() {
+        return Ok(false);
+    }
+    // For writing, as the one cut short may have changes to take in first.
+    let held =
+        Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE).and_then(|conn| {
+            conn.query_row("SELECT EXISTS(SELECT 1 FROM devices)", [], |row| row.get(0))
+        });
+    match held {
+        Err(error)
+            if is_busy(&error) || error.sqlite_error_code() == Some(ErrorCode::CannotOpen) =>
+        {
+            Err(error)
+        }
+        held => Ok(held.unwrap_or(false)),
+    }
 }
 
 /// Opens the database. When it does not open, `ask` decides whether to set
@@ -103,14 +165,26 @@ pub fn open_database(
     }
 
     let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
-    let aside = set_aside(db_path, &stamp).map_err(|problem| {
-        Stop::Fatal(format!(
-            "Vaultime could not set its database aside. {problem}\n\nNothing changed. The database is {}.",
-            db_path.display()
-        ))
-    })?;
+    let marker = with_suffix(db_path, RESTORING);
+    let aside = write_marker(&marker, &stamp)
+        .and_then(|()| set_aside(db_path, &stamp))
+        .map_err(|problem| {
+            // What did not go back yet goes with the next start.
+            if put_back(&aside_path(db_path, &stamp), db_path).is_ok() {
+                let _ = fs::remove_file(&marker);
+            }
+            Stop::Fatal(format!(
+                "Vaultime could not set its database aside. {problem}\n\nNothing changed. The database is {}.",
+                db_path.display()
+            ))
+        })?;
     match restore_into_new(context, assets, db_path, &newest, &aside) {
         Ok((database, rescued)) => {
+            // One left behind is read by the next start, which finds the
+            // restored database.
+            if let Err(problem) = fs::remove_file(&marker) {
+                warn!("could not remove {}: {problem}", marker.display());
+            }
             info!(
                 "started from {} after the database did not open, the old one is {}, {rescued:?}",
                 newest.display(),
@@ -119,12 +193,23 @@ pub fn open_database(
             Ok((database, Some(started_note(&newest, &aside, &rescued))))
         }
         Err(problem) => {
-            put_back(&aside, db_path);
+            let now = match put_back(&aside, db_path) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&marker);
+                    format!("Nothing changed. The database is {}.", db_path.display())
+                }
+                Err(undo) => {
+                    warn!("the database did not go back: {undo}");
+                    format!(
+                        "The database is kept as {}, and the next start puts it back.",
+                        aside.display()
+                    )
+                }
+            };
             Err(Stop::Fatal(format!(
-                "The automatic backup of {} did not restore. {}\n\nNothing changed. The database is {}.",
+                "The automatic backup of {} did not restore. {}\n\n{now}",
                 saved_at(&newest),
                 problem.user_message(),
-                db_path.display()
             )))
         }
     }
@@ -208,52 +293,66 @@ fn saved_at(backup: &Path) -> String {
         )
 }
 
+/// The name of the database set aside with `stamp`.
+fn aside_path(db_path: &Path, stamp: &str) -> PathBuf {
+    with_suffix(db_path, &format!(".damaged-{stamp}"))
+}
+
+/// Writes the stamp of the database about to be set aside, so that it is on
+/// the disk before anything moves.
+fn write_marker(marker: &Path, stamp: &str) -> std::io::Result<()> {
+    let mut file = fs::File::create(marker)?;
+    file.write_all(stamp.as_bytes())?;
+    backup::sync_written(&file)?;
+    marker.parent().map_or(Ok(()), backup::sync_dir)
+}
+
 /// Renames the database with `stamp`, and its side files to match, so the
-/// copy set aside opens with everything it had. Returns its new name. When
-/// one of them cannot be renamed, the ones renamed already go back, so
-/// nothing changed.
+/// copy set aside opens with everything it had. The database goes last, so
+/// one that stands under its new name is whole there, see `put_back`.
+/// Returns that name. When one of them cannot be renamed, the ones renamed
+/// already go back, so nothing changed.
 fn set_aside(db_path: &Path, stamp: &str) -> std::io::Result<PathBuf> {
-    let aside = PathBuf::from(format!("{}.damaged-{stamp}", db_path.display()));
-    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for suffix in std::iter::once("").chain(DATABASE_SIDE_FILES) {
+    let aside = aside_path(db_path, stamp);
+    for suffix in DATABASE_SIDE_FILES.into_iter().chain([""]) {
         let (from, to) = (with_suffix(db_path, suffix), with_suffix(&aside, suffix));
         if !suffix.is_empty() && !from.exists() {
             continue;
         }
-        if let Err(problem) = fs::rename(&from, &to) {
-            for (from, to) in moved.iter().rev() {
-                if let Err(undo) = fs::rename(to, from) {
-                    warn!("could not put {} back: {undo}", from.display());
-                }
+        if let Err(problem) = backup::move_durably(&from, &to) {
+            if let Err(undo) = put_back(&aside, db_path) {
+                warn!("could not put {} back: {undo}", db_path.display());
             }
             return Err(problem);
         }
-        moved.push((from, to));
     }
     Ok(aside)
 }
 
-/// Undoes `set_aside` once the new database is closed: its files go and the
-/// ones set aside come back.
-fn put_back(aside: &Path, db_path: &Path) {
-    for suffix in std::iter::once("").chain(DATABASE_SIDE_FILES) {
-        let new = with_suffix(db_path, suffix);
-        if let Err(problem) = fs::remove_file(&new)
-            && problem.kind() != std::io::ErrorKind::NotFound
-        {
-            warn!("could not remove {}: {problem}", new.display());
-        }
-        let old = with_suffix(aside, suffix);
-        if old.exists()
-            && let Err(problem) = fs::rename(&old, &new)
-        {
-            warn!(
-                "could not put {} back as {}: {problem}",
-                old.display(),
-                new.display()
-            );
+/// Undoes `set_aside`, also one that was cut short, or this itself. While
+/// the database stands under the name `aside`, every file at its old name is
+/// of the new one and goes, the new one closed. Then the files set aside
+/// come back, the database first, as what is at its old name after that is
+/// its own.
+fn put_back(aside: &Path, db_path: &Path) -> std::io::Result<()> {
+    let files = || std::iter::once("").chain(DATABASE_SIDE_FILES);
+    if aside.exists() {
+        for suffix in files() {
+            match fs::remove_file(with_suffix(db_path, suffix)) {
+                Err(problem) if problem.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(problem);
+                }
+                _ => {}
+            }
         }
     }
+    for suffix in files() {
+        let old = with_suffix(aside, suffix);
+        if old.is_file() {
+            backup::move_durably(&old, &with_suffix(db_path, suffix))?;
+        }
+    }
+    Ok(())
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -696,7 +795,7 @@ mod tests {
         // A new database that failed to restore goes, the old one returns.
         fs::write(&db_path, "new").unwrap();
         fs::write(with_suffix(&db_path, "-shm"), "new").unwrap();
-        put_back(&aside, &db_path);
+        put_back(&aside, &db_path).unwrap();
         assert_eq!(fs::read_to_string(&db_path).unwrap(), "damaged");
         assert_eq!(
             fs::read_to_string(with_suffix(&db_path, "-wal")).unwrap(),
@@ -705,6 +804,110 @@ mod tests {
         assert!(!with_suffix(&db_path, "-shm").exists());
         assert!(!aside.exists());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cut_short_start_asks_again() {
+        let (_scratch, context, assets, db_path) = played_and_backed_up();
+        damage(&db_path);
+        fs::write(with_suffix(&db_path, "-wal"), "log").unwrap();
+        let marker = with_suffix(&db_path, RESTORING);
+        let stamp = "20261020T000000Z";
+        let read = |suffix: &str| fs::read_to_string(with_suffix(&db_path, suffix)).ok();
+        let whole = || {
+            assert_eq!(read("").as_deref(), Some("this is no database"));
+            assert_eq!(read("-wal").as_deref(), Some("log"));
+            assert!(read("-shm").is_none());
+            assert!(read("-journal").is_none());
+            assert!(!marker.exists());
+            assert!(!aside_path(&db_path, stamp).exists());
+        };
+
+        // Down before anything moved, with the stamp on the disk or not.
+        for written in [stamp, ""] {
+            write_marker(&marker, written).unwrap();
+            undo_cut_short(&db_path).unwrap();
+            whole();
+        }
+        // Down between the log and the database.
+        write_marker(&marker, stamp).unwrap();
+        let aside = aside_path(&db_path, stamp);
+        fs::rename(with_suffix(&db_path, "-wal"), with_suffix(&aside, "-wal")).unwrap();
+        undo_cut_short(&db_path).unwrap();
+        whole();
+        // Down with a new database that holds nothing yet.
+        write_marker(&marker, stamp).unwrap();
+        set_aside(&db_path, stamp).unwrap();
+        drop(Database::open(&db_path).unwrap());
+        fs::write(with_suffix(&db_path, "-shm"), "new").unwrap();
+        undo_cut_short(&db_path).unwrap();
+        whole();
+        // Down in the first write of the new one, whose journal SQLite
+        // would play back into whatever database stands beside it.
+        write_marker(&marker, stamp).unwrap();
+        set_aside(&db_path, stamp).unwrap();
+        fs::write(&db_path, "").unwrap();
+        fs::write(with_suffix(&db_path, "-journal"), "new").unwrap();
+        undo_cut_short(&db_path).unwrap();
+        whole();
+        // Down as the database went back and its log did not yet.
+        write_marker(&marker, stamp).unwrap();
+        set_aside(&db_path, stamp).unwrap();
+        fs::rename(&aside, &db_path).unwrap();
+        undo_cut_short(&db_path).unwrap();
+        whole();
+
+        // So the start asks again, and what it restores stays, also when it
+        // goes down right after.
+        fs::remove_file(with_suffix(&db_path, "-wal")).unwrap();
+        let (database, _) = open_database(&context, &assets, &db_path, |_, _| true).unwrap();
+        assert!(!marker.exists());
+        // As a kill leaves it, the play still in its log.
+        let killed = context.app_dir.join("killed.db");
+        for suffix in ["", "-wal"] {
+            fs::copy(with_suffix(&db_path, suffix), with_suffix(&killed, suffix)).unwrap();
+        }
+        assert!(holds_a_device(&killed).unwrap());
+        drop(database);
+        let kept = fs::read_dir(&context.app_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .find_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.split_once(".damaged-").map(|(_, at)| at.to_owned())
+            })
+            .unwrap();
+        write_marker(&marker, &kept).unwrap();
+        undo_cut_short(&db_path).unwrap();
+        assert!(!marker.exists());
+        assert!(aside_path(&db_path, &kept).exists());
+        let database = Database::open(&db_path).unwrap();
+        let sessions = crate::db::repo::sessions::list_all_sessions(&database).unwrap();
+        assert_eq!(sessions.len(), 1);
+    }
+
+    #[test]
+    fn held_restore_is_not_undone() {
+        let (_scratch, context, assets, db_path) = played_and_backed_up();
+        damage(&db_path);
+        drop(open_database(&context, &assets, &db_path, |_, _| true).unwrap());
+        let name = |entry: fs::DirEntry| entry.file_name().to_string_lossy().into_owned();
+        let stamp = fs::read_dir(&context.app_dir)
+            .unwrap()
+            .find_map(|entry| Some(name(entry.ok()?).split_once(".damaged-")?.1.to_owned()))
+            .unwrap();
+        write_marker(&with_suffix(&db_path, RESTORING), &stamp).unwrap();
+        let holder = Connection::open(&db_path).unwrap();
+        holder
+            .execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE held (x);")
+            .unwrap();
+        assert!(matches!(undo_cut_short(&db_path), Err(Stop::Fatal(_))));
+        holder.execute_batch("ROLLBACK;").unwrap();
+        drop(holder);
+        undo_cut_short(&db_path).unwrap();
+        let database = Database::open(&db_path).unwrap();
+        let sessions = crate::db::repo::sessions::list_all_sessions(&database).unwrap();
+        assert_eq!(sessions.len(), 1);
     }
 
     #[test]

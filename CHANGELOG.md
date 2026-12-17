@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Backups
 
 - **A held database is never replaced.** When a virus scanner or a sync tool held the whole database file just as Vaultime started, Vaultime took it for damaged and offered to start from a backup. It now waits up to 5 seconds for the file and otherwise says that another program uses it.
+- **A cut short start from a backup is undone.** When the database did not open and the PC went off, or Vaultime was ended, while it started from a backup, the next start went on with an empty library. It now puts the old database back and asks again.
 
 ### Windows
 

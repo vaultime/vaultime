@@ -84,7 +84,7 @@ impl Core {
 }
 
 /// Opens the data folder at `app_dir`: removes what an interrupted backup
-/// left, loads this device's id and ledger key, opens the database and
+/// left, undoes a start from a backup that was cut short, loads this device's id and ledger key, opens the database and
 /// registers the device in it. `ask` decides on a start from a backup when
 /// the database does not open, as in `recovery::open_database`.
 pub fn boot(app_dir: PathBuf, ask: impl FnOnce(&str, &Path) -> bool) -> Result<Core, Stop> {
@@ -99,6 +99,7 @@ pub fn boot(app_dir: PathBuf, ask: impl FnOnce(&str, &Path) -> bool) -> Result<C
 
     backup::sweep(&app_dir);
     let db_path = app_dir.join(DATABASE_FILE);
+    recovery::undo_cut_short(&db_path)?;
     let first_start = !db_path.exists();
     let device_id = load_identity(&app_dir, &db_path, &asset_cache_dir)?;
     let platform = std::env::consts::OS.to_string();
