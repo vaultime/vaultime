@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 pkgname=vaultime-bin
-pkgver=0.9.0
+pkgver=0.9.1
 pkgrel=1
 pkgdesc="Game library and playtime tracker that keeps active and idle time apart"
 arch=('x86_64')
@@ -17,7 +17,7 @@ options=('!strip' '!debug')
 provides=('vaultime')
 conflicts=('vaultime')
 source=("https://github.com/vaultime/vaultime/releases/download/v${pkgver}/Vaultime_${pkgver}_amd64.deb")
-sha256sums=('92cdf29c99c47bbce1d99ba71c6a979b5823a7312d0c55e75cfebfdc96681e45')
+sha256sums=('c804df0bafe215b3f019632e9f257bc7af3ceb761fa6fe3bb96ad75055dc92ca')
 
 package() {
   bsdtar -xf data.tar.gz -C "$pkgdir"
