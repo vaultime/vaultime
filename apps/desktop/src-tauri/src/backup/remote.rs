@@ -1383,8 +1383,9 @@ pub(crate) fn fetch_backup(
 }
 
 /// Puts the artwork files `paths` of the backup in `backup_dir`, fetched
-/// without its artwork, in place from the index it holds. Those that do not
-/// come, or not as its manifest lists them, are noted for `fill_in_artwork`.
+/// without its artwork, in place from the index it holds. All are noted for
+/// `fill_in_artwork` first, as the rows that name them are stored already
+/// and Vaultime may end while they download. It lets go of those in place.
 pub(crate) fn fetch_artwork(
     db: &Database,
     cloud: &Cloud,
@@ -1396,12 +1397,12 @@ pub(crate) fn fetch_artwork(
         .into_iter()
         .filter(|(path, _)| wanted.contains(path.as_str()))
         .collect();
-    let put = put_in_place(cloud, backup_dir, &index);
-    let missed = missed_in(backup_dir, &index)?;
-    if !missed.is_empty() {
-        note_missed(db, &missed)?;
+    let missing = missed_in(backup_dir, &index)?;
+    if missing.is_empty() {
+        return Ok(());
     }
-    put
+    note_missed(db, &missing)?;
+    put_in_place(cloud, backup_dir, &index)
 }
 
 /// Puts the artwork of `index` that the manifest in `backup_dir` lists in
@@ -2804,6 +2805,72 @@ mod tests {
                 .unwrap()
                 .any(|_| true)
         );
+    }
+
+    #[test]
+    fn images_noted_until_in_place() {
+        // So a Vaultime that ends as they download fetches them again.
+        let (root, _context, db, assets) = pc("noted-until");
+        let game = crate::db::repo::games::create_game(
+            &db,
+            &crate::db::models::CreateGame {
+                title: "Hades".into(),
+                executable_path: None,
+                install_folder: None,
+                launcher_source: None,
+            },
+        )
+        .unwrap();
+        let folder = root.join("fetched");
+        fs::create_dir_all(&folder).unwrap();
+        let image = ArtworkFile {
+            path: format!("{ASSET_CACHE_DIR}/{}/cover.jpg", game.id),
+            blob_id: "a".repeat(64),
+            bytes: 5,
+        };
+        write_artwork_index(&folder, std::slice::from_ref(&image)).unwrap();
+        list_in_manifest(&folder, &[(&image.path, b"cover")]);
+        let key = crate::cloud::keys::AccountKey::new().unwrap();
+        let away = crate::cloud::fake::signed_in("http://127.0.0.1:9", "account", &key);
+        let (plain, sealed) = (root.join("plain"), root.join("sealed"));
+        fs::write(&plain, b"cover").unwrap();
+        Keys::of(&Cloud(&away))
+            .unwrap()
+            .seal(&plain, &sealed, |account| {
+                crypto::artwork_context(account, &image.blob_id)
+            })
+            .unwrap();
+        let (address, served) =
+            crate::cloud::fake::serve_bytes(vec![("200 OK", fs::read(&sealed).unwrap())]);
+        let online = crate::cloud::fake::signed_in(&address, "account", &key);
+
+        fetch_artwork(
+            &db,
+            &Cloud(&online),
+            &folder,
+            std::slice::from_ref(&image.path),
+        )
+        .unwrap();
+        assert_eq!(served.join().unwrap().len(), 1);
+        assert!(folder.join(&image.path).is_file());
+        assert_eq!(db.with_conn(missed_images).unwrap().len(), 1);
+
+        // The merge puts it in place, and the next check asks for nothing.
+        let target = assets.cache_dir().join(&game.id).join("cover.jpg");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::copy(folder.join(&image.path), &target).unwrap();
+        crate::db::repo::game_assets::create_asset(
+            &db,
+            &game.id,
+            "cover",
+            "cloud",
+            "cover.jpg",
+            Some(&target.to_string_lossy()),
+            None,
+        )
+        .unwrap();
+        assert_eq!(fill_in_artwork(&db, &assets, &root, &Cloud(&away)), 0);
+        assert!(db.with_conn(missed_images).unwrap().is_empty());
     }
 
     /// A cover of a new game noted to come again, sealed as the server

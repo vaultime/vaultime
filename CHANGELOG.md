@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A game you added by hand keeps counting after an update.** Some updaters put every version into a folder named by it, like `version-` and a hash, `app-1.4.2` or `1.4.2`, and delete the old one, so a game you had added by hand stopped counting without a word. Vaultime now follows it to the version that runs.
 - **Another account's game is not yours.** When two accounts share a PC and one left a game running, Vaultime in the other account counted that game too, as idle time. It now counts only what runs in your own login.
 
+### Cloud backup
+
+- **Covers survive a quit.** When Vaultime ended while it downloaded the covers of games another device brought, those covers never came. They now come with the next check.
+
 ### Backups
 
 - **A held database is never replaced.** When a virus scanner or a sync tool held the whole database file just as Vaultime started, Vaultime took it for damaged and offered to start from a backup. It now waits up to 5 seconds for the file and otherwise says that another program uses it.
