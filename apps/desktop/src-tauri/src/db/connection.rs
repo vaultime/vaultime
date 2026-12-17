@@ -10,10 +10,11 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use log::warn;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, ErrorCode, MAIN_DB, OpenFlags};
 
 use crate::constants::{
-    DATABASE_BUSY_TIMEOUT, DATABASE_LOCK_LATE, DATABASE_LOCK_SLICE, WAL_SIZE_LIMIT_BYTES,
+    DATABASE_BUSY_TIMEOUT, DATABASE_HELD_RETRY, DATABASE_LOCK_LATE, DATABASE_LOCK_SLICE,
+    WAL_SIZE_LIMIT_BYTES,
 };
 use crate::db::repo::{busy, is_busy};
 use crate::error::{Result, VaultimeError};
@@ -59,21 +60,45 @@ pub struct Database {
 
 impl Database {
     /// Creates the database when it is missing and runs pending migrations.
+    /// Waits up to `DATABASE_BUSY_TIMEOUT` for a program that holds it.
     pub fn open(path: &Path) -> Result<Self> {
+        // Tests wait only briefly, so one that holds the lock on purpose stays fast.
+        let busy_wait = if cfg!(test) {
+            Duration::from_millis(100)
+        } else {
+            DATABASE_BUSY_TIMEOUT
+        };
+        let began = Instant::now();
+        loop {
+            match Self::open_once(path, busy_wait) {
+                Err(VaultimeError::Busy(_)) if began.elapsed() < busy_wait => {
+                    std::thread::sleep(DATABASE_HELD_RETRY);
+                }
+                opened => return opened,
+            }
+        }
+    }
+
+    /// `open` without a wait for a program that holds the file itself, as a
+    /// virus scanner does, rather than a lock in it. That fails as busy too,
+    /// as nothing is wrong with the database.
+    fn open_once(path: &Path, busy_wait: Duration) -> Result<Self> {
         let failed = |what: &str, error: rusqlite::Error| {
-            if is_busy(&error) {
+            let held = error.sqlite_error_code() == Some(ErrorCode::CannotOpen) && path.exists();
+            if held || is_busy(&error) {
                 busy()
             } else {
                 VaultimeError::Database(format!("failed to {what}: {error}"))
             }
         };
         let conn = Connection::open(path).map_err(|error| failed("open database", error))?;
-        // Tests wait only briefly, so one that holds the lock on purpose stays fast.
-        let busy_wait = if cfg!(test) {
-            std::time::Duration::from_millis(100)
-        } else {
-            DATABASE_BUSY_TIMEOUT
-        };
+        // SQLite opens a file it may only read without a word.
+        if conn
+            .is_readonly(MAIN_DB)
+            .map_err(|error| failed("ask for write access", error))?
+        {
+            return Err(busy());
+        }
         conn.busy_timeout(busy_wait)
             .map_err(|error| failed("set the busy timeout", error))?;
 

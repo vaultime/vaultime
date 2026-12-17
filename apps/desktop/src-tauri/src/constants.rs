@@ -313,6 +313,9 @@ pub const DATABASE_FILE: &str = "vaultime.db";
 /// How long a connection waits for another program's lock on the database
 /// before it gives up.
 pub const DATABASE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a start waits between two tries to open a database another
+/// program holds.
+pub const DATABASE_HELD_RETRY: Duration = Duration::from_millis(250);
 /// How long one wait for the app's database connection lasts before it is
 /// counted and taken up again, so a standby during a long wait shows.
 pub const DATABASE_LOCK_SLICE: Duration = Duration::from_secs(1);

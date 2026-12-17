@@ -53,7 +53,7 @@ pub fn open_database(
     // set aside for an older backup.
     if matches!(failure, VaultimeError::Busy(_)) {
         return Err(Stop::Fatal(format!(
-            "Another program is using Vaultime's database, like a sync tool or a virus scanner. Close it or wait a moment, then start Vaultime again.\n\nThe database is {}.",
+            "Another program is using Vaultime's database, like a sync tool or a virus scanner, or your account may not write to it. Close that program or wait a moment, then start Vaultime again.\n\nThe database is {}.",
             db_path.display()
         )));
     }
@@ -747,6 +747,34 @@ mod tests {
         holder.execute_batch("ROLLBACK;").unwrap();
         drop(holder);
         fs::remove_dir_all(&context.app_dir).unwrap();
+    }
+
+    /// A scanner may hold the file itself, not a lock in it, and let others
+    /// read it or not.
+    #[cfg(windows)]
+    #[test]
+    fn scanned_database_offers_no_restore() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        let (_scratch, context, assets, db_path) = played_and_backed_up();
+        for shared in [0, FILE_SHARE_READ] {
+            let holder = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(shared)
+                .open(&db_path)
+                .unwrap();
+            let refused = open_database(&context, &assets, &db_path, |_, _| {
+                panic!("a scanned database must not be offered for a restore")
+            })
+            .err();
+            assert!(
+                matches!(&refused, Some(Stop::Fatal(message)) if message.contains("Another program")),
+                "{shared}: {refused:?}"
+            );
+            drop(holder);
+        }
+        assert!(open_database(&context, &assets, &db_path, |_, _| false).is_ok());
     }
 
     #[test]
