@@ -1,0 +1,1 @@
+A PC game left open overnight is no longer your longest session. Covers of games from your other devices now also come when Vaultime closed while it loaded them. A merge or restore that was cut short is cleared up at the next start, and when a start from a backup was cut short, your old library comes back and Vaultime asks again.
