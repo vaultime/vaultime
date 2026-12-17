@@ -173,6 +173,20 @@ pub fn redraw<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// Draws the tray icon anew, as one added again shows the bundled logo.
+/// Like `redraw`, never on the main thread.
+#[cfg(windows)]
+pub fn redraw_icon<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(state) = app.try_state::<WindowLookState>() {
+        state
+            .drawn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .icon = None;
+    }
+    redraw(app);
+}
+
 /// The logo in an accent.
 pub fn draw_icon(accent: &str) -> Option<Image<'static>> {
     // Only a plain color goes into the SVG.

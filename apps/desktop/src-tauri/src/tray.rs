@@ -314,6 +314,8 @@ fn start_status_updates<R: Runtime>(app: AppHandle<R>, items: StatusItems<R>) {
                     }
                     Err(error) => debug!("games found not counted for the tray: {error}"),
                 }
+                #[cfg(windows)]
+                keep_icon(&app, &tooltip(found_shown.as_deref()));
                 // A takeover makes this PC another one while Vaultime runs.
                 let lines = crate::integrity::ledger::this_device()
                     .and_then(|device_id| status_lines(&db, &live, &device_id, Utc::now()));
@@ -340,6 +342,39 @@ fn start_status_updates<R: Runtime>(app: AppHandle<R>, items: StatusItems<R>) {
         });
     if let Err(error) = spawned {
         warn!("could not start the tray status: {error}");
+    }
+}
+
+/// Adds the tray icon again where the taskbar does not have it. A taskbar
+/// busy with a login may refuse a new icon, and the tray library then waits
+/// for the notice that a new taskbar came, which went out long before. So
+/// the library gets that notice here.
+#[cfg(windows)]
+fn keep_icon<R: Runtime>(app: &AppHandle<R>, tooltip: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{RegisterWindowMessageW, SendMessageW};
+
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    // Where the place does not read, the tooltip tells, as Windows changes
+    // only an icon the taskbar has.
+    let is_there = || {
+        tray.rect().is_ok_and(|place| place.is_some()) || tray.set_tooltip(Some(tooltip)).is_ok()
+    };
+    if is_there() {
+        return;
+    }
+    let told = tray.with_inner_tray_icon(|icon| {
+        // SAFETY: a message name that ends in a zero, sent to the live
+        // window of the tray icon on the thread that owns it.
+        unsafe {
+            let created = RegisterWindowMessageW(windows_sys::w!("TaskbarCreated"));
+            SendMessageW(icon.window_handle(), created, 0, 0);
+        }
+    });
+    if told.is_ok() && is_there() {
+        warn!("the taskbar had no tray icon of Vaultime, so it was added again");
+        crate::window_look::redraw_icon(app);
     }
 }
 
