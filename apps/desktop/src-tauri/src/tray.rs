@@ -515,6 +515,9 @@ pub(crate) fn show_after_wait<R: Runtime>(app: &AppHandle<R>, way: window_paint:
 /// Shows the main window in front, once its page painted.
 fn bring_main_window_to_front<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
+        #[cfg(windows)]
+        crate::window_cloak::show(&window);
+        #[cfg(not(windows))]
         let _ = window.show();
         let _ = window.unminimize();
         // The screen may have changed while the window was away.

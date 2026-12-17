@@ -219,6 +219,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let app_dir = app.path().app_data_dir().unwrap_or_else(|error| {
         fatal(&format!("Vaultime could not find its data folder. {error}"))
     });
+    // Before a wait of the start, which a busy login draws out.
+    #[cfg(windows)]
+    crate::window_cloak::cloak_main(app.handle());
     // Before anything shows. On Linux it is mostly held already, see
     // `before_tauri`. The single instance plugin let this start through,
     // which it hands to a running Vaultime, so one that holds the lock

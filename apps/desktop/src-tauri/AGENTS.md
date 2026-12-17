@@ -161,6 +161,12 @@ Rules that span the core. They add to the invariants of the root.
   nothing in a hidden window, so macOS and Linux show it at once.
 - On Windows the window is created without the focus, as the webview of a
   hidden window would take it and with it what the player types.
+- On Windows a window that never showed is drawn as soon as `WebView2` loads
+  its page, white and beyond the reach of a hide, while `IsWindowVisible`
+  still says it is hidden. So `window_cloak` cloaks every main window as it
+  is made, at start and in `window_rebuild`, and a new way to show it calls
+  `window_cloak::show`, or `uncloak` once it shows. Check such a change by
+  what the screen shows, not by what Windows says of the window.
 - A window that starts out of sight on Windows, at a start in the tray or
   built again there, keeps its webview awake at the normal memory target
   until the page said it painted its first frame, at most

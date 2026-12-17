@@ -34,7 +34,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::constants::WINDOW_REBUILD_RETRY_MS;
 use crate::window_paint::{self, Way};
-use crate::{tray, webview_process, window_look, window_size};
+use crate::{tray, webview_process, window_cloak, window_look, window_size};
 
 /// How the main window comes back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -478,6 +478,7 @@ fn build_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R
 /// webview, paints the page's look on it, then brings it back on the main
 /// thread, see `finish`.
 fn ready<R: Runtime>(app: &AppHandle<R>, window: WebviewWindow<R>) {
+    window_cloak::cloak_main(app);
     // At once, so no failure of its `WebView2` goes unseen before it came
     // back, see `Stage::start`.
     webview_process::watch_main(app);
@@ -592,6 +593,7 @@ pub(crate) fn show_in_place<R: Runtime>(app: &AppHandle<R>, minimized: bool) {
         unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
         let _ = window.unminimize();
     }
+    window_cloak::uncloak(hwnd);
     let _ = window.set_always_on_bottom(false);
     if minimized {
         return;

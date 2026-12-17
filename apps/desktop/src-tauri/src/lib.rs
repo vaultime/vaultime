@@ -99,6 +99,8 @@ mod update_install;
 pub mod updates;
 #[cfg(desktop)]
 mod webview_process;
+#[cfg(windows)]
+mod window_cloak;
 #[cfg(desktop)]
 pub mod window_look;
 #[cfg(desktop)]
