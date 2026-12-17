@@ -136,8 +136,14 @@ pub enum TrayStatus {
 }
 
 impl TrayState {
+    /// Asks a desktop that showed no icons at the start again, as its panel
+    /// may come up later than Vaultime at a login.
     pub fn status(&self) -> TrayStatus {
-        match (self.available, self.shown) {
+        self.status_where(self.shown || desktop_shows_tray())
+    }
+
+    fn status_where(&self, shown: bool) -> TrayStatus {
+        match (self.available, shown) {
             (false, _) => TrayStatus::None,
             (true, false) => TrayStatus::Hidden,
             (true, true) => TrayStatus::Shown,
@@ -898,11 +904,17 @@ mod tests {
 
     #[test]
     fn closing_follows_tray_icon() {
-        let state = |available, shown| TrayState { available, shown };
-        assert_eq!(state(true, true).status(), TrayStatus::Shown);
-        assert_eq!(state(true, false).status(), TrayStatus::Hidden);
-        assert_eq!(state(false, false).status(), TrayStatus::None);
-        assert_eq!(state(false, true).status(), TrayStatus::None);
+        let state = |available, shown| {
+            TrayState {
+                available,
+                shown: false,
+            }
+            .status_where(shown)
+        };
+        assert_eq!(state(true, true), TrayStatus::Shown);
+        assert_eq!(state(true, false), TrayStatus::Hidden);
+        assert_eq!(state(false, false), TrayStatus::None);
+        assert_eq!(state(false, true), TrayStatus::None);
     }
 
     #[test]
