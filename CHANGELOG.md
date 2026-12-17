@@ -5,6 +5,12 @@ All notable changes to Vaultime will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Website
+
+- **The privacy policy names 13 as the age.** Vaultime is not directed at children under 13, where the policy said 16 before.
+
 ## [0.9.0] - 2026-12-17
 
 ### Tracking

@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Effective date:** December 17, 2026
+**Effective date:** December 18, 2026
 
 Vaultime is a local-first application for Windows, macOS, Linux and Android that tracks how long you play games. This policy explains what data it keeps, where, and why.
 
@@ -87,7 +87,7 @@ No other third parties, such as analytics, advertising or cloud storage provider
 
 ## 8. Children
 
-Vaultime is not directed at children under 16. We do not knowingly collect data from children.
+Vaultime is not directed at children under 13, and we do not knowingly collect data from them.
 
 ## 9. Changes
 
