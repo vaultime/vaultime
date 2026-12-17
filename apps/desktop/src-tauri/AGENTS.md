@@ -159,6 +159,8 @@ Rules that span the core. They add to the invariants of the root.
   that paints later still answers, and the log keeps how long it took, as a
   warning after the run's first show, which loads the page. WebKit draws
   nothing in a hidden window, so macOS and Linux show it at once.
+- On Windows the window is created without the focus, as the webview of a
+  hidden window would take it and with it what the player types.
 - A window that starts out of sight on Windows, at a start in the tray or
   built again there, keeps its webview awake at the normal memory target
   until the page said it painted its first frame, at most

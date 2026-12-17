@@ -134,6 +134,8 @@ pub struct AppContext {
 pub fn run() {
     boot::log_panics();
     let context = tauri::generate_context!();
+    #[cfg(windows)]
+    let context = desktop::without_focus(context);
     #[cfg(desktop)]
     let builder = {
         desktop::before_tauri(&context.config().identifier);

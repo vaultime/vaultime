@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Windows
+
+- **Login leaves the keyboard alone.** When Vaultime started in the tray, its hidden window became the active one, so what you typed right then could go nowhere. It now leaves the focus where it is.
+
 ### Website
 
 - **The privacy policy names 13 as the age.** Vaultime is not directed at children under 13, where the policy said 16 before.

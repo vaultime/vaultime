@@ -91,6 +91,24 @@ pub(crate) fn before_tauri(
     catch_quit_signals();
 }
 
+/// `context` with windows that are created without the focus. With it, the
+/// webview takes the focus as it is made, which makes the hidden window the
+/// active one, so what the player types at login goes to a window nobody
+/// sees. A show asks for the focus once the window is on screen. The other
+/// systems give no hidden window the focus.
+#[cfg(windows)]
+pub(crate) fn without_focus(mut context: tauri::Context) -> tauri::Context {
+    unfocus(context.config_mut());
+    context
+}
+
+#[cfg(windows)]
+fn unfocus(config: &mut tauri::Config) {
+    for window in &mut config.app.windows {
+        window.focus = false;
+    }
+}
+
 /// The app with the plugins and window events of the desktop, logging
 /// with `log` from right after the single instance check.
 pub(crate) fn builder(log: tauri::plugin::TauriPlugin<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
@@ -868,6 +886,21 @@ fn desktop_entry_off(entry: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn hidden_window_takes_no_focus() {
+        let mut config: tauri::Config =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        unfocus(&mut config);
+        let windows = &config.app.windows;
+        assert!(!windows.is_empty());
+        assert!(
+            windows
+                .iter()
+                .all(|window| !window.focus && !window.visible)
+        );
+    }
 
     #[test]
     fn quit_closes_before_wait() {
