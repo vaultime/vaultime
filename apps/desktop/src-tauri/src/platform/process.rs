@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Process enumeration and game executable matching.
+//! Process enumeration and game executable matching. Programs of other users
+//! who are signed in to this computer too are left out, as what they play
+//! is not this player's.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -91,9 +93,10 @@ fn wine_path(_command: &str) -> Option<String> {
 /// each id, read without opening the process, which any process allows. An
 /// id that still names the program it named before is the same process, so
 /// only new processes are opened, once, for the path Windows shows for their
-/// program. Elsewhere sysinfo reads the list and each path, with each name
-/// and command line read again when the path changed and while the process
-/// is young.
+/// program, and Windows is asked which login sessions they belong to.
+/// Elsewhere sysinfo reads the list, whose process each one is and each
+/// path, with each name and command line read again when the path changed
+/// and while the process is young.
 pub struct ProcessList {
     /// Measures the CPU time of game processes, where it stands in for
     /// input, and lists the processes outside Windows.
@@ -148,8 +151,12 @@ struct Known {
     /// The program as the id names it, in the form of the kernel.
     image: String,
     /// The process as the tick read it, kept whole so its path key is
-    /// worked out once.
-    process: RunningProcess,
+    /// worked out once. None for one of another login session, which never
+    /// counts.
+    process: Option<RunningProcess>,
+    /// Whether Windows told its login session. One it did not tell counts as
+    /// this one's, and the next tick asks again.
+    placed: bool,
 }
 
 impl Default for ProcessList {
@@ -183,15 +190,23 @@ impl ProcessList {
             return Vec::new();
         };
         let buffer = &mut self.buffer;
+        // Read once, for the first new process of the tick.
+        let mut in_session = None;
         self.known = carry_over(
             std::mem::take(&mut self.known),
             ids,
             |pid| windows_list::image_by_id(pid, buffer),
+            |pid| {
+                in_session
+                    .get_or_insert_with(windows_list::ids_in_this_session)
+                    .as_ref()
+                    .map(|ids| ids.contains(&pid))
+            },
             windows_list::shown_path,
         );
         self.known
             .values()
-            .map(|known| known.process.clone())
+            .filter_map(|known| known.process.clone())
             .collect()
     }
 
@@ -213,10 +228,19 @@ impl ProcessList {
             true,
             ProcessRefreshKind::nothing()
                 .with_exe(UpdateKind::Always)
-                .with_cmd(UpdateKind::OnlyIfNotSet),
+                .with_cmd(UpdateKind::OnlyIfNotSet)
+                .with_user(UpdateKind::OnlyIfNotSet),
         );
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let me = unsafe { libc::getuid() };
         let mut before = std::mem::take(&mut self.programs);
         for process in self.system.processes().values() {
+            if process
+                .user_id()
+                .is_some_and(|user| is_of_another_player(**user, me))
+            {
+                continue;
+            }
             let pid = process.pid().as_u32();
             let exe_path = process.exe().map(|exe| exe.to_string_lossy().into_owned());
             let started = process.start_time();
@@ -303,6 +327,13 @@ impl ProcessList {
     }
 }
 
+/// Whether a process of the user `user` is another player's than `me`. One
+/// of root may be a game this player started through it.
+#[cfg(any(not(windows), test))]
+fn is_of_another_player(user: u32, me: u32) -> bool {
+    user != me && user != 0
+}
+
 /// The first word of a command line as sysinfo read it.
 #[cfg(not(windows))]
 fn first_arg(cmd: &[std::ffi::OsString]) -> Option<String> {
@@ -338,13 +369,16 @@ fn parent_in_stat(stat: &str) -> Option<u32> {
 
 /// The processes of `ids`, those of `known` kept where their id still names
 /// the same program. Processes that ended since the list was taken, and those
-/// that run no program file, like the system's own, are left out. The path of
-/// a new process is read once, through `shown_path`.
+/// that run no program file, like the system's own, are left out. Of a new
+/// process `is_ours` says once whether it belongs to this login session,
+/// none where that does not read, and `shown_path` reads its path once
+/// where it does.
 #[cfg(any(windows, test))]
 fn carry_over(
     mut known: HashMap<u32, Known>,
     ids: Vec<u32>,
     mut image_of: impl FnMut(u32) -> Option<String>,
+    mut is_ours: impl FnMut(u32) -> Option<bool>,
     mut shown_path: impl FnMut(u32) -> Option<String>,
 ) -> HashMap<u32, Known> {
     let mut current = HashMap::with_capacity(ids.len());
@@ -353,13 +387,17 @@ fn carry_over(
             continue;
         };
         let process = match known.remove(&pid) {
-            Some(process) if process.image == image => process,
+            Some(process) if process.image == image && process.placed => process,
             _ => {
                 let Some(name) = file_name(&image).map(str::to_owned) else {
                     continue;
                 };
+                let ours = is_ours(pid);
                 Known {
-                    process: RunningProcess::new(pid, name, shown_path(pid), None),
+                    process: ours
+                        .unwrap_or(true)
+                        .then(|| RunningProcess::new(pid, name, shown_path(pid), None)),
+                    placed: ours.is_some(),
                     image,
                 }
             }
@@ -371,6 +409,8 @@ fn carry_over(
 
 #[cfg(windows)]
 mod windows_list {
+    use std::collections::HashSet;
+
     use windows_sys::Wdk::System::SystemInformation::{
         NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS,
     };
@@ -379,6 +419,9 @@ mod windows_list {
         UNICODE_STRING,
     };
     use windows_sys::Win32::System::ProcessStatus::EnumProcesses;
+    use windows_sys::Win32::System::RemoteDesktop::{
+        WTS_CURRENT_SERVER_HANDLE, WTS_PROCESS_INFOW, WTSEnumerateProcessesW, WTSFreeMemory,
+    };
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
         QueryFullProcessImageNameW,
@@ -423,6 +466,46 @@ mod windows_list {
             }
             ids.resize(ids.len() * 2, 0);
         }
+    }
+
+    /// The ids of the processes in this login session, none where Windows
+    /// does not tell. Its list names the session of other users' processes
+    /// too, which one of them alone tells only to who may open it.
+    pub fn ids_in_this_session() -> Option<HashSet<u32>> {
+        let mut first: *mut WTS_PROCESS_INFOW = std::ptr::null_mut();
+        let mut count = 0;
+        // SAFETY: the call writes where its list begins and how many entries
+        // it has.
+        let read = unsafe {
+            WTSEnumerateProcessesW(
+                WTS_CURRENT_SERVER_HANDLE,
+                0,
+                1,
+                &raw mut first,
+                &raw mut count,
+            )
+        };
+        if read == 0 || first.is_null() {
+            return None;
+        }
+        // SAFETY: the call above filled `count` entries from `first` on.
+        let sessions: Vec<(u32, u32)> =
+            unsafe { std::slice::from_raw_parts(first, count as usize) }
+                .iter()
+                .map(|process| (process.ProcessId, process.SessionId))
+                .collect();
+        // SAFETY: the list came from the call above, is freed once and not
+        // read after.
+        unsafe { WTSFreeMemory(first.cast()) };
+        let me = std::process::id();
+        let (_, mine) = *sessions.iter().find(|(pid, _)| *pid == me)?;
+        Some(
+            sessions
+                .into_iter()
+                .filter(|(_, session)| *session == mine)
+                .map(|(pid, _)| pid)
+                .collect(),
+        )
     }
 
     /// The program of a process, as the kernel names it, read without
@@ -475,7 +558,7 @@ mod windows_list {
 
     /// The path of the program a process runs, as Windows shows it. Reading
     /// it opens the process, which elevated processes allow too, but not
-    /// those of other users or protected ones.
+    /// protected ones.
     pub fn shown_path(pid: u32) -> Option<String> {
         // SAFETY: plain call, a failure returns null.
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
@@ -522,8 +605,8 @@ mod windows_list {
 /// file name like `Game.exe` stay apart. A different path still matches when
 /// both lead to the same file, for example through a junction or a symlinked
 /// library folder. The file name alone decides when the path is hidden, as for
-/// processes of other users or protected ones, or when it belongs to a loader
-/// such as Wine, which keeps the game's name but reports its own path.
+/// protected processes, or when it belongs to a loader such as Wine, which
+/// keeps the game's name but reports its own path.
 pub fn matches_executable(process: &RunningProcess, game_executable: &str) -> bool {
     let Some(game_name) = file_name(game_executable) else {
         return false;
@@ -1360,6 +1443,7 @@ mod tests {
             HashMap::new(),
             vec![1, 2, 3, 4],
             |pid| image(&[(1, game), (2, ""), (4, tool)], pid),
+            |_| Some(true),
             |pid| {
                 opened.push(pid);
                 Some(format!("C:\\shown\\{pid}"))
@@ -1368,8 +1452,12 @@ mod tests {
         let mut ids: Vec<u32> = first.keys().copied().collect();
         ids.sort_unstable();
         assert_eq!(ids, [1, 4]);
-        assert_eq!(first[&1].process.name, "game.exe");
-        assert_eq!(first[&1].process.exe_path.as_deref(), Some("C:\\shown\\1"));
+        let process = |known: &Known| known.process.clone().unwrap();
+        assert_eq!(process(&first[&1]).name, "game.exe");
+        assert_eq!(
+            process(&first[&1]).exe_path.as_deref(),
+            Some("C:\\shown\\1")
+        );
         opened.sort_unstable();
         assert_eq!(opened, [1, 4]);
 
@@ -1379,6 +1467,7 @@ mod tests {
             first.clone(),
             vec![1, 4],
             |pid| image(&[(1, game), (4, other)], pid),
+            |_| Some(true),
             |pid| {
                 opened.push(pid);
                 None
@@ -1386,11 +1475,65 @@ mod tests {
         );
         assert_eq!(opened, [4]);
         assert_eq!(second[&1], first[&1]);
-        assert_eq!(second[&4].process.name, "other.exe");
-        assert!(second[&4].process.exe_path.is_none());
+        assert_eq!(process(&second[&4]).name, "other.exe");
+        assert!(process(&second[&4]).exe_path.is_none());
 
-        let third = carry_over(second, vec![4], |pid| image(&[(4, other)], pid), |_| None);
+        let third = carry_over(
+            second,
+            vec![4],
+            |pid| image(&[(4, other)], pid),
+            |_| Some(true),
+            |_| None,
+        );
         assert_eq!(third.keys().copied().collect::<Vec<_>>(), [4]);
+    }
+
+    #[test]
+    fn other_logins_games_never_count() {
+        let image = |_| Some(r"\Device\HarddiskVolume3\Games\game.exe".to_owned());
+        let mut asked = Vec::new();
+        let first = carry_over(
+            HashMap::new(),
+            vec![1, 2],
+            image,
+            |pid| {
+                asked.push(pid);
+                Some(pid == 1)
+            },
+            |pid| {
+                assert_eq!(pid, 1, "another login's process is never opened");
+                None
+            },
+        );
+        assert_eq!(asked, [1, 2]);
+        assert!(first[&1].process.is_some());
+        assert!(first[&2].process.is_none());
+        // Asked once, as a process never changes its session.
+        let second = carry_over(
+            first.clone(),
+            vec![1, 2],
+            image,
+            |pid| panic!("{pid} was asked again"),
+            |_| None,
+        );
+        assert_eq!(second, first);
+        // One whose session did not read counts and is asked again.
+        let unread = carry_over(HashMap::new(), vec![2], image, |_| None, |_| None);
+        assert!(unread[&2].process.is_some());
+        let read = carry_over(unread, vec![2], image, |_| Some(false), |_| None);
+        assert!(read[&2].process.is_none());
+
+        assert!(is_of_another_player(1001, 1000));
+        assert!(!is_of_another_player(1000, 1000));
+        assert!(!is_of_another_player(0, 1000), "started through root");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn session_holds_this_process() {
+        let ids = windows_list::ids_in_this_session().unwrap();
+        assert!(ids.contains(&std::process::id()));
+        assert!(!ids.contains(&4), "the system's own runs in no login");
     }
 
     /// A process that waits half a minute, for a test to see.

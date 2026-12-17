@@ -1,6 +1,6 @@
 # How playtime is counted
 
-Every five seconds Vaultime looks at which of your games run, whether one of them is in front and whether you are at your PC. From that it keeps three kinds of time apart.
+Every five seconds Vaultime looks at which of your games run, whether one of them is in front and whether you are at your PC. From that it keeps three kinds of time apart. Only programs of your own login count, so a game another account left running on the same PC is never yours.
 
 ## Three kinds of time
 

@@ -14,6 +14,9 @@ Rules for `apps/desktop/src-tauri/src/platform/`, activity on each platform, the
   Generic Desktop's controller usages on Windows, evdev on Linux, and
   GameController's extended gamepads on macOS, read on the main queue only
   (`platform/controller/`). Never open keyboards or mice directly.
+- The process list leaves out what other people run on the PC: on Windows
+  the programs of another login session, whose id only the whole list tells
+  without opening them, and elsewhere those of another user but root.
 
 ## Window in front
 

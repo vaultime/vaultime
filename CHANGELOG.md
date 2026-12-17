@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A game you move stays one game.** When you moved a game to another drive in its launcher, or installed it again in another folder, Vaultime took it for a new game that started at 0 hours, and the old one kept its hours and stopped counting. It now goes by the launcher's id, so the game keeps its hours and its history and counts on from the new folder. A second install, as of a game you installed again while the drive with the first one was away, is offered with **Counts as** that game. Where one game became two before, **Counts as** on the game's page brings the two together.
 - **A game you added by hand keeps counting after an update.** Some updaters put every version into a folder named by it, like `version-` and a hash, `app-1.4.2` or `1.4.2`, and delete the old one, so a game you had added by hand stopped counting without a word. Vaultime now follows it to the version that runs.
+- **Another account's game is not yours.** When two accounts share a PC and one left a game running, Vaultime in the other account counted that game too, as idle time. It now counts only what runs in your own login.
 
 ### Windows
 
