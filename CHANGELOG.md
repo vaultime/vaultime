@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Login leaves the keyboard alone.** When Vaultime started in the tray, its hidden window became the active one, so what you typed right then could go nowhere. It now leaves the focus where it is.
 - **A window another program hid opens again.** When a tool that puts windows into the tray hid Vaultime's window, neither the tray icon nor a second start brought it back. Both now do. A window minimized with Win+D and closed from the taskbar also keeps its size and place.
 - **The tray icon comes back.** A taskbar busy with a login could refuse Vaultime's tray icon, and Vaultime then ran without one until its next start. It now adds the icon again within 20 seconds.
+- **Opening Vaultime during login works.** When you opened Vaultime while its start at login still got ready, no window came. It now opens.
 
 ### Website
 

@@ -328,7 +328,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // Opening Vaultime again shows the window of this instance.
     app.manage(tray::create(app.handle()));
     prepare_main_window(app.handle());
-    match shown_by {
+    match shown_by.or_else(tray::asked_meanwhile) {
         Some(cause) => tray::show_main_window(app.handle(), cause),
         None => tray::start_minimized(app.handle()),
     }

@@ -107,6 +107,12 @@ const LEAVE_FULL_SCREEN_TO_HIDE: bool = cfg!(target_os = "macos");
 /// step that waits can tell whether it came back meanwhile.
 static SHOWS: AtomicU64 = AtomicU64::new(0);
 
+/// What shows the window of a start from the login item after all: a start
+/// of the player that came while this one still got ready.
+pub fn asked_meanwhile() -> Option<ShowCause> {
+    (SHOWS.load(Ordering::Relaxed) > 0).then_some(ShowCause::SecondStart)
+}
+
 /// Whether this system can show a tray icon at all.
 pub struct TrayState {
     pub available: bool,
