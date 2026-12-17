@@ -553,7 +553,9 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
-          if jq -e 'any(.[]; .result == "failure" or .result == "cancelled")' <<<"$NEEDS" >/dev/null; then
-            echo "::error::A job failed or was cancelled."
+          # Only what passed counts, as a job that never got a runner is
+          # neither a failure nor cancelled here but "abandoned".
+          if ! jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<<"$NEEDS" >/dev/null; then
+            echo "::error::A job did not pass."
             exit 1
           fi
