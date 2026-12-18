@@ -167,13 +167,14 @@ export function AppLayout() {
         <WhatsNewBanner />
         {/* Relative, so hidden inputs and other positioned content stay inside the
             scroller. Outside it they stretch the shell, and focusing one scrolls
-            the whole app up. */}
+            the whole app up. The scrollbar keeps its room on a page too short to
+            scroll, or one still read, so nothing moves sideways between pages. */}
         <main
           ref={scroller}
           id={PAGE_ID}
           // Takes the focus from a banner that goes, but is no stop of Tab.
           tabIndex={-1}
-          className="relative min-h-0 flex-1 overflow-y-auto outline-none"
+          className="relative min-h-0 flex-1 overflow-y-auto outline-none [scrollbar-gutter:stable]"
           onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 0)}
         >
           {compact ? (

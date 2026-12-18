@@ -16,7 +16,14 @@ const windows: Project[] = [
   {
     name: "edge",
     testMatch: desktop.testMatch,
-    use: { browserName: "chromium", channel: "msedge", viewport: { width: 1280, height: 800 }, baseURL: desktop.baseURL },
+    use: {
+      browserName: "chromium",
+      channel: "msedge",
+      viewport: { width: 1280, height: 800 },
+      baseURL: desktop.baseURL,
+      // Scrollbars take their room, as in the app.
+      launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] },
+    },
   },
 ];
 const linux: Project[] = [

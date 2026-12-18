@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import fs from "node:fs";
+import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { FIRST_PLAY_PAGES, MEASURED_PAGES } from "../src/dev/sample-pages";
 import {
@@ -77,6 +78,22 @@ test("journal with a mark", async ({ page }, info) => {
 test("home with a mark", async ({ page }, info) => {
   const sizes = [...DESKTOP_SIZES, DESKTOP_WORST_TEXT];
   await checkPage(page, info, withState("/home?live=2", DESKTOP_STATES[0]), "Finished", sizes, { phone: false, gate: true });
+});
+
+// The search stays in place from page to page, however long each is.
+const boxOf = async (page: Page, name: string) => {
+  const box = await page.getByRole("button", { name }).boundingBox();
+  return box && [box.x, box.y].map(Math.round).join();
+};
+test("search stays in place", async ({ page }) => {
+  await page.setViewportSize(DESKTOP_SIZES[2]);
+  const places = new Set<string | null>();
+  for (const path of ["/home", "/journal", "/stats", "/library", "/library?launcher=epic", "/settings"]) {
+    await page.goto(withState(path, DESKTOP_STATES[0]));
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    places.add(await boxOf(page, "Search games, notes and pages"));
+  }
+  expect([...places]).toHaveLength(1);
 });
 
 // The bar while only the timer for play away runs, which a running session

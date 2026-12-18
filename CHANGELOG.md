@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Interface
 
+- **The search and the bars stay in place.** The search at the top and the bar of the library moved a little to the side from page to page and from launcher to launcher, as the scrollbar came and went. It now keeps its room on every page.
 - **Long names read in full.** The button that says which game another one counts as cut a long name short. It now takes a second line.
 
 ## [0.9.1] - 2026-12-17
