@@ -476,8 +476,8 @@ export function JournalPage() {
         overline={`Journal, week ${isoWeekNumber(start)}${weekYear}`}
         title={title}
         headingRef={heading}
-        aside={
-          <>
+        steps={
+          <span className="ml-auto flex gap-2.5">
             <StepButton
               ref={goButton}
               label="Go to a day"
@@ -531,7 +531,7 @@ export function JournalPage() {
             >
               <ChevronRight className="size-[18px]" strokeWidth={1.8} />
             </StepButton>
-          </>
+          </span>
         }
       >
         {!failed && <PhraseText phrase={sentence} />}

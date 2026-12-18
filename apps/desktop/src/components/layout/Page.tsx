@@ -8,43 +8,67 @@ import type { ReactNode, Ref } from "react";
 import { cn } from "@/lib/utils";
 import { anchorOf } from "@/lib/anchors";
 
+/**
+ * The head of a page. The steps stand at the right edge beside the title, or
+ * in a line of their own under it where the longest title and they do not
+ * fit, and the sentence always goes under both. So they stay under the
+ * pointer from week to week, whatever the title, the sentence and the other
+ * controls say. Those stand before the steps where there is room for all,
+ * else under the sentence.
+ */
 export function PageHeader({
   overline,
   title,
   aside,
+  steps,
   headingRef,
   children,
 }: {
   overline: ReactNode;
   title: string;
-  /** Controls on the right, like week arrows. */
+  /** Controls that may come and go, like a button that shares the year. */
   aside?: ReactNode;
+  /** Controls that keep their place, like week arrows. */
+  steps?: ReactNode;
   /** The title, for a page that moves the focus to it when what had it goes. */
   headingRef?: Ref<HTMLHeadingElement>;
   /** The sentence under the title. */
   children?: ReactNode;
 }) {
   return (
-    // The controls go under the sentence when beside it they would leave it too narrow.
-    <header className="flex flex-wrap items-end justify-between gap-x-10 gap-y-5 border-b border-rule px-(--gutter) pt-4 pb-7">
-      <div className="min-w-0 flex-1 basis-[360px]">
-        <div className="label-small">{overline}</div>
-        <h1
-          ref={headingRef}
-          // Takes the focus from the page alone, never from Tab.
-          tabIndex={headingRef ? -1 : undefined}
-          className="font-display mt-1.5 text-title leading-[1.1] outline-none"
-        >
-          {title}
-        </h1>
+    <header className="@container border-b border-rule px-(--gutter) pt-4 pb-7">
+      <div className="flex flex-wrap items-end gap-x-6 gap-y-2.5">
+        {/* As wide as the longest title at least, and it takes all the room the steps leave. */}
+        <div className="min-w-0 flex-[1000_1_calc(250px*var(--display-growth))]">
+          <div className="label-small">{overline}</div>
+          <h1
+            ref={headingRef}
+            // Takes the focus from the page alone, never from Tab.
+            tabIndex={headingRef ? -1 : undefined}
+            className="font-display mt-1.5 text-title leading-[1.1] outline-none"
+          >
+            {title}
+          </h1>
+        </div>
+        {aside && <div className="order-3 flex min-w-0 flex-wrap gap-2.5 @min-[54em]:order-none">{aside}</div>}
+        {steps && (
+          // Wraps only at a phone's largest text, where no line holds them.
+          <div className="order-1 flex min-w-0 flex-auto flex-wrap items-center justify-between gap-2.5 @min-[54em]:order-none">
+            {steps}
+          </div>
+        )}
         {children && (
-          <p className="font-prose mt-2.5 max-w-[calc(640px*var(--body-growth))] text-lead leading-[1.45] text-pretty text-soft">
-            {children}
+          <p
+            className={cn(
+              "order-2 basis-full font-prose text-lead leading-[1.45] text-pretty text-soft",
+              // Room for two lines, so the page under it stays in place from week to week.
+              steps && "min-h-[2.9em]",
+            )}
+          >
+            <span className="block max-w-[calc(640px*var(--body-growth))]">{children}</span>
           </p>
         )}
       </div>
-      {/* Its controls wrap only once it sits under the sentence, as wide as the page. */}
-      {aside && <div className="flex min-w-0 flex-wrap gap-2.5">{aside}</div>}
     </header>
   );
 }

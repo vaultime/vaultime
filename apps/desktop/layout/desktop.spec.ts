@@ -80,11 +80,39 @@ test("home with a mark", async ({ page }, info) => {
   await checkPage(page, info, withState("/home?live=2", DESKTOP_STATES[0]), "Finished", sizes, { phone: false, gate: true });
 });
 
-// The search stays in place from page to page, however long each is.
+// The steps and the search stay under the pointer from week to week, month to
+// month and page to page, whatever the sentences say and how long the page is.
 const boxOf = async (page: Page, name: string) => {
   const box = await page.getByRole("button", { name }).boundingBox();
   return box && [box.x, box.y].map(Math.round).join();
 };
+for (const [path, back] of [
+  ["/journal", "Previous week"],
+  // A month still to come opens this month.
+  ["/stats?month=2100-01", "Previous month"],
+] as const) {
+  test(`${path} keeps its steps in place`, async ({ page }) => {
+    for (const size of [DESKTOP_SIZES[0], DESKTOP_SIZES[2], DESKTOP_WORST_TEXT]) {
+      await page.setViewportSize(size);
+      await page.goto(withState(path, DESKTOP_STATES[0]));
+      const places = new Set<string | null>();
+      const titles = new Set<string | null>();
+      for (let step = 0; step < 8; step += 1) {
+        const heading = page.getByRole("heading", { level: 1 });
+        await expect(page.getByRole("button", { name: back })).toBeVisible();
+        const title = await heading.textContent();
+        titles.add(title);
+        places.add(await boxOf(page, back));
+        if (await page.getByRole("button", { name: back }).getAttribute("aria-disabled")) break;
+        await page.getByRole("button", { name: back }).click();
+        await expect(heading).not.toHaveText(title ?? "");
+      }
+      expect(titles.size, "steps taken").toBeGreaterThan(2);
+      expect([...places], size.name).toHaveLength(1);
+    }
+  });
+}
+
 test("search stays in place", async ({ page }) => {
   await page.setViewportSize(DESKTOP_SIZES[2]);
   const places = new Set<string | null>();

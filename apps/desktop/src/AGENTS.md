@@ -118,6 +118,10 @@ Premium and image-rich while open. Never ship stock component styling.
   above black. More contrast, from Android or `prefers-contrast: more`,
   brings faint text and lines nearer the text, fills panels in front of art
   and dims the art.
+- **Nothing jumps.** A page keeps what it shows until the next read of it is
+  there, its steps and buttons included, and never swaps it for an empty
+  place. Controls that step or switch go into the `steps` of `PageHeader`,
+  which keeps them under the pointer.
 - **Shell**, like a music player: the rail, the page and the live bar are
   panels on the darker window tone.
 - **Window classes** follow the window, never the device, and a page keeps

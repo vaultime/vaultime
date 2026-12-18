@@ -201,9 +201,12 @@ describe("the month view", () => {
       expect(await screen.findByRole("button", { name: "Share your year" })).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Month" }));
       await settle();
-      expect(screen.queryByRole("button", { name: /^Share your / })).toBeNull();
+      // The button stays in its place and waits for the month with its dialog.
+      fireEvent.click(screen.getByRole("button", { name: "Share your month" }));
+      await settle();
+      expect(screen.queryByRole("dialog")).toBeNull();
       act(() => answerMonth());
-      expect(await screen.findByRole("button", { name: "Share your month" })).toBeTruthy();
+      expect(await screen.findByRole("heading", { name: "Share your month" })).toBeTruthy();
     } finally {
       internals.invoke = answer;
     }
@@ -222,7 +225,7 @@ describe("the month view", () => {
     try {
       openApp(`/stats?month=${monthKey(last.getFullYear(), last.getMonth())}`);
       const title = await heading("Last month");
-      const sentence = title.parentElement!.querySelector("p")!;
+      const sentence = title.closest("header")!.querySelector("p")!;
       expect(within(sentence).getByText(game.title, { selector: "em" })).toBeTruthy();
       expect(sentence.textContent).toContain(`${game.title} led with `);
     } finally {

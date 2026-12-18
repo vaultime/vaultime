@@ -266,7 +266,8 @@ export function StatsPage() {
   const stepMonth = (by: -1 | 1) => {
     if (view === "month" && canStepMonth(by)) goToMonth(askedMonth.year, askedMonth.month + by);
   };
-  useStepKeys((by) => (view === "month" ? stepMonth(by) : stepYear(by)));
+  const step = (by: -1 | 1) => (view === "month" ? stepMonth(by) : stepYear(by));
+  useStepKeys(step);
 
   // A year or month without a minute of play has no picture, so a share the palette asked for goes again.
   const shared = shown?.year ?? shown?.month ?? null;
@@ -343,7 +344,9 @@ export function StatsPage() {
       });
   // A year without a minute of play has nothing to tell or share, as its sentence says.
   const played = stats.playedMs >= PERIOD_MIN_PLAYED_MS;
-  const shares = fresh && played && CAN.shareImages;
+  // The button stays while the next month or year is read, so the steps beside
+  // it stay under the pointer. A click on it then opens the dialog with that read.
+  const shares = !failed && played && CAN.shareImages;
   const streak = stats.longestStreak;
   const longest = stats.longest;
   const rhythm = rhythmSentence(stats.weekClock);
@@ -391,8 +394,27 @@ export function StatsPage() {
             : (monthTitle ?? (current ? "This year" : year === thisYear - 1 ? "Last year" : String(year)))
         }
         aside={
+          view !== "all" &&
+          (shares || (view === "year" && played)) && (
+            <>
+              {view === "year" && played && (
+                <Button variant="outline" nativeButton={false} render={<Link to={`/stats/year/${askedYear}`} />}>
+                  <GalleryVerticalEnd strokeWidth={1.8} />
+                  Year in games
+                </Button>
+              )}
+              {shares && (
+                <Button variant="outline" onClick={() => setSharing(true, view)}>
+                  <Share strokeWidth={1.8} />
+                  Share your {view}
+                </Button>
+              )}
+            </>
+          )
+        }
+        steps={
           <>
-            <div role="group" aria-label="Show stats for" className="segmented mr-1">
+            <div role="group" aria-label="Show stats for" className="segmented">
               {(Object.keys(VIEWS) as View[]).map((each) => (
                 <button
                   key={each}
@@ -405,65 +427,30 @@ export function StatsPage() {
                 </button>
               ))}
             </div>
-            {view === "month" && (
-              <>
-                {shares && (
-                  <Button variant="outline" className="mr-1" onClick={() => setSharing(true, "month")}>
-                    <Share strokeWidth={1.8} />
-                    Share your month
-                  </Button>
-                )}
-                {/* The two steps wrap as a pair. */}
-                <span className="flex gap-2.5">
-                  <StepButton label="Previous month" disabled={!canStepMonth(-1)} onClick={() => stepMonth(-1)}>
-                    <ChevronLeft className="size-[18px]" strokeWidth={1.8} />
-                  </StepButton>
-                  <StepButton label="Next month" disabled={!canStepMonth(1)} onClick={() => stepMonth(1)}>
-                    <ChevronRight className="size-[18px]" strokeWidth={1.8} />
-                  </StepButton>
-                </span>
-              </>
-            )}
-            {view === "year" && (
-              <>
-                {played && (
-                  <Button variant="outline" nativeButton={false} render={<Link to={`/stats/year/${askedYear}`} />}>
-                    <GalleryVerticalEnd strokeWidth={1.8} />
-                    Year in games
-                  </Button>
-                )}
-                {shares && (
-                  <Button variant="outline" className="mr-1" onClick={() => setSharing(true)}>
-                    <Share strokeWidth={1.8} />
-                    Share your year
-                  </Button>
-                )}
-                {/* The two steps wrap as a pair. */}
-                <span className="flex gap-2.5">
-                  <StepButton
-                    label="Previous year"
-                    disabled={earliest >= askedYear}
-                    onClick={() => stepYear(-1)}
-                  >
-                    <ChevronLeft className="size-[18px]" strokeWidth={1.8} />
-                  </StepButton>
-                  <StepButton
-                    label="Next year"
-                    disabled={askedYear >= thisYear}
-                    onClick={() => stepYear(1)}
-                  >
-                    <ChevronRight className="size-[18px]" strokeWidth={1.8} />
-                  </StepButton>
-                </span>
-              </>
-            )}
+            {/* All time keeps the steps, turned off, so the views stay under the pointer. */}
+            <span className="ml-auto flex gap-2.5">
+              <StepButton
+                label={view === "month" ? "Previous month" : "Previous year"}
+                disabled={view === "month" ? !canStepMonth(-1) : view === "all" || earliest >= askedYear}
+                onClick={() => step(-1)}
+              >
+                <ChevronLeft className="size-[18px]" strokeWidth={1.8} />
+              </StepButton>
+              <StepButton
+                label={view === "month" ? "Next month" : "Next year"}
+                disabled={view === "month" ? !canStepMonth(1) : view === "all" || askedYear >= thisYear}
+                onClick={() => step(1)}
+              >
+                <ChevronRight className="size-[18px]" strokeWidth={1.8} />
+              </StepButton>
+            </span>
           </>
         }
       >
         {!failed && <PhraseText phrase={sentence} />}
       </PageHeader>
 
-      {shared && shares && (
+      {shared && shares && fresh && (
         <ShareDialog open={sharing} onOpenChange={(open) => setSharing(open)} stats={shared} now={shownAt} />
       )}
 
