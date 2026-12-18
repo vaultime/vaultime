@@ -68,13 +68,13 @@ describe("the period bars", () => {
 
   it("say what a click does", () => {
     const [october] = show(vi.fn());
-    fireEvent.mouseEnter(within(october).getByRole("button"));
+    fireEvent.mouseMove(within(october).getByRole("button"));
     expect(screen.getByText(HINTS.click)).toBeTruthy();
   });
 
   it("stay closed without a handler", () => {
     const [october] = show();
-    fireEvent.mouseEnter(october);
+    fireEvent.mouseMove(october);
     expect(screen.queryByText(HINTS.click)).toBeNull();
     expect(october.getAttribute("aria-label")).not.toMatch(/Enter/);
   });

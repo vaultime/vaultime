@@ -10,6 +10,7 @@ import { useTextWidth } from "@/lib/use-width";
 import { cn } from "@/lib/utils";
 import { cardPosition, describePlay, type GameLabel } from "./play-card";
 import { useCardDismissal } from "./card-dismissal";
+import { usePointedAt } from "./pointed-at";
 import { BLANK_DAY, DAY_NUMBER_BACKING, HEAT_FILLS } from "./heat-levels";
 import { PlayCard } from "./PlayCard";
 
@@ -119,6 +120,7 @@ function Heatmap({
   // Placed for one shape of the year, so a card shows only while the year keeps it.
   const [shown, setShown] = useState<{ day: Date; style: CSSProperties; byKeyboard: boolean; byMonth: boolean } | null>(null);
   useCardDismissal(frame, shown !== null, () => setShown(null));
+  const pointed = usePointedAt();
 
   const show = useCallback(
     (day: Date, byKeyboard: boolean, anchor?: Element | null) => {
@@ -128,6 +130,12 @@ function Heatmap({
       setShown({ day, byKeyboard, byMonth, style });
     },
     [byMonth],
+  );
+  const onPoint = useCallback(
+    (day: Date, anchor: Element) => {
+      if (pointed.onto(cellId(day))) show(day, false, anchor);
+    },
+    [pointed, show],
   );
   const moveTo = (day: Date) => {
     const clamped = day < began ? began : day > last ? last : day;
@@ -171,7 +179,10 @@ function Heatmap({
             if (event.currentTarget.matches(":focus-visible")) moveTo(focused ?? last);
           }}
           onBlur={() => setShown((current) => (current?.byKeyboard ? null : current))}
-          onMouseLeave={() => setShown((current) => (current?.byKeyboard ? current : null))}
+          onMouseLeave={() => {
+            pointed.off();
+            setShown((current) => (current?.byKeyboard ? current : null));
+          }}
           className={cn(
             "grid rounded-[3px] outline-none focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:ring-offset-4 focus-visible:ring-offset-ink",
             month !== null
@@ -192,7 +203,7 @@ function Heatmap({
               played={played}
               labelOf={labelOf}
               ringed={focused && shown?.byKeyboard ? toDayKey(focused) : null}
-              onPoint={show}
+              onPoint={onPoint}
               onOpenDay={onOpenDay}
             />
           ) : byMonth ? (
@@ -204,7 +215,7 @@ function Heatmap({
               played={played}
               labelOf={labelOf}
               ringed={focused && shown?.byKeyboard ? toDayKey(focused) : null}
-              onPoint={show}
+              onPoint={onPoint}
               onOpenDay={onOpenDay}
             />
           ) : (
@@ -217,7 +228,7 @@ function Heatmap({
               played={played}
               labelOf={labelOf}
               ringed={focused && shown?.byKeyboard ? toDayKey(focused) : null}
-              onPoint={show}
+              onPoint={onPoint}
               onOpenDay={onOpenDay}
             />
           )}
@@ -255,7 +266,7 @@ interface DayProps {
   labelOf: (gameId: string) => GameLabel;
   /** The day the keyboard is on, by `toDayKey`. */
   ringed: string | null;
-  onPoint: (day: Date, byKeyboard: boolean, anchor: Element) => void;
+  onPoint: (day: Date, anchor: Element) => void;
   onOpenDay: (day: Date) => void;
 }
 
@@ -427,7 +438,7 @@ function Day({
       id={cellId(day)}
       role="gridcell"
       aria-label={describePlay(dayName(day), play, labelOf, playedMs)}
-      onMouseEnter={(event) => onPoint(day, false, event.currentTarget)}
+      onMouseMove={(event) => onPoint(day, event.currentTarget)}
       onClick={() => onOpenDay(day)}
       className={cn(
         "aspect-square cursor-pointer transition-shadow",

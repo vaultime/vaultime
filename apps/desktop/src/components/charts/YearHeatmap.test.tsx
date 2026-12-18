@@ -108,7 +108,7 @@ describe("the year heatmap", () => {
     const { grid } = show(HEATMAP_MONTHS_BELOW_PX);
     press(grid, "End");
     expect(screen.getByText("Enter opens this day in the journal")).toBeTruthy();
-    fireEvent.mouseEnter(document.getElementById("heatmap-2026-11-20")!);
+    fireEvent.mouseMove(document.getElementById("heatmap-2026-11-20")!);
     expect(screen.getByText("Click to open this day in the journal")).toBeTruthy();
   });
 

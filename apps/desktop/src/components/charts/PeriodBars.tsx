@@ -7,6 +7,7 @@ import type { BucketPlay } from "@/lib/play-totals";
 import { cn } from "@/lib/utils";
 import { cardPosition, describePlay, type GameLabel } from "./play-card";
 import { useCardDismissal } from "./card-dismissal";
+import { usePointedAt } from "./pointed-at";
 import { PlayCard } from "./PlayCard";
 
 /** A column, which a bar that opens fills as a button. */
@@ -47,6 +48,7 @@ export function PeriodBars({
   const frame = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState<{ index: number; style: CSSProperties; byKeyboard: boolean } | null>(null);
   useCardDismissal(frame, shown !== null, () => setShown(null));
+  const pointed = usePointedAt();
   const totals = columns.map((column) => column.play.activeMs + column.play.idleMs);
   const max = Math.max(1, ...totals);
   const busiest = totals.indexOf(Math.max(...totals));
@@ -66,7 +68,10 @@ export function PeriodBars({
       <div ref={frame} className="relative">
         <ol
           aria-label={label}
-          onMouseLeave={() => setShown(null)}
+          onMouseLeave={() => {
+            pointed.off();
+            setShown(null);
+          }}
           className="flex h-[150px] items-end gap-2.5 border-b border-hairline"
           data-layout-allow="small-target -- a bar is as narrow as its column on a phone, takes touches as tall as the chart and only on itself, and Month with its steps reaches every month too"
         >
@@ -85,7 +90,7 @@ export function PeriodBars({
                 <button
                   type="button"
                   aria-label={label}
-                  onMouseEnter={(event) => show(index, event.currentTarget, false)}
+                  onMouseMove={(event) => pointed.onto(index) && show(index, event.currentTarget, false)}
                   onFocus={(event) => show(index, event.currentTarget, event.currentTarget.matches(":focus-visible"))}
                   onBlur={() => setShown(null)}
                   onClick={() => onOpen?.(index)}
@@ -101,7 +106,7 @@ export function PeriodBars({
                 // eslint-disable-next-line jsx-a11y-x/no-noninteractive-tabindex -- focus shows the numbers of the bar, as pointing does
                 tabIndex={0}
                 aria-label={label}
-                onMouseEnter={(event) => show(index, event.currentTarget, false)}
+                onMouseMove={(event) => pointed.onto(index) && show(index, event.currentTarget, false)}
                 onFocus={(event) => show(index, event.currentTarget, event.currentTarget.matches(":focus-visible"))}
                 onBlur={() => setShown(null)}
                 className={COLUMN}

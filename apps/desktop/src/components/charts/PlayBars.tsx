@@ -6,6 +6,7 @@ import { AXIS_LABEL_GAP_PX, CHART_MIN_BAR_PERCENT } from "@/lib/constants";
 import { formatHoursMinutes } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { useCardDismissal } from "./card-dismissal";
+import { usePointedAt } from "./pointed-at";
 import { cardPosition } from "./play-card";
 import { PlayCard } from "./PlayCard";
 
@@ -100,6 +101,7 @@ export function PlayBars({
   const [focused, setFocused] = useState<number | null>(null);
   const [shown, setShown] = useState<{ index: number; style: CSSProperties; byKeyboard: boolean } | null>(null);
   useCardDismissal(frame, shown !== null, () => setShown(null));
+  const pointed = usePointedAt();
   const max = Math.max(1, ...points.map((point) => point.activeMs + point.idleMs));
   const height = (ms: number) => `${Math.max(CHART_MIN_BAR_PERCENT, (ms / max) * 100)}%`;
   const nothing = !points.some(hasPlay);
@@ -151,7 +153,10 @@ export function PlayBars({
             if (event.currentTarget.matches(":focus-visible")) moveTo(focused ?? last);
           }}
           onBlur={() => setShown((current) => (current?.byKeyboard ? null : current))}
-          onMouseLeave={() => setShown((current) => (current?.byKeyboard ? current : null))}
+          onMouseLeave={() => {
+            pointed.off();
+            setShown((current) => (current?.byKeyboard ? current : null));
+          }}
           className={cn(
             "flex h-[132px] items-end rounded-[3px] border-b border-hairline outline-none focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:ring-offset-4 focus-visible:ring-offset-ink",
             GAPS,
@@ -166,7 +171,7 @@ export function PlayBars({
                 id={cellId(index)}
                 role="gridcell"
                 aria-label={`${point.name}, ${formatHoursMinutes(point.activeMs)} active, ${formatHoursMinutes(point.idleMs)} idle`}
-                onMouseEnter={(event) => show(index, false, event.currentTarget)}
+                onMouseMove={(event) => pointed.onto(index) && show(index, false, event.currentTarget)}
                 onClick={opens(index) ? () => onOpenDay?.(point) : undefined}
                 className={cn(
                   "flex h-full min-w-0 flex-1 flex-col justify-end gap-0.5 rounded-[2px]",

@@ -121,7 +121,9 @@ Premium and image-rich while open. Never ship stock component styling.
 - **Nothing jumps.** A page keeps what it shows until the next read of it is
   there, its steps and buttons included, and never swaps it for an empty
   place. Controls that step or switch go into the `steps` of `PageHeader`,
-  which keeps them under the pointer.
+  which keeps them under the pointer. What follows the pointer, like a
+  chart's card, listens to its moves (`usePointedAt`), as a page that
+  scrolls enters part after part under a pointer at rest.
 - **Shell**, like a music player: the rail, the page and the live bar are
   panels on the darker window tone.
 - **Window classes** follow the window, never the device, and a page keeps

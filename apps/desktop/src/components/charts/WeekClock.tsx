@@ -6,6 +6,7 @@ import { JOURNAL_TICK_HOURS, WEEK_CLOCK_MIN_DOT_PERCENT } from "@/lib/constants"
 import { formatClockTime, formatHoursMinutes } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { useCardDismissal } from "./card-dismissal";
+import { usePointedAt } from "./pointed-at";
 import { cardPosition } from "./play-card";
 import { ChartCard } from "./PlayCard";
 
@@ -35,6 +36,7 @@ export function WeekClock({ weekClock }: { weekClock: number[][] }) {
   const [focused, setFocused] = useState<Cell | null>(null);
   const [shown, setShown] = useState<{ cell: Cell; style: CSSProperties; byKeyboard: boolean } | null>(null);
   useCardDismissal(frame, shown !== null, () => setShown(null));
+  const pointed = usePointedAt();
   // The keyboard starts at the hour played most, where the chart says most.
   const busiest = useMemo(() => {
     let best: Cell = { weekday: 0, hour: 0 };
@@ -92,7 +94,10 @@ export function WeekClock({ weekClock }: { weekClock: number[][] }) {
           if (event.currentTarget.matches(":focus-visible")) moveTo(focused ?? busiest);
         }}
         onBlur={() => setShown((current) => (current?.byKeyboard ? null : current))}
-        onMouseLeave={() => setShown((current) => (current?.byKeyboard ? current : null))}
+        onMouseLeave={() => {
+          pointed.off();
+          setShown((current) => (current?.byKeyboard ? current : null));
+        }}
         className="grid gap-y-1 rounded-[3px] outline-none focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:ring-offset-4 focus-visible:ring-offset-ink"
         style={{ gridTemplateColumns: `auto repeat(${hours}, minmax(0, 1fr))` }}
       >
@@ -112,7 +117,7 @@ export function WeekClock({ weekClock }: { weekClock: number[][] }) {
                   id={cellId(cell)}
                   role="gridcell"
                   aria-label={`${hourName(cell)}: ${ms > 0 ? `${formatHoursMinutes(ms)} active` : "no play"}`}
-                  onMouseEnter={(event) => show(cell, false, event.currentTarget)}
+                  onMouseMove={(event) => pointed.onto(cellId(cell)) && show(cell, false, event.currentTarget)}
                   // A touch screen points by tapping.
                   onClick={(event) => show(cell, false, event.currentTarget)}
                   className={cn(

@@ -3,6 +3,7 @@
 
 import { Fragment, memo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { CARD_WIDTH_PX, cardPosition } from "@/components/charts/play-card";
+import { usePointedAt } from "@/components/charts/pointed-at";
 import { EntryRow } from "@/components/layout/EntryRow";
 import { MarkRows } from "@/components/marks/MarkRows";
 import { Cover } from "@/components/media/Cover";
@@ -240,6 +241,7 @@ export const DaySection = memo(function DaySection({
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const [card, setCard] = useState<{ sessionId: string; style: CSSProperties } | null>(null);
+  const pointed = usePointedAt();
   const dayKey = toDayKey(day.start);
   const titleOf = (gameId: string) => byGame.get(gameId)?.game.title ?? "a removed game";
   const fillFor = (gameId: string) => (fillOf(gameId) === markOf(gameId) ? undefined : fillOf(gameId));
@@ -269,7 +271,8 @@ export const DaySection = memo(function DaySection({
 
   /** Pointing at or focusing a session's line marks all its parts, on this day and others. */
   const linkProps = (sessionId: string) => ({
-    onMouseEnter: () => onLink(sessionId),
+    // A move and not an enter, as a page that scrolls brings line after line under a pointer at rest.
+    onMouseMove: () => onLink(sessionId),
     onMouseLeave: () => onLink(null),
     onFocus: () => onLink(sessionId),
     onBlur: () => onLink(null),
@@ -355,8 +358,9 @@ export const DaySection = memo(function DaySection({
                       top: -HIT_SLOP_PX,
                       bottom: -HIT_SLOP_PX,
                     }}
-                    onMouseEnter={(event) => showCard(part.session.id, event.currentTarget)}
+                    onMouseMove={(event) => pointed.onto(`${part.session.id} ${part.startMs}`) && showCard(part.session.id, event.currentTarget)}
                     onMouseLeave={() => {
+                      pointed.off();
                       onLink(null);
                       setCard(null);
                     }}

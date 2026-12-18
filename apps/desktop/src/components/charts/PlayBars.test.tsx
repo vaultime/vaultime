@@ -69,7 +69,7 @@ describe("the bars of a game's days", () => {
   it("marks the day pointed at", () => {
     const { grid } = show();
     const day = within(grid).getByRole("gridcell", { name: /^Day 18\.11\./ });
-    fireEvent.mouseEnter(day);
+    fireEvent.mouseMove(day);
     expect(day.className).toContain("bg-glint/11");
     expect(screen.getByText("Day 18.11.")).toBeTruthy();
     expect(within(grid).getAllByRole("gridcell").filter((each) => each.className.includes("bg-glint/11"))).toEqual([day]);
@@ -97,8 +97,27 @@ describe("the bars of a game's days", () => {
     expect(onOpenDay).not.toHaveBeenCalled();
     fireEvent.click(within(grid).getByRole("gridcell", { name: /^Day 20\.11\./ }));
     expect(onOpenDay).toHaveBeenCalledWith(POINTS[21]);
-    fireEvent.mouseEnter(within(grid).getByRole("gridcell", { name: /^Day 20\.11\./ }));
+    fireEvent.mouseMove(within(grid).getByRole("gridcell", { name: /^Day 20\.11\./ }));
     expect(screen.getByText("Click to open this day in the journal")).toBeTruthy();
+  });
+
+  it("opens cards by moves alone", () => {
+    const { grid } = show();
+    const day = (name: RegExp) => within(grid).getByRole("gridcell", { name });
+    const card = () => document.querySelector("[data-layout-popup]")?.textContent ?? null;
+    // The page scrolls the day under a pointer at rest.
+    fireEvent.mouseEnter(day(/^Day 20\.11\./));
+    expect(card()).toBeNull();
+    fireEvent.mouseMove(day(/^Day 20\.11\./));
+    expect(card()).toContain("Day 20.11.");
+    // Escape keeps it away until the pointer comes to another day.
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.mouseMove(day(/^Day 20\.11\./));
+    expect(card()).toBeNull();
+    fireEvent.mouseMove(day(/^Day 19\.11\./));
+    expect(card()).toContain("Day 19.11.");
+    fireEvent.mouseLeave(grid);
+    expect(card()).toBeNull();
   });
 
   it("keys move and Enter opens", () => {

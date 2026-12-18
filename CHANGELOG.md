@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The search and the bars stay in place.** The search at the top and the bar of the library moved a little to the side from page to page and from launcher to launcher, as the scrollbar came and went. It now keeps its room on every page.
 - **The steps stay under the pointer.** The arrows of the journal and the stats moved with the length of the sentence beside them, Month, Year and All time moved when you picked one, and the button that shares your month or year went and came back with each step. They now keep their place beside the title.
 - **Charts stay while the next is read.** On a game's page the bars went and came back each time you picked another range, and the marks under them jumped up and down. They now stay until the next ones are there.
+- **No cards while you scroll.** A chart opened a card for each bar or day that passed under the pointer as the page scrolled. A card now opens once you move the pointer.
 - **Long names read in full.** The button that says which game another one counts as cut a long name short. It now takes a second line.
 
 ## [0.9.1] - 2026-12-17
