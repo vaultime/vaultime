@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { STAND_IN_HINT } from "@/lib/game-metadata";
 import type { Milestone, SessionList, SessionNote } from "@/lib/types";
@@ -42,6 +42,39 @@ describe("a game's page", () => {
       openApp("/library/game-1");
       fireEvent.click(await screen.findByRole("button", { name: "Years" }, { timeout: 8000 }));
       expect(await screen.findByRole("gridcell", { name: new RegExp(`^${firstYear - 1},`) })).toBeTruthy();
+    } finally {
+      internals.invoke = answer;
+    }
+  });
+
+  it("keeps bars until next range", { timeout: 20_000 }, async () => {
+    type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+    const answer = internals.invoke;
+    let answerMonths = () => {};
+    internals.invoke = (cmd, args) =>
+      cmd === "get_play_totals" && args?.bucket === "month"
+        ? new Promise((resolve, reject) => {
+            answerMonths = () => (failing.has(cmd) ? reject(new Error("held")) : resolve(answer(cmd, args)));
+          })
+        : answer(cmd, args);
+    const bars = (name: RegExp) => screen.queryByRole("grid", { name });
+    try {
+      openApp("/library/game-1");
+      await waitFor(() => expect(bars(/last thirty days/)).toBeTruthy(), { timeout: 8000 });
+      fireEvent.click(screen.getByRole("button", { name: "12 months" }));
+      expect(bars(/last thirty days/)).toBeTruthy();
+      act(() => answerMonths());
+      await waitFor(() => expect(bars(/last twelve months/)).toBeTruthy());
+      expect(bars(/last thirty days/)).toBeNull();
+      // A range that could not be read leaves no bars of another under its notice.
+      fireEvent.click(screen.getByRole("button", { name: "30 days" }));
+      await waitFor(() => expect(bars(/last thirty days/)).toBeTruthy());
+      fireEvent.click(screen.getByRole("button", { name: "12 months" }));
+      failing.add("get_play_totals");
+      act(() => answerMonths());
+      expect(await screen.findByText(/The history could not be read/)).toBeTruthy();
+      expect(bars(/last thirty days/)).toBeNull();
     } finally {
       internals.invoke = answer;
     }

@@ -108,7 +108,9 @@ export function GameHistory({
   // Reads again while a game runs and the window is seen, and when it shows again.
   const refreshed = useRefreshWhile(playing, LIVE_TOTALS_REFRESH_MS);
   const [range, setRange] = useState<Range>("days");
-  const [loaded, setLoaded] = useState<{ range: Range; totals: PlayTotal[] } | null>(null);
+  // The last range read, with the first year it was read for. It stays until
+  // the next one comes, so the page under it does not move up and back.
+  const [loaded, setLoaded] = useState<{ range: Range; firstYear: number; totals: PlayTotal[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Counts Try again, which reads once more.
   const [attempt, setAttempt] = useState(0);
@@ -143,7 +145,7 @@ export function GameHistory({
       .getPlayTotals(from, to, bucket, gameId)
       .then((totals) => {
         if (cancelled) return;
-        setLoaded({ range, totals });
+        setLoaded({ range, firstYear, totals });
         setError(null);
       })
       .catch((loadError) => {
@@ -154,7 +156,8 @@ export function GameHistory({
     };
   }, [range, gameId, firstYear, sessions, refreshed, attempt]);
 
-  const totals = loaded?.range === range ? loaded.totals : null;
+  // A range that could not be read never shows another one's bars under its notice.
+  const shown = loaded && (loaded.range === range || !error) ? loaded : null;
   return (
     <section aria-labelledby="history-title" className="flex flex-col gap-3.5">
       <div className="flex flex-wrap items-baseline justify-between gap-3">
@@ -162,7 +165,7 @@ export function GameHistory({
           History
         </h2>
         <div className="ml-auto flex max-w-full min-w-0 flex-wrap items-center justify-end gap-x-4 gap-y-2">
-          {range !== "calendar" && <ActiveIdleLegend />}
+          {(shown?.range ?? range) !== "calendar" && <ActiveIdleLegend />}
           <div className="strip" data-layout-allow="sideways-scroll -- the ranges scroll as a strip where they do not fit">
             <div role="group" aria-label="Show history by" className="segmented">
               {(Object.keys(RANGES) as Range[]).map((key) => (
@@ -188,11 +191,11 @@ export function GameHistory({
           </Button>
         </Notice>
       )}
-      {totals &&
-        (range === "calendar" ? (
+      {shown &&
+        (shown.range === "calendar" ? (
           <YearHeatmap
             year={now.getFullYear()}
-            days={groupByBucket(totals)}
+            days={groupByBucket(shown.totals)}
             now={now}
             labelOf={() => ({ title, color })}
             onOpenDay={(day) => navigate(`/journal?day=${toDayKey(day)}`)}
@@ -200,19 +203,19 @@ export function GameHistory({
         ) : (
           <PlayBars
             // Each range starts with no column marked.
-            key={range}
-            points={pointsOf(range, totals, now, firstYear)}
+            key={shown.range}
+            points={pointsOf(shown.range, shown.totals, now, shown.firstYear)}
             label={
-              range === "days"
+              shown.range === "days"
                 ? `Active and idle time on each of the last ${numberWords(GAME_HISTORY_DAYS)} days`
-                : range === "months"
+                : shown.range === "months"
                   ? `Active and idle time in each of the last ${numberWords(GAME_HISTORY_MONTHS)} months`
                   : "Active and idle time in each year"
             }
-            axis={range === "days" ? "marks" : "all"}
-            lastLabel={range === "days" ? "Today" : undefined}
-            empty={range === "days" ? "Not played on any of these days." : "Not played in this time."}
-            onOpenDay={range === "days" ? (day) => navigate(`/journal?day=${day.key}`) : undefined}
+            axis={shown.range === "days" ? "marks" : "all"}
+            lastLabel={shown.range === "days" ? "Today" : undefined}
+            empty={shown.range === "days" ? "Not played on any of these days." : "Not played in this time."}
+            onOpenDay={shown.range === "days" ? (day) => navigate(`/journal?day=${day.key}`) : undefined}
           />
         ))}
     </section>
