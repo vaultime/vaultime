@@ -166,7 +166,11 @@ export function MarkShelf({ marks, color }: { marks: GameMilestones; color: stri
         onScroll={edges}
         className="snap-x snap-mandatory overflow-x-auto"
         style={{
-          maskImage: `linear-gradient(to right, ${hidden.start ? `transparent, black ${FADE}` : "black"}, ${hidden.end ? `black calc(100% - ${FADE}), transparent` : "black"})`,
+          // None while every stop shows, as a mask is drawn apart on every frame the page scrolls.
+          maskImage:
+            hidden.start || hidden.end
+              ? `linear-gradient(to right, ${hidden.start ? `transparent, black ${FADE}` : "black"}, ${hidden.end ? `black calc(100% - ${FADE}), transparent` : "black"})`
+              : undefined,
         }}
         data-layout-allow="sideways-scroll -- the marks scroll as a strip where they do not fit"
       >
