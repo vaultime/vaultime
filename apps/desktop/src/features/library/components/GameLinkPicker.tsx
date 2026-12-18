@@ -35,8 +35,9 @@ export function GameLinkPicker({
     <DropdownMenu>
       <DropdownMenuTrigger
         aria-label={label ? `${label}: ${shown}` : undefined}
-        className="inline-flex min-h-[34px] max-w-[min(100%,calc(16rem*var(--body-growth)))] min-w-0 items-center gap-2 rounded-lg border border-rule px-3 text-ui text-text transition-colors hover:bg-glint/5 focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none">
-        <span className="truncate">{shown}</span>
+        className="inline-flex min-h-[34px] max-w-[min(100%,calc(16rem*var(--body-growth)))] min-w-0 items-center gap-2 rounded-lg border border-rule px-3 py-1 text-left text-ui text-text transition-colors hover:bg-glint/5 focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none">
+        {/* Wraps, as the choice reads nowhere else in full. */}
+        <span className="min-w-0 [overflow-wrap:anywhere]">{shown}</span>
         <ChevronDown className="size-3.5 shrink-0 opacity-70" />
       </DropdownMenuTrigger>
       <DropdownMenuContent className="max-h-72 w-auto min-w-56 overflow-y-auto">

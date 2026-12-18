@@ -5,6 +5,12 @@ All notable changes to Vaultime will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Interface
+
+- **Long names read in full.** The button that says which game another one counts as cut a long name short. It now takes a second line.
+
 ## [0.9.1] - 2026-12-17
 
 ### Tracking
