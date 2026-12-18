@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The steps stay under the pointer.** The arrows of the journal and the stats moved with the length of the sentence beside them, Month, Year and All time moved when you picked one, and the button that shares your month or year went and came back with each step. They now keep their place beside the title.
 - **Charts stay while the next is read.** On a game's page the bars went and came back each time you picked another range, and the marks under them jumped up and down. They now stay until the next ones are there.
 - **No cards while you scroll.** A chart opened a card for each bar or day that passed under the pointer as the page scrolled. A card now opens once you move the pointer.
+- **The command palette keeps its choice.** When the pointer rested where the list opened or scrolled, the palette chose what lay under it, so Enter opened something else. It now follows the pointer only when it moves.
 - **Long names read in full.** The button that says which game another one counts as cut a long name short. It now takes a second line.
 
 ## [0.9.1] - 2026-12-17

@@ -86,6 +86,18 @@ describe("the command palette", () => {
     }
   });
 
+  it("keeps its choice under a resting pointer", { timeout: 20_000 }, async () => {
+    openApp("/library");
+    await screen.findByRole("heading", { level: 1, name: "All games" }, { timeout: 8000 });
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const options = within(await screen.findByRole("listbox", { name: "Results" })).getAllByRole("option");
+    // The list opens or scrolls under it.
+    fireEvent.mouseEnter(options[2]);
+    expect(options[0].getAttribute("aria-selected")).toBe("true");
+    fireEvent.mouseMove(options[2]);
+    expect(options[2].getAttribute("aria-selected")).toBe("true");
+  });
+
   it("links settings to their sections", { timeout: 20_000 }, async () => {
     const { at } = openApp("/settings");
     await heading("Ignored programs", 2);

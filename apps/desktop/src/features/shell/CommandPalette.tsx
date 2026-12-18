@@ -493,7 +493,8 @@ export function CommandPalette({
                 // A note is read whole, not as its cut snippet.
                 aria-label={command.snippet ? `${command.label}, ${command.hint}, ${command.kind}` : undefined}
                 aria-selected={index === active}
-                onMouseEnter={() => setSelected(index)}
+                // A move and not an enter, as the list opens and scrolls under a pointer at rest.
+                onMouseMove={() => setSelected(index)}
                 onClick={() => void run(command)}
                 className={cn(
                   "flex min-h-[52px] cursor-pointer items-center gap-3 rounded-[10px] px-3.5 py-2",
