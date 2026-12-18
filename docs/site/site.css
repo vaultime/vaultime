@@ -21,6 +21,8 @@
   --idle: oklch(0.55 0.06 255);
   /* Edges of form fields, 3:1 against the ground as WCAG asks of controls. */
   --field-edge: #66686c;
+  /* Height of the header, which sections and sidebars stay clear of. */
+  --header: 72px;
   --display: "Mona Sans", system-ui, sans-serif; --prose: "Newsreader", Georgia, serif;
   --sans: "Geist", system-ui, sans-serif;
   --mono: "Geist Mono", ui-monospace, monospace;
@@ -36,7 +38,10 @@ body:has(.docs-article img[src^="/art/desk.jpg"]) { --accent: oklch(0.678 0.088 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 [hidden] { display: none !important; }
 /* Keeps iOS from enlarging the text when a phone turns sideways. */
-html { background: var(--ink); color-scheme: dark; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+html { background: var(--ink); color-scheme: dark; -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
+  /* What a link or the keyboard goes to stops under the header, and the
+     scrollbar keeps its room on a short page, so the header stays in place. */
+  scroll-padding-top: var(--header); scrollbar-gutter: stable; }
 body { font-family: var(--sans); color: var(--text); background: var(--ink); line-height: 1.55; overflow-wrap: break-word; -webkit-font-smoothing: antialiased; }
 a { color: inherit; }
 /* One focus ring for every link, button and control a keyboard reaches. */
@@ -49,8 +54,9 @@ a { color: inherit; }
 .label-small { font-size: 12px; font-weight: 500; color: var(--faint); }
 .mono { font-family: var(--mono); }
 
-header { border-bottom: 1px solid var(--rule); }
-header .wrap { display: flex; align-items: center; justify-content: space-between; height: 72px; }
+/* Stays in sight on every page, with the name and the links in the same place on each. */
+header { position: sticky; top: 0; z-index: 10; background: var(--ink); border-bottom: 1px solid var(--rule); }
+header .wrap { display: flex; align-items: center; justify-content: space-between; max-width: 1280px; height: var(--header); }
 /* As in the app: frame, hands and name in the accent, the pivot in the text color, in a gap cut out of the hands. */
 .brand { display: flex; align-items: center; gap: 10px; color: var(--accent); text-decoration: none; }
 .brand .pivot { fill: var(--text); }
@@ -60,8 +66,11 @@ nav a { color: var(--faint); text-decoration: none; }
 nav a:hover { color: var(--text); }
 nav.top a { padding: 12px 0; }
 
-/* The vista runs behind the header and the hero and fades into the ground. */
-.landing header { position: absolute; inset: 0 0 auto; z-index: 1; border-bottom-color: transparent; }
+/* The vista runs behind the header and the hero and fades into the ground.
+   Once the page moves, site.js fills the header, so it stays readable. */
+.landing header { position: fixed; inset: 0 0 auto; transition: background-color 0.15s, border-color 0.15s; }
+@media (scripting: enabled) { .landing header:not(.filled) { background: none; border-bottom-color: transparent; } }
+@media (prefers-reduced-motion: reduce) { .landing header { transition: none; } }
 .hero { position: relative; isolation: isolate; padding: 168px 0 72px; border-bottom: 1px solid var(--rule); }
 .hero-art { position: absolute; inset: 0 0 auto; z-index: -1; height: min(800px, 58vw); overflow: hidden; }
 .hero-art img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: 38% 22%; }
@@ -249,8 +258,8 @@ svg.icon { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-w
 /* Documentation: sidebar, text and the sections of the page. */
 .docs { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 64px; max-width: 1280px; margin: 0 auto; padding: 0 32px; }
 .docs.has-toc { grid-template-columns: 220px minmax(0, 1fr) 196px; gap: 56px; }
-.docs-side, .docs-toc { position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto; padding: 56px 0 48px; }
-.docs-page header .wrap, .docs-page footer .wrap { max-width: 1280px; }
+.docs-side, .docs-toc { position: sticky; top: var(--header); align-self: start; max-height: calc(100vh - var(--header)); overflow-y: auto; padding: 56px 0 48px; scrollbar-width: thin; scrollbar-color: var(--hairline) transparent; }
+.docs-page footer .wrap { max-width: 1280px; }
 .docs-side nav { display: block; }
 .docs-nav-group + .docs-nav-group { margin-top: 28px; }
 .docs-side ul, .docs-toc ol { list-style: none; margin-top: 10px; }
@@ -370,6 +379,7 @@ svg.icon { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-w
 }
 
 @media (max-width: 760px) {
+  :root { --header: 60px; }
   .wrap, .docs { padding: 0 16px; }
   .platforms, .feature-grid { grid-template-columns: minmax(0, 1fr); }
   nav.top { gap: 18px; }

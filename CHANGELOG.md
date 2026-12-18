@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The command palette keeps its choice.** When the pointer rested where the list opened or scrolled, the palette chose what lay under it, so Enter opened something else. It now follows the pointer only when it moves.
 - **Long names read in full.** The button that says which game another one counts as cut a long name short. It now takes a second line.
 
+### Website
+
+- **The header stays in sight.** It stays at the top of every page as you scroll, and the name and the links keep their place from the landing page to the docs and the guides.
+
 ## [0.9.1] - 2026-12-17
 
 ### Tracking

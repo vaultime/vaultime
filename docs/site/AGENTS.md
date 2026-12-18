@@ -13,6 +13,9 @@ version of the Mac in `apps/desktop/src-tauri/AGENTS.md`.
   class names and is lit by Velvet Static, the made-up game of its
   screenshots, whose cover gives its accent by the app's rule. A guide
   takes the color of its picture the same way.
+- The header stays at the top of every page with the name and the links in
+  one place, so its width and height (`--header`) are the same on each, and
+  what stops at the top, like a section or a sidebar, stays clear of it.
 - Pictures that explain the app, like the bar of the three kinds of time,
   are built once by `scripts/build-site.py` for the landing page and the
   docs alike. Its line icons come from `docs/site/icons.json`, which

@@ -68,6 +68,16 @@
   demo.hidden = false;
 })();
 
+// Fills the header of the landing page once the page scrolls under it, which
+// at the top lets the vista through.
+(() => {
+  const header = document.querySelector(".landing header");
+  if (!header) return;
+  const fill = () => header.classList.toggle("filled", window.scrollY > 0);
+  document.addEventListener("scroll", fill, { passive: true });
+  fill();
+})();
+
 // Marks the section of a documentation page that is in view in its list of
 // sections.
 (() => {
